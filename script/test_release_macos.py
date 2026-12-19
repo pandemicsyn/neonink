@@ -72,8 +72,7 @@ class BuildAppPackagingTests(unittest.TestCase):
         # Synthetic release build outputs
         self.binary_dir.mkdir(parents=True)
         (self.binary_dir / "NeonInk").write_bytes(b"fake-app-binary")
-        (self.binary_dir / "neonink-mcp").write_bytes(b"fake-mcp-binary")
-        for bundle in ("MarkdownKit_MarkdownKit.bundle", "MathJaxSwift_MathJaxSwift.bundle"):
+        for bundle in release.RESOURCE_BUNDLES:
             bundle_dir = self.binary_dir / bundle
             bundle_dir.mkdir()
             (bundle_dir / "placeholder").write_text("ok")
@@ -95,6 +94,12 @@ class BuildAppPackagingTests(unittest.TestCase):
         (markdown / "LICENSE").write_text("MIT")
         (markdown / "THIRD_PARTY_NOTICES.md").write_text("notices")
 
+        for package in release.MCP_DEPENDENCIES:
+            checkout = self.root / ".build/checkouts" / package
+            checkout.mkdir()
+            (checkout / ("LICENSE" if package == "swift-sdk" else "LICENSE.txt")).write_text(package)
+        (self.root / ".build/checkouts/swift-nio/NOTICE.txt").write_text("NIO notices")
+
         sparkle_tools = self.root / ".build/artifacts/sparkle/Sparkle/bin"
         sparkle_tools.mkdir(parents=True)
         (sparkle_tools.parent / "LICENSE").write_text("Sparkle MIT")
@@ -114,45 +119,25 @@ class BuildAppPackagingTests(unittest.TestCase):
             return "42"
         return ""
 
-    def test_build_app_bundles_and_signs_neonink_mcp_before_app(self):
-        build_number = release.build_app(self.stage, "0.1.0-beta.1", "a" * 40, "Developer ID Application: Test")
-        self.assertEqual(build_number, "42")
-
+    def test_build_app_embeds_mcp_in_main_executable(self):
+        number = release.build_app(self.stage, "0.1.0-beta.1", "a" * 40, "Developer ID Application: Test")
+        self.assertEqual(number, "42")
         app = self.stage / "Neon Ink.app"
-        mcp_bin = app / "Contents/MacOS/neonink-mcp"
-        app_bin = app / "Contents/MacOS/NeonInk"
-        self.assertTrue(app_bin.is_file())
-        self.assertTrue(mcp_bin.is_file())
-        self.assertEqual(mcp_bin.read_bytes(), b"fake-mcp-binary")
+        executables = app / "Contents/MacOS"
+        self.assertEqual(list(executables.iterdir()), [executables / "NeonInk"])
+        self.assertEqual([cmd[-1] for cmd in self.commands if cmd[:2] == ("swift", "build")], ["NeonInk"])
 
-        swift_builds = [cmd for cmd in self.commands if cmd[:2] == ("swift", "build")]
-        self.assertIn(
-            ("swift", "build", "-c", "release", "--disable-automatic-resolution", "--product", "NeonInk"),
-            swift_builds,
-        )
-        self.assertIn(
-            ("swift", "build", "-c", "release", "--disable-automatic-resolution", "--product", "neonink-mcp"),
-            swift_builds,
-        )
+        resources = app / "Contents/Resources"
+        self.assertTrue((resources / "swift-nio_NIOPosix.bundle").is_dir())
+        self.assertTrue((resources / "swift-crypto_Crypto.bundle").is_dir())
+        self.assertEqual((resources / "Licenses/swift-sdk-LICENSE").read_text(), "swift-sdk")
+        self.assertEqual((resources / "Licenses/swift-nio-NOTICE").read_text(), "NIO notices")
+        signs = [cmd for cmd in self.commands if cmd[:2] == ("codesign", "--force")]
+        self.assertEqual(signs[-1][-1], app)
+        self.assertIn("runtime", signs[-1])
+        self.assertIn("--timestamp", signs[-1])
 
-        rpath_cmds = [cmd for cmd in self.commands if cmd[0] == "install_name_tool"]
-        self.assertEqual(len(rpath_cmds), 1)
-        self.assertEqual(rpath_cmds[0][-1], app_bin)
-
-        sign_cmds = [cmd for cmd in self.commands if cmd[:2] == ("codesign", "--force")]
-        signed_targets = [cmd[-1] for cmd in sign_cmds]
-        self.assertIn(mcp_bin, signed_targets)
-        self.assertIn(app, signed_targets)
-        self.assertLess(signed_targets.index(mcp_bin), signed_targets.index(app))
-
-        mcp_sign_cmd = sign_cmds[signed_targets.index(mcp_bin)]
-        self.assertIn("--options", mcp_sign_cmd)
-        self.assertIn("runtime", mcp_sign_cmd)
-        self.assertIn("--timestamp", mcp_sign_cmd)
-
-    def test_build_app_adhoc_signs_neonink_mcp_without_runtime_flags(self):
+    def test_build_app_adhoc_signs_without_runtime_flags(self):
         release.build_app(self.stage, "0.1.0-beta.1", "a" * 40, "-")
-        mcp_bin = self.stage / "Neon Ink.app/Contents/MacOS/neonink-mcp"
-        sign_cmds = [cmd for cmd in self.commands if cmd[:2] == ("codesign", "--force")]
-        mcp_sign_cmd = next(cmd for cmd in sign_cmds if cmd[-1] == mcp_bin)
-        self.assertEqual(mcp_sign_cmd, ("codesign", "--force", "--sign", "-", mcp_bin))
+        signs = [cmd for cmd in self.commands if cmd[:2] == ("codesign", "--force")]
+        self.assertEqual(signs[-1], ("codesign", "--force", "--sign", "-", self.stage / "Neon Ink.app"))

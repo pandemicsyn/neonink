@@ -16,6 +16,15 @@ from appcast import BUNDLE_ID, REPO
 
 ROOT = Path(__file__).resolve().parents[1]
 
+RESOURCE_BUNDLES = (
+    "MarkdownKit_MarkdownKit.bundle", "MathJaxSwift_MathJaxSwift.bundle",
+    "swift-crypto_Crypto.bundle", "swift-nio_NIOPosix.bundle",
+)
+MCP_DEPENDENCIES = (
+    "swift-sdk", "swift-nio", "swift-system", "swift-atomics", "swift-collections",
+    "swift-crypto", "swift-asn1", "swift-log", "Yams",
+)
+
 
 def run(*args):
     subprocess.run(args, check=True)
@@ -38,7 +47,6 @@ def check_source(commit, tag):
 def build_app(stage, version, commit, identity):
     flags = ["-c", "release", "--disable-automatic-resolution"]
     run("swift", "build", *flags, "--product", "NeonInk")
-    run("swift", "build", *flags, "--product", "neonink-mcp")
     binary_dir = Path(read("swift", "build", *flags, "--show-bin-path"))
     app = stage / "Neon Ink.app"
     contents = app / "Contents"
@@ -46,9 +54,7 @@ def build_app(stage, version, commit, identity):
     resources.mkdir(parents=True)
     (contents / "MacOS").mkdir()
     shutil.copy2(binary_dir / "NeonInk", contents / "MacOS/NeonInk")
-    mcp_executable = contents / "MacOS/neonink-mcp"
-    shutil.copy2(binary_dir / "neonink-mcp", mcp_executable)
-    for bundle in ("MarkdownKit_MarkdownKit.bundle", "MathJaxSwift_MathJaxSwift.bundle"):
+    for bundle in RESOURCE_BUNDLES:
         shutil.copytree(binary_dir / bundle, resources / bundle)
     icons = ROOT / "Sources/NeonInk/AppIcons"
     for icon in icons.glob("*.icns"):
@@ -63,6 +69,14 @@ def build_app(stage, version, commit, identity):
     shutil.copy2(markdown / "THIRD_PARTY_NOTICES.md", licenses)
     # Includes the embedded Mermaid and MathJax notices as well as Swift dependencies.
     shutil.copytree(markdown / "ThirdParty/Licenses", licenses / "ThirdParty/Licenses")
+    for package in MCP_DEPENDENCIES:
+        checkout = ROOT / ".build/checkouts" / package
+        license_file = checkout / "LICENSE"
+        if not license_file.is_file():
+            license_file = checkout / "LICENSE.txt"
+        shutil.copy2(license_file, licenses / f"{package}-LICENSE")
+        if (checkout / "NOTICE.txt").is_file():
+            shutil.copy2(checkout / "NOTICE.txt", licenses / f"{package}-NOTICE")
     info = dict(CFBundleIdentifier=BUNDLE_ID, CFBundleExecutable="NeonInk",
                 CFBundleName="Neon Ink", CFBundleIconFile="Neon.icns", CFBundlePackageType="APPL",
                 CFBundleShortVersionString=version.split("-")[0],
@@ -81,7 +95,7 @@ def build_app(stage, version, commit, identity):
     (contents / "Info.plist").write_bytes(plistlib.dumps(info))
     options = ["--options", "runtime", "--timestamp"] if identity != "-" else []
     helpers = framework / "Versions/Current"
-    for target in (helpers / "Autoupdate", helpers / "Updater.app", framework, mcp_executable, app):
+    for target in (helpers / "Autoupdate", helpers / "Updater.app", framework, app):
         run("codesign", "--force", "--sign", identity, *options, target)
     run("codesign", "--verify", "--strict", "--deep", app)
     (stage / "Applications").symlink_to("/Applications")
