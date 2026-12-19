@@ -5,18 +5,26 @@ import Foundation
 /// `LibraryRecord.exclusions`, and bounded-memory streaming SHA-256 hashing.
 public struct LibrarySnapshotScanner: Sendable {
     public let chunkSize: Int
+    internal let beforeOpenRootForTesting: (@Sendable () -> Void)?
+    internal let afterDiscoveryForTesting: (@Sendable () -> Void)?
     internal let beforeOpenFileForTesting: (@Sendable (String) -> Void)?
 
     public init(chunkSize: Int = DocumentRevisionHasher.defaultChunkSize) {
         self.chunkSize = max(1024, chunkSize)
+        self.beforeOpenRootForTesting = nil
+        self.afterDiscoveryForTesting = nil
         self.beforeOpenFileForTesting = nil
     }
 
     internal init(
         chunkSize: Int = DocumentRevisionHasher.defaultChunkSize,
-        beforeOpenFileForTesting: (@Sendable (String) -> Void)?
+        beforeOpenRootForTesting: (@Sendable () -> Void)? = nil,
+        afterDiscoveryForTesting: (@Sendable () -> Void)? = nil,
+        beforeOpenFileForTesting: (@Sendable (String) -> Void)? = nil
     ) {
         self.chunkSize = max(1024, chunkSize)
+        self.beforeOpenRootForTesting = beforeOpenRootForTesting
+        self.afterDiscoveryForTesting = afterDiscoveryForTesting
         self.beforeOpenFileForTesting = beforeOpenFileForTesting
     }
 
@@ -76,6 +84,8 @@ public struct LibrarySnapshotScanner: Sendable {
         }
 
         let chunkSize = self.chunkSize
+        let beforeOpenRootForTesting = self.beforeOpenRootForTesting
+        let afterDiscoveryForTesting = self.afterDiscoveryForTesting
         let beforeOpenFileForTesting = self.beforeOpenFileForTesting
         let worker = Task.detached(priority: .utility) { () -> Result<ScanData, LibraryScanError> in
             Self.performBlockingScan(
@@ -83,6 +93,8 @@ public struct LibrarySnapshotScanner: Sendable {
                 chunkSize: chunkSize,
                 previousCache: previousCache,
                 dirtyRelativePaths: dirtyRelativePaths,
+                beforeOpenRootForTesting: beforeOpenRootForTesting,
+                afterDiscoveryForTesting: afterDiscoveryForTesting,
                 beforeOpenFileForTesting: beforeOpenFileForTesting
             )
         }
@@ -99,6 +111,8 @@ public struct LibrarySnapshotScanner: Sendable {
         chunkSize: Int,
         previousCache: [DocumentID: CachedFileEntry],
         dirtyRelativePaths: Set<String>?,
+        beforeOpenRootForTesting: (@Sendable () -> Void)?,
+        afterDiscoveryForTesting: (@Sendable () -> Void)?,
         beforeOpenFileForTesting: (@Sendable (String) -> Void)?
     ) -> Result<ScanData, LibraryScanError> {
         if Task.isCancelled {
@@ -106,9 +120,23 @@ public struct LibrarySnapshotScanner: Sendable {
         }
 
         let canonicalRoot = LibraryFileSystem.canonicalDirectoryURL(for: library.rootURL)
-        let preRootIdentity = LibraryFileSystem.filesystemIdentity(of: canonicalRoot)
+        beforeOpenRootForTesting?()
 
-        // Reuse LibraryFileSystem.scanLibrary for root validation, exclusions, symlink skipping, and format filtering.
+        // Pin the canonical library root to an open directory descriptor BEFORE discovery using
+        // O_NOFOLLOW so the root cannot be swapped for a symlink and its (dev, ino) identity is
+        // held alive for the duration of the scan (preventing inode recycling and binding all
+        // subsequent openat(..., O_NOFOLLOW) traversals to the original directory).
+        let pinnedRoot: OpenedRootDirectory
+        switch openPinnedRootDirectory(at: canonicalRoot, reportedRootPath: library.rootPath) {
+        case .success(let opened):
+            pinnedRoot = opened
+        case .failure(let error):
+            return .failure(error)
+        }
+        let rootFD = pinnedRoot.fd
+        defer { _ = Darwin.close(rootFD) }
+
+        // Reuse LibraryFileSystem.scanLibrary for exclusions, symlink skipping, and format filtering.
         let discoveredItems: [DocumentItem]
         switch LibraryFileSystem.scanLibrary(library) {
         case .success(let items):
@@ -117,17 +145,18 @@ public struct LibrarySnapshotScanner: Sendable {
             return .failure(error)
         }
 
-        // Pin the canonical library root to an open directory descriptor so per-file traversal
-        // via openat(..., O_NOFOLLOW) never follows a symlink swapped at any path component.
-        let rootFD = Darwin.open(canonicalRoot.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
-        if rootFD < 0 {
-            let err = errno
-            if err == ENOENT || err == ENOTDIR {
-                return .failure(.folderUnavailable(library.rootPath))
-            }
-            return .failure(.unreadable(library.rootPath))
+        afterDiscoveryForTesting?()
+
+        // Confirm the root directory was not replaced, retargeted, or removed during discovery
+        // before opening or hashing any discovered items.
+        if case .failure(let error) = verifyRootIdentityUnchanged(
+            canonicalRoot: canonicalRoot,
+            libraryRootURL: library.rootURL,
+            expectedIdentity: pinnedRoot.identity,
+            reportedRootPath: library.rootPath
+        ) {
+            return .failure(error)
         }
-        defer { _ = Darwin.close(rootFD) }
 
         var documents: [DocumentID: DocumentSnapshot] = [:]
         var nextCache: [DocumentID: CachedFileEntry] = [:]
@@ -238,14 +267,15 @@ public struct LibrarySnapshotScanner: Sendable {
             return .failure(.cancelled)
         }
 
-        // Guard against the root disappearing or unmounting mid-scan so a partial/empty enumeration
-        // is never mistaken for mass deletion.
-        guard LibraryFileSystem.isDirectoryAvailable(canonicalRoot) else {
-            return .failure(.folderUnavailable(library.rootPath))
-        }
-        let postRootIdentity = LibraryFileSystem.filesystemIdentity(of: canonicalRoot)
-        if preRootIdentity != nil && postRootIdentity == nil {
-            return .failure(.folderUnavailable(library.rootPath))
+        // Guard against the root disappearing, unmounting, turning into a symlink, or being
+        // replaced by a different directory mid-scan before publishing any snapshot.
+        if case .failure(let error) = verifyRootIdentityUnchanged(
+            canonicalRoot: canonicalRoot,
+            libraryRootURL: library.rootURL,
+            expectedIdentity: pinnedRoot.identity,
+            reportedRootPath: library.rootPath
+        ) {
+            return .failure(error)
         }
 
         let snapshot = LibrarySnapshot(
@@ -258,9 +288,85 @@ public struct LibrarySnapshotScanner: Sendable {
             ScanData(
                 snapshot: snapshot,
                 cache: nextCache,
-                rootIdentity: postRootIdentity ?? preRootIdentity
+                rootIdentity: pinnedRoot.identity
             )
         )
+    }
+
+    private struct OpenedRootDirectory {
+        let fd: Int32
+        let identity: FilesystemIdentity
+    }
+
+    private static func openPinnedRootDirectory(
+        at canonicalRoot: URL,
+        reportedRootPath: String
+    ) -> Result<OpenedRootDirectory, LibraryScanError> {
+        let fd = Darwin.open(canonicalRoot.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        if fd < 0 {
+            let err = errno
+            if err == ENOENT || err == ELOOP {
+                return .failure(.folderUnavailable(reportedRootPath))
+            }
+            if err == ENOTDIR {
+                // On Darwin, open(..., O_DIRECTORY | O_NOFOLLOW) on a symlink can report ENOTDIR
+                // rather than ELOOP; classify a symlink (swapped or broken) as folderUnavailable.
+                var st = stat()
+                if Darwin.lstat(canonicalRoot.path, &st) == 0,
+                   (st.st_mode & S_IFMT) == S_IFLNK {
+                    return .failure(.folderUnavailable(reportedRootPath))
+                }
+                return .failure(.notADirectory(reportedRootPath))
+            }
+            return .failure(.unreadable(reportedRootPath))
+        }
+
+        var st = stat()
+        if Darwin.fstat(fd, &st) != 0 {
+            let err = errno
+            _ = Darwin.close(fd)
+            if err == ENOENT {
+                return .failure(.folderUnavailable(reportedRootPath))
+            }
+            return .failure(.unreadable(reportedRootPath))
+        }
+
+        guard (st.st_mode & S_IFMT) == S_IFDIR else {
+            _ = Darwin.close(fd)
+            return .failure(.notADirectory(reportedRootPath))
+        }
+
+        let identity = FilesystemIdentity(
+            systemNumber: UInt64(bitPattern: Int64(st.st_dev)),
+            fileNumber: UInt64(st.st_ino)
+        )
+        return .success(OpenedRootDirectory(fd: fd, identity: identity))
+    }
+
+    /// Re-opens `canonicalRoot` with `O_NOFOLLOW` and confirms both that `libraryRootURL` still
+    /// canonicalizes to `canonicalRoot` and that its on-disk `(dev, ino)` directory identity matches
+    /// `expectedIdentity`.
+    private static func verifyRootIdentityUnchanged(
+        canonicalRoot: URL,
+        libraryRootURL: URL,
+        expectedIdentity: FilesystemIdentity,
+        reportedRootPath: String
+    ) -> Result<Void, LibraryScanError> {
+        let currentCanonicalRoot = LibraryFileSystem.canonicalDirectoryURL(for: libraryRootURL)
+        guard currentCanonicalRoot.path == canonicalRoot.path else {
+            return .failure(.folderUnavailable(reportedRootPath))
+        }
+
+        switch openPinnedRootDirectory(at: canonicalRoot, reportedRootPath: reportedRootPath) {
+        case .failure(let error):
+            return .failure(error)
+        case .success(let reopened):
+            defer { _ = Darwin.close(reopened.fd) }
+            guard reopened.identity == expectedIdentity else {
+                return .failure(.folderUnavailable(reportedRootPath))
+            }
+            return .success(())
+        }
     }
 
     private struct RegularFileStat: Equatable {

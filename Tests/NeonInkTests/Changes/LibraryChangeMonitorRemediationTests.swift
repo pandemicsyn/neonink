@@ -708,4 +708,174 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
             XCTAssertEqual(nsError.code, Int(EINVAL))
         }
     }
+
+    // MARK: - Root Replacement & Canonicalized Root Coverage
+
+    func testScannerRejectsRootReplacedByDifferentDirectoryMidScanBeforePublishingSnapshot() async throws {
+        let workspace = try makeTempDirectory(prefix: "RootDirReplaced")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        // Case 1: Root with documents is swapped for a different readable directory while opening files.
+        let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
+        let movedAside = workspace.appendingPathComponent("LibMovedAside", isDirectory: true)
+        let replacementRoot = workspace.appendingPathComponent("Replacement", isDirectory: true)
+        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: replacementRoot, withIntermediateDirectories: true)
+
+        try writeUTF8("# Original Note\n", to: "Note.md", in: libRoot)
+        try writeUTF8("# Replacement Note\n", to: "Note.md", in: replacementRoot)
+
+        let library = LibraryRecord(displayName: "Lib", rootPath: libRoot.path)
+        let midFileScanner = LibrarySnapshotScanner(
+            chunkSize: 4096,
+            beforeOpenFileForTesting: { relativePath in
+                guard relativePath == "Note.md" else { return }
+                try? FileManager.default.moveItem(at: libRoot, to: movedAside)
+                try? FileManager.default.moveItem(at: replacementRoot, to: libRoot)
+            }
+        )
+
+        let midFileResult = await midFileScanner.scanSnapshot(for: library)
+        XCTAssertEqual(
+            midFileResult,
+            .failure(.folderUnavailable(library.rootPath)),
+            "Replacing library root with a different directory mid-scan must fail before publishing a snapshot"
+        )
+
+        // Case 2: Empty root replaced with a different directory right after discovery.
+        let emptyRoot = workspace.appendingPathComponent("EmptyLib", isDirectory: true)
+        let emptyMovedAside = workspace.appendingPathComponent("EmptyMovedAside", isDirectory: true)
+        let emptyReplacement = workspace.appendingPathComponent("EmptyReplacement", isDirectory: true)
+        try FileManager.default.createDirectory(at: emptyRoot, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: emptyReplacement, withIntermediateDirectories: true)
+        try writeUTF8("# Unexpected File\n", to: "Sneaky.md", in: emptyReplacement)
+
+        let emptyLibrary = LibraryRecord(displayName: "EmptyLib", rootPath: emptyRoot.path)
+        let afterDiscoveryScanner = LibrarySnapshotScanner(
+            chunkSize: 4096,
+            afterDiscoveryForTesting: {
+                try? FileManager.default.moveItem(at: emptyRoot, to: emptyMovedAside)
+                try? FileManager.default.moveItem(at: emptyReplacement, to: emptyRoot)
+            }
+        )
+
+        let afterDiscoveryResult = await afterDiscoveryScanner.scanSnapshot(for: emptyLibrary)
+        XCTAssertEqual(
+            afterDiscoveryResult,
+            .failure(.folderUnavailable(emptyLibrary.rootPath)),
+            "Replacing an empty library root after discovery must fail before publishing a snapshot"
+        )
+    }
+
+    func testScannerRejectsRootReplacedBySymlinkBeforeOpenAfterDiscoveryAndMidScan() async throws {
+        let workspace = try makeTempDirectory(prefix: "RootSymlinkSwap")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let outsideRoot = workspace.appendingPathComponent("OutsideSecret", isDirectory: true)
+        try FileManager.default.createDirectory(at: outsideRoot, withIntermediateDirectories: true)
+        try writeUTF8("OUTSIDE-ROOT-SECRET", to: "Note.md", in: outsideRoot)
+
+        enum SwapStage: String, CaseIterable {
+            case beforeOpenRoot
+            case afterDiscovery
+            case beforeOpenFile
+        }
+
+        for stage in SwapStage.allCases {
+            let libRoot = workspace.appendingPathComponent("Lib-\(stage.rawValue)", isDirectory: true)
+            let movedAside = workspace.appendingPathComponent("Aside-\(stage.rawValue)", isDirectory: true)
+            try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
+            try writeUTF8("# Safe Original\n", to: "Note.md", in: libRoot)
+
+            let swapToOutsideSymlink: @Sendable () -> Void = {
+                try? FileManager.default.moveItem(at: libRoot, to: movedAside)
+                try? FileManager.default.createSymbolicLink(at: libRoot, withDestinationURL: outsideRoot)
+            }
+
+            let scanner: LibrarySnapshotScanner
+            switch stage {
+            case .beforeOpenRoot:
+                scanner = LibrarySnapshotScanner(
+                    chunkSize: 4096,
+                    beforeOpenRootForTesting: swapToOutsideSymlink
+                )
+            case .afterDiscovery:
+                scanner = LibrarySnapshotScanner(
+                    chunkSize: 4096,
+                    afterDiscoveryForTesting: swapToOutsideSymlink
+                )
+            case .beforeOpenFile:
+                scanner = LibrarySnapshotScanner(
+                    chunkSize: 4096,
+                    beforeOpenFileForTesting: { relativePath in
+                        guard relativePath == "Note.md" else { return }
+                        swapToOutsideSymlink()
+                    }
+                )
+            }
+
+            let library = LibraryRecord(displayName: stage.rawValue, rootPath: libRoot.path)
+            let result = await scanner.scanSnapshot(for: library)
+            XCTAssertEqual(
+                result,
+                .failure(.folderUnavailable(library.rootPath)),
+                "Swapping library root to a symlink at stage \(stage.rawValue) must fail without publishing a snapshot"
+            )
+        }
+    }
+
+    func testScannerSupportsLegitimateCanonicalizedSymlinkedLibraryAndRejectsMidScanRetargeting() async throws {
+        let workspace = try makeTempDirectory(prefix: "CanonicalSymlinkRoot")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let realNotesA = workspace.appendingPathComponent("RealNotesA", isDirectory: true)
+        let realNotesB = workspace.appendingPathComponent("RealNotesB", isDirectory: true)
+        try FileManager.default.createDirectory(at: realNotesA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: realNotesB, withIntermediateDirectories: true)
+
+        try writeUTF8("# Guide A\n", to: "Guide.md", in: realNotesA)
+        try writeUTF8("# Nested A\n", to: "nested/Sub.md", in: realNotesA)
+        try writeUTF8("# Guide B\n", to: "Guide.md", in: realNotesB)
+
+        let symlinkRoot = workspace.appendingPathComponent("LinkToNotes", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: symlinkRoot, withDestinationURL: realNotesA)
+
+        let library = LibraryRecord(displayName: "LinkedNotes", rootPath: symlinkRoot.path)
+        let scanner = LibrarySnapshotScanner(chunkSize: 4096)
+
+        // Legitimate canonicalized symlinked library must scan cleanly.
+        let snapshot = try await scanner.scanSnapshot(for: library).get()
+        XCTAssertEqual(
+            snapshot.rootPath,
+            LibraryFileSystem.canonicalDirectoryURL(for: realNotesA).path
+        )
+        let guideID = DocumentID(libraryID: library.id, relativePath: "Guide.md")
+        let nestedID = DocumentID(libraryID: library.id, relativePath: "nested/Sub.md")
+        XCTAssertEqual(Set(snapshot.documents.keys), [guideID, nestedID])
+        XCTAssertEqual(
+            snapshot.documents[guideID]?.revision,
+            DocumentRevisionHasher.sha256Hex(data: Data("# Guide A\n".utf8))
+        )
+        XCTAssertEqual(
+            snapshot.documents[nestedID]?.revision,
+            DocumentRevisionHasher.sha256Hex(data: Data("# Nested A\n".utf8))
+        )
+
+        // Retargeting the symlinked library path mid-scan to a different directory must be rejected.
+        let retargetingScanner = LibrarySnapshotScanner(
+            chunkSize: 4096,
+            beforeOpenFileForTesting: { relativePath in
+                guard relativePath == "Guide.md" else { return }
+                try? FileManager.default.removeItem(at: symlinkRoot)
+                try? FileManager.default.createSymbolicLink(at: symlinkRoot, withDestinationURL: realNotesB)
+            }
+        )
+
+        let retargetedResult = await retargetingScanner.scanSnapshot(for: library)
+        XCTAssertEqual(
+            retargetedResult,
+            .failure(.folderUnavailable(library.rootPath)),
+            "Retargeting a symlinked library root mid-scan must fail before publishing a snapshot"
+        )
+    }
 }
