@@ -214,6 +214,11 @@ public final class AppStore {
 
     private var monitorEventsTask: Task<Void, Never>?
     private var monitoringReadyTask: Task<Void, Never>?
+    var restoreOnLaunchTask: Task<Void, Never>?
+    var refreshReviewInboxTask: Task<Void, Never>?
+    var lastMonitoringTask: Task<Void, Never>?
+    var lastRemoveLibraryTask: Task<Void, Never>?
+    var lastSearchSyncTask: Task<Void, Never>?
     var loadTask: Task<Void, Never>?
     var renderTask: Task<Void, Never>?
     var markReadTask: Task<Void, Never>?
@@ -316,7 +321,7 @@ public final class AppStore {
             scanningLibraryIDs.insert(lib.id)
         }
 
-        Task { [weak self] in
+        restoreOnLaunchTask = Task { [weak self] in
             guard let self else { return }
             if let reviewStoreErrorMessage = self.reviewStoreErrorMessage {
                 self.showBanner(reviewStoreErrorMessage, kind: .warning)
@@ -333,7 +338,17 @@ public final class AppStore {
                 self.searchState = .error("Search index could not be opened: \(error.localizedDescription)")
             }
             await monitoringReady.value
-            _ = await self.changeMonitor.startMonitoringLibraries(libsToMonitor, baselines: savedBaselines)
+            let activeLibraries = libsToMonitor.compactMap { self.library(for: $0.id) }
+            let activeBaselines = Dictionary(
+                uniqueKeysWithValues: activeLibraries.compactMap { lib in
+                    (self.libraryBaselines[lib.id] ?? savedBaselines[lib.id]).map { (lib.id, $0) }
+                }
+            )
+            guard !activeLibraries.isEmpty else { return }
+            _ = await self.changeMonitor.startMonitoringLibraries(activeLibraries, baselines: activeBaselines)
+            for lib in activeLibraries where self.library(for: lib.id) == nil {
+                await self.changeMonitor.stopMonitoring(libraryID: lib.id)
+            }
         }
 
         if let currentDocumentID,
@@ -581,7 +596,7 @@ public final class AppStore {
                     deferred.hasObservedStaleSnapshot = true
                     deferredReadReceipt = deferred
                     Task { [weak self] in
-                        guard let self else { return }
+                        guard let self, self.library(for: libraryID) != nil else { return }
                         _ = await self.changeMonitor.rescan(libraryID: libraryID, forceFullHash: false)
                     }
                 } else {
@@ -789,7 +804,7 @@ public final class AppStore {
         // Never cancel prior per-library work or drop events during rebuild:
         // `SearchIndexCoordinator` merges dirty paths and drains catch-up work automatically.
         let libraryID = library.id
-        _ = searchSession.enqueueSync(
+        lastSearchSyncTask = searchSession.enqueueSync(
             for: library,
             reconciliation: reconciliation,
             forceFullSync: forceFullSync,
@@ -849,15 +864,21 @@ public final class AppStore {
     public func refreshReviewInbox() {
         isRefreshingReviewInbox = true
         let monitoringReady = ensureMonitoringEventLoopStarted()
-        let libs = libraries
-        Task { [weak self] in
+        let libraryIDs = libraries.map(\.id)
+        refreshReviewInboxTask = Task { [weak self] in
             guard let self else { return }
             await monitoringReady.value
-            for lib in libs {
-                if await self.changeMonitor.isMonitoring(libraryID: lib.id) {
-                    _ = await self.changeMonitor.rescan(libraryID: lib.id, forceFullHash: true)
+            for libID in libraryIDs {
+                guard self.library(for: libID) != nil else { continue }
+                let isMonitored = await self.changeMonitor.isMonitoring(libraryID: libID)
+                guard let currentLib = self.library(for: libID) else { continue }
+                if isMonitored {
+                    _ = await self.changeMonitor.rescan(libraryID: currentLib.id, forceFullHash: true)
                 } else {
-                    _ = await self.changeMonitor.startMonitoring(lib, baseline: self.libraryBaselines[lib.id])
+                    _ = await self.changeMonitor.startMonitoring(currentLib, baseline: self.libraryBaselines[currentLib.id])
+                }
+                if self.library(for: libID) == nil {
+                    await self.changeMonitor.stopMonitoring(libraryID: libID)
                 }
             }
             await self.refreshReviewInboxFromStore()
@@ -1009,7 +1030,7 @@ public final class AppStore {
                         sourceText: sourceText,
                         rejectedStoreRevision: rejectedStoreRevision
                     )
-                    if !self.scanningLibraryIDs.contains(docID.libraryID) {
+                    if self.library(for: docID.libraryID) != nil && !self.scanningLibraryIDs.contains(docID.libraryID) {
                         _ = await self.changeMonitor.rescan(libraryID: docID.libraryID, forceFullHash: false)
                     }
                     await self.refreshReviewInboxFromStore()
@@ -1050,7 +1071,9 @@ public final class AppStore {
             break
         case .rejected(.staleRevision(let docID, _, _)):
             showBanner("“\(documentTitle)” changed on disk before it could be \(actionVerb).", kind: .warning)
-            _ = await changeMonitor.rescan(libraryID: docID.libraryID, forceFullHash: false)
+            if library(for: docID.libraryID) != nil {
+                _ = await changeMonitor.rescan(libraryID: docID.libraryID, forceFullHash: false)
+            }
         case .rejected(.documentUnavailable):
             showBanner("“\(documentTitle)” is currently unavailable.", kind: .warning)
         case .rejected(.unknownDocument):
@@ -1106,10 +1129,14 @@ public final class AppStore {
 
         let monitoringReady = ensureMonitoringEventLoopStarted()
         scanningLibraryIDs.insert(id)
-        Task { [weak self] in
+        lastMonitoringTask = Task { [weak self] in
             guard let self else { return }
             await monitoringReady.value
-            _ = await self.changeMonitor.updateLibrary(updatedLibrary)
+            guard let currentLib = self.library(for: id) else { return }
+            _ = await self.changeMonitor.updateLibrary(currentLib)
+            if self.library(for: id) == nil {
+                await self.changeMonitor.stopMonitoring(libraryID: id)
+            }
         }
         showBanner("Updated exclusions for “\(updatedLibrary.displayName)” and rescanning.", kind: .info)
     }
@@ -1192,10 +1219,14 @@ public final class AppStore {
 
         let monitoringReady = ensureMonitoringEventLoopStarted()
         scanningLibraryIDs.insert(record.id)
-        Task { [weak self] in
+        lastMonitoringTask = Task { [weak self] in
             guard let self else { return }
             await monitoringReady.value
-            _ = await self.changeMonitor.startMonitoring(record, baseline: nil)
+            guard let currentLib = self.library(for: record.id) else { return }
+            _ = await self.changeMonitor.startMonitoring(currentLib, baseline: nil)
+            if self.library(for: record.id) == nil {
+                await self.changeMonitor.stopMonitoring(libraryID: record.id)
+            }
         }
         return record
     }
@@ -1232,10 +1263,18 @@ public final class AppStore {
 
         let monitoringReady = ensureMonitoringEventLoopStarted()
         scanningLibraryIDs.insert(id)
-        Task { [weak self] in
+        lastMonitoringTask = Task { [weak self] in
             guard let self else { return }
             await monitoringReady.value
-            let result = await self.changeMonitor.reconnectLibrary(updatedLibrary, baseline: savedBaseline)
+            guard let currentLib = self.library(for: id) else { return }
+            let result = await self.changeMonitor.reconnectLibrary(
+                currentLib,
+                baseline: self.libraryBaselines[id] ?? savedBaseline
+            )
+            guard self.library(for: id) != nil else {
+                await self.changeMonitor.stopMonitoring(libraryID: id)
+                return
+            }
             if case .success = result,
                let current = self.currentDocumentID,
                current.libraryID == id,
@@ -1278,6 +1317,7 @@ public final class AppStore {
         libraryBaselines[id] = nil
         offlineLibraryIDs.remove(id)
         scanningLibraryIDs.remove(id)
+        pendingFullSearchResyncLibraryIDs.remove(id)
         backHistory.removeAll { $0.documentID.libraryID == id }
         forwardHistory.removeAll { $0.documentID.libraryID == id }
 
@@ -1287,12 +1327,18 @@ public final class AppStore {
         if selectedSidebar.libraryID == id {
             selectedSidebar = .allLibraries
         }
+        if searchScope == .library(id) {
+            searchScope = .allLibraries
+        }
+        if reviewInboxScope == .library(id) {
+            reviewInboxScope = .allLibraries
+        }
         if currentDocumentID?.libraryID == id {
             clearActiveDocument()
         }
         saveImmediately()
 
-        Task { [weak self] in
+        lastRemoveLibraryTask = Task { [weak self] in
             guard let self else { return }
             await self.changeMonitor.stopMonitoring(libraryID: id)
             try? await self.searchCoordinator.removeLibrary(id)
@@ -1321,18 +1367,28 @@ public final class AppStore {
     }
 
     public func scanLibrary(id: UUID, openRestoredDocumentIfCurrent: Bool = false) {
-        guard let lib = library(for: id) else { return }
+        guard library(for: id) != nil else { return }
         let monitoringReady = ensureMonitoringEventLoopStarted()
         scanningLibraryIDs.insert(id)
         let savedBaseline = libraryBaselines[id]
-        Task { [weak self] in
+        lastMonitoringTask = Task { [weak self] in
             guard let self else { return }
             await monitoringReady.value
+            guard self.library(for: id) != nil else { return }
+            let isMonitored = await self.changeMonitor.isMonitoring(libraryID: id)
+            guard let currentLib = self.library(for: id) else { return }
             let result: Result<LibraryScanOutcome, LibraryScanError>
-            if await self.changeMonitor.isMonitoring(libraryID: id) {
-                result = await self.changeMonitor.rescan(libraryID: id, forceFullHash: true)
+            if isMonitored {
+                result = await self.changeMonitor.rescan(libraryID: currentLib.id, forceFullHash: true)
             } else {
-                result = await self.changeMonitor.startMonitoring(lib, baseline: savedBaseline)
+                result = await self.changeMonitor.startMonitoring(
+                    currentLib,
+                    baseline: self.libraryBaselines[currentLib.id] ?? savedBaseline
+                )
+            }
+            guard self.library(for: id) != nil else {
+                await self.changeMonitor.stopMonitoring(libraryID: id)
+                return
             }
             if case .success = result,
                openRestoredDocumentIfCurrent,
@@ -1847,7 +1903,7 @@ public final class AppStore {
                         sourceText: receipt.sourceText,
                         rejectedStoreRevision: rejectedStoreRevision
                     )
-                    if !self.scanningLibraryIDs.contains(docID.libraryID) {
+                    if self.library(for: docID.libraryID) != nil && !self.scanningLibraryIDs.contains(docID.libraryID) {
                         _ = await self.changeMonitor.rescan(libraryID: docID.libraryID, forceFullHash: false)
                     }
                     await self.refreshReviewInboxFromStore()

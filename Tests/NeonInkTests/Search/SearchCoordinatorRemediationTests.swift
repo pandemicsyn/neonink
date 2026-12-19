@@ -876,6 +876,112 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
         let hits = try await coordinator.searchWithSnippets("latesummaryrebuildtoken", in: [libA, libB])
         XCTAssertEqual(Set(hits.map(\.result.libraryID)), [libA.id, libB.id])
     }
+
+    // MARK: - 10. Queued Search Sync After RemoveLibrary Respects Tombstone
+
+    @MainActor
+    func testLateEnqueueSyncAfterRemoveLibraryRespectsTombstoneAndWritesNoRows() async throws {
+        let workspace = try makeTempDirectory(prefix: "SearchTombstoneLateSync")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let rootA = workspace.appendingPathComponent("Alpha", isDirectory: true)
+        let rootB = workspace.appendingPathComponent("Beta", isDirectory: true)
+        let dbURL = workspace.appendingPathComponent("AppSupport/search.sqlite", isDirectory: false)
+        try FileManager.default.createDirectory(at: rootA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: rootB, withIntermediateDirectories: true)
+
+        _ = try writeUTF8("# Alpha\n\nSurvivor tombstonesurvivortoken content.\n", to: "alpha.md", in: rootA)
+        _ = try writeUTF8("# Beta Hub\n\nRemoved tombstonedbetatoken linking to [Target](target.md).\n", to: "hub.md", in: rootB)
+        _ = try writeUTF8("# Beta Target\n\nTarget content.\n", to: "target.md", in: rootB)
+
+        let libA = LibraryRecord(displayName: "Alpha", rootPath: rootA.path)
+        let libB = LibraryRecord(displayName: "Beta", rootPath: rootB.path)
+        let betaHubID = DocumentID(libraryID: libB.id, relativePath: "hub.md")
+
+        let coordinator = SearchIndexCoordinator(databaseURL: dbURL)
+        let session = SearchSessionController(coordinator: coordinator)
+
+        // Initial sync indexes both libraries.
+        try await coordinator.enqueueSync(for: libA, reconciliation: nil, forceFullSync: true)
+        try await coordinator.enqueueSync(for: libB, reconciliation: nil, forceFullSync: true)
+
+        let initialCount = try await SearchIndex(databaseURL: dbURL).documentCount()
+        XCTAssertEqual(initialCount, 3)
+
+        // Remove libB -> records tombstone and removes libB rows from search.sqlite.
+        try await coordinator.removeLibrary(libB.id)
+
+        // Late full and incremental enqueueSync calls directly on coordinator must be dropped.
+        try await coordinator.enqueueSync(for: libB, reconciliation: nil, forceFullSync: true)
+        try await coordinator.enqueueSync(
+            for: libB,
+            reconciliation: LibraryReconciliation(libraryID: libB.id, added: [betaHubID]),
+            forceFullSync: false
+        )
+
+        // Simulate an already-started SearchSessionController.enqueueSync that passed `isLibraryPresent()`
+        // right before removal and hops onto SearchIndexCoordinator after `removeLibrary(libB.id)`.
+        var isLibBPresentCalls = 0
+        var onSyncedCalled = false
+        let lateSessionSync = session.enqueueSync(
+            for: libB,
+            reconciliation: nil,
+            forceFullSync: true,
+            isLibraryPresent: {
+                isLibBPresentCalls += 1
+                // True before hopping onto coordinator, false when returning to MainActor after removal.
+                return isLibBPresentCalls == 1
+            },
+            onSynced: {
+                onSyncedCalled = true
+            },
+            onCorruption: {}
+        )
+        await lateSessionSync.value
+
+        XCTAssertEqual(isLibBPresentCalls, 2)
+        XCTAssertFalse(onSyncedCalled)
+
+        // Also verify a late enqueueSync arriving during an active rebuild after removal stays tombstoned.
+        let injectedAfterRemoval = LockedOnce()
+        await coordinator.setHooks(onRebuildDidScanDisk: {
+            guard injectedAfterRemoval.take() else { return }
+            try? await coordinator.enqueueSync(for: libB, reconciliation: nil, forceFullSync: true)
+        })
+        let summary = try await coordinator.rebuild(libraries: [libA])
+        XCTAssertEqual(summary.totalIndexedDocuments, 1)
+
+        let pendingAll = await coordinator.hasPendingWork()
+        let pendingB = await coordinator.hasPendingWork(for: libB.id)
+        XCTAssertFalse(pendingAll)
+        XCTAssertFalse(pendingB)
+
+        // Verify search.sqlite has zero rows and zero backlinks for removed libB.
+        let removedHits = try await coordinator.searchWithSnippets("tombstonedbetatoken", in: [libA, libB])
+        XCTAssertTrue(removedHits.isEmpty, "Removed library must never be re-indexed by late enqueueSync.")
+        let removedBacklinks = try await coordinator.backlinks(
+            libraryID: libB.id,
+            relativePath: "target.md",
+            in: [libA, libB]
+        )
+        XCTAssertTrue(removedBacklinks.isEmpty)
+
+        // Verify surviving libA continues to sync and update normally.
+        _ = try writeUTF8("# Alpha\n\nUpdated alphasyncafterremovaltoken content.\n", to: "alpha.md", in: rootA)
+        try await coordinator.enqueueSync(
+            for: libA,
+            reconciliation: LibraryReconciliation(
+                libraryID: libA.id,
+                modified: [DocumentID(libraryID: libA.id, relativePath: "alpha.md")]
+            ),
+            forceFullSync: false
+        )
+        let updatedAlphaHits = try await coordinator.searchWithSnippets("alphasyncafterremovaltoken", in: [libA])
+        XCTAssertEqual(updatedAlphaHits.map(\.result.libraryID), [libA.id])
+
+        let finalSQLiteCount = try await SearchIndex(databaseURL: dbURL).documentCount()
+        XCTAssertEqual(finalSQLiteCount, 1, "search.sqlite must contain only surviving library rows.")
+    }
 }
 
 // MARK: - Deterministic Concurrency Primitives for Tests

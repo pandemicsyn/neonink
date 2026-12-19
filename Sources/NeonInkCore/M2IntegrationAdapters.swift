@@ -528,7 +528,7 @@ public actor SearchIndexCoordinator {
         reconciliation: LibraryReconciliation?,
         forceFullSync: Bool
     ) async throws {
-        removedLibraryIDs.remove(library.id)
+        guard !removedLibraryIDs.contains(library.id) else { return }
 
         let incomingPaths: Set<String>
         let needsFull: Bool
