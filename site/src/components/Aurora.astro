@@ -1,0 +1,159 @@
+<div class="sky" aria-hidden="true">
+	<canvas width="1400" height="480"></canvas>
+</div>
+<button type="button" hidden aria-label="Pause aurora" title="Pause aurora">
+	<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+		<path d="M4 2h3v12H4zM10 2h3v12h-3z" />
+	</svg>
+</button>
+
+<script>
+	import fragment from '../scripts/aurora.frag?raw';
+
+	// A single full-screen triangle needs no geometry buffers or scene graph.
+	function renderer(canvas: HTMLCanvasElement) {
+		const gl = canvas.getContext('webgl2', { antialias: false, depth: false, powerPreference: 'low-power' });
+		if (!gl) return;
+		const program = gl.createProgram();
+		if (!program) return;
+		function attach(type: number, source: string) {
+			const shader = gl!.createShader(type);
+			if (!shader) return;
+			gl!.shaderSource(shader, source);
+			gl!.compileShader(shader);
+			gl!.attachShader(program!, shader);
+			gl!.deleteShader(shader);
+		}
+		attach(gl.VERTEX_SHADER, `#version 300 es
+			out vec2 uv;
+			void main() {
+				uv = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
+				gl_Position = vec4(uv * 2. - 1., 0., 1.);
+			}`);
+		attach(gl.FRAGMENT_SHADER, fragment);
+		gl.linkProgram(program);
+		if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+			gl.deleteProgram(program);
+			return;
+		}
+		gl.useProgram(program);
+		const time = gl.getUniformLocation(program, 'seconds');
+		return (seconds: number) => {
+			gl.uniform1f(time, seconds);
+			gl.drawArrays(gl.TRIANGLES, 0, 3);
+		};
+	}
+
+	const sky = document.querySelector<HTMLElement>('.sky')!;
+	const canvas = sky.querySelector('canvas')!;
+	const toggle = sky.nextElementSibling as HTMLButtonElement;
+	const motion = matchMedia('(prefers-reduced-motion: reduce)');
+	let draw: ReturnType<typeof renderer>;
+	let visible = false;
+	let paused = false;
+	let frame = 0;
+	let elapsed = 0;
+	let last = 0;
+
+	function animate(now: number) {
+		if (now - last >= 1000 / 30 - 1) {
+			elapsed += Math.min(now - last, 80) / 1000;
+			last = now;
+			draw?.(elapsed);
+		}
+		frame = requestAnimationFrame(animate);
+	}
+
+	function update() {
+		cancelAnimationFrame(frame);
+		toggle.hidden = motion.matches || !draw;
+		if (motion.matches || !visible || document.hidden || paused || document.querySelector('dialog[open]')) return;
+		draw ??= renderer(canvas);
+		if (!draw) return;
+		draw(elapsed);
+		sky.classList.add('active');
+		toggle.hidden = false;
+		last = performance.now();
+		frame = requestAnimationFrame(animate);
+	}
+
+	toggle.addEventListener('click', () => {
+		paused = !paused;
+		toggle.title = paused ? 'Play aurora' : 'Pause aurora';
+		toggle.setAttribute('aria-label', toggle.title);
+		toggle.querySelector('path')!.setAttribute('d', paused ? 'M4 2l10 6-10 6z' : 'M4 2h3v12H4zM10 2h3v12h-3z');
+		update();
+	});
+	new IntersectionObserver(([entry]) => {
+		visible = entry.isIntersecting;
+		update();
+	}).observe(sky);
+	motion.addEventListener('change', update);
+	document.addEventListener('visibilitychange', update);
+	document.querySelector('dialog')?.addEventListener('toggle', update);
+	canvas.addEventListener('webglcontextlost', (event) => {
+		event.preventDefault();
+		cancelAnimationFrame(frame);
+		draw = undefined;
+		sky.classList.remove('active');
+		toggle.hidden = true;
+	});
+	canvas.addEventListener('webglcontextrestored', update);
+</script>
+
+<style>
+	.sky {
+		position: absolute;
+		z-index: -1;
+		inset: 0 0 auto;
+		height: clamp(22rem, 42vw, 48rem);
+		transform: translateY(-38%);
+		background: url('../assets/aurora.png') center / 100% 100% no-repeat;
+		mask-image: linear-gradient(transparent, black 43% 70%, transparent),
+			linear-gradient(90deg, black, transparent 37% 63%, black);
+		mask-composite: intersect;
+		pointer-events: none;
+	}
+
+	:global(:root[data-theme='light']) .sky {
+		filter: invert(1) hue-rotate(180deg);
+	}
+
+	canvas {
+		display: block;
+		width: 100%;
+		height: 100%;
+		visibility: hidden;
+	}
+
+	.active canvas { visibility: visible; }
+	.active::after {
+		content: '';
+		position: absolute;
+		inset: 0;
+		background: url('../assets/ridge.png') center / 100% 100% no-repeat;
+	}
+
+	button {
+		position: absolute;
+		top: 0.75rem;
+		right: 1rem;
+		border: 1px solid var(--ni-hairline);
+		border-radius: 50%;
+		width: 2rem;
+		height: 2rem;
+		background: color-mix(in srgb, var(--ni-window-background) 85%, transparent);
+		color: var(--ni-text);
+		cursor: pointer;
+	}
+	button:hover { background: var(--ni-window-background); }
+	svg { display: block; margin: auto; }
+
+	@media (max-width: 40rem) {
+		.sky {
+			height: 15rem;
+			transform: translateY(-5%);
+			mask-image: linear-gradient(transparent, black 45% 70%, transparent);
+		}
+	}
+</style>
