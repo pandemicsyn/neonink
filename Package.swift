@@ -6,7 +6,8 @@ let package = Package(
     platforms: [.macOS(.v26)],
     products: [
         .library(name: "NeonInkCore", targets: ["NeonInkCore"]),
-        .executable(name: "NeonInk", targets: ["NeonInk"])
+        .executable(name: "NeonInk", targets: ["NeonInk"]),
+        .executable(name: "neonink-mcp", targets: ["neonink-mcp"])
     ],
     dependencies: [
         .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.11.0"),
@@ -30,6 +31,12 @@ let package = Package(
                 .product(name: "MarkdownKit", package: "MarkdownKit")
             ],
             resources: [.copy("AppIcons")]
+        ),
+        .executableTarget(
+            name: "neonink-mcp",
+            dependencies: [
+                "NeonInkCore"
+            ]
         ),
         .testTarget(
             name: "NeonInkTests",

@@ -38,6 +38,7 @@ def check_source(commit, tag):
 def build_app(stage, version, commit, identity):
     flags = ["-c", "release", "--disable-automatic-resolution"]
     run("swift", "build", *flags, "--product", "NeonInk")
+    run("swift", "build", *flags, "--product", "neonink-mcp")
     binary_dir = Path(read("swift", "build", *flags, "--show-bin-path"))
     app = stage / "Neon Ink.app"
     contents = app / "Contents"
@@ -45,6 +46,8 @@ def build_app(stage, version, commit, identity):
     resources.mkdir(parents=True)
     (contents / "MacOS").mkdir()
     shutil.copy2(binary_dir / "NeonInk", contents / "MacOS/NeonInk")
+    mcp_executable = contents / "MacOS/neonink-mcp"
+    shutil.copy2(binary_dir / "neonink-mcp", mcp_executable)
     for bundle in ("MarkdownKit_MarkdownKit.bundle", "MathJaxSwift_MathJaxSwift.bundle"):
         shutil.copytree(binary_dir / bundle, resources / bundle)
     icons = ROOT / "Sources/NeonInk/AppIcons"
@@ -78,7 +81,7 @@ def build_app(stage, version, commit, identity):
     (contents / "Info.plist").write_bytes(plistlib.dumps(info))
     options = ["--options", "runtime", "--timestamp"] if identity != "-" else []
     helpers = framework / "Versions/Current"
-    for target in (helpers / "Autoupdate", helpers / "Updater.app", framework, app):
+    for target in (helpers / "Autoupdate", helpers / "Updater.app", framework, mcp_executable, app):
         run("codesign", "--force", "--sign", identity, *options, target)
     run("codesign", "--verify", "--strict", "--deep", app)
     (stage / "Applications").symlink_to("/Applications")
