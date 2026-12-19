@@ -351,6 +351,120 @@ final class MCPReviewQueueTests: XCTestCase {
         XCTAssertEqual(MCPReviewQueue.validateOnDisk(missingReq, in: missingLib), .libraryUnavailable)
     }
 
+    func testValidateOnDiskMarksCaseOnlyRenamesAsStaleAndPreservesExactCaseUnicodeParity() throws {
+        let workspace = try makeTempDirectory(prefix: "MCPQueueCaseRenameValidation")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
+        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
+
+        let planText = "# Migration Plan\n\nSame bytes across case-only rename.\n"
+        let leafText = "# Leaf Note\n\nSame bytes.\n"
+        let dirText = "# Dir Item\n\nSame bytes.\n"
+        let unicodeText = "# Cafe Notes\n\nNFC vs NFD.\n"
+
+        _ = try writeUTF8(planText, to: "plans/migration.md", in: libRoot)
+        _ = try writeUTF8(leafText, to: "docs/note.md", in: libRoot)
+        _ = try writeUTF8(dirText, to: "sub/item.md", in: libRoot)
+        _ = try writeUTF8(unicodeText, to: "Unicode/Cafe\u{0301}.md", in: libRoot)
+
+        let planRev = sha256(planText)
+        let leafRev = sha256(leafText)
+        let dirRev = sha256(dirText)
+        let unicodeRev = sha256(unicodeText)
+
+        let library = LibraryRecord(displayName: "CaseRenameLib", rootPath: libRoot.path)
+        let pinnedRootBefore = try MCPFileAccess.openPinnedRoot(for: library)
+        let caseSensitive = pinnedRootBefore.isCaseSensitiveVolume
+        pinnedRootBefore.close()
+
+        let oldPlanReq = MCPReviewRequest(libraryID: library.id, path: "plans/migration.md", revision: planRev)
+        let oldLeafReq = MCPReviewRequest(libraryID: library.id, path: "docs/note.md", revision: leafRev)
+        let oldDirReq = MCPReviewRequest(libraryID: library.id, path: "sub/item.md", revision: dirRev)
+
+        XCTAssertEqual(MCPReviewQueue.validateOnDisk(oldPlanReq, in: library), .matchesCurrentDisk)
+        XCTAssertEqual(MCPReviewQueue.validateOnDisk(oldLeafReq, in: library), .matchesCurrentDisk)
+        XCTAssertEqual(MCPReviewQueue.validateOnDisk(oldDirReq, in: library), .matchesCurrentDisk)
+
+        // Perform case-only renames (both directory + leaf, leaf-only, and directory-only) without changing bytes.
+        let fm = FileManager.default
+        try fm.moveItem(
+            at: libRoot.appendingPathComponent("plans", isDirectory: true),
+            to: libRoot.appendingPathComponent("Plans", isDirectory: true)
+        )
+        try fm.moveItem(
+            at: libRoot.appendingPathComponent("Plans/migration.md"),
+            to: libRoot.appendingPathComponent("Plans/Migration.md")
+        )
+        try fm.moveItem(
+            at: libRoot.appendingPathComponent("docs/note.md"),
+            to: libRoot.appendingPathComponent("docs/Note.md")
+        )
+        try fm.moveItem(
+            at: libRoot.appendingPathComponent("sub", isDirectory: true),
+            to: libRoot.appendingPathComponent("Sub", isDirectory: true)
+        )
+
+        // Verify companion helper reports both revision and canonical on-disk path.
+        let pinnedRootAfter = try MCPFileAccess.openPinnedRoot(for: library)
+        defer { pinnedRootAfter.close() }
+        if !caseSensitive {
+            let hashed = try MCPFileAccess.hashFileWithCanonicalPathUnderPinnedRoot(
+                pinnedRoot: pinnedRootAfter,
+                library: library,
+                path: "plans/migration.md"
+            )
+            XCTAssertEqual(hashed.revision, planRev)
+            XCTAssertEqual(hashed.canonicalPath, "Plans/Migration.md")
+
+            let hashedDir = try MCPFileAccess.hashFileWithCanonicalPathUnderPinnedRoot(
+                pinnedRoot: pinnedRootAfter,
+                library: library,
+                path: "sub/item.md"
+            )
+            XCTAssertEqual(hashedDir.revision, dirRev)
+            XCTAssertEqual(hashedDir.canonicalPath, "Sub/item.md")
+        }
+
+        // Old-casing requests must validate as `.stale` (carrying actual disk revision on case-insensitive APFS).
+        let expectedStalePlan: MCPReviewDiskValidation = caseSensitive
+            ? .stale(currentDiskRevision: nil)
+            : .stale(currentDiskRevision: planRev)
+        let expectedStaleLeaf: MCPReviewDiskValidation = caseSensitive
+            ? .stale(currentDiskRevision: nil)
+            : .stale(currentDiskRevision: leafRev)
+        let expectedStaleDir: MCPReviewDiskValidation = caseSensitive
+            ? .stale(currentDiskRevision: nil)
+            : .stale(currentDiskRevision: dirRev)
+
+        XCTAssertEqual(MCPReviewQueue.validateOnDisk(oldPlanReq, in: library), expectedStalePlan)
+        XCTAssertEqual(MCPReviewQueue.validateOnDisk(oldLeafReq, in: library), expectedStaleLeaf)
+        XCTAssertEqual(MCPReviewQueue.validateOnDisk(oldDirReq, in: library), expectedStaleDir)
+
+        // Requests using the current canonical casing still validate as `.matchesCurrentDisk`.
+        let newPlanReq = MCPReviewRequest(libraryID: library.id, path: "Plans/Migration.md", revision: planRev)
+        let newLeafReq = MCPReviewRequest(libraryID: library.id, path: "docs/Note.md", revision: leafRev)
+        let newDirReq = MCPReviewRequest(libraryID: library.id, path: "Sub/item.md", revision: dirRev)
+        XCTAssertEqual(MCPReviewQueue.validateOnDisk(newPlanReq, in: library), .matchesCurrentDisk)
+        XCTAssertEqual(MCPReviewQueue.validateOnDisk(newLeafReq, in: library), .matchesCurrentDisk)
+        XCTAssertEqual(MCPReviewQueue.validateOnDisk(newDirReq, in: library), .matchesCurrentDisk)
+
+        // Exact-case Unicode NFC/NFD parity matches; wrong-case Unicode variant is stale.
+        let nfcReq = MCPReviewRequest(libraryID: library.id, path: "Unicode/Caf\u{00E9}.md", revision: unicodeRev)
+        let nfdReq = MCPReviewRequest(libraryID: library.id, path: "Unicode/Cafe\u{0301}.md", revision: unicodeRev)
+        let wrongCaseUnicodeReq = MCPReviewRequest(
+            libraryID: library.id,
+            path: "unicode/cafe\u{0301}.md",
+            revision: unicodeRev
+        )
+        XCTAssertEqual(MCPReviewQueue.validateOnDisk(nfcReq, in: library), .matchesCurrentDisk)
+        XCTAssertEqual(MCPReviewQueue.validateOnDisk(nfdReq, in: library), .matchesCurrentDisk)
+        XCTAssertEqual(
+            MCPReviewQueue.validateOnDisk(wrongCaseUnicodeReq, in: library),
+            caseSensitive ? .stale(currentDiskRevision: nil) : .stale(currentDiskRevision: unicodeRev)
+        )
+    }
+
     func testValidateOnDiskRejectsSymlinkLibraryRootsAndCaseAliasedExclusions() throws {
         let workspace = try makeTempDirectory(prefix: "MCPQueueSymlinkAndCaseExclusions")
         defer { try? FileManager.default.removeItem(at: workspace) }

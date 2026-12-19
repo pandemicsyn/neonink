@@ -280,7 +280,8 @@ public struct MCPReviewQueue: Sendable {
 
     /// Validates that `request` still matches the live regular Markdown or HTML file on disk inside
     /// `library`, reusing `MCPFileAccess`'s pinned root opening (rejecting swapped leaf/ancestor
-    /// symlinks), `F_GETPATH` containment checks, and volume-aware case-insensitive exclusions.
+    /// symlinks), `F_GETPATH` containment checks, canonical on-disk path casing verification, and
+    /// volume-aware case-insensitive exclusions.
     public static func validateOnDisk(
         _ request: MCPReviewRequest,
         in library: LibraryRecord
@@ -303,11 +304,14 @@ public struct MCPReviewQueue: Sendable {
         }
 
         do {
-            let actualRevision = try MCPFileAccess.hashFileUnderPinnedRoot(
+            let (actualRevision, canonicalPath) = try MCPFileAccess.hashFileWithCanonicalPathUnderPinnedRoot(
                 pinnedRoot: pinnedRoot,
                 library: library,
                 path: request.path
             )
+            guard canonicalPath == request.path.precomposedStringWithCanonicalMapping else {
+                return .stale(currentDiskRevision: actualRevision)
+            }
             if actualRevision == request.revision {
                 return .matchesCurrentDisk
             }

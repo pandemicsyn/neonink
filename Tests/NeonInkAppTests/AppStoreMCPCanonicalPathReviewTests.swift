@@ -1,6 +1,6 @@
 import Foundation
 @testable import NeonInk
-import NeonInkCore
+@testable import NeonInkCore
 import XCTest
 
 @MainActor
@@ -282,5 +282,193 @@ final class AppStoreMCPCanonicalPathReviewTests: XCTestCase {
         await store.drainMCPReviewQueue()
         XCTAssertTrue(store.reviewInboxEntries.isEmpty)
         XCTAssertTrue(try queue.pendingRequests().isEmpty)
+    }
+
+    // MARK: - Case-Only Rename Cleanup & Zero Repeated Rescans Across Restarts
+
+    func testCaseOnlyRenameBeforeLaunchClearsPendingQueueWithZeroRepeatedRescansAcrossRestarts() async throws {
+        let workspace = try makeTempDirectory(prefix: "MCPCaseRenameCleanup")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
+        let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
+        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: appSupport, withIntermediateDirectories: true)
+
+        let planText = "# Migration Plan\n\nRollout details unchanged across case-only rename.\n"
+        _ = try writeUTF8(planText, to: "plans/migration.md", in: libRoot)
+        let planRev = sha256(planText)
+
+        let library = LibraryRecord(displayName: "Project", rootPath: libRoot.path)
+        let caseSensitive = isCaseSensitiveVolume(at: libRoot)
+
+        let stateURL = appSupport.appendingPathComponent("state.json")
+        let persistence = PersistenceStore(fileURL: stateURL)
+        try persistence.save(
+            AppStateSnapshot(
+                libraries: [library],
+                selectedSidebar: .library(library.id),
+                currentDocument: nil,
+                appearance: .default,
+                libraryBaselines: [:]
+            )
+        )
+
+        // 1. While Neon Ink is closed, queue a review request for `plans/migration.md` at revision R1.
+        let closedAppQueue = MCPReviewQueue(stateURL: stateURL)
+        XCTAssertTrue(try closedAppQueue.submit(library: library, path: "plans/migration.md", revision: planRev))
+        let pendingFilesBeforeLaunch = try FileManager.default
+            .contentsOfDirectory(atPath: closedAppQueue.pendingDirectoryURL.path)
+            .filter { $0.hasSuffix(".json") }
+        XCTAssertEqual(pendingFilesBeforeLaunch.count, 1)
+
+        // 2. Perform a case-only rename (`plans/migration.md` -> `Plans/Migration.md`) with identical bytes.
+        let fm = FileManager.default
+        try fm.moveItem(
+            at: libRoot.appendingPathComponent("plans", isDirectory: true),
+            to: libRoot.appendingPathComponent("Plans", isDirectory: true)
+        )
+        try fm.moveItem(
+            at: libRoot.appendingPathComponent("Plans/migration.md", isDirectory: false),
+            to: libRoot.appendingPathComponent("Plans/Migration.md", isDirectory: false)
+        )
+
+        let outdatedRequest = try XCTUnwrap(try closedAppQueue.pendingRequests(forLibraryID: library.id).first)
+        XCTAssertEqual(
+            MCPReviewQueue.validateOnDisk(outdatedRequest, in: library),
+            caseSensitive ? .stale(currentDiskRevision: nil) : .stale(currentDiskRevision: planRev)
+        )
+
+        // 3. First launch: baseline indexes `Plans/Migration.md`, drain marks old path stale, clears `pending/`,
+        //    leaves `acknowledged/` unpoisoned, and triggers zero catch-up rescans.
+        let firstLaunchScans = CanonicalPathScanCounter()
+        let firstScanner = LibrarySnapshotScanner(
+            beforeOpenRootForTesting: {
+                firstLaunchScans.increment()
+            }
+        )
+        let firstReviewStore = try ReviewInboxStore(storageDirectoryURL: persistence.reviewStorageDirectoryURL)
+        let firstStore = AppStore(
+            persistence: persistence,
+            changeMonitor: LibraryChangeMonitor(scanner: firstScanner),
+            reviewInboxStore: firstReviewStore,
+            autoLaunchRestore: false
+        )
+
+        firstStore.restoreOnLaunch()
+        await firstStore.restoreOnLaunchTask?.value
+        let firstBaselined = await waitUntil {
+            firstStore.reviewBaselineEstablished && firstStore.documentsByLibrary[library.id]?.isEmpty == false
+        }
+        XCTAssertTrue(firstBaselined)
+        XCTAssertEqual(firstStore.documentsByLibrary[library.id]?.map(\.relativePath), ["Plans/Migration.md"])
+
+        await firstStore.drainMCPReviewQueue()
+        try? await Task.sleep(for: .milliseconds(50))
+
+        let pendingFilesAfterFirstLaunch = try FileManager.default
+            .contentsOfDirectory(atPath: closedAppQueue.pendingDirectoryURL.path)
+            .filter { $0.hasSuffix(".json") }
+        XCTAssertTrue(
+            pendingFilesAfterFirstLaunch.isEmpty,
+            "Outdated case-renamed request must be physically removed from pending/."
+        )
+        XCTAssertTrue(try closedAppQueue.pendingRequests(forLibraryID: library.id).isEmpty)
+        XCTAssertFalse(
+            closedAppQueue.hasAcknowledged(libraryID: library.id, path: "plans/migration.md", revision: planRev),
+            "Stale cleanup must not poison acknowledged/ for the old path."
+        )
+        XCTAssertEqual(
+            firstLaunchScans.value,
+            1,
+            "Stale case-renamed request must trigger zero catch-up rescans beyond the single launch scan."
+        )
+        XCTAssertNil(firstStore.mcpRescanTasks[library.id])
+        XCTAssertTrue(firstStore.reviewInboxEntries.isEmpty)
+
+        firstStore.shutdownMonitoring()
+
+        // 4. Second launch (restart): `pending/` stays empty and zero catch-up rescans occur.
+        let secondLaunchScans = CanonicalPathScanCounter()
+        let secondScanner = LibrarySnapshotScanner(
+            beforeOpenRootForTesting: {
+                secondLaunchScans.increment()
+            }
+        )
+        let secondReviewStore = try ReviewInboxStore(storageDirectoryURL: persistence.reviewStorageDirectoryURL)
+        let secondStore = AppStore(
+            persistence: persistence,
+            changeMonitor: LibraryChangeMonitor(scanner: secondScanner),
+            reviewInboxStore: secondReviewStore,
+            autoLaunchRestore: false
+        )
+        defer { secondStore.shutdownMonitoring() }
+
+        secondStore.restoreOnLaunch()
+        await secondStore.restoreOnLaunchTask?.value
+        let secondBaselined = await waitUntil {
+            secondStore.reviewBaselineEstablished && secondStore.documentsByLibrary[library.id]?.isEmpty == false
+        }
+        XCTAssertTrue(secondBaselined)
+
+        await secondStore.drainMCPReviewQueue()
+        try? await Task.sleep(for: .milliseconds(50))
+
+        XCTAssertEqual(
+            secondLaunchScans.value,
+            1,
+            "Restart after stale pending cleanup must trigger zero catch-up rescans."
+        )
+        XCTAssertNil(secondStore.mcpRescanTasks[library.id])
+        let pendingFilesAfterRestart = try FileManager.default
+            .contentsOfDirectory(atPath: closedAppQueue.pendingDirectoryURL.path)
+            .filter { $0.hasSuffix(".json") }
+        XCTAssertTrue(pendingFilesAfterRestart.isEmpty)
+
+        // 5. A fresh review request for the new canonical path `Plans/Migration.md` at R1 applies cleanly.
+        XCTAssertTrue(try closedAppQueue.submit(library: library, path: "Plans/Migration.md", revision: planRev))
+        await secondStore.drainMCPReviewQueue()
+
+        let canonicalID = DocumentID(libraryID: library.id, relativePath: "Plans/Migration.md")
+        let entry = try XCTUnwrap(secondStore.reviewInboxEntries.first { $0.documentID == canonicalID })
+        XCTAssertEqual(entry.changeKind, .reviewRequested)
+        XCTAssertTrue(entry.isUnread)
+        XCTAssertTrue(entry.needsReview)
+        XCTAssertTrue(try closedAppQueue.pendingRequests(forLibraryID: library.id).isEmpty)
+        XCTAssertTrue(
+            closedAppQueue.hasAcknowledged(libraryID: library.id, path: "Plans/Migration.md", revision: planRev)
+        )
+    }
+
+    private func waitUntil(
+        timeoutSeconds: TimeInterval = 3.0,
+        pollIntervalMilliseconds: UInt64 = 20,
+        condition: @escaping @MainActor () async -> Bool
+    ) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeoutSeconds)
+        while Date() < deadline {
+            if await condition() {
+                return true
+            }
+            try? await Task.sleep(for: .milliseconds(pollIntervalMilliseconds))
+        }
+        return await condition()
+    }
+}
+
+private final class CanonicalPathScanCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    func increment() {
+        lock.lock()
+        count += 1
+        lock.unlock()
+    }
+
+    var value: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return count
     }
 }

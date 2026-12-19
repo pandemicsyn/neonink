@@ -481,6 +481,20 @@ enum MCPFileAccess {
         path: String,
         hooks: TestHooks = TestHooks()
     ) throws -> String {
+        try hashFileWithCanonicalPathUnderPinnedRoot(
+            pinnedRoot: pinnedRoot,
+            library: library,
+            path: path,
+            hooks: hooks
+        ).revision
+    }
+
+    static func hashFileWithCanonicalPathUnderPinnedRoot(
+        pinnedRoot: PinnedRoot,
+        library: LibraryRecord,
+        path: String,
+        hooks: TestHooks = TestHooks()
+    ) throws -> (revision: String, canonicalPath: String) {
         let (components, _) = try validateDocumentPath(path, exclusions: library.exclusions)
         if isPathExcluded(
             relativePath: path,
@@ -516,7 +530,7 @@ enum MCPFileAccess {
             throw MCPReadError.unreadableDocument(path: path)
         }
 
-        _ = try verifyOpenedFileWithinRoot(
+        let canonicalPath = try verifyOpenedFileWithinRoot(
             fd: opened.fd,
             requestedPath: path,
             pinnedRoot: pinnedRoot,
@@ -524,7 +538,7 @@ enum MCPFileAccess {
             hooks: hooks
         )
 
-        return digest
+        return (revision: digest, canonicalPath: canonicalPath)
     }
 
     // MARK: - Fail-Closed Containment Verification
