@@ -224,6 +224,17 @@ enum AgentServicePresentation {
 }
 
 enum AgentActivityFormatting {
+    static func resultLabel(_ outcome: MCPToolOutcome?, status: Int) -> String {
+        switch outcome {
+        case .previewed: "Preview"
+        case .saved: "Saved"
+        case .requested: "Requested"
+        case .alreadyRequested: "Duplicate"
+        case .failed: "Tool error"
+        case nil: "HTTP \(status)"
+        }
+    }
+
     enum HTTPStatusCategory: Equatable, Sendable {
         case success
         case clientError

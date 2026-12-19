@@ -550,7 +550,7 @@ struct AgentSettingsView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Client Setup")
                             .font(.headline)
-                        Text("Clients must support MCP 2026-07-28 over Streamable HTTP. Older MCP versions and stdio are not supported.")
+                        Text("Use MCP 2026-07-28 over Streamable HTTP.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -825,8 +825,8 @@ struct AgentSettingsView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else {
-                    VStack(spacing: 0) {
-                        ForEach(Array(agentServer.activity.prefix(50).enumerated()), id: \.element.id) { index, item in
+                    LazyVStack(spacing: 0) {
+                        ForEach(Array(agentServer.activity.enumerated()), id: \.element.id) { index, item in
                             if index > 0 {
                                 Divider()
                             }
@@ -847,7 +847,7 @@ struct AgentSettingsView: View {
     }
 
     private func activityRow(_ item: AgentActivity) -> some View {
-        let statusColor = httpStatusColor(for: item.status)
+        let statusColor = item.outcome == .failed ? Color.orange : httpStatusColor(for: item.status)
         let operation = AgentActivityFormatting.operationLabel(method: item.method, tool: item.tool)
         let timestamp = AgentActivityFormatting.timestampText(item.timestamp)
 
@@ -857,7 +857,8 @@ struct AgentSettingsView: View {
                 .foregroundStyle(.secondary)
                 .frame(width: 58, alignment: .leading)
 
-            Text("\(item.status)")
+            Text(AgentActivityFormatting.resultLabel(item.outcome, status: item.status))
+                .help("HTTP \(item.status)")
                 .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                 .foregroundStyle(statusColor)
                 .padding(.horizontal, 6)
@@ -866,7 +867,7 @@ struct AgentSettingsView: View {
                     Capsule(style: .continuous)
                         .fill(statusColor.opacity(0.14))
                 )
-                .frame(width: 44, alignment: .center)
+                .frame(width: 108, alignment: .center)
 
             Text(operation)
                 .font(.system(size: 11.5, design: .monospaced))

@@ -437,7 +437,7 @@ final class MCPHTTPRouterTests: XCTestCase {
         }
         XCTAssertEqual(events[8], .request(method: DiscoverServer.name, tool: nil, client: "agent-clean", status: 200))
 
-        guard case .request(let method, let tool, let boundedClient, let status) = events[9] else {
+        guard case .request(let method, let tool, let boundedClient, let status, _) = events[9] else {
             return XCTFail("Expected request event for combining-mark test")
         }
         XCTAssertEqual(method, DiscoverServer.name)
@@ -959,7 +959,7 @@ final class MCPHTTPRouterTests: XCTestCase {
 
         // Pre-auth rejections must never parse body or expose client/method/tool.
         for event in recorder.recorded {
-            guard case .request(let method, let tool, let client, let status) = event else {
+            guard case .request(let method, let tool, let client, let status, _) = event else {
                 XCTFail("Unexpected non-request event: \(event)")
                 continue
             }

@@ -240,7 +240,7 @@ final class MCPHTTPEndToEndTests: XCTestCase {
             let events = recorder.snapshot()
             XCTAssertTrue(
                 events.contains { event in
-                    if case .request(let method, let tool, _, let status) = event {
+                    if case .request(let method, let tool, _, let status, _) = event {
                         return method == "tools/call" && tool == "list_libraries" && status == 200
                     }
                     return false
@@ -415,7 +415,7 @@ final class MCPHTTPEndToEndTests: XCTestCase {
         let workspace = try makeTempWorkspace()
         defer { try? FileManager.default.removeItem(at: workspace.baseDir) }
 
-        try await withHTTPService(stateURL: workspace.stateURL) { _, client, _, _ in
+        try await withHTTPService(stateURL: workspace.stateURL) { _, client, recorder, _ in
             let rwID = workspace.readWriteLibrary.id.uuidString
             let migrationURL = workspace.readWriteRoot.appendingPathComponent("plans/migration.md")
             let initialDiskBytes = try Data(contentsOf: migrationURL)
@@ -537,6 +537,12 @@ final class MCPHTTPEndToEndTests: XCTestCase {
             ])
             XCTAssertTrue(staleReview.isError)
             XCTAssertEqual(staleReview.payload["error"]?.objectValue?["code"]?.stringValue, "conflict")
+
+            let outcomes = recorder.snapshot().compactMap { event -> MCPToolOutcome? in
+                guard case .request(_, _, _, 200, let outcome) = event else { return nil }
+                return outcome
+            }
+            XCTAssertEqual(outcomes, [.previewed, .saved, .failed, .failed])
             XCTAssertEqual(staleReview.payload["error"]?.objectValue?["current_revision"]?.stringValue, externalRevision)
             XCTAssertEqual(try workspace.reviewQueue.pendingRequests().count, 0)
         }

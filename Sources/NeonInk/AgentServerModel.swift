@@ -10,6 +10,7 @@ struct AgentActivity: Identifiable {
     let method: String
     let tool: String?
     let status: Int
+    let outcome: MCPToolOutcome?
 }
 
 protocol AgentEndpoint: Sendable {
@@ -230,8 +231,8 @@ final class AgentServerModel {
         switch event {
         case .subscriptions(let count):
             activeSubscriptions = count
-        case .request(let method, let tool, let client, let status):
-            activity.insert(AgentActivity(client: client, method: method, tool: tool, status: status), at: 0)
+        case .request(let method, let tool, let client, let status, let outcome):
+            activity.insert(AgentActivity(client: client, method: method, tool: tool, status: status, outcome: outcome), at: 0)
             if activity.count > 100 { activity.removeLast() }
         }
     }

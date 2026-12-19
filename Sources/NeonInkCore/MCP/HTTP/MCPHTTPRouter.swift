@@ -200,7 +200,16 @@ actor MCPHTTPRouter {
             return trackedResponse
         }
 
-        onEvent(.request(method: eventMethod, tool: metadata.toolName, client: metadata.clientName, status: response.statusCode))
+        let outcome: MCPToolOutcome?
+        if metadata.toolName != nil, response.statusCode == 200, case .data(let data) = response.body {
+            outcome = MCPToolOutcome.extract(from: data)
+        } else {
+            outcome = nil
+        }
+        onEvent(.request(
+            method: eventMethod, tool: metadata.toolName, client: metadata.clientName,
+            status: response.statusCode, outcome: outcome
+        ))
         return response
     }
 
