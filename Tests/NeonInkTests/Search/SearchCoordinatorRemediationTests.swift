@@ -1,5 +1,5 @@
 import Foundation
-import NeonInkCore
+@testable import NeonInkCore
 import XCTest
 
 final class SearchCoordinatorRemediationTests: XCTestCase {
@@ -725,6 +725,157 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
         XCTAssertEqual(failureBanners.count, 1)
         XCTAssertEqual(failureBanners.first?.1, true)
     }
+
+    // MARK: - 9. Late Sync & Late Coalesced Rebuild During Final Summary Refresh Await
+
+    func testLateSyncDuringSummaryRefreshDrainsWithoutFullRescanAndConverges() async throws {
+        let workspace = try makeTempDirectory(prefix: "SummaryRefreshLateSync")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
+        let dbURL = workspace.appendingPathComponent("AppSupport/search.sqlite", isDirectory: false)
+        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: libRoot.appendingPathComponent("docs", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+
+        _ = try writeUTF8("# Hub\n\nLinks to [Summary Target](docs/summary-target.md).\n", to: "Hub.md", in: libRoot)
+        let library = LibraryRecord(displayName: "SummarySyncLib", rootPath: libRoot.path)
+        let coordinator = SearchIndexCoordinator(databaseURL: dbURL)
+
+        let rebuildPassCount = LockedInt()
+        let injectedPostScan = LockedOnce()
+        let injectedDuringSummary = LockedOnce()
+        let sawPendingDuringSummary = LockedBool()
+
+        let midDocID = DocumentID(libraryID: library.id, relativePath: "mid-scan.md")
+        let lateDocID = DocumentID(libraryID: library.id, relativePath: "late-summary.md")
+        let lateTargetID = DocumentID(libraryID: library.id, relativePath: "docs/summary-target.md")
+
+        await coordinator.setHooks(
+            onRebuildDidStart: {
+                rebuildPassCount.increment()
+            },
+            onRebuildDidScanDisk: {
+                guard injectedPostScan.take() else { return }
+                try? Data("# Mid Scan\n\nTriggers phase-2 drain.\n".utf8).write(
+                    to: libRoot.appendingPathComponent("mid-scan.md"),
+                    options: .atomic
+                )
+                try? await coordinator.enqueueSync(
+                    for: library,
+                    reconciliation: LibraryReconciliation(libraryID: library.id, added: [midDocID]),
+                    forceFullSync: false
+                )
+            },
+            onRebuildDidRefreshSummary: {
+                guard injectedDuringSummary.take() else { return }
+                try? Data("# Late Summary\n\nContains latesummarysynctoken marker.\n".utf8).write(
+                    to: libRoot.appendingPathComponent("late-summary.md"),
+                    options: .atomic
+                )
+                try? Data("# Summary Target\n\nBacklink target added during summary refresh.\n".utf8).write(
+                    to: libRoot.appendingPathComponent("docs/summary-target.md"),
+                    options: .atomic
+                )
+                try? await coordinator.enqueueSync(
+                    for: library,
+                    reconciliation: LibraryReconciliation(libraryID: library.id, added: [lateDocID, lateTargetID]),
+                    forceFullSync: false
+                )
+                let pending = await coordinator.hasPendingWork(for: library.id)
+                sawPendingDuringSummary.set(pending)
+            }
+        )
+
+        let summary = try await coordinator.rebuild(libraries: [library])
+
+        XCTAssertTrue(sawPendingDuringSummary.value, "Late sync should have queued during summary refresh suspension.")
+        XCTAssertEqual(rebuildPassCount.value, 1, "Normal late sync during summary refresh must drain incrementally without an unnecessary full rescan.")
+        let pendingAfter = await coordinator.hasPendingWork()
+        XCTAssertFalse(pendingAfter, "Coordinator must drain late syncs arriving during summary refresh before returning.")
+        XCTAssertEqual(summary.totalIndexedDocuments, 4)
+
+        let lateHits = try await coordinator.searchWithSnippets("latesummarysynctoken", in: [library])
+        XCTAssertEqual(lateHits.map(\.result.documentID), [lateDocID])
+
+        let backlinks = try await coordinator.backlinks(
+            libraryID: library.id,
+            relativePath: "docs/summary-target.md",
+            in: [library]
+        )
+        XCTAssertEqual(backlinks.map(\.relativePath), ["Hub.md"])
+    }
+
+    func testLateCoalescedRebuildDuringSummaryRefreshRunsFollowUpPassWithoutDroppingRequest() async throws {
+        let workspace = try makeTempDirectory(prefix: "SummaryRefreshLateRebuild")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let rootA = workspace.appendingPathComponent("A", isDirectory: true)
+        let rootB = workspace.appendingPathComponent("B", isDirectory: true)
+        let dbURL = workspace.appendingPathComponent("AppSupport/search.sqlite", isDirectory: false)
+        try FileManager.default.createDirectory(at: rootA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: rootB, withIntermediateDirectories: true)
+
+        _ = try writeUTF8("# Doc A\n\nAlpha latesummaryrebuildtoken.\n", to: "a.md", in: rootA)
+        _ = try writeUTF8("# Doc B\n\nBeta latesummaryrebuildtoken.\n", to: "b.md", in: rootB)
+
+        let libA = LibraryRecord(displayName: "A", rootPath: rootA.path)
+        let libB = LibraryRecord(displayName: "B", rootPath: rootB.path)
+        let coordinator = SearchIndexCoordinator(databaseURL: dbURL)
+
+        let rebuildPassCount = LockedInt()
+        let injectedPostScan = LockedOnce()
+        let injectedRebuildDuringSummary = LockedOnce()
+        let secondaryTaskBox = LockedBox<Task<SearchRebuildSummary, Error>>()
+
+        let midDocID = DocumentID(libraryID: libA.id, relativePath: "mid-a.md")
+
+        await coordinator.setHooks(
+            onRebuildDidStart: {
+                rebuildPassCount.increment()
+            },
+            onRebuildDidScanDisk: {
+                guard injectedPostScan.take() else { return }
+                try? Data("# Mid A\n\nTriggers phase-2 summary refresh.\n".utf8).write(
+                    to: rootA.appendingPathComponent("mid-a.md"),
+                    options: .atomic
+                )
+                try? await coordinator.enqueueSync(
+                    for: libA,
+                    reconciliation: LibraryReconciliation(libraryID: libA.id, added: [midDocID]),
+                    forceFullSync: false
+                )
+            },
+            onRebuildDidRefreshSummary: {
+                guard injectedRebuildDuringSummary.take() else { return }
+                let secondary = Task {
+                    try await coordinator.rebuild(libraries: [libA, libB])
+                }
+                secondaryTaskBox.set(secondary)
+                // Wait deterministically until secondary has registered in `pendingRebuildRequests` before hook returns.
+                while await coordinator.pendingRebuildRequestCount == 0 {
+                    await Task.yield()
+                }
+            }
+        )
+
+        let summary1 = try await coordinator.rebuild(libraries: [libA])
+        let secondaryTask = try XCTUnwrap(secondaryTaskBox.value)
+        let summary2 = try await secondaryTask.value
+
+        XCTAssertEqual(rebuildPassCount.value, 2, "Coalesced rebuild arriving during summary refresh must execute a follow-up rebuild pass.")
+        XCTAssertEqual(summary1, summary2)
+        XCTAssertEqual(summary2.totalIndexedDocuments, 3)
+        XCTAssertEqual(Set(summary2.librarySummaries.map(\.libraryID)), [libA.id, libB.id])
+
+        let pendingAfter = await coordinator.hasPendingWork()
+        XCTAssertFalse(pendingAfter)
+
+        let hits = try await coordinator.searchWithSnippets("latesummaryrebuildtoken", in: [libA, libB])
+        XCTAssertEqual(Set(hits.map(\.result.libraryID)), [libA.id, libB.id])
+    }
 }
 
 // MARK: - Deterministic Concurrency Primitives for Tests
@@ -780,6 +931,40 @@ private final class LockedBool: @unchecked Sendable {
     }
 
     var value: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage
+    }
+}
+
+private final class LockedInt: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage = 0
+
+    func increment() {
+        lock.lock()
+        storage += 1
+        lock.unlock()
+    }
+
+    var value: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage
+    }
+}
+
+private final class LockedBox<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: Value?
+
+    func set(_ newValue: Value) {
+        lock.lock()
+        storage = newValue
+        lock.unlock()
+    }
+
+    var value: Value? {
         lock.lock()
         defer { lock.unlock() }
         return storage

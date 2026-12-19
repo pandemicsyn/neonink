@@ -462,6 +462,8 @@ public actor SearchIndexCoordinator {
     private var onRebuildDidStart: (@Sendable () async -> Void)?
     /// Test/diagnostics hook invoked after a rebuild pass finishes scanning disk (while `isRebuilding` is still true).
     private var onRebuildDidScanDisk: (@Sendable () async -> Void)?
+    /// Test/diagnostics hook invoked right after refreshing post-drain summary counts (while `isRebuilding` is still true).
+    private var onRebuildDidRefreshSummary: (@Sendable () async -> Void)?
 
     public init(
         databaseURL: URL,
@@ -477,11 +479,13 @@ public actor SearchIndexCoordinator {
     public func setHooks(
         onLibrarySyncCompleted: (@Sendable (UUID) -> Void)? = nil,
         onRebuildDidStart: (@Sendable () async -> Void)? = nil,
-        onRebuildDidScanDisk: (@Sendable () async -> Void)? = nil
+        onRebuildDidScanDisk: (@Sendable () async -> Void)? = nil,
+        onRebuildDidRefreshSummary: (@Sendable () async -> Void)? = nil
     ) {
         self.onLibrarySyncCompleted = onLibrarySyncCompleted
         self.onRebuildDidStart = onRebuildDidStart
         self.onRebuildDidScanDisk = onRebuildDidScanDisk
+        self.onRebuildDidRefreshSummary = onRebuildDidRefreshSummary
     }
 
     /// Opens (or returns the already-opened) `SearchIndex` off the main thread.
@@ -510,6 +514,10 @@ public actor SearchIndexCoordinator {
             || !pendingRebuildRequests.isEmpty
             || !pendingWorkByLibrary.isEmpty
             || !activeLibraryWorkers.isEmpty
+    }
+
+    var pendingRebuildRequestCount: Int {
+        pendingRebuildRequests.count
     }
 
     /// Enqueues an incremental or full sync for `library`.
@@ -697,25 +705,22 @@ public actor SearchIndexCoordinator {
                     break
                 }
 
-                // Phase 2: Drain any per-library syncs that arrived during the rebuild pass.
-                // `isRebuilding` stays true (so no second leader rebuild starts) while `isRunningRebuildPass`
-                // is false (so `drainLibrary` executes).
-                var drainedAnyLibrary = false
+                // Phase 2: Drain any per-library syncs that arrived during the rebuild pass,
+                // refresh summary counts, and re-check quiescence synchronously with ZERO
+                // suspensions between the final quiescence check and clearing `isRebuilding`.
+                // Normal syncs arriving during the summary refresh loop only within Phase 2
+                // (avoiding an unnecessary Phase 1 full disk rescan); coalesced rebuilds or
+                // corruption retries loop back to Phase 1.
                 var drainUnavailableIDs = lastSummary.unavailableLibraryIDs
-                var needsCorruptionRetry = false
+                var needsFullRebuildPass = false
 
-                while !pendingWorkByLibrary.isEmpty && pendingRebuildRequests.isEmpty {
-                    let queuedLibraryIDs = Array(pendingWorkByLibrary.keys).sorted { $0.uuidString < $1.uuidString }
-                    for libID in queuedLibraryIDs {
-                        if !pendingRebuildRequests.isEmpty {
-                            break
-                        }
-                        if removedLibraryIDs.contains(libID) {
-                            pendingWorkByLibrary.removeValue(forKey: libID)
-                            continue
-                        }
-                        if activeLibraryWorkers.contains(libID) {
-                            await waitForActiveWorker(libID)
+                while true {
+                    var drainedAnyLibraryInCycle = false
+                    var needsCorruptionRetry = false
+
+                    while !pendingWorkByLibrary.isEmpty && pendingRebuildRequests.isEmpty {
+                        let queuedLibraryIDs = Array(pendingWorkByLibrary.keys).sorted { $0.uuidString < $1.uuidString }
+                        for libID in queuedLibraryIDs {
                             if !pendingRebuildRequests.isEmpty {
                                 break
                             }
@@ -723,52 +728,85 @@ public actor SearchIndexCoordinator {
                                 pendingWorkByLibrary.removeValue(forKey: libID)
                                 continue
                             }
-                            if pendingWorkByLibrary[libID] == nil {
-                                continue
+                            if activeLibraryWorkers.contains(libID) {
+                                await waitForActiveWorker(libID)
+                                if !pendingRebuildRequests.isEmpty {
+                                    break
+                                }
+                                if removedLibraryIDs.contains(libID) {
+                                    pendingWorkByLibrary.removeValue(forKey: libID)
+                                    continue
+                                }
+                                if pendingWorkByLibrary[libID] == nil {
+                                    continue
+                                }
+                            }
+
+                            do {
+                                try await drainLibrary(libID, allowDuringRebuildDrain: true)
+                                drainedAnyLibraryInCycle = true
+                            } catch let scanError as LibraryScanError {
+                                switch scanError {
+                                case .folderUnavailable, .notADirectory, .unreadable:
+                                    pendingWorkByLibrary.removeValue(forKey: libID)
+                                    drainUnavailableIDs.insert(libID)
+                                    drainedAnyLibraryInCycle = true
+                                case .cancelled:
+                                    throw scanError
+                                }
+                            } catch let dbError as SearchDatabaseError where dbError.isCorruption && drainCorruptionRecoveriesRemaining > 0 {
+                                drainCorruptionRecoveriesRemaining -= 1
+                                invalidateOpenIndex()
+                                try? SearchIndex.deleteDatabase(at: databaseURL)
+                                needsCorruptionRetry = true
+                                break
                             }
                         }
-
-                        do {
-                            try await drainLibrary(libID, allowDuringRebuildDrain: true)
-                            drainedAnyLibrary = true
-                        } catch let scanError as LibraryScanError {
-                            switch scanError {
-                            case .folderUnavailable, .notADirectory, .unreadable:
-                                pendingWorkByLibrary.removeValue(forKey: libID)
-                                drainUnavailableIDs.insert(libID)
-                                drainedAnyLibrary = true
-                            case .cancelled:
-                                throw scanError
-                            }
-                        } catch let dbError as SearchDatabaseError where dbError.isCorruption && drainCorruptionRecoveriesRemaining > 0 {
-                            drainCorruptionRecoveriesRemaining -= 1
-                            invalidateOpenIndex()
-                            try? SearchIndex.deleteDatabase(at: databaseURL)
-                            needsCorruptionRetry = true
+                        if needsCorruptionRetry {
                             break
                         }
                     }
+
                     if needsCorruptionRetry {
+                        needsFullRebuildPass = true
                         break
                     }
+
+                    if let coalescedLibraries = consumeCoalescedRebuildLibraries() {
+                        latestLibraries = coalescedLibraries
+                        needsFullRebuildPass = true
+                        break
+                    }
+
+                    if drainedAnyLibraryInCycle, let activeIndex = self.index {
+                        let updatedTotal = (try? await activeIndex.documentCount()) ?? lastSummary.totalIndexedDocuments
+                        if let onRebuildDidRefreshSummary {
+                            await onRebuildDidRefreshSummary()
+                        }
+                        lastSummary = SearchRebuildSummary(
+                            librarySummaries: lastSummary.librarySummaries.filter { !removedLibraryIDs.contains($0.libraryID) },
+                            unavailableLibraryIDs: drainUnavailableIDs.subtracting(removedLibraryIDs),
+                            totalIndexedDocuments: updatedTotal
+                        )
+                    }
+
+                    // Final synchronous quiescence check: no suspension occurs after this point before `isRebuilding = false`.
+                    if let coalescedLibraries = consumeCoalescedRebuildLibraries() {
+                        latestLibraries = coalescedLibraries
+                        needsFullRebuildPass = true
+                        break
+                    }
+
+                    if !pendingWorkByLibrary.isEmpty {
+                        // Drain late incremental syncs without triggering an unnecessary Phase 1 full rescan.
+                        continue
+                    }
+
+                    break
                 }
 
-                if needsCorruptionRetry {
+                if needsFullRebuildPass {
                     continue
-                }
-
-                if let coalescedLibraries = consumeCoalescedRebuildLibraries() {
-                    latestLibraries = coalescedLibraries
-                    continue
-                }
-
-                if drainedAnyLibrary, let activeIndex = self.index {
-                    let updatedTotal = (try? await activeIndex.documentCount()) ?? lastSummary.totalIndexedDocuments
-                    lastSummary = SearchRebuildSummary(
-                        librarySummaries: lastSummary.librarySummaries,
-                        unavailableLibraryIDs: drainUnavailableIDs.subtracting(removedLibraryIDs),
-                        totalIndexedDocuments: updatedTotal
-                    )
                 }
 
                 break
