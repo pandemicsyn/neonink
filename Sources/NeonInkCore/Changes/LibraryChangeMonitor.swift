@@ -89,6 +89,7 @@ public actor LibraryChangeMonitor {
     private let scanner: LibrarySnapshotScanner
     private var states: [UUID: LibraryMonitorState] = [:]
     private var subscribers: [UUID: Subscriber] = [:]
+    private var nextEventSequence: UInt64 = 0
 
     private struct Subscriber {
         let libraryFilter: UUID?
@@ -107,8 +108,11 @@ public actor LibraryChangeMonitor {
         var fileCache: [DocumentID: LibrarySnapshotScanner.CachedFileEntry] = [:]
         var pendingColdStartBaseline: LibraryBaseline?
         var unavailableError: LibraryScanError?
+        var latestEvent: (sequence: UInt64, event: LibraryChangeEvent)?
         var isScanning: Bool = false
         var activeScanTask: Task<Result<LibrarySnapshotScanner.ScanData, LibraryScanError>, Never>?
+        var activeScanNeedsFullScan: Bool = false
+        var activeScanDirtyPaths: Set<String> = []
         var debounceTask: Task<Void, Never>?
         var hasPendingEventRescan: Bool = false
         var pendingNeedsFullScan: Bool = false
@@ -118,6 +122,14 @@ public actor LibraryChangeMonitor {
     public init(configuration: LibraryChangeMonitorConfiguration = LibraryChangeMonitorConfiguration()) {
         self.configuration = configuration
         self.scanner = LibrarySnapshotScanner(chunkSize: configuration.hashChunkSize)
+    }
+
+    internal init(
+        configuration: LibraryChangeMonitorConfiguration = LibraryChangeMonitorConfiguration(),
+        scanner: LibrarySnapshotScanner
+    ) {
+        self.configuration = configuration
+        self.scanner = scanner
     }
 
     deinit {
@@ -134,18 +146,49 @@ public actor LibraryChangeMonitor {
     // MARK: - Event Streams
 
     /// Subscribes to change events across all monitored libraries using bounded buffering.
-    public func events() -> AsyncStream<LibraryChangeEvent> {
-        makeEventStream(libraryFilter: nil)
+    /// - Parameter replayLatest: When `true` (default), synchronously replays the latest emitted
+    ///   state event (`.baseline`, `.coldStart`, `.updated`, or `.unavailable`) for each currently
+    ///   monitored library so late subscribers never miss initial startup events.
+    public func events(replayLatest: Bool = true) -> AsyncStream<LibraryChangeEvent> {
+        makeEventStream(libraryFilter: nil, replayLatest: replayLatest)
     }
 
     /// Subscribes to change events for a single library using bounded buffering.
-    public func events(for libraryID: UUID) -> AsyncStream<LibraryChangeEvent> {
-        makeEventStream(libraryFilter: libraryID)
+    /// - Parameters:
+    ///   - libraryID: Library identifier to filter events for.
+    ///   - replayLatest: When `true` (default), synchronously replays the latest emitted state
+    ///     event for `libraryID` if monitoring has already produced one.
+    public func events(
+        for libraryID: UUID,
+        replayLatest: Bool = true
+    ) -> AsyncStream<LibraryChangeEvent> {
+        makeEventStream(libraryFilter: libraryID, replayLatest: replayLatest)
     }
 
-    private func makeEventStream(libraryFilter: UUID?) -> AsyncStream<LibraryChangeEvent> {
+    private func makeEventStream(
+        libraryFilter: UUID?,
+        replayLatest: Bool
+    ) -> AsyncStream<LibraryChangeEvent> {
+        let replayEvents: [LibraryChangeEvent]
+        if replayLatest {
+            if let filter = libraryFilter {
+                replayEvents = states[filter]?.latestEvent.map { [$0.event] } ?? []
+            } else {
+                replayEvents = states.values
+                    .compactMap(\.latestEvent)
+                    .sorted { $0.sequence < $1.sequence }
+                    .map(\.event)
+            }
+        } else {
+            replayEvents = []
+        }
+
+        let bufferLimit = max(configuration.eventBufferLimit, replayEvents.count)
         let subscriberID = UUID()
-        return AsyncStream(bufferingPolicy: .bufferingNewest(configuration.eventBufferLimit)) { continuation in
+        return AsyncStream(bufferingPolicy: .bufferingNewest(bufferLimit)) { continuation in
+            for event in replayEvents {
+                continuation.yield(event)
+            }
             subscribers[subscriberID] = Subscriber(
                 libraryFilter: libraryFilter,
                 continuation: continuation
@@ -164,6 +207,11 @@ public actor LibraryChangeMonitor {
 
     private func emit(_ event: LibraryChangeEvent) {
         let eventLibraryID = event.libraryID
+        if var state = states[eventLibraryID] {
+            nextEventSequence &+= 1
+            state.latestEvent = (sequence: nextEventSequence, event: event)
+            states[eventLibraryID] = state
+        }
         for subscriber in subscribers.values {
             if let filter = subscriber.libraryFilter, filter != eventLibraryID {
                 continue
@@ -279,20 +327,32 @@ public actor LibraryChangeMonitor {
             return .failure(.folderUnavailable("Library \(libraryID.uuidString) is not monitored."))
         }
 
+        let hadFullScan = state.pendingNeedsFullScan
+            || (state.isScanning && state.activeScanNeedsFullScan)
+            || state.unavailableError != nil
+            || state.watcher == nil
+        var preservedDirtyPaths = state.pendingDirtyPaths
+        if state.isScanning && !state.activeScanNeedsFullScan {
+            preservedDirtyPaths.formUnion(state.activeScanDirtyPaths)
+        }
+
         state.debounceTask?.cancel()
         state.debounceTask = nil
         state.hasPendingEventRescan = false
         state.pendingNeedsFullScan = false
         state.pendingDirtyPaths.removeAll()
         state.activeScanTask?.cancel()
+        state.activeScanNeedsFullScan = false
+        state.activeScanDirtyPaths.removeAll()
         let generation = state.generation
         states[libraryID] = state
 
+        let effectiveDirtyPaths: Set<String>? = (forceFullHash || hadFullScan) ? nil : preservedDirtyPaths
         let preScanEventID = state.watcher == nil ? FSEventsWatcher.currentEventID() : nil
         return await executeScan(
             libraryID: libraryID,
             expectedGeneration: generation,
-            dirtyRelativePaths: forceFullHash ? nil : [],
+            dirtyRelativePaths: effectiveDirtyPaths,
             preScanEventIDForWatcher: preScanEventID,
             alwaysEmitUnavailable: true
         )
@@ -318,6 +378,8 @@ public actor LibraryChangeMonitor {
             existing.pendingNeedsFullScan = false
             existing.pendingDirtyPaths.removeAll()
             existing.isScanning = false
+            existing.activeScanNeedsFullScan = false
+            existing.activeScanDirtyPaths.removeAll()
             existing.generation &+= 1
             existing.library = updatedLibrary
             existing.normalizedExclusions = LibraryFileSystem.normalizedExclusions(updatedLibrary.exclusions)
@@ -385,6 +447,8 @@ public actor LibraryChangeMonitor {
         existing.pendingNeedsFullScan = false
         existing.pendingDirtyPaths.removeAll()
         existing.isScanning = false
+        existing.activeScanNeedsFullScan = false
+        existing.activeScanDirtyPaths.removeAll()
         existing.generation &+= 1
         let generation = existing.generation
         states[updatedLibrary.id] = existing
@@ -426,6 +490,14 @@ public actor LibraryChangeMonitor {
     }
 
     // MARK: - FSEvents Handling & Debouncing
+
+    internal func ingestRawFSEventsForTesting(
+        _ rawEvents: [RawFileSystemEvent],
+        libraryID: UUID
+    ) {
+        guard let generation = states[libraryID]?.generation else { return }
+        handleRawFSEvents(rawEvents, libraryID: libraryID, generation: generation)
+    }
 
     private func handleRawFSEvents(
         _ rawEvents: [RawFileSystemEvent],
@@ -493,6 +565,8 @@ public actor LibraryChangeMonitor {
         }
 
         let needsFullScan = state.pendingNeedsFullScan
+            || state.unavailableError != nil
+            || state.watcher == nil
         let dirtyPaths = state.pendingDirtyPaths
         state.hasPendingEventRescan = false
         state.pendingNeedsFullScan = false
@@ -523,7 +597,11 @@ public actor LibraryChangeMonitor {
 
         state.activeScanID &+= 1
         let myScanID = state.activeScanID
+        let thisScanNeedsFullScan = (dirtyRelativePaths == nil)
+        let thisScanDirtyPaths = dirtyRelativePaths ?? []
         state.isScanning = true
+        state.activeScanNeedsFullScan = thisScanNeedsFullScan
+        state.activeScanDirtyPaths = thisScanDirtyPaths
 
         let library = state.library
         let previousCache = state.fileCache
@@ -553,6 +631,8 @@ public actor LibraryChangeMonitor {
         if isStillActiveScan {
             updatedState.isScanning = false
             updatedState.activeScanTask = nil
+            updatedState.activeScanNeedsFullScan = false
+            updatedState.activeScanDirtyPaths.removeAll()
         } else {
             // A newer scan superseded this one; discard stale completion without mutating state.
             return .failure(.cancelled)
@@ -562,6 +642,13 @@ public actor LibraryChangeMonitor {
 
         switch scanResult {
         case .failure(.cancelled):
+            // Preserve invalidation scope if this scan was cancelled without being superseded
+            // so a subsequent incremental rescan cannot skip paths this scan needed to rehash.
+            if thisScanNeedsFullScan {
+                updatedState.pendingNeedsFullScan = true
+            } else {
+                updatedState.pendingDirtyPaths.formUnion(thisScanDirtyPaths)
+            }
             states[libraryID] = updatedState
             finalResult = .failure(.cancelled)
 
@@ -576,6 +663,8 @@ public actor LibraryChangeMonitor {
                 updatedState.watchedRootPath = nil
                 updatedState.watchedRootIdentity = nil
             }
+            // Require a full hash on recovery so no stale cache entry survives an error window.
+            updatedState.pendingNeedsFullScan = true
             let previousError = updatedState.unavailableError
             updatedState.unavailableError = error
             states[libraryID] = updatedState

@@ -1,0 +1,711 @@
+import CoreServices
+import Darwin
+import Foundation
+@testable import NeonInkCore
+import XCTest
+
+final class LibraryChangeMonitorRemediationTests: XCTestCase {
+    // MARK: - Helpers
+
+    private func makeTempDirectory(prefix: String) throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    @discardableResult
+    private func writeUTF8(
+        _ content: String,
+        to relativePath: String,
+        in root: URL,
+        atomic: Bool = true
+    ) throws -> URL {
+        let url = root.appendingPathComponent(relativePath, isDirectory: false)
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        let data = Data(content.utf8)
+        if atomic {
+            try data.write(to: url, options: .atomic)
+        } else {
+            try data.write(to: url)
+        }
+        return url
+    }
+
+    /// Overwrites an existing file IN PLACE (preserving inode and exact byte count) and restores its
+    /// exact original `(atime, mtime)` timestamps down to the nanosecond via `utimensat`.
+    private func overwriteInPlacePreservingSizeAndMtime(
+        at url: URL,
+        newContent: String
+    ) throws {
+        var beforeStat = stat()
+        XCTAssertEqual(Darwin.lstat(url.path, &beforeStat), 0, "lstat failed before overwrite")
+
+        let data = Data(newContent.utf8)
+        XCTAssertEqual(Int64(data.count), Int64(beforeStat.st_size), "New content must have identical byte size")
+
+        let fd = Darwin.open(url.path, O_WRONLY)
+        XCTAssertGreaterThanOrEqual(fd, 0, "open(O_WRONLY) failed with errno \(errno)")
+        defer { _ = Darwin.close(fd) }
+
+        let written = data.withUnsafeBytes { rawBuffer -> Int in
+            guard let base = rawBuffer.baseAddress else { return 0 }
+            return Darwin.pwrite(fd, base, rawBuffer.count, 0)
+        }
+        XCTAssertEqual(written, data.count)
+
+        var times = [beforeStat.st_atimespec, beforeStat.st_mtimespec]
+        XCTAssertEqual(Darwin.utimensat(AT_FDCWD, url.path, &times, 0), 0, "utimensat failed with errno \(errno)")
+
+        var afterStat = stat()
+        XCTAssertEqual(Darwin.lstat(url.path, &afterStat), 0, "lstat failed after overwrite")
+        XCTAssertEqual(afterStat.st_dev, beforeStat.st_dev)
+        XCTAssertEqual(afterStat.st_ino, beforeStat.st_ino)
+        XCTAssertEqual(afterStat.st_size, beforeStat.st_size)
+        XCTAssertEqual(afterStat.st_mtimespec.tv_sec, beforeStat.st_mtimespec.tv_sec)
+        XCTAssertEqual(afterStat.st_mtimespec.tv_nsec, beforeStat.st_mtimespec.tv_nsec)
+    }
+
+    private func readNextEvent(
+        from stream: AsyncStream<LibraryChangeEvent>,
+        timeout: Duration = .seconds(3)
+    ) async -> LibraryChangeEvent? {
+        await withTaskGroup(of: LibraryChangeEvent?.self) { group in
+            group.addTask {
+                var iterator = stream.makeAsyncIterator()
+                return await iterator.next()
+            }
+            group.addTask {
+                try? await Task.sleep(for: timeout)
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
+    }
+
+    private func collectEvents(
+        count: Int,
+        from stream: AsyncStream<LibraryChangeEvent>,
+        timeout: Duration = .seconds(3)
+    ) async -> [LibraryChangeEvent] {
+        await withTaskGroup(of: [LibraryChangeEvent].self) { group in
+            group.addTask {
+                var collected: [LibraryChangeEvent] = []
+                var iterator = stream.makeAsyncIterator()
+                while collected.count < count, let event = await iterator.next() {
+                    collected.append(event)
+                }
+                return collected
+            }
+            group.addTask {
+                try? await Task.sleep(for: timeout)
+                return []
+            }
+            let first = await group.next() ?? []
+            group.cancelAll()
+            return first
+        }
+    }
+
+    // MARK: - B4: Late Subscription & Startup Ordering
+
+    func testLateSubscriberReceivesReplayedBaselineColdStartAndUnavailableEventsDeterministically() async throws {
+        let workspace = try makeTempDirectory(prefix: "LateSubscribe")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let emptyRoot = workspace.appendingPathComponent("EmptyLib", isDirectory: true)
+        let coldRoot = workspace.appendingPathComponent("ColdLib", isDirectory: true)
+        let missingRoot = workspace.appendingPathComponent("MissingLib", isDirectory: true)
+        try FileManager.default.createDirectory(at: emptyRoot, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: coldRoot, withIntermediateDirectories: true)
+        try writeUTF8("# Revised Offline\n", to: "Doc.md", in: coldRoot)
+
+        let emptyLib = LibraryRecord(displayName: "Empty", rootPath: emptyRoot.path)
+        let coldLib = LibraryRecord(displayName: "Cold", rootPath: coldRoot.path)
+        let missingLib = LibraryRecord(displayName: "Missing", rootPath: missingRoot.path)
+
+        let coldDocID = DocumentID(libraryID: coldLib.id, relativePath: "Doc.md")
+        let priorBaseline = LibraryBaseline(
+            libraryID: coldLib.id,
+            metadata: [
+                DocumentRevisionMetadata(
+                    documentID: coldDocID,
+                    revision: DocumentRevisionHasher.sha256Hex(data: Data("# Original\n".utf8)),
+                    filesystemIdentity: nil,
+                    fileSize: 11,
+                    modifiedAt: nil
+                )
+            ]
+        )
+
+        // Deliberately use eventBufferLimit = 1 to verify replay across 3 libraries does not drop any initial event.
+        let monitor = LibraryChangeMonitor(
+            configuration: LibraryChangeMonitorConfiguration(
+                debounceInterval: .milliseconds(80),
+                fsEventsLatency: 0.02,
+                hashChunkSize: 4096,
+                eventBufferLimit: 1
+            )
+        )
+
+        // Complete all three scans BEFORE any subscriber attaches.
+        let emptyOutcome = try await monitor.startMonitoring(emptyLib, baseline: nil).get()
+        let coldOutcome = try await monitor.startMonitoring(coldLib, baseline: priorBaseline).get()
+        let missingResult = await monitor.startMonitoring(missingLib, baseline: nil)
+        guard case .failure(.folderUnavailable) = missingResult else {
+            XCTFail("Expected missing library scan to fail with .folderUnavailable, got \(missingResult)")
+            await monitor.shutdown()
+            return
+        }
+
+        // Late global subscriber must receive all three latest events in deterministic chronological order.
+        let globalStream = await monitor.events()
+        let replayedAll = await collectEvents(count: 3, from: globalStream, timeout: .seconds(2))
+        XCTAssertEqual(replayedAll.count, 3)
+        XCTAssertEqual(replayedAll[0], .baseline(emptyOutcome.snapshot))
+        XCTAssertEqual(
+            replayedAll[1],
+            .coldStart(
+                snapshot: coldOutcome.snapshot,
+                reconciliation: try XCTUnwrap(coldOutcome.reconciliation)
+            )
+        )
+        if case .unavailable(let libID, .folderUnavailable) = replayedAll[2] {
+            XCTAssertEqual(libID, missingLib.id)
+        } else {
+            XCTFail("Expected third replayed event to be .unavailable for missingLib, got \(replayedAll[2])")
+        }
+
+        // Per-library late subscriber receives only that library's latest event.
+        let perLibStream = await monitor.events(for: emptyLib.id)
+        let replayedSingle = await readNextEvent(from: perLibStream, timeout: .seconds(2))
+        XCTAssertEqual(replayedSingle, .baseline(emptyOutcome.snapshot))
+
+        // Explicit replayLatest: false receives no past events, only future ones.
+        let noReplayStream = await monitor.events(for: emptyLib.id, replayLatest: false)
+        let immediateNoReplay = await readNextEvent(from: noReplayStream, timeout: .milliseconds(150))
+        XCTAssertNil(immediateNoReplay, "replayLatest: false must not replay prior events")
+
+        // Stopping a library removes it from future late-subscriber replays.
+        await monitor.stopMonitoring(libraryID: emptyLib.id)
+        let postStopStream = await monitor.events(for: emptyLib.id)
+        let postStopEvent = await readNextEvent(from: postStopStream, timeout: .milliseconds(150))
+        XCTAssertNil(postStopEvent, "Stopped library must not replay to new late subscribers")
+
+        await monitor.shutdown()
+    }
+
+    func testConcurrentStartupAndSubscriptionNeverDropsOrDuplicatesBaselineAcross25Iterations() async throws {
+        let workspace = try makeTempDirectory(prefix: "StartupRace")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        for iteration in 0..<25 {
+            let libRoot = workspace.appendingPathComponent("Iter-\(iteration)", isDirectory: true)
+            try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
+            let hasFile = (iteration % 2 == 1)
+            if hasFile {
+                try writeUTF8("# Iteration \(iteration)\n", to: "Note.md", in: libRoot)
+            }
+
+            let library = LibraryRecord(displayName: "Iter-\(iteration)", rootPath: libRoot.path)
+            let monitor = LibraryChangeMonitor(
+                configuration: LibraryChangeMonitorConfiguration(
+                    debounceInterval: .seconds(60),
+                    fsEventsLatency: 0.05,
+                    hashChunkSize: 4096,
+                    eventBufferLimit: 16
+                )
+            )
+
+            // Race subscription creation and startMonitoring in separate unstructured tasks,
+            // mirroring the B4 startup interleaving.
+            let subscribeTask = Task {
+                await monitor.events()
+            }
+            let startTask = Task {
+                await monitor.startMonitoring(library, baseline: nil)
+            }
+
+            let stream = await subscribeTask.value
+            let startResult = await startTask.value
+            let expectedSnapshot = try startResult.get().snapshot
+            XCTAssertEqual(expectedSnapshot.documents.count, hasFile ? 1 : 0)
+
+            var iterator = stream.makeAsyncIterator()
+            let firstEvent: LibraryChangeEvent? = await withTaskGroup(of: LibraryChangeEvent?.self) { group in
+                group.addTask {
+                    await iterator.next()
+                }
+                group.addTask {
+                    try? await Task.sleep(for: .seconds(2))
+                    return nil
+                }
+                let result = await group.next() ?? nil
+                group.cancelAll()
+                return result
+            }
+            XCTAssertEqual(
+                firstEvent,
+                .baseline(expectedSnapshot),
+                "Iteration \(iteration) dropped or mismatched .baseline event"
+            )
+
+            // Verify no duplicate .baseline event was queued and subsequent rescans still deliver.
+            try writeUTF8("# FollowUp \(iteration)\n", to: "Added.md", in: libRoot)
+            let rescanOutcome = try await monitor.rescan(libraryID: library.id, forceFullHash: true).get()
+            let secondEvent = await iterator.next()
+            XCTAssertEqual(
+                secondEvent,
+                .updated(
+                    snapshot: rescanOutcome.snapshot,
+                    reconciliation: try XCTUnwrap(rescanOutcome.reconciliation)
+                ),
+                "Iteration \(iteration) should deliver .updated immediately after single .baseline (no duplicate baseline)"
+            )
+
+            await monitor.shutdown()
+        }
+    }
+
+    // MARK: - B5: Preservation of Pending Dirty Paths & Full-Scan Flags Across rescan(forceFullHash: false)
+
+    func testRescanWithoutForceFullHashPreservesQueuedDirtyPathForSameSizeSameMtimeEdit() async throws {
+        let workspace = try makeTempDirectory(prefix: "RescanDirtyPath")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
+        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
+
+        let docURL = try writeUTF8("alpha-1111", to: "Doc.md", in: libRoot)
+        try writeUTF8("bravo-2222", to: "Untouched.md", in: libRoot)
+
+        let library = LibraryRecord(displayName: "Lib", rootPath: libRoot.path)
+        let docID = DocumentID(libraryID: library.id, relativePath: "Doc.md")
+
+        // Use a 60s debounce interval so queued FSEvents remain pending until rescan() runs.
+        let monitor = LibraryChangeMonitor(
+            configuration: LibraryChangeMonitorConfiguration(
+                debounceInterval: .seconds(60),
+                fsEventsLatency: 0.05,
+                hashChunkSize: 4096,
+                eventBufferLimit: 16
+            )
+        )
+
+        let stream = await monitor.events(for: library.id)
+        var iterator = stream.makeAsyncIterator()
+        let initial = try await monitor.startMonitoring(library).get()
+        let baselineEvent = await iterator.next()
+        XCTAssertEqual(baselineEvent, .baseline(initial.snapshot))
+
+        let initialRevision = initial.snapshot.documents[docID]?.revision
+        XCTAssertEqual(initialRevision, DocumentRevisionHasher.sha256Hex(data: Data("alpha-1111".utf8)))
+
+        // Mutate Doc.md in place with identical size and exact restored mtime.
+        try overwriteInPlacePreservingSizeAndMtime(at: docURL, newContent: "alpha-9999")
+
+        // Queue a dirty-path FSEvent before debounce fires.
+        let canonicalDocPath = FSEventsEventClassifier.realPath(of: docURL.path)
+        await monitor.ingestRawFSEventsForTesting(
+            [
+                RawFileSystemEvent(
+                    path: canonicalDocPath,
+                    flags: UInt32(kFSEventStreamEventFlagItemIsFile | kFSEventStreamEventFlagItemModified),
+                    eventID: 1
+                )
+            ],
+            libraryID: library.id
+        )
+
+        // Calling rescan(forceFullHash: false) must preserve the queued dirty path and rehash Doc.md.
+        let rescanOutcome = try await monitor.rescan(libraryID: library.id, forceFullHash: false).get()
+        let expectedNewRevision = DocumentRevisionHasher.sha256Hex(data: Data("alpha-9999".utf8))
+
+        XCTAssertEqual(rescanOutcome.snapshot.documents[docID]?.revision, expectedNewRevision)
+        XCTAssertEqual(rescanOutcome.reconciliation?.modified, [docID])
+
+        let updatedEvent = await iterator.next()
+        XCTAssertEqual(
+            updatedEvent,
+            .updated(
+                snapshot: rescanOutcome.snapshot,
+                reconciliation: try XCTUnwrap(rescanOutcome.reconciliation)
+            )
+        )
+
+        await monitor.shutdown()
+    }
+
+    func testRescanWithoutForceFullHashPreservesQueuedFullScanFlagsForSameSizeSameMtimeEdit() async throws {
+        let fullScanTriggerFlags: [(name: String, flags: UInt32, relativePath: String)] = [
+            ("UserDropped", UInt32(kFSEventStreamEventFlagUserDropped), "Doc.md"),
+            ("KernelDropped", UInt32(kFSEventStreamEventFlagKernelDropped), "Doc.md"),
+            ("DirectoryEvent", UInt32(kFSEventStreamEventFlagItemIsDir | kFSEventStreamEventFlagItemModified), "sub")
+        ]
+
+        let workspace = try makeTempDirectory(prefix: "RescanFullScanFlag")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        for (index, trigger) in fullScanTriggerFlags.enumerated() {
+            let libRoot = workspace.appendingPathComponent("Lib-\(trigger.name)-\(index)", isDirectory: true)
+            try FileManager.default.createDirectory(
+                at: libRoot.appendingPathComponent("sub", isDirectory: true),
+                withIntermediateDirectories: true
+            )
+
+            let docURL = try writeUTF8("delta-1111", to: "sub/Doc.md", in: libRoot)
+            let library = LibraryRecord(displayName: trigger.name, rootPath: libRoot.path)
+            let docID = DocumentID(libraryID: library.id, relativePath: "sub/Doc.md")
+
+            let monitor = LibraryChangeMonitor(
+                configuration: LibraryChangeMonitorConfiguration(
+                    debounceInterval: .seconds(60),
+                    fsEventsLatency: 0.05,
+                    hashChunkSize: 4096,
+                    eventBufferLimit: 16
+                )
+            )
+
+            _ = try await monitor.startMonitoring(library).get()
+
+            try overwriteInPlacePreservingSizeAndMtime(at: docURL, newContent: "delta-7777")
+
+            let eventPath = FSEventsEventClassifier.realPath(
+                of: libRoot.appendingPathComponent(trigger.relativePath).path
+            )
+            await monitor.ingestRawFSEventsForTesting(
+                [RawFileSystemEvent(path: eventPath, flags: trigger.flags, eventID: UInt64(index + 1))],
+                libraryID: library.id
+            )
+
+            let outcome = try await monitor.rescan(libraryID: library.id, forceFullHash: false).get()
+            let expectedRevision = DocumentRevisionHasher.sha256Hex(data: Data("delta-7777".utf8))
+            XCTAssertEqual(
+                outcome.snapshot.documents[docID]?.revision,
+                expectedRevision,
+                "rescan(forceFullHash: false) dropped pending full-scan flag for \(trigger.name)"
+            )
+            XCTAssertEqual(outcome.reconciliation?.modified, [docID])
+
+            await monitor.shutdown()
+        }
+    }
+
+    func testRescanWithoutForceFullHashPreservesInvalidationsFromSupersededAndCancelledScans() async throws {
+        let workspace = try makeTempDirectory(prefix: "RescanInFlightPreserve")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
+        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
+
+        let docURL = try writeUTF8("gamma-1111", to: "Doc.md", in: libRoot)
+        let library = LibraryRecord(displayName: "Lib", rootPath: libRoot.path)
+        let docID = DocumentID(libraryID: library.id, relativePath: "Doc.md")
+
+        final class PauseGate: @unchecked Sendable {
+            private let lock = NSLock()
+            private var shouldPause = false
+            private var enteredSemaphore = DispatchSemaphore(value: 0)
+            private var releaseSemaphore = DispatchSemaphore(value: 0)
+
+            func armPauseOnce() {
+                lock.lock()
+                shouldPause = true
+                enteredSemaphore = DispatchSemaphore(value: 0)
+                releaseSemaphore = DispatchSemaphore(value: 0)
+                lock.unlock()
+            }
+
+            func onBeforeOpen() {
+                lock.lock()
+                let pause = shouldPause
+                shouldPause = false
+                let entered = enteredSemaphore
+                let release = releaseSemaphore
+                lock.unlock()
+
+                if pause {
+                    entered.signal()
+                    _ = release.wait(timeout: .now() + .seconds(5))
+                }
+            }
+
+            func waitUntilPaused() -> Bool {
+                lock.lock()
+                let entered = enteredSemaphore
+                lock.unlock()
+                return entered.wait(timeout: .now() + .seconds(5)) == .success
+            }
+
+            func release() {
+                lock.lock()
+                let release = releaseSemaphore
+                lock.unlock()
+                release.signal()
+            }
+        }
+
+        let gate = PauseGate()
+        let scanner = LibrarySnapshotScanner(
+            chunkSize: 4096,
+            beforeOpenFileForTesting: { _ in gate.onBeforeOpen() }
+        )
+        let monitor = LibraryChangeMonitor(
+            configuration: LibraryChangeMonitorConfiguration(
+                debounceInterval: .milliseconds(20),
+                fsEventsLatency: 0.05,
+                hashChunkSize: 4096,
+                eventBufferLimit: 16
+            ),
+            scanner: scanner
+        )
+
+        _ = try await monitor.startMonitoring(library).get()
+
+        // Part 1: Superseded in-flight scan's dirty path must be inherited by rescan(forceFullHash: false).
+        try overwriteInPlacePreservingSizeAndMtime(at: docURL, newContent: "gamma-2222")
+        gate.armPauseOnce()
+
+        let canonicalDocPath = FSEventsEventClassifier.realPath(of: docURL.path)
+        await monitor.ingestRawFSEventsForTesting(
+            [
+                RawFileSystemEvent(
+                    path: canonicalDocPath,
+                    flags: UInt32(kFSEventStreamEventFlagItemIsFile | kFSEventStreamEventFlagItemModified),
+                    eventID: 10
+                )
+            ],
+            libraryID: library.id
+        )
+
+        // Wait until the debounced scan dequeues `pendingDirtyPaths` and pauses inside scanner.
+        XCTAssertTrue(gate.waitUntilPaused(), "Timed out waiting for debounced scan to enter scanner")
+
+        // Supersede the paused scan with rescan(forceFullHash: false).
+        let supersedingTask = Task {
+            await monitor.rescan(libraryID: library.id, forceFullHash: false)
+        }
+        gate.release()
+
+        let supersededOutcome = try await supersedingTask.value.get()
+        XCTAssertEqual(
+            supersededOutcome.snapshot.documents[docID]?.revision,
+            DocumentRevisionHasher.sha256Hex(data: Data("gamma-2222".utf8))
+        )
+        XCTAssertEqual(supersededOutcome.reconciliation?.modified, [docID])
+
+        // Part 2: Externally cancelled full rescan must preserve full-scan invalidation for the next incremental rescan.
+        try overwriteInPlacePreservingSizeAndMtime(at: docURL, newContent: "gamma-3333")
+        gate.armPauseOnce()
+
+        let cancelledScanTask = Task {
+            await monitor.rescan(libraryID: library.id, forceFullHash: true)
+        }
+        XCTAssertTrue(gate.waitUntilPaused(), "Timed out waiting for full rescan to pause")
+        cancelledScanTask.cancel()
+        gate.release()
+
+        let cancelledResult = await cancelledScanTask.value
+        XCTAssertEqual(cancelledResult, .failure(.cancelled))
+
+        // Next incremental rescan must inherit the preserved full-scan invalidation and detect gamma-3333.
+        let followUpOutcome = try await monitor.rescan(libraryID: library.id, forceFullHash: false).get()
+        XCTAssertEqual(
+            followUpOutcome.snapshot.documents[docID]?.revision,
+            DocumentRevisionHasher.sha256Hex(data: Data("gamma-3333".utf8))
+        )
+        XCTAssertEqual(followUpOutcome.reconciliation?.modified, [docID])
+
+        await monitor.shutdown()
+    }
+
+    // MARK: - F1: Safe File Handling (TOCTOU, Symlink Swaps, FIFOs, FD-Bound Stat+Hash)
+
+    func testScannerSkipsLeafSymlinkSwappedBetweenDiscoveryAndOpenWithoutReadingOutsideTarget() async throws {
+        let workspace = try makeTempDirectory(prefix: "LeafSymlinkSwap")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
+        let outsideDir = workspace.appendingPathComponent("Outside", isDirectory: true)
+        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: outsideDir, withIntermediateDirectories: true)
+
+        let outsideSecret = try writeUTF8("TOP-SECRET-OUTSIDE-CONTENT", to: "secret.md", in: outsideDir)
+        let targetNote = try writeUTF8("# Safe Before Swap\n", to: "Note.md", in: libRoot)
+        try writeUTF8("# Untouched Safe\n", to: "Safe.md", in: libRoot)
+
+        let library = LibraryRecord(displayName: "Lib", rootPath: libRoot.path)
+        let safeID = DocumentID(libraryID: library.id, relativePath: "Safe.md")
+        let noteID = DocumentID(libraryID: library.id, relativePath: "Note.md")
+
+        let scanner = LibrarySnapshotScanner(
+            chunkSize: 4096,
+            beforeOpenFileForTesting: { relativePath in
+                guard relativePath == "Note.md" else { return }
+                try? FileManager.default.removeItem(at: targetNote)
+                try? FileManager.default.createSymbolicLink(at: targetNote, withDestinationURL: outsideSecret)
+            }
+        )
+
+        let snapshot = try await scanner.scanSnapshot(for: library).get()
+        XCTAssertEqual(Set(snapshot.documents.keys), [safeID])
+        XCTAssertNil(snapshot.documents[noteID], "Leaf symlink swapped mid-scan must be skipped")
+        let outsideHash = DocumentRevisionHasher.sha256Hex(data: Data("TOP-SECRET-OUTSIDE-CONTENT".utf8))
+        XCTAssertFalse(snapshot.documents.values.contains { $0.revision == outsideHash })
+    }
+
+    func testScannerSkipsIntermediateDirectorySymlinkSwappedBetweenDiscoveryAndOpen() async throws {
+        let workspace = try makeTempDirectory(prefix: "DirSymlinkSwap")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
+        let outsideDir = workspace.appendingPathComponent("OutsideDir", isDirectory: true)
+        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: outsideDir, withIntermediateDirectories: true)
+
+        try writeUTF8("ESCAPED-DIRECTORY-SECRET", to: "Note.md", in: outsideDir)
+        try writeUTF8("# Nested Safe Before Swap\n", to: "nested/Note.md", in: libRoot)
+        try writeUTF8("# Root Safe\n", to: "Safe.md", in: libRoot)
+
+        let nestedDir = libRoot.appendingPathComponent("nested", isDirectory: true)
+        let library = LibraryRecord(displayName: "Lib", rootPath: libRoot.path)
+        let safeID = DocumentID(libraryID: library.id, relativePath: "Safe.md")
+        let nestedID = DocumentID(libraryID: library.id, relativePath: "nested/Note.md")
+
+        let scanner = LibrarySnapshotScanner(
+            chunkSize: 4096,
+            beforeOpenFileForTesting: { relativePath in
+                guard relativePath == "nested/Note.md" else { return }
+                try? FileManager.default.removeItem(at: nestedDir)
+                try? FileManager.default.createSymbolicLink(at: nestedDir, withDestinationURL: outsideDir)
+            }
+        )
+
+        let snapshot = try await scanner.scanSnapshot(for: library).get()
+        XCTAssertEqual(Set(snapshot.documents.keys), [safeID])
+        XCTAssertNil(snapshot.documents[nestedID], "Intermediate directory symlink swapped mid-scan must be skipped")
+        let outsideHash = DocumentRevisionHasher.sha256Hex(data: Data("ESCAPED-DIRECTORY-SECRET".utf8))
+        XCTAssertFalse(snapshot.documents.values.contains { $0.revision == outsideHash })
+    }
+
+    func testScannerSkipsFIFOSwappedMidScanWithoutBlocking() async throws {
+        let workspace = try makeTempDirectory(prefix: "FIFOSwap")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
+        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
+
+        let targetNote = try writeUTF8("# Regular Before FIFO\n", to: "Note.md", in: libRoot)
+        try writeUTF8("# Safe\n", to: "Safe.md", in: libRoot)
+
+        let library = LibraryRecord(displayName: "Lib", rootPath: libRoot.path)
+        let safeID = DocumentID(libraryID: library.id, relativePath: "Safe.md")
+        let noteID = DocumentID(libraryID: library.id, relativePath: "Note.md")
+
+        let scanner = LibrarySnapshotScanner(
+            chunkSize: 4096,
+            beforeOpenFileForTesting: { relativePath in
+                guard relativePath == "Note.md" else { return }
+                try? FileManager.default.removeItem(at: targetNote)
+                _ = Darwin.mkfifo(targetNote.path, 0o600)
+            }
+        )
+
+        let result: Result<LibrarySnapshot, LibraryScanError>? = await withTaskGroup(
+            of: Result<LibrarySnapshot, LibraryScanError>?.self
+        ) { group in
+            group.addTask {
+                await scanner.scanSnapshot(for: library)
+            }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(2))
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
+
+        let snapshot = try XCTUnwrap(result, "Scanner blocked on FIFO swapped mid-scan").get()
+        XCTAssertEqual(Set(snapshot.documents.keys), [safeID])
+        XCTAssertNil(snapshot.documents[noteID], "FIFO swapped mid-scan must be skipped")
+    }
+
+    func testScannerBindsStatAndHashToSameOpenedFileDescriptorWhenReplacedBeforeOpen() async throws {
+        let workspace = try makeTempDirectory(prefix: "FDBoundStatHash")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
+        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
+
+        let noteURL = try writeUTF8("short\n", to: "Note.md", in: libRoot)
+        let replacementContent = "much longer atomic replacement content with a new inode\n"
+
+        let library = LibraryRecord(displayName: "Lib", rootPath: libRoot.path)
+        let noteID = DocumentID(libraryID: library.id, relativePath: "Note.md")
+
+        let scanner = LibrarySnapshotScanner(
+            chunkSize: 4096,
+            beforeOpenFileForTesting: { relativePath in
+                guard relativePath == "Note.md" else { return }
+                try? Data(replacementContent.utf8).write(to: noteURL, options: .atomic)
+            }
+        )
+
+        let snapshot = try await scanner.scanSnapshot(for: library).get()
+        let docSnapshot = try XCTUnwrap(snapshot.documents[noteID])
+
+        let expectedIdentity = LibraryFileSystem.fileIdentity(of: noteURL)
+        let expectedHash = DocumentRevisionHasher.sha256Hex(data: Data(replacementContent.utf8))
+        XCTAssertEqual(docSnapshot.revision, expectedHash)
+        XCTAssertEqual(docSnapshot.item.fileSize, Int64(replacementContent.utf8.count))
+        XCTAssertEqual(docSnapshot.filesystemIdentity, expectedIdentity)
+    }
+
+    func testDocumentRevisionHasherRejectsSymlinksDirectoriesAndFIFOsWithoutBlocking() throws {
+        let workspace = try makeTempDirectory(prefix: "HasherSafeOpen")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let regularURL = try writeUTF8("# Regular\n", to: "regular.md", in: workspace)
+        let symlinkURL = workspace.appendingPathComponent("link.md")
+        try FileManager.default.createSymbolicLink(at: symlinkURL, withDestinationURL: regularURL)
+
+        let dirURL = workspace.appendingPathComponent("subdir", isDirectory: true)
+        try FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+
+        let fifoURL = workspace.appendingPathComponent("pipe.md")
+        XCTAssertEqual(Darwin.mkfifo(fifoURL.path, 0o600), 0)
+
+        // Regular file succeeds.
+        XCTAssertEqual(
+            try DocumentRevisionHasher.sha256Hex(ofFileAt: regularURL),
+            DocumentRevisionHasher.sha256Hex(data: Data("# Regular\n".utf8))
+        )
+
+        // Leaf symlink is rejected with ELOOP.
+        XCTAssertThrowsError(try DocumentRevisionHasher.sha256Hex(ofFileAt: symlinkURL)) { error in
+            let nsError = error as NSError
+            XCTAssertEqual(nsError.domain, NSPOSIXErrorDomain)
+            XCTAssertEqual(nsError.code, Int(ELOOP))
+        }
+
+        // Directory is rejected with EISDIR.
+        XCTAssertThrowsError(try DocumentRevisionHasher.sha256Hex(ofFileAt: dirURL)) { error in
+            let nsError = error as NSError
+            XCTAssertEqual(nsError.domain, NSPOSIXErrorDomain)
+            XCTAssertEqual(nsError.code, Int(EISDIR))
+        }
+
+        // FIFO is rejected immediately with EINVAL (does not block).
+        XCTAssertThrowsError(try DocumentRevisionHasher.sha256Hex(ofFileAt: fifoURL)) { error in
+            let nsError = error as NSError
+            XCTAssertEqual(nsError.domain, NSPOSIXErrorDomain)
+            XCTAssertEqual(nsError.code, Int(EINVAL))
+        }
+    }
+}

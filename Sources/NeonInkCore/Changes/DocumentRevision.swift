@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 
 /// Lightweight, Codable revision and filesystem-identity record for a single document.
@@ -199,7 +200,9 @@ public enum DocumentRevisionHasher {
         return hexString(for: digest)
     }
 
-    /// Streams raw file bytes in bounded chunks and computes their lowercase SHA-256 hex digest.
+    /// Opens `url` safely without following a leaf symlink (`O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC`),
+    /// verifies via `fstat` that the open descriptor refers to a regular file, and streams its bytes
+    /// in bounded chunks to compute a lowercase SHA-256 hex digest.
     /// Checks `Task.isCancelled` between chunks and throws `LibraryScanError.cancelled` when cancelled.
     public static func sha256Hex(
         ofFileAt url: URL,
@@ -209,24 +212,69 @@ public enum DocumentRevisionHasher {
             throw LibraryScanError.cancelled
         }
 
-        let boundedChunkSize = max(1024, chunkSize)
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
+        let fd = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        if fd < 0 {
+            let err = errno
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(err))
+        }
+        defer { _ = Darwin.close(fd) }
 
+        var st = stat()
+        if Darwin.fstat(fd, &st) != 0 {
+            let err = errno
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(err))
+        }
+        guard (st.st_mode & S_IFMT) == S_IFREG else {
+            let code: Int32 = (st.st_mode & S_IFMT) == S_IFDIR ? EISDIR : EINVAL
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+        }
+
+        return try sha256Hex(fileDescriptor: fd, chunkSize: chunkSize)
+    }
+
+    /// Streams raw bytes from an already-open regular-file descriptor in bounded chunks and computes
+    /// their lowercase SHA-256 hex digest. The caller retains ownership of `fileDescriptor`.
+    /// Checks `Task.isCancelled` between chunks and throws `LibraryScanError.cancelled` when cancelled.
+    public static func sha256Hex(
+        fileDescriptor: Int32,
+        chunkSize: Int = defaultChunkSize
+    ) throws -> String {
+        if Task.isCancelled {
+            throw LibraryScanError.cancelled
+        }
+
+        let boundedChunkSize = max(1024, chunkSize)
+        var buffer = [UInt8](repeating: 0, count: boundedChunkSize)
         var hasher = SHA256()
+
         while true {
             if Task.isCancelled {
                 throw LibraryScanError.cancelled
             }
-            let finished: Bool = try autoreleasepool {
-                guard let chunk = try handle.read(upToCount: boundedChunkSize), !chunk.isEmpty else {
-                    return true
+            let readOutcome = buffer.withUnsafeMutableBytes { rawBuffer -> (bytesRead: Int, errorCode: Int32) in
+                guard let baseAddress = rawBuffer.baseAddress else { return (0, 0) }
+                while true {
+                    let result = Darwin.read(fileDescriptor, baseAddress, rawBuffer.count)
+                    if result < 0 {
+                        let err = errno
+                        if err == EINTR {
+                            continue
+                        }
+                        return (-1, err)
+                    }
+                    return (result, 0)
                 }
-                hasher.update(data: chunk)
-                return false
             }
-            if finished {
+            if readOutcome.bytesRead < 0 {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(readOutcome.errorCode))
+            }
+            if readOutcome.bytesRead == 0 {
                 break
+            }
+            buffer.withUnsafeBytes { rawBuffer in
+                hasher.update(
+                    bufferPointer: UnsafeRawBufferPointer(rebasing: rawBuffer.prefix(readOutcome.bytesRead))
+                )
             }
         }
 
