@@ -18,7 +18,7 @@ final class AgentServerModelTests: XCTestCase {
         }
 
         func replace() throws -> String {
-            let next = UUID().uuidString
+            let next = LoopbackMCPClient.makeBearerToken()
             token.withLock { $0 = next }
             return next
         }
@@ -202,6 +202,42 @@ final class AgentServerModelTests: XCTestCase {
         XCTAssertEqual(model.recentClients, ["Test"])
         model.clearActivity()
         XCTAssertTrue(model.recentClients.isEmpty)
+    }
+
+    func testRotatingAndRevokingCredentialsOverLoopback() async throws {
+        let (store, defaults, tokens) = try fixture()
+        var endpoint: LocalEndpoint?
+        let model = AgentServerModel(store: store, defaults: defaults, tokens: tokens) { handler, token, observer in
+            let local = LocalEndpoint(MCPHTTPService(handler: handler, token: token, onEvent: observer))
+            endpoint = local
+            return local
+        }
+        store.agentServer = model
+        await model.setEnabled(true)
+        let initialPort = await endpoint?.boundPort
+        let token = try XCTUnwrap(tokens.load())
+        let initial = LoopbackMCPClient(port: try XCTUnwrap(initialPort), token: token)
+        defer { initial.invalidate() }
+        _ = try await initial.discover()
+
+        await model.rotateToken()
+        let port = await endpoint?.boundPort
+        let replacement = try XCTUnwrap(tokens.load())
+        XCTAssertNotEqual(token, replacement)
+        let current = LoopbackMCPClient(port: try XCTUnwrap(port), token: replacement)
+        defer { current.invalidate() }
+        let rejected = try await current.postRaw(method: "server/discover", authorization: "Bearer \(token)")
+        XCTAssertEqual(rejected.statusCode, 401)
+        _ = try await current.discover()
+        await model.revokeToken()
+        XCTAssertNil(try tokens.load())
+        XCTAssertFalse(model.enabled)
+        do {
+            _ = try await current.postRaw(method: "server/discover")
+            XCTFail("The retired endpoint accepted a request.")
+        } catch let error as URLError {
+            XCTAssertTrue([.cannotConnectToHost, .networkConnectionLost].contains(error.code))
+        }
     }
 
     func testChangingSharingPushesAnUpdateAndPausingDisconnectsTheStream() async throws {

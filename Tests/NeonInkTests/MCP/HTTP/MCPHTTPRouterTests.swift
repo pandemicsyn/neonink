@@ -309,7 +309,7 @@ final class MCPHTTPRouterTests: XCTestCase {
         let discoverBody = try decodeJSON(discoverResponse.bodyData)
         let discoverResult = try XCTUnwrap(discoverBody["result"] as? [String: Any])
         let versions = try XCTUnwrap(discoverResult["supportedVersions"] as? [String])
-        XCTAssertTrue(versions.contains(Version.v2026_07_28))
+        XCTAssertEqual(versions, [Version.v2026_07_28])
 
         let toolResponse = await router.handle(
             try makeToolCallRequest(
@@ -320,12 +320,23 @@ final class MCPHTTPRouterTests: XCTestCase {
             port: Self.testPort
         )
         XCTAssertEqual(toolResponse.statusCode, 200)
+        let reply = try decodeJSON(toolResponse.bodyData)
+        let result = try XCTUnwrap(reply["result"] as? [String: Any])
+        XCTAssertEqual(result["isError"] as? Bool, true)
+        XCTAssertTrue(handler.recordedCalls.listLibraries.isEmpty)
+
+        let valid = await router.handle(
+            try makeToolCallRequest(id: 3, toolName: MCPToolName.listLibraries.rawValue),
+            port: Self.testPort
+        )
+        XCTAssertEqual(valid.statusCode, 200)
         XCTAssertEqual(handler.recordedCalls.listLibraries.count, 1)
 
         XCTAssertEqual(
             recorder.recorded,
             [
                 .request(method: DiscoverServer.name, tool: nil, client: "claude-code", status: 200),
+                .request(method: CallTool.name, tool: MCPToolName.listLibraries.rawValue, client: "codex", status: 200, outcome: .failed),
                 .request(method: CallTool.name, tool: MCPToolName.listLibraries.rawValue, client: "codex", status: 200)
             ]
         )
