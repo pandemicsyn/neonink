@@ -48,8 +48,8 @@ const cardStyle = (c: Record<string, string>) =>
 ---
 
 <Landing
-	title="Neon Ink — a home for the Markdown you already have"
-	description="Read Markdown notes, project docs and HTML reports in one native Mac app. Open existing folders and keep every file in place."
+	title="Neon Ink — For everything you write. And everything your agents write."
+	description="A native Markdown workspace for your Mac. Beautiful to read, effortless to navigate, and built for working alongside AI agents."
 >
 	<header class="site-header">
 		<nav class="wrap nav" aria-label="Main">
@@ -58,7 +58,8 @@ const cardStyle = (c: Record<string, string>) =>
 				Neon Ink
 			</a>
 			<div class="nav-links">
-				<a href="#how">How it works</a>
+				<a href="#how">Agent review</a>
+				<a href="#folders">Reader</a>
 				<a href="#themes">Themes</a>
 				<a href="/roadmap/">Roadmap</a>
 				<a href="/overview/">Docs</a>
@@ -71,11 +72,10 @@ const cardStyle = (c: Record<string, string>) =>
 	<main>
 		<section class="hero">
 			<div class="wrap">
-				<p class="eyebrow"><span class="md" aria-hidden="true">#</span> Markdown reader for macOS</p>
-				<h1 class="display">A home for the <em>Markdown</em><br /> you already have.</h1>
+				<p class="eyebrow"><span class="md" aria-hidden="true">#</span> Neon Ink for macOS</p>
+				<h1 class="display">For everything <em>you</em> write.<br /> And everything <em>your agents</em> write.</h1>
 				<p class="lede">
-					Read notes, project docs and HTML reports together on your Mac.
-					Your files stay right where they are.
+					A native Markdown workspace for your Mac. Beautiful to read, effortless to navigate, and built for working alongside AI agents.
 				</p>
 				<div class="actions">
 					<Trailer />
@@ -88,69 +88,74 @@ const cardStyle = (c: Record<string, string>) =>
 			</div>
 		</section>
 
-		<section class="band" id="folders">
+		<section class="band" id="how">
+			<div class="wrap">
+				<p class="eyebrow">In the works · Agent review</p>
+				<h2 class="section-title">
+					<span class="md" aria-hidden="true">##</span>Leave feedback right where it belongs.
+				</h2>
+				<p class="section-lede">
+					Your agent wrote a migration plan. You spotted a missing step halfway through.
+					Imagine marking that paragraph once and coming back to see exactly what changed.
+				</p>
+				<ol class="timeline">
+					<li>
+						<span class="when">01 · Inbox</span>
+						<p>Your agent sends the Markdown plan and an HTML benchmark report to your review inbox.</p>
+					</li>
+					<li>
+						<span class="when">02 · Comment</span>
+						<p>You highlight the rollout step and ask, “How do we roll back if the migration fails?”</p>
+					</li>
+					<li>
+						<span class="when">03 · Revision</span>
+						<p>Your agent reads the comment and adds a rollback procedure to the plan.</p>
+					</li>
+					<li>
+						<span class="when accent">04 · Review</span>
+						<p>You compare the two versions, check the new steps and approve the revision.</p>
+					</li>
+				</ol>
+				<p class="more">
+					We’re designing this workflow around the Model Context Protocol (MCP).
+					You’ll choose which libraries an agent can access and which comments to share.
+				</p>
+			</div>
+		</section>
+
+		<section class="band alt" id="folders">
 			<div class="wrap split">
 				<h2 class="section-title"><span class="md" aria-hidden="true">##</span>Start with the folders you already have.</h2>
 				<ol class="principles">
 					<li>
 						<span class="num">01</span>
 						<div>
-							<h3>No import step</h3>
+							<h3>Open a folder. That’s your library.</h3>
 							<p>
-								Add a notes folder, a whole Git repository or one project’s docs. Keep using Finder, Git and your
-								favorite editor. Removing a library never touches the files.
+								Add your notes, a Git repository or one project’s docs. Keep writing in your favorite editor.
+								Removing a library leaves every file in place.
 							</p>
 						</div>
 					</li>
 					<li>
 						<span class="num">02</span>
 						<div>
-							<h3>A reader first</h3>
+							<h3>Read notes and reports together</h3>
 							<p>
-								Selectable text, Quick Open across every library, an outline and Find. Each library reopens at the
-								paragraph you left.
+								Open Markdown notes and HTML reports in the same app. Follow a relative link, copy a table
+								or jump straight to a heading in a long document.
 							</p>
 						</div>
 					</li>
 					<li>
 						<span class="num">03</span>
 						<div>
-							<h3>No agent required</h3>
+							<h3>Pick up where you left off</h3>
 							<p>
-								The whole reading and writing workflow works on its own. Agents are an option you switch on per
-								library.
+								Use Quick Open to find a file across all your folders. Come back to a library and Neon Ink
+								remembers the document and the paragraph you were reading.
 							</p>
 						</div>
-					</li>
-				</ol>
-			</div>
-		</section>
-
-		<section class="band alt" id="how">
-			<div class="wrap">
-				<h2 class="section-title narrow">
-					<span class="md" aria-hidden="true">##</span>When you work with agents, you stay the editor.
-				</h2>
-				<p class="section-lede">
-					Share individual libraries over the Model Context Protocol. Every library starts private, and an agent working
-					from a stale copy can never overwrite a newer file.
-				</p>
-				<ol class="timeline">
-					<li>
-						<span class="when">09:12 · agent</span>
-						<p>Revises the migration plan and writes a benchmark report.</p>
-					</li>
-					<li>
-						<span class="when">09:40 · inbox</span>
-						<p>Both land in your review inbox, the plan and the HTML report.</p>
-					</li>
-					<li>
-						<span class="when">14:05 · you</span>
-						<p>See exactly which sections changed, then correct one assumption.</p>
-					</li>
-					<li>
-						<span class="when accent">next run · agent</span>
-						<p>Its next edit to that section has to account for your change.</p>
 					</li>
 				</ol>
 			</div>
@@ -224,8 +229,7 @@ const cardStyle = (c: Record<string, string>) =>
 				<div class="section-head">
 					<h2 class="section-title"><span class="md" aria-hidden="true">##</span>Where things stand.</h2>
 					<p>
-						The reader works across your libraries today. There’s no installable app or MCP server yet. This list is
-						counted straight from ROADMAP.md.
+						You can build the reader from source today. The review inbox, annotations and MCP integration are still ahead.
 					</p>
 				</div>
 				<ol class="milestones">
@@ -401,8 +405,9 @@ const cardStyle = (c: Record<string, string>) =>
 	}
 
 	.hero h1 {
-		font-size: clamp(2rem, 9.3vw, 6.5rem);
-		line-height: 0.98;
+		font-size: clamp(2rem, 7.5vw, 6rem);
+		line-height: 1.04;
+		text-wrap: balance;
 	}
 
 	.lede {
@@ -606,7 +611,7 @@ const cardStyle = (c: Record<string, string>) =>
 	/* Agent timeline */
 	.timeline {
 		display: grid;
-		grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+		grid-template-columns: repeat(2, minmax(0, 1fr));
 		gap: 1px;
 		margin: 0;
 		padding: 0;
@@ -615,6 +620,16 @@ const cardStyle = (c: Record<string, string>) =>
 		border: 1px solid var(--ni-border);
 		border-radius: 0.75rem;
 		overflow: hidden;
+	}
+
+	@media (min-width: 65rem) {
+		.timeline { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+	}
+
+	@media (max-width: 38rem) {
+		.timeline { grid-template-columns: 1fr; }
+		.hero h1 { font-size: clamp(2rem, 9vw, 3.25rem); }
+		.nav-links a[href="#folders"] { display: none; }
 	}
 
 	.timeline li {
