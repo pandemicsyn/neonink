@@ -1,0 +1,998 @@
+import Foundation
+
+/// Read-only MCP document discovery, revision-bound reads, Markdown outlines/sections,
+/// live search, and scoped backlinks over pre-authorized `LibraryRecord` values.
+///
+/// Operates directly against live files on disk using pinned directory descriptors and
+/// `O_NOFOLLOW` traversal, completely independent of the Mac app and its SQLite caches.
+public enum MCPReadService {
+    /// Default maximum file size read into memory (64 MiB).
+    public static let defaultMaxFileBytes: Int = 64 * 1024 * 1024
+
+    // MARK: - Core Required Contract
+
+    /// Reads the raw bytes of a valid Markdown or HTML document inside `library`.
+    /// Enforces relative-path safety, exclusions, no-symlink traversal, regular-file checks,
+    /// and supported format checks.
+    public static func read(library: LibraryRecord, path: String) throws -> Data {
+        try readRaw(library: library, path: path).data
+    }
+
+    /// Resolves an opaque, revision-bound `sectionID` to its exact UTF-8 byte range inside `data`.
+    /// The range includes the section's heading and nested content up to the next heading of the
+    /// same or higher level (or end of document).
+    ///
+    /// Throws `MCPReadError.staleRevision` if `data`'s SHA-256 revision differs from `sectionID`,
+    /// `MCPReadError.invalidUTF8` if `data` is not valid UTF-8, or `MCPReadError.invalidSectionID`
+    /// if `sectionID` is malformed or does not match the document structure.
+    public static func sectionRange(in data: Data, sectionID: String) throws -> Range<Int> {
+        let resolved = try MCPMarkdownSectionParser.resolveSection(in: data, sectionID: sectionID)
+        return resolved.section.byteRange
+    }
+
+    // MARK: - Raw & Full Document Reads
+
+    /// Reads raw bytes together with computed lowercase SHA-256 revision and format from one
+    /// pinned file descriptor read.
+    public static func readRaw(
+        library: LibraryRecord,
+        path: String,
+        maxBytes: Int = defaultMaxFileBytes
+    ) throws -> MCPRawDocument {
+        try MCPFileAccess.readRaw(library: library, path: path, maxBytes: maxBytes)
+    }
+
+    /// Reads a UTF-8 Markdown or HTML document along with its live SHA-256 revision.
+    /// If `expectedRevision` is supplied and differs from disk, throws `MCPReadError.staleRevision`.
+    public static func readDocument(
+        library: LibraryRecord,
+        path: String,
+        expectedRevision: String? = nil,
+        maxBytes: Int = defaultMaxFileBytes
+    ) throws -> MCPDocumentReadResult {
+        let raw = try MCPFileAccess.readRaw(library: library, path: path, maxBytes: maxBytes)
+        if let expectedRevision, expectedRevision != raw.revision {
+            throw MCPReadError.staleRevision(
+                expectedRevision: expectedRevision,
+                actualRevision: raw.revision
+            )
+        }
+        guard let content = String(data: raw.data, encoding: .utf8) else {
+            throw MCPReadError.invalidUTF8(path: path)
+        }
+        return MCPDocumentReadResult(
+            libraryID: library.id,
+            path: path,
+            revision: raw.revision,
+            format: raw.format,
+            byteCount: raw.byteCount,
+            content: content
+        )
+    }
+
+    // MARK: - Discovery
+
+    /// Lists valid Markdown and HTML documents within a single pre-authorized library.
+    public static func listDocuments(
+        in library: LibraryRecord,
+        pathPrefix: String? = nil,
+        format: DocumentFormat? = nil,
+        includeRevisions: Bool = true,
+        limit: Int = 200,
+        offset: Int = 0
+    ) throws -> MCPDocumentListResult {
+        try listDocuments(
+            in: [library],
+            libraryID: library.id,
+            pathPrefix: pathPrefix,
+            format: format,
+            includeRevisions: includeRevisions,
+            limit: limit,
+            offset: offset
+        )
+    }
+
+    /// Lists valid Markdown and HTML documents across the supplied pre-authorized libraries.
+    /// Live disk enumeration; never consults app state or cached indexes.
+    public static func listDocuments(
+        in libraries: [LibraryRecord],
+        libraryID: UUID? = nil,
+        pathPrefix: String? = nil,
+        format: DocumentFormat? = nil,
+        includeRevisions: Bool = true,
+        limit: Int = 200,
+        offset: Int = 0
+    ) throws -> MCPDocumentListResult {
+        let validatedPrefix = try MCPFileAccess.validateOptionalPathPrefix(pathPrefix)
+        let selectedLibraries = try selectLibraries(from: libraries, libraryID: libraryID)
+
+        struct PendingItem {
+            let library: LibraryRecord
+            let file: MCPFileAccess.DiscoveredFile
+        }
+
+        var allPending: [PendingItem] = []
+        for library in selectedLibraries {
+            let pinnedRoot: MCPFileAccess.PinnedRoot
+            do {
+                pinnedRoot = try MCPFileAccess.openPinnedRoot(for: library)
+            } catch {
+                if libraryID != nil {
+                    throw error
+                }
+                continue
+            }
+            defer { pinnedRoot.close() }
+
+            let files = MCPFileAccess.discoverDocuments(
+                under: pinnedRoot,
+                exclusions: library.exclusions,
+                pathPrefix: validatedPrefix,
+                formatFilter: format
+            )
+            for file in files {
+                allPending.append(PendingItem(library: library, file: file))
+            }
+        }
+
+        allPending.sort { lhs, rhs in
+            if lhs.library.id != rhs.library.id {
+                return lhs.library.id.uuidString < rhs.library.id.uuidString
+            }
+            return lhs.file.relativePath < rhs.file.relativePath
+        }
+
+        let totalCount = allPending.count
+        let clampedOffset = max(0, offset)
+        let clampedLimit = max(0, limit)
+
+        guard clampedLimit > 0, clampedOffset < totalCount else {
+            return MCPDocumentListResult(
+                documents: [],
+                totalCount: totalCount,
+                hasMore: clampedOffset < totalCount
+            )
+        }
+
+        let endIndex = min(totalCount, clampedOffset + clampedLimit)
+        let pageSlice = allPending[clampedOffset..<endIndex]
+        let hasMore = endIndex < totalCount
+
+        // Group pinned roots per library on the requested page to hash efficiently when needed.
+        var pinnedByLibrary: [UUID: MCPFileAccess.PinnedRoot] = [:]
+        defer {
+            for root in pinnedByLibrary.values {
+                root.close()
+            }
+        }
+
+        var summaries: [MCPDocumentSummary] = []
+        summaries.reserveCapacity(pageSlice.count)
+
+        for entry in pageSlice {
+            var revision: String?
+            if includeRevisions {
+                let pinnedRoot: MCPFileAccess.PinnedRoot
+                if let existing = pinnedByLibrary[entry.library.id] {
+                    pinnedRoot = existing
+                } else if let opened = try? MCPFileAccess.openPinnedRoot(for: entry.library) {
+                    pinnedByLibrary[entry.library.id] = opened
+                    pinnedRoot = opened
+                } else {
+                    continue
+                }
+                guard let hashed = try? MCPFileAccess.hashFileUnderPinnedRoot(
+                    pinnedRoot: pinnedRoot,
+                    library: entry.library,
+                    path: entry.file.relativePath
+                ) else {
+                    continue
+                }
+                revision = hashed
+            }
+
+            summaries.append(
+                MCPDocumentSummary(
+                    libraryID: entry.library.id,
+                    path: entry.file.relativePath,
+                    title: fallbackTitle(forPath: entry.file.relativePath),
+                    format: entry.file.format,
+                    byteCount: entry.file.fileSize,
+                    modifiedAt: entry.file.modifiedAt,
+                    revision: revision
+                )
+            )
+        }
+
+        return MCPDocumentListResult(
+            documents: summaries,
+            totalCount: totalCount,
+            hasMore: hasMore
+        )
+    }
+
+    // MARK: - Outline
+
+    /// Extracts a revision-bound outline for a document in `library`.
+    /// For Markdown documents, every section carries an opaque revision-bound `sectionID`
+    /// and disambiguating context (`headingPath`, `occurrenceIndex`, line/byte bounds, `preview`).
+    /// For HTML documents, returns the live revision and title with an empty `sections` array.
+    public static func outline(
+        library: LibraryRecord,
+        path: String,
+        expectedRevision: String? = nil,
+        maxBytes: Int = defaultMaxFileBytes
+    ) throws -> MCPOutlineResult {
+        let raw = try MCPFileAccess.readRaw(library: library, path: path, maxBytes: maxBytes)
+        if let expectedRevision, expectedRevision != raw.revision {
+            throw MCPReadError.staleRevision(
+                expectedRevision: expectedRevision,
+                actualRevision: raw.revision
+            )
+        }
+        return try outline(
+            in: raw.data,
+            libraryID: library.id,
+            path: path,
+            format: raw.format
+        )
+    }
+
+    /// Pure in-memory outline extraction from raw document bytes.
+    public static func outline(
+        in data: Data,
+        libraryID: UUID,
+        path: String,
+        format: DocumentFormat = .markdown
+    ) throws -> MCPOutlineResult {
+        let fallback = fallbackTitle(forPath: path)
+        switch format {
+        case .markdown:
+            let parsed = try MCPMarkdownSectionParser.parse(
+                data: data,
+                fallbackTitle: fallback,
+                pathForError: path
+            )
+            return MCPOutlineResult(
+                libraryID: libraryID,
+                path: path,
+                revision: parsed.revision,
+                format: .markdown,
+                title: parsed.title,
+                sections: parsed.sections
+            )
+        case .html:
+            guard let source = String(data: data, encoding: .utf8) else {
+                throw MCPReadError.invalidUTF8(path: path)
+            }
+            let revision = DocumentRevisionHasher.sha256Hex(data: data)
+            let extracted = MCPHTMLTextExtractor.extract(from: source, fallbackTitle: fallback)
+            return MCPOutlineResult(
+                libraryID: libraryID,
+                path: path,
+                revision: revision,
+                format: .html,
+                title: extracted.title,
+                sections: []
+            )
+        }
+    }
+
+    // MARK: - Section Reads
+
+    /// Reads a single Markdown section identified by its opaque, revision-bound `sectionID`.
+    /// Rejects stale revisions, malformed section IDs, and non-Markdown documents.
+    public static func readSection(
+        library: LibraryRecord,
+        path: String,
+        sectionID: String,
+        expectedRevision: String? = nil,
+        maxBytes: Int = defaultMaxFileBytes
+    ) throws -> MCPSectionReadResult {
+        let raw = try MCPFileAccess.readRaw(library: library, path: path, maxBytes: maxBytes)
+        guard raw.format == .markdown else {
+            throw MCPReadError.unsupportedOperation(
+                "Section reads are only supported for Markdown documents."
+            )
+        }
+        if let expectedRevision, expectedRevision != raw.revision {
+            throw MCPReadError.staleRevision(
+                expectedRevision: expectedRevision,
+                actualRevision: raw.revision
+            )
+        }
+
+        let resolved = try MCPMarkdownSectionParser.resolveSection(
+            in: raw.data,
+            sectionID: sectionID,
+            pathForError: path
+        )
+        let slice = raw.data[resolved.section.byteRange]
+        guard let content = String(data: slice, encoding: .utf8) else {
+            throw MCPReadError.invalidUTF8(path: path)
+        }
+
+        return MCPSectionReadResult(
+            libraryID: library.id,
+            path: path,
+            revision: resolved.revision,
+            section: resolved.section,
+            content: content
+        )
+    }
+
+    // MARK: - Live Search
+
+    /// Performs live, revision-bound full-text search across the supplied pre-authorized libraries.
+    /// Never consults the app's SQLite index; skips symlinks, exclusions, non-regular files,
+    /// and unsupported formats consistently.
+    public static func search(
+        query: String,
+        in libraries: [LibraryRecord],
+        libraryID: UUID? = nil,
+        pathPrefix: String? = nil,
+        format: DocumentFormat? = nil,
+        limit: Int = 50,
+        maxFileBytes: Int = defaultMaxFileBytes
+    ) throws -> MCPSearchResult {
+        let validatedPrefix = try MCPFileAccess.validateOptionalPathPrefix(pathPrefix)
+        let selectedLibraries = try selectLibraries(from: libraries, libraryID: libraryID)
+
+        let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedQuery.isEmpty, !trimmedQuery.utf8.contains(0), limit > 0 else {
+            return MCPSearchResult(query: query, hits: [], totalMatches: 0, truncated: false)
+        }
+
+        let normalizedQuery = foldForSearch(trimmedQuery)
+        let queryTerms = tokenizeForSearch(normalizedQuery)
+        guard !normalizedQuery.isEmpty, !queryTerms.isEmpty else {
+            return MCPSearchResult(query: query, hits: [], totalMatches: 0, truncated: false)
+        }
+
+        var allHits: [MCPSearchHit] = []
+
+        for library in selectedLibraries {
+            let pinnedRoot: MCPFileAccess.PinnedRoot
+            do {
+                pinnedRoot = try MCPFileAccess.openPinnedRoot(for: library)
+            } catch {
+                if libraryID != nil {
+                    throw error
+                }
+                continue
+            }
+            defer { pinnedRoot.close() }
+
+            let files = MCPFileAccess.discoverDocuments(
+                under: pinnedRoot,
+                exclusions: library.exclusions,
+                pathPrefix: validatedPrefix,
+                formatFilter: format
+            )
+
+            for file in files {
+                let components = file.relativePath.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+                guard let raw = try? MCPFileAccess.readRawUnderPinnedRoot(
+                    pinnedRoot: pinnedRoot,
+                    library: library,
+                    path: file.relativePath,
+                    components: components,
+                    format: file.format,
+                    maxBytes: maxFileBytes
+                ) else {
+                    continue
+                }
+
+                if let hit = evaluateSearchMatch(
+                    raw: raw,
+                    normalizedQuery: normalizedQuery,
+                    queryTerms: queryTerms
+                ) {
+                    allHits.append(hit)
+                }
+            }
+        }
+
+        allHits.sort { lhs, rhs in
+            if lhs.score != rhs.score {
+                return lhs.score > rhs.score
+            }
+            if lhs.libraryID != rhs.libraryID {
+                return lhs.libraryID.uuidString < rhs.libraryID.uuidString
+            }
+            return lhs.path < rhs.path
+        }
+
+        let totalMatches = allHits.count
+        let clampedLimit = max(0, limit)
+        let truncated = totalMatches > clampedLimit
+        let returnedHits = Array(allHits.prefix(clampedLimit))
+
+        return MCPSearchResult(
+            query: query,
+            hits: returnedHits,
+            totalMatches: totalMatches,
+            truncated: truncated
+        )
+    }
+
+    // MARK: - Live Scoped Backlinks
+
+    /// Finds all live documents within `library` that link to `path`.
+    /// Validates `path` strictly within `library`, scans only `library`, never follows symlinks,
+    /// and never exposes excluded or out-of-scope link targets.
+    public static func backlinks(
+        library: LibraryRecord,
+        path: String,
+        limit: Int = 100,
+        maxFileBytes: Int = defaultMaxFileBytes
+    ) throws -> MCPBacklinksResult {
+        let (targetComponents, targetFormat) = try MCPFileAccess.validateDocumentPath(
+            path,
+            exclusions: library.exclusions
+        )
+        let pinnedRoot = try MCPFileAccess.openPinnedRoot(for: library)
+        defer { pinnedRoot.close() }
+
+        // Validate target exists as a non-excluded, non-symlink regular file and capture its live revision.
+        let targetRaw = try MCPFileAccess.readRawUnderPinnedRoot(
+            pinnedRoot: pinnedRoot,
+            library: library,
+            path: path,
+            components: targetComponents,
+            format: targetFormat,
+            maxBytes: maxFileBytes
+        )
+
+        let discoveredFiles = MCPFileAccess.discoverDocuments(
+            under: pinnedRoot,
+            exclusions: library.exclusions
+        )
+        var validPaths = Set<String>(discoveredFiles.map(\.relativePath))
+        validPaths.insert(path)
+
+        var entries: [MCPBacklinkEntry] = []
+
+        for file in discoveredFiles where file.relativePath != path {
+            let sourceComponents = file.relativePath
+                .split(separator: "/", omittingEmptySubsequences: false)
+                .map(String.init)
+            guard let sourceRaw = try? MCPFileAccess.readRawUnderPinnedRoot(
+                pinnedRoot: pinnedRoot,
+                library: library,
+                path: file.relativePath,
+                components: sourceComponents,
+                format: file.format,
+                maxBytes: maxFileBytes
+            ) else {
+                continue
+            }
+
+            let extractedLinks: [MCPMarkdownSectionParser.ExtractedLink]
+            let sourceTitle: String
+
+            switch file.format {
+            case .markdown:
+                guard let parsed = try? MCPMarkdownSectionParser.parse(
+                    data: sourceRaw.data,
+                    fallbackTitle: fallbackTitle(forPath: file.relativePath),
+                    pathForError: file.relativePath
+                ) else {
+                    continue
+                }
+                sourceTitle = parsed.title
+                extractedLinks = MCPMarkdownSectionParser.extractLinks(from: parsed.lines)
+            case .html:
+                guard let sourceText = String(data: sourceRaw.data, encoding: .utf8) else {
+                    continue
+                }
+                let extracted = MCPHTMLTextExtractor.extract(
+                    from: sourceText,
+                    fallbackTitle: fallbackTitle(forPath: file.relativePath)
+                )
+                sourceTitle = extracted.title
+                extractedLinks = extracted.links
+            }
+
+            var matchedReferences: [MCPBacklinkReference] = []
+            var seenRefKeys = Set<String>()
+
+            for link in extractedLinks {
+                guard let resolved = resolveInLibraryLink(
+                    rawHref: link.rawHref,
+                    fromPath: file.relativePath,
+                    validLibraryPaths: validPaths
+                ) else {
+                    continue
+                }
+                guard resolved.targetPath == path else { continue }
+
+                let dedupeKey = "\(link.line)|\(link.rawHref)"
+                if seenRefKeys.insert(dedupeKey).inserted {
+                    matchedReferences.append(
+                        MCPBacklinkReference(
+                            rawHref: link.rawHref,
+                            fragment: resolved.fragment,
+                            line: link.line,
+                            context: link.context
+                        )
+                    )
+                }
+            }
+
+            if !matchedReferences.isEmpty {
+                entries.append(
+                    MCPBacklinkEntry(
+                        libraryID: library.id,
+                        path: file.relativePath,
+                        revision: sourceRaw.revision,
+                        format: file.format,
+                        title: sourceTitle,
+                        references: matchedReferences
+                    )
+                )
+            }
+        }
+
+        entries.sort { $0.path < $1.path }
+
+        let totalCount = entries.count
+        let clampedLimit = max(0, limit)
+        let truncated = totalCount > clampedLimit
+        let returned = Array(entries.prefix(clampedLimit))
+
+        return MCPBacklinksResult(
+            libraryID: library.id,
+            path: path,
+            revision: targetRaw.revision,
+            backlinks: returned,
+            totalCount: totalCount,
+            truncated: truncated
+        )
+    }
+
+    // MARK: - Private Helpers
+
+    private static func selectLibraries(
+        from libraries: [LibraryRecord],
+        libraryID: UUID?
+    ) throws -> [LibraryRecord] {
+        var uniqueByID: [UUID: LibraryRecord] = [:]
+        for library in libraries where uniqueByID[library.id] == nil {
+            uniqueByID[library.id] = library
+        }
+
+        if let libraryID {
+            guard let match = uniqueByID[libraryID] else {
+                throw MCPReadError.libraryUnavailable(libraryID: libraryID)
+            }
+            return [match]
+        }
+
+        return uniqueByID.values.sorted { $0.id.uuidString < $1.id.uuidString }
+    }
+
+    private static func fallbackTitle(forPath relativePath: String) -> String {
+        let name = (relativePath as NSString).lastPathComponent
+        let stem = (name as NSString).deletingPathExtension
+        return stem.isEmpty ? name : stem
+    }
+
+    // MARK: - Search Scoring & Snippet Extraction
+
+    private static func evaluateSearchMatch(
+        raw: MCPRawDocument,
+        normalizedQuery: String,
+        queryTerms: [String]
+    ) -> MCPSearchHit? {
+        let fallback = fallbackTitle(forPath: raw.path)
+
+        switch raw.format {
+        case .markdown:
+            guard let parsed = try? MCPMarkdownSectionParser.parse(
+                data: raw.data,
+                fallbackTitle: fallback,
+                pathForError: raw.path
+            ) else {
+                return nil
+            }
+            return scoreMarkdownDocument(
+                raw: raw,
+                parsed: parsed,
+                normalizedQuery: normalizedQuery,
+                queryTerms: queryTerms
+            )
+        case .html:
+            guard let sourceText = String(data: raw.data, encoding: .utf8) else {
+                return nil
+            }
+            let extracted = MCPHTMLTextExtractor.extract(
+                from: sourceText,
+                fallbackTitle: fallback
+            )
+            return scoreHTMLDocument(
+                raw: raw,
+                extracted: extracted,
+                normalizedQuery: normalizedQuery,
+                queryTerms: queryTerms
+            )
+        }
+    }
+
+    private static func scoreMarkdownDocument(
+        raw: MCPRawDocument,
+        parsed: MCPMarkdownSectionParser.ParsedDocument,
+        normalizedQuery: String,
+        queryTerms: [String]
+    ) -> MCPSearchHit? {
+        let foldedTitle = foldForSearch(parsed.title)
+        let foldedPath = foldForSearch(raw.path)
+        let foldedText = foldForSearch(parsed.text)
+
+        let hasExactPhrase = foldedTitle.contains(normalizedQuery)
+            || foldedPath.contains(normalizedQuery)
+            || foldedText.contains(normalizedQuery)
+
+        let combinedForTerms = foldedTitle + "\n" + foldedPath + "\n" + foldedText
+        let hasAllTerms = queryTerms.allSatisfy { combinedForTerms.contains($0) }
+
+        guard hasExactPhrase || hasAllTerms else { return nil }
+
+        var score = 0
+        if foldedTitle.contains(normalizedQuery) {
+            score += 100
+        }
+        if foldedPath.contains(normalizedQuery) {
+            score += 25
+        }
+
+        // Check headings for best section match
+        var matchedSection: MCPOutlineSection?
+        var bestHeadingScore = 0
+        for section in parsed.sections {
+            let foldedHeading = foldForSearch(section.title)
+            var headingScore = 0
+            if foldedHeading.contains(normalizedQuery) {
+                headingScore += 60
+            } else if queryTerms.allSatisfy({ foldedHeading.contains($0) }) {
+                headingScore += 35
+            } else {
+                let termHits = queryTerms.filter { foldedHeading.contains($0) }.count
+                headingScore += termHits * 10
+            }
+            if headingScore > bestHeadingScore {
+                bestHeadingScore = headingScore
+                matchedSection = section
+            }
+        }
+        score += bestHeadingScore
+
+        // Find best matching line for snippet & enclosing section
+        var bestLine: MCPMarkdownSectionParser.UTF8Line?
+        var bestLineScore = 0
+        var matchingLineCount = 0
+
+        for line in parsed.lines {
+            let foldedLine = foldForSearch(line.text)
+            guard !foldedLine.isEmpty else { continue }
+            var lineScore = 0
+            if foldedLine.contains(normalizedQuery) {
+                lineScore += 40
+            }
+            let termHits = queryTerms.filter { foldedLine.contains($0) }.count
+            if termHits > 0 {
+                lineScore += termHits * 12
+                if termHits == queryTerms.count {
+                    lineScore += 15
+                }
+            }
+            if lineScore > 0 {
+                matchingLineCount += 1
+                if lineScore > bestLineScore {
+                    bestLineScore = lineScore
+                    bestLine = line
+                }
+            }
+        }
+
+        if foldedText.contains(normalizedQuery) {
+            score += 30
+        }
+        score += min(20, matchingLineCount * 2)
+        if score == 0 {
+            score = 10
+        }
+
+        // Resolve enclosing section for best matching line if heading didn't match directly
+        let finalSection: MCPOutlineSection?
+        let matchedLineNumber: Int?
+        let snippet: String
+
+        if let bestLine {
+            matchedLineNumber = bestLine.lineNumber
+            snippet = makeSearchSnippet(from: bestLine.text, normalizedQuery: normalizedQuery, queryTerms: queryTerms)
+            if let directHeading = matchedSection, bestHeadingScore >= 35 {
+                finalSection = directHeading
+            } else {
+                finalSection = enclosingSection(forLine: bestLine.lineNumber, in: parsed.sections) ?? matchedSection
+            }
+        } else if let matchedSection {
+            finalSection = matchedSection
+            matchedLineNumber = matchedSection.line
+            snippet = matchedSection.preview.isEmpty ? matchedSection.title : matchedSection.preview
+        } else {
+            finalSection = nil
+            matchedLineNumber = nil
+            snippet = parsed.title
+        }
+
+        return MCPSearchHit(
+            libraryID: raw.libraryID,
+            path: raw.path,
+            revision: raw.revision,
+            format: .markdown,
+            title: parsed.title,
+            matchedHeading: finalSection?.title,
+            sectionID: finalSection?.sectionID,
+            line: matchedLineNumber,
+            snippet: snippet,
+            score: score
+        )
+    }
+
+    private static func scoreHTMLDocument(
+        raw: MCPRawDocument,
+        extracted: MCPHTMLTextExtractor.ExtractedHTML,
+        normalizedQuery: String,
+        queryTerms: [String]
+    ) -> MCPSearchHit? {
+        let foldedTitle = foldForSearch(extracted.title)
+        let foldedPath = foldForSearch(raw.path)
+        let foldedHeadings = extracted.headings.map(foldForSearch)
+        let foldedVisibleBody = extracted.visibleLines.map { foldForSearch($0.text) }.joined(separator: "\n")
+
+        let hasExactPhrase = foldedTitle.contains(normalizedQuery)
+            || foldedPath.contains(normalizedQuery)
+            || foldedHeadings.contains(where: { $0.contains(normalizedQuery) })
+            || foldedVisibleBody.contains(normalizedQuery)
+
+        let combinedForTerms = foldedTitle + "\n" + foldedPath + "\n"
+            + foldedHeadings.joined(separator: "\n") + "\n" + foldedVisibleBody
+        let hasAllTerms = queryTerms.allSatisfy { combinedForTerms.contains($0) }
+
+        guard hasExactPhrase || hasAllTerms else { return nil }
+
+        var score = 0
+        if foldedTitle.contains(normalizedQuery) {
+            score += 100
+        }
+        if foldedPath.contains(normalizedQuery) {
+            score += 25
+        }
+
+        var matchedHeading: String?
+        var bestHeadingScore = 0
+        for (idx, heading) in extracted.headings.enumerated() {
+            let folded = foldedHeadings[idx]
+            var hScore = 0
+            if folded.contains(normalizedQuery) {
+                hScore += 60
+            } else if queryTerms.allSatisfy({ folded.contains($0) }) {
+                hScore += 35
+            }
+            if hScore > bestHeadingScore {
+                bestHeadingScore = hScore
+                matchedHeading = heading
+            }
+        }
+        score += bestHeadingScore
+
+        var bestLine: (lineNumber: Int, text: String)?
+        var bestLineScore = 0
+        var matchingLineCount = 0
+
+        for line in extracted.visibleLines {
+            let foldedLine = foldForSearch(line.text)
+            guard !foldedLine.isEmpty else { continue }
+            var lineScore = 0
+            if foldedLine.contains(normalizedQuery) {
+                lineScore += 40
+            }
+            let termHits = queryTerms.filter { foldedLine.contains($0) }.count
+            if termHits > 0 {
+                lineScore += termHits * 12
+                if termHits == queryTerms.count {
+                    lineScore += 15
+                }
+            }
+            if lineScore > 0 {
+                matchingLineCount += 1
+                if lineScore > bestLineScore {
+                    bestLineScore = lineScore
+                    bestLine = line
+                }
+            }
+        }
+
+        if foldedVisibleBody.contains(normalizedQuery) {
+            score += 30
+        }
+        score += min(20, matchingLineCount * 2)
+        if score == 0 {
+            score = 10
+        }
+
+        let snippet: String
+        let matchedLineNumber: Int?
+        if let bestLine {
+            matchedLineNumber = bestLine.lineNumber
+            snippet = makeSearchSnippet(from: bestLine.text, normalizedQuery: normalizedQuery, queryTerms: queryTerms)
+        } else {
+            matchedLineNumber = nil
+            snippet = extracted.title
+        }
+
+        return MCPSearchHit(
+            libraryID: raw.libraryID,
+            path: raw.path,
+            revision: raw.revision,
+            format: .html,
+            title: extracted.title,
+            matchedHeading: matchedHeading,
+            sectionID: nil,
+            line: matchedLineNumber,
+            snippet: snippet,
+            score: score
+        )
+    }
+
+    private static func enclosingSection(
+        forLine lineNumber: Int,
+        in sections: [MCPOutlineSection]
+    ) -> MCPOutlineSection? {
+        var best: MCPOutlineSection?
+        for section in sections {
+            if section.line <= lineNumber && lineNumber <= section.endLine {
+                best = section
+            } else if section.line > lineNumber {
+                break
+            }
+        }
+        return best
+    }
+
+    private static func foldForSearch(_ text: String) -> String {
+        text.precomposedStringWithCanonicalMapping
+            .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+    }
+
+    private static func tokenizeForSearch(_ folded: String) -> [String] {
+        var tokens: [String] = []
+        var seen = Set<String>()
+        for part in folded.split(whereSeparator: { $0.isWhitespace }) {
+            let token = String(part)
+            if !token.isEmpty && seen.insert(token).inserted {
+                tokens.append(token)
+            }
+        }
+        return tokens
+    }
+
+    private static func makeSearchSnippet(
+        from lineText: String,
+        normalizedQuery: String,
+        queryTerms: [String],
+        maxLength: Int = 180
+    ) -> String {
+        let trimmed = lineText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count > maxLength else { return trimmed }
+
+        let searchOptions: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
+        let anchorIndex = trimmed.range(of: normalizedQuery, options: searchOptions)?.lowerBound
+            ?? queryTerms.compactMap { trimmed.range(of: $0, options: searchOptions)?.lowerBound }.min()
+            ?? trimmed.startIndex
+
+        let offset = trimmed.distance(from: trimmed.startIndex, to: anchorIndex)
+        let startOffset = max(0, offset - (maxLength / 3))
+        let startIdx = trimmed.index(trimmed.startIndex, offsetBy: min(startOffset, trimmed.count))
+        let endIdx = trimmed.index(startIdx, offsetBy: min(maxLength, trimmed.distance(from: startIdx, to: trimmed.endIndex)))
+
+        var snippet = String(trimmed[startIdx..<endIdx]).trimmingCharacters(in: .whitespaces)
+        if startIdx > trimmed.startIndex {
+            snippet = "…" + snippet
+        }
+        if endIdx < trimmed.endIndex {
+            snippet += "…"
+        }
+        return snippet
+    }
+
+    // MARK: - Strict Lexical In-Library Link Resolution
+
+    private static func resolveInLibraryLink(
+        rawHref: String,
+        fromPath sourcePath: String,
+        validLibraryPaths: Set<String>
+    ) -> (targetPath: String, fragment: String?)? {
+        let trimmed = rawHref.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.hasPrefix("#") else {
+            return nil
+        }
+
+        // Reject any explicit URL scheme (http:, https:, file:, mailto:, javascript:, data:, etc.)
+        let strippedControl = String(trimmed.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) })
+        if let url = URL(string: strippedControl), let scheme = url.scheme?.lowercased(), !scheme.isEmpty {
+            return nil
+        }
+
+        let fragmentParts = trimmed.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
+        let beforeFragment = String(fragmentParts[0])
+        let fragment: String?
+        if fragmentParts.count > 1 {
+            let rawFrag = String(fragmentParts[1])
+            let decodedFrag = rawFrag.removingPercentEncoding ?? rawFrag
+            fragment = decodedFrag.isEmpty ? nil : decodedFrag
+        } else {
+            fragment = nil
+        }
+
+        let pathWithoutQuery = beforeFragment
+            .split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
+            .first
+            .map(String.init) ?? beforeFragment
+        let decodedPath = pathWithoutQuery.removingPercentEncoding ?? pathWithoutQuery
+        guard !decodedPath.isEmpty, !decodedPath.utf8.contains(0) else {
+            return nil
+        }
+
+        let isRootRelative = decodedPath.hasPrefix("/")
+        var stack: [String]
+        if isRootRelative {
+            stack = []
+        } else {
+            let sourceDir = (sourcePath as NSString).deletingLastPathComponent
+            if sourceDir.isEmpty || sourceDir == "." {
+                stack = []
+            } else {
+                stack = sourceDir.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+            }
+        }
+
+        let relativeBody = isRootRelative ? String(decodedPath.dropFirst()) : decodedPath
+        for segmentSub in relativeBody.split(separator: "/", omittingEmptySubsequences: false) {
+            let segment = String(segmentSub)
+            if segment.isEmpty || segment == "." {
+                continue
+            }
+            if segment == ".." {
+                // Reject any link attempting to traverse above the library root.
+                if stack.isEmpty {
+                    return nil
+                }
+                stack.removeLast()
+            } else {
+                stack.append(segment)
+            }
+        }
+
+        guard !stack.isEmpty else { return nil }
+        let normalized = stack.joined(separator: "/")
+
+        let candidates: [String]
+        let ext = (normalized as NSString).pathExtension
+        if ext.isEmpty {
+            candidates = [normalized, "\(normalized).md", "\(normalized).markdown"]
+        } else if DocumentFormat.from(fileExtension: ext) != nil {
+            candidates = [normalized]
+        } else {
+            return nil
+        }
+
+        for candidate in candidates {
+            if candidate != sourcePath && validLibraryPaths.contains(candidate) {
+                return (candidate, fragment)
+            }
+        }
+        return nil
+    }
+}
