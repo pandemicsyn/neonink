@@ -12,6 +12,10 @@ Offer **System**, **Light** and **Dark**. Default to System. Keep both theme row
 - Choosing a theme in the active row applies it immediately. Choosing one in the inactive row updates that preference without changing the current appearance. A dedicated preview can temporarily show either choice on the open note.
 - Keep typeface, text size, line spacing and column width in separate reading settings. Switching palettes preserves those choices and the reader’s place.
 
+## App icon
+
+In **Appearance → App Icon**, choose Neon, Aurora, Ember, Porcelain or Silver. The Dock updates immediately and remembers your choice across launches, independently of the reading theme. Finder and the Dock show Neon when the app is closed.
+
 ## Proposed launch palette
 
 | Light | Dark | Character |
