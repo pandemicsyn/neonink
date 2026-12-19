@@ -48,11 +48,13 @@ jobs:
           restore-keys: |
             spm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.key }}-
 
+      # Builds the app and the tests in one pass with warnings treated as
+      # errors, then runs the tests without rebuilding.
       - name: Build
-        run: swift build
+        run: swift build --build-tests -Xswiftc -warnings-as-errors
 
       - name: Test
-        run: swift test
+        run: swift test --skip-build
 
       - name: Test release scripts
         run: python3 -B -m unittest discover -s script
