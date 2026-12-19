@@ -236,19 +236,7 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
             let expectedSnapshot = try startResult.get().snapshot
             XCTAssertEqual(expectedSnapshot.documents.count, hasFile ? 1 : 0)
 
-            var iterator = stream.makeAsyncIterator()
-            let firstEvent: LibraryChangeEvent? = await withTaskGroup(of: LibraryChangeEvent?.self) { group in
-                group.addTask {
-                    await iterator.next()
-                }
-                group.addTask {
-                    try? await Task.sleep(for: .seconds(2))
-                    return nil
-                }
-                let result = await group.next() ?? nil
-                group.cancelAll()
-                return result
-            }
+            let firstEvent = await readNextEvent(from: stream, timeout: .seconds(2))
             XCTAssertEqual(
                 firstEvent,
                 .baseline(expectedSnapshot),
@@ -258,7 +246,7 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
             // Verify no duplicate .baseline event was queued and subsequent rescans still deliver.
             try writeUTF8("# FollowUp \(iteration)\n", to: "Added.md", in: libRoot)
             let rescanOutcome = try await monitor.rescan(libraryID: library.id, forceFullHash: true).get()
-            let secondEvent = await iterator.next()
+            let secondEvent = await readNextEvent(from: stream, timeout: .seconds(2))
             XCTAssertEqual(
                 secondEvent,
                 .updated(

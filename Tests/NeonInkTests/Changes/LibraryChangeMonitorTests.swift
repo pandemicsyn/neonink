@@ -353,7 +353,7 @@ final class LibraryChangeMonitorTests: XCTestCase {
             rootPath: libRoot.path,
             exclusions: LibraryRecord.defaultExclusions + ["generated"]
         )
-        let id = { (rel: String) in DocumentID(libraryID: library.id, relativePath: rel) }
+        let id: @Sendable (String) -> DocumentID = { rel in DocumentID(libraryID: library.id, relativePath: rel) }
 
         let monitor = makeFastMonitor(debounceMs: 120)
         let recorder = await EventRecorder.start(stream: monitor.events(for: library.id))
@@ -455,7 +455,7 @@ final class LibraryChangeMonitorTests: XCTestCase {
         try writeUTF8("# Beta\n", to: "sub/Beta.md", in: originalRoot)
 
         let library = LibraryRecord(displayName: "Portable", rootPath: originalRoot.path)
-        let id = { (rel: String) in DocumentID(libraryID: library.id, relativePath: rel) }
+        let id: @Sendable (String) -> DocumentID = { rel in DocumentID(libraryID: library.id, relativePath: rel) }
 
         let monitor = makeFastMonitor(debounceMs: 80)
         let recorder = await EventRecorder.start(stream: monitor.events(for: library.id))
