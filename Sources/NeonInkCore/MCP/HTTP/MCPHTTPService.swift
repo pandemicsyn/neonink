@@ -1,5 +1,20 @@
 import Foundation
-import MCP
+import Synchronization
+
+/// A synchronous file operation can outlive its HTTP connection while waiting
+/// for a lock. Check the endpoint lifetime again inside each mutation gate.
+final class MCPServiceLifetime: Sendable {
+    private let active = Mutex(true)
+
+    func invalidate() {
+        active.withLock { $0 = false }
+    }
+
+    func check() throws {
+        try Task.checkCancellation()
+        guard active.withLock({ $0 }) else { throw CancellationError() }
+    }
+}
 
 /// One lifetime of the app's local endpoint. Pausing or changing the credentials
 /// retires the entire service, including its open subscription streams.
@@ -9,6 +24,7 @@ public actor MCPHTTPService {
         case alreadyStarted
     }
 
+    private let lifetime = MCPServiceLifetime()
     private let listener = MCPHTTPListener()
     private let router: MCPHTTPRouter
     private let validToken: Bool
@@ -16,12 +32,14 @@ public actor MCPHTTPService {
     private var shutdown: Task<Void, Never>?
 
     public init(
-        handler: any MCPToolHandler,
+        handler: MCPLiveToolHandler,
         token: String,
         onEvent: @escaping MCPHTTPObserver = { _ in }
     ) {
         validToken = token.utf8.count >= 32 && token.utf8.allSatisfy { (33...126).contains($0) }
-        router = MCPHTTPRouter(handler: handler, token: token, onEvent: onEvent)
+        var scoped = handler
+        scoped.lifetime = lifetime
+        router = MCPHTTPRouter(handler: scoped, token: token, onEvent: onEvent)
     }
 
     /// Port zero is used by isolated tests to request an ephemeral port.
@@ -57,6 +75,7 @@ public actor MCPHTTPService {
             await shutdown.value
             return
         }
+        lifetime.invalidate()
         let task = Task { [startup, listener, router] in
             // A bind racing with Quit must not leave a live endpoint behind.
             _ = await startup?.result

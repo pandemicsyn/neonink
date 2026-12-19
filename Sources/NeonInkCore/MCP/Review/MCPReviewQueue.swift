@@ -113,7 +113,8 @@ public struct MCPReviewQueue: Sendable {
         library: LibraryRecord,
         path: String,
         revision: String,
-        requestedAt: Date
+        requestedAt: Date,
+        reauthorize: () throws -> Void = {}
     ) throws -> Bool {
         let validatedPath = try Self.validateRelativePath(path, exclusions: library.exclusions)
         let validatedRevision = try Self.validateRevision(revision)
@@ -126,6 +127,7 @@ public struct MCPReviewQueue: Sendable {
         )
 
         let inserted = try withExclusiveLock {
+            try reauthorize()
             let pendingURL = requestFileURL(in: pendingDirectoryURL, requestID: request.id)
             let acknowledgedURL = requestFileURL(in: acknowledgedDirectoryURL, requestID: request.id)
             let fm = FileManager.default

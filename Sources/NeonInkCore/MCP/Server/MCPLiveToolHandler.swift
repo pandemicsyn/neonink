@@ -13,6 +13,7 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
     private let accessStore: MCPAccessStore
     private let reviewQueue: MCPReviewQueue
     private let writeLimits: MCPWriteLimits
+    var lifetime: MCPServiceLifetime?
 
     public init(
         accessStore: MCPAccessStore,
@@ -336,7 +337,7 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
         try execute(libraryIDForConflictCheck: libraryID, requireWriteForConflictCheck: true) {
             let library = try accessStore.authorize(libraryID: libraryID, write: true)
             let store = accessStore
-            let result = try MCPWriteService.apply(
+            let result = try MCPWriteService.applyInternal(
                 library: library,
                 path: path,
                 expectedRevision: expectedRevision,
@@ -345,11 +346,13 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
                 preview: preview,
                 stateURL: stateURL,
                 limits: writeLimits,
+                hooks: MCPWriteHooks(beforeAtomicRename: { try lifetime?.check() }),
                 resolveSection: { data, resolvedSectionID in
                     try MCPReadService.sectionRange(in: data, sectionID: resolvedSectionID)
                 },
                 reauthorize: {
-                    try store.authorize(libraryID: libraryID, write: true)
+                    try lifetime?.check()
+                    return try store.authorize(libraryID: libraryID, write: true)
                 }
             )
             // Re-verify write authorization before returning preview/commit diffs and revisions.
@@ -411,8 +414,16 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
             let created = try reviewQueue.submit(
                 library: verifiedLibrary,
                 path: canonicalPath,
-                revision: currentRevision
-            )
+                revision: currentRevision,
+                requestedAt: Date()
+            ) {
+                try lifetime?.check()
+                let active = try accessStore.authorize(libraryID: request.libraryID, write: true)
+                guard active.rootPath == verifiedLibrary.rootPath,
+                      active.exclusions == verifiedLibrary.exclusions else {
+                    throw MCPAccessError.accessDenied
+                }
+            }
 
             return MCPRequestReviewResponse(
                 libraryID: verifiedLibrary.id,
@@ -433,7 +444,10 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
         _ body: () throws -> T
     ) throws -> T {
         do {
-            return try body()
+            try lifetime?.check()
+            let result = try body()
+            try lifetime?.check()
+            return result
         } catch let executionError as MCPToolExecutionError {
             throw executionError
         } catch let accessError as MCPAccessError {
