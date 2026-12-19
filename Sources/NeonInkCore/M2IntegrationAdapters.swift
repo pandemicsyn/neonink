@@ -688,7 +688,7 @@ public actor SearchIndexCoordinator {
                         for removedID in removedDuringPass {
                             try await activeIndex.removeLibrary(removedID)
                         }
-                        let updatedTotal = (try? await activeIndex.documentCount()) ?? lastSummary.totalIndexedDocuments
+                        let updatedTotal = await (try? activeIndex.documentCount()) ?? lastSummary.totalIndexedDocuments
                         lastSummary = SearchRebuildSummary(
                             librarySummaries: lastSummary.librarySummaries.filter { !removedLibraryIDs.contains($0.libraryID) },
                             unavailableLibraryIDs: lastSummary.unavailableLibraryIDs.subtracting(removedLibraryIDs),
@@ -779,7 +779,7 @@ public actor SearchIndexCoordinator {
                     }
 
                     if drainedAnyLibraryInCycle, let activeIndex = self.index {
-                        let updatedTotal = (try? await activeIndex.documentCount()) ?? lastSummary.totalIndexedDocuments
+                        let updatedTotal = await (try? activeIndex.documentCount()) ?? lastSummary.totalIndexedDocuments
                         if let onRebuildDidRefreshSummary {
                             await onRebuildDidRefreshSummary()
                         }
@@ -991,7 +991,7 @@ public actor SearchIndexCoordinator {
                     for path in work.dirtyPaths.sorted() {
                         if !shouldContinueDraining() {
                             if !removedLibraryIDs.contains(libraryID),
-                               (isRebuilding || isRunningRebuildPass || !pendingRebuildRequests.isEmpty) {
+                               isRebuilding || isRunningRebuildPass || !pendingRebuildRequests.isEmpty {
                                 // Put remaining work back so it runs right after rebuild completes.
                                 var remaining = pendingWorkByLibrary[libraryID] ?? PendingLibraryWork(
                                     library: work.library,

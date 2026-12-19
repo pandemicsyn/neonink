@@ -1,5 +1,5 @@
-import SwiftUI
 import NeonInkCore
+import SwiftUI
 
 /// Themed full-text search view for searching document titles, headings, and body prose
 /// within one library or across all connected libraries.

@@ -212,7 +212,7 @@ final class LibraryChangeMonitorTests: XCTestCase {
         )
 
         let monitor = makeFastMonitor()
-        let recorder = await EventRecorder.start(stream: await monitor.events(for: library.id))
+        let recorder = await EventRecorder.start(stream: monitor.events(for: library.id))
 
         let outcome = try await monitor.startMonitoring(library).get()
         XCTAssertTrue(outcome.isBaseline)
@@ -313,7 +313,7 @@ final class LibraryChangeMonitorTests: XCTestCase {
         // Run 2: cold start from persisted JSON baseline.
         let reloadedBaseline = try JSONDecoder().decode(LibraryBaseline.self, from: Data(contentsOf: metadataFile))
         let secondMonitor = makeFastMonitor()
-        let recorder = await EventRecorder.start(stream: await secondMonitor.events(for: library.id))
+        let recorder = await EventRecorder.start(stream: secondMonitor.events(for: library.id))
         let coldOutcome = try await secondMonitor.startMonitoring(library, baseline: reloadedBaseline).get()
 
         XCTAssertFalse(coldOutcome.isBaseline)
@@ -356,7 +356,7 @@ final class LibraryChangeMonitorTests: XCTestCase {
         let id = { (rel: String) in DocumentID(libraryID: library.id, relativePath: rel) }
 
         let monitor = makeFastMonitor(debounceMs: 120)
-        let recorder = await EventRecorder.start(stream: await monitor.events(for: library.id))
+        let recorder = await EventRecorder.start(stream: monitor.events(for: library.id))
         _ = try await monitor.startMonitoring(library).get()
 
         // Drain initial baseline event.
@@ -458,7 +458,7 @@ final class LibraryChangeMonitorTests: XCTestCase {
         let id = { (rel: String) in DocumentID(libraryID: library.id, relativePath: rel) }
 
         let monitor = makeFastMonitor(debounceMs: 80)
-        let recorder = await EventRecorder.start(stream: await monitor.events(for: library.id))
+        let recorder = await EventRecorder.start(stream: monitor.events(for: library.id))
         let initialOutcome = try await monitor.startMonitoring(library).get()
         XCTAssertEqual(initialOutcome.snapshot.documents.count, 2)
         _ = await nextEvent(from: recorder) { _ in true } // drain `.baseline`
@@ -543,7 +543,7 @@ final class LibraryChangeMonitorTests: XCTestCase {
 
         let offlineLibrary = LibraryRecord(id: libID, displayName: "External", rootPath: missingRoot.path)
         let monitor = makeFastMonitor()
-        let recorder = await EventRecorder.start(stream: await monitor.events(for: libID))
+        let recorder = await EventRecorder.start(stream: monitor.events(for: libID))
 
         let startResult = await monitor.startMonitoring(offlineLibrary, baseline: savedBaseline)
         if case .failure(.folderUnavailable) = startResult {
@@ -628,7 +628,7 @@ final class LibraryChangeMonitorTests: XCTestCase {
         let oldID = DocumentID(libraryID: library.id, relativePath: "archive/Old.md")
 
         let monitor = makeFastMonitor()
-        let recorder = await EventRecorder.start(stream: await monitor.events(for: library.id))
+        let recorder = await EventRecorder.start(stream: monitor.events(for: library.id))
         let initial = try await monitor.startMonitoring(library).get()
         XCTAssertEqual(initial.snapshot.documents.count, 2)
         _ = await nextEvent(from: recorder) { _ in true } // baseline
@@ -674,8 +674,8 @@ final class LibraryChangeMonitorTests: XCTestCase {
         let libB = LibraryRecord(displayName: "LibB", rootPath: rootB.path)
 
         let monitor = makeFastMonitor(debounceMs: 120)
-        let recorderA = await EventRecorder.start(stream: await monitor.events(for: libA.id))
-        let recorderB = await EventRecorder.start(stream: await monitor.events(for: libB.id))
+        let recorderA = await EventRecorder.start(stream: monitor.events(for: libA.id))
+        let recorderB = await EventRecorder.start(stream: monitor.events(for: libB.id))
 
         let results = await monitor.startMonitoringLibraries([libA, libB])
         XCTAssertEqual(try results[libA.id]?.get().snapshot.documents.count, 1)
@@ -766,7 +766,7 @@ final class LibraryChangeMonitorTests: XCTestCase {
 
         // Verify live FSEvents debounce coalesces 8 rapid writes into a single `.updated` event.
         let monitor = makeFastMonitor(debounceMs: 200)
-        let recorder = await EventRecorder.start(stream: await monitor.events(for: library.id))
+        let recorder = await EventRecorder.start(stream: monitor.events(for: library.id))
         _ = try await monitor.startMonitoring(library).get()
         _ = await nextEvent(from: recorder) { _ in true } // drain `.baseline`
 
@@ -803,7 +803,7 @@ final class LibraryChangeMonitorTests: XCTestCase {
 
         let library = LibraryRecord(displayName: "WatchRoot", rootPath: libRoot.path)
         let monitor = makeFastMonitor(debounceMs: 80)
-        let recorder = await EventRecorder.start(stream: await monitor.events(for: library.id))
+        let recorder = await EventRecorder.start(stream: monitor.events(for: library.id))
 
         let baselineOutcome = try await monitor.startMonitoring(library).get()
         XCTAssertEqual(baselineOutcome.snapshot.documents.count, 1)
@@ -867,7 +867,7 @@ final class LibraryChangeMonitorTests: XCTestCase {
         let childID = DocumentID(libraryID: library.id, relativePath: "nested/Child.md")
 
         let monitor = makeFastMonitor(debounceMs: 80)
-        let recorder = await EventRecorder.start(stream: await monitor.events(for: library.id))
+        let recorder = await EventRecorder.start(stream: monitor.events(for: library.id))
 
         let baselineOutcome = try await monitor.startMonitoring(library).get()
         XCTAssertEqual(Set(baselineOutcome.snapshot.documents.keys), [rootID, childID])

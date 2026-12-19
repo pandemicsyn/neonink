@@ -124,7 +124,7 @@ public actor LibraryChangeMonitor {
         self.scanner = LibrarySnapshotScanner(chunkSize: configuration.hashChunkSize)
     }
 
-    internal init(
+    init(
         configuration: LibraryChangeMonitorConfiguration = LibraryChangeMonitorConfiguration(),
         scanner: LibrarySnapshotScanner
     ) {
@@ -491,7 +491,7 @@ public actor LibraryChangeMonitor {
 
     // MARK: - FSEvents Handling & Debouncing
 
-    internal func ingestRawFSEventsForTesting(
+    func ingestRawFSEventsForTesting(
         _ rawEvents: [RawFileSystemEvent],
         libraryID: UUID
     ) {

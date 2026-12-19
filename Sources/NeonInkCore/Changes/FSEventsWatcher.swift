@@ -3,20 +3,20 @@ import Darwin
 import Foundation
 
 /// Raw macOS FSEvents notification delivered on a background serial queue.
-internal struct RawFileSystemEvent: Equatable, Sendable {
+struct RawFileSystemEvent: Equatable, Sendable {
     let path: String
     let flags: UInt32
     let eventID: UInt64
 }
 
 /// Classification of a raw FSEvents batch after applying library exclusion and document-format rules.
-internal enum FSEventsBatchDisposition: Equatable, Sendable {
+enum FSEventsBatchDisposition: Equatable, Sendable {
     case ignore
     case rescanPaths(Set<String>)
     case fullRescan(rootChanged: Bool)
 }
 
-internal enum FSEventsEventClassifier {
+enum FSEventsEventClassifier {
     static func realPath(of path: String) -> String {
         guard let resolved = Darwin.realpath(path, nil) else {
             return stripTrailingSlash(path)
@@ -203,7 +203,7 @@ private let neonInkFSEventsCallback: FSEventStreamCallback = { (
 }
 
 /// Safe, leak-free recursive macOS FSEvents watcher running strictly on a background serial DispatchQueue.
-internal final class FSEventsWatcher: @unchecked Sendable {
+final class FSEventsWatcher: @unchecked Sendable {
     private let lock = NSLock()
     private var stream: FSEventStreamRef?
     private let callbackBox: FSEventsCallbackBox

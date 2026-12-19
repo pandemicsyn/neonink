@@ -1,5 +1,5 @@
-import SwiftUI
 import NeonInkCore
+import SwiftUI
 
 /// Themed review inbox presentation component tracking per-revision reading and inbox review independently.
 ///

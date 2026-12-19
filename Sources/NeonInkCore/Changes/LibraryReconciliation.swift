@@ -52,7 +52,7 @@ public struct LibraryReconciliation: Equatable, Sendable {
         return inverse
     }
 
-    fileprivate static func sortedDocumentIDs<S: Sequence>(_ ids: S) -> [DocumentID] where S.Element == DocumentID {
+    fileprivate static func sortedDocumentIDs(_ ids: some Sequence<DocumentID>) -> [DocumentID] {
         Array(Set(ids)).sorted { lhs, rhs in
             let cmp = lhs.relativePath.localizedStandardCompare(rhs.relativePath)
             if cmp != .orderedSame {

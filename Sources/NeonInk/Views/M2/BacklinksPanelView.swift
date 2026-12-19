@@ -1,5 +1,5 @@
-import SwiftUI
 import NeonInkCore
+import SwiftUI
 
 /// Themed backlinks inspector panel showing documents that link to the currently open document.
 /// Designed to match `ReaderContainerView`'s right-hand `outlinePanel` styling.

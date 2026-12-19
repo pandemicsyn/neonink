@@ -15,15 +15,15 @@ public enum SearchExclusions {
     }
 }
 
-extension SearchRecord {
+public extension SearchRecord {
     /// Deterministic SHA-256 content revision digest for raw document bytes.
-    public static func contentRevision(for data: Data) -> String {
+    static func contentRevision(for data: Data) -> String {
         let digest = SHA256.hash(data: data)
         return digest.map { String(format: "%02x", $0) }.joined()
     }
 
     /// Deterministic SHA-256 content revision digest for a UTF-8 document source string.
-    public static func contentRevision(for source: String) -> String {
+    static func contentRevision(for source: String) -> String {
         contentRevision(for: Data(source.utf8))
     }
 
@@ -33,7 +33,7 @@ extension SearchRecord {
     /// - HTML documents are scanned script-free without WebKit or JavaScript execution, stripping
     ///   `<script>`, `<style>`, `<template>`, and comments while extracting `<title>`, `<h1>`–`<h6>`,
     ///   visible text, and local `<a href>` links resolved through `LibraryFileSystem`.
-    public static func make(
+    static func make(
         item: DocumentItem,
         library: LibraryRecord,
         revision: String,
@@ -47,7 +47,7 @@ extension SearchRecord {
         ).record
     }
 
-    static func makeWithLinkCandidates(
+    internal static func makeWithLinkCandidates(
         item: DocumentItem,
         library: LibraryRecord,
         revision: String,
@@ -416,8 +416,7 @@ private enum MarkdownRecordExtractor {
                 || node is ListItemNode
                 || node is TableNode
                 || node is TableHeadNode
-                || node is TableBodyNode
-            {
+                || node is TableBodyNode {
                 for child in node.children {
                     visitBlock(child)
                 }
@@ -927,8 +926,7 @@ private enum HTMLRecordExtractor {
                 if afterNeedle == end
                     || isASCIIWhitespace(scalars[afterNeedle])
                     || scalars[afterNeedle] == ">"
-                    || scalars[afterNeedle] == "/"
-                {
+                    || scalars[afterNeedle] == "/" {
                     let content = String(scalars[start..<cursor])
                     let nextIndex = advancePastTagEnd(from: afterNeedle, in: scalars)
                     return (content, nextIndex)

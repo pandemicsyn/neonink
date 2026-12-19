@@ -1,6 +1,6 @@
 import AppKit
-import SwiftUI
 import NeonInkCore
+import SwiftUI
 
 /// Display layout style for `DocumentChangesView`.
 public enum DocumentChangesDisplayStyle: String, CaseIterable, Identifiable, Sendable {

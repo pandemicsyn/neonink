@@ -91,7 +91,7 @@ public enum LibraryFileSystem {
         )
     }
 
-    internal static func isPathExcluded(
+    static func isPathExcluded(
         relativePath: String,
         normalizedExclusions: [String],
         isDirectory: Bool = false
@@ -359,7 +359,7 @@ public enum LibraryFileSystem {
         )
     }
 
-    internal static func isTransientNotFoundError(_ error: Error) -> Bool {
+    static func isTransientNotFoundError(_ error: Error) -> Bool {
         let nsError = error as NSError
         if nsError.domain == NSCocoaErrorDomain &&
             (nsError.code == CocoaError.fileReadNoSuchFile.rawValue || nsError.code == CocoaError.fileNoSuchFile.rawValue) {

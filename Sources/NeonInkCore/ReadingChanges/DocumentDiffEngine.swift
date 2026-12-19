@@ -317,7 +317,7 @@ public struct LineCorrespondence: Equatable, Sendable {
 /// Combines prefix/suffix trimming, Patience unique-line anchoring, and bounded Myers shortest edit scripts
 /// so normal edits produce clean human-readable hunks while huge or adversarial inputs never stall.
 public enum DocumentDiffEngine {
-    internal enum EditOp: Equatable {
+    enum EditOp: Equatable {
         case equal(prior: Int, current: Int)
         case delete(prior: Int)
         case insert(current: Int)
@@ -595,7 +595,7 @@ public enum DocumentDiffEngine {
         return (priorIDs, currentIDs)
     }
 
-    internal static func computeEditOperations(
+    static func computeEditOperations(
         priorIDs: [Int],
         currentIDs: [Int],
         maxEditBudget: Int

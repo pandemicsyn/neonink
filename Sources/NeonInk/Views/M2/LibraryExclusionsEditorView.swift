@@ -1,5 +1,5 @@
-import SwiftUI
 import NeonInkCore
+import SwiftUI
 
 /// Themed per-library exclusions editor sheet/panel.
 ///

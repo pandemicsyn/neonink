@@ -1,9 +1,9 @@
 import AppKit
 import Foundation
 import MarkdownKit
+import NeonInkCore
 import Observation
 import SwiftUI
-import NeonInkCore
 
 public struct StatusBanner: Identifiable, Equatable {
     public enum Kind: Equatable {
@@ -204,8 +204,8 @@ public final class AppStore {
     private var pendingViewReceipt: PendingViewReceipt?
     private var deferredReadReceipt: DeferredReadReceipt?
 
-    internal var hasPendingViewReceipt: Bool { pendingViewReceipt != nil }
-    internal var hasDeferredReadReceipt: Bool { deferredReadReceipt != nil }
+    var hasPendingViewReceipt: Bool { pendingViewReceipt != nil }
+    var hasDeferredReadReceipt: Bool { deferredReadReceipt != nil }
 
     private let searchSession: SearchSessionController
     private var pendingFullSearchResyncLibraryIDs: Set<UUID> = []
@@ -214,12 +214,12 @@ public final class AppStore {
 
     private var monitorEventsTask: Task<Void, Never>?
     private var monitoringReadyTask: Task<Void, Never>?
-    internal var loadTask: Task<Void, Never>?
-    internal var renderTask: Task<Void, Never>?
-    internal var markReadTask: Task<Void, Never>?
+    var loadTask: Task<Void, Never>?
+    var renderTask: Task<Void, Never>?
+    var markReadTask: Task<Void, Never>?
     private var bannerDismissTask: Task<Void, Never>?
     private var persistTask: Task<Void, Never>?
-    internal var currentLiveAnchor: ReadingAnchor = ReadingAnchor()
+    var currentLiveAnchor: ReadingAnchor = ReadingAnchor()
 
     public init(
         persistence: PersistenceStore = PersistenceStore(),
@@ -444,7 +444,7 @@ public final class AppStore {
         }
     }
 
-    internal func applySuccessfulSnapshot(
+    func applySuccessfulSnapshot(
         _ snapshot: LibrarySnapshot,
         reconciliation: LibraryReconciliation?,
         isInitialBaseline: Bool
@@ -1363,8 +1363,8 @@ public final class AppStore {
         guard !trimmedFilter.isEmpty else { return baseItems }
         return baseItems.filter { item in
             item.fileName.lowercased().contains(trimmedFilter) ||
-            item.relativePath.lowercased().contains(trimmedFilter) ||
-            (library(for: item.libraryID)?.displayName.lowercased().contains(trimmedFilter) ?? false)
+                item.relativePath.lowercased().contains(trimmedFilter) ||
+                (library(for: item.libraryID)?.displayName.lowercased().contains(trimmedFilter) ?? false)
         }
     }
 
@@ -1519,7 +1519,7 @@ public final class AppStore {
                     docReviewState = await reviewStore.documentState(for: docID)
                     if let docReviewState,
                        let priorReadRev = docReviewState.lastReadRevision,
-                       (priorReadRev != loadedRevision || !docReviewState.isCurrentRevisionRead) {
+                       priorReadRev != loadedRevision || !docReviewState.isCurrentRevisionRead {
                         let retained = await reviewStore.retainedLastReadSource(for: docID)
                         let priorText = (retained?.revision == priorReadRev) ? retained?.text : nil
                         capturedComparison = DocumentChangeComparisonContext(
@@ -1664,7 +1664,7 @@ public final class AppStore {
                     docReviewState = await reviewStore.documentState(for: docID)
                     let retained = await reviewStore.retainedLastReadSource(for: docID)
                     if let priorReadRev = docReviewState?.lastReadRevision,
-                       (priorReadRev != loadedRevision || docReviewState?.isCurrentRevisionRead == false) {
+                       priorReadRev != loadedRevision || docReviewState?.isCurrentRevisionRead == false {
                         let priorText = (retained?.revision == priorReadRev) ? retained?.text : existingComparison?.priorText
                         nextComparison = DocumentChangeComparisonContext(
                             documentID: docID,

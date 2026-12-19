@@ -1,7 +1,7 @@
 import Foundation
+import NeonInkCore
 import SQLite3
 import Testing
-import NeonInkCore
 
 struct SearchIndexTests {
     let a = UUID()
@@ -24,7 +24,7 @@ struct SearchIndexTests {
         try await test(SearchIndex(databaseURL: url), url)
     }
 
-    @Test func scopesDuplicatePathsAndBacklinks() async throws {
+    @Test func `scopes duplicate paths and backlinks`() async throws {
         try await withIndex { index, _ in
             try await index.upsert(record(a))
             try await index.upsert(record(b, title: "Private"))
@@ -44,7 +44,7 @@ struct SearchIndexTests {
         }
     }
 
-    @Test func literalQueriesAndIndexedFields() async throws {
+    @Test func `literal queries and indexed fields`() async throws {
         try await withIndex { index, _ in
             try await index.upsert(record(a))
             for query in ["cafe", "Migration", "\"Swift\" OR SQLite: FTS5*", "FTS5"] {
@@ -56,7 +56,7 @@ struct SearchIndexTests {
         }
     }
 
-    @Test func replacesTermsAndLinksThenDeletes() async throws {
+    @Test func `replaces terms and links then deletes`() async throws {
         try await withIndex { index, url in
             try await index.upsert(record(a))
             try await index.upsert(SearchRecord(libraryID: a, relativePath: path, revision: "2",
@@ -75,7 +75,7 @@ struct SearchIndexTests {
         }
     }
 
-    @Test func rebuildRestoresAndReplacesAllLibraries() async throws {
+    @Test func `rebuild restores and replaces all libraries`() async throws {
         try await withIndex { index, url in
             let records = [record(a), record(b)]
             try await index.rebuild(records)
@@ -90,16 +90,16 @@ struct SearchIndexTests {
         }
     }
 
-    @Test func failedWritesRestorePreviousTermsAndLinks() async throws {
+    @Test func `failed writes restore previous terms and links`() async throws {
         try await withIndex { index, url in
             try await index.upsert(record(a))
             var connection: OpaquePointer?
             try #require(sqlite3_open(url.path, &connection) == SQLITE_OK)
             defer { sqlite3_close(connection) }
             let trigger = """
-                CREATE TRIGGER fail_link BEFORE INSERT ON links WHEN new.target = 'fail'
-                BEGIN SELECT RAISE(ABORT, 'test failure'); END
-                """
+            CREATE TRIGGER fail_link BEFORE INSERT ON links WHEN new.target = 'fail'
+            BEGIN SELECT RAISE(ABORT, 'test failure'); END
+            """
             try #require(sqlite3_exec(connection, trigger, nil, nil, nil) == SQLITE_OK)
             let invalid = record(a, revision: "2", title: "Replacement", links: ["fail"])
             await #expect(throws: SearchDatabaseError.self) { try await index.upsert(invalid) }
@@ -111,7 +111,7 @@ struct SearchIndexTests {
         }
     }
 
-    @Test func ranksTitleAboveHeadingAboveBody() async throws {
+    @Test func `ranks title above heading above body`() async throws {
         try await withIndex { index, _ in
             let bodyMatch = SearchRecord(
                 libraryID: a,
@@ -147,7 +147,7 @@ struct SearchIndexTests {
         }
     }
 
-    @Test func replaceLibraryAndPruneLibrariesMaintainIsolation() async throws {
+    @Test func `replace library and prune libraries maintain isolation`() async throws {
         try await withIndex { index, _ in
             let c = UUID()
             try await index.upsert([
@@ -181,7 +181,7 @@ struct SearchIndexTests {
         }
     }
 
-    @Test func recoversFromCorruptDatabaseFileAndCreatesMissingParentDirectory() async throws {
+    @Test func `recovers from corrupt database file and creates missing parent directory`() async throws {
         let workspace = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: workspace) }

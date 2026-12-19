@@ -229,8 +229,8 @@ final class M2IntegrationTests: XCTestCase {
         XCTAssertTrue(diff.summary.hasChanges)
         XCTAssertGreaterThan(diff.summary.addedLines, 0)
 
-        let rowsAfterRead = ReviewInboxPresentationAdapter.makeRowItems(
-            from: await reviewStore2.documents(in: nil, filter: .allPresent),
+        let rowsAfterRead = await ReviewInboxPresentationAdapter.makeRowItems(
+            from: reviewStore2.documents(in: nil, filter: .allPresent),
             libraryNamesByID: [library.id: library.displayName]
         )
         let planRowReadPending = try XCTUnwrap(rowsAfterRead.first { $0.documentID == planID })
@@ -256,8 +256,8 @@ final class M2IntegrationTests: XCTestCase {
         )
         XCTAssertTrue(reopenedResult.isApplied)
 
-        let rowsAfterReopen = ReviewInboxPresentationAdapter.makeRowItems(
-            from: await reviewStore2.documents(in: nil, filter: .allPresent),
+        let rowsAfterReopen = await ReviewInboxPresentationAdapter.makeRowItems(
+            from: reviewStore2.documents(in: nil, filter: .allPresent),
             libraryNamesByID: [library.id: library.displayName]
         )
         let planRowReopened = try XCTUnwrap(rowsAfterReopen.first { $0.documentID == planID })
@@ -284,8 +284,8 @@ final class M2IntegrationTests: XCTestCase {
         XCTAssertEqual(retainedAfterExternalEdit.text, planV2)
         XCTAssertFalse(retainedAfterExternalEdit.matchesCurrentRevision)
 
-        let rowsAfterExternalEdit = ReviewInboxPresentationAdapter.makeRowItems(
-            from: await reviewStore2.documents(in: nil, filter: .allPresent),
+        let rowsAfterExternalEdit = await ReviewInboxPresentationAdapter.makeRowItems(
+            from: reviewStore2.documents(in: nil, filter: .allPresent),
             libraryNamesByID: [library.id: library.displayName]
         )
         let planRowV3 = try XCTUnwrap(rowsAfterExternalEdit.first { $0.documentID == planID })
@@ -371,7 +371,7 @@ final class M2IntegrationTests: XCTestCase {
 
     // MARK: - Rename Anchor Carryover, Anchor Remap on Reload, and Legacy State Decoding
 
-    func testRenameAnchorCarryoverSwapAndReloadAnchorPreservation() async throws {
+    func testRenameAnchorCarryoverSwapAndReloadAnchorPreservation() throws {
         let libID = UUID()
         let docA = DocumentID(libraryID: libID, relativePath: "alpha.md")
         let docB = DocumentID(libraryID: libID, relativePath: "beta.md")

@@ -1,5 +1,5 @@
-import SwiftUI
 import NeonInkCore
+import SwiftUI
 
 // MARK: - Shared Themed Chrome Helpers for M2 Presentation Components
 
@@ -269,7 +269,7 @@ struct M2SecondaryButtonLabel: View {
     let title: String
     let systemImage: String?
     let colors: ThemePaletteColors
-    var tint: Color? = nil
+    var tint: Color?
 
     init(
         _ title: String,

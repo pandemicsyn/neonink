@@ -534,7 +534,7 @@ public struct AnchorDocumentSnapshot: Sendable {
         )
     }
 
-    internal func extractSnippet(atUTF16Offset offset: Int, in nsString: NSString) -> String {
+    func extractSnippet(atUTF16Offset offset: Int, in nsString: NSString) -> String {
         let totalLength = nsString.length
         guard totalLength > 0 else { return "" }
 

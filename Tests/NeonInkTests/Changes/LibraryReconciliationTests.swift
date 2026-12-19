@@ -124,7 +124,7 @@ final class LibraryReconciliationTests: XCTestCase {
         XCTAssertNotNil(LibraryFileSystem.filesystemIdentity(of: root))
     }
 
-    func testSharedExclusionMatchingCoversDefaultPathsSubpathsAndGlobs() throws {
+    func testSharedExclusionMatchingCoversDefaultPathsSubpathsAndGlobs() {
         let exclusions = LibraryRecord.defaultExclusions + [
             " docs/generated/ ",
             "*.draft.md",

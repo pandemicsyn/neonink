@@ -131,15 +131,15 @@ final class DocumentDiffEngineTests: XCTestCase {
 
     // MARK: - Intraline Highlights & Unicode
 
-    func testIntralineHighlightsProduceValidUTF16SpansWithEmoji() {
+    func testIntralineHighlightsProduceValidUTF16SpansWithEmoji() throws {
         let prior = "Status 🚀: rollout pauses if error rate exceeds 1.5% in staging."
         let current = "Status 🚀: rollout pauses if error rate exceeds 0.25% in production."
 
         let result = DocumentDiffEngine.diff(prior: prior, current: current, format: .markdown)
         XCTAssertEqual(result.hunks.count, 1)
 
-        let removedLine = try! XCTUnwrap(result.hunks[0].lines.first(where: { $0.kind == .removed }))
-        let addedLine = try! XCTUnwrap(result.hunks[0].lines.first(where: { $0.kind == .added }))
+        let removedLine = try XCTUnwrap(result.hunks[0].lines.first(where: { $0.kind == .removed }))
+        let addedLine = try XCTUnwrap(result.hunks[0].lines.first(where: { $0.kind == .added }))
 
         XCTAssertFalse(removedLine.inlineHighlights.isEmpty)
         XCTAssertFalse(addedLine.inlineHighlights.isEmpty)
@@ -245,7 +245,7 @@ final class DocumentDiffEngineTests: XCTestCase {
         XCTAssertLessThan(elapsed, 1.0, "Adversarial diff must respect complexity cap rapidly.")
     }
 
-    func testMinifiedSingleLineHTMLClipsDisplayTextSafelyWithoutSplittingEmoji() {
+    func testMinifiedSingleLineHTMLClipsDisplayTextSafelyWithoutSplittingEmoji() throws {
         let prefix = "<html><body><div>" + String(repeating: "🚀", count: 1_500)
         let priorHTML = prefix + "old</div></body></html>"
         let currentHTML = prefix + "new</div></body></html>"
@@ -258,7 +258,7 @@ final class DocumentDiffEngineTests: XCTestCase {
         let result = DocumentDiffEngine.diff(prior: priorHTML, current: currentHTML, format: .html, limits: limits)
         XCTAssertEqual(result.hunks.count, 1)
 
-        let addedLine = try! XCTUnwrap(result.hunks[0].lines.first(where: { $0.kind == .added }))
+        let addedLine = try XCTUnwrap(result.hunks[0].lines.first(where: { $0.kind == .added }))
         XCTAssertTrue(addedLine.isClipped)
         XCTAssertTrue(addedLine.displayText.hasSuffix("…"))
         XCTAssertTrue(addedLine.inlineHighlights.isEmpty, "Clipped/oversized single lines must skip intraline diff.")

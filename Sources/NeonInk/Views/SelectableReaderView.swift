@@ -1,6 +1,6 @@
 import AppKit
-import SwiftUI
 import NeonInkCore
+import SwiftUI
 
 final class NeonInkLayoutManager: NSLayoutManager {
     var codeBlockRanges: [NSRange] = []
@@ -320,7 +320,7 @@ struct SelectableReaderView: NSViewRepresentable {
                     targetOffset = rendered.resolveCharacterOffset(for: anchor)
                 } else if parent.isSourceMode,
                           let sourceText = parent.sourceText,
-                          (!anchor.snippet.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !anchor.headingPath.isEmpty) {
+                          !anchor.snippet.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !anchor.headingPath.isEmpty {
                     let sourceSnapshot = AnchorDocumentSnapshot.source(text: sourceText, format: parent.documentFormat)
                     targetOffset = ReadingAnchorRemapper.remap(anchor: anchor, to: sourceSnapshot).utf16Offset
                 } else {

@@ -5,9 +5,9 @@ import Foundation
 /// `LibraryRecord.exclusions`, and bounded-memory streaming SHA-256 hashing.
 public struct LibrarySnapshotScanner: Sendable {
     public let chunkSize: Int
-    internal let beforeOpenRootForTesting: (@Sendable () -> Void)?
-    internal let afterDiscoveryForTesting: (@Sendable () -> Void)?
-    internal let beforeOpenFileForTesting: (@Sendable (String) -> Void)?
+    let beforeOpenRootForTesting: (@Sendable () -> Void)?
+    let afterDiscoveryForTesting: (@Sendable () -> Void)?
+    let beforeOpenFileForTesting: (@Sendable (String) -> Void)?
 
     public init(chunkSize: Int = DocumentRevisionHasher.defaultChunkSize) {
         self.chunkSize = max(1024, chunkSize)
@@ -16,7 +16,7 @@ public struct LibrarySnapshotScanner: Sendable {
         self.beforeOpenFileForTesting = nil
     }
 
-    internal init(
+    init(
         chunkSize: Int = DocumentRevisionHasher.defaultChunkSize,
         beforeOpenRootForTesting: (@Sendable () -> Void)? = nil,
         afterDiscoveryForTesting: (@Sendable () -> Void)? = nil,
@@ -28,13 +28,13 @@ public struct LibrarySnapshotScanner: Sendable {
         self.beforeOpenFileForTesting = beforeOpenFileForTesting
     }
 
-    internal struct CachedFileEntry: Sendable {
+    struct CachedFileEntry: Sendable {
         let snapshot: DocumentSnapshot
         let mtimeSeconds: Int64
         let mtimeNanoseconds: Int64
     }
 
-    internal struct ScanData: Sendable {
+    struct ScanData: Sendable {
         let snapshot: LibrarySnapshot
         let cache: [DocumentID: CachedFileEntry]
         let rootIdentity: FilesystemIdentity?
@@ -74,7 +74,7 @@ public struct LibrarySnapshotScanner: Sendable {
 
     /// Internal scan entry point that supports incremental stat-assisted caching when FSEvents
     /// provides an exact non-dropped set of dirty relative paths.
-    internal func scanSnapshotData(
+    func scanSnapshotData(
         for library: LibraryRecord,
         previousCache: [DocumentID: CachedFileEntry],
         dirtyRelativePaths: Set<String>?

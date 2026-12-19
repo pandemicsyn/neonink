@@ -140,7 +140,7 @@ private enum BoundedDocumentReader {
     }
 }
 
-extension SearchIndex {
+public extension SearchIndex {
     /// Incrementally updates or deletes a single document inside `library`, converging backlinks
     /// from unchanged referring documents when target membership changes (appears, disappears,
     /// moves, or is excluded/reincluded) without reparsing referring documents.
@@ -148,7 +148,7 @@ extension SearchIndex {
     /// Returns `true` if the document was inserted/updated, or `false` if it was unchanged,
     /// skipped, excluded, or deleted.
     @discardableResult
-    public func syncDocument(
+    func syncDocument(
         relativePath: String,
         in library: LibraryRecord,
         maxFileBytes: Int = DocumentLoader.defaultMaxRenderBytes,
@@ -261,7 +261,7 @@ extension SearchIndex {
     /// - Skips parsing unchanged documents whose revision matches the indexed revision (unless `forceReindex` is true).
     /// - Removes deleted or newly excluded documents and converges backlinks for unchanged referring
     ///   documents whose targets appeared, disappeared, moved, or changed exclusion status.
-    public func syncLibrary(
+    func syncLibrary(
         _ library: LibraryRecord,
         maxFileBytes: Int = DocumentLoader.defaultMaxRenderBytes,
         forceReindex: Bool = false,
@@ -300,10 +300,10 @@ extension SearchIndex {
 
                 try autoreleasepool {
                     guard let fileURL = LibraryFileSystem.resolveDocumentURL(
-                        relativePath: item.relativePath,
-                        in: library.rootURL
-                    ),
-                    let loaded = BoundedDocumentReader.read(fileURL: fileURL, maxFileBytes: maxFileBytes) else {
+                              relativePath: item.relativePath,
+                              in: library.rootURL
+                          ),
+                          let loaded = BoundedDocumentReader.read(fileURL: fileURL, maxFileBytes: maxFileBytes) else {
                         if existingRevisions[item.relativePath] != nil {
                             try eraseInTransaction(libraryID: library.id, relativePath: item.relativePath)
                             changedMembershipPaths.insert(item.relativePath)
@@ -365,7 +365,7 @@ extension SearchIndex {
     /// if any write or cancellation error occurs.
     ///
     /// Unavailable (disconnected) libraries are reported in `unavailableLibraryIDs` rather than failing the rebuild.
-    public func rebuild(
+    func rebuild(
         libraries: [LibraryRecord],
         maxFileBytes: Int = DocumentLoader.defaultMaxRenderBytes,
         revisionProvider: (@Sendable (DocumentItem, Data) -> String)? = nil
@@ -411,10 +411,10 @@ extension SearchIndex {
 
                     try autoreleasepool {
                         guard let fileURL = LibraryFileSystem.resolveDocumentURL(
-                            relativePath: item.relativePath,
-                            in: library.rootURL
-                        ),
-                        let loaded = BoundedDocumentReader.read(fileURL: fileURL, maxFileBytes: maxFileBytes) else {
+                                  relativePath: item.relativePath,
+                                  in: library.rootURL
+                              ),
+                              let loaded = BoundedDocumentReader.read(fileURL: fileURL, maxFileBytes: maxFileBytes) else {
                             librarySkipped += 1
                             return
                         }

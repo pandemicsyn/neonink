@@ -1,8 +1,8 @@
 import CryptoKit
 import Foundation
+import NeonInkCore
 import SQLite3
 import Testing
-import NeonInkCore
 
 struct SearchExtractionAndSyncTests {
     // MARK: - Synthetic Fixture Helpers
@@ -85,7 +85,7 @@ struct SearchExtractionAndSyncTests {
 
     // MARK: - Markdown Extraction & Link Resolution
 
-    @Test func extractsMarkdownTitleHeadingsBodyAndLibraryLinks() async throws {
+    @Test func `extracts markdown title headings body and library links`() async throws {
         try await withTempWorkspace { workspace in
             let libRoot = workspace.appendingPathComponent("Docs", isDirectory: true)
             let outsideRoot = workspace.appendingPathComponent("Outside", isDirectory: true)
@@ -175,7 +175,7 @@ struct SearchExtractionAndSyncTests {
 
     // MARK: - Script-Free HTML Extraction & Link Resolution
 
-    @Test func extractsScriptFreeHTMLTextHeadingsEntitiesAndLinks() async throws {
+    @Test func `extracts script free HTML text headings entities and links`() async throws {
         try await withTempWorkspace { workspace in
             let libRoot = workspace.appendingPathComponent("Reports", isDirectory: true)
             let outsideRoot = workspace.appendingPathComponent("Outside", isDirectory: true)
@@ -312,7 +312,7 @@ struct SearchExtractionAndSyncTests {
 
     // MARK: - Incremental Updates, Exclusions, Deletions & Zero Library Writes
 
-    @Test func incrementalSyncHandlesUpdatesReplacementsExclusionsDeletionsAndZeroWrites() async throws {
+    @Test func `incremental sync handles updates replacements exclusions deletions and zero writes`() async throws {
         try await withTempWorkspace { workspace in
             let libRoot = workspace.appendingPathComponent("WorkspaceLib", isDirectory: true)
             let dbURL = workspace.appendingPathComponent("app-support/search.sqlite", isDirectory: false)
@@ -384,7 +384,7 @@ struct SearchExtractionAndSyncTests {
 
     // MARK: - Library Isolation & Connected Library Scoping
 
-    @Test func scopesSearchAndBacklinksByAllowedAndConnectedLibraries() async throws {
+    @Test func `scopes search and backlinks by allowed and connected libraries`() async throws {
         try await withTempWorkspace { workspace in
             let libARoot = workspace.appendingPathComponent("LibA", isDirectory: true)
             let libBRoot = workspace.appendingPathComponent("LibB", isDirectory: true)
@@ -463,7 +463,7 @@ struct SearchExtractionAndSyncTests {
 
     // MARK: - Rebuild After Deleting Database
 
-    @Test func rebuildAfterDeletingDatabaseRestoresSearchAndBacklinksWithoutTouchingLibraries() async throws {
+    @Test func `rebuild after deleting database restores search and backlinks without touching libraries`() async throws {
         try await withTempWorkspace { workspace in
             let libARoot = workspace.appendingPathComponent("Notes", isDirectory: true)
             let libBRoot = workspace.appendingPathComponent("Reports", isDirectory: true)
@@ -517,7 +517,7 @@ struct SearchExtractionAndSyncTests {
 
     // MARK: - Oversized & Invalid UTF-8 Resilience
 
-    @Test func syncHandlesOversizedAndInvalidUTF8FilesSafely() async throws {
+    @Test func `sync handles oversized and invalid UTF 8 files safely`() async throws {
         try await withTempWorkspace { workspace in
             let libRoot = workspace.appendingPathComponent("Mixed", isDirectory: true)
             let dbURL = workspace.appendingPathComponent("cache/search.sqlite", isDirectory: false)
@@ -553,7 +553,7 @@ struct SearchExtractionAndSyncTests {
         }
     }
 
-    @Test func exclusionsAndCustomRevisionProviderWorkAcrossSyncOperations() async throws {
+    @Test func `exclusions and custom revision provider work across sync operations`() async throws {
         #expect(SearchExclusions.isExcluded(relativePath: ".hidden/note.md", exclusions: []))
         #expect(SearchExclusions.isExcluded(relativePath: "docs/.secret.md", exclusions: []))
         #expect(SearchExclusions.isExcluded(relativePath: "docs/private/spec.md", exclusions: ["docs/private"]))
@@ -627,7 +627,7 @@ struct SearchExtractionAndSyncTests {
         }
     }
 
-    @Test func incrementalBacklinksConvergeAcrossAppearDisappearMoveExcludeReincludeWithoutSourceEdit() async throws {
+    @Test func `incremental backlinks converge across appear disappear move exclude reinclude without source edit`() async throws {
         try await withTempWorkspace { workspace in
             let libRoot = workspace.appendingPathComponent("Vault", isDirectory: true)
             let outsideRoot = workspace.appendingPathComponent("Outside", isDirectory: true)
@@ -811,7 +811,7 @@ struct SearchExtractionAndSyncTests {
         }
     }
 
-    @Test func incrementalBacklinksStayIsolatedAcrossLibrariesWithIdenticalPaths() async throws {
+    @Test func `incremental backlinks stay isolated across libraries with identical paths`() async throws {
         try await withTempWorkspace { workspace in
             let libARoot = workspace.appendingPathComponent("LibA", isDirectory: true)
             let libBRoot = workspace.appendingPathComponent("LibB", isDirectory: true)
@@ -850,7 +850,7 @@ struct SearchExtractionAndSyncTests {
 
     // MARK: - Streaming Disk Rebuild Atomicity
 
-    @Test func streamingDiskRebuildReplacesAtomicallyAndRollsBackOnMidRebuildFailure() async throws {
+    @Test func `streaming disk rebuild replaces atomically and rolls back on mid rebuild failure`() async throws {
         try await withTempWorkspace { workspace in
             let libARoot = workspace.appendingPathComponent("Alpha", isDirectory: true)
             let libBRoot = workspace.appendingPathComponent("Beta", isDirectory: true)
@@ -881,9 +881,9 @@ struct SearchExtractionAndSyncTests {
             try #require(sqlite3_open(dbURL.path, &connection) == SQLITE_OK)
             defer { sqlite3_close(connection) }
             let createTrigger = """
-                CREATE TRIGGER fail_mid_rebuild BEFORE INSERT ON links WHEN new.target = 'fail-target.md'
-                BEGIN SELECT RAISE(ABORT, 'simulated mid-rebuild failure'); END
-                """
+            CREATE TRIGGER fail_mid_rebuild BEFORE INSERT ON links WHEN new.target = 'fail-target.md'
+            BEGIN SELECT RAISE(ABORT, 'simulated mid-rebuild failure'); END
+            """
             try #require(sqlite3_exec(connection, createTrigger, nil, nil, nil) == SQLITE_OK)
 
             await #expect(throws: SearchDatabaseError.self) {

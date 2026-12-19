@@ -175,8 +175,8 @@ final class ReviewInboxStoreTests: XCTestCase {
         XCTAssertEqual(counts.reviewed, 0)
         XCTAssertEqual(counts.totalPresent, 2)
 
-        let mdState = try await XCTUnwrapAsync(await store.documentState(for: mdDoc.id))
-        let htmlState = try await XCTUnwrapAsync(await store.documentState(for: htmlDoc.id))
+        let mdState = try await XCTUnwrapAsync(store.documentState(for: mdDoc.id))
+        let htmlState = try await XCTUnwrapAsync(store.documentState(for: htmlDoc.id))
         XCTAssertEqual(mdState.origin, .baseline)
         XCTAssertEqual(mdState.status, .baseline)
         XCTAssertFalse(mdState.isPendingInInbox)
@@ -307,7 +307,7 @@ final class ReviewInboxStoreTests: XCTestCase {
 
         // Toggle read -> unread on planV1 after reopening.
         _ = try await store.markUnreviewed(documentID: planV1.id, expectedRevision: "plan-v1", at: t0.addingTimeInterval(41))
-        let planReopened = try await XCTUnwrapAsync(await store.documentState(for: planV1.id))
+        let planReopened = try await XCTUnwrapAsync(store.documentState(for: planV1.id))
         XCTAssertEqual(planReopened.status, .readPendingReview)
         let unreadPlan = try await store.markUnread(documentID: planV1.id, expectedRevision: "plan-v1", at: t0.addingTimeInterval(42))
         XCTAssertEqual(unreadPlan.documentState?.status, .unread)
@@ -331,8 +331,8 @@ final class ReviewInboxStoreTests: XCTestCase {
         )
         XCTAssertEqual(Set(changeSummary.changedDocuments), [planV2.id, reportV2.id])
 
-        let planV2State = try await XCTUnwrapAsync(await store.documentState(for: planV2.id))
-        let reportV2State = try await XCTUnwrapAsync(await store.documentState(for: reportV2.id))
+        let planV2State = try await XCTUnwrapAsync(store.documentState(for: planV2.id))
+        let reportV2State = try await XCTUnwrapAsync(store.documentState(for: reportV2.id))
         XCTAssertEqual(planV2State.status, .unread)
         XCTAssertEqual(planV2State.inboxReason, .changed)
         XCTAssertEqual(planV2State.previousRevision, "plan-v1")
@@ -355,7 +355,7 @@ final class ReviewInboxStoreTests: XCTestCase {
             )
         )
         XCTAssertEqual(revertSummary.changedDocuments, [planV1.id])
-        let revertedState = try await XCTUnwrapAsync(await store.documentState(for: planV1.id))
+        let revertedState = try await XCTUnwrapAsync(store.documentState(for: planV1.id))
         XCTAssertEqual(revertedState.status, .unread)
         XCTAssertFalse(revertedState.isCurrentRevisionReviewed)
         XCTAssertTrue(revertedState.isPendingInInbox)
@@ -415,7 +415,7 @@ final class ReviewInboxStoreTests: XCTestCase {
         XCTAssertEqual(staleRetain, .rejected(.staleRevision(documentID: docA.id, expectedRevision: "rev-1", currentRevision: "rev-2")))
 
         // A remains unread and has no retained source from the rejected stale write.
-        let aState = try await XCTUnwrapAsync(await store.documentState(for: docA.id))
+        let aState = try await XCTUnwrapAsync(store.documentState(for: docA.id))
         XCTAssertEqual(aState.status, .unread)
         let aRetained = await store.retainedLastReadSource(for: docA.id)
         XCTAssertNil(aRetained)
@@ -507,7 +507,7 @@ final class ReviewInboxStoreTests: XCTestCase {
         XCTAssertEqual(summary.changedDocuments, [renamedHTML.id])
 
         // Former A (now at B.md) stays reviewed with "Alpha v1" retained source.
-        let bState = try await XCTUnwrapAsync(await store.documentState(for: swappedB.id))
+        let bState = try await XCTUnwrapAsync(store.documentState(for: swappedB.id))
         XCTAssertEqual(bState.status, .reviewed)
         XCTAssertEqual(bState.renamedFrom, docA.id)
         let bSource = await store.retainedLastReadSource(for: swappedB.id)
@@ -515,14 +515,14 @@ final class ReviewInboxStoreTests: XCTestCase {
         XCTAssertEqual(bSource?.matchesCurrentRevision, true)
 
         // Former B (now at A.md) stays readPendingReview with "Beta v1" retained source.
-        let aState = try await XCTUnwrapAsync(await store.documentState(for: swappedA.id))
+        let aState = try await XCTUnwrapAsync(store.documentState(for: swappedA.id))
         XCTAssertEqual(aState.status, .readPendingReview)
         XCTAssertEqual(aState.renamedFrom, docB.id)
         let aSource = await store.retainedLastReadSource(for: swappedA.id)
         XCTAssertEqual(aSource?.text, "Beta v1")
 
         // Former Report.html (now Q2Report.html at h-2) re-enters inbox as unread while keeping "<h1>Report v1</h1>" for diff!
-        let htmlState = try await XCTUnwrapAsync(await store.documentState(for: renamedHTML.id))
+        let htmlState = try await XCTUnwrapAsync(store.documentState(for: renamedHTML.id))
         XCTAssertEqual(htmlState.status, .unread)
         XCTAssertEqual(htmlState.renamedFrom, htmlDoc.id)
         XCTAssertEqual(htmlState.inboxReason, .changed)
@@ -533,7 +533,7 @@ final class ReviewInboxStoreTests: XCTestCase {
         XCTAssertEqual(htmlSource?.matchesCurrentRevision, false)
 
         // Transitive chain preserved unread status without creating a delete+add.
-        let chainState = try await XCTUnwrapAsync(await store.documentState(for: chainEnd.id))
+        let chainState = try await XCTUnwrapAsync(store.documentState(for: chainEnd.id))
         XCTAssertEqual(chainState.status, .unread)
         XCTAssertEqual(chainState.renamedFrom, chainStart.id)
         let oldChainState = await store.documentState(for: chainStart.id)
@@ -552,8 +552,8 @@ final class ReviewInboxStoreTests: XCTestCase {
         )
         XCTAssertEqual(moveAndReplace.addedDocuments, [brandNewSeed.id])
         XCTAssertEqual(moveAndReplace.renamedDocuments.map(\.to), [movedSeed.id])
-        let movedSeedState = try await XCTUnwrapAsync(await store.documentState(for: movedSeed.id))
-        let newSeedState = try await XCTUnwrapAsync(await store.documentState(for: brandNewSeed.id))
+        let movedSeedState = try await XCTUnwrapAsync(store.documentState(for: movedSeed.id))
+        let newSeedState = try await XCTUnwrapAsync(store.documentState(for: brandNewSeed.id))
         XCTAssertEqual(movedSeedState.status, .baseline)
         XCTAssertEqual(newSeedState.status, .unread)
         XCTAssertEqual(newSeedState.origin, .addedAfterBaseline)
@@ -667,13 +667,13 @@ final class ReviewInboxStoreTests: XCTestCase {
         )
 
         // Pure offline rename kept reviewed status & retained source.
-        let guideState = try await XCTUnwrapAsync(await restarted.documentState(for: movedGuide.id))
+        let guideState = try await XCTUnwrapAsync(restarted.documentState(for: movedGuide.id))
         XCTAssertEqual(guideState.status, .reviewed)
         let movedGuideSource = await restarted.retainedLastReadSource(for: movedGuide.id)
         XCTAssertEqual(movedGuideSource?.text, "Guide v1")
 
         // Offline rename + edit entered inbox as unread and retained pre-rename last-read source for diff!
-        let reportState = try await XCTUnwrapAsync(await restarted.documentState(for: movedEditedReport.id))
+        let reportState = try await XCTUnwrapAsync(restarted.documentState(for: movedEditedReport.id))
         XCTAssertEqual(reportState.status, .unread)
         XCTAssertTrue(reportState.canDiffSinceLastRead)
         let reportRetained = await restarted.retainedLastReadSource(for: movedEditedReport.id)
@@ -682,7 +682,7 @@ final class ReviewInboxStoreTests: XCTestCase {
 
         // Atomic save was handled in-place (not renamed), updated inode, entered inbox, kept last-read source.
         XCTAssertTrue(summary.changedDocuments.contains(atomicSaved.id))
-        let atomicState = try await XCTUnwrapAsync(await restarted.documentState(for: atomicSaved.id))
+        let atomicState = try await XCTUnwrapAsync(restarted.documentState(for: atomicSaved.id))
         XCTAssertNil(atomicState.renamedFrom)
         XCTAssertEqual(atomicState.filesystemIdentity, idAtomicNewInode)
         XCTAssertEqual(atomicState.status, .unread)
@@ -700,8 +700,8 @@ final class ReviewInboxStoreTests: XCTestCase {
         )
 
         // Moved Slot.md preserved reviewed state while brand-new Slot.md entered inbox as unread!
-        let movedSlotState = try await XCTUnwrapAsync(await restarted.documentState(for: movedSlot.id))
-        let newSlotState = try await XCTUnwrapAsync(await restarted.documentState(for: newSlot.id))
+        let movedSlotState = try await XCTUnwrapAsync(restarted.documentState(for: movedSlot.id))
+        let newSlotState = try await XCTUnwrapAsync(restarted.documentState(for: newSlot.id))
         XCTAssertEqual(movedSlotState.status, .reviewed)
         XCTAssertEqual(newSlotState.status, .unread)
         XCTAssertEqual(newSlotState.origin, .addedAfterBaseline)
@@ -765,13 +765,13 @@ final class ReviewInboxStoreTests: XCTestCase {
             [archivedBase.id, generatedV2.id, draftDoc.id, explicitExcluded.id]
         )
 
-        let deletedState = try await XCTUnwrapAsync(await store.documentState(for: toDeleteV2.id))
+        let deletedState = try await XCTUnwrapAsync(store.documentState(for: toDeleteV2.id))
         XCTAssertEqual(deletedState.presence, .deleted)
         XCTAssertFalse(deletedState.isPendingInInbox)
         XCTAssertNil(deletedState.retainedReadSource)
         XCTAssertEqual(deletedState.retainedSourceUnavailableReason, .documentUnavailable(.deleted))
 
-        let excludedGenState = try await XCTUnwrapAsync(await store.documentState(for: generatedV2.id))
+        let excludedGenState = try await XCTUnwrapAsync(store.documentState(for: generatedV2.id))
         XCTAssertEqual(excludedGenState.presence, .excluded)
         XCTAssertFalse(excludedGenState.isPendingInInbox)
 
@@ -793,18 +793,18 @@ final class ReviewInboxStoreTests: XCTestCase {
         XCTAssertEqual(Set(restoreSummary.restoredDocuments), [archivedBase.id, generatedV3.id])
         XCTAssertEqual(restoreSummary.changedDocuments, [generatedV3.id])
 
-        let recreatedState = try await XCTUnwrapAsync(await store.documentState(for: toDeleteV2.id))
+        let recreatedState = try await XCTUnwrapAsync(store.documentState(for: toDeleteV2.id))
         XCTAssertEqual(recreatedState.presence, .present)
         XCTAssertEqual(recreatedState.status, .unread)
         XCTAssertEqual(recreatedState.inboxReason, .recreated)
         XCTAssertFalse(recreatedState.isCurrentRevisionReviewed)
 
-        let unexcludedBaseline = try await XCTUnwrapAsync(await store.documentState(for: archivedBase.id))
+        let unexcludedBaseline = try await XCTUnwrapAsync(store.documentState(for: archivedBase.id))
         XCTAssertEqual(unexcludedBaseline.presence, .present)
         XCTAssertEqual(unexcludedBaseline.status, .baseline)
         XCTAssertFalse(unexcludedBaseline.isPendingInInbox)
 
-        let unexcludedChanged = try await XCTUnwrapAsync(await store.documentState(for: generatedV3.id))
+        let unexcludedChanged = try await XCTUnwrapAsync(store.documentState(for: generatedV3.id))
         XCTAssertEqual(unexcludedChanged.presence, .present)
         XCTAssertEqual(unexcludedChanged.status, .unread)
         XCTAssertTrue(unexcludedChanged.canDiffSinceLastRead)
@@ -864,7 +864,7 @@ final class ReviewInboxStoreTests: XCTestCase {
             at: t0.addingTimeInterval(20)
         )
 
-        let disconnectedLibState = try await XCTUnwrapAsync(await store.libraryState(for: libID))
+        let disconnectedLibState = try await XCTUnwrapAsync(store.libraryState(for: libID))
         XCTAssertFalse(disconnectedLibState.connectionState.isConnected)
         XCTAssertEqual(disconnectedLibState.presentDocumentCount, 0)
         XCTAssertEqual(disconnectedLibState.pendingInboxCount, 0)
@@ -965,7 +965,7 @@ final class ReviewInboxStoreTests: XCTestCase {
             ReviewLibrarySnapshot(libraryID: libID, documents: [doc1v3, doc2, doc3, bigDoc], capturedAt: t0.addingTimeInterval(3))
         )
 
-        let retainedV1 = try await XCTUnwrapAsync(await store.retainedLastReadSource(for: doc1.id))
+        let retainedV1 = try await XCTUnwrapAsync(store.retainedLastReadSource(for: doc1.id))
         XCTAssertEqual(retainedV1.revision, "1-v1")
         XCTAssertEqual(retainedV1.text, v1Text)
         XCTAssertFalse(retainedV1.matchesCurrentRevision)
@@ -973,7 +973,7 @@ final class ReviewInboxStoreTests: XCTestCase {
         // Reading doc1 at v3 replaces the v1 file on disk and deletes the old snapshot file.
         let v3Text = String(repeating: "b", count: 35)
         _ = try await store.markRead(documentID: doc1.id, expectedRevision: "1-v3", sourceText: v3Text, at: t0.addingTimeInterval(4))
-        let retainedV3 = try await XCTUnwrapAsync(await store.retainedLastReadSource(for: doc1.id))
+        let retainedV3 = try await XCTUnwrapAsync(store.retainedLastReadSource(for: doc1.id))
         XCTAssertEqual(retainedV3.revision, "1-v3")
         XCTAssertEqual(retainedV3.text, v3Text)
         XCTAssertTrue(retainedV3.matchesCurrentRevision)
@@ -1011,7 +1011,7 @@ final class ReviewInboxStoreTests: XCTestCase {
 
         let doc1EvictedSource = await store.retainedLastReadSource(for: doc1.id)
         XCTAssertNil(doc1EvictedSource)
-        let doc1AfterEviction = try await XCTUnwrapAsync(await store.documentState(for: doc1.id))
+        let doc1AfterEviction = try await XCTUnwrapAsync(store.documentState(for: doc1.id))
         XCTAssertEqual(doc1AfterEviction.retainedSourceUnavailableReason, .evictedForBudget)
         XCTAssertEqual(doc1AfterEviction.lastReadRevision, "1-v3") // Read state preserved!
         let doc2StillPresent = await store.retainedLastReadSource(for: doc2.id)
@@ -1182,16 +1182,16 @@ final class ReviewInboxStoreTests: XCTestCase {
         XCTAssertEqual(reconcileSummary.renamedDocuments.first?.contentChanged, false)
 
         // Inbox shows Handbook.md (changed while closed) and reports/Q2.html (new), NOT Q1.html or Published.md!
-        let pendingIDs = Set(await store2.documents(in: library.id, filter: .pending).map(\.id))
+        let pendingIDs = await Set(store2.documents(in: library.id, filter: .pending).map(\.id))
         XCTAssertEqual(pendingIDs, [handbookID, q2ID])
 
         // Handbook.md still has its pre-restart last-read source ready for diffing!
-        let handbookDiffSource = try await XCTUnwrapAsync(await store2.retainedLastReadSource(for: handbookID))
+        let handbookDiffSource = try await XCTUnwrapAsync(store2.retainedLastReadSource(for: handbookID))
         XCTAssertEqual(handbookDiffSource.text, "# Handbook\n\nOriginal baseline content.\n")
         XCTAssertFalse(handbookDiffSource.matchesCurrentRevision)
 
         // Published.md preserved its baseline/read/reviewed state and retained source across the offline move.
-        let publishedState = try await XCTUnwrapAsync(await store2.documentState(for: publishedID))
+        let publishedState = try await XCTUnwrapAsync(store2.documentState(for: publishedID))
         XCTAssertEqual(publishedState.status, .baseline)
         XCTAssertTrue(publishedState.isCurrentRevisionReviewed)
         let publishedRetained = await store2.retainedLastReadSource(for: publishedID)
@@ -1447,7 +1447,7 @@ final class ReviewInboxStoreTests: XCTestCase {
         try FileManager.default.removeItem(at: files[0])
 
         let recovered = try ReviewInboxStore(storageDirectoryURL: storageDir, retentionPolicy: policy)
-        let recoveredAState = try await XCTUnwrapAsync(await recovered.documentState(for: docARenamed.id))
+        let recoveredAState = try await XCTUnwrapAsync(recovered.documentState(for: docARenamed.id))
         XCTAssertNil(recoveredAState.retainedReadSource)
         XCTAssertEqual(recoveredAState.retainedSourceUnavailableReason, .missingFromStorage)
         let recoveredSource = await recovered.retainedLastReadSource(for: docARenamed.id)
