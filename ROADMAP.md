@@ -32,15 +32,15 @@ Read the [product vision](PRODUCT.md) for the review workflow and the [feature c
 
 ## 3. Let an agent maintain the library
 
-- [x] Ship a standalone local MCP server over stdio with per-library access. Start with no libraries shared. Allow explicit read-only or read/write grants.
+- [x] Embed an opt-in Streamable HTTP MCP server in Neon Ink with a menu bar control, Keychain credentials and per-library access. Start with no libraries shared. Allow explicit read-only or read/write grants.
 - [x] Start with search, outlines, section reads and backlinks. Return a revision with each read.
 - [x] Add opt-in creation and section updates with previewable diffs, revision checks and atomic file replacement.
 - [x] Allow agents to create or replace complete HTML reports with revision checks on replacement. Accept review requests for either format, including files written directly to disk.
 - [x] Test stale reads, ambiguous headings, path traversal, symlink escapes and interrupted writes.
 
-**Ready when** an agent cannot discover a private library through search, backlinks or direct paths. In a shared library, an agent can find and revise one section while Neon Ink is closed. A stale update returns a conflict and preserves the newer file. The reader shows the change on the next open. An agent can also submit a standalone HTML report for review, and updating it makes the new revision pending again.
+**Ready when** an agent cannot discover a private library through search, backlinks or direct paths. In a shared library, an agent can find and revise one section with the reader window closed and Neon Ink running in the menu bar. Quitting the app disconnects agents. A stale update returns a conflict and preserves the newer file. The reader shows the change on the next open. An agent can also submit a standalone HTML report for review, and updating it makes the new revision pending again.
 
-**Verified locally** with a warnings-as-errors build, the full Swift suite including the reader corpus, MCP client interoperability checks and release-script tests. The [closed-app tests](Tests/NeonInkAppTests/MCPClosedAppJourneyTests.swift) run the server as a separate process and verify the inbox and reader state after relaunch. See the [MCP setup guide](docs/mcp.md) to try it.
+**Verified locally** with a warnings-as-errors build, the full Swift suite including the reader corpus, HTTP integration checks and release-script tests. The [embedded server tests](Tests/NeonInkAppTests/MCPEmbeddedHTTPJourneyTests.swift) exercise the endpoint and check the inbox and reader state. See the [MCP setup guide](docs/mcp.md) to try it.
 
 ## 4. Write, annotate and review revisions
 
@@ -68,7 +68,7 @@ An agent edit during an unsaved human edit leaves both versions recoverable. Ope
 - [ ] Create a redistributable benchmark corpus with prose, tables, code, diagrams and large files. Track first readable frame, scroll hitches, memory and cache behavior across releases.
 - [ ] Test VoiceOver, keyboard-only use, light and dark appearance, window resizing and high refresh rate displays.
 - [ ] Verify recovery from cache corruption, permission changes and interrupted saves. Document exactly what agents can access.
-- [ ] Package, sign and notarize the app and server. Publish installation, MCP setup and removal instructions.
+- [ ] Package, sign and notarize the app with its embedded server. Publish installation, MCP setup and removal instructions.
 
 **Ready when** a fresh Mac can complete the read, comment, agent revision and approval workflow from the published instructions, then uninstall with the library intact.
 
