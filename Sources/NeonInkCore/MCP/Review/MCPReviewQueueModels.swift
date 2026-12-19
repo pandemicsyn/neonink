@@ -1,6 +1,6 @@
 import Foundation
 
-/// A durable cross-process review request submitted for a specific document revision.
+/// A durable review request submitted for a specific document revision.
 ///
 /// Encoded with `snake_case` keys for consistency with the MCP wire contract.
 public struct MCPReviewRequest: Codable, Equatable, Hashable, Identifiable, Sendable {

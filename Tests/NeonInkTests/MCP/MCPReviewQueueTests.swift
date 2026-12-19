@@ -579,9 +579,9 @@ final class MCPReviewQueueTests: XCTestCase {
         XCTAssertFalse(queue.hasAcknowledged(libraryID: libB.id, path: "b1.md", revision: revB1))
     }
 
-    // MARK: - Wake Monitor & Library Purge
+    // MARK: - Direct Wake Stream & Library Purge
 
-    func testQueueMonitorWakesAcrossInstancesWhenLibraryFilesAreUnchanged() async throws {
+    func testWakeStreamWakesDirectlyFromSharedQueueAndCleansUpOnTermination() async throws {
         let workspace = try makeTempDirectory(prefix: "MCPQueueWake")
         defer { try? FileManager.default.removeItem(at: workspace) }
 
@@ -592,33 +592,140 @@ final class MCPReviewQueueTests: XCTestCase {
         _ = try writeUTF8(content, to: "unchanged.md", in: libRoot)
         let library = LibraryRecord(displayName: "Lib", rootPath: libRoot.path)
 
-        let consumerQueue = MCPReviewQueue(stateURL: stateURL)
-        let monitor = MCPReviewQueueMonitor(queue: consumerQueue, coalesceInterval: 0.01)
-        let stream = monitor.start()
-        defer { monitor.stop() }
+        let sharedQueue = MCPReviewQueue(stateURL: stateURL)
+        let wakeA = expectation(description: "First wakeStream receives direct wake")
+        let wakeB = expectation(description: "Second wakeStream receives direct wake")
+        let taskA: Task<Void, Never>
+        let taskB: Task<Void, Never>
+        do {
+            let streamA = sharedQueue.wakeStream()
+            let streamB = sharedQueue.wakeStream()
+            XCTAssertEqual(sharedQueue.wakeSubscriberCountForTesting, 2)
+            XCTAssertFalse(
+                FileManager.default.fileExists(atPath: sharedQueue.queueDirectoryURL.path),
+                "Subscribing to wakeStream must not touch the filesystem before a submission."
+            )
 
-        let wakeExpectation = expectation(description: "Monitor emits wake signal on cross-instance submit")
-        let listenTask = Task {
-            for await _ in stream {
-                wakeExpectation.fulfill()
-                break
+            taskA = Task {
+                for await _ in streamA {
+                    wakeA.fulfill()
+                    break
+                }
+            }
+            taskB = Task {
+                for await _ in streamB {
+                    wakeB.fulfill()
+                    // Stay suspended until cancelled to exercise onTermination via task cancellation.
+                }
             }
         }
-        defer { listenTask.cancel() }
+        defer {
+            taskA.cancel()
+            taskB.cancel()
+        }
 
-        // Separate queue instance submits while library directory is untouched.
-        let producerQueue = MCPReviewQueue(stateURL: stateURL)
-        let isNew = try producerQueue.submit(
+        // A value copy of the shared queue (as passed into MCPLiveToolHandler) wakes all active
+        // streams directly in-process while the library directory stays untouched.
+        let producerCopy = sharedQueue
+        let isNew = try producerCopy.submit(
             library: library,
             path: "unchanged.md",
             revision: sha256(content)
         )
         XCTAssertTrue(isNew)
 
-        await fulfillment(of: [wakeExpectation], timeout: 3.0)
-        let pending = try consumerQueue.pendingRequests()
+        await fulfillment(of: [wakeA, wakeB], timeout: 3.0)
+        await taskA.value
+        taskB.cancel()
+        await taskB.value
+        XCTAssertEqual(sharedQueue.wakeSubscriberCountForTesting, 0)
+
+        let pending = try sharedQueue.pendingRequests()
         XCTAssertEqual(pending.count, 1)
         XCTAssertEqual(pending[0].path, "unchanged.md")
+
+        // Separate queue instances still share durable storage on disk (crash/restart recovery).
+        let reloadedQueue = MCPReviewQueue(stateURL: stateURL)
+        let reloadedPending = try reloadedQueue.pendingRequests()
+        XCTAssertEqual(reloadedPending.count, 1)
+        XCTAssertEqual(reloadedPending[0].id, pending[0].id)
+    }
+
+    func testWakeStreamBuffersWakeArrivingDuringActiveDrain() async throws {
+        let workspace = try makeTempDirectory(prefix: "MCPQueueWakeBuffer")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let stateURL = workspace.appendingPathComponent("AppSupport/state.json")
+        let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
+        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
+        let library = LibraryRecord(displayName: "Lib", rootPath: libRoot.path)
+
+        let queue = MCPReviewQueue(stateURL: stateURL)
+        let enteredFirstDrain = expectation(description: "Consumer entered first drain")
+        let sawFollowUpWake = expectation(description: "Consumer received buffered follow-up wake")
+        let gate = AsyncStream<Void>.makeStream()
+
+        let consumer: Task<Void, Never>
+        do {
+            let stream = queue.wakeStream()
+            consumer = Task {
+                var wakes = 0
+                for await _ in stream {
+                    wakes += 1
+                    if wakes == 1 {
+                        enteredFirstDrain.fulfill()
+                        for await _ in gate.stream {
+                            break
+                        }
+                    } else if wakes == 2 {
+                        sawFollowUpWake.fulfill()
+                        break
+                    }
+                }
+            }
+        }
+        defer { consumer.cancel() }
+
+        XCTAssertTrue(try queue.submit(library: library, path: "first.md", revision: sha256("# First\n")))
+        await fulfillment(of: [enteredFirstDrain], timeout: 3.0)
+
+        // Burst submissions during an active drain coalesce into one buffered follow-up wake.
+        XCTAssertTrue(try queue.submit(library: library, path: "second.md", revision: sha256("# Second\n")))
+        XCTAssertTrue(try queue.submit(library: library, path: "third.md", revision: sha256("# Third\n")))
+        gate.continuation.yield(())
+        gate.continuation.finish()
+
+        await fulfillment(of: [sawFollowUpWake], timeout: 3.0)
+        await consumer.value
+        XCTAssertEqual(queue.wakeSubscriberCountForTesting, 0)
+        XCTAssertEqual(try queue.pendingRequests(forLibraryID: library.id).count, 3)
+    }
+
+    func testWakeStreamFinishesCleanlyWhenQueueReleases() async throws {
+        let workspace = try makeTempDirectory(prefix: "MCPQueueWakeDeinit")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let stateURL = workspace.appendingPathComponent("AppSupport/state.json")
+        let heldStream: AsyncStream<Void>
+        do {
+            let localQueue = MCPReviewQueue(stateURL: stateURL)
+            heldStream = localQueue.wakeStream()
+            XCTAssertEqual(localQueue.wakeSubscriberCountForTesting, 1)
+        }
+
+        let finished = expectation(description: "wakeStream finishes when queue releases")
+        let consumer = Task {
+            var count = 0
+            for await _ in heldStream {
+                count += 1
+            }
+            XCTAssertEqual(count, 0)
+            finished.fulfill()
+        }
+        defer { consumer.cancel() }
+
+        await fulfillment(of: [finished], timeout: 2.0)
+        await consumer.value
     }
 
     func testRemoveLibraryPurgesOnlyTargetLibraryEntries() throws {

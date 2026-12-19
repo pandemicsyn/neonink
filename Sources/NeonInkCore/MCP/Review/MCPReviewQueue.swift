@@ -1,14 +1,54 @@
 import Darwin
 import Foundation
+import os
 
-/// Durable, idempotent, cross-process queue for MCP review requests.
+/// Durable, idempotent queue for MCP review requests with direct in-process wake.
 ///
 /// Derives all storage strictly outside user libraries and outside the disposable search index,
 /// co-located beside the app state file (`stateURL`):
 /// `<stateDir>/MCP/ReviewQueue/{pending,acknowledged,queue.lock}`.
+///
+/// Copies of a `MCPReviewQueue` value share the same in-process wake channel so an embedded MCP
+/// tool handler wakes the owning app directly on `submit(...)` without kernel directory watchers
+/// or distributed notifications, while durable files on disk preserve pending requests across
+/// crashes, restarts, and catch-up scans.
 public struct MCPReviewQueue: Sendable {
     /// Maximum number of durable deduplication receipts retained in `acknowledged/`.
     public static let defaultMaxAcknowledgedReceipts = 10_000
+
+    private final class WakeStreams: Sendable {
+        private let continuations = OSAllocatedUnfairLock<[UUID: AsyncStream<Void>.Continuation]>(initialState: [:])
+
+        deinit {
+            let active = continuations.withLock { dict -> [AsyncStream<Void>.Continuation] in
+                let values = Array(dict.values)
+                dict.removeAll()
+                return values
+            }
+            for continuation in active {
+                continuation.finish()
+            }
+        }
+
+        func insert(_ continuation: AsyncStream<Void>.Continuation, for id: UUID) {
+            continuations.withLock { $0[id] = continuation }
+        }
+
+        func remove(id: UUID) {
+            _ = continuations.withLock { $0.removeValue(forKey: id) }
+        }
+
+        func yieldAll() {
+            let active = continuations.withLock { Array($0.values) }
+            for continuation in active {
+                continuation.yield(())
+            }
+        }
+
+        var count: Int {
+            continuations.withLock { $0.count }
+        }
+    }
 
     public let stateURL: URL
     public let queueDirectoryURL: URL
@@ -16,6 +56,7 @@ public struct MCPReviewQueue: Sendable {
     public let acknowledgedDirectoryURL: URL
     let lockFileURL: URL
     let maxAcknowledgedReceipts: Int
+    private let wakeStreams: WakeStreams
 
     public init(stateURL: URL) {
         self.init(stateURL: stateURL, maxAcknowledgedReceipts: Self.defaultMaxAcknowledgedReceipts)
@@ -35,17 +76,24 @@ public struct MCPReviewQueue: Sendable {
         self.acknowledgedDirectoryURL = queueDir.appendingPathComponent("acknowledged", isDirectory: true)
         self.lockFileURL = queueDir.appendingPathComponent("queue.lock", isDirectory: false)
         self.maxAcknowledgedReceipts = max(1, maxAcknowledgedReceipts)
+        self.wakeStreams = WakeStreams()
     }
 
-    /// Scoped cross-process wake notification name unique to this `stateURL`'s queue directory.
-    public var wakeNotificationName: Notification.Name {
-        let canonicalParent = LibraryFileSystem.canonicalDirectoryURL(for: stateURL.deletingLastPathComponent())
-        let canonicalQueuePath = canonicalParent
-            .appendingPathComponent("MCP", isDirectory: true)
-            .appendingPathComponent("ReviewQueue", isDirectory: true)
-            .path
-        let digest = DocumentRevisionHasher.sha256Hex(data: Data(canonicalQueuePath.utf8))
-        return Notification.Name("com.neonink.mcp.reviewQueueDidChange.\(digest.prefix(24))")
+    /// Returns a bounded (`bufferingNewest(1)`) in-process wake stream that yields whenever a new
+    /// review request is durably submitted through this shared queue instance.
+    public func wakeStream() -> AsyncStream<Void> {
+        let streamID = UUID()
+        let streams = wakeStreams
+        return AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
+            streams.insert(continuation, for: streamID)
+            continuation.onTermination = { [weak streams] _ in
+                streams?.remove(id: streamID)
+            }
+        }
+    }
+
+    var wakeSubscriberCountForTesting: Int {
+        wakeStreams.count
     }
 
     // MARK: - Submission (MCP Server -> Durable Queue)
@@ -91,7 +139,7 @@ public struct MCPReviewQueue: Sendable {
         }
 
         if inserted {
-            postWakeNotification()
+            wakeStreams.yieldAll()
         }
         return inserted
     }
@@ -495,15 +543,6 @@ public struct MCPReviewQueue: Sendable {
         for entry in entries.prefix(overflow) {
             try? fm.removeItem(at: entry.fileURL)
         }
-    }
-
-    private func postWakeNotification() {
-        DistributedNotificationCenter.default().postNotificationName(
-            wakeNotificationName,
-            object: nil,
-            userInfo: nil,
-            deliverImmediately: true
-        )
     }
 
     private func makeEncoder() -> JSONEncoder {

@@ -15,17 +15,29 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
     private let writeLimits: MCPWriteLimits
 
     public init(
+        accessStore: MCPAccessStore,
+        reviewQueue: MCPReviewQueue,
+        limits: MCPInputLimits = .default
+    ) {
+        self.stateURL = accessStore.stateURL.standardizedFileURL
+        self.limits = limits
+        self.accessStore = accessStore
+        self.reviewQueue = reviewQueue
+        self.writeLimits = MCPWriteLimits(
+            maxInputBytes: limits.maxContentBytes,
+            maxFileBytes: max(4 * 1024 * 1024, limits.maxContentBytes)
+        )
+    }
+
+    public init(
         stateURL: URL,
         limits: MCPInputLimits = .default
     ) {
         let standardized = stateURL.standardizedFileURL
-        self.stateURL = standardized
-        self.limits = limits
-        self.accessStore = MCPAccessStore(stateURL: standardized)
-        self.reviewQueue = MCPReviewQueue(stateURL: standardized)
-        self.writeLimits = MCPWriteLimits(
-            maxInputBytes: limits.maxContentBytes,
-            maxFileBytes: max(4 * 1024 * 1024, limits.maxContentBytes)
+        self.init(
+            accessStore: MCPAccessStore(stateURL: standardized),
+            reviewQueue: MCPReviewQueue(stateURL: standardized),
+            limits: limits
         )
     }
 

@@ -236,7 +236,6 @@ public final class AppStore {
     private var monitoringReadyTask: Task<Void, Never>?
     static let maxMCPCatchUpRescanAttemptsPerRequest = 1
 
-    var mcpReviewQueueMonitor: MCPReviewQueueMonitor?
     var mcpReviewQueueMonitorTask: Task<Void, Never>?
     var mcpRescanScheduledLibraryIDs: Set<UUID> = []
     var mcpRescanTasks: [UUID: Task<Void, Never>] = [:]
@@ -269,8 +268,9 @@ public final class AppStore {
     ) {
         self.persistence = persistence
         self.changeMonitor = changeMonitor
-        self.mcpAccessStore = mcpAccessStore ?? MCPAccessStore(stateURL: persistence.fileURL)
-        self.mcpReviewQueue = MCPReviewQueue(stateURL: persistence.fileURL)
+        let resolvedAccessStore = mcpAccessStore ?? MCPAccessStore(stateURL: persistence.fileURL)
+        self.mcpAccessStore = resolvedAccessStore
+        self.mcpReviewQueue = MCPReviewQueue(stateURL: resolvedAccessStore.stateURL)
         let coordinator = SearchIndexCoordinator(
             databaseURL: persistence.searchDatabaseURL,
             initialIndex: searchIndex

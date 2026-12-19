@@ -3,14 +3,13 @@ import NeonInkCore
 
 @MainActor
 public extension AppStore {
-    /// Starts observing the durable MCP review request queue so an open app wakes up promptly
-    /// when another process submits a review request — even if no file inside any library changed.
+    /// Starts observing the shared durable MCP review request queue so the open app wakes up
+    /// directly in-process when a review request is submitted — even if no file inside any
+    /// library changed — and drains any pre-existing durable requests from prior runs.
     func startMCPReviewQueueMonitoring() {
-        guard mcpReviewQueueMonitor == nil else { return }
+        guard mcpReviewQueueMonitorTask == nil else { return }
         let generation = monitoringGeneration
-        let monitor = MCPReviewQueueMonitor(queue: mcpReviewQueue)
-        mcpReviewQueueMonitor = monitor
-        let wakeStream = monitor.start()
+        let wakeStream = mcpReviewQueue.wakeStream()
 
         mcpReviewQueueMonitorTask = Task { [weak self] in
             if let store = self {
@@ -26,12 +25,10 @@ public extension AppStore {
         }
     }
 
-    /// Stops observing the durable MCP review request queue and releases OS watch handles.
+    /// Stops observing the shared MCP review request queue and cancels in-flight catch-up rescans.
     func stopMCPReviewQueueMonitoring() {
         mcpReviewQueueMonitorTask?.cancel()
         mcpReviewQueueMonitorTask = nil
-        mcpReviewQueueMonitor?.stop()
-        mcpReviewQueueMonitor = nil
         for task in mcpRescanTasks.values {
             task.cancel()
         }
@@ -231,5 +228,18 @@ public extension AppStore {
             return false
         }
         return true
+    }
+}
+
+@MainActor
+extension AppStore {
+    /// Builds a live MCP tool handler wired to this app store's `MCPAccessStore` and shared
+    /// `MCPReviewQueue` so in-process review submissions wake the inbox directly without retaining
+    /// the `AppStore` instance.
+    func makeMCPToolHandler() -> MCPLiveToolHandler {
+        MCPLiveToolHandler(
+            accessStore: mcpAccessStore,
+            reviewQueue: mcpReviewQueue
+        )
     }
 }
