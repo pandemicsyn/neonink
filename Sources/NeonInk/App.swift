@@ -25,9 +25,9 @@ final class NeonInkAppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDeleg
         AppIcon.current.apply()
         NSApp.activate(ignoringOtherApps: true)
         appearanceObservation = NSApp.observe(\.effectiveAppearance, options: [.new]) { [weak self] app, _ in
-            let match = app.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua])
-            let detected: ThemeAppearance = (match == .darkAqua) ? .dark : .light
             DispatchQueue.main.async {
+                let match = app.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua])
+                let detected: ThemeAppearance = (match == .darkAqua) ? .dark : .light
                 self?.onSystemAppearanceChange?(detected)
             }
         }

@@ -211,6 +211,7 @@ struct SelectableReaderView: NSViewRepresentable {
         let themeSnapshot: ResolvedThemeSnapshot?
     }
 
+    @MainActor
     final class Coordinator: NSObject {
         var parent: SelectableReaderView
         weak var scrollView: NSScrollView?
@@ -231,7 +232,7 @@ struct SelectableReaderView: NSViewRepresentable {
             self.parent = parent
         }
 
-        deinit {
+        isolated deinit {
             if let boundsObserver {
                 NotificationCenter.default.removeObserver(boundsObserver)
             }
@@ -248,14 +249,18 @@ struct SelectableReaderView: NSViewRepresentable {
                 object: scrollView.contentView,
                 queue: .main
             ) { [weak self] _ in
-                self?.handleScrollBoundsChange()
+                MainActor.assumeIsolated {
+                    self?.handleScrollBoundsChange()
+                }
             }
             frameObserver = NotificationCenter.default.addObserver(
                 forName: NSView.frameDidChangeNotification,
                 object: scrollView,
                 queue: .main
             ) { [weak self] _ in
-                self?.updateColumnInsets()
+                MainActor.assumeIsolated {
+                    self?.updateColumnInsets()
+                }
             }
             scrollView.postsFrameChangedNotifications = true
         }
@@ -302,7 +307,7 @@ struct SelectableReaderView: NSViewRepresentable {
         }
 
         func applyScrollTarget(_ target: AppStore.ScrollTarget) {
-            guard let textView, let layoutManager, let textContainer = textView.textContainer,
+            guard let textView, layoutManager != nil, textView.textContainer != nil,
                   let scrollView else { return }
             let totalLength = textView.textStorage?.length ?? 0
             guard totalLength > 0 else {
@@ -338,7 +343,11 @@ struct SelectableReaderView: NSViewRepresentable {
 
             isApplyingProgrammaticUpdate = true
             DispatchQueue.main.async { [weak self] in
-                guard let self, let textView = self.textView, let scrollView = self.scrollView else { return }
+                guard let self,
+                      let textView = self.textView,
+                      let layoutManager = self.layoutManager,
+                      let textContainer = textView.textContainer,
+                      let scrollView = self.scrollView else { return }
                 let clamped = min(max(0, targetOffset), max(0, (textView.textStorage?.length ?? 1) - 1))
                 let charRange = NSRange(location: clamped, length: min(1, max(0, (textView.textStorage?.length ?? 0) - clamped)))
                 let glyphRange = layoutManager.glyphRange(forCharacterRange: charRange, actualCharacterRange: nil)
@@ -361,7 +370,9 @@ struct SelectableReaderView: NSViewRepresentable {
             guard !isApplyingProgrammaticUpdate else { return }
             scrollReportWorkItem?.cancel()
             let work = DispatchWorkItem { [weak self] in
-                self?.reportVisibleReadingPosition()
+                MainActor.assumeIsolated {
+                    self?.reportVisibleReadingPosition()
+                }
             }
             scrollReportWorkItem = work
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)

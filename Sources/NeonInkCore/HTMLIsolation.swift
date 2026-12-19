@@ -457,7 +457,7 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
         _ webView: WKWebView,
         decidePolicyFor navigationAction: WKNavigationAction,
         preferences: WKWebpagePreferences,
-        decisionHandler: @escaping (WKNavigationActionPolicy, WKWebpagePreferences) -> Void
+        decisionHandler: @MainActor @escaping (WKNavigationActionPolicy, WKWebpagePreferences) -> Void
     ) {
         // Always enforce scripts disabled on every navigation in isolated preview.
         preferences.allowsContentJavaScript = false
