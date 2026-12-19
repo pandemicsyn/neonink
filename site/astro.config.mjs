@@ -1,13 +1,14 @@
 // @ts-check
 import starlight from '@astrojs/starlight';
 import { defineConfig } from 'astro/config';
+import { site, socialImage } from './src/social.mjs';
 import repoDocs from './integrations/repo-docs.mjs';
 
 const repo = 'https://github.com/pandemicsyn/neonink';
 
 // https://astro.build/config
 export default defineConfig({
-	site: 'https://neonink.app',
+	site,
 	integrations: [
 		// Runs first so the generated pages exist before Starlight loads content.
 		repoDocs(),
@@ -26,7 +27,10 @@ export default defineConfig({
 				ThemeSelect: './src/components/ThemePicker.astro',
 			},
 			// Updated to the active theme's window color by src/scripts/theme.ts.
-			head: [{ tag: 'meta', attrs: { name: 'theme-color', content: '#0B0A10' } }],
+			head: [
+				{ tag: 'meta', attrs: { name: 'theme-color', content: '#0B0A10' } },
+				...socialImage.map((attrs) => ({ tag: /** @type {const} */ ('meta'), attrs })),
+			],
 			sidebar: [
 				{
 					label: 'Product',
