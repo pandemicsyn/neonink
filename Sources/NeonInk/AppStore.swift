@@ -54,6 +54,7 @@ public final class AppStore {
     public let reviewInboxStore: ReviewInboxStore?
     public let searchCoordinator: SearchIndexCoordinator
     public let mcpAccessStore: MCPAccessStore
+    public let mcpReviewQueue: MCPReviewQueue
 
     public var reviewStoreErrorMessage: String?
 
@@ -222,6 +223,9 @@ public final class AppStore {
 
     private var monitorEventsTask: Task<Void, Never>?
     private var monitoringReadyTask: Task<Void, Never>?
+    var mcpReviewQueueMonitor: MCPReviewQueueMonitor?
+    var mcpReviewQueueMonitorTask: Task<Void, Never>?
+    var mcpRescanScheduledLibraryIDs: Set<UUID> = []
     var restoreOnLaunchTask: Task<Void, Never>?
     var refreshReviewInboxTask: Task<Void, Never>?
     var lastMonitoringTask: Task<Void, Never>?
@@ -245,6 +249,7 @@ public final class AppStore {
         self.persistence = persistence
         self.changeMonitor = changeMonitor
         self.mcpAccessStore = mcpAccessStore ?? MCPAccessStore(stateURL: persistence.fileURL)
+        self.mcpReviewQueue = MCPReviewQueue(stateURL: persistence.fileURL)
         let coordinator = SearchIndexCoordinator(
             databaseURL: persistence.searchDatabaseURL,
             initialIndex: searchIndex
@@ -325,6 +330,7 @@ public final class AppStore {
 
     public func restoreOnLaunch() {
         let monitoringReady = ensureMonitoringEventLoopStarted()
+        startMCPReviewQueueMonitoring()
 
         let libsToMonitor = libraries
         let savedBaselines = libraryBaselines
@@ -372,6 +378,7 @@ public final class AppStore {
     }
 
     public func shutdownMonitoring() {
+        stopMCPReviewQueueMonitoring()
         monitorEventsTask?.cancel()
         monitorEventsTask = nil
         monitoringReadyTask?.cancel()
@@ -578,6 +585,10 @@ public final class AppStore {
                 showBanner(message, kind: .warning)
             }
         }
+
+        // Consume any pending durable MCP review requests now that this library's snapshot is reconciled.
+        mcpRescanScheduledLibraryIDs.remove(libraryID)
+        _ = await consumePendingMCPReviewRequests(forLibraryID: libraryID)
 
         // Replay an exact-revision deferred read receipt once the reconciled snapshot contains that revision.
         if let activeDocID = currentDocumentID,
@@ -894,6 +905,7 @@ public final class AppStore {
                     await self.changeMonitor.stopMonitoring(libraryID: libID)
                 }
             }
+            _ = await self.consumePendingMCPReviewRequests(forLibraryID: nil)
             await self.refreshReviewInboxFromStore()
             self.isRefreshingReviewInbox = false
         }

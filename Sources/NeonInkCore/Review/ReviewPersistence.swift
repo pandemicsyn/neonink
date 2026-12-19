@@ -50,6 +50,9 @@ struct PersistedDocumentRecord: Codable, Equatable, Sendable {
     var lastReviewedRevision: String?
     var lastReviewedGeneration: UInt64?
     var lastReviewedAt: Date?
+    var lastReviewRequestedRevision: String?
+    var lastReviewRequestedGeneration: UInt64?
+    var lastReviewRequestedAt: Date?
 
     var firstSeenAt: Date
     var lastSeenAt: Date
@@ -68,6 +71,10 @@ struct PersistedDocumentRecord: Codable, Equatable, Sendable {
 
     var isCurrentRevisionReviewed: Bool {
         lastReviewedRevision == currentRevision && lastReviewedGeneration == revisionGeneration
+    }
+
+    var isCurrentRevisionReviewRequested: Bool {
+        lastReviewRequestedRevision == currentRevision && lastReviewRequestedGeneration == revisionGeneration
     }
 
     var status: ReviewRevisionStatus {
@@ -106,6 +113,8 @@ struct PersistedDocumentRecord: Codable, Equatable, Sendable {
             lastReadAt: lastReadAt,
             lastReviewedRevision: lastReviewedRevision,
             lastReviewedAt: lastReviewedAt,
+            lastReviewRequestedRevision: lastReviewRequestedRevision,
+            lastReviewRequestedAt: lastReviewRequestedAt,
             firstSeenAt: firstSeenAt,
             lastSeenAt: lastSeenAt,
             lastChangedAt: lastChangedAt,
@@ -117,6 +126,7 @@ struct PersistedDocumentRecord: Codable, Equatable, Sendable {
             retainedSourceUnavailableReason: retainedSourceUnavailableReason,
             isCurrentRevisionRead: isCurrentRevisionRead,
             isCurrentRevisionReviewed: isCurrentRevisionReviewed,
+            isCurrentRevisionReviewRequested: isCurrentRevisionReviewRequested,
             status: status
         )
     }

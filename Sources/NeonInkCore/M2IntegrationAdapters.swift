@@ -82,7 +82,8 @@ public enum ReviewInboxPresentationAdapter {
                 revisionLabel: shortRevisionLabel(state.currentRevision),
                 changeSummary: makeChangeSummary(from: state),
                 detectedAt: state.lastChangedAt ?? state.firstSeenAt,
-                isDuplicateFileName: isDuplicate
+                isDuplicateFileName: isDuplicate,
+                isReviewRequested: state.isCurrentRevisionReviewRequested
             )
         }
     }
@@ -134,36 +135,49 @@ public enum ReviewInboxPresentationAdapter {
             return .added
         case .changed:
             return .modified
+        case .reviewRequested:
+            return .reviewRequested
         case nil:
-            return .modified
+            return state.isCurrentRevisionReviewRequested ? .reviewRequested : .modified
         }
     }
 
     private static func makeChangeSummary(from state: ReviewDocumentState) -> String? {
+        let baseSummary: String?
         if let renamedFrom = state.renamedFrom, renamedFrom.relativePath != state.id.relativePath {
             if state.inboxReason == .changed {
-                return "Renamed from \(renamedFrom.relativePath) and updated"
+                baseSummary = "Renamed from \(renamedFrom.relativePath) and updated"
+            } else {
+                baseSummary = "Renamed from \(renamedFrom.relativePath)"
             }
-            return "Renamed from \(renamedFrom.relativePath)"
+        } else {
+            switch state.inboxReason {
+            case .newDocument:
+                baseSummary = "New document added after baseline"
+            case .recreated:
+                baseSummary = "Recreated after previous removal"
+            case .reviewRequested:
+                return "Review requested"
+            case .changed:
+                if state.hasChangesSinceLastRead {
+                    baseSummary = state.canDiffSinceLastRead
+                        ? "Changed since last read · diff available"
+                        : "Changed since last read"
+                } else if state.lastReviewedRevision != nil && !state.isCurrentRevisionReviewed {
+                    baseSummary = "Updated since last inbox review"
+                } else {
+                    baseSummary = "Updated on disk"
+                }
+            case nil:
+                baseSummary = state.isCurrentRevisionReviewRequested ? "Review requested" : nil
+            }
         }
-        switch state.inboxReason {
-        case .newDocument:
-            return "New document added after baseline"
-        case .recreated:
-            return "Recreated after previous removal"
-        case .changed:
-            if state.hasChangesSinceLastRead {
-                return state.canDiffSinceLastRead
-                    ? "Changed since last read · diff available"
-                    : "Changed since last read"
-            }
-            if state.lastReviewedRevision != nil && !state.isCurrentRevisionReviewed {
-                return "Updated since last inbox review"
-            }
-            return "Updated on disk"
-        case nil:
-            return nil
+
+        guard let baseSummary else { return nil }
+        if state.isCurrentRevisionReviewRequested && baseSummary != "Review requested" {
+            return "\(baseSummary) · review requested"
         }
+        return baseSummary
     }
 }
 

@@ -87,6 +87,8 @@ public enum ReviewInboxReason: String, Codable, Equatable, Hashable, Sendable {
     case changed
     /// Recreated at a previously deleted path.
     case recreated
+    /// Explicitly submitted for review via MCP (for example, an unchanged or baseline file).
+    case reviewRequested
 }
 
 /// Per-document review status for its latest known revision.
@@ -277,6 +279,8 @@ public struct ReviewDocumentState: Identifiable, Equatable, Hashable, Sendable {
     public let lastReadAt: Date?
     public let lastReviewedRevision: String?
     public let lastReviewedAt: Date?
+    public let lastReviewRequestedRevision: String?
+    public let lastReviewRequestedAt: Date?
 
     public let firstSeenAt: Date
     public let lastSeenAt: Date
@@ -293,6 +297,8 @@ public struct ReviewDocumentState: Identifiable, Equatable, Hashable, Sendable {
     public let isCurrentRevisionRead: Bool
     /// `true` when the current revision (at its current generation) has been explicitly marked reviewed.
     public let isCurrentRevisionReviewed: Bool
+    /// `true` when the current revision (at its current generation) has an explicit MCP review request.
+    public let isCurrentRevisionReviewRequested: Bool
     /// Derived revision status independent of presence.
     public let status: ReviewRevisionStatus
 
@@ -339,6 +345,8 @@ public struct ReviewDocumentState: Identifiable, Equatable, Hashable, Sendable {
         lastReadAt: Date?,
         lastReviewedRevision: String?,
         lastReviewedAt: Date?,
+        lastReviewRequestedRevision: String? = nil,
+        lastReviewRequestedAt: Date? = nil,
         firstSeenAt: Date,
         lastSeenAt: Date,
         lastChangedAt: Date?,
@@ -350,6 +358,7 @@ public struct ReviewDocumentState: Identifiable, Equatable, Hashable, Sendable {
         retainedSourceUnavailableReason: RetainedSourceUnavailableReason?,
         isCurrentRevisionRead: Bool,
         isCurrentRevisionReviewed: Bool,
+        isCurrentRevisionReviewRequested: Bool = false,
         status: ReviewRevisionStatus
     ) {
         self.id = id
@@ -369,6 +378,8 @@ public struct ReviewDocumentState: Identifiable, Equatable, Hashable, Sendable {
         self.lastReadAt = lastReadAt
         self.lastReviewedRevision = lastReviewedRevision
         self.lastReviewedAt = lastReviewedAt
+        self.lastReviewRequestedRevision = lastReviewRequestedRevision
+        self.lastReviewRequestedAt = lastReviewRequestedAt
         self.firstSeenAt = firstSeenAt
         self.lastSeenAt = lastSeenAt
         self.lastChangedAt = lastChangedAt
@@ -380,6 +391,7 @@ public struct ReviewDocumentState: Identifiable, Equatable, Hashable, Sendable {
         self.retainedSourceUnavailableReason = retainedSourceUnavailableReason
         self.isCurrentRevisionRead = isCurrentRevisionRead
         self.isCurrentRevisionReviewed = isCurrentRevisionReviewed
+        self.isCurrentRevisionReviewRequested = isCurrentRevisionReviewRequested
         self.status = status
     }
 }
@@ -506,6 +518,7 @@ public enum ReviewHistoryEventKind: Codable, Equatable, Hashable, Sendable {
     case markedUnread(revision: String)
     case markedReviewed(revision: String)
     case markedUnreviewed(revision: String)
+    case reviewRequested(revision: String)
 }
 
 public struct ReviewHistoryEvent: Identifiable, Codable, Equatable, Hashable, Sendable {
@@ -557,6 +570,35 @@ public enum ReviewActionResult: Equatable, Sendable {
             return state
         }
         return nil
+    }
+
+    public var rejection: ReviewActionRejection? {
+        if case .rejected(let reason) = self {
+            return reason
+        }
+        return nil
+    }
+}
+
+public enum ReviewRequestApplicationOutcome: Equatable, Sendable {
+    /// Newly surfaced in the inbox (or newly marked review-requested) for this revision.
+    case requested(ReviewDocumentState)
+    /// Already requested for this exact revision and generation (idempotent deduplication).
+    case alreadyRequested(ReviewDocumentState)
+    /// This exact revision and generation was already explicitly reviewed; left reviewed.
+    case alreadyReviewed(ReviewDocumentState)
+    /// Rejected because the document is unknown, unavailable, or at a different revision.
+    case rejected(ReviewActionRejection)
+
+    public var documentState: ReviewDocumentState? {
+        switch self {
+        case .requested(let state),
+             .alreadyRequested(let state),
+             .alreadyReviewed(let state):
+            return state
+        case .rejected:
+            return nil
+        }
     }
 
     public var rejection: ReviewActionRejection? {

@@ -809,6 +809,7 @@ public enum ReviewInboxChangeKind: Hashable, Codable, Sendable {
     case modified
     case renamed(previousRelativePath: String?)
     case deleted
+    case reviewRequested
 
     public var badgeLabel: String {
         switch self {
@@ -816,6 +817,7 @@ public enum ReviewInboxChangeKind: Hashable, Codable, Sendable {
         case .modified: return "Changed"
         case .renamed: return "Renamed"
         case .deleted: return "Removed"
+        case .reviewRequested: return "Requested"
         }
     }
 
@@ -825,6 +827,7 @@ public enum ReviewInboxChangeKind: Hashable, Codable, Sendable {
         case .modified: return "pencil.circle.fill"
         case .renamed: return "arrow.right.circle.fill"
         case .deleted: return "minus.circle.fill"
+        case .reviewRequested: return "tray.and.arrow.down.fill"
         }
     }
 }
@@ -865,6 +868,7 @@ public struct ReviewInboxRowItem: Identifiable, Hashable, Sendable {
     public let changeSummary: String?
     public let detectedAt: Date?
     public let isDuplicateFileName: Bool
+    public let isReviewRequested: Bool
 
     public init(
         id: String? = nil,
@@ -879,7 +883,8 @@ public struct ReviewInboxRowItem: Identifiable, Hashable, Sendable {
         revisionLabel: String? = nil,
         changeSummary: String? = nil,
         detectedAt: Date? = nil,
-        isDuplicateFileName: Bool = false
+        isDuplicateFileName: Bool = false,
+        isReviewRequested: Bool = false
     ) {
         let resolvedRelativePath = relativePath ?? documentID.relativePath
         let resolvedFileName = fileName ?? documentID.fileName
@@ -898,6 +903,7 @@ public struct ReviewInboxRowItem: Identifiable, Hashable, Sendable {
         self.changeSummary = changeSummary
         self.detectedAt = detectedAt
         self.isDuplicateFileName = isDuplicateFileName
+        self.isReviewRequested = isReviewRequested
     }
 
     public init(
@@ -917,7 +923,8 @@ public struct ReviewInboxRowItem: Identifiable, Hashable, Sendable {
         detectedAt: Date? = nil,
         readAt: Date? = nil,
         reviewedAt: Date? = nil,
-        isDuplicateFileName: Bool = false
+        isDuplicateFileName: Bool = false,
+        isReviewRequested: Bool = false
     ) {
         self.init(
             id: id,
@@ -938,7 +945,8 @@ public struct ReviewInboxRowItem: Identifiable, Hashable, Sendable {
             revisionLabel: revisionLabel,
             changeSummary: changeSummary,
             detectedAt: detectedAt,
-            isDuplicateFileName: isDuplicateFileName
+            isDuplicateFileName: isDuplicateFileName,
+            isReviewRequested: isReviewRequested
         )
     }
 
@@ -970,7 +978,8 @@ public struct ReviewInboxRowItem: Identifiable, Hashable, Sendable {
             revisionLabel: revisionLabel ?? self.revisionLabel,
             changeSummary: changeSummary,
             detectedAt: detectedAt,
-            isDuplicateFileName: isDuplicateFileName
+            isDuplicateFileName: isDuplicateFileName,
+            isReviewRequested: isReviewRequested
         )
     }
 }

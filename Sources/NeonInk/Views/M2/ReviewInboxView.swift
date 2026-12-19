@@ -740,7 +740,7 @@ private struct ReviewInboxRow: View {
     private var changeKindBadge: some View {
         let tint: Color = {
             switch entry.changeKind {
-            case .added: return colors.accent.swiftUIColor
+            case .added, .reviewRequested: return colors.accent.swiftUIColor
             case .modified: return colors.link.swiftUIColor
             case .renamed: return colors.mutedText.swiftUIColor
             case .deleted: return .orange

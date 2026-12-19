@@ -97,6 +97,9 @@ public actor ReviewInboxStore {
                     lastReviewedRevision: nil,
                     lastReviewedGeneration: nil,
                     lastReviewedAt: nil,
+                    lastReviewRequestedRevision: nil,
+                    lastReviewRequestedGeneration: nil,
+                    lastReviewRequestedAt: nil,
                     firstSeenAt: timestamp,
                     lastSeenAt: timestamp,
                     lastChangedAt: nil,
@@ -374,6 +377,9 @@ public actor ReviewInboxStore {
                 lastReviewedRevision: nil,
                 lastReviewedGeneration: nil,
                 lastReviewedAt: nil,
+                lastReviewRequestedRevision: nil,
+                lastReviewRequestedGeneration: nil,
+                lastReviewRequestedAt: nil,
                 firstSeenAt: timestamp,
                 lastSeenAt: timestamp,
                 lastChangedAt: timestamp,
@@ -791,6 +797,85 @@ public actor ReviewInboxStore {
 
         try commit(nextState, deletingSnapshots: [])
         return .applied(record.toPublicState())
+    }
+
+    /// Applies an explicit MCP review request for `expectedRevision` of `documentID`.
+    ///
+    /// - Promotes `.baseline` documents into the inbox without clearing read status (so already-read
+    ///   baseline revisions become `.readPendingReview` and unread ones become `.unread`).
+    /// - Leaves already-reviewed versions `.reviewed` without un-reviewing or altering read status.
+    /// - Deduplicates repeated requests for the same `(documentID, revision, generation)` across restarts.
+    /// - Rejects unknown, unavailable, or stale revisions and never auto-approves or auto-reviews.
+    public func applyReviewRequest(
+        documentID: DocumentID,
+        expectedRevision: String,
+        at date: Date = Date()
+    ) throws -> ReviewRequestApplicationOutcome {
+        var nextState = state
+        let libKey = nextState.libraryKey(for: documentID.libraryID)
+
+        guard var library = nextState.libraries[libKey],
+              var record = library.documents[documentID.relativePath] else {
+            return .rejected(.unknownDocument(documentID))
+        }
+        guard record.presence == .present else {
+            return .rejected(.documentUnavailable(documentID: documentID, presence: record.presence))
+        }
+        guard record.currentRevision == expectedRevision else {
+            return .rejected(
+                .staleRevision(
+                    documentID: documentID,
+                    expectedRevision: expectedRevision,
+                    currentRevision: record.currentRevision
+                )
+            )
+        }
+
+        if record.isCurrentRevisionReviewed {
+            return .alreadyReviewed(record.toPublicState())
+        }
+
+        if record.isCurrentRevisionReviewRequested && record.hasPostBaselineActivity {
+            return .alreadyRequested(record.toPublicState())
+        }
+
+        if !record.hasPostBaselineActivity {
+            record.hasPostBaselineActivity = true
+            record.inboxReason = .reviewRequested
+            record.lastChangedAt = date
+        } else {
+            if record.inboxReason == nil {
+                record.inboxReason = .reviewRequested
+            }
+            if let existingChangedAt = record.lastChangedAt {
+                if date > existingChangedAt {
+                    record.lastChangedAt = date
+                }
+            } else {
+                record.lastChangedAt = date
+            }
+        }
+
+        record.lastReviewRequestedRevision = expectedRevision
+        record.lastReviewRequestedGeneration = record.revisionGeneration
+        record.lastReviewRequestedAt = date
+
+        library.documents[documentID.relativePath] = record
+        nextState.libraries[libKey] = library
+
+        appendHistory(
+            to: &nextState,
+            event: ReviewHistoryEvent(
+                libraryID: documentID.libraryID,
+                documentID: documentID,
+                documentFormat: record.format,
+                timestamp: date,
+                kind: .reviewRequested(revision: expectedRevision)
+            )
+        )
+
+        try commit(nextState, deletingSnapshots: [])
+        return .requested(record.toPublicState())
     }
 
     // MARK: - Bounded Last-Read Source Retention
