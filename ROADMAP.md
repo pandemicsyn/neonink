@@ -1,5 +1,7 @@
 # Neon Ink roadmap
 
+See the [feature catalog](docs/features.md) for the broader backlog and ideas still awaiting a milestone.
+
 **Proposed sequence for v1.** The first milestone should be useful on its own. The next three complete the everyday workflow of reading a document, reviewing an agent’s changes and making a correction. The final two expand the formats we can read and prepare the app for release.
 
 ## 1. Read across existing libraries

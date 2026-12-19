@@ -30,6 +30,7 @@ You ask an agent to revise a migration plan and benchmark two alternatives. It s
 
 ## Explore the project
 
+- [Feature catalog](docs/features.md) — the full set of ideas for reading, writing, libraries and agent workflows
 - [Roadmap](ROADMAP.md) — the proposed path to a usable first release
 - [Themes](docs/themes.md) — appearance settings and custom themes for the first reader build
 - [Research notes](docs/research.md) — Swift renderer comparisons, prototypes and large-file tests
