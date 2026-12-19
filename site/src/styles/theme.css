@@ -1,0 +1,141 @@
+/*
+ * Site styling shared by the landing page and the Starlight docs.
+ *
+ * Colors come from ./generated/palettes.css, which the build writes from the
+ * app's ThemeCatalog.swift: one `--ni-*` custom property per palette color.
+ * This file maps those onto Starlight's variables so the docs follow the
+ * visitor's theme too. Starlight's own styles sit in cascade layers, so these
+ * unlayered rules win without extra specificity.
+ */
+@import '@fontsource-variable/inter';
+@import '@fontsource-variable/jetbrains-mono';
+@import '@fontsource/instrument-serif/400.css';
+@import '@fontsource/instrument-serif/400-italic.css';
+@import './generated/palettes.css';
+
+:root {
+	--ni-font-sans: 'Inter Variable', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+	--ni-font-serif: 'Instrument Serif', Georgia, 'Times New Roman', serif;
+	--ni-font-mono: 'JetBrains Mono Variable', ui-monospace, 'SF Mono', Menlo, monospace;
+	--ni-hairline: color-mix(in oklab, var(--ni-border) 65%, var(--ni-window-background));
+
+	--sl-font: var(--ni-font-sans);
+	--sl-font-mono: var(--ni-font-mono);
+
+	/* Starlight names colors by role: "white" is the strongest text, "black" the page. */
+	--sl-color-white: var(--ni-heading1);
+	--sl-color-gray-1: var(--ni-text);
+	--sl-color-gray-2: color-mix(in oklab, var(--ni-text) 78%, var(--ni-muted-text));
+	--sl-color-gray-3: var(--ni-muted-text);
+	--sl-color-gray-4: color-mix(in oklab, var(--ni-muted-text) 55%, var(--ni-border));
+	--sl-color-gray-5: var(--ni-border);
+	--sl-color-gray-6: var(--ni-sidebar-background);
+	--sl-color-gray-7: var(--ni-window-background);
+	--sl-color-black: var(--ni-reader-background);
+
+	--sl-color-accent-low: var(--ni-selection);
+	--sl-color-accent: var(--ni-accent);
+	--sl-color-accent-high: var(--ni-link);
+	--sl-color-text: var(--ni-text);
+	--sl-color-text-accent: var(--ni-link);
+	--sl-color-text-invert: var(--ni-on-accent);
+	--sl-color-bg: var(--ni-reader-background);
+	--sl-color-bg-nav: var(--ni-window-background);
+	--sl-color-bg-sidebar: var(--ni-sidebar-background);
+	--sl-color-bg-inline-code: var(--ni-inline-code-background);
+	--sl-color-bg-accent: var(--ni-accent);
+	--sl-color-hairline-light: var(--ni-border);
+	--sl-color-hairline: var(--ni-border);
+	--sl-color-hairline-shade: var(--ni-window-background);
+	--sl-color-backdrop-overlay: color-mix(in oklab, var(--ni-window-background) 70%, transparent);
+}
+
+body {
+	background-color: var(--ni-reader-background);
+	color: var(--ni-text);
+}
+
+::selection {
+	background-color: var(--ni-selection);
+}
+
+/* Docs pages: page titles in the display serif, headings in the theme's heading colors. */
+.content-panel h1#_top {
+	font-family: var(--ni-font-serif);
+	font-weight: 400;
+	letter-spacing: -0.01em;
+	font-size: clamp(2.5rem, 2rem + 2vw, 3.5rem);
+}
+
+.sl-markdown-content h2 {
+	color: var(--ni-heading2);
+}
+
+.sl-markdown-content h3 {
+	color: var(--ni-heading3);
+}
+
+.sl-markdown-content code:not(:where(.not-content *, pre *)) {
+	color: var(--ni-inline-code-text);
+}
+
+.sl-markdown-content blockquote {
+	border-inline-start-color: var(--ni-blockquote-bar);
+	color: var(--ni-blockquote-text);
+}
+
+.sl-markdown-content li::marker {
+	color: var(--ni-list-marker);
+}
+
+.sl-markdown-content th {
+	background-color: var(--ni-table-header-background);
+}
+
+.sl-markdown-content :is(th, td) {
+	border-color: var(--ni-table-border);
+}
+
+/* Keep links underlined, as the reader does, so color is never the only cue. */
+.sl-markdown-content a:not(:where(.not-content *)) {
+	text-underline-offset: 0.2em;
+}
+
+/* Roadmap and feature task lists: the checkbox is the marker. */
+.sl-markdown-content ul.contains-task-list {
+	list-style: none;
+	padding-inline-start: 0;
+}
+
+.sl-markdown-content .task-list-item {
+	position: relative;
+	padding-inline-start: 1.6rem;
+}
+
+.sl-markdown-content .task-list-item::marker {
+	content: '';
+}
+
+.sl-markdown-content .task-list-item input[type='checkbox'] {
+	position: absolute;
+	inset-inline-start: 0;
+	top: 0.4em;
+	margin: 0;
+	accent-color: var(--ni-accent);
+}
+
+/*
+ * Code blocks (Expressive Code) on the theme's code colors. Set here rather
+ * than through Starlight's `expressiveCode.styleOverrides`: CSS variables there
+ * break Expressive Code's stylesheet hashing, and pages link a missing file.
+ */
+.expressive-code {
+	--ec-brdRad: 0.5rem;
+	--ec-brdCol: var(--ni-border);
+	--ec-codeBg: var(--ni-code-background);
+	--ec-frm-edBg: var(--ni-code-background);
+	--ec-frm-edActTabBg: var(--ni-code-background);
+	--ec-frm-edTabBarBg: var(--ni-sidebar-background);
+	--ec-frm-trmBg: var(--ni-code-background);
+	--ec-frm-trmTtbBg: var(--ni-sidebar-background);
+}

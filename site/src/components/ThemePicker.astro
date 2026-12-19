@@ -1,0 +1,304 @@
+---
+/**
+ * The site's appearance control, modelled on Settings → Appearance in the app:
+ * a System / Light / Dark mode plus one theme pick for each appearance, from
+ * the same eight palettes the app ships. Replaces Starlight's ThemeSelect and
+ * is reused in the landing page header.
+ */
+import catalog from '../data/generated/themes.json';
+
+const uid = crypto.randomUUID().slice(0, 8);
+const panelId = `ni-theme-panel-${uid}`;
+const modes = [
+	{ value: 'auto', label: 'System' },
+	{ value: 'light', label: 'Light' },
+	{ value: 'dark', label: 'Dark' },
+];
+const rows = (['light', 'dark'] as const).map((appearance) => ({
+	appearance,
+	label: appearance === 'light' ? 'Light theme' : 'Dark theme',
+	themes: catalog.themes.filter((t) => t.appearance === appearance),
+}));
+const chipStyle = (c: Record<string, string>) =>
+	`--chip-bg:${c.readerBackground};--chip-heading:${c.heading1};--chip-text:${c.mutedText};--chip-accent:${c.accent};--chip-border:${c.border}`;
+---
+
+<ni-theme-picker>
+	<button class="trigger" type="button" popovertarget={panelId} aria-label="Appearance">
+		<svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+			<path d="M12 3a9 9 0 1 0 0 18c1.1 0 1.6-.8 1.6-1.6 0-.5-.2-.9-.5-1.2-.3-.3-.5-.7-.5-1.2 0-.9.7-1.6 1.6-1.6H16a5 5 0 0 0 5-5c0-4-4-7.4-9-7.4Z"></path>
+			<circle cx="7.5" cy="11" r="1"></circle><circle cx="10.5" cy="7.5" r="1"></circle><circle cx="15" cy="7.5" r="1"></circle>
+		</svg>
+		<span class="trigger-label">Theme</span>
+	</button>
+	<div id={panelId} popover class="panel">
+		<div class="panel-head">
+			<p class="title">Appearance</p>
+			<button class="close" type="button" popovertarget={panelId} popovertargetaction="hide" aria-label="Close">
+				<svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"></path></svg>
+			</button>
+		</div>
+		<fieldset class="modes">
+			<legend class="sr-only">Mode</legend>
+			{
+				modes.map((m) => (
+					<label class="mode">
+						<input type="radio" name={`ni-mode-${uid}`} value={m.value} data-ni-mode="true" checked={m.value === 'auto'} />
+						<span>{m.label}</span>
+					</label>
+				))
+			}
+		</fieldset>
+		{
+			rows.map((row) => (
+				<fieldset class="row">
+					<legend>{row.label}</legend>
+					<div class="chips">
+						{row.themes.map((theme) => (
+							<label class="chip-option" title={theme.description}>
+								<input
+									type="radio"
+									name={`ni-${row.appearance}-${uid}`}
+									value={theme.id}
+									data-ni-pick={row.appearance}
+									checked={theme.id === catalog.defaults[row.appearance]}
+								/>
+								<span class="chip" style={chipStyle(theme.colors)} aria-hidden="true">
+									<span class="chip-aa">Aa</span>
+									<span class="chip-line" />
+								</span>
+								<span class="chip-name">{theme.name}</span>
+							</label>
+						))}
+					</div>
+				</fieldset>
+			))
+		}
+		<p class="note">The same eight themes the Mac app ships.</p>
+	</div>
+</ni-theme-picker>
+
+<script>
+	import { init } from '../scripts/theme';
+
+	class NeonInkThemePicker extends HTMLElement {
+		connectedCallback() {
+			init();
+		}
+	}
+	if (!customElements.get('ni-theme-picker')) customElements.define('ni-theme-picker', NeonInkThemePicker);
+</script>
+
+<style>
+	ni-theme-picker {
+		display: inline-flex;
+	}
+
+	.trigger {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.45rem;
+		min-height: 2.25rem;
+		padding: 0 0.75rem;
+		border: 1px solid var(--ni-border);
+		border-radius: 0.5rem;
+		background: transparent;
+		color: var(--ni-text);
+		font: inherit;
+		font-size: 0.875rem;
+		cursor: pointer;
+	}
+
+	.trigger:hover {
+		border-color: var(--ni-accent);
+	}
+
+	.trigger:focus-visible,
+	.close:focus-visible,
+	.mode input:focus-visible + span,
+	.chip-option input:focus-visible ~ .chip {
+		outline: 2px solid var(--ni-accent);
+		outline-offset: 2px;
+	}
+
+	.panel {
+		position: fixed;
+		inset: auto;
+		top: 4.25rem;
+		right: 1rem;
+		margin: 0;
+		width: min(23rem, calc(100vw - 2rem));
+		max-height: calc(100dvh - 5.5rem);
+		overflow-y: auto;
+		padding: 1rem 1.1rem 1.1rem;
+		border: 1px solid var(--ni-border);
+		border-radius: 0.875rem;
+		background: var(--ni-sidebar-background);
+		color: var(--ni-text);
+		box-shadow: 0 24px 60px -24px rgb(0 0 0 / 0.45);
+		font-size: 0.875rem;
+		line-height: 1.4;
+	}
+
+	.panel-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		margin-bottom: 0.75rem;
+	}
+
+	.title {
+		margin: 0;
+		font-weight: 600;
+		font-size: 1rem;
+		color: var(--ni-heading1);
+	}
+
+	.close {
+		display: grid;
+		place-items: center;
+		width: 2rem;
+		height: 2rem;
+		border: 0;
+		border-radius: 0.4rem;
+		background: transparent;
+		color: var(--ni-muted-text);
+		cursor: pointer;
+	}
+
+	fieldset {
+		margin: 0;
+		padding: 0;
+		border: 0;
+		min-width: 0;
+	}
+
+	.modes {
+		display: grid;
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+		gap: 2px;
+		padding: 2px;
+		border-radius: 0.55rem;
+		background: var(--ni-window-background);
+		border: 1px solid var(--ni-border);
+	}
+
+	.mode {
+		position: relative;
+		display: block;
+	}
+
+	.mode span {
+		display: grid;
+		place-items: center;
+		min-height: 2.25rem;
+		border-radius: 0.4rem;
+		color: var(--ni-muted-text);
+		cursor: pointer;
+	}
+
+	.mode input:checked + span {
+		background: var(--ni-reader-background);
+		color: var(--ni-text);
+		font-weight: 600;
+		box-shadow: 0 1px 2px rgb(0 0 0 / 0.15);
+	}
+
+	input[type='radio'] {
+		position: absolute;
+		opacity: 0;
+		width: 1px;
+		height: 1px;
+		margin: 0;
+	}
+
+	.row {
+		margin-top: 1rem;
+	}
+
+	legend {
+		padding: 0;
+		margin-bottom: 0.5rem;
+		font-size: 0.75rem;
+		font-weight: 600;
+		letter-spacing: 0.06em;
+		text-transform: uppercase;
+		color: var(--ni-muted-text);
+	}
+
+	.chips {
+		display: grid;
+		grid-template-columns: repeat(4, minmax(0, 1fr));
+		gap: 0.5rem;
+	}
+
+	.chip-option {
+		position: relative;
+		display: flex;
+		flex-direction: column;
+		gap: 0.35rem;
+		cursor: pointer;
+	}
+
+	.chip {
+		display: flex;
+		flex-direction: column;
+		justify-content: space-between;
+		height: 3.25rem;
+		padding: 0.45rem 0.5rem;
+		border-radius: 0.5rem;
+		background: var(--chip-bg);
+		border: 1px solid var(--chip-border);
+		box-shadow: 0 0 0 2px transparent;
+	}
+
+	.chip-option input:checked ~ .chip {
+		box-shadow: 0 0 0 2px var(--ni-accent);
+	}
+
+	.chip-aa {
+		font-family: 'Instrument Serif', Georgia, serif;
+		font-size: 1.15rem;
+		line-height: 1;
+		color: var(--chip-heading);
+	}
+
+	.chip-line {
+		height: 4px;
+		width: 70%;
+		border-radius: 2px;
+		background: var(--chip-accent);
+	}
+
+	.chip-name {
+		font-size: 0.75rem;
+		color: var(--ni-muted-text);
+		text-align: center;
+	}
+
+	.chip-option input:checked ~ .chip-name {
+		color: var(--ni-text);
+		font-weight: 600;
+	}
+
+	.note {
+		margin: 1rem 0 0;
+		font-size: 0.75rem;
+		color: var(--ni-muted-text);
+	}
+
+	.sr-only {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+		white-space: nowrap;
+	}
+
+	@media (max-width: 30rem) {
+		.trigger-label {
+			display: none;
+		}
+	}
+</style>

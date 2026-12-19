@@ -1,0 +1,911 @@
+---
+import { Image } from 'astro:assets';
+import ThemePicker from '../components/ThemePicker.astro';
+import roadmap from '../data/generated/roadmap.json';
+import catalog from '../data/generated/themes.json';
+import Landing from '../layouts/Landing.astro';
+import appearanceShot from '../assets/screenshots/appearance.png';
+import neonShot from '../assets/screenshots/reader-neon.png';
+import paperShot from '../assets/screenshots/reader-paper.png';
+
+const repo = 'https://github.com/pandemicsyn/neonink';
+const shotSizes = '(min-width: 1264px) 1200px, calc(100vw - 4rem)';
+const shotWidths = [640, 960, 1200, 1600];
+
+const finished = roadmap.milestones.filter((m) => m.total > 0 && m.done === m.total).length;
+const firstOpen = roadmap.milestones.findIndex((m) => m.done < m.total);
+const milestones = roadmap.milestones.map((m, i) => {
+	const state = m.done === m.total ? 'done' : i === firstOpen ? 'next' : 'planned';
+	const filled = m.total ? Math.round((m.done / m.total) * 6) : 0;
+	return {
+		...m,
+		state,
+		ticks: Array.from({ length: 6 }, (_, k) => k < filled),
+		status: `${state === 'done' ? 'Done' : state === 'next' ? 'Up next' : 'Planned'} ${m.done}/${m.total}`,
+	};
+});
+
+const rows = (['light', 'dark'] as const).map((appearance) => ({
+	appearance,
+	label: appearance === 'light' ? 'By day' : 'By night',
+	themes: catalog.themes.filter((t) => t.appearance === appearance),
+}));
+const cardStyle = (c: Record<string, string>) =>
+	[
+		`--c-bg:${c.readerBackground}`,
+		`--c-text:${c.text}`,
+		`--c-muted:${c.mutedText}`,
+		`--c-border:${c.border}`,
+		`--c-h1:${c.heading1}`,
+		`--c-h2:${c.heading2}`,
+		`--c-link:${c.link}`,
+		`--c-code-bg:${c.inlineCodeBackground}`,
+		`--c-code:${c.inlineCodeText}`,
+		`--c-accent:${c.accent}`,
+		`--c-keyword:${c.syntaxKeyword}`,
+		`--c-string:${c.syntaxString}`,
+		`--c-type:${c.syntaxType}`,
+	].join(';');
+---
+
+<Landing
+	title="Neon Ink — a home for the Markdown you already have"
+	description="Neon Ink is a reading-first personal knowledge base for macOS. Bring your notes, project docs and HTML reports into one reader, keep every file where it is, and share individual libraries with AI agents over MCP."
+>
+	<header class="site-header">
+		<nav class="wrap nav" aria-label="Main">
+			<a class="brand" href="/">
+				<img src="/favicon.svg" alt="" width="28" height="28" />
+				Neon Ink
+			</a>
+			<div class="nav-links">
+				<a href="#how">How it works</a>
+				<a href="#themes">Themes</a>
+				<a href="/roadmap/">Roadmap</a>
+				<a href="/overview/">Docs</a>
+				<a href={repo}>GitHub</a>
+			</div>
+			<ThemePicker />
+		</nav>
+	</header>
+
+	<main>
+		<section class="wrap hero">
+			<p class="eyebrow">~/Notes/neon-ink.md · macOS · {finished} of {roadmap.milestones.length} milestones built</p>
+			<h1 class="display">
+				<span class="md" aria-hidden="true">#</span>A home for the <em>Markdown</em> you already have.
+			</h1>
+			<div class="hero-foot">
+				<p class="lede">
+					A reading-first knowledge base for your Mac. Bring notes, project docs and HTML reports into one calm reader,
+					and leave every file exactly where it is.
+				</p>
+				<div class="actions">
+					<a class="button primary" href="/roadmap/">Follow the roadmap</a>
+					<a class="button" href={repo}>Star on GitHub</a>
+				</div>
+			</div>
+		</section>
+
+		<section class="wrap-wide shot" aria-label="Neon Ink app preview">
+			<figure class="only-dark">
+				<Image
+					src={neonShot}
+					widths={shotWidths}
+					sizes={shotSizes}
+					loading="eager"
+					fetchpriority="high"
+					alt="Neon Ink in the Neon theme: a sidebar of libraries, a document list, the Harbor field guide open in the reader, and its outline"
+				/>
+				<figcaption>Milestone 1 build · Neon theme · Harbor / survey/Guide.md</figcaption>
+			</figure>
+			<figure class="only-light">
+				<Image
+					src={paperShot}
+					widths={shotWidths}
+					sizes={shotSizes}
+					loading="eager"
+					alt="Neon Ink in the Paper theme, reading docs/architecture.md from a repository’s docs folder added as a library"
+				/>
+				<figcaption>Milestone 1 build · Paper theme · a repo’s docs folder, added in place</figcaption>
+			</figure>
+		</section>
+
+		<section class="band" id="folders">
+			<div class="wrap split">
+				<h2 class="section-title"><span class="md" aria-hidden="true">##</span>Start with the folders you already have.</h2>
+				<ol class="principles">
+					<li>
+						<span class="num">01</span>
+						<div>
+							<h3>No import step</h3>
+							<p>
+								Add a notes folder, a whole Git repository or one project’s docs. Keep using Finder, Git and your
+								favorite editor. Removing a library never touches the files.
+							</p>
+						</div>
+					</li>
+					<li>
+						<span class="num">02</span>
+						<div>
+							<h3>A reader first</h3>
+							<p>
+								Selectable text, Quick Open across every library, an outline and Find. Each library reopens at the
+								paragraph you left.
+							</p>
+						</div>
+					</li>
+					<li>
+						<span class="num">03</span>
+						<div>
+							<h3>No agent required</h3>
+							<p>
+								The whole reading and writing workflow works on its own. Agents are an option you switch on per
+								library.
+							</p>
+						</div>
+					</li>
+				</ol>
+			</div>
+		</section>
+
+		<section class="band alt" id="how">
+			<div class="wrap">
+				<h2 class="section-title narrow">
+					<span class="md" aria-hidden="true">##</span>When you work with agents, you stay the editor.
+				</h2>
+				<p class="section-lede">
+					Share individual libraries over the Model Context Protocol. Every library starts private, and an agent working
+					from a stale copy can never overwrite a newer file.
+				</p>
+				<ol class="timeline">
+					<li>
+						<span class="when">09:12 · agent</span>
+						<p>Revises the migration plan and writes a benchmark report.</p>
+					</li>
+					<li>
+						<span class="when">09:40 · inbox</span>
+						<p>Both land in your review inbox, the plan and the HTML report.</p>
+					</li>
+					<li>
+						<span class="when">14:05 · you</span>
+						<p>See exactly which sections changed, then correct one assumption.</p>
+					</li>
+					<li>
+						<span class="when accent">next run · agent</span>
+						<p>Its next edit to that section has to account for your change.</p>
+					</li>
+				</ol>
+			</div>
+		</section>
+
+		<section class="band" id="themes">
+			<div class="wrap">
+				<div class="section-head">
+					<h2 class="section-title"><span class="md" aria-hidden="true">##</span>One theme for day, one for night.</h2>
+					<p>
+						Pick a light and a dark palette once and let macOS switch. Your typeface, size and reading width stay put.
+						These are the eight themes the app ships, and this page wears whichever you choose.
+					</p>
+				</div>
+
+				<div class="gallery">
+					{
+						rows.map((row) => (
+							<div class="gallery-row">
+								<h3 class="row-label">{row.label}</h3>
+								<div class="cards">
+									{row.themes.map((theme) => (
+										<button
+											class="theme-card"
+											type="button"
+											data-ni-try={theme.id}
+											data-ni-appearance={row.appearance}
+											aria-pressed={String(theme.id === catalog.defaults[row.appearance])}
+										>
+											<span class="mini" style={cardStyle(theme.colors)} aria-hidden="true">
+												<span class="mini-h1">Field notes</span>
+												<span class="mini-h2">Reading</span>
+												<span class="mini-text">
+													Keep <span class="mini-link">links</span> underlined and <span class="mini-code">code</span> calm.
+												</span>
+												<span class="mini-swatches">
+													<span style="background:var(--c-accent)" />
+													<span style="background:var(--c-h2)" />
+													<span style="background:var(--c-keyword)" />
+													<span style="background:var(--c-string)" />
+													<span style="background:var(--c-type)" />
+												</span>
+											</span>
+											<span class="card-name">
+												{theme.name}
+												<span class="card-check">Active</span>
+											</span>
+											<span class="card-desc">{theme.description}</span>
+										</button>
+									))}
+								</div>
+							</div>
+						))
+					}
+				</div>
+
+				<figure class="appearance">
+					<Image
+						src={appearanceShot}
+						widths={shotWidths}
+						sizes={shotSizes}
+						alt="The app’s Appearance settings: Light Mode and Dark Mode rows of theme preview cards, with Paper and Midnight as defaults"
+					/>
+					<figcaption>Settings → Appearance in the Mac app, with the same palettes.</figcaption>
+				</figure>
+			</div>
+		</section>
+
+		<section class="band" id="roadmap">
+			<div class="wrap">
+				<div class="section-head">
+					<h2 class="section-title"><span class="md" aria-hidden="true">##</span>Where things stand.</h2>
+					<p>
+						The reader works across your libraries today. There’s no installable app or MCP server yet. This list is
+						counted straight from ROADMAP.md.
+					</p>
+				</div>
+				<ol class="milestones">
+					{
+						milestones.map((m) => (
+							<li class:list={['milestone', m.state]}>
+								<span class="num">0{m.number}</span>
+								<span class="m-title">{m.title}</span>
+								<span
+									class="ticks"
+									role="img"
+									aria-label={`${m.done} of ${m.total} tasks complete`}
+								>
+									{m.ticks.map((on) => (
+										<span class:list={{ on }} />
+									))}
+								</span>
+								<span class="m-status">{m.status}</span>
+							</li>
+						))
+					}
+				</ol>
+				<p class="more"><a href="/roadmap/">Read the full roadmap →</a></p>
+			</div>
+		</section>
+
+		<section class="band alt closing">
+			<div class="wrap">
+				<p class="display closing-line">Your files, <em>beautifully</em> read.</p>
+				<div class="actions">
+					<a class="button primary" href={repo}>Watch the repo on GitHub</a>
+					<a class="button" href="/overview/">Read the docs</a>
+				</div>
+			</div>
+		</section>
+	</main>
+
+	<footer class="site-footer">
+		<div class="wrap footer">
+			<span>Neon Ink · neonink.app</span>
+			<a href="/roadmap/">Roadmap</a>
+			<a href="/features/">Features</a>
+			<a href="/architecture/">Architecture</a>
+			<a href={repo}>GitHub</a>
+			<a href={`${repo}/blob/main/LICENSE`}>License</a>
+		</div>
+	</footer>
+</Landing>
+
+<style>
+	:global(body) {
+		margin: 0;
+		background: var(--ni-window-background);
+		color: var(--ni-text);
+		font-family: var(--ni-font-sans);
+		font-size: 1.0625rem;
+		line-height: 1.6;
+		-webkit-font-smoothing: antialiased;
+	}
+
+	:global(*, *::before, *::after) {
+		box-sizing: border-box;
+	}
+
+	a {
+		color: inherit;
+	}
+
+	a:focus-visible,
+	button:focus-visible {
+		outline: 2px solid var(--ni-accent);
+		outline-offset: 3px;
+	}
+
+	img {
+		display: block;
+		max-width: 100%;
+		height: auto;
+	}
+
+	.wrap {
+		max-width: 75rem;
+		margin-inline: auto;
+		padding-inline: clamp(1rem, 4vw, 2rem);
+	}
+
+	.wrap-wide {
+		max-width: 79rem;
+		margin-inline: auto;
+		padding-inline: clamp(1rem, 4vw, 2rem);
+	}
+
+	/* Header */
+	.site-header {
+		border-bottom: 1px solid var(--ni-hairline);
+	}
+
+	.nav {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.75rem 1.5rem;
+		padding-block: 1rem;
+	}
+
+	.brand {
+		display: flex;
+		align-items: center;
+		gap: 0.6rem;
+		margin-right: auto;
+		font-weight: 600;
+		text-decoration: none;
+		color: var(--ni-heading1);
+	}
+
+	.brand img {
+		border-radius: 7px;
+	}
+
+	.nav-links {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.25rem 1.5rem;
+		font-size: 0.9375rem;
+	}
+
+	.nav-links a {
+		color: var(--ni-muted-text);
+		text-decoration: none;
+	}
+
+	.nav-links a:hover {
+		color: var(--ni-text);
+	}
+
+	@media (max-width: 48rem) {
+		.nav-links {
+			order: 3;
+			width: 100%;
+		}
+	}
+
+	/* Type */
+	.display {
+		margin: 0;
+		font-family: var(--ni-font-serif);
+		font-weight: 400;
+		color: var(--ni-heading1);
+		letter-spacing: -0.02em;
+	}
+
+	.display em,
+	.closing-line em {
+		color: var(--ni-accent);
+	}
+
+	.md {
+		font-family: var(--ni-font-mono);
+		color: var(--ni-accent);
+	}
+
+	.eyebrow {
+		margin: 0 0 2rem;
+		font-family: var(--ni-font-mono);
+		font-size: 0.8125rem;
+		color: var(--ni-muted-text);
+	}
+
+	/* Hero */
+	.hero {
+		padding-block: clamp(4rem, 10vw, 7.5rem) clamp(3rem, 6vw, 4.5rem);
+	}
+
+	.hero h1 {
+		font-size: clamp(3.25rem, 1rem + 7.4vw, 7.75rem);
+		line-height: 0.98;
+		max-width: 14ch;
+	}
+
+	.hero h1 .md {
+		font-size: 0.42em;
+		vertical-align: 0.5em;
+		margin-right: 0.3em;
+	}
+
+	.hero-foot {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: flex-end;
+		gap: 2.5rem 4rem;
+		margin-top: 3rem;
+	}
+
+	.lede {
+		flex: 1 1 26rem;
+		max-width: 35rem;
+		margin: 0;
+		font-size: clamp(1.125rem, 1rem + 0.5vw, 1.3125rem);
+		line-height: 1.55;
+		color: var(--ni-blockquote-text);
+	}
+
+	.actions {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.75rem;
+	}
+
+	.button {
+		display: inline-flex;
+		align-items: center;
+		min-height: 3rem;
+		padding-inline: 1.375rem;
+		border-radius: 0.625rem;
+		border: 1px solid var(--ni-border);
+		font-weight: 500;
+		text-decoration: none;
+		color: var(--ni-text);
+	}
+
+	.button:hover {
+		border-color: var(--ni-accent);
+	}
+
+	.button.primary {
+		background: var(--ni-accent);
+		border-color: var(--ni-accent);
+		color: var(--ni-on-accent);
+		font-weight: 600;
+	}
+
+	.button.primary:hover {
+		background: color-mix(in oklab, var(--ni-accent) 88%, var(--ni-heading1));
+	}
+
+	/* Screenshots */
+	.shot {
+		padding-bottom: clamp(5rem, 10vw, 8.75rem);
+	}
+
+	figure {
+		margin: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 1rem;
+	}
+
+	figcaption {
+		font-family: var(--ni-font-mono);
+		font-size: 0.8125rem;
+		color: var(--ni-muted-text);
+	}
+
+	:global(:root[data-theme='light']) .only-dark,
+	:global(:root:not([data-theme='light'])) .only-light {
+		display: none;
+	}
+
+	/* Sections */
+	.band {
+		border-top: 1px solid var(--ni-hairline);
+		padding-block: clamp(5rem, 10vw, 7.5rem);
+	}
+
+	.band.alt {
+		background: var(--ni-sidebar-background);
+	}
+
+	.section-title {
+		margin: 0;
+		font-family: var(--ni-font-serif);
+		font-weight: 400;
+		font-size: clamp(2.5rem, 1.75rem + 2.4vw, 3.25rem);
+		line-height: 1.05;
+		letter-spacing: -0.01em;
+		color: var(--ni-heading1);
+	}
+
+	.section-title .md {
+		display: block;
+		font-size: 0.9375rem;
+		margin-bottom: 0.75rem;
+		letter-spacing: 0;
+	}
+
+	.section-title.narrow {
+		max-width: 16ch;
+	}
+
+	.section-lede {
+		max-width: 39rem;
+		margin: 1.5rem 0 4rem;
+		font-size: 1.1875rem;
+		color: var(--ni-blockquote-text);
+	}
+
+	.section-head {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: flex-end;
+		gap: 1.5rem 5rem;
+		margin-bottom: 3.5rem;
+	}
+
+	.section-head .section-title {
+		flex: 1 1 26rem;
+	}
+
+	.section-head p {
+		flex: 1 1 22rem;
+		margin: 0;
+		color: var(--ni-muted-text);
+	}
+
+	.split {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 3rem 5rem;
+	}
+
+	.split .section-title {
+		flex: 1 1 18rem;
+	}
+
+	/* Principles */
+	.principles {
+		flex: 2 1 35rem;
+		margin: 0;
+		padding: 0;
+		list-style: none;
+	}
+
+	.principles li {
+		display: flex;
+		gap: 1.75rem;
+		padding-block: 1.75rem;
+		border-top: 1px solid var(--ni-border);
+	}
+
+	.principles li:last-child {
+		border-bottom: 1px solid var(--ni-border);
+	}
+
+	.num {
+		font-family: var(--ni-font-mono);
+		font-size: 0.875rem;
+		color: var(--ni-accent);
+		padding-top: 0.25rem;
+	}
+
+	.principles h3 {
+		margin: 0 0 0.375rem;
+		font-size: 1.3125rem;
+		font-weight: 600;
+		color: var(--ni-heading1);
+	}
+
+	.principles p {
+		margin: 0;
+		color: var(--ni-muted-text);
+	}
+
+	/* Agent timeline */
+	.timeline {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+		gap: 1px;
+		margin: 0;
+		padding: 0;
+		list-style: none;
+		background: var(--ni-border);
+		border: 1px solid var(--ni-border);
+		border-radius: 0.75rem;
+		overflow: hidden;
+	}
+
+	.timeline li {
+		display: flex;
+		flex-direction: column;
+		gap: 0.75rem;
+		padding: 2rem 1.75rem;
+		background: var(--ni-window-background);
+	}
+
+	.when {
+		font-family: var(--ni-font-mono);
+		font-size: 0.8125rem;
+		color: var(--ni-muted-text);
+	}
+
+	.when.accent {
+		color: var(--ni-accent);
+	}
+
+	.timeline p {
+		margin: 0;
+		font-size: 1.1875rem;
+		font-weight: 600;
+		line-height: 1.35;
+		color: var(--ni-heading1);
+	}
+
+	/* Theme gallery */
+	.gallery {
+		display: flex;
+		flex-direction: column;
+		gap: 2.5rem;
+	}
+
+	.row-label {
+		margin: 0 0 1rem;
+		font-family: var(--ni-font-mono);
+		font-size: 0.8125rem;
+		font-weight: 400;
+		color: var(--ni-muted-text);
+	}
+
+	.cards {
+		display: grid;
+		grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+		gap: 1.25rem;
+	}
+
+	.theme-card {
+		display: flex;
+		flex-direction: column;
+		gap: 0.75rem;
+		padding: 0;
+		border: 0;
+		background: none;
+		color: inherit;
+		font: inherit;
+		text-align: start;
+		cursor: pointer;
+	}
+
+	.mini {
+		display: flex;
+		flex-direction: column;
+		gap: 0.3rem;
+		padding: 1.1rem 1.1rem 1rem;
+		border-radius: 0.75rem;
+		background: var(--c-bg);
+		color: var(--c-text);
+		border: 1px solid var(--c-border);
+		box-shadow: 0 0 0 2px transparent;
+		font-size: 0.8125rem;
+		line-height: 1.45;
+		transition: box-shadow 120ms ease;
+	}
+
+	.theme-card:hover .mini {
+		box-shadow: 0 0 0 2px var(--ni-border);
+	}
+
+	.theme-card[aria-pressed='true'] .mini {
+		box-shadow: 0 0 0 2px var(--ni-accent);
+	}
+
+	.mini-h1 {
+		font-weight: 700;
+		font-size: 1.0625rem;
+		color: var(--c-h1);
+	}
+
+	.mini-h2 {
+		font-weight: 650;
+		color: var(--c-h2);
+	}
+
+	.mini-link {
+		color: var(--c-link);
+		text-decoration: underline;
+		text-underline-offset: 2px;
+	}
+
+	.mini-code {
+		font-family: var(--ni-font-mono);
+		font-size: 0.75rem;
+		padding: 0 0.25rem;
+		border-radius: 0.25rem;
+		background: var(--c-code-bg);
+		color: var(--c-code);
+	}
+
+	.mini-swatches {
+		display: flex;
+		gap: 0.3rem;
+		margin-top: 0.4rem;
+	}
+
+	.mini-swatches span {
+		width: 0.875rem;
+		height: 0.875rem;
+		border-radius: 0.25rem;
+	}
+
+	.card-name {
+		display: flex;
+		align-items: center;
+		gap: 0.5rem;
+		font-weight: 600;
+		color: var(--ni-heading1);
+	}
+
+	.card-check {
+		display: none;
+		font-family: var(--ni-font-mono);
+		font-size: 0.6875rem;
+		font-weight: 500;
+		padding: 0.05rem 0.45rem;
+		border-radius: 99px;
+		background: var(--ni-accent);
+		color: var(--ni-on-accent);
+	}
+
+	.theme-card[aria-pressed='true'] .card-check {
+		display: inline-block;
+	}
+
+	.card-desc {
+		margin-top: -0.4rem;
+		font-size: 0.875rem;
+		line-height: 1.45;
+		color: var(--ni-muted-text);
+	}
+
+	.appearance {
+		margin-top: 4.5rem;
+	}
+
+	.appearance :global(img) {
+		border-radius: 0.875rem;
+	}
+
+	/* Roadmap */
+	.milestones {
+		margin: 0;
+		padding: 0;
+		list-style: none;
+		border-top: 1px solid var(--ni-border);
+	}
+
+	.milestone {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.75rem 2rem;
+		padding-block: 1.625rem;
+		border-bottom: 1px solid var(--ni-border);
+	}
+
+	.milestone .num {
+		width: 1.75rem;
+		padding: 0;
+		color: var(--ni-muted-text);
+	}
+
+	.m-title {
+		flex: 1 1 18rem;
+		font-size: 1.3125rem;
+		font-weight: 600;
+		color: var(--ni-heading1);
+	}
+
+	.ticks {
+		display: flex;
+		gap: 4px;
+		width: 10rem;
+	}
+
+	.ticks span {
+		flex: 1;
+		height: 6px;
+		border-radius: 2px;
+		background: var(--ni-border);
+	}
+
+	.ticks span.on {
+		background: var(--ni-accent);
+	}
+
+	.m-status {
+		width: 7.5rem;
+		text-align: right;
+		font-family: var(--ni-font-mono);
+		font-size: 0.8125rem;
+		color: var(--ni-muted-text);
+	}
+
+	.milestone.done .m-status {
+		color: var(--ni-accent);
+	}
+
+	.milestone.next .m-status {
+		color: var(--ni-text);
+	}
+
+	.more {
+		margin: 2rem 0 0;
+	}
+
+	.more a {
+		color: var(--ni-link);
+		text-underline-offset: 0.25em;
+	}
+
+	/* Closing */
+	.closing .wrap {
+		display: flex;
+		flex-direction: column;
+		gap: 2.5rem;
+	}
+
+	.closing-line {
+		font-size: clamp(3rem, 1.5rem + 5vw, 5.75rem);
+		line-height: 1;
+		max-width: 14ch;
+	}
+
+	/* Footer */
+	.site-footer {
+		border-top: 1px solid var(--ni-hairline);
+	}
+
+	.footer {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.75rem 2rem;
+		padding-block: 2rem;
+		font-size: 0.875rem;
+		color: var(--ni-muted-text);
+	}
+
+	.footer span {
+		margin-right: auto;
+	}
+
+	.footer a {
+		color: var(--ni-muted-text);
+	}
+
+	@media (max-width: 40rem) {
+		.m-status {
+			width: auto;
+			text-align: start;
+		}
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.mini {
+			transition: none;
+		}
+	}
+</style>
+
+<script>
+	import { init } from '../scripts/theme';
+	init();
+</script>
