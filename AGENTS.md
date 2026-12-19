@@ -1,5 +1,9 @@
 # Neon Ink — Agent Guidelines
 
+## Start every session here
+
+Read [PRODUCT.md](PRODUCT.md) before planning, implementing, reviewing or writing copy. This applies to every session, including delegated tasks and separate worktrees. Use it for the product vision, review workflow and tone. Check [ROADMAP.md](ROADMAP.md) for delivery status before describing a feature as available.
+
 ## Pull Requests, Visual Demos & Progress Blurbs
 
 All pull requests with UI, rendering, theme, layout, or user-interaction changes **must** include screenshots and/or a short, high-quality screen recording suitable for sharing directly on **X / LinkedIn**.

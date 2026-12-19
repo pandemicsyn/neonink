@@ -1,8 +1,8 @@
 # Neon Ink roadmap
 
-See the [feature catalog](docs/features.md) for the broader backlog and ideas still awaiting a milestone.
+Read the [product vision](PRODUCT.md) for the review workflow and the [feature catalog](docs/features.md) for the broader backlog and ideas still awaiting a milestone.
 
-**Proposed sequence for v1.** The first milestone should be useful on its own. The next three complete the everyday workflow of reading a document, reviewing an agent’s changes and making a correction. The final two expand the formats we can read and prepare the app for release.
+**Proposed sequence for v1.** The first milestone should be useful on its own. The next three complete the everyday workflow of reading a document, sharing feedback with an agent and approving a revised version. The final two expand the formats we can read and prepare the app for release.
 
 ## 1. Read across existing libraries
 
@@ -40,13 +40,18 @@ See the [feature catalog](docs/features.md) for the broader backlog and ideas st
 
 **Ready when** an agent cannot discover a private library through search, backlinks or direct paths. In a shared library, an agent can find and revise one section while Neon Ink is closed. A stale update returns a conflict and preserves the newer file. The reader shows the change on the next open. An agent can also submit a standalone HTML report for review, and updating it makes the new revision pending again.
 
-## 4. Write and review in Markdown
+## 4. Write, annotate and review revisions
 
+- [ ] Anchor private notes and shared comments to Markdown passages or HTML report selections. Preserve threads across revisions and flag missing or ambiguous anchors for reattachment.
+- [ ] Let authorized agents retrieve explicitly shared feedback and respond through MCP. Test that private notes stay inaccessible, even with library write access.
+- [ ] Compare a revision with the version under review. Keep read status, thread resolution and human approval separate. Require fresh approval after a change.
 - [ ] Add a TextKit 2 source editor with undo, Markdown shortcuts and a jump back to the rendered paragraph.
 - [ ] Preserve formatting, line endings and untouched source. Keep a recoverable draft when disk content changes.
 - [ ] Show local and external edits side by side and let the writer choose how to reconcile them.
 
-**Ready when** an agent edit during an unsaved human edit leaves both versions recoverable. Opening and closing a document without edits leaves its bytes unchanged.
+**Ready when** a reviewer can share a question about a passage, receive an agent revision, inspect the changes, resolve the thread and approve that version. Repeat with a regenerated HTML report. Verify that private notes stay private and a later revision returns to the inbox.
+
+An agent edit during an unsaved human edit leaves both versions recoverable. Opening and closing a document without edits leaves its bytes unchanged.
 
 ## 5. Read rich documents
 
@@ -63,7 +68,7 @@ See the [feature catalog](docs/features.md) for the broader backlog and ideas st
 - [ ] Verify recovery from cache corruption, permission changes and interrupted saves. Document exactly what agents can access.
 - [ ] Package, sign and notarize the app and server. Publish installation, MCP setup and removal instructions.
 
-**Ready when** a fresh Mac can complete the read, agent update and human correction workflow from the published instructions, then uninstall with the library intact.
+**Ready when** a fresh Mac can complete the read, comment, agent revision and approval workflow from the published instructions, then uninstall with the library intact.
 
 ## Decisions to revisit
 

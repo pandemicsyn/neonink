@@ -1,6 +1,6 @@
 # Neon Ink feature catalog
 
-This catalog preserves the broader product ideas. The [roadmap](../ROADMAP.md) sets the proposed delivery order. Everything here is planned or exploratory.
+The [product vision](../PRODUCT.md) explains who Neon Ink is for. This catalog covers the current reader, planned v1 work and longer-term ideas. Check the [roadmap](../ROADMAP.md) for delivery status.
 
 Two workflows should feel equally natural. Open years of existing notes and find a paragraph without setting up an agent. Or ask an agent for a report, review it in Neon Ink and follow the revisions as they arrive.
 
@@ -30,9 +30,9 @@ A Markdown plan and a standalone HTML report can each go through the full review
 - Surface new and changed documents, unread revisions and explicit review requests. Allow snoozing and optional notifications for important changes.
 - Show an activity timeline with agent attribution when known. Keep unattributed filesystem changes visible.
 - Show what changed since the last read using inline or side-by-side differences. For regenerated reports, offer the earlier and current previews when available.
-- Track reading and review separately. Opening a document marks it read. Reviewing it applies to that revision only.
+- Track reading and review separately. Opening a document marks it read. Only the human reviewer can approve a revision. Resolving a thread leaves approval unchanged.
 
-## Annotations and feedback
+## Annotations and feedback (planned for v1)
 
 Select a paragraph, highlight it and ask a question. An authorized agent can read a shared thread, respond and submit an updated document. The reviewer sees the changes and can accept or reject suggested edits before resolving the thread.
 
@@ -107,10 +107,9 @@ neonink search "authentication migration"
 neonink serve --mcp
 ```
 
-## Priorities from the brainstorm
+## Priorities
 
-- **Core candidates** — reading, libraries, themes, full-text search, Quick Open, tabs, position restoration, Markdown editing, HTML, Mermaid, MCP, inbox, changes since last read, CLI and deep links.
-- **Follow-up candidates** — annotations and agent feedback, tags, smart collections, backlinks, STL, PDF, structured data and embeds. The roadmap brings backlinks and STL into the proposed first release.
+- **Core v1 workflow** — reading, libraries, themes, full-text search, Quick Open, Markdown editing, HTML reports, the review inbox, annotations, shared agent feedback over MCP, revision comparisons and human approval.
+- **Also in the v1 roadmap** — backlinks, Mermaid diagrams and STL previews.
+- **Follow-up candidates** — tabs, CLI, deep links, tags, smart collections, PDF, structured data and additional embeds.
 - **Longer term** — knowledge graph, semantic search and iPhone and iPad clients.
-
-Tabs, CLI and deep links were early priorities that still need a milestone. Other ideas without a milestone remain open for discussion.
