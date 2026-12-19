@@ -1,6 +1,6 @@
 import Foundation
 @testable import NeonInk
-import NeonInkCore
+@testable import NeonInkCore
 import XCTest
 
 @MainActor
@@ -573,5 +573,537 @@ final class AppStoreMCPReviewTests: XCTestCase {
             weakStore == nil
         }
         XCTAssertTrue(released, "AppStore must not be retained across the MCP review queue wake stream.")
+    }
+
+    // MARK: - 6. Launch Pruning, Synchronous Removal Filtering, Shutdown Cancellation & Combined Lifecycle
+
+    func testRemovedLibraryReviewEntriesClearSynchronouslyAndPruneOnRelaunchPreservingOfflineAndInvalidState() async throws {
+        let workspace = try makeTempDirectory(prefix: "MCPRelaunchPruning")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let rootA = workspace.appendingPathComponent("Alpha", isDirectory: true)
+        let rootRemoved = workspace.appendingPathComponent("Removed", isDirectory: true)
+        let rootOffline = workspace.appendingPathComponent("Offline", isDirectory: true)
+        let rootOfflineMoved = workspace.appendingPathComponent("OfflineMoved", isDirectory: true)
+        let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
+        for dir in [rootA, rootRemoved, rootOffline] {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+
+        let alphaText = "# Alpha Plan\n"
+        let removedText = "# Removed Plan\n"
+        let offlineText = "# Offline Plan\n"
+        _ = try writeUTF8(alphaText, to: "alpha.md", in: rootA)
+        _ = try writeUTF8(removedText, to: "removed.md", in: rootRemoved)
+        _ = try writeUTF8(offlineText, to: "offline.md", in: rootOffline)
+
+        let libA = LibraryRecord(displayName: "Alpha", rootPath: rootA.path)
+        let libRemoved = LibraryRecord(displayName: "Removed", rootPath: rootRemoved.path)
+        let libOffline = LibraryRecord(displayName: "Offline", rootPath: rootOffline.path)
+
+        let (store, persistence, reviewStore) = try makeStore(
+            appSupportDir: appSupport,
+            libraries: [libA, libRemoved, libOffline]
+        )
+        defer { store.shutdownMonitoring() }
+
+        let snapA = try await scanSnapshot(for: libA)
+        let snapRemoved = try await scanSnapshot(for: libRemoved)
+        let snapOffline = try await scanSnapshot(for: libOffline)
+        await store.applySuccessfulSnapshot(snapA, reconciliation: nil, isInitialBaseline: true)
+        await store.applySuccessfulSnapshot(snapRemoved, reconciliation: nil, isInitialBaseline: true)
+        await store.applySuccessfulSnapshot(snapOffline, reconciliation: nil, isInitialBaseline: true)
+
+        let externalQueue = MCPReviewQueue(stateURL: persistence.fileURL)
+        XCTAssertTrue(try externalQueue.submit(library: libA, path: "alpha.md", revision: sha256(alphaText)))
+        XCTAssertTrue(try externalQueue.submit(library: libRemoved, path: "removed.md", revision: sha256(removedText)))
+        await store.drainMCPReviewQueue()
+        XCTAssertEqual(store.reviewInboxEntries.count, 2)
+        XCTAssertEqual(store.reviewInboxCounts.needsReview, 2)
+
+        // 1. Synchronous removal filtering: removing libRemoved immediately removes it from inbox & badge.
+        store.removeLibrary(id: libRemoved.id)
+        XCTAssertEqual(store.reviewInboxEntries.map(\.documentID.libraryID), [libA.id])
+        XCTAssertEqual(store.reviewInboxCounts.needsReview, 1)
+        await store.flushPendingLibraryRemovalCleanup()
+
+        // 2. Simulate termination beating async removal cleanup by seeding orphaned state for libRemoved
+        //    directly into ReviewInboxStore and MCPReviewQueue while state.json only lists [libA, libOffline].
+        //    Also move libOffline's folder away and stage a valid pending MCP request for libOffline.
+        try FileManager.default.moveItem(at: rootOffline, to: rootOfflineMoved)
+        _ = try await reviewStore.reconcile(
+            ReviewSnapshotAdapter.makeReviewLibrarySnapshot(from: snapRemoved, reconciliation: nil, activeExclusions: [])
+        )
+        _ = try await reviewStore.applyReviewRequest(
+            documentID: DocumentID(libraryID: libRemoved.id, relativePath: "removed.md"),
+            expectedRevision: sha256(removedText)
+        )
+        XCTAssertTrue(try externalQueue.submit(library: libRemoved, path: "removed.md", revision: sha256(removedText)))
+        XCTAssertTrue(try externalQueue.submit(library: libOffline, path: "offline.md", revision: sha256(offlineText)))
+
+        // Even before relaunch pruning, refreshReviewInboxFromStore must filter out unregistered libraries.
+        await store.refreshReviewInboxFromStore()
+        XCTAssertEqual(store.reviewInboxEntries.map(\.documentID.libraryID), [libA.id])
+        XCTAssertFalse(store.reviewInboxEntries.contains { $0.libraryName == "Library" })
+
+        // 3. Relaunch with valid state.json -> prunes libRemoved from ReviewInboxStore and MCPReviewQueue,
+        //    while preserving libOffline's durable review state and pending MCP review request!
+        let (relaunched, _, relaunchedReviewStore) = try makeStore(appSupportDir: appSupport)
+        defer { relaunched.shutdownMonitoring() }
+        relaunched.restoreOnLaunch()
+        await relaunched.restoreOnLaunchTask?.value
+
+        let removedStateAfterRelaunch = await relaunchedReviewStore.libraryState(for: libRemoved.id)
+        let offlineStateAfterRelaunch = await relaunchedReviewStore.libraryState(for: libOffline.id)
+        XCTAssertNil(removedStateAfterRelaunch, "Orphaned removed-library review state must be pruned on relaunch.")
+        XCTAssertTrue(try externalQueue.pendingRequests(forLibraryID: libRemoved.id).isEmpty)
+        XCTAssertNotNil(offlineStateAfterRelaunch, "Registered offline library review state must NOT be pruned.")
+        XCTAssertEqual(
+            try externalQueue.pendingRequests(forLibraryID: libOffline.id).count,
+            1,
+            "Pending MCP review request for an offline registered library must NOT be purged."
+        )
+        XCTAssertEqual(relaunched.reviewInboxEntries.map(\.documentID.libraryID), [libA.id])
+        XCTAssertEqual(relaunched.reviewInboxCounts.needsReview, 1)
+
+        // 4. Corrupt state.json on launch must NOT purge valid review state or pending MCP requests.
+        let validStateData = try Data(contentsOf: persistence.fileURL)
+        try Data("{corrupted".utf8).write(to: persistence.fileURL, options: .atomic)
+        let (corruptStore, _, corruptReviewStore) = try makeStore(appSupportDir: appSupport)
+        defer { corruptStore.shutdownMonitoring() }
+        corruptStore.restoreOnLaunch()
+        await corruptStore.restoreOnLaunchTask?.value
+
+        let alphaAfterCorrupt = await corruptReviewStore.libraryState(for: libA.id)
+        let offlineAfterCorrupt = await corruptReviewStore.libraryState(for: libOffline.id)
+        XCTAssertNotNil(alphaAfterCorrupt, "Corrupt state.json must not purge durable review state.")
+        XCTAssertNotNil(offlineAfterCorrupt)
+        XCTAssertEqual(try externalQueue.pendingRequests(forLibraryID: libOffline.id).count, 1)
+        XCTAssertTrue(corruptStore.reviewInboxEntries.isEmpty, "No orphaned entries may leak into inbox UI.")
+
+        // 5. Missing state.json on launch must NOT purge valid review state or pending MCP requests.
+        try FileManager.default.removeItem(at: persistence.fileURL)
+        let (missingStore, _, missingReviewStore) = try makeStore(appSupportDir: appSupport)
+        defer { missingStore.shutdownMonitoring() }
+        missingStore.restoreOnLaunch()
+        await missingStore.restoreOnLaunchTask?.value
+
+        let alphaAfterMissing = await missingReviewStore.libraryState(for: libA.id)
+        XCTAssertNotNil(alphaAfterMissing, "Missing state.json must not purge durable review state.")
+        XCTAssertEqual(try externalQueue.pendingRequests(forLibraryID: libOffline.id).count, 1)
+
+        // 6. Stale in-memory state (state.json has [libA, libOffline], in-memory only has [libA]) must NOT purge libOffline.
+        try validStateData.write(to: persistence.fileURL, options: .atomic)
+        let (staleStore, _, staleReviewStore) = try makeStore(appSupportDir: appSupport)
+        defer { staleStore.shutdownMonitoring() }
+        staleStore.libraries = [libA]
+        staleStore.restoreOnLaunch()
+        await staleStore.restoreOnLaunchTask?.value
+
+        let offlineAfterStale = await staleReviewStore.libraryState(for: libOffline.id)
+        XCTAssertNotNil(offlineAfterStale, "Stale in-memory app state must not purge libraries persisted in state.json.")
+        XCTAssertEqual(try externalQueue.pendingRequests(forLibraryID: libOffline.id).count, 1)
+
+        // 7. Removing the LAST library writes valid empty state.json -> relaunch prunes all remaining orphaned entries.
+        try persistence.save(AppStateSnapshot(libraries: []))
+        let (emptyRelaunch, _, emptyReviewStore) = try makeStore(appSupportDir: appSupport)
+        defer { emptyRelaunch.shutdownMonitoring() }
+        emptyRelaunch.restoreOnLaunch()
+        await emptyRelaunch.restoreOnLaunchTask?.value
+
+        let alphaAfterEmpty = await emptyReviewStore.libraryState(for: libA.id)
+        let offlineAfterEmpty = await emptyReviewStore.libraryState(for: libOffline.id)
+        XCTAssertNil(alphaAfterEmpty)
+        XCTAssertNil(offlineAfterEmpty)
+        XCTAssertTrue(try externalQueue.pendingRequests().isEmpty)
+        XCTAssertTrue(emptyRelaunch.reviewInboxEntries.isEmpty)
+    }
+
+    func testShutdownMonitoringCancelsInFlightRestoreAndRefreshWithoutRestartingMonitoringOrDraining() async throws {
+        let workspace = try makeTempDirectory(prefix: "MCPShutdownCancellation")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let rootA = workspace.appendingPathComponent("Alpha", isDirectory: true)
+        let rootB = workspace.appendingPathComponent("Beta", isDirectory: true)
+        try FileManager.default.createDirectory(at: rootA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: rootB, withIntermediateDirectories: true)
+
+        let alphaText = "# Alpha\n"
+        let betaText = "# Beta\n"
+        _ = try writeUTF8(alphaText, to: "alpha.md", in: rootA)
+        _ = try writeUTF8(betaText, to: "beta.md", in: rootB)
+
+        let libA = LibraryRecord(displayName: "Alpha", rootPath: rootA.path)
+        let libB = LibraryRecord(displayName: "Beta", rootPath: rootB.path)
+
+        // Case 1: shutdownMonitoring cancels in-flight refreshReviewInbox without draining queued MCP requests or restarting monitoring.
+        do {
+            let appSupport = workspace.appendingPathComponent("RefreshCase", isDirectory: true)
+            let barrier = ReviewScanBarrier()
+            let scanner = LibrarySnapshotScanner(beforeOpenRootForTesting: {
+                barrier.onBeforeOpenRoot()
+            })
+            let monitor = LibraryChangeMonitor(scanner: scanner)
+            let persistence = PersistenceStore(fileURL: appSupport.appendingPathComponent("state.json"))
+            try persistence.save(AppStateSnapshot(libraries: [libA, libB]))
+            let reviewStore = try ReviewInboxStore(storageDirectoryURL: persistence.reviewStorageDirectoryURL)
+            let store = AppStore(
+                persistence: persistence,
+                changeMonitor: monitor,
+                reviewInboxStore: reviewStore,
+                autoLaunchRestore: false
+            )
+
+            // Establish baseline for libB and stage a pending MCP request for libB.
+            let snapB = try await scanSnapshot(for: libB)
+            await store.applySuccessfulSnapshot(snapB, reconciliation: nil, isInitialBaseline: true)
+            let queue = MCPReviewQueue(stateURL: persistence.fileURL)
+            XCTAssertTrue(try queue.submit(library: libB, path: "beta.md", revision: sha256(betaText)))
+
+            barrier.arm()
+            store.refreshReviewInbox()
+            let refreshTask = store.refreshReviewInboxTask
+            await barrier.waitUntilEntered()
+
+            // Shut down monitoring while refreshReviewInbox is mid-scan on libA.
+            store.shutdownMonitoring()
+            XCTAssertFalse(store.isRefreshingReviewInbox)
+            XCTAssertNil(store.refreshReviewInboxTask)
+
+            barrier.releasePausedScan()
+            await refreshTask?.value
+
+            let isMonitoringA = await monitor.isMonitoring(libraryID: libA.id)
+            let isMonitoringB = await monitor.isMonitoring(libraryID: libB.id)
+            XCTAssertFalse(isMonitoringA, "refreshReviewInbox must not leave monitoring active after shutdown.")
+            XCTAssertFalse(isMonitoringB, "refreshReviewInbox must not start monitoring libB after shutdown.")
+            XCTAssertEqual(
+                try queue.pendingRequests(forLibraryID: libB.id).count,
+                1,
+                "Cancelled refreshReviewInbox must not drain MCP review requests after shutdown."
+            )
+        }
+
+        // Case 2: shutdownMonitoring cancels in-flight restoreOnLaunch without leaving watchers running.
+        do {
+            let appSupport = workspace.appendingPathComponent("RestoreCase", isDirectory: true)
+            let barrier = ReviewScanBarrier()
+            let scanner = LibrarySnapshotScanner(beforeOpenRootForTesting: {
+                barrier.onBeforeOpenRoot()
+            })
+            let monitor = LibraryChangeMonitor(scanner: scanner)
+            let persistence = PersistenceStore(fileURL: appSupport.appendingPathComponent("state.json"))
+            try persistence.save(AppStateSnapshot(libraries: [libA]))
+            let reviewStore = try ReviewInboxStore(storageDirectoryURL: persistence.reviewStorageDirectoryURL)
+            let store = AppStore(
+                persistence: persistence,
+                changeMonitor: monitor,
+                reviewInboxStore: reviewStore,
+                autoLaunchRestore: false
+            )
+
+            barrier.arm()
+            store.restoreOnLaunch()
+            let restoreTask = store.restoreOnLaunchTask
+            await barrier.waitUntilEntered()
+
+            store.shutdownMonitoring()
+            XCTAssertNil(store.restoreOnLaunchTask)
+
+            barrier.releasePausedScan()
+            await restoreTask?.value
+
+            let isMonitoringA = await monitor.isMonitoring(libraryID: libA.id)
+            XCTAssertFalse(isMonitoringA, "restoreOnLaunch must stop monitoring if shutdown occurs mid-launch.")
+        }
+    }
+
+    func testSharedLibraryWithPendingMCPReviewThroughFailedRemovalReconnectAndRelaunchWithoutRegistration() async throws {
+        try XCTSkipIf(geteuid() == 0, "POSIX permission failure simulation requires non-root user.")
+
+        let workspace = try makeTempDirectory(prefix: "MCPCombinedLifecycle")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let rootShared = workspace.appendingPathComponent("SharedProject", isDirectory: true)
+        let rootSharedMoved = workspace.appendingPathComponent("SharedProjectMoved", isDirectory: true)
+        let rootSurvivor = workspace.appendingPathComponent("SurvivorNotes", isDirectory: true)
+        let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
+        try FileManager.default.createDirectory(at: rootShared, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: rootSurvivor, withIntermediateDirectories: true)
+
+        let planV1 = "# Migration Plan\n\nInitial version.\n"
+        let planV2 = "# Migration Plan\n\nUpdated after reconnect.\n"
+        let survivorNote = "# Personal Note\n\nStays private.\n"
+        _ = try writeUTF8(planV1, to: "plan.md", in: rootShared)
+        _ = try writeUTF8(survivorNote, to: "note.md", in: rootSurvivor)
+
+        let beforeSurvivor = try directorySnapshot(at: rootSurvivor)
+
+        let (store, persistence, reviewStore) = try makeStore(appSupportDir: appSupport)
+        defer { store.shutdownMonitoring() }
+
+        let sharedLib = try XCTUnwrap(store.addLibrary(url: rootShared))
+        let survivorLib = try XCTUnwrap(store.addLibrary(url: rootSurvivor))
+        await store.lastMonitoringTask?.value
+
+        let snapShared = try await scanSnapshot(for: sharedLib)
+        let snapSurvivor = try await scanSnapshot(for: survivorLib)
+        await store.applySuccessfulSnapshot(snapShared, reconciliation: nil, isInitialBaseline: true)
+        await store.applySuccessfulSnapshot(snapSurvivor, reconciliation: nil, isInitialBaseline: true)
+
+        // Share sharedLib Read & Write and queue a durable pending MCP review request while temporarily offline.
+        XCTAssertTrue(store.setMCPAccessLevel(.readWrite, for: sharedLib.id))
+        let serverView = MCPAccessStore(stateURL: persistence.fileURL)
+        let queue = MCPReviewQueue(stateURL: persistence.fileURL)
+        XCTAssertNoThrow(try serverView.authorize(libraryID: sharedLib.id, write: true))
+
+        store.offlineLibraryIDs.insert(sharedLib.id)
+        XCTAssertTrue(try queue.submit(library: sharedLib, path: "plan.md", revision: sha256(planV1)))
+        XCTAssertEqual(try queue.pendingRequests(forLibraryID: sharedLib.id).count, 1)
+
+        // Phase 1: Failed removal (locked MCP/ + AppSupport/) -> aborts cleanly, keeps grant & pending request intact.
+        let mcpDir = serverView.accessFileURL.deletingLastPathComponent()
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: appSupport.path)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: mcpDir.path)
+        }
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: mcpDir.path)
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: appSupport.path)
+
+        store.removeLibrary(id: sharedLib.id)
+        XCTAssertNotNil(store.library(for: sharedLib.id))
+        XCTAssertEqual(store.mcpAccessLevel(for: sharedLib.id), .readWrite)
+        XCTAssertEqual(store.statusBanner?.kind, .warning)
+        XCTAssertEqual(
+            try queue.pendingRequests(forLibraryID: sharedLib.id).count,
+            1,
+            "Failed removal must not purge durable pending MCP review requests."
+        )
+
+        // Phase 2: Restore permissions & move folder -> reconnectLibrary revokes MCP access while preserving library & applying pending review.
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: appSupport.path)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: mcpDir.path)
+        try FileManager.default.moveItem(at: rootShared, to: rootSharedMoved)
+
+        store.reconnectLibrary(id: sharedLib.id, to: rootSharedMoved)
+        await store.lastMonitoringTask?.value
+
+        XCTAssertEqual(store.mcpAccessLevel(for: sharedLib.id), .off)
+        XCTAssertThrowsError(try serverView.authorize(libraryID: sharedLib.id, write: false)) {
+            XCTAssertEqual($0 as? MCPAccessError, .accessDenied)
+        }
+        let planID = DocumentID(libraryID: sharedLib.id, relativePath: "plan.md")
+        let surfacedAfterReconnect = await waitUntil {
+            store.reviewInboxEntries.contains { $0.documentID == planID }
+        }
+        XCTAssertTrue(surfacedAfterReconnect, "Pending MCP review request must surface after reconnect.")
+
+        // Phase 3: Re-grant Read & Write, stage a new pending v2 request, and remove cleanly.
+        XCTAssertTrue(store.setMCPAccessLevel(.readWrite, for: sharedLib.id))
+        _ = try writeUTF8(planV2, to: "plan.md", in: rootSharedMoved)
+        let beforeMoved = try directorySnapshot(at: rootSharedMoved)
+        store.offlineLibraryIDs.insert(sharedLib.id)
+        let reconnectedRecord = try XCTUnwrap(store.library(for: sharedLib.id))
+        XCTAssertTrue(try queue.submit(library: reconnectedRecord, path: "plan.md", revision: sha256(planV2)))
+
+        store.removeLibrary(id: sharedLib.id)
+        XCTAssertNil(store.library(for: sharedLib.id))
+        XCTAssertFalse(store.reviewInboxEntries.contains { $0.documentID.libraryID == sharedLib.id })
+        XCTAssertThrowsError(try serverView.authorize(libraryID: sharedLib.id, write: false)) {
+            XCTAssertEqual($0 as? MCPAccessError, .accessDenied)
+        }
+        await store.flushPendingLibraryRemovalCleanup()
+        XCTAssertTrue(try queue.pendingRequests(forLibraryID: sharedLib.id).isEmpty)
+        let removedReviewState = await reviewStore.libraryState(for: sharedLib.id)
+        XCTAssertNil(removedReviewState)
+
+        // Phase 4: Simulate termination beating async cleanup by re-seeding orphaned review & queue entries
+        //          while state.json only registers survivorLib, then relaunch and verify pruning & isolation.
+        let snapMoved = try await scanSnapshot(for: reconnectedRecord)
+        _ = try await reviewStore.reconcile(
+            ReviewSnapshotAdapter.makeReviewLibrarySnapshot(from: snapMoved, reconciliation: nil, activeExclusions: [])
+        )
+        _ = try await reviewStore.applyReviewRequest(documentID: planID, expectedRevision: sha256(planV2))
+        XCTAssertTrue(try queue.submit(library: reconnectedRecord, path: "plan.md", revision: sha256(planV2)))
+
+        let (relaunched, _, relaunchedReviewStore) = try makeStore(appSupportDir: appSupport)
+        defer { relaunched.shutdownMonitoring() }
+        relaunched.restoreOnLaunch()
+        await relaunched.restoreOnLaunchTask?.value
+
+        XCTAssertEqual(relaunched.libraries.map(\.id), [survivorLib.id])
+        let orphanedReview = await relaunchedReviewStore.libraryState(for: sharedLib.id)
+        XCTAssertNil(orphanedReview)
+        XCTAssertTrue(try queue.pendingRequests(forLibraryID: sharedLib.id).isEmpty)
+        XCTAssertTrue(relaunched.reviewInboxEntries.isEmpty)
+        XCTAssertEqual(relaunched.reviewInboxCounts.needsReview, 0)
+        XCTAssertThrowsError(try serverView.authorize(libraryID: sharedLib.id, write: false)) {
+            XCTAssertEqual($0 as? MCPAccessError, .accessDenied)
+        }
+
+        // User library folders stayed strictly untouched throughout.
+        XCTAssertEqual(try directorySnapshot(at: rootSharedMoved), beforeMoved)
+        XCTAssertEqual(try directorySnapshot(at: rootSurvivor), beforeSurvivor)
+    }
+
+    func testUndiscoverableMatchingFileBoundsCatchUpRescansPerRequestID() async throws {
+        let workspace = try makeTempDirectory(prefix: "MCPBoundedCatchUpRescan")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
+        let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
+        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
+
+        _ = try writeUTF8("# Existing\n", to: "existing.md", in: libRoot)
+        let packageDocText = "# Inside Package\n\nSkipped by LibrarySnapshotScanner.\n"
+        _ = try writeUTF8(packageDocText, to: "Bundle.rtfd/notes.md", in: libRoot)
+
+        let library = LibraryRecord(displayName: "Workspace", rootPath: libRoot.path)
+        let scanCounter = AtomicScanCounter()
+        let scanner = LibrarySnapshotScanner(beforeOpenRootForTesting: {
+            scanCounter.increment()
+        })
+        let monitor = LibraryChangeMonitor(scanner: scanner)
+
+        let persistence = PersistenceStore(fileURL: appSupport.appendingPathComponent("state.json"))
+        try persistence.save(AppStateSnapshot(libraries: [library]))
+        let reviewStore = try ReviewInboxStore(storageDirectoryURL: persistence.reviewStorageDirectoryURL)
+        let store = AppStore(
+            persistence: persistence,
+            changeMonitor: monitor,
+            reviewInboxStore: reviewStore,
+            autoLaunchRestore: false
+        )
+        defer { store.shutdownMonitoring() }
+
+        store.restoreOnLaunch()
+        await store.restoreOnLaunchTask?.value
+        let baselined = await waitUntil { store.reviewBaselineEstablished }
+        XCTAssertTrue(baselined)
+
+        let scansAfterBaseline = scanCounter.value
+
+        // Submit a request for a matching regular file inside a macOS package (.rtfd) that
+        // `validateOnDisk` accepts as `.matchesCurrentDisk` but `LibrarySnapshotScanner` skips.
+        let externalQueue = MCPReviewQueue(stateURL: persistence.fileURL)
+        XCTAssertTrue(
+            try externalQueue.submit(
+                library: library,
+                path: "Bundle.rtfd/notes.md",
+                revision: sha256(packageDocText)
+            )
+        )
+
+        // First drain triggers at most one bounded catch-up rescan for this request ID.
+        await store.drainMCPReviewQueue()
+        let firstRescanCompleted = await waitUntil {
+            scanCounter.value >= scansAfterBaseline + 1 && store.mcpRescanTasks[library.id] == nil
+        }
+        XCTAssertTrue(firstRescanCompleted)
+
+        // Give any accidental follow-up rescan loop time to fire if unbounded.
+        try? await Task.sleep(for: .milliseconds(100))
+        let scansAfterFirstCatchUp = scanCounter.value
+        XCTAssertEqual(
+            scansAfterFirstCatchUp,
+            scansAfterBaseline + 1,
+            "An undiscoverable file must trigger at most one catch-up rescan for its request ID."
+        )
+
+        // Subsequent drains for the same pending request ID must trigger ZERO additional rescans.
+        await store.drainMCPReviewQueue()
+        await store.drainMCPReviewQueue()
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(
+            scanCounter.value,
+            scansAfterFirstCatchUp,
+            "Repeated drains must not trigger additional rescans once the per-request bound is exhausted."
+        )
+
+        // A distinct new request ID for a discoverable file in the same library still gets its catch-up rescan and applies.
+        let freshText = "# Fresh Discoverable\n"
+        _ = try writeUTF8(freshText, to: "fresh.md", in: libRoot)
+        let freshID = DocumentID(libraryID: library.id, relativePath: "fresh.md")
+        XCTAssertTrue(try externalQueue.submit(library: library, path: "fresh.md", revision: sha256(freshText)))
+        await store.drainMCPReviewQueue()
+
+        let freshApplied = await waitUntil {
+            guard let state = await reviewStore.documentState(for: freshID) else { return false }
+            return state.isCurrentRevisionReviewRequested && state.status == .unread
+        }
+        XCTAssertTrue(freshApplied, "A different request ID in the same library must still be allowed to trigger catch-up rescan.")
+    }
+}
+
+private final class AtomicScanCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    func increment() {
+        lock.lock()
+        count += 1
+        lock.unlock()
+    }
+
+    var value: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return count
+    }
+}
+
+// MARK: - Deterministic Scan Barrier
+
+private final class ReviewScanBarrier: @unchecked Sendable {
+    private let lock = NSLock()
+    private var armed = false
+    private var hasEntered = false
+    private var enteredWaiters: [CheckedContinuation<Void, Never>] = []
+    private let release = DispatchSemaphore(value: 0)
+
+    func arm() {
+        lock.lock()
+        armed = true
+        hasEntered = false
+        lock.unlock()
+    }
+
+    func onBeforeOpenRoot() {
+        let shouldPause: Bool
+        let waitersToResume: [CheckedContinuation<Void, Never>]
+        lock.lock()
+        shouldPause = armed && !hasEntered
+        if shouldPause {
+            hasEntered = true
+            waitersToResume = enteredWaiters
+            enteredWaiters.removeAll()
+        } else {
+            waitersToResume = []
+        }
+        lock.unlock()
+
+        for waiter in waitersToResume {
+            waiter.resume()
+        }
+        if shouldPause {
+            release.wait()
+        }
+    }
+
+    func waitUntilEntered() async {
+        await withCheckedContinuation { continuation in
+            lock.lock()
+            if hasEntered {
+                lock.unlock()
+                continuation.resume()
+                return
+            }
+            enteredWaiters.append(continuation)
+            lock.unlock()
+        }
+    }
+
+    func releasePausedScan() {
+        release.signal()
     }
 }

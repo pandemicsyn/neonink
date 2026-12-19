@@ -566,4 +566,187 @@ final class AppStoreMCPAccessTests: XCTestCase {
             LibraryFileSystem.canonicalDirectoryURL(for: rootA).path
         )
     }
+
+    // MARK: - 7. Sharing Sheet Live Sync, Deferred Sheet Swap & State Corruption Diagnostics
+
+    func testStateJSONCorruptionDoesNotSurfaceAccessResetActionAndReportsWarning() async throws {
+        let workspace = try makeTempDirectory(prefix: "AppStoreMCPStateCorruptUX")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let root = workspace.appendingPathComponent("Repo", isDirectory: true)
+        let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        _ = try writeUTF8("# Doc\n", to: "doc.md", in: root)
+
+        let (store, persistence) = try makeStore(appSupportDir: appSupport)
+        defer { store.shutdownMonitoring() }
+
+        let lib = try XCTUnwrap(store.addLibrary(url: root))
+        await store.lastMonitoringTask?.value
+        XCTAssertTrue(store.setMCPAccessLevel(.readWrite, for: lib.id))
+
+        // Corrupt state.json while access.json remains valid -> diagnostic is .invalidState, NOT .invalidGrantState.
+        try Data("{corrupted state".utf8).write(to: persistence.fileURL, options: .atomic)
+        store.refreshMCPAccessState()
+
+        XCTAssertEqual(store.mcpAccessStoreError, .invalidState)
+        XCTAssertNotNil(store.mcpAccessStoreErrorMessage)
+        XCTAssertFalse(store.canResetMCPAccessGrants, "state.json corruption must not offer access.json reset.")
+        XCTAssertFalse(
+            LibrarySharingViewLogic.canResetGrants(
+                storeError: store.mcpAccessStoreError,
+                storeErrorMessage: store.mcpAccessStoreErrorMessage
+            )
+        )
+        XCTAssertEqual(store.mcpAccessLevel(for: lib.id), .off)
+
+        // Calling resetAllMCPAccessGrants() while state.json is invalid must NOT report misleading info success.
+        XCTAssertFalse(store.resetAllMCPAccessGrants())
+        XCTAssertEqual(store.mcpAccessStoreError, .invalidState)
+        XCTAssertEqual(store.statusBanner?.kind, .warning)
+        XCTAssertNotEqual(
+            store.statusBanner?.message,
+            "Reset agent access settings. All libraries are now private."
+        )
+
+        // Repair state.json, then corrupt access.json -> reset IS surfaced and succeeds.
+        store.saveImmediately()
+        let serverView = MCPAccessStore(stateURL: persistence.fileURL)
+        try Data("{corrupted grants".utf8).write(to: serverView.accessFileURL, options: .atomic)
+        store.refreshMCPAccessState()
+
+        XCTAssertEqual(store.mcpAccessStoreError, .invalidGrantState)
+        XCTAssertTrue(store.canResetMCPAccessGrants)
+        XCTAssertTrue(
+            LibrarySharingViewLogic.canResetGrants(
+                storeError: store.mcpAccessStoreError,
+                storeErrorMessage: store.mcpAccessStoreErrorMessage
+            )
+        )
+        XCTAssertTrue(store.resetAllMCPAccessGrants())
+        XCTAssertNil(store.mcpAccessStoreError)
+        XCTAssertNil(store.mcpAccessStoreErrorMessage)
+        XCTAssertEqual(store.statusBanner?.kind, .info)
+    }
+
+    func testSharingSheetSelectionSyncAndDeferredExclusionsSheetTransition() async throws {
+        let workspace = try makeTempDirectory(prefix: "AppStoreMCPSharingUI")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let root = workspace.appendingPathComponent("Project", isDirectory: true)
+        let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        _ = try writeUTF8("# Plan\n", to: "plan.md", in: root)
+
+        let (store, _) = try makeStore(appSupportDir: appSupport)
+        defer { store.shutdownMonitoring() }
+
+        let lib = try XCTUnwrap(store.addLibrary(url: root))
+        await store.lastMonitoringTask?.value
+
+        // Repro 1: Open while .readWrite -> access.json corrupts -> Reset Sharing Settings clears error & status becomes .off.
+        // Synced selection must drop back to .off and canSave must be false immediately after reset.
+        let initialSelection = LibrarySharingViewLogic.syncedSelectedLevel(
+            grantStatus: .active(.readWrite),
+            isOffline: false,
+            storeErrorMessage: nil
+        )
+        XCTAssertEqual(initialSelection, .readWrite)
+        XCTAssertFalse(
+            LibrarySharingViewLogic.canSave(
+                selectedLevel: initialSelection,
+                grantStatus: .active(.readWrite),
+                isOffline: false,
+                storeErrorMessage: nil
+            )
+        )
+
+        let duringCorrupt = LibrarySharingViewLogic.syncedSelectedLevel(
+            grantStatus: .off,
+            isOffline: false,
+            storeErrorMessage: MCPAccessError.invalidGrantState.localizedDescription
+        )
+        XCTAssertEqual(duringCorrupt, .off)
+        XCTAssertFalse(
+            LibrarySharingViewLogic.canSave(
+                selectedLevel: duringCorrupt,
+                grantStatus: .off,
+                isOffline: false,
+                storeErrorMessage: MCPAccessError.invalidGrantState.localizedDescription
+            )
+        )
+
+        let afterReset = LibrarySharingViewLogic.syncedSelectedLevel(
+            grantStatus: .off,
+            isOffline: false,
+            storeErrorMessage: nil
+        )
+        XCTAssertEqual(afterReset, .off)
+        XCTAssertFalse(
+            LibrarySharingViewLogic.canSave(
+                selectedLevel: afterReset,
+                grantStatus: .off,
+                isOffline: false,
+                storeErrorMessage: nil
+            ),
+            "After resetting grants to Off, Save Access must stay disabled until the user selects a new level."
+        )
+
+        // Repro 2: Open while .readWrite -> folder goes offline -> selection moves to .off (not stuck on disabled .readWrite),
+        // and Save Access is immediately enabled so the user can turn the paused grant Off.
+        let offlineStatus: MCPGrantStatus = .inactiveRootUnavailable(configuredLevel: .readWrite)
+        let afterOffline = LibrarySharingViewLogic.syncedSelectedLevel(
+            grantStatus: offlineStatus,
+            isOffline: true,
+            storeErrorMessage: nil
+        )
+        XCTAssertEqual(afterOffline, .off)
+        XCTAssertTrue(LibrarySharingViewLogic.folderUnavailable(grantStatus: offlineStatus, isOffline: true))
+        XCTAssertTrue(
+            LibrarySharingViewLogic.canSave(
+                selectedLevel: afterOffline,
+                grantStatus: offlineStatus,
+                isOffline: true,
+                storeErrorMessage: nil
+            )
+        )
+        XCTAssertFalse(
+            LibrarySharingViewLogic.canSave(
+                selectedLevel: .readWrite,
+                grantStatus: offlineStatus,
+                isOffline: true,
+                storeErrorMessage: nil
+            )
+        )
+
+        // Finding 4: Transitioning from Agent Access to Exclusions defers presentation until dismissal completes.
+        store.openSharingSettings(for: lib.id)
+        XCTAssertEqual(store.sharingEditorLibrary?.id, lib.id)
+        XCTAssertNil(store.exclusionsEditorLibrary)
+
+        store.transitionFromSharingToExclusions(for: lib.id)
+        XCTAssertNil(store.sharingEditorLibrary, "Sharing sheet must dismiss first.")
+        XCTAssertNil(store.exclusionsEditorLibrary, "Exclusions sheet must not present in the same turn as dismissal.")
+        XCTAssertEqual(store.pendingExclusionsEditorLibraryID, lib.id)
+
+        store.handleSharingEditorDidDismiss()
+        XCTAssertNil(store.pendingExclusionsEditorLibraryID)
+        XCTAssertEqual(store.exclusionsEditorLibrary?.id, lib.id)
+
+        // Dismissing sharing normally (Cancel) does not open exclusions.
+        store.exclusionsEditorLibrary = nil
+        store.openSharingSettings(for: lib.id)
+        store.sharingEditorLibrary = nil
+        store.handleSharingEditorDidDismiss()
+        XCTAssertNil(store.exclusionsEditorLibrary)
+
+        // Removing the library before dismissal finishes cancels the pending exclusions transition.
+        store.openSharingSettings(for: lib.id)
+        store.transitionFromSharingToExclusions(for: lib.id)
+        store.removeLibrary(id: lib.id)
+        await store.lastRemoveLibraryTask?.value
+        XCTAssertNil(store.pendingExclusionsEditorLibraryID)
+        store.handleSharingEditorDidDismiss()
+        XCTAssertNil(store.exclusionsEditorLibrary)
+    }
 }

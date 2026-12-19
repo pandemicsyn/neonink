@@ -7,18 +7,20 @@ public extension AppStore {
     /// when another process submits a review request — even if no file inside any library changed.
     func startMCPReviewQueueMonitoring() {
         guard mcpReviewQueueMonitor == nil else { return }
+        let generation = monitoringGeneration
         let monitor = MCPReviewQueueMonitor(queue: mcpReviewQueue)
         mcpReviewQueueMonitor = monitor
         let wakeStream = monitor.start()
 
         mcpReviewQueueMonitorTask = Task { [weak self] in
             if let store = self {
+                guard !Task.isCancelled, store.monitoringGeneration == generation else { return }
                 await store.drainMCPReviewQueue()
             } else {
                 return
             }
             for await _ in wakeStream {
-                guard !Task.isCancelled, let store = self else { break }
+                guard !Task.isCancelled, let store = self, store.monitoringGeneration == generation else { break }
                 await store.drainMCPReviewQueue()
             }
         }
@@ -30,13 +32,20 @@ public extension AppStore {
         mcpReviewQueueMonitorTask = nil
         mcpReviewQueueMonitor?.stop()
         mcpReviewQueueMonitor = nil
+        for task in mcpRescanTasks.values {
+            task.cancel()
+        }
+        mcpRescanTasks.removeAll()
         mcpRescanScheduledLibraryIDs.removeAll()
+        mcpCatchUpRescanAttemptsByLibrary.removeAll()
     }
 
     /// Drains pending durable MCP review requests across all registered online libraries and
     /// refreshes inbox UI state if any review state changed.
     func drainMCPReviewQueue() async {
+        let generation = monitoringGeneration
         let didMutate = await consumePendingMCPReviewRequests(forLibraryID: nil)
+        guard !Task.isCancelled, monitoringGeneration == generation else { return }
         if didMutate {
             await refreshReviewInboxFromStore()
         }
@@ -45,7 +54,9 @@ public extension AppStore {
     /// Purges durable MCP review queue entries for a removed library without touching user files.
     /// Intended for integration with library removal cleanup hooks.
     func purgeMCPReviewRequests(forLibraryID libraryID: UUID) async {
+        mcpRescanTasks.removeValue(forKey: libraryID)?.cancel()
         mcpRescanScheduledLibraryIDs.remove(libraryID)
+        mcpCatchUpRescanAttemptsByLibrary.removeValue(forKey: libraryID)
         let queue = mcpReviewQueue
         await Task.detached(priority: .utility) {
             try? queue.removeLibrary(libraryID)
@@ -64,28 +75,32 @@ public extension AppStore {
     @discardableResult
     internal func consumePendingMCPReviewRequests(forLibraryID targetLibraryID: UUID?) async -> Bool {
         guard let reviewInboxStore else { return false }
+        let generation = monitoringGeneration
 
         let queue = mcpReviewQueue
         let pending: [MCPReviewRequest] = await Task.detached(priority: .utility) {
             (try? queue.pendingRequests(forLibraryID: targetLibraryID)) ?? []
         }.value
 
-        guard !pending.isEmpty else { return false }
+        guard !Task.isCancelled, monitoringGeneration == generation, !pending.isEmpty else { return false }
 
         var didMutate = false
-        var librariesNeedingRescan: Set<UUID> = []
+        var rescanRequestIDsByLibrary: [UUID: [String]] = [:]
 
         for request in pending {
+            guard !Task.isCancelled, monitoringGeneration == generation else { break }
             guard let library = library(for: request.libraryID),
                   isLibraryRegistrationUnchanged(library) else {
                 continue
             }
 
             let libraryState = await reviewInboxStore.libraryState(for: library.id)
-            guard isLibraryRegistrationUnchanged(library),
+            guard !Task.isCancelled,
+                  monitoringGeneration == generation,
+                  isLibraryRegistrationUnchanged(library),
                   libraryState?.isBaselined == true else {
                 // Leave pending until the library's initial baseline scan completes, or abort
-                // if the library was removed, went offline, or changed registration across await.
+                // if the library was removed, went offline, shut down, or changed registration across await.
                 continue
             }
 
@@ -93,7 +108,9 @@ public extension AppStore {
                 MCPReviewQueue.validateOnDisk(request, in: library)
             }.value
 
-            guard isLibraryRegistrationUnchanged(library) else {
+            guard !Task.isCancelled,
+                  monitoringGeneration == generation,
+                  isLibraryRegistrationUnchanged(library) else {
                 continue
             }
 
@@ -103,6 +120,7 @@ public extension AppStore {
                 continue
 
             case .stale:
+                clearMCPCatchUpRescanAttempt(forRequestID: request.id, libraryID: library.id)
                 await Task.detached(priority: .utility) {
                     try? queue.complete(request, resolution: .stale)
                 }.value
@@ -115,34 +133,45 @@ public extension AppStore {
                         expectedRevision: request.revision,
                         at: request.requestedAt
                     )
-                    guard isLibraryRegistrationUnchanged(library) else {
+                    guard !Task.isCancelled,
+                          monitoringGeneration == generation,
+                          isLibraryRegistrationUnchanged(library) else {
                         continue
                     }
                     switch outcome {
                     case .requested:
                         didMutate = true
+                        clearMCPCatchUpRescanAttempt(forRequestID: request.id, libraryID: library.id)
                         await Task.detached(priority: .utility) {
                             try? queue.complete(request, resolution: .applied)
                         }.value
 
                     case .alreadyRequested:
+                        clearMCPCatchUpRescanAttempt(forRequestID: request.id, libraryID: library.id)
                         await Task.detached(priority: .utility) {
                             try? queue.complete(request, resolution: .applied)
                         }.value
 
                     case .alreadyReviewed:
+                        clearMCPCatchUpRescanAttempt(forRequestID: request.id, libraryID: library.id)
                         await Task.detached(priority: .utility) {
                             try? queue.complete(request, resolution: .alreadyReviewed)
                         }.value
 
                     case .rejected:
-                        // Disk already contains `request.revision`, so `ReviewInboxStore` is simply
-                        // waiting on a filesystem scan (e.g., direct write followed immediately by
-                        // `request_review`). Keep pending and schedule a rescan to catch up.
-                        librariesNeedingRescan.insert(library.id)
+                        // Disk already contains `request.revision`, so `ReviewInboxStore` may simply
+                        // be waiting on a filesystem scan (e.g., direct write followed immediately by
+                        // `request_review`). Bound catch-up rescans per request ID so a matching file
+                        // that scanning cannot discover never loops full-library rescans.
+                        let attempts = mcpCatchUpRescanAttemptsByLibrary[library.id]?[request.id] ?? 0
+                        if attempts < Self.maxMCPCatchUpRescanAttemptsPerRequest {
+                            rescanRequestIDsByLibrary[library.id, default: []].append(request.id)
+                        }
                     }
                 } catch {
-                    guard isLibraryRegistrationUnchanged(library) else {
+                    guard !Task.isCancelled,
+                          monitoringGeneration == generation,
+                          isLibraryRegistrationUnchanged(library) else {
                         continue
                     }
                     reviewStoreErrorMessage = "Could not apply MCP review request: \(error.localizedDescription)"
@@ -151,24 +180,46 @@ public extension AppStore {
             }
         }
 
-        for libID in librariesNeedingRescan {
+        guard !Task.isCancelled, monitoringGeneration == generation else {
+            return didMutate
+        }
+
+        for (libID, requestIDs) in rescanRequestIDsByLibrary {
             guard library(for: libID) != nil,
                   !mcpRescanScheduledLibraryIDs.contains(libID) else {
                 continue
             }
+            for requestID in requestIDs {
+                mcpCatchUpRescanAttemptsByLibrary[libID, default: [:]][requestID, default: 0] += 1
+            }
             mcpRescanScheduledLibraryIDs.insert(libID)
-            Task { [weak self] in
+            let rescanTask = Task { [weak self] in
                 guard let self else { return }
-                defer { self.mcpRescanScheduledLibraryIDs.remove(libID) }
+                defer {
+                    self.mcpRescanScheduledLibraryIDs.remove(libID)
+                    self.mcpRescanTasks.removeValue(forKey: libID)
+                }
+                guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
                 let isMonitored = await self.changeMonitor.isMonitoring(libraryID: libID)
-                guard isMonitored, self.library(for: libID) != nil else {
+                guard !Task.isCancelled,
+                      self.monitoringGeneration == generation,
+                      isMonitored,
+                      self.library(for: libID) != nil else {
                     return
                 }
                 _ = await self.changeMonitor.rescan(libraryID: libID, forceFullHash: true)
             }
+            mcpRescanTasks[libID] = rescanTask
         }
 
         return didMutate
+    }
+
+    private func clearMCPCatchUpRescanAttempt(forRequestID requestID: String, libraryID: UUID) {
+        mcpCatchUpRescanAttemptsByLibrary[libraryID]?.removeValue(forKey: requestID)
+        if mcpCatchUpRescanAttemptsByLibrary[libraryID]?.isEmpty == true {
+            mcpCatchUpRescanAttemptsByLibrary.removeValue(forKey: libraryID)
+        }
     }
 
     private func isLibraryRegistrationUnchanged(_ expected: LibraryRecord) -> Bool {

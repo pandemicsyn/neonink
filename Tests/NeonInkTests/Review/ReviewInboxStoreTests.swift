@@ -1457,6 +1457,71 @@ final class ReviewInboxStoreTests: XCTestCase {
         XCTAssertEqual(recoveredUsage.totalBytes, 0)
     }
 
+    func testPruneLibrariesRemovesOrphanedStateHistoryAndSnapshotsWhilePreservingAllowedAndDisconnected() async throws {
+        let workspace = try makeTempDirectory(prefix: "ReviewPruneLibraries")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let storageDir = workspace.appendingPathComponent("ReviewStorage", isDirectory: true)
+        let libA = UUID()
+        let libRemoved = UUID()
+        let libOffline = UUID()
+        let docA = DocumentID(libraryID: libA, relativePath: "a.md")
+        let docRemoved = DocumentID(libraryID: libRemoved, relativePath: "removed.md")
+        let docOffline = DocumentID(libraryID: libOffline, relativePath: "offline.md")
+        let t0 = Date(timeIntervalSince1970: 1_750_000_000)
+
+        let store = try ReviewInboxStore(storageDirectoryURL: storageDir)
+        _ = try await store.reconcile(
+            ReviewLibrarySnapshot(
+                libraryID: libA,
+                documents: [ReviewSnapshotDocument(id: docA, title: "A", contentRevision: "rev-a")],
+                capturedAt: t0
+            )
+        )
+        _ = try await store.reconcile(
+            ReviewLibrarySnapshot(
+                libraryID: libRemoved,
+                documents: [ReviewSnapshotDocument(id: docRemoved, title: "Removed", contentRevision: "rev-r")],
+                capturedAt: t0
+            )
+        )
+        _ = try await store.reconcile(
+            ReviewLibrarySnapshot(
+                libraryID: libOffline,
+                documents: [ReviewSnapshotDocument(id: docOffline, title: "Offline", contentRevision: "rev-o")],
+                capturedAt: t0
+            )
+        )
+
+        _ = try await store.markRead(documentID: docA, expectedRevision: "rev-a", sourceText: "# A\n", at: t0)
+        _ = try await store.markRead(documentID: docRemoved, expectedRevision: "rev-r", sourceText: "# Removed\n", at: t0)
+        _ = try await store.markRead(documentID: docOffline, expectedRevision: "rev-o", sourceText: "# Offline\n", at: t0)
+        try await store.markLibraryDisconnected(libraryID: libOffline, reason: "Unmounted", at: t0.addingTimeInterval(5))
+        XCTAssertEqual(snapshotFileCount(in: store), 3)
+
+        let pruned = try await store.pruneLibraries(keeping: [libA, libOffline])
+        XCTAssertEqual(pruned, [libRemoved])
+
+        let removedState = await store.libraryState(for: libRemoved)
+        let removedHistory = await store.history(forLibraryID: libRemoved)
+        let aState = await store.libraryState(for: libA)
+        let offlineState = await store.libraryState(for: libOffline)
+        let offlineSource = await store.retainedLastReadSource(for: docOffline)
+        XCTAssertNil(removedState)
+        XCTAssertTrue(removedHistory.isEmpty)
+        XCTAssertNotNil(aState)
+        XCTAssertNotNil(offlineState)
+        XCTAssertEqual(offlineSource?.text, "# Offline\n")
+        XCTAssertEqual(snapshotFileCount(in: store), 2)
+
+        // Persisted state after reload matches pruned state.
+        let reloaded = try ReviewInboxStore(storageDirectoryURL: storageDir)
+        let reloadedRemoved = await reloaded.libraryState(for: libRemoved)
+        let reloadedOffline = await reloaded.libraryState(for: libOffline)
+        XCTAssertNil(reloadedRemoved)
+        XCTAssertNotNil(reloadedOffline)
+    }
+
     // MARK: - Async Unwrap Helper
 
     private func XCTUnwrapAsync<T>(_ value: T?, file: StaticString = #filePath, line: UInt = #line) async throws -> T {

@@ -15,6 +15,7 @@ final class NeonInkAppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDeleg
 
     private var appearanceObservation: NSKeyValueObservation?
     var onSystemAppearanceChange: ((ThemeAppearance) -> Void)?
+    var onShouldTerminate: (() -> NSApplication.TerminateReply)?
     var onWillTerminate: (() -> Void)?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -31,6 +32,10 @@ final class NeonInkAppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDeleg
                 self?.onSystemAppearanceChange?(detected)
             }
         }
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        onShouldTerminate?() ?? .terminateNow
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -79,6 +84,25 @@ struct NeonInkApp: App {
                 .onAppear {
                     appDelegate.onSystemAppearanceChange = { detected in
                         store.updateSystemColorScheme(detected)
+                    }
+                    appDelegate.onShouldTerminate = {
+                        guard store.hasPendingLibraryRemovalCleanup else {
+                            return .terminateNow
+                        }
+                        Task { @MainActor in
+                            await withTaskGroup(of: Void.self) { group in
+                                group.addTask {
+                                    await store.flushPendingLibraryRemovalCleanup()
+                                }
+                                group.addTask {
+                                    try? await Task.sleep(for: .seconds(2))
+                                }
+                                _ = await group.next()
+                                group.cancelAll()
+                            }
+                            NSApp.reply(toApplicationShouldTerminate: true)
+                        }
+                        return .terminateLater
                     }
                     appDelegate.onWillTerminate = {
                         store.saveImmediately()
@@ -336,12 +360,18 @@ struct MainContentView: View {
                 }
             )
         }
-        .sheet(item: $store.sharingEditorLibrary) { library in
+        .sheet(
+            item: $store.sharingEditorLibrary,
+            onDismiss: {
+                store.handleSharingEditorDidDismiss()
+            }
+        ) { library in
             let liveLibrary = store.library(for: library.id) ?? library
             LibrarySharingSettingsView(
                 library: liveLibrary,
                 grantStatus: store.mcpGrantStatus(for: liveLibrary.id),
                 isOffline: store.offlineLibraryIDs.contains(liveLibrary.id),
+                storeError: store.mcpAccessStoreError,
                 storeErrorMessage: store.mcpAccessStoreErrorMessage,
                 colors: store.activeColors,
                 onSave: { libraryID, level in
@@ -350,8 +380,7 @@ struct MainContentView: View {
                     }
                 },
                 onOpenExclusions: { libraryID in
-                    store.sharingEditorLibrary = nil
-                    store.openExclusionsEditor(for: libraryID)
+                    store.transitionFromSharingToExclusions(for: libraryID)
                 },
                 onResetAllGrants: {
                     _ = store.resetAllMCPAccessGrants()

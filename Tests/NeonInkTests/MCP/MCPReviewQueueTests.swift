@@ -351,6 +351,120 @@ final class MCPReviewQueueTests: XCTestCase {
         XCTAssertEqual(MCPReviewQueue.validateOnDisk(missingReq, in: missingLib), .libraryUnavailable)
     }
 
+    func testValidateOnDiskRejectsSymlinkLibraryRootsAndCaseAliasedExclusions() throws {
+        let workspace = try makeTempDirectory(prefix: "MCPQueueSymlinkAndCaseExclusions")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let targetDir = workspace.appendingPathComponent("PrivateTarget", isDirectory: true)
+        let subLibDir = targetDir.appendingPathComponent("SubLib", isDirectory: true)
+        try FileManager.default.createDirectory(at: subLibDir, withIntermediateDirectories: true)
+        let secretText = "# Private Vault\n"
+        _ = try writeUTF8(secretText, to: "secret.md", in: targetDir)
+        _ = try writeUTF8(secretText, to: "secret.md", in: subLibDir)
+
+        let symlinkRoot = workspace.appendingPathComponent("SwappedRoot", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: symlinkRoot, withDestinationURL: targetDir)
+
+        // 1. Leaf-symlink library root (with and without trailing slash) -> .libraryUnavailable.
+        let libWithoutSlash = LibraryRecord(displayName: "Swapped", rootPath: symlinkRoot.path)
+        let libWithSlash = LibraryRecord(
+            id: libWithoutSlash.id,
+            displayName: "Swapped",
+            rootPath: symlinkRoot.path + "/"
+        )
+
+        let req = MCPReviewRequest(
+            libraryID: libWithoutSlash.id,
+            path: "secret.md",
+            revision: sha256(secretText)
+        )
+        XCTAssertEqual(
+            MCPReviewQueue.validateOnDisk(req, in: libWithoutSlash),
+            .libraryUnavailable,
+            "Leaf-symlink library root must be rejected rather than followed."
+        )
+        XCTAssertEqual(
+            MCPReviewQueue.validateOnDisk(req, in: libWithSlash),
+            .libraryUnavailable,
+            "Leaf-symlink library root with trailing slash must also be rejected."
+        )
+
+        // 2. Ancestor-symlink library root -> .libraryUnavailable.
+        let ancestorSymlinkLib = LibraryRecord(
+            displayName: "AncestorSwapped",
+            rootPath: symlinkRoot.appendingPathComponent("SubLib", isDirectory: true).path
+        )
+        let ancestorReq = MCPReviewRequest(
+            libraryID: ancestorSymlinkLib.id,
+            path: "secret.md",
+            revision: sha256(secretText)
+        )
+        XCTAssertEqual(
+            MCPReviewQueue.validateOnDisk(ancestorReq, in: ancestorSymlinkLib),
+            .libraryUnavailable,
+            "Ancestor-symlink library root must be rejected rather than followed."
+        )
+
+        // 3. Case-aliased excluded path on a case-insensitive volume -> .stale(currentDiskRevision: nil).
+        let canonicalWorkspace = LibraryFileSystem.canonicalDirectoryURL(for: workspace)
+        let values = try canonicalWorkspace.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey])
+        if values.volumeSupportsCaseSensitiveNames == false {
+            let realLibDir = canonicalWorkspace.appendingPathComponent("CaseLib", isDirectory: true)
+            try FileManager.default.createDirectory(at: realLibDir, withIntermediateDirectories: true)
+            let draftText = "# Draft Plan\n"
+            _ = try writeUTF8(draftText, to: "Drafts/plan.md", in: realLibDir)
+
+            let caseLib = LibraryRecord(
+                displayName: "CaseLib",
+                rootPath: realLibDir.path,
+                exclusions: LibraryRecord.defaultExclusions + ["drafts"]
+            )
+            let caseAliasedReq = MCPReviewRequest(
+                libraryID: caseLib.id,
+                path: "Drafts/plan.md",
+                revision: sha256(draftText)
+            )
+            XCTAssertEqual(
+                MCPReviewQueue.validateOnDisk(caseAliasedReq, in: caseLib),
+                .stale(currentDiskRevision: nil),
+                "Case-aliased excluded path Drafts/plan.md must be rejected when exclusion 'drafts' is configured."
+            )
+        }
+    }
+
+    func testPruneLibrariesRemovesOnlyUnlistedPendingAndAcknowledgedEntries() throws {
+        let workspace = try makeTempDirectory(prefix: "MCPQueuePruneLibraries")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let stateURL = workspace.appendingPathComponent("AppSupport/state.json")
+        let libA = LibraryRecord(displayName: "A", rootPath: workspace.appendingPathComponent("A").path)
+        let libB = LibraryRecord(displayName: "B", rootPath: workspace.appendingPathComponent("B").path)
+        let libC = LibraryRecord(displayName: "C", rootPath: workspace.appendingPathComponent("C").path)
+
+        let queue = MCPReviewQueue(stateURL: stateURL)
+        let revA = sha256("A")
+        let revB1 = sha256("B1")
+        let revB2 = sha256("B2")
+        let revC = sha256("C")
+
+        XCTAssertTrue(try queue.submit(library: libA, path: "a.md", revision: revA))
+        XCTAssertTrue(try queue.submit(library: libB, path: "b1.md", revision: revB1))
+        XCTAssertTrue(try queue.submit(library: libB, path: "b2.md", revision: revB2))
+        XCTAssertTrue(try queue.submit(library: libC, path: "c.md", revision: revC))
+
+        let pendingB = try queue.pendingRequests(forLibraryID: libB.id)
+        let b1Req = try XCTUnwrap(pendingB.first { $0.path == "b1.md" })
+        try queue.complete(b1Req, resolution: .applied)
+        XCTAssertTrue(queue.hasAcknowledged(libraryID: libB.id, path: "b1.md", revision: revB1))
+
+        try queue.pruneLibraries(keeping: [libA.id, libC.id])
+
+        XCTAssertEqual(try queue.pendingRequests(forLibraryID: libA.id).count, 1)
+        XCTAssertEqual(try queue.pendingRequests(forLibraryID: libC.id).count, 1)
+        XCTAssertTrue(try queue.pendingRequests(forLibraryID: libB.id).isEmpty)
+        XCTAssertFalse(queue.hasAcknowledged(libraryID: libB.id, path: "b1.md", revision: revB1))
+    }
+
     // MARK: - Wake Monitor & Library Purge
 
     func testQueueMonitorWakesAcrossInstancesWhenLibraryFilesAreUnchanged() async throws {

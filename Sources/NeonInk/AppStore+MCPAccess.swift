@@ -17,6 +17,7 @@ public extension AppStore {
     }
 
     func openSharingSettings(for libraryID: UUID) {
+        pendingExclusionsEditorLibraryID = nil
         refreshMCPAccessState()
         sharingEditorLibrary = library(for: libraryID)
     }
@@ -65,6 +66,7 @@ public extension AppStore {
             refreshMCPAccessState()
             if let accessError = error as? MCPAccessError,
                accessError == .invalidGrantState || accessError == .invalidState {
+                mcpAccessStoreError = accessError
                 mcpAccessStoreErrorMessage = accessError.localizedDescription
             }
             showBanner(
@@ -80,11 +82,20 @@ public extension AppStore {
     func resetAllMCPAccessGrants() -> Bool {
         do {
             try mcpAccessStore.resetAllGrants()
+            mcpAccessStoreError = nil
             mcpAccessStoreErrorMessage = nil
             refreshMCPAccessState()
+            if let remainingError = mcpAccessStoreError {
+                showBanner(
+                    "Cleared sharing file, but \(remainingError.localizedDescription) All libraries remain private.",
+                    kind: .warning
+                )
+                return false
+            }
             showBanner("Reset agent access settings. All libraries are now private.", kind: .info)
             return true
         } catch {
+            mcpAccessStoreError = (error as? MCPAccessError) ?? .persistenceFailed
             mcpAccessStoreErrorMessage = error.localizedDescription
             showBanner("Could not reset agent access settings: \(error.localizedDescription)", kind: .warning)
             return false
@@ -96,6 +107,7 @@ public extension AppStore {
         let diagnostics = mcpAccessStore.diagnostics(for: libraries)
         mcpGrantStatusesByLibrary = diagnostics.statusByLibraryID
         mcpAccessLevelsByLibrary = diagnostics.statusByLibraryID.mapValues(\.effectiveLevel)
+        mcpAccessStoreError = diagnostics.error
         mcpAccessStoreErrorMessage = diagnostics.error?.localizedDescription
     }
 }

@@ -232,6 +232,43 @@ public struct MCPReviewQueue: Sendable {
         }
     }
 
+    /// Removes all pending requests and durable deduplication receipts for any library outside
+    /// `allowedLibraryIDs`. Never accesses or modifies any user library directory.
+    public func pruneLibraries(keeping allowedLibraryIDs: Set<UUID>) throws {
+        guard FileManager.default.fileExists(atPath: queueDirectoryURL.path) else {
+            return
+        }
+
+        try withExclusiveLock {
+            let fm = FileManager.default
+            let decoder = makeDecoder()
+
+            if let pendingNames = try? fm.contentsOfDirectory(atPath: pendingDirectoryURL.path) {
+                for name in pendingNames where name.hasSuffix(".json") {
+                    let fileURL = pendingDirectoryURL.appendingPathComponent(name, isDirectory: false)
+                    guard let data = try? Data(contentsOf: fileURL),
+                          let request = try? decoder.decode(MCPReviewRequest.self, from: data),
+                          !allowedLibraryIDs.contains(request.libraryID) else {
+                        continue
+                    }
+                    try? fm.removeItem(at: fileURL)
+                }
+            }
+
+            if let ackNames = try? fm.contentsOfDirectory(atPath: acknowledgedDirectoryURL.path) {
+                for name in ackNames where name.hasSuffix(".json") {
+                    let fileURL = acknowledgedDirectoryURL.appendingPathComponent(name, isDirectory: false)
+                    guard let data = try? Data(contentsOf: fileURL),
+                          let receipt = try? decoder.decode(PersistedMCPReviewReceipt.self, from: data),
+                          !allowedLibraryIDs.contains(receipt.libraryID) else {
+                        continue
+                    }
+                    try? fm.removeItem(at: fileURL)
+                }
+            }
+        }
+    }
+
     /// Returns `true` when `(libraryID, path, revision)` has already been durably acknowledged.
     public func hasAcknowledged(libraryID: UUID, path: String, revision: String) -> Bool {
         let requestID = MCPReviewRequest.makeRequestID(libraryID: libraryID, path: path, revision: revision)
@@ -242,7 +279,8 @@ public struct MCPReviewQueue: Sendable {
     // MARK: - On-Disk Validation (No Symlink Escapes)
 
     /// Validates that `request` still matches the live regular Markdown or HTML file on disk inside
-    /// `library`, walking path components with `O_NOFOLLOW` from the pinned canonical library root.
+    /// `library`, reusing `MCPFileAccess`'s pinned root opening (rejecting swapped leaf/ancestor
+    /// symlinks), `F_GETPATH` containment checks, and volume-aware case-insensitive exclusions.
     public static func validateOnDisk(
         _ request: MCPReviewRequest,
         in library: LibraryRecord
@@ -251,74 +289,37 @@ public struct MCPReviewQueue: Sendable {
             return .stale(currentDiskRevision: nil)
         }
 
-        let canonicalRoot = LibraryFileSystem.canonicalDirectoryURL(for: library.rootURL)
-        let rootFD = Darwin.open(canonicalRoot.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-        guard rootFD >= 0 else {
+        let pinnedRoot: MCPFileAccess.PinnedRoot
+        do {
+            pinnedRoot = try MCPFileAccess.openPinnedRoot(for: library)
+        } catch {
             return .libraryUnavailable
         }
-        defer { _ = Darwin.close(rootFD) }
+        defer { pinnedRoot.close() }
 
         guard (try? validateRelativePath(request.path, exclusions: library.exclusions)) != nil,
               (try? validateRevision(request.revision)) != nil else {
             return .stale(currentDiskRevision: nil)
         }
 
-        let components = request.path.split(separator: "/").map(String.init)
-        guard !components.isEmpty else {
-            return .stale(currentDiskRevision: nil)
-        }
-
-        var currentDirFD = rootFD
-        var ownedIntermediateFDs: [Int32] = []
-        defer {
-            for fd in ownedIntermediateFDs {
-                _ = Darwin.close(fd)
+        do {
+            let actualRevision = try MCPFileAccess.hashFileUnderPinnedRoot(
+                pinnedRoot: pinnedRoot,
+                library: library,
+                path: request.path
+            )
+            if actualRevision == request.revision {
+                return .matchesCurrentDisk
             }
-        }
-
-        if components.count > 1 {
-            for directoryComponent in components.dropLast() {
-                let nextFD = Darwin.openat(
-                    currentDirFD,
-                    directoryComponent,
-                    O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
-                )
-                guard nextFD >= 0 else {
-                    return .stale(currentDiskRevision: nil)
-                }
-                ownedIntermediateFDs.append(nextFD)
-                currentDirFD = nextFD
+            return .stale(currentDiskRevision: actualRevision)
+        } catch let readError as MCPReadError {
+            if case .libraryUnavailable = readError {
+                return .libraryUnavailable
             }
-        }
-
-        guard let leafComponent = components.last else {
+            return .stale(currentDiskRevision: nil)
+        } catch {
             return .stale(currentDiskRevision: nil)
         }
-
-        let fileFD = Darwin.openat(
-            currentDirFD,
-            leafComponent,
-            O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC
-        )
-        guard fileFD >= 0 else {
-            return .stale(currentDiskRevision: nil)
-        }
-        defer { _ = Darwin.close(fileFD) }
-
-        var st = stat()
-        guard Darwin.fstat(fileFD, &st) == 0,
-              (st.st_mode & S_IFMT) == S_IFREG else {
-            return .stale(currentDiskRevision: nil)
-        }
-
-        guard let actualRevision = try? DocumentRevisionHasher.sha256Hex(fileDescriptor: fileFD) else {
-            return .stale(currentDiskRevision: nil)
-        }
-
-        if actualRevision == request.revision {
-            return .matchesCurrentDisk
-        }
-        return .stale(currentDiskRevision: actualRevision)
     }
 
     // MARK: - Input Validation

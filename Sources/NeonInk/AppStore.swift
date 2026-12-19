@@ -102,8 +102,14 @@ public final class AppStore {
 
     public var mcpAccessLevelsByLibrary: [UUID: MCPAccessLevel] = [:]
     public var mcpGrantStatusesByLibrary: [UUID: MCPGrantStatus] = [:]
+    public var mcpAccessStoreError: MCPAccessError?
     public var mcpAccessStoreErrorMessage: String?
     public var sharingEditorLibrary: LibraryRecord?
+    public var pendingExclusionsEditorLibraryID: UUID?
+
+    public var canResetMCPAccessGrants: Bool {
+        mcpAccessStoreError == .invalidGrantState
+    }
 
     public var reviewInboxCounts: ReviewInboxPresentationCounts {
         ReviewInboxPresentation.counts(for: reviewInboxEntries)
@@ -221,16 +227,28 @@ public final class AppStore {
     private var searchDebounceTask: Task<Void, Never>?
     private var backlinksTask: Task<Void, Never>?
 
+    private var didLoadAuthoritativeStateOnLaunch: Bool = false
+    var monitoringGeneration: UInt64 = 0
     private var monitorEventsTask: Task<Void, Never>?
     private var monitoringReadyTask: Task<Void, Never>?
+    static let maxMCPCatchUpRescanAttemptsPerRequest = 1
+
     var mcpReviewQueueMonitor: MCPReviewQueueMonitor?
     var mcpReviewQueueMonitorTask: Task<Void, Never>?
     var mcpRescanScheduledLibraryIDs: Set<UUID> = []
+    var mcpRescanTasks: [UUID: Task<Void, Never>] = [:]
+    var mcpCatchUpRescanAttemptsByLibrary: [UUID: [String: Int]] = [:]
     var restoreOnLaunchTask: Task<Void, Never>?
     var refreshReviewInboxTask: Task<Void, Never>?
     var lastMonitoringTask: Task<Void, Never>?
     var lastRemoveLibraryTask: Task<Void, Never>?
+    private var activeRemoveLibraryTasks: [UUID: Task<Void, Never>] = [:]
     var lastSearchSyncTask: Task<Void, Never>?
+
+    public var hasPendingLibraryRemovalCleanup: Bool {
+        !activeRemoveLibraryTasks.isEmpty
+    }
+
     var loadTask: Task<Void, Never>?
     var renderTask: Task<Void, Never>?
     var markReadTask: Task<Void, Never>?
@@ -271,7 +289,16 @@ public final class AppStore {
             }
         }
 
-        let snapshot = persistence.load()
+        let loadResult = persistence.loadResult()
+        let snapshot: AppStateSnapshot
+        switch loadResult {
+        case .loaded(let decoded):
+            snapshot = decoded
+            self.didLoadAuthoritativeStateOnLaunch = true
+        case .missing, .invalid:
+            snapshot = persistence.load()
+            self.didLoadAuthoritativeStateOnLaunch = false
+        }
         self.libraries = snapshot.libraries
         self.selectedSidebar = snapshot.selectedSidebar
         self.currentDocumentID = snapshot.currentDocument
@@ -329,6 +356,8 @@ public final class AppStore {
     // MARK: - Launch, Monitoring & Persistence
 
     public func restoreOnLaunch() {
+        restoreOnLaunchTask?.cancel()
+        let generation = monitoringGeneration
         let monitoringReady = ensureMonitoringEventLoopStarted()
         startMCPReviewQueueMonitoring()
 
@@ -339,22 +368,65 @@ public final class AppStore {
         }
 
         restoreOnLaunchTask = Task { [weak self] in
-            guard let self else { return }
+            guard let self, !Task.isCancelled, self.monitoringGeneration == generation else { return }
             if let reviewStoreErrorMessage = self.reviewStoreErrorMessage {
                 self.showBanner(reviewStoreErrorMessage, kind: .warning)
             }
+
+            // Prune durable review state and MCP review queue entries for removed libraries ONLY
+            // when `state.json` was authoritatively loaded on launch and remains valid on disk.
+            // Union in-memory and persisted IDs so offline libraries or stale state are never purged.
+            if self.didLoadAuthoritativeStateOnLaunch,
+               case .loaded(let persistedSnapshot) = self.persistence.loadResult() {
+                let keepIDs = Set(self.libraries.map(\.id))
+                    .union(Set(persistedSnapshot.libraries.map(\.id)))
+                if let reviewInboxStore = self.reviewInboxStore {
+                    do {
+                        _ = try await reviewInboxStore.pruneLibraries(keeping: keepIDs)
+                    } catch {
+                        guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
+                        let message = "Could not prune removed libraries from review store: \(error.localizedDescription)"
+                        self.reviewStoreErrorMessage = message
+                        self.showBanner(message, kind: .warning)
+                    }
+                }
+                guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
+                let queue = self.mcpReviewQueue
+                await Task.detached(priority: .utility) {
+                    try? queue.pruneLibraries(keeping: keepIDs)
+                }.value
+                guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
+            }
+
             await self.refreshReviewInboxFromStore()
+            guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
+
             do {
                 let (_, didRecover) = try await self.searchCoordinator.openIndex()
-                let knownIDs = Set(self.libraries.map(\.id))
-                try await self.searchCoordinator.pruneLibraries(keeping: knownIDs)
+                guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
+                if self.didLoadAuthoritativeStateOnLaunch,
+                   case .loaded(let persistedSnapshot) = self.persistence.loadResult() {
+                    let keepIDs = Set(self.libraries.map(\.id))
+                        .union(Set(persistedSnapshot.libraries.map(\.id)))
+                    try await self.searchCoordinator.pruneLibraries(keeping: keepIDs)
+                } else {
+                    let knownIDs = Set(self.libraries.map(\.id))
+                    if !knownIDs.isEmpty {
+                        try await self.searchCoordinator.pruneLibraries(keeping: knownIDs)
+                    }
+                }
+                guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
                 if didRecover {
                     self.rebuildSearchIndex()
                 }
             } catch {
+                guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
                 self.searchState = .error("Search index could not be opened: \(error.localizedDescription)")
             }
+
             await monitoringReady.value
+            guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
+
             let activeLibraries = libsToMonitor.compactMap { self.library(for: $0.id) }
             let activeBaselines = Dictionary(
                 uniqueKeysWithValues: activeLibraries.compactMap { lib in
@@ -363,6 +435,12 @@ public final class AppStore {
             )
             guard !activeLibraries.isEmpty else { return }
             _ = await self.changeMonitor.startMonitoringLibraries(activeLibraries, baselines: activeBaselines)
+            if Task.isCancelled || self.monitoringGeneration != generation {
+                for lib in activeLibraries {
+                    await self.changeMonitor.stopMonitoring(libraryID: lib.id)
+                }
+                return
+            }
             for lib in activeLibraries where self.library(for: lib.id) == nil {
                 await self.changeMonitor.stopMonitoring(libraryID: lib.id)
             }
@@ -378,7 +456,15 @@ public final class AppStore {
     }
 
     public func shutdownMonitoring() {
+        monitoringGeneration &+= 1
         stopMCPReviewQueueMonitoring()
+        restoreOnLaunchTask?.cancel()
+        restoreOnLaunchTask = nil
+        refreshReviewInboxTask?.cancel()
+        refreshReviewInboxTask = nil
+        isRefreshingReviewInbox = false
+        lastMonitoringTask?.cancel()
+        lastMonitoringTask = nil
         monitorEventsTask?.cancel()
         monitorEventsTask = nil
         monitoringReadyTask?.cancel()
@@ -390,6 +476,17 @@ public final class AppStore {
         let monitor = changeMonitor
         Task {
             await monitor.shutdown()
+        }
+    }
+
+    /// Awaits all in-flight library removal cleanup tasks so termination does not drop
+    /// durable review store or MCP review queue purges.
+    public func flushPendingLibraryRemovalCleanup() async {
+        while !activeRemoveLibraryTasks.isEmpty {
+            let tasks = Array(activeRemoveLibraryTasks.values)
+            for task in tasks {
+                await task.value
+            }
         }
     }
 
@@ -904,28 +1001,44 @@ public final class AppStore {
     }
 
     public func refreshReviewInbox() {
+        refreshReviewInboxTask?.cancel()
+        let generation = monitoringGeneration
         isRefreshingReviewInbox = true
         let monitoringReady = ensureMonitoringEventLoopStarted()
         let libraryIDs = libraries.map(\.id)
         refreshReviewInboxTask = Task { [weak self] in
             guard let self else { return }
+            defer {
+                if self.monitoringGeneration == generation {
+                    self.isRefreshingReviewInbox = false
+                }
+            }
             await monitoringReady.value
+            guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
+
             for libID in libraryIDs {
+                guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
                 guard self.library(for: libID) != nil else { continue }
                 let isMonitored = await self.changeMonitor.isMonitoring(libraryID: libID)
+                guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
                 guard let currentLib = self.library(for: libID) else { continue }
                 if isMonitored {
                     _ = await self.changeMonitor.rescan(libraryID: currentLib.id, forceFullHash: true)
                 } else {
                     _ = await self.changeMonitor.startMonitoring(currentLib, baseline: self.libraryBaselines[currentLib.id])
                 }
+                if Task.isCancelled || self.monitoringGeneration != generation {
+                    await self.changeMonitor.stopMonitoring(libraryID: libID)
+                    return
+                }
                 if self.library(for: libID) == nil {
                     await self.changeMonitor.stopMonitoring(libraryID: libID)
                 }
             }
+            guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
             _ = await self.consumePendingMCPReviewRequests(forLibraryID: nil)
+            guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
             await self.refreshReviewInboxFromStore()
-            self.isRefreshingReviewInbox = false
         }
     }
 
@@ -943,9 +1056,11 @@ public final class AppStore {
         let states = libraries.isEmpty ? [] : await reviewInboxStore.allLibraryStates()
         guard reviewInboxRefreshToken == refreshToken else { return }
 
+        let registeredIDs = Set(libraries.map(\.id))
+        let registeredDocs = presentDocs.filter { registeredIDs.contains($0.id.libraryID) }
         let libraryNamesByID = Dictionary(uniqueKeysWithValues: libraries.map { ($0.id, $0.displayName) })
         reviewInboxEntries = ReviewInboxPresentationAdapter.makeRowItems(
-            from: presentDocs,
+            from: registeredDocs,
             libraryNamesByID: libraryNamesByID
         )
 
@@ -1156,6 +1271,24 @@ public final class AppStore {
         exclusionsEditorLibrary = library(for: libraryID)
     }
 
+    /// Defers opening the Exclusions sheet until SwiftUI finishes dismissing the Agent Access sheet.
+    public func transitionFromSharingToExclusions(for libraryID: UUID) {
+        guard library(for: libraryID) != nil else {
+            pendingExclusionsEditorLibraryID = nil
+            sharingEditorLibrary = nil
+            return
+        }
+        pendingExclusionsEditorLibraryID = libraryID
+        sharingEditorLibrary = nil
+    }
+
+    /// Invoked by SwiftUI's `.sheet(item:onDismiss:)` after the Agent Access sheet finishes dismissing.
+    public func handleSharingEditorDidDismiss() {
+        guard let libraryID = pendingExclusionsEditorLibraryID else { return }
+        pendingExclusionsEditorLibraryID = nil
+        openExclusionsEditor(for: libraryID)
+    }
+
     public func updateLibraryExclusions(id: UUID, exclusions: [String]) {
         guard let index = libraries.firstIndex(where: { $0.id == id }) else { return }
         let cleaned = LibraryExclusionsDraft(patterns: exclusions).patterns
@@ -1181,16 +1314,19 @@ public final class AppStore {
         let updatedLibrary = libraries[index]
         exclusionsEditorLibrary = nil
         pendingFullSearchResyncLibraryIDs.insert(id)
+        mcpCatchUpRescanAttemptsByLibrary.removeValue(forKey: id)
         refreshMCPAccessState()
 
+        let generation = monitoringGeneration
         let monitoringReady = ensureMonitoringEventLoopStarted()
         scanningLibraryIDs.insert(id)
         lastMonitoringTask = Task { [weak self] in
             guard let self else { return }
             await monitoringReady.value
+            guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
             guard let currentLib = self.library(for: id) else { return }
             _ = await self.changeMonitor.updateLibrary(currentLib)
-            if self.library(for: id) == nil {
+            if Task.isCancelled || self.monitoringGeneration != generation || self.library(for: id) == nil {
                 await self.changeMonitor.stopMonitoring(libraryID: id)
             }
         }
@@ -1274,14 +1410,16 @@ public final class AppStore {
         saveImmediately()
         refreshMCPAccessState()
 
+        let generation = monitoringGeneration
         let monitoringReady = ensureMonitoringEventLoopStarted()
         scanningLibraryIDs.insert(record.id)
         lastMonitoringTask = Task { [weak self] in
             guard let self else { return }
             await monitoringReady.value
+            guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
             guard let currentLib = self.library(for: record.id) else { return }
             _ = await self.changeMonitor.startMonitoring(currentLib, baseline: nil)
-            if self.library(for: record.id) == nil {
+            if Task.isCancelled || self.monitoringGeneration != generation || self.library(for: record.id) == nil {
                 await self.changeMonitor.stopMonitoring(libraryID: record.id)
             }
         }
@@ -1347,6 +1485,7 @@ public final class AppStore {
         let updatedLibrary = libraries[index]
         let savedBaseline = libraryBaselines[id]
         pendingFullSearchResyncLibraryIDs.insert(id)
+        mcpCatchUpRescanAttemptsByLibrary.removeValue(forKey: id)
         refreshMCPAccessState()
         switch revocationOutcome {
         case .revoked(hadConfiguredGrant: true):
@@ -1363,25 +1502,33 @@ public final class AppStore {
             showBanner("Reconnected “\(updatedLibrary.displayName)”.", kind: .info)
         }
 
+        let generation = monitoringGeneration
         let monitoringReady = ensureMonitoringEventLoopStarted()
         scanningLibraryIDs.insert(id)
         lastMonitoringTask = Task { [weak self] in
             guard let self else { return }
             await monitoringReady.value
+            guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
             guard let currentLib = self.library(for: id) else { return }
             let result = await self.changeMonitor.reconnectLibrary(
                 currentLib,
                 baseline: self.libraryBaselines[id] ?? savedBaseline
             )
-            guard self.library(for: id) != nil else {
+            guard !Task.isCancelled, self.monitoringGeneration == generation, self.library(for: id) != nil else {
                 await self.changeMonitor.stopMonitoring(libraryID: id)
                 return
             }
-            if case .success = result,
-               let current = self.currentDocumentID,
-               current.libraryID == id,
-               self.loadedDocument == nil {
-                self.openDocument(current, recordHistory: false, userInitiated: false)
+            if case .success = result {
+                self.scanningLibraryIDs.remove(id)
+                let didMutate = await self.consumePendingMCPReviewRequests(forLibraryID: id)
+                if didMutate, !Task.isCancelled, self.monitoringGeneration == generation {
+                    await self.refreshReviewInboxFromStore()
+                }
+                if let current = self.currentDocumentID,
+                   current.libraryID == id,
+                   self.loadedDocument == nil {
+                    self.openDocument(current, recordHistory: false, userInitiated: false)
+                }
             }
         }
     }
@@ -1460,6 +1607,7 @@ public final class AppStore {
         offlineLibraryIDs.remove(id)
         scanningLibraryIDs.remove(id)
         pendingFullSearchResyncLibraryIDs.remove(id)
+        mcpCatchUpRescanAttemptsByLibrary.removeValue(forKey: id)
         backHistory.removeAll { $0.documentID.libraryID == id }
         forwardHistory.removeAll { $0.documentID.libraryID == id }
 
@@ -1469,6 +1617,9 @@ public final class AppStore {
         if sharingEditorLibrary?.id == id {
             sharingEditorLibrary = nil
         }
+        if pendingExclusionsEditorLibraryID == id {
+            pendingExclusionsEditorLibraryID = nil
+        }
         selectedSidebar = candidateSidebar
         if searchScope == .library(id) {
             searchScope = .allLibraries
@@ -1476,14 +1627,22 @@ public final class AppStore {
         if reviewInboxScope == .library(id) {
             reviewInboxScope = .allLibraries
         }
+        reviewInboxRefreshToken &+= 1
+        reviewInboxEntries.removeAll { $0.documentID.libraryID == id }
+        if libraries.isEmpty {
+            reviewBaselineEstablished = false
+        }
         if currentDocumentID?.libraryID == id {
             clearActiveDocument()
             persistTask?.cancel()
         }
         refreshMCPAccessState()
 
-        lastRemoveLibraryTask = Task { [weak self] in
+        let cleanupTask = Task { [weak self] in
             guard let self else { return }
+            defer {
+                self.activeRemoveLibraryTasks.removeValue(forKey: id)
+            }
             await self.changeMonitor.stopMonitoring(libraryID: id)
             await self.purgeMCPReviewRequests(forLibraryID: id)
             try? await self.searchCoordinator.removeLibrary(id)
@@ -1501,6 +1660,8 @@ public final class AppStore {
             }
             self.refreshBacklinksForCurrentDocument()
         }
+        activeRemoveLibraryTasks[id] = cleanupTask
+        lastRemoveLibraryTask = cleanupTask
 
         if case .grantStoreInvalidFailClosed = revocationOutcome {
             showBanner(
@@ -1520,14 +1681,17 @@ public final class AppStore {
 
     public func scanLibrary(id: UUID, openRestoredDocumentIfCurrent: Bool = false) {
         guard library(for: id) != nil else { return }
+        let generation = monitoringGeneration
         let monitoringReady = ensureMonitoringEventLoopStarted()
         scanningLibraryIDs.insert(id)
         let savedBaseline = libraryBaselines[id]
         lastMonitoringTask = Task { [weak self] in
             guard let self else { return }
             await monitoringReady.value
+            guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
             guard self.library(for: id) != nil else { return }
             let isMonitored = await self.changeMonitor.isMonitoring(libraryID: id)
+            guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
             guard let currentLib = self.library(for: id) else { return }
             let result: Result<LibraryScanOutcome, LibraryScanError>
             if isMonitored {
@@ -1538,7 +1702,7 @@ public final class AppStore {
                     baseline: self.libraryBaselines[currentLib.id] ?? savedBaseline
                 )
             }
-            guard self.library(for: id) != nil else {
+            guard !Task.isCancelled, self.monitoringGeneration == generation, self.library(for: id) != nil else {
                 await self.changeMonitor.stopMonitoring(libraryID: id)
                 return
             }

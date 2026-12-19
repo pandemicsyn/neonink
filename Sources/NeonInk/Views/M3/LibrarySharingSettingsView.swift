@@ -1,6 +1,61 @@
 import NeonInkCore
 import SwiftUI
 
+/// Pure selection and diagnostic logic for `LibrarySharingSettingsView`.
+public enum LibrarySharingViewLogic {
+    public static func syncedSelectedLevel(
+        grantStatus: MCPGrantStatus,
+        isOffline: Bool,
+        storeErrorMessage: String?
+    ) -> MCPAccessLevel {
+        if isOffline || storeErrorMessage != nil {
+            return .off
+        }
+        return grantStatus.effectiveLevel
+    }
+
+    public static func folderUnavailable(
+        grantStatus: MCPGrantStatus,
+        isOffline: Bool
+    ) -> Bool {
+        if isOffline {
+            return true
+        }
+        if case .inactiveRootUnavailable = grantStatus {
+            return true
+        }
+        return false
+    }
+
+    public static func canSave(
+        selectedLevel: MCPAccessLevel,
+        grantStatus: MCPGrantStatus,
+        isOffline: Bool,
+        storeErrorMessage: String?
+    ) -> Bool {
+        guard storeErrorMessage == nil else {
+            return false
+        }
+        if folderUnavailable(grantStatus: grantStatus, isOffline: isOffline) && selectedLevel != .off {
+            return false
+        }
+        if grantStatus.isBlocked {
+            return true
+        }
+        return selectedLevel != grantStatus.effectiveLevel
+    }
+
+    public static func canResetGrants(
+        storeError: MCPAccessError?,
+        storeErrorMessage: String?
+    ) -> Bool {
+        if let storeError {
+            return storeError == .invalidGrantState
+        }
+        return storeErrorMessage != nil
+    }
+}
+
 /// Themed per-library MCP agent sharing settings sheet.
 ///
 /// Allows explicit selection of Off, Read Only, or Read & Write access for a single registered
@@ -9,6 +64,7 @@ public struct LibrarySharingSettingsView: View {
     private let library: LibraryRecord
     private let grantStatus: MCPGrantStatus
     private let isOffline: Bool
+    private let storeError: MCPAccessError?
     private let storeErrorMessage: String?
     private let colors: ThemePaletteColors
     private let onSave: (UUID, MCPAccessLevel) -> Void
@@ -22,6 +78,7 @@ public struct LibrarySharingSettingsView: View {
         library: LibraryRecord,
         grantStatus: MCPGrantStatus,
         isOffline: Bool,
+        storeError: MCPAccessError? = nil,
         storeErrorMessage: String?,
         colors: ThemePaletteColors,
         onSave: @escaping (UUID, MCPAccessLevel) -> Void,
@@ -32,36 +89,45 @@ public struct LibrarySharingSettingsView: View {
         self.library = library
         self.grantStatus = grantStatus
         self.isOffline = isOffline
+        self.storeError = storeError
         self.storeErrorMessage = storeErrorMessage
         self.colors = colors
         self.onSave = onSave
         self.onOpenExclusions = onOpenExclusions
         self.onResetAllGrants = onResetAllGrants
         self.onCancel = onCancel
-        _selectedLevel = State(initialValue: grantStatus.effectiveLevel)
+        _selectedLevel = State(
+            initialValue: LibrarySharingViewLogic.syncedSelectedLevel(
+                grantStatus: grantStatus,
+                isOffline: isOffline,
+                storeErrorMessage: storeErrorMessage
+            )
+        )
     }
 
     private var folderUnavailable: Bool {
-        if isOffline {
-            return true
-        }
-        if case .inactiveRootUnavailable = grantStatus {
-            return true
-        }
-        return false
+        LibrarySharingViewLogic.folderUnavailable(grantStatus: grantStatus, isOffline: isOffline)
+    }
+
+    private var canResetGrants: Bool {
+        LibrarySharingViewLogic.canResetGrants(storeError: storeError, storeErrorMessage: storeErrorMessage)
     }
 
     private var canSave: Bool {
-        guard storeErrorMessage == nil else {
-            return false
-        }
-        if folderUnavailable && selectedLevel != .off {
-            return false
-        }
-        if grantStatus.isBlocked {
-            return true
-        }
-        return selectedLevel != grantStatus.effectiveLevel
+        LibrarySharingViewLogic.canSave(
+            selectedLevel: selectedLevel,
+            grantStatus: grantStatus,
+            isOffline: isOffline,
+            storeErrorMessage: storeErrorMessage
+        )
+    }
+
+    private func syncSelectedLevel() {
+        selectedLevel = LibrarySharingViewLogic.syncedSelectedLevel(
+            grantStatus: grantStatus,
+            isOffline: isOffline,
+            storeErrorMessage: storeErrorMessage
+        )
     }
 
     public var body: some View {
@@ -100,6 +166,23 @@ public struct LibrarySharingSettingsView: View {
         }
         .frame(minWidth: 520, idealWidth: 560, minHeight: 460, idealHeight: 520)
         .background(colors.windowBackground.swiftUIColor)
+        .onChange(of: library.id) { _, _ in
+            syncSelectedLevel()
+        }
+        .onChange(of: grantStatus) { _, _ in
+            syncSelectedLevel()
+        }
+        .onChange(of: isOffline) { _, newOffline in
+            if newOffline {
+                syncSelectedLevel()
+            }
+        }
+        .onChange(of: storeErrorMessage) { _, _ in
+            syncSelectedLevel()
+        }
+        .onChange(of: storeError) { _, _ in
+            syncSelectedLevel()
+        }
         .onKeyPress(.escape) {
             onCancel()
             return .handled
@@ -181,7 +264,14 @@ public struct LibrarySharingSettingsView: View {
     // MARK: - Warning Banners
 
     private func storeErrorBanner(message: String) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let title: String = canResetGrants
+            ? "Sharing configuration needs reset"
+            : "Library state is unavailable or invalid"
+        let detail: String = canResetGrants
+            ? "\(message) All libraries are currently private to MCP agents."
+            : "\(message) All libraries remain private to MCP agents until library state is valid."
+
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.system(size: 13, weight: .semibold))
@@ -189,32 +279,34 @@ public struct LibrarySharingSettingsView: View {
                     .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("Sharing configuration needs reset")
+                    Text(title)
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(colors.text.swiftUIColor)
 
-                    Text("\(message) All libraries are currently private to MCP agents.")
+                    Text(detail)
                         .font(.system(size: 11.5))
                         .foregroundStyle(colors.mutedText.swiftUIColor)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
 
-            HStack {
-                Spacer()
-                Button {
-                    onResetAllGrants()
-                } label: {
-                    M2SecondaryButtonLabel(
-                        "Reset Sharing Settings",
-                        systemImage: "arrow.counterclockwise",
-                        colors: colors,
-                        tint: .orange
-                    )
+            if canResetGrants {
+                HStack {
+                    Spacer()
+                    Button {
+                        onResetAllGrants()
+                    } label: {
+                        M2SecondaryButtonLabel(
+                            "Reset Sharing Settings",
+                            systemImage: "arrow.counterclockwise",
+                            colors: colors,
+                            tint: .orange
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Reset Sharing Settings")
+                    .accessibilityHint("Clears the invalid agent sharing file so all libraries start private")
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Reset Sharing Settings")
-                .accessibilityHint("Clears the invalid agent sharing file so all libraries start private")
             }
         }
         .padding(12)

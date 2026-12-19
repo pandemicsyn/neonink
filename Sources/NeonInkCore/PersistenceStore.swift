@@ -1,4 +1,11 @@
+import Darwin
 import Foundation
+
+public enum PersistenceLoadResult: Equatable, Sendable {
+    case loaded(AppStateSnapshot)
+    case missing
+    case invalid
+}
 
 public struct AppStateSnapshot: Codable, Equatable, Sendable {
     public static let currentSchemaVersion = 2
@@ -112,13 +119,64 @@ public final class PersistenceStore: Sendable {
             .standardizedFileURL
     }
 
-    public func load() -> AppStateSnapshot {
-        guard FileManager.default.fileExists(atPath: fileURL.path),
-              let data = try? Data(contentsOf: fileURL),
-              let decoded = try? JSONDecoder().decode(AppStateSnapshot.self, from: data) else {
-            return AppStateSnapshot()
+    /// Strictly loads `state.json`, distinguishing a validly persisted snapshot from a missing file
+    /// or an invalid/unreadable/non-regular file.
+    public func loadResult() -> PersistenceLoadResult {
+        var st = stat()
+        if Darwin.lstat(fileURL.path, &st) != 0 {
+            return errno == ENOENT ? .missing : .invalid
         }
-        return decoded
+        guard (st.st_mode & S_IFMT) == S_IFREG else {
+            return .invalid
+        }
+
+        guard let data = try? Data(contentsOf: fileURL) else {
+            return .invalid
+        }
+
+        guard let rawObject = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              rawObject["libraries"] is [Any] else {
+            return .invalid
+        }
+
+        if let rawVersion = rawObject["schemaVersion"] {
+            guard let versionNumber = rawVersion as? NSNumber,
+                  CFGetTypeID(versionNumber) != CFBooleanGetTypeID(),
+                  versionNumber.intValue >= 1,
+                  versionNumber.intValue <= AppStateSnapshot.currentSchemaVersion else {
+                return .invalid
+            }
+        }
+
+        guard let decoded = try? JSONDecoder().decode(AppStateSnapshot.self, from: data),
+              decoded.schemaVersion >= 1,
+              decoded.schemaVersion <= AppStateSnapshot.currentSchemaVersion else {
+            return .invalid
+        }
+
+        var seenIDs = Set<UUID>()
+        seenIDs.reserveCapacity(decoded.libraries.count)
+        for library in decoded.libraries {
+            guard seenIDs.insert(library.id).inserted else {
+                return .invalid
+            }
+        }
+
+        return .loaded(decoded)
+    }
+
+    public func load() -> AppStateSnapshot {
+        switch loadResult() {
+        case .loaded(let decoded):
+            return decoded
+        case .missing, .invalid:
+            guard FileManager.default.fileExists(atPath: fileURL.path),
+                  let data = try? Data(contentsOf: fileURL),
+                  let decoded = try? JSONDecoder().decode(AppStateSnapshot.self, from: data) else {
+                return AppStateSnapshot()
+            }
+            return decoded
+        }
     }
 
     public func save(_ snapshot: AppStateSnapshot) throws {

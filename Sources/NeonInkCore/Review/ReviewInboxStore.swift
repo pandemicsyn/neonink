@@ -548,6 +548,37 @@ public actor ReviewInboxStore {
         try commit(nextState, deletingSnapshots: filesToDelete)
     }
 
+    /// Removes all durable review state, history, and retained source snapshots for any library
+    /// whose ID is not in `allowedLibraryIDs`.
+    /// Never accesses or modifies files inside any user library directory.
+    @discardableResult
+    public func pruneLibraries(keeping allowedLibraryIDs: Set<UUID>) throws -> Set<UUID> {
+        var nextState = state
+        var filesToDelete: [String] = []
+        var prunedIDs: Set<UUID> = []
+
+        for (libKey, library) in state.libraries where !allowedLibraryIDs.contains(library.libraryID) {
+            prunedIDs.insert(library.libraryID)
+            nextState.libraries.removeValue(forKey: libKey)
+            for doc in library.documents.values {
+                if let retained = doc.retainedSource {
+                    filesToDelete.append(retained.fileName)
+                }
+            }
+        }
+
+        let originalHistoryCount = nextState.history.count
+        nextState.history.removeAll { !allowedLibraryIDs.contains($0.libraryID) }
+        let historyChanged = nextState.history.count != originalHistoryCount
+
+        guard !prunedIDs.isEmpty || historyChanged else {
+            return []
+        }
+
+        try commit(nextState, deletingSnapshots: filesToDelete)
+        return prunedIDs
+    }
+
     // MARK: - Per-Revision Read & Review Actions (Revision-Guarded)
 
     /// Marks `expectedRevision` as read for `documentID`. Does not mark the revision reviewed.

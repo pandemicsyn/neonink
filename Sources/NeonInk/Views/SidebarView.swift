@@ -513,7 +513,7 @@ struct SidebarView: View {
 
                     Divider()
 
-                    if store.mcpAccessStoreErrorMessage != nil {
+                    if store.canResetMCPAccessGrants {
                         Button {
                             _ = store.resetAllMCPAccessGrants()
                         } label: {
