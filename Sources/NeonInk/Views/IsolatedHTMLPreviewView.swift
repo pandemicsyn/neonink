@@ -1,7 +1,7 @@
 import AppKit
+import NeonInkCore
 import SwiftUI
 import WebKit
-import NeonInkCore
 
 struct IsolatedHTMLPreviewView: View {
     let documentURL: URL

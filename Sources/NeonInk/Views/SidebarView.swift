@@ -1,6 +1,6 @@
 import AppKit
-import SwiftUI
 import NeonInkCore
+import SwiftUI
 
 struct SidebarView: View {
     @Bindable var store: AppStore

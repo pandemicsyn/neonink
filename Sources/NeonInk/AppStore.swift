@@ -1,9 +1,9 @@
 import AppKit
 import Foundation
 import MarkdownKit
+import NeonInkCore
 import Observation
 import SwiftUI
-import NeonInkCore
 
 public struct StatusBanner: Identifiable, Equatable {
     public enum Kind: Equatable {
@@ -422,8 +422,8 @@ public final class AppStore {
         guard !trimmedFilter.isEmpty else { return baseItems }
         return baseItems.filter { item in
             item.fileName.lowercased().contains(trimmedFilter) ||
-            item.relativePath.lowercased().contains(trimmedFilter) ||
-            (library(for: item.libraryID)?.displayName.lowercased().contains(trimmedFilter) ?? false)
+                item.relativePath.lowercased().contains(trimmedFilter) ||
+                (library(for: item.libraryID)?.displayName.lowercased().contains(trimmedFilter) ?? false)
         }
     }
 

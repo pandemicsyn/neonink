@@ -1,7 +1,7 @@
 import AppKit
+import NeonInkCore
 import Sparkle
 import SwiftUI
-import NeonInkCore
 
 @MainActor
 final class NeonInkAppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {

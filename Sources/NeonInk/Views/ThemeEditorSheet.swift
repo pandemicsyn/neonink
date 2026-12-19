@@ -1,6 +1,6 @@
 import AppKit
-import SwiftUI
 import NeonInkCore
+import SwiftUI
 
 enum ThemeEditorMode: Identifiable {
     case createNew(from: ThemeDefinition, useExtendedPalette: Bool)

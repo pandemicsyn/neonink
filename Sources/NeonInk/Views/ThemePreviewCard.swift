@@ -1,5 +1,5 @@
-import SwiftUI
 import NeonInkCore
+import SwiftUI
 
 struct ThemePreviewCard: View {
     let theme: ThemeDefinition

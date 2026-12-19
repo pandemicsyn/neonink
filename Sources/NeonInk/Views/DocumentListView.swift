@@ -1,5 +1,5 @@
-import SwiftUI
 import NeonInkCore
+import SwiftUI
 
 struct DocumentListView: View {
     @Bindable var store: AppStore

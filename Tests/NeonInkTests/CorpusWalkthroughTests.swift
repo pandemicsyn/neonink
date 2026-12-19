@@ -1,15 +1,14 @@
 import AppKit
 import Foundation
 import MarkdownKit
+@testable import NeonInkCore
 import WebKit
 import XCTest
-@testable import NeonInkCore
 
 /// Opt-in integration verification against an external synthetic two-library corpus
 /// (expected layout: `<NEONINK_CORPUS_DIR>/Harbor` and `<NEONINK_CORPUS_DIR>/Ridge`).
 /// Skipped automatically during normal `swift test` runs unless `NEONINK_CORPUS_DIR` is set.
 final class CorpusWalkthroughTests: XCTestCase {
-
     private func corpusRootURL() throws -> URL {
         guard let raw = ProcessInfo.processInfo.environment["NEONINK_CORPUS_DIR"],
               !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {

@@ -1,7 +1,7 @@
 import AppKit
+import NeonInkCore
 import SwiftUI
 import UniformTypeIdentifiers
-import NeonInkCore
 
 struct AppearanceSettingsView: View {
     let store: AppStore

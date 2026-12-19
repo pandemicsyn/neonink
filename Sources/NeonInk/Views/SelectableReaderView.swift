@@ -1,6 +1,6 @@
 import AppKit
-import SwiftUI
 import NeonInkCore
+import SwiftUI
 
 final class NeonInkLayoutManager: NSLayoutManager {
     var codeBlockRanges: [NSRange] = []
