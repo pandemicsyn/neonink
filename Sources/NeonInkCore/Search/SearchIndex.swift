@@ -1,0 +1,456 @@
+import Foundation
+import SQLite3
+
+/// Paths are canonical library-relative paths supplied by the caller. Outbound links
+/// are resolved within this library, without fragments or external URLs.
+public struct SearchRecord: Sendable, Equatable {
+    public let libraryID: UUID
+    public let relativePath: String
+    public let revision: String
+    public let title: String
+    public let headings: [String]
+    public let body: String
+    public let outboundLinks: [String]
+
+    public var documentID: DocumentID {
+        DocumentID(libraryID: libraryID, relativePath: relativePath)
+    }
+
+    public init(
+        libraryID: UUID,
+        relativePath: String,
+        revision: String,
+        title: String,
+        headings: [String],
+        body: String,
+        outboundLinks: [String]
+    ) {
+        self.libraryID = libraryID
+        self.relativePath = relativePath
+        self.revision = revision
+        self.title = title
+        self.headings = headings
+        self.body = body
+        self.outboundLinks = outboundLinks
+    }
+}
+
+public struct SearchResult: Sendable, Equatable, Hashable {
+    public let libraryID: UUID
+    public let relativePath: String
+    public let revision: String
+    public let title: String
+
+    public var documentID: DocumentID {
+        DocumentID(libraryID: libraryID, relativePath: relativePath)
+    }
+
+    public init(
+        libraryID: UUID,
+        relativePath: String,
+        revision: String,
+        title: String
+    ) {
+        self.libraryID = libraryID
+        self.relativePath = relativePath
+        self.revision = revision
+        self.title = title
+    }
+}
+
+/// A disposable, dedicated SQLite file. Callers own discovery, exclusions,
+/// revision ordering and the set of libraries accessible for each request.
+public actor SearchIndex {
+    public nonisolated let databaseURL: URL
+    public nonisolated let didRecoverFromCorruption: Bool
+
+    private let database: SearchDatabase
+
+    public static func defaultDatabaseURL() -> URL {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+        return appSupport
+            .appendingPathComponent("NeonInk", isDirectory: true)
+            .appendingPathComponent("search.sqlite", isDirectory: false)
+    }
+
+    public static func deleteDatabase(at databaseURL: URL) throws {
+        try SearchDatabase.removeDatabaseFiles(at: databaseURL)
+    }
+
+    public static func recreate(databaseURL: URL) throws -> SearchIndex {
+        try deleteDatabase(at: databaseURL)
+        return try SearchIndex(databaseURL: databaseURL)
+    }
+
+    /// Computes the set of currently connected library IDs, optionally intersected with an allowed set.
+    public static func connectedLibraryIDs(
+        from libraries: [LibraryRecord],
+        allowedLibraryIDs: Set<UUID>? = nil
+    ) -> Set<UUID> {
+        var connected = Set<UUID>()
+        for library in libraries {
+            if let allowedLibraryIDs, !allowedLibraryIDs.contains(library.id) {
+                continue
+            }
+            if LibraryFileSystem.isDirectoryAvailable(library.rootURL) {
+                connected.insert(library.id)
+            }
+        }
+        return connected
+    }
+
+    public init(databaseURL: URL) throws {
+        self.databaseURL = databaseURL
+        let (db, recovered) = try Self.openAndInitializeDatabase(at: databaseURL)
+        self.database = db
+        self.didRecoverFromCorruption = recovered
+    }
+
+    public func upsert(_ record: SearchRecord) throws {
+        try database.transaction {
+            try replace(record)
+        }
+    }
+
+    public func upsert(_ records: [SearchRecord]) throws {
+        guard !records.isEmpty else { return }
+        try database.transaction {
+            for record in records {
+                try replace(record)
+            }
+        }
+    }
+
+    public func delete(libraryID: UUID, relativePath: String) throws {
+        try database.transaction {
+            try erase(libraryID, relativePath)
+        }
+    }
+
+    public func delete(libraryID: UUID, relativePaths: [String]) throws {
+        guard !relativePaths.isEmpty else { return }
+        try database.transaction {
+            for relativePath in relativePaths {
+                try erase(libraryID, relativePath)
+            }
+        }
+    }
+
+    public func removeLibrary(_ libraryID: UUID) throws {
+        try database.transaction {
+            try database.run("DELETE FROM documents WHERE library = ?", [libraryID.uuidString])
+        }
+    }
+
+    /// Atomically replaces all indexed documents for a single library without affecting other libraries.
+    public func replaceLibrary(_ libraryID: UUID, records: [SearchRecord]) throws {
+        try database.transaction {
+            try database.run("DELETE FROM documents WHERE library = ?", [libraryID.uuidString])
+            for record in records where record.libraryID == libraryID {
+                try replace(record)
+            }
+        }
+    }
+
+    /// Removes indexed documents belonging to libraries outside `allowedLibraryIDs`.
+    public func pruneLibraries(keeping allowedLibraryIDs: Set<UUID>) throws {
+        try database.transaction {
+            if allowedLibraryIDs.isEmpty {
+                try database.run("DELETE FROM documents")
+                return
+            }
+            let sortedIDs = allowedLibraryIDs.map(\.uuidString).sorted()
+            let placeholders = Array(repeating: "?", count: sortedIDs.count).joined(separator: ",")
+            try database.run(
+                "DELETE FROM documents WHERE library NOT IN (\(placeholders))",
+                sortedIDs
+            )
+        }
+    }
+
+    /// Clears all indexed documents, FTS entries, and backlinks.
+    public func reset() throws {
+        try database.transaction {
+            try database.run("DELETE FROM documents")
+        }
+    }
+
+    /// Replaces the entire index across all libraries. Last duplicate wins.
+    public func rebuild(_ records: [SearchRecord]) throws {
+        try database.transaction {
+            try database.run("DELETE FROM documents")
+            for record in records {
+                try replace(record)
+            }
+        }
+    }
+
+    /// Matches a literal token phrase. FTS operators in user input have no special meaning.
+    public func search(
+        _ query: String,
+        allowedLibraryIDs: Set<UUID>,
+        limit: Int = 100
+    ) throws -> [SearchResult] {
+        let input = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !allowedLibraryIDs.isEmpty, limit > 0, !input.isEmpty, !input.utf8.contains(0) else {
+            return []
+        }
+        let phrase = "\"" + input.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+        let sortedAllowed = allowedLibraryIDs.map(\.uuidString).sorted()
+        let placeholders = Array(repeating: "?", count: sortedAllowed.count).joined(separator: ",")
+        let bindings: [SQLiteBinding] = [.text(phrase)]
+            + sortedAllowed.map(SQLiteBinding.text)
+            + [.int64(Int64(limit))]
+
+        return try results(
+            """
+            SELECT d.library, d.path, d.revision, d.title
+            FROM content_fts JOIN documents d ON d.id = content_fts.rowid
+            WHERE content_fts MATCH ? AND d.library IN (\(placeholders))
+            ORDER BY bm25(content_fts, 8, 4, 1), d.library, d.path LIMIT ?
+            """,
+            bindings: bindings
+        )
+    }
+
+    /// Searches only within currently connected libraries (optionally restricted to `allowedLibraryIDs`).
+    public func search(
+        _ query: String,
+        in libraries: [LibraryRecord],
+        allowedLibraryIDs: Set<UUID>? = nil,
+        limit: Int = 100
+    ) throws -> [SearchResult] {
+        let scoped = Self.connectedLibraryIDs(from: libraries, allowedLibraryIDs: allowedLibraryIDs)
+        return try search(query, allowedLibraryIDs: scoped, limit: limit)
+    }
+
+    /// Returns distinct source documents even if the target itself is missing.
+    public func backlinks(
+        libraryID: UUID,
+        relativePath: String,
+        allowedLibraryIDs: Set<UUID>
+    ) throws -> [SearchResult] {
+        guard allowedLibraryIDs.contains(libraryID) else { return [] }
+        return try results(
+            """
+            SELECT d.library, d.path, d.revision, d.title
+            FROM documents d JOIN links l ON l.source = d.id
+            WHERE d.library = ? AND l.target = ? ORDER BY d.path
+            """,
+            bindings: [.text(libraryID.uuidString), .text(relativePath)]
+        )
+    }
+
+    /// Returns backlinks only when `libraryID` is both connected and allowed.
+    public func backlinks(
+        libraryID: UUID,
+        relativePath: String,
+        in libraries: [LibraryRecord],
+        allowedLibraryIDs: Set<UUID>? = nil
+    ) throws -> [SearchResult] {
+        let scoped = Self.connectedLibraryIDs(from: libraries, allowedLibraryIDs: allowedLibraryIDs)
+        return try backlinks(libraryID: libraryID, relativePath: relativePath, allowedLibraryIDs: scoped)
+    }
+
+    public func indexedRevision(libraryID: UUID, relativePath: String) throws -> String? {
+        var found: String?
+        try database.run(
+            "SELECT revision FROM documents WHERE library = ? AND path = ? LIMIT 1",
+            [libraryID.uuidString, relativePath]
+        ) { statement in
+            found = SearchDatabase.text(statement, 0)
+        }
+        return found
+    }
+
+    public func indexedRevisions(for libraryID: UUID) throws -> [String: String] {
+        var revisions: [String: String] = [:]
+        try database.run(
+            "SELECT path, revision FROM documents WHERE library = ?",
+            [libraryID.uuidString]
+        ) { statement in
+            let path = SearchDatabase.text(statement, 0)
+            let revision = SearchDatabase.text(statement, 1)
+            revisions[path] = revision
+        }
+        return revisions
+    }
+
+    public func indexedLibraryIDs() throws -> Set<UUID> {
+        var ids = Set<UUID>()
+        try database.run("SELECT DISTINCT library FROM documents") { statement in
+            if let uuid = UUID(uuidString: SearchDatabase.text(statement, 0)) {
+                ids.insert(uuid)
+            }
+        }
+        return ids
+    }
+
+    public func documentCount(for libraryID: UUID? = nil) throws -> Int {
+        var count: Int64 = 0
+        if let libraryID {
+            try database.run(
+                "SELECT COUNT(*) FROM documents WHERE library = ?",
+                [libraryID.uuidString]
+            ) { statement in
+                count = SearchDatabase.int64(statement, 0)
+            }
+        } else {
+            try database.run("SELECT COUNT(*) FROM documents") { statement in
+                count = SearchDatabase.int64(statement, 0)
+            }
+        }
+        return Int(count)
+    }
+
+    /// Verifies both SQLite B-tree integrity and FTS5 index consistency.
+    public func integrityCheck() throws -> Bool {
+        var quickCheckOK = true
+        var rowCount = 0
+        try database.run("PRAGMA quick_check") { statement in
+            rowCount += 1
+            if SearchDatabase.text(statement, 0).lowercased() != "ok" {
+                quickCheckOK = false
+            }
+        }
+        guard quickCheckOK, rowCount > 0 else { return false }
+
+        do {
+            try database.run("INSERT INTO content_fts(content_fts) VALUES('integrity-check')")
+            return true
+        } catch let error as SearchDatabaseError where error.isCorruption {
+            return false
+        }
+    }
+
+    // MARK: - Internal Helpers for Synchronizer
+
+    func applyIncrementalBatch(
+        libraryID: UUID,
+        deletions: [String],
+        upserts: [SearchRecord]
+    ) throws {
+        guard !deletions.isEmpty || !upserts.isEmpty else { return }
+        try database.transaction {
+            for relativePath in deletions {
+                try erase(libraryID, relativePath)
+            }
+            for record in upserts {
+                try replace(record)
+            }
+        }
+    }
+
+    // MARK: - Private SQL Operations
+
+    private func erase(_ libraryID: UUID, _ path: String) throws {
+        try database.run(
+            "DELETE FROM documents WHERE library = ? AND path = ?",
+            [libraryID.uuidString, path]
+        )
+    }
+
+    private func replace(_ record: SearchRecord) throws {
+        try erase(record.libraryID, record.relativePath)
+        try database.run(
+            "INSERT INTO documents(library, path, revision, title) VALUES (?, ?, ?, ?)",
+            [record.libraryID.uuidString, record.relativePath, record.revision, record.title]
+        )
+        let rowID = database.lastID
+        try database.run(
+            "INSERT INTO content_fts(rowid, title, headings, body) VALUES (?, ?, ?, ?)",
+            bindings: [
+                .int64(rowID),
+                .text(record.title),
+                .text(record.headings.joined(separator: "\n")),
+                .text(record.body)
+            ]
+        )
+        for target in record.outboundLinks {
+            try database.run(
+                "INSERT INTO links(source, target) VALUES (?, ?) ON CONFLICT DO NOTHING",
+                bindings: [.int64(rowID), .text(target)]
+            )
+        }
+    }
+
+    private func results(_ sql: String, bindings: [SQLiteBinding]) throws -> [SearchResult] {
+        var matches: [SearchResult] = []
+        try database.run(sql, bindings: bindings) { statement in
+            guard let library = UUID(uuidString: SearchDatabase.text(statement, 0)) else { return }
+            matches.append(
+                SearchResult(
+                    libraryID: library,
+                    relativePath: SearchDatabase.text(statement, 1),
+                    revision: SearchDatabase.text(statement, 2),
+                    title: SearchDatabase.text(statement, 3)
+                )
+            )
+        }
+        return matches
+    }
+
+    // MARK: - Open & Recovery
+
+    private static func openAndInitializeDatabase(at databaseURL: URL) throws -> (SearchDatabase, Bool) {
+        let existedBeforeOpen = SearchDatabase.isRegularFile(at: databaseURL)
+        do {
+            let db = try openAndPrepareSchema(at: databaseURL, verifyExisting: existedBeforeOpen)
+            return (db, false)
+        } catch let error as SearchDatabaseError where error.isCorruption && SearchDatabase.isRegularFile(at: databaseURL) {
+            try SearchDatabase.removeDatabaseFiles(at: databaseURL)
+            let fresh = try openAndPrepareSchema(at: databaseURL, verifyExisting: false)
+            return (fresh, true)
+        }
+    }
+
+    private static func openAndPrepareSchema(at databaseURL: URL, verifyExisting: Bool) throws -> SearchDatabase {
+        let db = try SearchDatabase(url: databaseURL)
+        try db.run("PRAGMA foreign_keys = ON")
+
+        if verifyExisting {
+            var checkResult: String?
+            try db.run("PRAGMA quick_check(1)") { statement in
+                if checkResult == nil {
+                    checkResult = SearchDatabase.text(statement, 0)
+                }
+            }
+            if let checkResult, checkResult.lowercased() != "ok" {
+                throw SearchDatabaseError(
+                    code: SQLITE_CORRUPT,
+                    message: "SQLite quick_check failed: \(checkResult)"
+                )
+            }
+        }
+
+        try db.transaction {
+            try db.run(
+                """
+                CREATE TABLE IF NOT EXISTS documents (
+                    id INTEGER PRIMARY KEY, library TEXT NOT NULL, path TEXT NOT NULL,
+                    revision TEXT NOT NULL, title TEXT NOT NULL, UNIQUE(library, path)
+                )
+                """
+            )
+            try db.run("CREATE VIRTUAL TABLE IF NOT EXISTS content_fts USING fts5(title, headings, body)")
+            try db.run(
+                """
+                CREATE TRIGGER IF NOT EXISTS remove_content AFTER DELETE ON documents BEGIN
+                    DELETE FROM content_fts WHERE rowid = old.id;
+                END
+                """
+            )
+            try db.run(
+                """
+                CREATE TABLE IF NOT EXISTS links (
+                    source INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+                    target TEXT NOT NULL, PRIMARY KEY(source, target)
+                ) WITHOUT ROWID
+                """
+            )
+            try db.run("CREATE INDEX IF NOT EXISTS links_by_target ON links(target)")
+        }
+        return db
+    }
+}
