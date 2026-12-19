@@ -955,14 +955,21 @@ final class AppStoreMCPReviewTests: XCTestCase {
         try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
 
         _ = try writeUTF8("# Existing\n", to: "existing.md", in: libRoot)
-        let packageDocText = "# Inside Package\n\nSkipped by LibrarySnapshotScanner.\n"
+        let packageDocText = "# Inside Package\n\nRejected by MCP package descendant policy.\n"
         _ = try writeUTF8(packageDocText, to: "Bundle.rtfd/notes.md", in: libRoot)
+        let undiscoverableText = "# Undiscoverable By Controlled Scanner\n\nValid non-package file.\n"
+        _ = try writeUTF8(undiscoverableText, to: "undiscoverable.md", in: libRoot)
 
         let library = LibraryRecord(displayName: "Workspace", rootPath: libRoot.path)
         let scanCounter = AtomicScanCounter()
-        let scanner = LibrarySnapshotScanner(beforeOpenRootForTesting: {
-            scanCounter.increment()
-        })
+        let scanner = LibrarySnapshotScanner(
+            beforeOpenRootForTesting: {
+                scanCounter.increment()
+            },
+            filterDiscoveredItemsForTesting: { items in
+                items.filter { $0.relativePath != "undiscoverable.md" }
+            }
+        )
         let monitor = LibraryChangeMonitor(scanner: scanner)
 
         let persistence = PersistenceStore(fileURL: appSupport.appendingPathComponent("state.json"))
@@ -982,15 +989,57 @@ final class AppStoreMCPReviewTests: XCTestCase {
         XCTAssertTrue(baselined)
 
         let scansAfterBaseline = scanCounter.value
-
-        // Submit a request for a matching regular file inside a macOS package (.rtfd) that
-        // `validateOnDisk` accepts as `.matchesCurrentDisk` but `LibrarySnapshotScanner` skips.
         let externalQueue = MCPReviewQueue(stateURL: persistence.fileURL)
+
+        // 1. Package descendant paths are rejected by on-disk policy (`validateOnDisk` returns `.stale`)
+        //    and must be discarded with ZERO catch-up rescans.
+        let packageRevision = sha256(packageDocText)
+        let packageRequest = MCPReviewRequest(
+            libraryID: library.id,
+            path: "Bundle.rtfd/notes.md",
+            revision: packageRevision
+        )
+        XCTAssertEqual(
+            MCPReviewQueue.validateOnDisk(packageRequest, in: library),
+            .stale(currentDiskRevision: nil),
+            "Package descendant paths must remain rejected by on-disk path policy."
+        )
         XCTAssertTrue(
             try externalQueue.submit(
                 library: library,
                 path: "Bundle.rtfd/notes.md",
-                revision: sha256(packageDocText)
+                revision: packageRevision
+            )
+        )
+
+        await store.drainMCPReviewQueue()
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(
+            scanCounter.value,
+            scansAfterBaseline,
+            "Rejected package descendant paths must trigger zero catch-up rescans."
+        )
+        XCTAssertNil(store.mcpRescanTasks[library.id])
+        XCTAssertTrue(try externalQueue.pendingRequests(forLibraryID: library.id).isEmpty)
+        XCTAssertTrue(store.reviewInboxEntries.isEmpty)
+
+        // 2. A valid non-package file matching on disk that the controlled scanner omits from
+        //    snapshots triggers at most one bounded catch-up rescan for its request ID.
+        let undiscoverableRevision = sha256(undiscoverableText)
+        let undiscoverableRequest = MCPReviewRequest(
+            libraryID: library.id,
+            path: "undiscoverable.md",
+            revision: undiscoverableRevision
+        )
+        XCTAssertEqual(
+            MCPReviewQueue.validateOnDisk(undiscoverableRequest, in: library),
+            .matchesCurrentDisk
+        )
+        XCTAssertTrue(
+            try externalQueue.submit(
+                library: library,
+                path: "undiscoverable.md",
+                revision: undiscoverableRevision
             )
         )
 
@@ -1007,7 +1056,11 @@ final class AppStoreMCPReviewTests: XCTestCase {
         XCTAssertEqual(
             scansAfterFirstCatchUp,
             scansAfterBaseline + 1,
-            "An undiscoverable file must trigger at most one catch-up rescan for its request ID."
+            "An undiscoverable matching file must trigger at most one catch-up rescan for its request ID."
+        )
+        XCTAssertEqual(
+            try externalQueue.pendingRequests(forLibraryID: library.id).map(\.path),
+            ["undiscoverable.md"]
         )
 
         // Subsequent drains for the same pending request ID must trigger ZERO additional rescans.
@@ -1020,7 +1073,8 @@ final class AppStoreMCPReviewTests: XCTestCase {
             "Repeated drains must not trigger additional rescans once the per-request bound is exhausted."
         )
 
-        // A distinct new request ID for a discoverable file in the same library still gets its catch-up rescan and applies.
+        // 3. A distinct new request ID for a discoverable file in the same library still gets
+        //    its catch-up rescan and applies cleanly.
         let freshText = "# Fresh Discoverable\n"
         _ = try writeUTF8(freshText, to: "fresh.md", in: libRoot)
         let freshID = DocumentID(libraryID: library.id, relativePath: "fresh.md")
@@ -1031,7 +1085,15 @@ final class AppStoreMCPReviewTests: XCTestCase {
             guard let state = await reviewStore.documentState(for: freshID) else { return false }
             return state.isCurrentRevisionReviewRequested && state.status == .unread
         }
-        XCTAssertTrue(freshApplied, "A different request ID in the same library must still be allowed to trigger catch-up rescan.")
+        XCTAssertTrue(
+            freshApplied,
+            "A different request ID in the same library must still be allowed to trigger catch-up rescan."
+        )
+        XCTAssertGreaterThanOrEqual(scanCounter.value, scansAfterFirstCatchUp + 1)
+        XCTAssertEqual(
+            try externalQueue.pendingRequests(forLibraryID: library.id).map(\.path),
+            ["undiscoverable.md"]
+        )
     }
 }
 
