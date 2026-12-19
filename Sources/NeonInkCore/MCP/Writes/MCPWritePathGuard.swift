@@ -19,12 +19,20 @@ struct OpenedRootDirectory {
     }
 }
 
+struct CreatedDirectoryRecord: Sendable {
+    let parentRelativePath: String
+    let parentIdentity: FilesystemIdentity
+    let name: String
+    let createdIdentity: FilesystemIdentity
+}
+
 struct OpenedParentDirectory {
     let fd: Int32
     let ownsFD: Bool
+    let identity: FilesystemIdentity
     /// Directories created during create-mode traversal (parent-to-child order),
-    /// kept so they can be removed if the write fails before commit.
-    let createdRelativeDirectories: [String]
+    /// paired with exact `(dev, ino)` identities so failure cleanup can never remove a swapped directory.
+    let createdDirectories: [CreatedDirectoryRecord]
 
     func close() {
         if ownsFD {
@@ -225,6 +233,30 @@ enum MCPWritePathGuard {
         return reopened
     }
 
+    static func directoryIdentity(of fd: Int32) -> FilesystemIdentity? {
+        var st = stat()
+        guard Darwin.fstat(fd, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFDIR else {
+            return nil
+        }
+        return FilesystemIdentity(
+            systemNumber: UInt64(bitPattern: Int64(st.st_dev)),
+            fileNumber: UInt64(st.st_ino)
+        )
+    }
+
+    static func regularFileIdentity(of fd: Int32) -> FilesystemIdentity? {
+        var st = stat()
+        guard Darwin.fstat(fd, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG else {
+            return nil
+        }
+        return FilesystemIdentity(
+            systemNumber: UInt64(bitPattern: Int64(st.st_dev)),
+            fileNumber: UInt64(st.st_ino)
+        )
+    }
+
     /// Walks directory components from `rootFD` strictly with `O_NOFOLLOW | O_DIRECTORY`.
     /// - When `createMissing == false`:
     ///   - If `stopOnMissingForPreview == true`, returns `nil` as soon as a missing intermediate directory is hit
@@ -238,35 +270,42 @@ enum MCPWritePathGuard {
         createMissing: Bool,
         stopOnMissingForPreview: Bool
     ) throws -> OpenedParentDirectory? {
+        guard let rootIdentity = directoryIdentity(of: rootFD) else {
+            throw MCPWriteError.ioFailure(operation: "fstat", errno: errno)
+        }
+
         guard !target.directoryComponents.isEmpty else {
-            return OpenedParentDirectory(fd: rootFD, ownsFD: false, createdRelativeDirectories: [])
+            return OpenedParentDirectory(
+                fd: rootFD,
+                ownsFD: false,
+                identity: rootIdentity,
+                createdDirectories: []
+            )
         }
 
         var currentFD = rootFD
+        var currentIdentity = rootIdentity
         var ownsCurrentFD = false
-        var createdDirectories: [String] = []
-        var prefix = ""
+        var createdDirectories: [CreatedDirectoryRecord] = []
+        var parentPrefix = ""
 
         func cleanupOnFailure() {
             if ownsCurrentFD {
                 _ = Darwin.close(currentFD)
             }
             if !createdDirectories.isEmpty {
-                removeEmptyCreatedDirectories(rootFD: rootFD, relativeDirectories: createdDirectories)
+                safelyRemoveCreatedDirectories(rootFD: rootFD, records: createdDirectories)
             }
         }
 
         for dirComponent in target.directoryComponents {
-            prefix = prefix.isEmpty ? dirComponent : "\(prefix)/\(dirComponent)"
             let nextFD = Darwin.openat(
                 currentFD,
                 dirComponent,
                 O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
             )
             if nextFD >= 0 {
-                var st = stat()
-                guard Darwin.fstat(nextFD, &st) == 0,
-                      (st.st_mode & S_IFMT) == S_IFDIR else {
+                guard let nextIdentity = directoryIdentity(of: nextFD) else {
                     _ = Darwin.close(nextFD)
                     cleanupOnFailure()
                     throw MCPWriteError.invalidFileType(path: target.relativePath)
@@ -275,7 +314,9 @@ enum MCPWritePathGuard {
                     _ = Darwin.close(currentFD)
                 }
                 currentFD = nextFD
+                currentIdentity = nextIdentity
                 ownsCurrentFD = true
+                parentPrefix = parentPrefix.isEmpty ? dirComponent : "\(parentPrefix)/\(dirComponent)"
                 continue
             }
 
@@ -310,9 +351,8 @@ enum MCPWritePathGuard {
                 // Create missing directory safely relative to currentFD, then open with O_NOFOLLOW.
                 let mkdirResult = Darwin.mkdirat(currentFD, dirComponent, 0o755)
                 let mkdirErr = mkdirResult == 0 ? 0 : errno
-                if mkdirResult == 0 {
-                    createdDirectories.append(prefix)
-                } else if mkdirErr != EEXIST {
+                let createdByUs = (mkdirResult == 0)
+                if !createdByUs && mkdirErr != EEXIST {
                     cleanupOnFailure()
                     throw MCPWriteError.ioFailure(operation: "mkdirat", errno: mkdirErr)
                 }
@@ -339,11 +379,30 @@ enum MCPWritePathGuard {
                     throw MCPWriteError.ioFailure(operation: "openat", errno: retryErr)
                 }
 
+                guard let createdIdentity = directoryIdentity(of: openedCreatedFD) else {
+                    _ = Darwin.close(openedCreatedFD)
+                    cleanupOnFailure()
+                    throw MCPWriteError.invalidFileType(path: target.relativePath)
+                }
+
+                if createdByUs {
+                    createdDirectories.append(
+                        CreatedDirectoryRecord(
+                            parentRelativePath: parentPrefix,
+                            parentIdentity: currentIdentity,
+                            name: dirComponent,
+                            createdIdentity: createdIdentity
+                        )
+                    )
+                }
+
                 if ownsCurrentFD {
                     _ = Darwin.close(currentFD)
                 }
                 currentFD = openedCreatedFD
+                currentIdentity = createdIdentity
                 ownsCurrentFD = true
+                parentPrefix = parentPrefix.isEmpty ? dirComponent : "\(parentPrefix)/\(dirComponent)"
                 continue
             }
 
@@ -354,36 +413,86 @@ enum MCPWritePathGuard {
         return OpenedParentDirectory(
             fd: currentFD,
             ownsFD: ownsCurrentFD,
-            createdRelativeDirectories: createdDirectories
+            identity: currentIdentity,
+            createdDirectories: createdDirectories
         )
     }
 
+    /// Safely unlinks a staged temp file from its pinned staging directory FD only if the leaf
+    /// is still a regular file matching `expectedIdentity` (never follows symlinks or touches swapped paths).
+    static func safelyUnlinkTempFile(
+        in parentFD: Int32,
+        name: String,
+        expectedIdentity: FilesystemIdentity
+    ) {
+        var st = stat()
+        guard Darwin.fstatat(parentFD, name, &st, AT_SYMLINK_NOFOLLOW) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG else {
+            return
+        }
+        let observed = FilesystemIdentity(
+            systemNumber: UInt64(bitPattern: Int64(st.st_dev)),
+            fileNumber: UInt64(st.st_ino)
+        )
+        guard observed == expectedIdentity else {
+            return
+        }
+        _ = Darwin.unlinkat(parentFD, name, 0)
+    }
+
     /// Best-effort cleanup of empty directories created during a failed create-mode write.
-    static func removeEmptyCreatedDirectories(rootFD: Int32, relativeDirectories: [String]) {
-        for relativeDir in relativeDirectories.reversed() {
-            let parts = relativeDir.split(separator: "/").map(String.init)
-            guard let leaf = parts.last else { continue }
+    /// Verifies every parent and target directory `(dev, ino)` with `O_NOFOLLOW` before `unlinkat(..., AT_REMOVEDIR)`
+    /// so a concurrent directory swap can never cause us to remove a user or swapped directory.
+    static func safelyRemoveCreatedDirectories(rootFD: Int32, records: [CreatedDirectoryRecord]) {
+        for record in records.reversed() {
             var currentFD = rootFD
             var ownsFD = false
-            var failed = false
-            for comp in parts.dropLast() {
-                let nextFD = Darwin.openat(currentFD, comp, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            var walkFailed = false
+
+            if !record.parentRelativePath.isEmpty {
+                let parts = record.parentRelativePath.split(separator: "/").map(String.init)
+                for comp in parts {
+                    let nextFD = Darwin.openat(currentFD, comp, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+                    if ownsFD {
+                        _ = Darwin.close(currentFD)
+                    }
+                    if nextFD < 0 {
+                        walkFailed = true
+                        break
+                    }
+                    currentFD = nextFD
+                    ownsFD = true
+                }
+            }
+
+            if walkFailed {
+                continue
+            }
+            defer {
                 if ownsFD {
                     _ = Darwin.close(currentFD)
                 }
-                if nextFD < 0 {
-                    failed = true
-                    break
-                }
-                currentFD = nextFD
-                ownsFD = true
             }
-            if !failed {
-                _ = Darwin.unlinkat(currentFD, leaf, AT_REMOVEDIR)
-                if ownsFD {
-                    _ = Darwin.close(currentFD)
-                }
+
+            guard let observedParentIdentity = directoryIdentity(of: currentFD),
+                  observedParentIdentity == record.parentIdentity else {
+                continue
             }
+
+            var st = stat()
+            guard Darwin.fstatat(currentFD, record.name, &st, AT_SYMLINK_NOFOLLOW) == 0,
+                  (st.st_mode & S_IFMT) == S_IFDIR else {
+                continue
+            }
+            let observedTargetIdentity = FilesystemIdentity(
+                systemNumber: UInt64(bitPattern: Int64(st.st_dev)),
+                fileNumber: UInt64(st.st_ino)
+            )
+            guard observedTargetIdentity == record.createdIdentity else {
+                continue
+            }
+
+            _ = Darwin.unlinkat(currentFD, record.name, AT_REMOVEDIR)
         }
     }
 

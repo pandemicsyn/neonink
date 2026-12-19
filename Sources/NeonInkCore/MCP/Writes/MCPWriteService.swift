@@ -17,6 +17,21 @@ struct MCPWriteHooks: Sendable {
 /// - `expectedRevision != nil`, `sectionID != nil`: Markdown section replacement including heading,
 ///   preserving all untouched bytes verbatim and preserving line endings.
 /// - `expectedRevision != nil`, `sectionID == nil`: complete HTML document replacement only.
+///
+/// Concurrency and residual-race model:
+/// - Cooperating writers sharing the same outside-library lock directory (`stateURL`) are strictly
+///   serialized via an in-process mutex + kernel BSD exclusive lock (`O_EXLOCK`, interoperable with `flock(2)`).
+/// - Slow temporary file staging, `fsync`, and `close` complete *before* final pre-commit reauthorization,
+///   fresh `O_NOFOLLOW` root/parent identity and exclusion verification, and target byte revalidation so
+///   the final check runs as close to the atomic rename syscall as possible.
+/// - For non-cooperating external writers (e.g. another editor saving directly to disk without acquiring
+///   Neon Ink's lock):
+///   - Create mode (`expectedRevision == nil`) uses atomic no-clobber `renameatx_np(..., RENAME_EXCL)`
+///     (with `linkat` fallback), preventing clobbering at the kernel level.
+///   - Edit mode (`expectedRevision != nil`) has an unavoidable, narrow POSIX residual TOCTOU window
+///     between the final post-staging byte revalidation and `renameat` because POSIX/macOS has no
+///     content-hash compare-and-swap rename. Performing staging and `fsync` before final revalidation
+///     keeps this residual window minimal (as noted in `docs/architecture.md`).
 public enum MCPWriteService {
     private static let maxSectionIDBytes = 1024
 
@@ -175,19 +190,77 @@ public enum MCPWriteService {
             resolveSection: resolveSection
         )
 
+        // 7. Walk to the staging parent directory and stage + fsync + close the temp file BEFORE
+        // final reauthorization and byte revalidation so slow staging I/O cannot widen the commit race.
+        let isCreate = (operation == .create)
+        let isNoOpEdit = (!isCreate && prepared.priorBytes == prepared.proposedBytes)
+
+        guard let stagingParentDir = try MCPWritePathGuard.walkToParentDirectory(
+            rootFD: initialRoot.fd,
+            target: target,
+            createMissing: isCreate,
+            stopOnMissingForPreview: false
+        ) else {
+            throw MCPWriteError.fileNotFound(path: target.relativePath)
+        }
+
+        var committed = false
+        var directorySwapDetected = false
+        var stagedTemp: StagedTempFile?
+
+        defer {
+            if !committed, let stagedTemp {
+                // Always unlink our staged temp file from the pinned staging directory FD after
+                // confirming its exact (dev, ino) regular-file identity — safe even after directory swaps.
+                MCPWritePathGuard.safelyUnlinkTempFile(
+                    in: stagingParentDir.fd,
+                    name: stagedTemp.name,
+                    expectedIdentity: stagedTemp.identity
+                )
+            }
+            stagingParentDir.close()
+            if !committed && !directorySwapDetected && !stagingParentDir.createdDirectories.isEmpty {
+                // Only remove empty directories we created when no directory/root swap occurred,
+                // verifying every parent and target (dev, ino) with O_NOFOLLOW before rmdir.
+                MCPWritePathGuard.safelyRemoveCreatedDirectories(
+                    rootFD: initialRoot.fd,
+                    records: stagingParentDir.createdDirectories
+                )
+            }
+        }
+
+        if !isNoOpEdit {
+            stagedTemp = try stageTempFile(
+                parentFD: stagingParentDir.fd,
+                bytes: prepared.proposedBytes,
+                isCreate: isCreate,
+                preserveMode: isCreate ? nil : prepared.existingMode,
+                hooks: hooks
+            )
+        }
+
+        // 8. Final pre-rename gate AFTER staging, fsync, and close:
+        // reauthorize, recheck root & parent identities/exclusions along a fresh O_NOFOLLOW walk,
+        // and revalidate expected bytes as close to final rename as possible.
         try hooks.beforeCommitReauthorize?()
 
-        // 7. Reauthorize and verify root identity & exclusions immediately before commit.
         let commitAuthorizedLibrary = try reauthorize()
         guard commitAuthorizedLibrary.id == library.id else {
+            directorySwapDetected = true
             throw MCPWriteError.rootIdentityChanged(libraryID: library.id)
         }
 
-        let commitRoot = try MCPWritePathGuard.reopenAndVerifyRoot(
-            for: commitAuthorizedLibrary,
-            expectedCanonicalRoot: initialRoot.canonicalRootURL,
-            expectedIdentity: initialRoot.identity
-        )
+        let commitRoot: OpenedRootDirectory
+        do {
+            commitRoot = try MCPWritePathGuard.reopenAndVerifyRoot(
+                for: commitAuthorizedLibrary,
+                expectedCanonicalRoot: initialRoot.canonicalRootURL,
+                expectedIdentity: initialRoot.identity
+            )
+        } catch {
+            directorySwapDetected = true
+            throw error
+        }
         defer { commitRoot.close() }
 
         let commitCaseInsensitive = MCPWritePathGuard.isRootCaseInsensitive(rootFD: commitRoot.fd)
@@ -198,39 +271,41 @@ public enum MCPWriteService {
             caseInsensitive: commitCaseInsensitive
         )
 
-        // 8. Walk from freshly verified root with O_NOFOLLOW and revalidate current bytes on disk.
-        let isCreate = (operation == .create)
-        guard let parentDir = try MCPWritePathGuard.walkToParentDirectory(
-            rootFD: commitRoot.fd,
-            target: target,
-            createMissing: isCreate,
-            stopOnMissingForPreview: false
-        ) else {
-            throw MCPWriteError.fileNotFound(path: target.relativePath)
-        }
-        var committed = false
-        defer {
-            parentDir.close()
-            if !committed && !parentDir.createdRelativeDirectories.isEmpty {
-                MCPWritePathGuard.removeEmptyCreatedDirectories(
-                    rootFD: commitRoot.fd,
-                    relativeDirectories: parentDir.createdRelativeDirectories
-                )
+        let verifiedParentDir: OpenedParentDirectory
+        do {
+            guard let walked = try MCPWritePathGuard.walkToParentDirectory(
+                rootFD: commitRoot.fd,
+                target: target,
+                createMissing: false,
+                stopOnMissingForPreview: false
+            ) else {
+                directorySwapDetected = true
+                throw MCPWriteError.fileNotFound(path: target.relativePath)
             }
+            verifiedParentDir = walked
+        } catch {
+            directorySwapDetected = true
+            throw error
+        }
+        defer { verifiedParentDir.close() }
+
+        guard verifiedParentDir.identity == stagingParentDir.identity else {
+            directorySwapDetected = true
+            throw MCPWriteError.ioFailure(operation: "parent_identity", errno: ESTALE)
         }
 
-        let targetMode: mode_t
+        // Revalidate target state/bytes in the freshly verified parent directory immediately before rename.
         if isCreate {
             switch try MCPWritePathGuard.inspectLeaf(
-                in: parentDir.fd,
+                in: verifiedParentDir.fd,
                 fileName: target.fileName,
                 relativePath: target.relativePath
             ) {
             case .missing:
-                targetMode = 0o644
+                break
             case .regularFile:
                 let freshRevision = try MCPWritePathGuard.streamRevisionOfRegularFile(
-                    in: parentDir.fd,
+                    in: verifiedParentDir.fd,
                     fileName: target.fileName,
                     relativePath: target.relativePath
                 )
@@ -245,8 +320,8 @@ public enum MCPWriteService {
                 )
             }
         } else {
-            let (revalidatedBytes, mode) = try MCPWritePathGuard.readRegularFileBounded(
-                in: parentDir.fd,
+            let (revalidatedBytes, _) = try MCPWritePathGuard.readRegularFileBounded(
+                in: verifiedParentDir.fd,
                 fileName: target.fileName,
                 relativePath: target.relativePath,
                 maxBytes: limits.maxFileBytes
@@ -264,7 +339,7 @@ public enum MCPWriteService {
                 )
             }
 
-            if revalidatedBytes == prepared.proposedBytes {
+            if isNoOpEdit {
                 committed = true
                 return MCPWriteResult(
                     libraryID: library.id,
@@ -279,19 +354,29 @@ public enum MCPWriteService {
                     diff: prepared.diff
                 )
             }
-            targetMode = mode
         }
 
-        // 9. Stage temp file in parentFD, fsync, and atomically commit.
-        try stageAndCommit(
+        // 9. Immediately commit staged temp file atomically into verifiedParentDir.fd.
+        guard let tempToCommit = stagedTemp else {
+            throw MCPWriteError.ioFailure(operation: "stage_missing", errno: EIO)
+        }
+
+        let committedViaLink = try commitStagedFile(
             libraryID: library.id,
-            parentFD: parentDir.fd,
+            parentFD: verifiedParentDir.fd,
+            tempName: tempToCommit.name,
             target: target,
-            bytes: prepared.proposedBytes,
             isCreate: isCreate,
-            preserveMode: isCreate ? nil : targetMode,
             hooks: hooks
         )
+        if committedViaLink {
+            // Linkat fallback succeeded: target entry exists; unlink temp name cleanly now.
+            MCPWritePathGuard.safelyUnlinkTempFile(
+                in: stagingParentDir.fd,
+                name: tempToCommit.name,
+                expectedIdentity: tempToCommit.identity
+            )
+        }
         committed = true
 
         return MCPWriteResult(
@@ -358,9 +443,15 @@ public enum MCPWriteService {
 
     private struct PreparedWrite {
         let priorBytes: Data?
+        let existingMode: mode_t?
         let proposedBytes: Data
         let newRevision: String
         let diff: MCPWriteDiff
+    }
+
+    private struct StagedTempFile {
+        let name: String
+        let identity: FilesystemIdentity
     }
 
     private static func runPreview(
@@ -459,6 +550,7 @@ public enum MCPWriteService {
             )
             return PreparedWrite(
                 priorBytes: nil,
+                existingMode: nil,
                 proposedBytes: proposedBytes,
                 newRevision: newRevision,
                 diff: diff
@@ -475,7 +567,7 @@ public enum MCPWriteService {
             }
             defer { parentDir.close() }
 
-            let (existingData, _) = try MCPWritePathGuard.readRegularFileBounded(
+            let (existingData, existingMode) = try MCPWritePathGuard.readRegularFileBounded(
                 in: parentDir.fd,
                 fileName: target.fileName,
                 relativePath: target.relativePath,
@@ -533,6 +625,7 @@ public enum MCPWriteService {
             )
             return PreparedWrite(
                 priorBytes: existingData,
+                existingMode: existingMode,
                 proposedBytes: proposedBytes,
                 newRevision: newRevision,
                 diff: diff
@@ -542,15 +635,13 @@ public enum MCPWriteService {
 
     // MARK: - Safe Atomic Staging & Commit
 
-    private static func stageAndCommit(
-        libraryID: UUID,
+    private static func stageTempFile(
         parentFD: Int32,
-        target: ValidatedWriteTarget,
         bytes: Data,
         isCreate: Bool,
         preserveMode: mode_t?,
         hooks: MCPWriteHooks
-    ) throws {
+    ) throws -> StagedTempFile {
         let tempName = ".neonink-tmp-\(UUID().uuidString.lowercased())"
         let openMode: mode_t = isCreate ? 0o644 : 0o600
         let tempFD = Darwin.openat(
@@ -564,15 +655,29 @@ public enum MCPWriteService {
         }
 
         var fdOpen = true
-        var tempExists = true
+        var stagedIdentity: FilesystemIdentity?
+        var succeeded = false
         defer {
             if fdOpen {
                 _ = Darwin.close(tempFD)
             }
-            if tempExists {
-                _ = Darwin.unlinkat(parentFD, tempName, 0)
+            if !succeeded {
+                if let stagedIdentity {
+                    MCPWritePathGuard.safelyUnlinkTempFile(
+                        in: parentFD,
+                        name: tempName,
+                        expectedIdentity: stagedIdentity
+                    )
+                } else {
+                    _ = Darwin.unlinkat(parentFD, tempName, 0)
+                }
             }
         }
+
+        guard let identity = MCPWritePathGuard.regularFileIdentity(of: tempFD) else {
+            throw MCPWriteError.ioFailure(operation: "temp_fstat", errno: errno)
+        }
+        stagedIdentity = identity
 
         if let preserveMode {
             // Preserve the original file's POSIX permissions regardless of process umask.
@@ -582,14 +687,14 @@ public enum MCPWriteService {
         try writeAll(bytes, to: tempFD)
         try hooks.afterTempFileWriteBeforeSync?()
 
-        // Flush staged file contents before renaming into place.
+        // Flush staged file contents before closing and before final pre-rename checks.
         while Darwin.fsync(tempFD) != 0 {
             let err = errno
             if err == EINTR { continue }
             throw MCPWriteError.ioFailure(operation: "fsync", errno: err)
         }
 
-        // Close before rename and check for delayed write errors (e.g., ENOSPC / EIO).
+        // Close before final reauthorization/revalidation/rename and check delayed write errors (ENOSPC/EIO).
         fdOpen = false
         while Darwin.close(tempFD) != 0 {
             let err = errno
@@ -597,6 +702,20 @@ public enum MCPWriteService {
             throw MCPWriteError.ioFailure(operation: "close", errno: err)
         }
 
+        succeeded = true
+        return StagedTempFile(name: tempName, identity: identity)
+    }
+
+    /// Commits a previously staged, fsynced, and closed temporary file atomically into `parentFD`.
+    /// Returns `true` if committed via `linkat` fallback (caller should unlink `tempName`), `false` if renamed.
+    private static func commitStagedFile(
+        libraryID: UUID,
+        parentFD: Int32,
+        tempName: String,
+        target: ValidatedWriteTarget,
+        isCreate: Bool,
+        hooks: MCPWriteHooks
+    ) throws -> Bool {
         try hooks.beforeAtomicRename?()
 
         if isCreate {
@@ -609,44 +728,42 @@ public enum MCPWriteService {
                 UInt32(RENAME_EXCL)
             )
             if renameResult == 0 {
-                tempExists = false
-            } else {
-                let err = errno
-                if err == ENOTSUP {
-                    // POSIX atomic no-clobber fallback: linkat fails with EEXIST if target appeared.
-                    if Darwin.linkat(parentFD, tempName, parentFD, target.fileName, 0) == 0 {
-                        // Target is now atomically linked; defer will unlink tempName.
-                        _ = Darwin.fsync(parentFD)
-                        return
-                    }
-                    let linkErr = errno
-                    if linkErr == EEXIST {
-                        throw try makeConcurrentCreateConflictError(
-                            libraryID: libraryID,
-                            parentFD: parentFD,
-                            target: target
-                        )
-                    }
-                    throw MCPWriteError.ioFailure(operation: "linkat", errno: linkErr)
-                } else if err == EEXIST {
+                _ = Darwin.fsync(parentFD)
+                return false
+            }
+
+            let err = errno
+            if err == ENOTSUP {
+                // POSIX atomic no-clobber fallback: linkat fails with EEXIST if target appeared.
+                if Darwin.linkat(parentFD, tempName, parentFD, target.fileName, 0) == 0 {
+                    _ = Darwin.fsync(parentFD)
+                    return true
+                }
+                let linkErr = errno
+                if linkErr == EEXIST {
                     throw try makeConcurrentCreateConflictError(
                         libraryID: libraryID,
                         parentFD: parentFD,
                         target: target
                     )
-                } else {
-                    throw MCPWriteError.ioFailure(operation: "rename", errno: err)
                 }
+                throw MCPWriteError.ioFailure(operation: "linkat", errno: linkErr)
+            } else if err == EEXIST {
+                throw try makeConcurrentCreateConflictError(
+                    libraryID: libraryID,
+                    parentFD: parentFD,
+                    target: target
+                )
+            } else {
+                throw MCPWriteError.ioFailure(operation: "rename", errno: err)
             }
         } else {
             if Darwin.renameat(parentFD, tempName, parentFD, target.fileName) != 0 {
                 throw MCPWriteError.ioFailure(operation: "rename", errno: errno)
             }
-            tempExists = false
+            _ = Darwin.fsync(parentFD)
+            return false
         }
-
-        // Best-effort directory fsync to persist the rename entry.
-        _ = Darwin.fsync(parentFD)
     }
 
     private static func makeConcurrentCreateConflictError(

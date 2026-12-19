@@ -160,6 +160,279 @@ final class MCPWriteConcurrencyAndFailureTests: XCTestCase {
         XCTAssertEqual(try allEntries(in: libraryRoot), ["plan.md"])
     }
 
+    func testExternalEditDuringStagingCaughtAfterFsyncAndCleansTempFile() throws {
+        let lib = library!
+        let initial = "# Plan\n\n## Rollback\nInitial rollback.\n"
+        let externalDuringStaging = "# Plan\n\n## Rollback\nHuman saved while temp file was being staged.\n"
+        let fileURL = try writeUTF8(initial, relativePath: "plan.md")
+        let initialRev = sha256(Data(initial.utf8))
+        let externalRev = sha256(Data(externalDuringStaging.utf8))
+        let observedTempFile = OSAllocatedUnfairLock(initialState: false)
+        let rootURL = libraryRoot!
+
+        let hooks = MCPWriteHooks(
+            afterTempFileWriteBeforeSync: {
+                // Verify temp staging file is actually on disk when the external edit arrives.
+                let entries = try FileManager.default.subpathsOfDirectory(atPath: rootURL.path)
+                if entries.contains(where: { $0.hasPrefix(".neonink-tmp-") }) {
+                    observedTempFile.withLock { $0 = true }
+                }
+                // External writer mutates target file during slow staging before fsync/close.
+                try Data(externalDuringStaging.utf8).write(to: fileURL, options: .atomic)
+            }
+        )
+
+        XCTAssertThrowsError(
+            try MCPWriteService.applyInternal(
+                library: lib,
+                path: "plan.md",
+                expectedRevision: initialRev,
+                content: "## Rollback\nAgent stale write.\n",
+                sectionID: "## Rollback",
+                preview: false,
+                stateURL: stateURL,
+                limits: .default,
+                hooks: hooks,
+                resolveSection: { data, id in Self.firstHeadingRange(in: data, heading: id) },
+                reauthorize: { lib }
+            )
+        ) { error in
+            guard case MCPWriteError.conflict(let conflict) = error else {
+                return XCTFail("Expected conflict, got \(error)")
+            }
+            XCTAssertEqual(conflict.reason, .changedBeforeCommit)
+            XCTAssertEqual(conflict.expectedRevision, initialRev)
+            XCTAssertEqual(conflict.currentRevision, externalRev)
+        }
+
+        XCTAssertTrue(observedTempFile.withLock { $0 }, "Expected staging file to exist during hook")
+        XCTAssertEqual(try String(contentsOf: fileURL, encoding: .utf8), externalDuringStaging)
+        XCTAssertEqual(try allEntries(in: libraryRoot), ["plan.md"])
+    }
+
+    func testExternalCreateDuringStagingCaughtBeforeRenameAndCleansTempFile() throws {
+        let lib = library!
+        let externalHTML = "<html><body>Created while agent staged</body></html>\n"
+        let externalRev = sha256(Data(externalHTML.utf8))
+        let targetURL = libraryRoot.appendingPathComponent("reports/bench.html")
+
+        let hooks = MCPWriteHooks(
+            afterTempFileWriteBeforeSync: {
+                try Data(externalHTML.utf8).write(to: targetURL, options: .atomic)
+            }
+        )
+
+        XCTAssertThrowsError(
+            try MCPWriteService.applyInternal(
+                library: lib,
+                path: "reports/bench.html",
+                expectedRevision: nil,
+                content: "<html><body>Agent create</body></html>\n",
+                sectionID: nil,
+                preview: false,
+                stateURL: stateURL,
+                limits: .default,
+                hooks: hooks,
+                resolveSection: { _, _ in 0..<0 },
+                reauthorize: { lib }
+            )
+        ) { error in
+            guard case MCPWriteError.conflict(let conflict) = error else {
+                return XCTFail("Expected conflict, got \(error)")
+            }
+            XCTAssertEqual(conflict.reason, .alreadyExists)
+            XCTAssertNil(conflict.expectedRevision)
+            XCTAssertEqual(conflict.currentRevision, externalRev)
+        }
+
+        XCTAssertEqual(try String(contentsOf: targetURL, encoding: .utf8), externalHTML)
+        XCTAssertEqual(try allEntries(in: libraryRoot), ["reports", "reports/bench.html"])
+    }
+
+    func testGrantRevokedDuringStagingAbortsAfterCloseAndCleansTempFile() throws {
+        let lib = library!
+        let original = "<html><body>Original Report</body></html>\n"
+        let fileURL = try writeUTF8(original, relativePath: "reports/status.html")
+        let rev = sha256(Data(original.utf8))
+        let revoked = OSAllocatedUnfairLock(initialState: false)
+        let authEvents = OSAllocatedUnfairLock<[String]>(initialState: [])
+
+        let hooks = MCPWriteHooks(
+            afterTempFileWriteBeforeSync: {
+                authEvents.withLock { $0.append("staged") }
+                // Grant revoked while temp file is being written/fsynced.
+                revoked.withLock { $0 = true }
+            }
+        )
+
+        XCTAssertThrowsError(
+            try MCPWriteService.applyInternal(
+                library: lib,
+                path: "reports/status.html",
+                expectedRevision: rev,
+                content: "<html><body>Unauthorized Update</body></html>\n",
+                sectionID: nil,
+                preview: false,
+                stateURL: stateURL,
+                limits: .default,
+                hooks: hooks,
+                resolveSection: { _, _ in 0..<0 },
+                reauthorize: {
+                    let isRevoked = revoked.withLock { $0 }
+                    authEvents.withLock { $0.append(isRevoked ? "reauth_revoked" : "reauth_ok") }
+                    if isRevoked {
+                        throw SimulatedError.grantRevoked
+                    }
+                    return lib
+                }
+            )
+        ) { error in
+            XCTAssertEqual(error as? SimulatedError, .grantRevoked)
+        }
+
+        // Proves final reauthorize ran AFTER staging completed and aborted before rename.
+        XCTAssertEqual(authEvents.withLock { $0 }, ["reauth_ok", "staged", "reauth_revoked"])
+        XCTAssertEqual(try String(contentsOf: fileURL, encoding: .utf8), original)
+        XCTAssertEqual(try allEntries(in: libraryRoot), ["reports", "reports/status.html"])
+    }
+
+    func testParentDirectorySwappedDuringEditStagingAbortsPreservesUserFileAndCleansOriginalTemp() throws {
+        let lib = library!
+        let original = "<html><body>Original In Moved Dir</body></html>\n"
+        let userFileInSwappedDir = "<html><body>Fresh User File In Replacement Dir</body></html>\n"
+        let originalFile = try writeUTF8(original, relativePath: "docs/report.html")
+        let rev = sha256(Data(original.utf8))
+
+        let docsDir = libraryRoot.appendingPathComponent("docs", isDirectory: true)
+        let movedDocsDir = libraryRoot.appendingPathComponent("docs-moved", isDirectory: true)
+
+        let hooks = MCPWriteHooks(
+            afterTempFileWriteBeforeSync: {
+                // Move original parent away and replace with a brand new directory containing a user file
+                // (even with identical bytes, parent identity check must still catch the directory swap!).
+                try FileManager.default.moveItem(at: docsDir, to: movedDocsDir)
+                try FileManager.default.createDirectory(at: docsDir, withIntermediateDirectories: true)
+                try Data(userFileInSwappedDir.utf8).write(
+                    to: docsDir.appendingPathComponent("report.html"),
+                    options: .atomic
+                )
+            }
+        )
+
+        XCTAssertThrowsError(
+            try MCPWriteService.applyInternal(
+                library: lib,
+                path: "docs/report.html",
+                expectedRevision: rev,
+                content: "<html><body>Stale Agent Write</body></html>\n",
+                sectionID: nil,
+                preview: false,
+                stateURL: stateURL,
+                limits: .default,
+                hooks: hooks,
+                resolveSection: { _, _ in 0..<0 },
+                reauthorize: { lib }
+            )
+        ) { error in
+            XCTAssertEqual(error as? MCPWriteError, .ioFailure(operation: "parent_identity", errno: ESTALE))
+        }
+
+        // Both the moved original file and the new user file in the swapped dir are preserved,
+        // and the staged temp file inside docs-moved was safely unlinked via the pinned staging FD!
+        XCTAssertEqual(
+            try String(contentsOf: movedDocsDir.appendingPathComponent("report.html"), encoding: .utf8),
+            original
+        )
+        XCTAssertEqual(try String(contentsOf: originalFile, encoding: .utf8), userFileInSwappedDir)
+        XCTAssertEqual(
+            try allEntries(in: libraryRoot),
+            ["docs", "docs-moved", "docs-moved/report.html", "docs/report.html"]
+        )
+    }
+
+    func testParentDirectorySwappedToSymlinkDuringStagingAbortsWithoutTouchingExternalTarget() throws {
+        let lib = library!
+        let original = "<html><body>Original</body></html>\n"
+        let externalFile = try writeUTF8("<html><body>Outside Secret</body></html>\n", relativePath: "report.html", in: alternateRoot)
+        _ = try writeUTF8(original, relativePath: "docs/report.html")
+        let rev = sha256(Data(original.utf8))
+
+        let docsDir = libraryRoot.appendingPathComponent("docs", isDirectory: true)
+        let movedDocsDir = libraryRoot.appendingPathComponent("docs-moved", isDirectory: true)
+        let altRoot = alternateRoot!
+
+        let hooks = MCPWriteHooks(
+            afterTempFileWriteBeforeSync: {
+                try FileManager.default.moveItem(at: docsDir, to: movedDocsDir)
+                try FileManager.default.createSymbolicLink(at: docsDir, withDestinationURL: altRoot)
+            }
+        )
+
+        XCTAssertThrowsError(
+            try MCPWriteService.applyInternal(
+                library: lib,
+                path: "docs/report.html",
+                expectedRevision: rev,
+                content: "<html><body>Injected</body></html>\n",
+                sectionID: nil,
+                preview: false,
+                stateURL: stateURL,
+                limits: .default,
+                hooks: hooks,
+                resolveSection: { _, _ in 0..<0 },
+                reauthorize: { lib }
+            )
+        ) { error in
+            XCTAssertEqual(error as? MCPWriteError, .symlinkNotAllowed(path: "docs/report.html"))
+        }
+
+        // External target untouched and staged temp file in docs-moved cleaned up!
+        XCTAssertEqual(try String(contentsOf: externalFile, encoding: .utf8), "<html><body>Outside Secret</body></html>\n")
+        XCTAssertEqual(
+            try allEntries(in: movedDocsDir),
+            ["report.html"]
+        )
+    }
+
+    func testParentDirectorySwappedDuringCreateStagingDoesNotRemoveSwappedEmptyDirectories() throws {
+        let lib = library!
+        let createdTopDir = libraryRoot.appendingPathComponent("fresh", isDirectory: true)
+        let movedTopDir = libraryRoot.appendingPathComponent("fresh-moved", isDirectory: true)
+        let swappedNestedDir = createdTopDir.appendingPathComponent("nested", isDirectory: true)
+
+        let hooks = MCPWriteHooks(
+            afterTempFileWriteBeforeSync: {
+                // Swap newly created `fresh` directory with a brand-new empty `fresh/nested` directory tree.
+                // Unsafe path-based rmdir cleanup would mistakenly delete the user's swapped empty directories!
+                try FileManager.default.moveItem(at: createdTopDir, to: movedTopDir)
+                try FileManager.default.createDirectory(at: swappedNestedDir, withIntermediateDirectories: true)
+            }
+        )
+
+        XCTAssertThrowsError(
+            try MCPWriteService.applyInternal(
+                library: lib,
+                path: "fresh/nested/plan.md",
+                expectedRevision: nil,
+                content: "# Created\n",
+                sectionID: nil,
+                preview: false,
+                stateURL: stateURL,
+                limits: .default,
+                hooks: hooks,
+                resolveSection: { _, _ in 0..<0 },
+                reauthorize: { lib }
+            )
+        ) { error in
+            XCTAssertEqual(error as? MCPWriteError, .ioFailure(operation: "parent_identity", errno: ESTALE))
+        }
+
+        // Swapped empty directories MUST remain intact (no unsafe rmdir), AND staged temp file in fresh-moved/nested MUST be cleaned!
+        XCTAssertTrue(FileManager.default.fileExists(atPath: swappedNestedDir.path))
+        XCTAssertEqual(try allEntries(in: movedTopDir), ["nested"])
+        XCTAssertEqual(try allEntries(in: createdTopDir), ["nested"])
+    }
+
     func testConcurrentExternalCreateBeforeAtomicRenameNeverClobbers() throws {
         let lib = library!
         let externalHTML = "<html><body>External winner</body></html>\n"
