@@ -829,4 +829,175 @@ final class LibraryChangeMonitorTests: XCTestCase {
         await monitor.shutdown()
         await recorder.stop()
     }
+
+    func testUnreadableNestedDirectoryAndMetadataErrorNeverDeleteTrackedChildAndRecover() async throws {
+        if geteuid() == 0 {
+            throw XCTSkip("Skipping chmod permission regression test when running as root.")
+        }
+
+        let workspace = try makeTempDirectory(prefix: "UnreadableNested")
+        let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
+        let nestedDir = libRoot.appendingPathComponent("nested", isDirectory: true)
+        let excludedLockedDir = libRoot.appendingPathComponent("node_modules/locked", isDirectory: true)
+        try FileManager.default.createDirectory(at: nestedDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: excludedLockedDir, withIntermediateDirectories: true)
+
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: nestedDir.path)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: excludedLockedDir.path)
+            try? FileManager.default.removeItem(at: workspace)
+        }
+
+        try writeUTF8("# Root\n", to: "Root.md", in: libRoot)
+        try writeUTF8("# Tracked Child\n", to: "nested/Child.md", in: libRoot)
+        try writeUTF8("# Excluded Locked\n", to: "node_modules/locked/Ignore.md", in: libRoot)
+
+        // Broken symlink inside library must still be skipped safely without failing scans.
+        let brokenLink = libRoot.appendingPathComponent("broken-link.md")
+        try FileManager.default.createSymbolicLink(
+            at: brokenLink,
+            withDestinationURL: libRoot.appendingPathComponent("does-not-exist.md")
+        )
+
+        // An unreadable excluded directory must not break normal library scans.
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: excludedLockedDir.path)
+
+        let library = LibraryRecord(displayName: "NestedPerms", rootPath: libRoot.path)
+        let rootID = DocumentID(libraryID: library.id, relativePath: "Root.md")
+        let childID = DocumentID(libraryID: library.id, relativePath: "nested/Child.md")
+
+        let monitor = makeFastMonitor(debounceMs: 80)
+        let recorder = await EventRecorder.start(stream: await monitor.events(for: library.id))
+
+        let baselineOutcome = try await monitor.startMonitoring(library).get()
+        XCTAssertEqual(Set(baselineOutcome.snapshot.documents.keys), [rootID, childID])
+        _ = await nextEvent(from: recorder) { _ in true } // drain `.baseline`
+
+        try await Task.sleep(for: .milliseconds(100))
+
+        // 1. Make nested directory unreadable (0o000 -> enumerator errorHandler EACCES).
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: nestedDir.path)
+
+        if case .failure(.unreadable) = LibraryFileSystem.scanLibrary(library) {
+            // expected
+        } else {
+            XCTFail("Expected LibraryFileSystem.scanLibrary to fail with .unreadable for chmod 000 nested directory")
+        }
+
+        let lockedRescan = await monitor.rescan(libraryID: library.id)
+        if case .failure(.unreadable) = lockedRescan {
+            // expected
+        } else {
+            XCTFail("Expected monitor.rescan to fail with .unreadable, got \(lockedRescan)")
+        }
+
+        let unavailEvent = await nextEvent(from: recorder, timeout: .seconds(3)) { event in
+            if case .unavailable(let libID, .unreadable) = event {
+                return libID == library.id
+            }
+            return false
+        }
+        XCTAssertNotNil(unavailEvent, "Expected .unavailable(.unreadable) when nested directory is unreadable")
+
+        // Previous successful snapshot must be preserved intact (neither child nor root deleted).
+        let preservedAfter000 = await monitor.snapshot(for: library.id)
+        XCTAssertEqual(preservedAfter000.map { Set($0.documents.keys) }, [rootID, childID])
+
+        // 2. Make nested directory readable but non-searchable (0o444 -> resourceValues EACCES on child).
+        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: nestedDir.path)
+
+        if case .failure(.unreadable) = LibraryFileSystem.scanLibrary(library) {
+            // expected
+        } else {
+            XCTFail("Expected LibraryFileSystem.scanLibrary to fail with .unreadable for chmod 444 nested directory")
+        }
+
+        let noSearchRescan = await monitor.rescan(libraryID: library.id)
+        if case .failure(.unreadable) = noSearchRescan {
+            // expected
+        } else {
+            XCTFail("Expected monitor.rescan to fail with .unreadable for chmod 444 nested directory, got \(noSearchRescan)")
+        }
+
+        let preservedAfter444 = await monitor.snapshot(for: library.id)
+        XCTAssertEqual(preservedAfter444.map { Set($0.documents.keys) }, [rootID, childID])
+
+        // Drain any buffered events and confirm no deletion was ever emitted while unreadable.
+        let eventsWhileLocked = await collectEvents(from: recorder, during: .milliseconds(250))
+        for event in eventsWhileLocked {
+            if let rec = event.reconciliation {
+                XCTAssertTrue(rec.removed.isEmpty, "Unreadable nested folder must never emit deletion: \(event)")
+            }
+        }
+
+        // 3. Restore permissions (0o755) -> monitor recovers with zero false deletions.
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: nestedDir.path)
+
+        let recoveryEvent = await nextEvent(from: recorder, timeout: .seconds(5)) { event in
+            if case .updated(let snap, let rec) = event {
+                return Set(snap.documents.keys) == [rootID, childID] && rec.removed.isEmpty
+            }
+            return false
+        }
+        XCTAssertNotNil(recoveryEvent, "Expected automatic recovery .updated event once nested permissions return")
+
+        let recoveredError = await monitor.unavailableError(for: library.id)
+        XCTAssertNil(recoveredError)
+
+        // Confirm live edits to the previously inaccessible child work again after recovery.
+        try writeUTF8("# Tracked Child Revised\n", to: "nested/Child.md", in: libRoot, atomic: true)
+        let postRecoveryEdit = await nextEvent(from: recorder, timeout: .seconds(5)) { event in
+            if case .updated(_, let rec) = event {
+                return rec.modified == [childID] && rec.removed.isEmpty
+            }
+            return false
+        }
+        XCTAssertNotNil(postRecoveryEdit, "Expected live update for child after permission recovery")
+
+        await monitor.shutdown()
+        await recorder.stop()
+    }
+
+    func testUnreadableNestedFileNeverDeletesOnLiveOrColdStartAndRecovers() async throws {
+        if geteuid() == 0 {
+            throw XCTSkip("Skipping chmod permission regression test when running as root.")
+        }
+
+        let workspace = try makeTempDirectory(prefix: "UnreadableNestedFile")
+        let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
+        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
+
+        let childURL = try writeUTF8("# Child v1\n", to: "nested/Child.md", in: libRoot)
+        try writeUTF8("# Root\n", to: "Root.md", in: libRoot)
+
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: childURL.path)
+            try? FileManager.default.removeItem(at: workspace)
+        }
+
+        let library = LibraryRecord(displayName: "FilePerms", rootPath: libRoot.path)
+        let rootID = DocumentID(libraryID: library.id, relativePath: "Root.md")
+        let childID = DocumentID(libraryID: library.id, relativePath: "nested/Child.md")
+
+        let scanner = LibrarySnapshotScanner()
+        let initialSnapshot = try await scanner.scanSnapshot(for: library).get()
+        let savedBaseline = initialSnapshot.baseline
+
+        // Lock child file permissions (0o000).
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: childURL.path)
+
+        // Cold-start scan against saved baseline must fail with .unreadable rather than deleting Child.md.
+        let coldResult = await scanner.scanAndReconcile(library, against: savedBaseline)
+        if case .failure(.unreadable) = coldResult {
+            // expected
+        } else {
+            XCTFail("Expected cold-start scanAndReconcile to fail with .unreadable, got \(coldResult)")
+        }
+
+        // Restore permissions and confirm full recovery with zero deletions.
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: childURL.path)
+        let recovered = try await scanner.scanAndReconcile(library, against: savedBaseline).get()
+        XCTAssertEqual(Set(recovered.snapshot.documents.keys), [rootID, childID])
+        XCTAssertEqual(recovered.reconciliation?.isEmpty, true)
+    }
 }

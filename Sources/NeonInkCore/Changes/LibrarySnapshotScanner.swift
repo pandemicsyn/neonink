@@ -115,9 +115,15 @@ public struct LibrarySnapshotScanner: Sendable {
             }
 
             let fileURL = canonicalRoot.appendingPathComponent(item.relativePath, isDirectory: false)
-            guard let fileStat = readRegularFileStat(at: fileURL) else {
+            let fileStat: RegularFileStat
+            switch readRegularFileStat(at: fileURL) {
+            case .regular(let statInfo):
+                fileStat = statInfo
+            case .vanishedOrNonRegular:
                 // File vanished or turned into a non-regular file mid-scan; skip cleanly.
                 continue
+            case .unreadable(let path):
+                return .failure(.unreadable(path))
             }
 
             let updatedItem = DocumentItem(
@@ -170,16 +176,13 @@ public struct LibrarySnapshotScanner: Sendable {
             } catch LibraryScanError.cancelled {
                 return .failure(.cancelled)
             } catch {
-                if isFileNotFoundError(error) {
+                if LibraryFileSystem.isTransientNotFoundError(error) {
                     // Transiently removed/replaced mid-scan; FSEvents will deliver the subsequent state.
                     continue
                 }
-                // Preserve prior snapshot entry on transient per-file read/permission errors rather than
-                // falsely reporting the still-present document as deleted.
-                if let previous = previousCache[item.id] {
-                    documents[item.id] = previous.snapshot
-                    nextCache[item.id] = previous
-                }
+                // Fail the scan on non-transient per-file permission/I/O errors so partial results
+                // are never reconciled as deletions against either a live snapshot or cold-start baseline.
+                return .failure(.unreadable(fileURL.path))
             }
         }
 
@@ -220,11 +223,23 @@ public struct LibrarySnapshotScanner: Sendable {
         let mtimeNanoseconds: Int64
     }
 
-    private static func readRegularFileStat(at url: URL) -> RegularFileStat? {
+    private enum RegularFileStatResult {
+        case regular(RegularFileStat)
+        case vanishedOrNonRegular
+        case unreadable(String)
+    }
+
+    private static func readRegularFileStat(at url: URL) -> RegularFileStatResult {
         var st = stat()
-        guard lstat(url.path, &st) == 0,
-              (st.st_mode & S_IFMT) == S_IFREG else {
-            return nil
+        if lstat(url.path, &st) != 0 {
+            let err = errno
+            if err == ENOENT || err == ENOTDIR {
+                return .vanishedOrNonRegular
+            }
+            return .unreadable(url.path)
+        }
+        guard (st.st_mode & S_IFMT) == S_IFREG else {
+            return .vanishedOrNonRegular
         }
         let identity = FilesystemIdentity(
             systemNumber: UInt64(bitPattern: Int64(st.st_dev)),
@@ -233,23 +248,14 @@ public struct LibrarySnapshotScanner: Sendable {
         let mtimeSec = Int64(st.st_mtimespec.tv_sec)
         let mtimeNsec = Int64(st.st_mtimespec.tv_nsec)
         let timestamp = TimeInterval(mtimeSec) + (TimeInterval(mtimeNsec) / 1_000_000_000.0)
-        return RegularFileStat(
-            identity: identity,
-            fileSize: Int64(st.st_size),
-            modifiedAt: Date(timeIntervalSince1970: timestamp),
-            mtimeSeconds: mtimeSec,
-            mtimeNanoseconds: mtimeNsec
+        return .regular(
+            RegularFileStat(
+                identity: identity,
+                fileSize: Int64(st.st_size),
+                modifiedAt: Date(timeIntervalSince1970: timestamp),
+                mtimeSeconds: mtimeSec,
+                mtimeNanoseconds: mtimeNsec
+            )
         )
-    }
-
-    private static func isFileNotFoundError(_ error: Error) -> Bool {
-        let nsError = error as NSError
-        if nsError.domain == NSCocoaErrorDomain && nsError.code == CocoaError.fileReadNoSuchFile.rawValue {
-            return true
-        }
-        if nsError.domain == NSPOSIXErrorDomain && nsError.code == Int(ENOENT) {
-            return true
-        }
-        return false
     }
 }

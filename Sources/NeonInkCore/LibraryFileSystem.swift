@@ -347,6 +347,21 @@ public enum LibraryFileSystem {
         )
     }
 
+    internal static func isTransientNotFoundError(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        if nsError.domain == NSCocoaErrorDomain &&
+            (nsError.code == CocoaError.fileReadNoSuchFile.rawValue || nsError.code == CocoaError.fileNoSuchFile.rawValue) {
+            return true
+        }
+        if nsError.domain == NSPOSIXErrorDomain && nsError.code == Int(ENOENT) {
+            return true
+        }
+        if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? NSError {
+            return isTransientNotFoundError(underlying)
+        }
+        return false
+    }
+
     public static func scanLibrary(_ library: LibraryRecord) -> Result<[DocumentItem], LibraryScanError> {
         let canonicalRoot = canonicalDirectoryURL(for: library.rootURL)
         var isDir: ObjCBool = false
@@ -369,10 +384,30 @@ public enum LibraryFileSystem {
             .contentModificationDateKey
         ]
 
+        var enumerationError: LibraryScanError?
+
         guard let enumerator = FileManager.default.enumerator(
             at: canonicalRoot,
             includingPropertiesForKeys: resourceKeys,
-            options: [.skipsHiddenFiles, .skipsPackageDescendants]
+            options: [.skipsHiddenFiles, .skipsPackageDescendants],
+            errorHandler: { failingURL, error in
+                if Task.isCancelled {
+                    enumerationError = .cancelled
+                    return false
+                }
+                if isTransientNotFoundError(error) {
+                    return true
+                }
+                let candidateRel = relativePath(from: canonicalRoot, to: failingURL.standardizedFileURL)
+                    ?? relativePath(from: canonicalRoot, to: canonicalDirectoryURL(for: failingURL))
+                if let candidateRel,
+                   !candidateRel.isEmpty,
+                   isPathExcluded(relativePath: candidateRel, normalizedExclusions: normalized, isDirectory: true) {
+                    return true
+                }
+                enumerationError = .unreadable(failingURL.path)
+                return false
+            }
         ) else {
             return .failure(.unreadable(library.rootPath))
         }
@@ -384,15 +419,30 @@ public enum LibraryFileSystem {
             if Task.isCancelled {
                 return .failure(.cancelled)
             }
-            guard let values = try? fileURL.resourceValues(forKeys: Set(resourceKeys)) else {
-                continue
+            if let enumerationError {
+                return .failure(enumerationError)
             }
-            if values.isSymbolicLink == true {
-                enumerator.skipDescendants()
-                continue
-            }
+
             let standardized = fileURL.standardizedFileURL
             let relPath = standardized.pathComponents.dropFirst(rootComponentsCount).joined(separator: "/")
+
+            let values: URLResourceValues
+            do {
+                values = try fileURL.resourceValues(forKeys: Set(resourceKeys))
+            } catch {
+                if isTransientNotFoundError(error) {
+                    continue
+                }
+                if !relPath.isEmpty,
+                   isPathExcluded(relativePath: relPath, normalizedExclusions: normalized, isDirectory: false) {
+                    continue
+                }
+                return .failure(.unreadable(fileURL.path))
+            }
+
+            if values.isSymbolicLink == true {
+                continue
+            }
             guard !relPath.isEmpty else { continue }
 
             let name = fileURL.lastPathComponent
@@ -424,6 +474,13 @@ public enum LibraryFileSystem {
                     modifiedAt: values.contentModificationDate
                 )
             )
+        }
+
+        if Task.isCancelled {
+            return .failure(.cancelled)
+        }
+        if let enumerationError {
+            return .failure(enumerationError)
         }
 
         items.sort {

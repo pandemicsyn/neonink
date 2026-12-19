@@ -567,10 +567,15 @@ public actor LibraryChangeMonitor {
 
         case .failure(let error):
             // Never interpret failed/unavailable scans as deletion; preserve prior snapshot & baseline.
-            updatedState.watcher?.stop()
-            updatedState.watcher = nil
-            updatedState.watchedRootPath = nil
-            updatedState.watchedRootIdentity = nil
+            // Only tear down the FSEvents stream when the library root itself is unavailable;
+            // if a nested folder/file hit a transient permission error while the root stays valid,
+            // keep watching so restoring permissions triggers automatic recovery.
+            if !LibraryFileSystem.isDirectoryAvailable(updatedState.library.rootURL) {
+                updatedState.watcher?.stop()
+                updatedState.watcher = nil
+                updatedState.watchedRootPath = nil
+                updatedState.watchedRootIdentity = nil
+            }
             let previousError = updatedState.unavailableError
             updatedState.unavailableError = error
             states[libraryID] = updatedState
