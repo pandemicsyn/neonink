@@ -157,7 +157,7 @@ struct SidebarView: View {
                     Image(systemName: "paintpalette")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(colors.accent.swiftUIColor)
-                    Text("Appearance & Themes…")
+                    Text("Appearance")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(colors.text.swiftUIColor)
                         .lineLimit(1)
