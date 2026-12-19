@@ -47,6 +47,11 @@ def build_app(stage, version, commit, identity):
     shutil.copy2(binary_dir / "NeonInk", contents / "MacOS/NeonInk")
     for bundle in ("MarkdownKit_MarkdownKit.bundle", "MathJaxSwift_MathJaxSwift.bundle"):
         shutil.copytree(binary_dir / bundle, resources / bundle)
+    icons = ROOT / "Sources/NeonInk/AppIcons"
+    for icon in icons.glob("*.icns"):
+        shutil.copy2(icon, resources / icon.name)
+    if not (resources / "Neon.icns").is_file():
+        raise FileNotFoundError("Missing default app icon")
     licenses = resources / "Licenses"
     licenses.mkdir()
     shutil.copy2("LICENSE", licenses)
@@ -56,7 +61,7 @@ def build_app(stage, version, commit, identity):
     # Includes the embedded Mermaid and MathJax notices as well as Swift dependencies.
     shutil.copytree(markdown / "ThirdParty/Licenses", licenses / "ThirdParty/Licenses")
     info = dict(CFBundleIdentifier=BUNDLE_ID, CFBundleExecutable="NeonInk",
-                CFBundleName="Neon Ink", CFBundlePackageType="APPL",
+                CFBundleName="Neon Ink", CFBundleIconFile="Neon.icns", CFBundlePackageType="APPL",
                 CFBundleShortVersionString=version.split("-")[0],
                 CFBundleVersion=read("git", "rev-list", "--count", "HEAD"),
                 NeonInkVersion=version, NeonInkCommit=commit,
