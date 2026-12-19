@@ -602,7 +602,7 @@ struct AgentSettingsView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Client Setup")
                             .font(.headline)
-                        Text("Use MCP 2026-07-28 over Streamable HTTP.")
+                        Text("Use MCP \(MCPServerConfiguration.protocolVersion) over Streamable HTTP.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

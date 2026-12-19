@@ -6,7 +6,7 @@ final class MCPClientConfigurationTests: XCTestCase {
     func testAllCasesMetadataAndProtocolVersion() {
         XCTAssertEqual(MCPClientConfiguration.allCases, [.codex, .claudeCode, .cursor, .generic])
         XCTAssertEqual(MCPClientConfiguration.tokenEnvironmentVariable, "NEON_INK_MCP_TOKEN")
-        XCTAssertEqual(MCPClientConfiguration.minimumProtocolVersion, "2026-07-28")
+        XCTAssertEqual(MCPServerConfiguration.protocolVersion, "2026-07-28")
 
         let titles = MCPClientConfiguration.allCases.map(\.title)
         XCTAssertEqual(titles, ["Codex", "Claude Code", "Cursor", "Generic HTTP"])

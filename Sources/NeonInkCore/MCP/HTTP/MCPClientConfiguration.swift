@@ -18,9 +18,6 @@ public enum MCPClientConfiguration: String, CaseIterable, Sendable {
     /// Default MCP server entry name used in declarative client configurations.
     public static let serverName = "neonink"
 
-    /// Minimum required MCP protocol revision for Neon Ink's embedded Streamable HTTP endpoint.
-    public static let minimumProtocolVersion = "2026-07-28"
-
     public var title: String {
         switch self {
         case .codex:

@@ -15,7 +15,7 @@ actor MCPHTTPRouter {
     static let defaultKeepAliveInterval: Duration = .seconds(15)
     static let maxJSONDepth = 32
 
-    private static let supportedProtocolVersion = Version.v2026_07_28
+    private static let supportedProtocolVersion = MCPServerConfiguration.protocolVersion
     private static let maxClientNameScalars = 64
     private static let maxClientNameUTF8Bytes = 64
 

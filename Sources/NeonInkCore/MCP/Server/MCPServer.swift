@@ -1,6 +1,12 @@
 import Foundation
+import MCP
 
 public struct MCPServerConfiguration: Equatable, Sendable {
+    /// The endpoint serves one protocol revision. Use it for both the SDK
+    /// and HTTP validation so the setup instructions match the running app.
+    public static let protocolVersion = MCP.Version.v2026_07_28
+    public static let defaultPort = 7483
+
     public let serverInfo: MCPServerInfo
     public let limits: MCPInputLimits
     public let instructions: String

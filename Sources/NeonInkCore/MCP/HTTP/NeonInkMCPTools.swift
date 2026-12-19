@@ -26,7 +26,7 @@ enum NeonInkMCPTools {
                 .resources(subscribe: true, listChanged: false)
             ],
             configuration: [
-                .protocolVersions([MCP.Version.v2026_07_28])
+                .protocolVersions([MCPServerConfiguration.protocolVersion])
             ]
         )
 

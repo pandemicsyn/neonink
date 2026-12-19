@@ -79,7 +79,7 @@ final class AgentServerModel {
         let file = store.persistence.fileURL.standardizedFileURL
         let key = "agentServer." + DocumentRevisionHasher.sha256Hex(data: Data(file.path.utf8))
         let preferences = defaults.dictionary(forKey: key)
-        let preferredPort = preferences?["port"] as? Int ?? 7483
+        let preferredPort = preferences?["port"] as? Int ?? MCPServerConfiguration.defaultPort
         self.store = store
         self.defaults = defaults
         self.preferencesKey = key
@@ -87,7 +87,7 @@ final class AgentServerModel {
         self.makeService = makeService
         self.enabled = preferences?["enabled"] as? Bool ?? false
         self.hasToken = preferences?["hasToken"] as? Bool ?? false
-        self.port = (1024...65535).contains(preferredPort) ? preferredPort : 7483
+        self.port = (1024...65535).contains(preferredPort) ? preferredPort : MCPServerConfiguration.defaultPort
         self.canLaunchAtLogin = Bundle.main.bundleURL.pathExtension == "app"
             && Bundle.main.bundleIdentifier == "app.neonink.NeonInk"
             && file == PersistenceStore().fileURL.standardizedFileURL
