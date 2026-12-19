@@ -53,18 +53,25 @@ const PAGES = [
 		order: 4,
 	},
 	{
+		source: 'docs/mcp.md',
+		route: 'mcp',
+		title: 'Connect an agent to Neon Ink',
+		description: 'Turn on the local MCP server, share a project folder and ask an agent to send a document for review.',
+		order: 5,
+	},
+	{
 		source: 'docs/architecture.md',
 		route: 'architecture',
 		title: 'Architecture',
-		description: 'How the Mac app and the MCP server share a library on disk.',
-		order: 5,
+		description: 'How the Mac app runs a local MCP server and keeps documents on disk.',
+		order: 6,
 	},
 	{
 		source: 'docs/research.md',
 		route: 'research',
 		title: 'Research notes',
 		description: 'Swift Markdown renderer benchmarks, prototypes and large-file tests.',
-		order: 6,
+		order: 7,
 	},
 ];
 

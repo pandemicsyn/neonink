@@ -39,6 +39,7 @@ export default defineConfig({
 						{ label: 'Roadmap', slug: 'roadmap' },
 						{ label: 'Feature catalog', slug: 'features' },
 						{ label: 'Themes', slug: 'themes' },
+						{ label: 'Connect an agent', slug: 'mcp' },
 					],
 				},
 				{
