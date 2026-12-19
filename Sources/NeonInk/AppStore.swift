@@ -182,6 +182,15 @@ public final class AppStore {
         let shouldMarkReadOnSuccess: Bool
     }
 
+    private struct DeferredReadReceipt {
+        let token: UInt64
+        var documentID: DocumentID
+        let revision: String
+        let sourceText: String?
+        let rejectedStoreRevision: String?
+        var hasObservedStaleSnapshot: Bool = false
+    }
+
     private struct PendingReloadAnchorRemap {
         let priorContext: ReadingAnchorContext
         let priorSnapshot: AnchorDocumentSnapshot
@@ -190,7 +199,13 @@ public final class AppStore {
     private var libraryBaselines: [UUID: LibraryBaseline] = [:]
     private var latestSnapshotsByLibrary: [UUID: LibrarySnapshot] = [:]
     private var activeLoadToken: UInt64 = 0
+    private var activeRenderToken: UInt64 = 0
+    private var reviewInboxRefreshToken: UInt64 = 0
     private var pendingViewReceipt: PendingViewReceipt?
+    private var deferredReadReceipt: DeferredReadReceipt?
+
+    internal var hasPendingViewReceipt: Bool { pendingViewReceipt != nil }
+    internal var hasDeferredReadReceipt: Bool { deferredReadReceipt != nil }
 
     private let searchSession: SearchSessionController
     private var pendingFullSearchResyncLibraryIDs: Set<UUID> = []
@@ -199,11 +214,12 @@ public final class AppStore {
 
     private var monitorEventsTask: Task<Void, Never>?
     private var monitoringReadyTask: Task<Void, Never>?
-    private var loadTask: Task<Void, Never>?
-    private var renderTask: Task<Void, Never>?
+    internal var loadTask: Task<Void, Never>?
+    internal var renderTask: Task<Void, Never>?
+    internal var markReadTask: Task<Void, Never>?
     private var bannerDismissTask: Task<Void, Never>?
     private var persistTask: Task<Void, Never>?
-    private var currentLiveAnchor: ReadingAnchor = ReadingAnchor()
+    internal var currentLiveAnchor: ReadingAnchor = ReadingAnchor()
 
     public init(
         persistence: PersistenceStore = PersistenceStore(),
@@ -428,7 +444,7 @@ public final class AppStore {
         }
     }
 
-    private func applySuccessfulSnapshot(
+    internal func applySuccessfulSnapshot(
         _ snapshot: LibrarySnapshot,
         reconciliation: LibraryReconciliation?,
         isInitialBaseline: Bool
@@ -487,6 +503,14 @@ public final class AppStore {
                renamedTarget != current {
                 currentDocumentID = renamedTarget
                 activeDocumentRenamedTo = renamedTarget
+                if var deferred = deferredReadReceipt, deferred.documentID == current {
+                    if snapshot.documents[renamedTarget]?.revision == deferred.revision {
+                        deferred.documentID = renamedTarget
+                        deferredReadReceipt = deferred
+                    } else {
+                        deferredReadReceipt = nil
+                    }
+                }
                 if let existingComparison = currentDocumentComparison,
                    existingComparison.documentID == current {
                     currentDocumentComparison = DocumentChangeComparisonContext(
@@ -527,6 +551,47 @@ public final class AppStore {
             }
         }
 
+        // Replay an exact-revision deferred read receipt once the reconciled snapshot contains that revision.
+        if let activeDocID = currentDocumentID,
+           activeDocID.libraryID == libraryID,
+           var deferred = deferredReadReceipt {
+            if deferred.token != activeLoadToken
+                || deferred.documentID != activeDocID
+                || currentDocumentRevision != deferred.revision {
+                deferredReadReceipt = nil
+            } else if let snapshotRevision = snapshot.documents[activeDocID]?.revision {
+                if snapshotRevision == deferred.revision {
+                    deferredReadReceipt = nil
+                    if let reviewInboxStore {
+                        do {
+                            _ = try await reviewInboxStore.markRead(
+                                documentID: activeDocID,
+                                expectedRevision: deferred.revision,
+                                sourceText: deferred.sourceText
+                            )
+                        } catch {
+                            let message = "Could not record read state: \(error.localizedDescription)"
+                            reviewStoreErrorMessage = message
+                            showBanner(message, kind: .warning)
+                        }
+                    }
+                } else if let rejectedStoreRevision = deferred.rejectedStoreRevision,
+                          snapshotRevision == rejectedStoreRevision,
+                          !deferred.hasObservedStaleSnapshot {
+                    deferred.hasObservedStaleSnapshot = true
+                    deferredReadReceipt = deferred
+                    Task { [weak self] in
+                        guard let self else { return }
+                        _ = await self.changeMonitor.rescan(libraryID: libraryID, forceFullHash: false)
+                    }
+                } else {
+                    deferredReadReceipt = nil
+                }
+            } else {
+                deferredReadReceipt = nil
+            }
+        }
+
         // Synchronize the disposable SQLite FTS5 search & backlinks index off the main thread.
         // The review-store await above can interleave with removal or reordering.
         guard let currentLibrary = library(for: libraryID) else { return }
@@ -544,19 +609,32 @@ public final class AppStore {
         // Handle active open document updates (external edits, renames, or deletions).
         if let activeDocID = currentDocumentID, activeDocID.libraryID == libraryID {
             await refreshCurrentDocumentReviewState(for: activeDocID)
+            let renamedActiveTarget: DocumentID? = (activeDocumentRenamedTo == activeDocID) ? activeDocumentRenamedTo : nil
+            let needsLoadedRefresh = (loadedDocument == nil)
+                || (loadedDocument?.id != activeDocID)
+                || (loadedDocument?.format != activeDocID.format)
 
             if let reconciliation {
                 if reconciliation.removed.contains(activeDocID) {
                     showBanner("“\(activeDocID.fileName)” was removed or excluded on disk.", kind: .warning)
                 } else if reconciliation.modified.contains(activeDocID) {
                     let expectedRevision = snapshot.documents[activeDocID]?.revision
-                    if expectedRevision != currentDocumentRevision {
+                    if expectedRevision != currentDocumentRevision || needsLoadedRefresh {
                         reloadCurrentDocumentPreservingAnchor(
                             for: activeDocID,
                             expectedRevision: expectedRevision
                         )
                     }
-                } else if let renamedTarget = activeDocumentRenamedTo {
+                    if let renamedTarget = renamedActiveTarget {
+                        showBanner("Document renamed to “\(renamedTarget.relativePath)” and updated on disk.", kind: .info)
+                    }
+                } else if let renamedTarget = renamedActiveTarget {
+                    if needsLoadedRefresh {
+                        reloadCurrentDocumentPreservingAnchor(
+                            for: renamedTarget,
+                            expectedRevision: snapshot.documents[renamedTarget]?.revision
+                        )
+                    }
                     showBanner("Document renamed to “\(renamedTarget.relativePath)”.", kind: .info)
                 }
             } else if !isInitialBaseline,
@@ -788,6 +866,9 @@ public final class AppStore {
     }
 
     public func refreshReviewInboxFromStore() async {
+        reviewInboxRefreshToken &+= 1
+        let refreshToken = reviewInboxRefreshToken
+
         guard let reviewInboxStore else {
             reviewInboxEntries = []
             reviewBaselineEstablished = false
@@ -795,6 +876,9 @@ public final class AppStore {
         }
 
         let presentDocs = await reviewInboxStore.documents(in: nil, filter: .allPresent)
+        let states = libraries.isEmpty ? [] : await reviewInboxStore.allLibraryStates()
+        guard reviewInboxRefreshToken == refreshToken else { return }
+
         let libraryNamesByID = Dictionary(uniqueKeysWithValues: libraries.map { ($0.id, $0.displayName) })
         reviewInboxEntries = ReviewInboxPresentationAdapter.makeRowItems(
             from: presentDocs,
@@ -804,7 +888,6 @@ public final class AppStore {
         if libraries.isEmpty {
             reviewBaselineEstablished = false
         } else {
-            let states = await reviewInboxStore.allLibraryStates()
             let baselinedIDs = Set(states.filter(\.isBaselined).map(\.libraryID))
             reviewBaselineEstablished = libraries.contains { baselinedIDs.contains($0.id) }
         }
@@ -895,7 +978,7 @@ public final class AppStore {
         let token = activeLoadToken
         let sourceText: String? = loaded.isTruncatedExcerpt ? nil : loaded.sourceText
 
-        Task { [weak self] in
+        markReadTask = Task { [weak self] in
             guard let self else { return }
             do {
                 let result = try await reviewInboxStore.markRead(
@@ -903,11 +986,33 @@ public final class AppStore {
                     expectedRevision: revision,
                     sourceText: sourceText
                 )
-                guard token == self.activeLoadToken, self.currentDocumentID == docID else { return }
-                await self.refreshReviewInboxFromStore()
-                if case .rejected(.staleRevision) = result {
-                    self.showBanner("“\(docID.fileName)” changed again on disk. Refreshing…", kind: .info)
-                    _ = await self.changeMonitor.rescan(libraryID: docID.libraryID, forceFullHash: false)
+                switch result {
+                case .applied:
+                    await self.refreshReviewInboxFromStore()
+                case .rejected(let rejection):
+                    guard token == self.activeLoadToken,
+                          self.currentDocumentID == docID,
+                          self.currentDocumentRevision == revision else {
+                        return
+                    }
+                    let rejectedStoreRevision: String?
+                    switch rejection {
+                    case .staleRevision(_, _, let currentRevision):
+                        rejectedStoreRevision = currentRevision
+                    case .unknownDocument, .documentUnavailable:
+                        rejectedStoreRevision = nil
+                    }
+                    self.deferredReadReceipt = DeferredReadReceipt(
+                        token: token,
+                        documentID: docID,
+                        revision: revision,
+                        sourceText: sourceText,
+                        rejectedStoreRevision: rejectedStoreRevision
+                    )
+                    if !self.scanningLibraryIDs.contains(docID.libraryID) {
+                        _ = await self.changeMonitor.rescan(libraryID: docID.libraryID, forceFullHash: false)
+                    }
+                    await self.refreshReviewInboxFromStore()
                 }
             } catch {
                 self.showBanner("Could not mark “\(docID.fileName)” read: \(error.localizedDescription)", kind: .warning)
@@ -1280,7 +1385,7 @@ public final class AppStore {
         if case .library(let libID) = selection, libID != previousLibraryID {
             if let lastDoc = library(for: libID)?.lastDocumentID {
                 if currentDocumentID != lastDoc {
-                    openDocument(lastDoc, recordHistory: true)
+                    openDocument(lastDoc, recordHistory: true, userInitiated: false)
                 }
             } else if currentDocumentID?.libraryID != libID {
                 clearActiveDocument()
@@ -1291,9 +1396,13 @@ public final class AppStore {
 
     public func clearActiveDocument() {
         activeLoadToken &+= 1
+        activeRenderToken &+= 1
         pendingViewReceipt = nil
+        deferredReadReceipt = nil
         loadTask?.cancel()
         renderTask?.cancel()
+        isLoadingDocument = false
+        isRenderingDocument = false
         currentDocumentID = nil
         currentDocumentRevision = nil
         currentDocumentReviewState = nil
@@ -1318,8 +1427,9 @@ public final class AppStore {
     ) {
         guard let libIndex = libraries.firstIndex(where: { $0.id == docID.libraryID }) else { return }
 
-        // Save current anchor before switching away
-        if let existing = currentDocumentID {
+        // Save current anchor before switching away (only when that document is actually loaded,
+        // so launch restore or failed loads never overwrite a persisted anchor with an empty default).
+        if let existing = currentDocumentID, loadedDocument?.id == existing {
             persistCurrentAnchor(for: existing)
         }
 
@@ -1329,10 +1439,13 @@ public final class AppStore {
         }
 
         activeLoadToken &+= 1
+        activeRenderToken &+= 1
         let loadToken = activeLoadToken
         pendingViewReceipt = nil
+        deferredReadReceipt = nil
         loadTask?.cancel()
         renderTask?.cancel()
+        isRenderingDocument = false
 
         currentDocumentID = docID
         currentDocumentRevision = nil
@@ -1468,8 +1581,9 @@ public final class AppStore {
         }
     }
 
-    /// Reloads the currently open document after an external disk edit without marking the new revision read,
-    /// while preserving reading anchor via `ReadingAnchorRemapper` and keeping prior last-read diff available.
+    /// Reloads the currently open document after an external disk edit or rename without marking
+    /// the revision read, while preserving reading anchor via `ReadingAnchorRemapper` and keeping
+    /// prior last-read diff available.
     private func reloadCurrentDocumentPreservingAnchor(
         for docID: DocumentID,
         expectedRevision: String?
@@ -1479,6 +1593,7 @@ public final class AppStore {
             return
         }
 
+        let hadLoadedDocument = (loadedDocument != nil)
         let priorRemap: PendingReloadAnchorRemap? = {
             if presentationMode == .richMarkdown, let rendered = renderedDocument {
                 let priorSnapshot = AnchorDocumentSnapshot.renderedMarkdown(rendered)
@@ -1492,15 +1607,30 @@ public final class AppStore {
             return nil
         }()
 
+        if !hadLoadedDocument {
+            let savedAnchor = library.readingPositions[docID.relativePath]
+            if let savedAnchor {
+                pendingScrollTarget = .anchor(savedAnchor)
+                currentLiveAnchor = savedAnchor
+            } else {
+                pendingScrollTarget = .characterOffset(0)
+                currentLiveAnchor = ReadingAnchor()
+            }
+            isLoadingDocument = true
+        }
+
         let previousLoadedText = loadedDocument?.sourceText
         let previousLoadedRevision = currentDocumentRevision
         let existingComparison = currentDocumentComparison
 
         activeLoadToken &+= 1
+        activeRenderToken &+= 1
         let loadToken = activeLoadToken
         pendingViewReceipt = nil
+        deferredReadReceipt = nil
         loadTask?.cancel()
         renderTask?.cancel()
+        isRenderingDocument = false
 
         let snapshot = activeThemeSnapshot
         let width = effectiveRenderWidth
@@ -1516,6 +1646,7 @@ public final class AppStore {
             guard !Task.isCancelled, let self, self.activeLoadToken == loadToken, self.currentDocumentID == docID else {
                 return
             }
+            self.isLoadingDocument = false
 
             switch loadOutcome {
             case .failure:
@@ -1523,6 +1654,9 @@ public final class AppStore {
                 return
             case .success(let loaded):
                 let loadedRevision = loaded.contentRevision
+                let contentChangedWhileOpen = hadLoadedDocument
+                    && previousLoadedRevision != nil
+                    && previousLoadedRevision != loadedRevision
                 // Build/refresh comparison against the durable retained last-read source (never silently advancing it!).
                 var nextComparison: DocumentChangeComparisonContext?
                 var docReviewState: ReviewDocumentState?
@@ -1543,7 +1677,7 @@ public final class AppStore {
                             currentText: loaded.sourceText,
                             priorCapturedAt: retained?.capturedAt ?? docReviewState?.lastReadAt,
                             unavailableReason: docReviewState?.retainedSourceUnavailableReason,
-                            detectedWhileOpen: true
+                            detectedWhileOpen: contentChangedWhileOpen || (existingComparison?.detectedWhileOpen == true)
                         )
                     } else if let existingComparison {
                         nextComparison = DocumentChangeComparisonContext(
@@ -1557,7 +1691,7 @@ public final class AppStore {
                             currentText: loaded.sourceText,
                             priorCapturedAt: existingComparison.priorCapturedAt,
                             unavailableReason: existingComparison.unavailableReason,
-                            detectedWhileOpen: true
+                            detectedWhileOpen: contentChangedWhileOpen || existingComparison.detectedWhileOpen
                         )
                     } else if let previousLoadedText, let previousLoadedRevision, previousLoadedRevision != loadedRevision {
                         nextComparison = DocumentChangeComparisonContext(
@@ -1584,9 +1718,12 @@ public final class AppStore {
                 self.currentDocumentRevision = loadedRevision
                 self.currentDocumentReviewState = docReviewState
                 self.currentDocumentComparison = nextComparison
+                if !hadLoadedDocument {
+                    self.presentationState.reset()
+                }
                 self.presentationState.applyLoadedDocument(loaded)
 
-                // External reload MUST NOT silently mark the new revision read.
+                // External reload / rename MUST NOT silently mark the revision read.
                 self.pendingViewReceipt = PendingViewReceipt(
                     token: loadToken,
                     documentID: docID,
@@ -1595,7 +1732,9 @@ public final class AppStore {
                     shouldMarkReadOnSuccess: false
                 )
 
-                if loaded.canRenderRichMarkdown, let ast = loaded.parsedDocument {
+                if self.presentationMode == .richMarkdown,
+                   loaded.canRenderRichMarkdown,
+                   let ast = loaded.parsedDocument {
                     self.startRender(
                         document: ast,
                         outline: loaded.outline,
@@ -1605,8 +1744,7 @@ public final class AppStore {
                         pendingRemap: priorRemap
                     )
                 } else {
-                    self.renderedDocument = nil
-                    if let priorRemap {
+                    if self.presentationMode.isSourceMode, let priorRemap {
                         let newSourceSnapshot = AnchorDocumentSnapshot.source(text: loaded.sourceText, format: loaded.format)
                         let remapped = ReadingAnchorRemapper.remap(
                             context: priorRemap.priorContext,
@@ -1617,6 +1755,20 @@ public final class AppStore {
                         self.persistCurrentAnchor(for: docID)
                         self.pendingScrollTarget = .characterOffset(remapped.utf16Offset)
                     }
+
+                    if loaded.canRenderRichMarkdown, let ast = loaded.parsedDocument {
+                        self.startRender(
+                            document: ast,
+                            outline: loaded.outline,
+                            snapshot: snapshot,
+                            width: width,
+                            loadToken: loadToken,
+                            pendingRemap: nil
+                        )
+                    } else {
+                        self.renderedDocument = nil
+                    }
+
                     self.scrollRequestRevision += 1
                     if self.isFindPresented && !self.findQuery.isEmpty {
                         self.recomputeFindMatches()
@@ -1637,13 +1789,15 @@ public final class AppStore {
         guard currentDocumentID == docID,
               let loaded = loadedDocument,
               loaded.id == docID,
+              let lib = library(for: docID.libraryID),
               let receipt = pendingViewReceipt,
               receipt.documentID == docID,
               receipt.token == activeLoadToken,
               receipt.shouldMarkReadOnSuccess,
               let contentRevision,
               receipt.revision == contentRevision,
-              url.standardizedFileURL.resolvingSymlinksInPath().path == loaded.fileURL.standardizedFileURL.resolvingSymlinksInPath().path else {
+              url.isFileURL,
+              HTMLIsolation.isAllowedNavigation(url: url, documentURL: loaded.fileURL, libraryRootURL: lib.rootURL) else {
             return
         }
         completeSuccessfulUserViewIfPending(for: docID, token: receipt.token)
@@ -1662,7 +1816,7 @@ public final class AppStore {
             return
         }
 
-        Task { [weak self] in
+        markReadTask = Task { [weak self] in
             guard let self else { return }
             do {
                 let result = try await reviewInboxStore.markRead(
@@ -1670,10 +1824,33 @@ public final class AppStore {
                     expectedRevision: receipt.revision,
                     sourceText: receipt.sourceText
                 )
-                guard self.activeLoadToken == token, self.currentDocumentID == docID else { return }
-                await self.refreshReviewInboxFromStore()
-                if case .rejected(.staleRevision) = result {
-                    _ = await self.changeMonitor.rescan(libraryID: docID.libraryID, forceFullHash: false)
+                switch result {
+                case .applied:
+                    await self.refreshReviewInboxFromStore()
+                case .rejected(let rejection):
+                    guard self.activeLoadToken == token,
+                          self.currentDocumentID == docID,
+                          self.currentDocumentRevision == receipt.revision else {
+                        return
+                    }
+                    let rejectedStoreRevision: String?
+                    switch rejection {
+                    case .staleRevision(_, _, let currentRevision):
+                        rejectedStoreRevision = currentRevision
+                    case .unknownDocument, .documentUnavailable:
+                        rejectedStoreRevision = nil
+                    }
+                    self.deferredReadReceipt = DeferredReadReceipt(
+                        token: token,
+                        documentID: docID,
+                        revision: receipt.revision,
+                        sourceText: receipt.sourceText,
+                        rejectedStoreRevision: rejectedStoreRevision
+                    )
+                    if !self.scanningLibraryIDs.contains(docID.libraryID) {
+                        _ = await self.changeMonitor.rescan(libraryID: docID.libraryID, forceFullHash: false)
+                    }
+                    await self.refreshReviewInboxFromStore()
                 }
             } catch {
                 self.reviewStoreErrorMessage = "Could not record read state: \(error.localizedDescription)"
@@ -1731,12 +1908,15 @@ public final class AppStore {
         guard let loaded = loadedDocument, loaded.canRenderRichMarkdown, let ast = loaded.parsedDocument else {
             return
         }
-        let priorRemap: PendingReloadAnchorRemap? = renderedDocument.map { rendered in
+        let priorRemap: PendingReloadAnchorRemap?
+        if !showSourceView, let rendered = renderedDocument {
             let priorSnapshot = AnchorDocumentSnapshot.renderedMarkdown(rendered)
             let context = ReadingAnchorRemapper.captureContext(for: currentLiveAnchor, in: priorSnapshot)
-            return PendingReloadAnchorRemap(priorContext: context, priorSnapshot: priorSnapshot)
+            priorRemap = PendingReloadAnchorRemap(priorContext: context, priorSnapshot: priorSnapshot)
+            pendingScrollTarget = .anchor(currentLiveAnchor)
+        } else {
+            priorRemap = nil
         }
-        pendingScrollTarget = .anchor(currentLiveAnchor)
         startRender(
             document: ast,
             outline: loaded.outline,
@@ -1756,6 +1936,8 @@ public final class AppStore {
         pendingRemap: PendingReloadAnchorRemap?
     ) {
         renderTask?.cancel()
+        activeRenderToken &+= 1
+        let renderToken = activeRenderToken
         isRenderingDocument = true
         let docID = currentDocumentID
 
@@ -1768,28 +1950,37 @@ public final class AppStore {
                     contentWidth: width
                 )
             }.value
-            guard !Task.isCancelled, let self, self.activeLoadToken == loadToken, self.currentDocumentID == docID else {
+            guard !Task.isCancelled,
+                  let self,
+                  self.activeLoadToken == loadToken,
+                  self.activeRenderToken == renderToken,
+                  self.currentDocumentID == docID else {
                 return
             }
             self.renderedDocument = rendered
             self.isRenderingDocument = false
 
-            if let pendingRemap {
-                let targetSnapshot = AnchorDocumentSnapshot.renderedMarkdown(rendered)
-                let remapped = ReadingAnchorRemapper.remap(
-                    context: pendingRemap.priorContext,
-                    from: pendingRemap.priorSnapshot,
-                    to: targetSnapshot
-                )
-                self.currentLiveAnchor = remapped.anchor
-                if let docID {
-                    self.persistCurrentAnchor(for: docID)
+            if !self.showSourceView {
+                if let pendingRemap {
+                    let targetSnapshot = AnchorDocumentSnapshot.renderedMarkdown(rendered)
+                    let remapped = ReadingAnchorRemapper.remap(
+                        context: pendingRemap.priorContext,
+                        from: pendingRemap.priorSnapshot,
+                        to: targetSnapshot
+                    )
+                    self.currentLiveAnchor = remapped.anchor
+                    if let docID {
+                        self.persistCurrentAnchor(for: docID)
+                    }
+                    self.activeHeadingID = rendered.activeHeading(atCharacterOffset: remapped.utf16Offset)?.id
+                    self.pendingScrollTarget = .characterOffset(remapped.utf16Offset)
+                } else if case .anchor(let anchor) = self.pendingScrollTarget {
+                    let resolvedOffset = rendered.resolveCharacterOffset(for: anchor)
+                    self.activeHeadingID = rendered.activeHeading(atCharacterOffset: resolvedOffset)?.id
                 }
-                self.activeHeadingID = rendered.activeHeading(atCharacterOffset: remapped.utf16Offset)?.id
-                self.pendingScrollTarget = .characterOffset(remapped.utf16Offset)
+                self.scrollRequestRevision += 1
             }
 
-            self.scrollRequestRevision += 1
             if self.isFindPresented && !self.findQuery.isEmpty {
                 self.recomputeFindMatches()
             }
@@ -1802,11 +1993,16 @@ public final class AppStore {
     // MARK: - Reading Anchor & Outline
 
     public func reportReadingPosition(characterOffset: Int, scrollFraction: Double) {
-        guard let docID = currentDocumentID, !showSourceView else { return }
-        if let rendered = renderedDocument {
+        guard let docID = currentDocumentID else { return }
+        if presentationMode == .richMarkdown, let rendered = renderedDocument {
             let anchor = rendered.makeReadingAnchor(atCharacterOffset: characterOffset, scrollFraction: scrollFraction)
             currentLiveAnchor = anchor
             activeHeadingID = rendered.activeHeading(atCharacterOffset: characterOffset)?.id
+            persistCurrentAnchor(for: docID)
+        } else if presentationMode.isSourceMode, let loaded = loadedDocument {
+            let sourceSnapshot = AnchorDocumentSnapshot.source(text: loaded.sourceText, format: loaded.format)
+            let anchor = sourceSnapshot.makeReadingAnchor(atUTF16Offset: characterOffset, scrollFraction: scrollFraction)
+            currentLiveAnchor = anchor
             persistCurrentAnchor(for: docID)
         } else {
             currentLiveAnchor = ReadingAnchor(characterOffset: characterOffset, scrollFraction: scrollFraction)
@@ -1822,10 +2018,26 @@ public final class AppStore {
         }
     }
 
+    private func remapAnchorAcrossSourceModeToggle(enteringSourceMode: Bool) {
+        guard let loaded = loadedDocument, let rendered = renderedDocument else { return }
+        let renderedSnapshot = AnchorDocumentSnapshot.renderedMarkdown(rendered)
+        let sourceSnapshot = AnchorDocumentSnapshot.source(text: loaded.sourceText, format: loaded.format)
+        let remapped = enteringSourceMode
+            ? ReadingAnchorRemapper.remap(anchor: currentLiveAnchor, from: renderedSnapshot, to: sourceSnapshot)
+            : ReadingAnchorRemapper.remap(anchor: currentLiveAnchor, from: sourceSnapshot, to: renderedSnapshot)
+        currentLiveAnchor = remapped.anchor
+        if !enteringSourceMode {
+            activeHeadingID = rendered.activeHeading(atCharacterOffset: remapped.utf16Offset)?.id
+        }
+        pendingScrollTarget = .characterOffset(remapped.utf16Offset)
+        scrollRequestRevision += 1
+    }
+
     @discardableResult
     public func toggleSourceView() -> Bool {
         let changed = presentationState.toggleSourceView(for: loadedDocument)
         if changed {
+            remapAnchorAcrossSourceModeToggle(enteringSourceMode: showSourceView)
             if showSourceView, let docID = currentDocumentID {
                 completeSuccessfulUserViewIfPending(for: docID, token: activeLoadToken)
             }
@@ -1841,6 +2053,7 @@ public final class AppStore {
         let previous = showSourceView
         let accepted = presentationState.setShowSourceView(showSource, for: loadedDocument)
         if showSourceView != previous {
+            remapAnchorAcrossSourceModeToggle(enteringSourceMode: showSourceView)
             if showSourceView, let docID = currentDocumentID {
                 completeSuccessfulUserViewIfPending(for: docID, token: activeLoadToken)
             }

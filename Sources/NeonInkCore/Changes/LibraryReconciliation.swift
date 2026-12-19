@@ -167,6 +167,9 @@ public enum LibraryReconciler {
             }
             let oldID = oldIDs[0]
             let newID = newIDs[0]
+            guard oldID.format == newID.format else {
+                continue
+            }
             renamed[oldID] = newID
             remainingDisappeared.remove(oldID)
             remainingAppeared.remove(newID)

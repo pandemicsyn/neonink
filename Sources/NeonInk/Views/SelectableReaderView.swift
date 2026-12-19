@@ -55,6 +55,8 @@ final class NeonInkTextView: NSTextView {
 struct SelectableReaderView: NSViewRepresentable {
     let renderedDocument: RenderedMarkdownDocument?
     let sourceText: String?
+    let sourceRevision: String?
+    let documentFormat: DocumentFormat
     let isSourceMode: Bool
     let themeSnapshot: ResolvedThemeSnapshot
     let findMatches: [NSRange]
@@ -148,7 +150,8 @@ struct SelectableReaderView: NSViewRepresentable {
 
         let contentSignature = ContentSignature(
             isSourceMode: isSourceMode,
-            sourceHash: isSourceMode ? (sourceText?.hashValue ?? 0) : 0,
+            sourceRevision: isSourceMode ? sourceRevision : nil,
+            sourceLength: isSourceMode ? (sourceText?.utf16.count ?? 0) : 0,
             renderedIdentity: isSourceMode ? nil : renderedDocument.map { ObjectIdentifier($0.attributedString) },
             themeSnapshot: isSourceMode ? themeSnapshot : nil
         )
@@ -202,7 +205,8 @@ struct SelectableReaderView: NSViewRepresentable {
 
     struct ContentSignature: Equatable {
         let isSourceMode: Bool
-        let sourceHash: Int
+        let sourceRevision: String?
+        let sourceLength: Int
         let renderedIdentity: ObjectIdentifier?
         let themeSnapshot: ResolvedThemeSnapshot?
     }
@@ -314,6 +318,11 @@ struct SelectableReaderView: NSViewRepresentable {
             case .anchor(let anchor):
                 if !parent.isSourceMode, let rendered = parent.renderedDocument {
                     targetOffset = rendered.resolveCharacterOffset(for: anchor)
+                } else if parent.isSourceMode,
+                          let sourceText = parent.sourceText,
+                          (!anchor.snippet.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !anchor.headingPath.isEmpty) {
+                    let sourceSnapshot = AnchorDocumentSnapshot.source(text: sourceText, format: parent.documentFormat)
+                    targetOffset = ReadingAnchorRemapper.remap(anchor: anchor, to: sourceSnapshot).utf16Offset
                 } else {
                     targetOffset = min(max(0, anchor.characterOffset), max(0, totalLength - 1))
                 }

@@ -1237,7 +1237,12 @@ public actor ReviewInboxStore {
             }
             let oldPath = oldPaths[0]
             let newPath = newPaths[0]
-            guard oldPath != newPath else { continue }
+            guard oldPath != newPath,
+                  let oldRecord = previousDocs[oldPath],
+                  let incomingDoc = incomingByPath[newPath],
+                  oldRecord.format == incomingDoc.format else {
+                continue
+            }
             byTargetPath[newPath] = ResolvedRenameInfo(fromPath: oldPath, matchedByIdentity: true)
             consumedSourcePaths.insert(oldPath)
         }

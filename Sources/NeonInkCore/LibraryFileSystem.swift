@@ -252,7 +252,7 @@ public enum LibraryFileSystem {
         guard !pathOnly.isEmpty else { return nil }
 
         let canonicalRoot = canonicalDirectoryURL(for: libraryRoot)
-        let baseDir = documentURL.deletingLastPathComponent().standardizedFileURL
+        let baseDir = canonicalDirectoryURL(for: documentURL.deletingLastPathComponent())
         let candidate: URL
         if pathOnly.hasPrefix("/") {
             // Treat root-relative path inside markdown as relative to library root, never host filesystem root.
@@ -296,18 +296,22 @@ public enum LibraryFileSystem {
             return .blocked(reason: "Blocked unsupported link scheme: \(scheme)")
         }
 
-        // Split relative path and optional #fragment
+        // Split relative path and optional #fragment / ?query
         let parts = trimmed.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
         let rawPath = String(parts[0])
+        let pathWithoutQuery = rawPath.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? rawPath
         let fragment = parts.count > 1 ? (String(parts[1]).removingPercentEncoding ?? String(parts[1])) : nil
-        let decodedPath = rawPath.removingPercentEncoding ?? rawPath
+        let decodedPath = pathWithoutQuery.removingPercentEncoding ?? pathWithoutQuery
+        guard !decodedPath.isEmpty else {
+            return .blocked(reason: "Empty link target.")
+        }
 
         let canonicalRoot = canonicalDirectoryURL(for: library.rootURL)
         guard let currentURL = resolveDocumentURL(relativePath: document.relativePath, in: canonicalRoot) else {
             return .blocked(reason: "Current document could not be resolved.")
         }
 
-        let baseDir = currentURL.deletingLastPathComponent().standardizedFileURL
+        let baseDir = canonicalDirectoryURL(for: currentURL.deletingLastPathComponent())
         let candidate: URL
         if decodedPath.hasPrefix("/") {
             candidate = canonicalRoot.appendingPathComponent(String(decodedPath.dropFirst())).standardizedFileURL

@@ -37,6 +37,14 @@ let package = Package(
                 "NeonInkCore",
                 .product(name: "MarkdownKit", package: "MarkdownKit")
             ]
+        ),
+        .testTarget(
+            name: "NeonInkAppTests",
+            dependencies: [
+                "NeonInk",
+                "NeonInkCore",
+                .product(name: "MarkdownKit", package: "MarkdownKit")
+            ]
         )
     ],
     swiftLanguageModes: [.v5]

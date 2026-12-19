@@ -269,9 +269,12 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
     private let encodedRuleList: String
     private let ruleCompiler: ContentRuleCompiler
     private let navigationLoadHandler: NavigationLoadHandler
+    private let usesCustomLoadHandler: Bool
     private var requestGeneration: UInt64 = 0
     private weak var activeNavigation: WKNavigation?
     private var activeNavigationGeneration: UInt64 = 0
+    private var hasPendingActiveNavigation: Bool = false
+    private var expectsSpecificNavigation: Bool = false
 
     public init(
         ruleListIdentifier: String = HTMLIsolation.blockRemoteRuleListIdentifier,
@@ -285,15 +288,18 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
         self.ruleCompiler = ruleCompiler ?? HTMLIsolation.makeContentRuleCompiler()
         if let navigationLoadHandler {
             self.navigationLoadHandler = navigationLoadHandler
+            self.usesCustomLoadHandler = true
         } else if let loadHandler {
             self.navigationLoadHandler = { webView, documentURL, libraryRootURL in
                 loadHandler(webView, documentURL, libraryRootURL)
                 return nil
             }
+            self.usesCustomLoadHandler = true
         } else {
             self.navigationLoadHandler = { webView, documentURL, libraryRootURL in
                 webView.loadFileURL(documentURL, allowingReadAccessTo: libraryRootURL)
             }
+            self.usesCustomLoadHandler = false
         }
         super.init()
     }
@@ -328,6 +334,9 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
         activeLibraryRootURL = libraryRootURL
         activeContentRevision = contentRevision
         activeNavigation = nil
+        activeNavigationGeneration = 0
+        hasPendingActiveNavigation = false
+        expectsSpecificNavigation = false
 
         guard let webView else {
             transition(to: .idle)
@@ -404,6 +413,8 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
         activeContentRevision = nil
         activeNavigation = nil
         activeNavigationGeneration = 0
+        hasPendingActiveNavigation = false
+        expectsSpecificNavigation = false
         hasInstalledContentRules = false
         if let webView {
             webView.stopLoading()
@@ -427,7 +438,10 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
             return
         }
         activeNavigationGeneration = generation
-        activeNavigation = navigationLoadHandler(webView, documentURL, libraryRootURL)
+        let navigation = navigationLoadHandler(webView, documentURL, libraryRootURL)
+        activeNavigation = navigation
+        expectsSpecificNavigation = (navigation != nil)
+        hasPendingActiveNavigation = (navigation != nil) || usesCustomLoadHandler
         transition(to: .loaded(documentURL))
     }
 
@@ -475,14 +489,15 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
 
         guard self.webView === webView,
               hasInstalledContentRules,
+              hasPendingActiveNavigation,
               activeNavigationGeneration == requestGeneration,
               let docURL = activeDocumentURL,
               let rootURL = activeLibraryRootURL else {
             return
         }
 
-        if let expectedNav = activeNavigation {
-            guard navigation === expectedNav else { return }
+        if expectsSpecificNavigation {
+            guard let expectedNav = activeNavigation, navigation === expectedNav else { return }
         }
 
         guard let loadedURL = webView.url,
@@ -493,19 +508,25 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
 
         let finishedRevision = activeContentRevision
         activeNavigation = nil
+        expectsSpecificNavigation = false
+        hasPendingActiveNavigation = false
         onDocumentNavigationDidFinish?(docURL, finishedRevision)
     }
 
     public func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        if let expectedNav = activeNavigation, navigation === expectedNav {
+        if !expectsSpecificNavigation || (activeNavigation != nil && navigation === activeNavigation) {
             activeNavigation = nil
+            expectsSpecificNavigation = false
+            hasPendingActiveNavigation = false
         }
         onNavigationDidFail?(error)
     }
 
     public func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        if let expectedNav = activeNavigation, navigation === expectedNav {
+        if !expectsSpecificNavigation || (activeNavigation != nil && navigation === activeNavigation) {
             activeNavigation = nil
+            expectsSpecificNavigation = false
+            hasPendingActiveNavigation = false
         }
         onNavigationDidFail?(error)
     }

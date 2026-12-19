@@ -891,6 +891,8 @@ struct ReaderContainerView: View {
             SelectableReaderView(
                 renderedDocument: store.renderedDocument,
                 sourceText: loaded.sourceText,
+                sourceRevision: loaded.contentRevision,
+                documentFormat: loaded.format,
                 isSourceMode: isSourceMode,
                 themeSnapshot: store.activeThemeSnapshot,
                 findMatches: store.findMatches,
