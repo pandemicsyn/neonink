@@ -290,8 +290,8 @@ final class MCPWriteConcurrencyAndFailureTests: XCTestCase {
             XCTAssertEqual(error as? SimulatedError, .grantRevoked)
         }
 
-        // Proves final reauthorize ran AFTER staging completed and aborted before rename.
-        XCTAssertEqual(authEvents.withLock { $0 }, ["reauth_ok", "staged", "reauth_revoked"])
+        // Proves both post-lock reauth and final post-staging reauth ran, with final reauth aborting before rename.
+        XCTAssertEqual(authEvents.withLock { $0 }, ["reauth_ok", "reauth_ok", "staged", "reauth_revoked"])
         XCTAssertEqual(try String(contentsOf: fileURL, encoding: .utf8), original)
         XCTAssertEqual(try allEntries(in: libraryRoot), ["reports", "reports/status.html"])
     }
@@ -709,6 +709,363 @@ final class MCPWriteConcurrencyAndFailureTests: XCTestCase {
 
         XCTAssertEqual(try String(contentsOf: origFile, encoding: .utf8), original)
         XCTAssertEqual(try String(contentsOf: altFile, encoding: .utf8), altOriginal)
+    }
+
+    func testGrantRevokedAfterLockAcquiredSkipsCreateDirectoriesAndStaging() throws {
+        let lib = library!
+        let revoked = OSAllocatedUnfairLock(initialState: false)
+        let staged = OSAllocatedUnfairLock(initialState: false)
+        let authEvents = OSAllocatedUnfairLock<[String]>(initialState: [])
+
+        // 1. Create-mode write with nested missing directories: revoking after lock acquisition
+        // must abort before prepareWrite, mkdirat, or temp file staging.
+        let createHooks = MCPWriteHooks(
+            afterLockAcquired: {
+                authEvents.withLock { $0.append("after_lock") }
+                revoked.withLock { $0 = true }
+            },
+            afterTempFileWriteBeforeSync: {
+                staged.withLock { $0 = true }
+            }
+        )
+
+        XCTAssertThrowsError(
+            try MCPWriteService.applyInternal(
+                library: lib,
+                path: "newdir/sub/plan.md",
+                expectedRevision: nil,
+                content: "# Should Never Be Staged\n",
+                sectionID: nil,
+                preview: false,
+                stateURL: stateURL,
+                limits: .default,
+                hooks: createHooks,
+                resolveSection: { _, _ in 0..<0 },
+                reauthorize: {
+                    let isRevoked = revoked.withLock { $0 }
+                    authEvents.withLock { $0.append(isRevoked ? "reauth_revoked" : "reauth_ok") }
+                    if isRevoked {
+                        throw SimulatedError.grantRevoked
+                    }
+                    return lib
+                }
+            )
+        ) { error in
+            XCTAssertEqual(error as? SimulatedError, .grantRevoked)
+        }
+
+        XCTAssertFalse(staged.withLock { $0 }, "Temp file staging must never be reached after post-lock revocation")
+        XCTAssertEqual(authEvents.withLock { $0 }, ["reauth_ok", "after_lock", "reauth_revoked"])
+        XCTAssertEqual(try allEntries(in: libraryRoot), [])
+
+        // 2. Edit-mode write downgraded to read-only after lock acquisition must abort before
+        // prepareWrite (never calling resolveSection) and before temp file staging.
+        let original = "# Plan\n\n## Steps\nKeep untouched.\n"
+        let editURL = try writeUTF8(original, relativePath: "plan.md")
+        let rev = sha256(Data(original.utf8))
+        let downgraded = OSAllocatedUnfairLock(initialState: false)
+        let resolvedSection = OSAllocatedUnfairLock(initialState: false)
+        let editStaged = OSAllocatedUnfairLock(initialState: false)
+
+        let editHooks = MCPWriteHooks(
+            afterLockAcquired: {
+                downgraded.withLock { $0 = true }
+            },
+            afterTempFileWriteBeforeSync: {
+                editStaged.withLock { $0 = true }
+            }
+        )
+
+        XCTAssertThrowsError(
+            try MCPWriteService.applyInternal(
+                library: lib,
+                path: "plan.md",
+                expectedRevision: rev,
+                content: "## Steps\nUnauthorized edit.\n",
+                sectionID: "## Steps",
+                preview: false,
+                stateURL: stateURL,
+                limits: .default,
+                hooks: editHooks,
+                resolveSection: { data, id in
+                    resolvedSection.withLock { $0 = true }
+                    return Self.firstHeadingRange(in: data, heading: id)
+                },
+                reauthorize: {
+                    if downgraded.withLock({ $0 }) {
+                        throw SimulatedError.grantDowngradedToReadOnly
+                    }
+                    return lib
+                }
+            )
+        ) { error in
+            XCTAssertEqual(error as? SimulatedError, .grantDowngradedToReadOnly)
+        }
+
+        XCTAssertFalse(resolvedSection.withLock { $0 }, "prepareWrite/resolveSection must not run after post-lock downgrade")
+        XCTAssertFalse(editStaged.withLock { $0 }, "Temp file staging must not run after post-lock downgrade")
+        XCTAssertEqual(try String(contentsOf: editURL, encoding: .utf8), original)
+        XCTAssertEqual(try allEntries(in: libraryRoot), ["plan.md"])
+    }
+
+    func testExclusionAddedAfterLockAcquiredSkipsCreateDirectoriesAndStaging() throws {
+        let lib = library!
+        let excludedAfterLock = OSAllocatedUnfairLock(initialState: false)
+        let staged = OSAllocatedUnfairLock(initialState: false)
+
+        let hooks = MCPWriteHooks(
+            afterLockAcquired: {
+                excludedAfterLock.withLock { $0 = true }
+            },
+            afterTempFileWriteBeforeSync: {
+                staged.withLock { $0 = true }
+            }
+        )
+
+        XCTAssertThrowsError(
+            try MCPWriteService.applyInternal(
+                library: lib,
+                path: "newdir/sub/plan.md",
+                expectedRevision: nil,
+                content: "# Excluded Under Lock\n",
+                sectionID: nil,
+                preview: false,
+                stateURL: stateURL,
+                limits: .default,
+                hooks: hooks,
+                resolveSection: { _, _ in 0..<0 },
+                reauthorize: {
+                    if excludedAfterLock.withLock({ $0 }) {
+                        var updated = lib
+                        updated.exclusions.append("newdir")
+                        return updated
+                    }
+                    return lib
+                }
+            )
+        ) { error in
+            XCTAssertEqual(error as? MCPWriteError, .excludedPath(path: "newdir/sub/plan.md"))
+        }
+
+        XCTAssertFalse(staged.withLock { $0 }, "Temp file staging must never be reached when exclusion is added under lock")
+        XCTAssertEqual(try allEntries(in: libraryRoot), [])
+    }
+
+    func testRootReconnectedOrSwappedAfterLockAcquiredSkipsCreateDirectoriesAndLeaksNothing() throws {
+        let lib = library!
+        let altRoot = alternateRoot!
+
+        // 1. Library reconnected in app state to alternateRoot while waiting for lock.
+        let reconnected = OSAllocatedUnfairLock(initialState: false)
+        let reconnectStaged = OSAllocatedUnfairLock(initialState: false)
+
+        let reconnectHooks = MCPWriteHooks(
+            afterLockAcquired: {
+                reconnected.withLock { $0 = true }
+            },
+            afterTempFileWriteBeforeSync: {
+                reconnectStaged.withLock { $0 = true }
+            }
+        )
+
+        XCTAssertThrowsError(
+            try MCPWriteService.applyInternal(
+                library: lib,
+                path: "newdir/sub/plan.md",
+                expectedRevision: nil,
+                content: "# Should Not Leak Dirs\n",
+                sectionID: nil,
+                preview: false,
+                stateURL: stateURL,
+                limits: .default,
+                hooks: reconnectHooks,
+                resolveSection: { _, _ in 0..<0 },
+                reauthorize: {
+                    if reconnected.withLock({ $0 }) {
+                        return LibraryRecord(
+                            id: lib.id,
+                            displayName: lib.displayName,
+                            rootPath: altRoot.path
+                        )
+                    }
+                    return lib
+                }
+            )
+        ) { error in
+            XCTAssertEqual(error as? MCPWriteError, .rootIdentityChanged(libraryID: lib.id))
+        }
+
+        XCTAssertFalse(reconnectStaged.withLock { $0 })
+        XCTAssertEqual(try allEntries(in: libraryRoot), [])
+        XCTAssertEqual(try allEntries(in: alternateRoot), [])
+
+        // 2. Symlinked library root retargeted on disk to alternateRoot while waiting for lock.
+        let symlinkRoot = tempRoot.appendingPathComponent("MutableCreateRootLink", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: symlinkRoot, withDestinationURL: libraryRoot)
+
+        let linkedLib = LibraryRecord(
+            id: UUID(),
+            displayName: "LinkedCreateLib",
+            rootPath: symlinkRoot.path
+        )
+        let swapStaged = OSAllocatedUnfairLock(initialState: false)
+
+        let swapHooks = MCPWriteHooks(
+            afterLockAcquired: {
+                try FileManager.default.removeItem(at: symlinkRoot)
+                try FileManager.default.createSymbolicLink(at: symlinkRoot, withDestinationURL: altRoot)
+            },
+            afterTempFileWriteBeforeSync: {
+                swapStaged.withLock { $0 = true }
+            }
+        )
+
+        XCTAssertThrowsError(
+            try MCPWriteService.applyInternal(
+                library: linkedLib,
+                path: "newdir/sub/plan.md",
+                expectedRevision: nil,
+                content: "# Should Not Leak Dirs\n",
+                sectionID: nil,
+                preview: false,
+                stateURL: stateURL,
+                limits: .default,
+                hooks: swapHooks,
+                resolveSection: { _, _ in 0..<0 },
+                reauthorize: { linkedLib }
+            )
+        ) { error in
+            XCTAssertEqual(error as? MCPWriteError, .rootIdentityChanged(libraryID: linkedLib.id))
+        }
+
+        XCTAssertFalse(swapStaged.withLock { $0 })
+        XCTAssertEqual(try allEntries(in: libraryRoot), [])
+        XCTAssertEqual(try allEntries(in: alternateRoot), [])
+    }
+
+    func testContendingWriterBlockedOnLockRespectsLiveRevocationExclusionAndRootReconnectWithoutLibraryMutation() throws {
+        enum LockWaitMutation: Sendable {
+            case revokeAccess
+            case addExclusion
+            case reconnectRoot
+        }
+
+        let lib = library!
+        let altRoot = alternateRoot!
+        let state = stateURL!
+        let rootIdentity = try XCTUnwrap(LibraryFileSystem.filesystemIdentity(of: libraryRoot))
+        let targetPath = "newdir/sub/plan.md"
+
+        let scenarios: [LockWaitMutation] = [.revokeAccess, .addExclusion, .reconnectRoot]
+        for scenario in scenarios {
+            // Writer A holds the real MCPWriteFileLock for targetPath.
+            let heldLock = try MCPWriteFileLock.acquire(
+                rootIdentity: rootIdentity,
+                relativePath: targetPath,
+                stateURL: state,
+                timeoutSeconds: 5.0
+            )
+            var lockReleased = false
+            defer {
+                if !lockReleased {
+                    heldLock.release()
+                }
+            }
+
+            let writerBPassedInitialAuth = DispatchSemaphore(value: 0)
+            let writerBDone = DispatchGroup()
+            let mutated = OSAllocatedUnfairLock(initialState: false)
+            let authCalls = OSAllocatedUnfairLock(initialState: 0)
+            let staged = OSAllocatedUnfairLock(initialState: false)
+            let outcome = OSAllocatedUnfairLock<Result<MCPWriteResult, Error>?>(initialState: nil)
+
+            writerBDone.enter()
+            DispatchQueue.global(qos: .userInitiated).async {
+                let result: Result<MCPWriteResult, Error>
+                do {
+                    let writeResult = try MCPWriteService.applyInternal(
+                        library: lib,
+                        path: targetPath,
+                        expectedRevision: nil,
+                        content: "# Blocked Writer B\n",
+                        sectionID: nil,
+                        preview: false,
+                        stateURL: state,
+                        limits: MCPWriteLimits(lockTimeoutSeconds: 5.0),
+                        hooks: MCPWriteHooks(
+                            afterTempFileWriteBeforeSync: {
+                                staged.withLock { $0 = true }
+                            }
+                        ),
+                        resolveSection: { _, _ in 0..<0 },
+                        reauthorize: {
+                            let call = authCalls.withLock { count -> Int in
+                                count += 1
+                                return count
+                            }
+                            if call == 1 {
+                                writerBPassedInitialAuth.signal()
+                                return lib
+                            }
+                            if mutated.withLock({ $0 }) {
+                                switch scenario {
+                                case .revokeAccess:
+                                    throw SimulatedError.grantRevoked
+                                case .addExclusion:
+                                    var updated = lib
+                                    updated.exclusions.append("newdir")
+                                    return updated
+                                case .reconnectRoot:
+                                    return LibraryRecord(
+                                        id: lib.id,
+                                        displayName: lib.displayName,
+                                        rootPath: altRoot.path
+                                    )
+                                }
+                            }
+                            return lib
+                        }
+                    )
+                    result = .success(writeResult)
+                } catch {
+                    result = .failure(error)
+                }
+                outcome.withLock { $0 = result }
+                writerBDone.leave()
+            }
+
+            // Wait until Writer B has passed initial reauthorize() and is contending for heldLock.
+            XCTAssertEqual(writerBPassedInitialAuth.wait(timeout: .now() + 5.0), .success)
+
+            // Apply state mutation while Writer A still holds the lock, then release Writer A's lock.
+            mutated.withLock { $0 = true }
+            heldLock.release()
+            lockReleased = true
+
+            XCTAssertEqual(writerBDone.wait(timeout: .now() + 5.0), .success)
+
+            let captured = try XCTUnwrap(outcome.withLock { $0 })
+            switch captured {
+            case .success(let res):
+                XCTFail("Expected Writer B to abort for scenario \(scenario), got \(res)")
+            case .failure(let error):
+                switch scenario {
+                case .revokeAccess:
+                    XCTAssertEqual(error as? SimulatedError, .grantRevoked)
+                case .addExclusion:
+                    XCTAssertEqual(error as? MCPWriteError, .excludedPath(path: targetPath))
+                case .reconnectRoot:
+                    XCTAssertEqual(error as? MCPWriteError, .rootIdentityChanged(libraryID: lib.id))
+                }
+            }
+
+            // Writer B must have reauthorized under lock (call 2), never reached staging,
+            // and created zero directories or temp files in either folder.
+            XCTAssertEqual(authCalls.withLock { $0 }, 2)
+            XCTAssertFalse(staged.withLock { $0 })
+            XCTAssertEqual(try allEntries(in: libraryRoot), [])
+            XCTAssertEqual(try allEntries(in: alternateRoot), [])
+        }
     }
 
     // MARK: - Interrupted Writes & Temporary Cleanup

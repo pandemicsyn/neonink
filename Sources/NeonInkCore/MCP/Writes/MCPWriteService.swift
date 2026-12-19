@@ -21,6 +21,9 @@ struct MCPWriteHooks: Sendable {
 /// Concurrency and residual-race model:
 /// - Cooperating writers sharing the same outside-library lock directory (`stateURL`) are strictly
 ///   serialized via an in-process mutex + kernel BSD exclusive lock (`O_EXLOCK`, interoperable with `flock(2)`).
+/// - Immediately after lock acquisition—before reading target bytes, creating missing directories, or
+///   staging temporary files—the service reauthorizes, verifies the pinned root identity, and enforces
+///   updated exclusions so writers that waited on a lock never mutate a revoked, excluded, or swapped library.
 /// - Slow temporary file staging, `fsync`, and `close` complete *before* final pre-commit reauthorization,
 ///   fresh `O_NOFOLLOW` root/parent identity and exclusion verification, and target byte revalidation so
 ///   the final check runs as close to the atomic rename syscall as possible.
@@ -176,6 +179,29 @@ public enum MCPWriteService {
         defer { fileLock.release() }
 
         try hooks.afterLockAcquired?()
+
+        // 5b. Post-lock gate BEFORE reading target bytes, creating directories, or staging temp files:
+        // reauthorize, verify the pinned root identity, and re-enforce exclusions in case state changed
+        // while waiting for the lock.
+        let lockedAuthorizedLibrary = try reauthorize()
+        guard lockedAuthorizedLibrary.id == library.id else {
+            throw MCPWriteError.rootIdentityChanged(libraryID: library.id)
+        }
+
+        let lockedRoot = try MCPWritePathGuard.reopenAndVerifyRoot(
+            for: lockedAuthorizedLibrary,
+            expectedCanonicalRoot: initialRoot.canonicalRootURL,
+            expectedIdentity: initialRoot.identity
+        )
+        let lockedCaseInsensitive = MCPWritePathGuard.isRootCaseInsensitive(rootFD: lockedRoot.fd)
+        lockedRoot.close()
+
+        try MCPWritePathGuard.enforceExclusions(
+            relativePath: target.relativePath,
+            components: target.components,
+            exclusions: lockedAuthorizedLibrary.exclusions,
+            caseInsensitive: lockedCaseInsensitive
+        )
 
         // 6. Prepare proposed bytes under lock (no disk mutation yet).
         let prepared = try prepareWrite(
