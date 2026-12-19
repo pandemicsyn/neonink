@@ -421,6 +421,29 @@ final class MCPReviewQueueTests: XCTestCase {
         XCTAssertEqual(try queue.pendingRequests(forLibraryID: libB.id).count, 1)
     }
 
+    func testCompleteDoesNotRecreateAcknowledgedEntryAfterRemoveLibraryPurge() throws {
+        let workspace = try makeTempDirectory(prefix: "MCPQueueCompleteAfterPurge")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let stateURL = workspace.appendingPathComponent("AppSupport/state.json")
+        let lib = LibraryRecord(displayName: "Removed", rootPath: workspace.appendingPathComponent("Removed").path)
+        let queue = MCPReviewQueue(stateURL: stateURL)
+        let rev = sha256("# Plan\n")
+
+        XCTAssertTrue(try queue.submit(library: lib, path: "plan.md", revision: rev))
+        let captured = try XCTUnwrap(try queue.pendingRequests(forLibraryID: lib.id).first)
+
+        // Simulate concurrent removal purging the library before an in-flight completion runs.
+        try queue.removeLibrary(lib.id)
+        try queue.complete(captured, resolution: .applied)
+        try queue.complete(captured, resolution: .alreadyReviewed)
+
+        XCTAssertTrue(try queue.pendingRequests(forLibraryID: lib.id).isEmpty)
+        XCTAssertFalse(queue.hasAcknowledged(libraryID: lib.id, path: "plan.md", revision: rev))
+        let ackFiles = (try? FileManager.default.contentsOfDirectory(atPath: queue.acknowledgedDirectoryURL.path)) ?? []
+        XCTAssertTrue(ackFiles.filter { $0.hasSuffix(".json") }.isEmpty)
+    }
+
     // MARK: - ReviewInboxStore.applyReviewRequest & Presentation Adapter
 
     func testReviewInboxStoreApplyReviewRequestSemanticsAndRestartDedup() async throws {

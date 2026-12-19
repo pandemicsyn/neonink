@@ -12,11 +12,14 @@ public extension AppStore {
         let wakeStream = monitor.start()
 
         mcpReviewQueueMonitorTask = Task { [weak self] in
-            guard let self else { return }
-            await self.drainMCPReviewQueue()
+            if let store = self {
+                await store.drainMCPReviewQueue()
+            } else {
+                return
+            }
             for await _ in wakeStream {
-                guard !Task.isCancelled else { break }
-                await self.drainMCPReviewQueue()
+                guard !Task.isCancelled, let store = self else { break }
+                await store.drainMCPReviewQueue()
             }
         }
     }
@@ -73,22 +76,26 @@ public extension AppStore {
         var librariesNeedingRescan: Set<UUID> = []
 
         for request in pending {
-            guard let library = library(for: request.libraryID) else {
-                continue
-            }
-            if offlineLibraryIDs.contains(library.id) {
+            guard let library = library(for: request.libraryID),
+                  isLibraryRegistrationUnchanged(library) else {
                 continue
             }
 
             let libraryState = await reviewInboxStore.libraryState(for: library.id)
-            guard libraryState?.isBaselined == true else {
-                // Leave pending until the library's initial baseline scan completes.
+            guard isLibraryRegistrationUnchanged(library),
+                  libraryState?.isBaselined == true else {
+                // Leave pending until the library's initial baseline scan completes, or abort
+                // if the library was removed, went offline, or changed registration across await.
                 continue
             }
 
             let diskValidation: MCPReviewDiskValidation = await Task.detached(priority: .utility) {
                 MCPReviewQueue.validateOnDisk(request, in: library)
             }.value
+
+            guard isLibraryRegistrationUnchanged(library) else {
+                continue
+            }
 
             switch diskValidation {
             case .libraryUnavailable:
@@ -108,6 +115,9 @@ public extension AppStore {
                         expectedRevision: request.revision,
                         at: request.requestedAt
                     )
+                    guard isLibraryRegistrationUnchanged(library) else {
+                        continue
+                    }
                     switch outcome {
                     case .requested:
                         didMutate = true
@@ -132,6 +142,9 @@ public extension AppStore {
                         librariesNeedingRescan.insert(library.id)
                     }
                 } catch {
+                    guard isLibraryRegistrationUnchanged(library) else {
+                        continue
+                    }
                     reviewStoreErrorMessage = "Could not apply MCP review request: \(error.localizedDescription)"
                     showBanner(reviewStoreErrorMessage!, kind: .warning)
                 }
@@ -156,5 +169,15 @@ public extension AppStore {
         }
 
         return didMutate
+    }
+
+    private func isLibraryRegistrationUnchanged(_ expected: LibraryRecord) -> Bool {
+        guard let current = library(for: expected.id),
+              !offlineLibraryIDs.contains(expected.id),
+              current.rootPath == expected.rootPath,
+              current.exclusions == expected.exclusions else {
+            return false
+        }
+        return true
     }
 }

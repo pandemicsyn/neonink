@@ -166,6 +166,12 @@ public struct MCPReviewQueue: Sendable {
             let fm = FileManager.default
             let pendingURL = requestFileURL(in: pendingDirectoryURL, requestID: request.id)
 
+            // Only complete requests that are still pending. If a concurrent library removal
+            // already purged `pending/` and `acknowledged/`, never recreate an acknowledged entry.
+            guard fm.fileExists(atPath: pendingURL.path) else {
+                return
+            }
+
             switch resolution {
             case .applied, .alreadyReviewed:
                 let acknowledgedURL = requestFileURL(in: acknowledgedDirectoryURL, requestID: request.id)

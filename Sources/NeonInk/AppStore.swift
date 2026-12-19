@@ -1485,6 +1485,7 @@ public final class AppStore {
         lastRemoveLibraryTask = Task { [weak self] in
             guard let self else { return }
             await self.changeMonitor.stopMonitoring(libraryID: id)
+            await self.purgeMCPReviewRequests(forLibraryID: id)
             try? await self.searchCoordinator.removeLibrary(id)
             if let reviewInboxStore = self.reviewInboxStore {
                 do {

@@ -29,6 +29,23 @@ final class AppStoreMCPReviewTests: XCTestCase {
         DocumentRevisionHasher.sha256Hex(data: Data(text.utf8))
     }
 
+    private func directorySnapshot(at root: URL) throws -> [String: Data] {
+        var result: [String: Data] = [:]
+        let enumerator = FileManager.default.enumerator(
+            at: root,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: []
+        )
+        while let url = enumerator?.nextObject() as? URL {
+            let values = try url.resourceValues(forKeys: [.isRegularFileKey])
+            if values.isRegularFile == true {
+                let relative = url.path.replacingOccurrences(of: root.path + "/", with: "")
+                result[relative] = try Data(contentsOf: url)
+            }
+        }
+        return result
+    }
+
     private func makeStore(
         appSupportDir: URL,
         libraries: [LibraryRecord] = [],
@@ -397,5 +414,164 @@ final class AppStoreMCPReviewTests: XCTestCase {
         XCTAssertEqual(finalState?.isCurrentRevisionRead, true)
         XCTAssertEqual(finalState?.isCurrentRevisionReviewed, false)
         XCTAssertEqual(finalState?.isCurrentRevisionReviewRequested, true)
+    }
+
+    // MARK: - 5. Library Removal Purge, Concurrent Drain Race & Weak Wake Stream
+
+    func testRemoveLibraryPurgesPendingAndAcknowledgedMCPReviewRequestsWithoutTouchingUserFiles() async throws {
+        let workspace = try makeTempDirectory(prefix: "MCPRemoveLibraryPurge")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let rootA = workspace.appendingPathComponent("LibA", isDirectory: true)
+        let rootB = workspace.appendingPathComponent("LibB", isDirectory: true)
+        let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
+        try FileManager.default.createDirectory(at: rootA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: rootB, withIntermediateDirectories: true)
+
+        let a1Text = "# Alpha One\n"
+        let a2Text = "<!doctype html><html><body><p>Alpha Two</p></body></html>"
+        let b1Text = "# Beta One\n"
+        let b2Text = "<!doctype html><html><body><p>Beta Two</p></body></html>"
+
+        _ = try writeUTF8(a1Text, to: "a1.md", in: rootA)
+        _ = try writeUTF8(a2Text, to: "a2.html", in: rootA)
+        _ = try writeUTF8(b1Text, to: "b1.md", in: rootB)
+        _ = try writeUTF8(b2Text, to: "b2.html", in: rootB)
+
+        let beforeRootA = try directorySnapshot(at: rootA)
+        let beforeRootB = try directorySnapshot(at: rootB)
+
+        let libA = LibraryRecord(displayName: "Alpha", rootPath: rootA.path)
+        let libB = LibraryRecord(displayName: "Beta", rootPath: rootB.path)
+
+        let (store, persistence, reviewStore) = try makeStore(appSupportDir: appSupport, libraries: [libA, libB])
+        defer { store.shutdownMonitoring() }
+
+        let snapA = try await scanSnapshot(for: libA)
+        let snapB = try await scanSnapshot(for: libB)
+        await store.applySuccessfulSnapshot(snapA, reconciliation: nil, isInitialBaseline: true)
+        await store.applySuccessfulSnapshot(snapB, reconciliation: nil, isInitialBaseline: true)
+
+        let externalQueue = MCPReviewQueue(stateURL: persistence.fileURL)
+
+        // Create acknowledged receipts for both libA and libB.
+        XCTAssertTrue(try externalQueue.submit(library: libA, path: "a1.md", revision: sha256(a1Text)))
+        XCTAssertTrue(try externalQueue.submit(library: libB, path: "b1.md", revision: sha256(b1Text)))
+        await store.drainMCPReviewQueue()
+        XCTAssertTrue(externalQueue.hasAcknowledged(libraryID: libA.id, path: "a1.md", revision: sha256(a1Text)))
+        XCTAssertTrue(externalQueue.hasAcknowledged(libraryID: libB.id, path: "b1.md", revision: sha256(b1Text)))
+
+        // Also stage pending requests for both libA and libB (kept pending by offline state).
+        store.offlineLibraryIDs.insert(libA.id)
+        store.offlineLibraryIDs.insert(libB.id)
+        XCTAssertTrue(try externalQueue.submit(library: libA, path: "a2.html", revision: sha256(a2Text)))
+        XCTAssertTrue(try externalQueue.submit(library: libB, path: "b2.html", revision: sha256(b2Text)))
+        XCTAssertEqual(try externalQueue.pendingRequests(forLibraryID: libA.id).count, 1)
+        XCTAssertEqual(try externalQueue.pendingRequests(forLibraryID: libB.id).count, 1)
+
+        // Remove libA through AppStore and wait for removal cleanup.
+        store.removeLibrary(id: libA.id)
+        await store.lastRemoveLibraryTask?.value
+
+        // libA's pending requests, acknowledged receipts, and review inbox state must be completely purged.
+        XCTAssertTrue(try externalQueue.pendingRequests(forLibraryID: libA.id).isEmpty)
+        XCTAssertFalse(externalQueue.hasAcknowledged(libraryID: libA.id, path: "a1.md", revision: sha256(a1Text)))
+        XCTAssertFalse(externalQueue.hasAcknowledged(libraryID: libA.id, path: "a2.html", revision: sha256(a2Text)))
+        let libAReviewState = await reviewStore.libraryState(for: libA.id)
+        XCTAssertNil(libAReviewState)
+
+        // libB's pending and acknowledged entries must remain intact.
+        XCTAssertEqual(try externalQueue.pendingRequests(forLibraryID: libB.id).count, 1)
+        XCTAssertTrue(externalQueue.hasAcknowledged(libraryID: libB.id, path: "b1.md", revision: sha256(b1Text)))
+
+        // Neither library's files on disk were modified or deleted.
+        XCTAssertEqual(try directorySnapshot(at: rootA), beforeRootA)
+        XCTAssertEqual(try directorySnapshot(at: rootB), beforeRootB)
+    }
+
+    func testConcurrentDrainRacingWithRemoveLibraryAndReconnectDoesNotRecreateOrMisclassifyEntries() async throws {
+        let workspace = try makeTempDirectory(prefix: "MCPConcurrentDrainRace")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let rootA = workspace.appendingPathComponent("LibA", isDirectory: true)
+        let rootB1 = workspace.appendingPathComponent("LibB1", isDirectory: true)
+        let rootB2 = workspace.appendingPathComponent("LibB2", isDirectory: true)
+        let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
+        try FileManager.default.createDirectory(at: rootA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: rootB1, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: rootB2, withIntermediateDirectories: true)
+
+        let docAText = "# Race Doc A\n"
+        let docB2Text = "<!doctype html><html><body><h1>Reconnected Report</h1></body></html>"
+        _ = try writeUTF8(docAText, to: "race.md", in: rootA)
+        _ = try writeUTF8("# Old Root\n", to: "old.md", in: rootB1)
+        _ = try writeUTF8(docB2Text, to: "report.html", in: rootB2)
+
+        let beforeRootA = try directorySnapshot(at: rootA)
+
+        let libA = LibraryRecord(displayName: "A", rootPath: rootA.path)
+        let libB = LibraryRecord(displayName: "B", rootPath: rootB1.path)
+
+        let (store, persistence, reviewStore) = try makeStore(appSupportDir: appSupport, libraries: [libA, libB])
+        defer { store.shutdownMonitoring() }
+
+        let snapA = try await scanSnapshot(for: libA)
+        let snapB1 = try await scanSnapshot(for: libB)
+        await store.applySuccessfulSnapshot(snapA, reconciliation: nil, isInitialBaseline: true)
+        await store.applySuccessfulSnapshot(snapB1, reconciliation: nil, isInitialBaseline: true)
+
+        let externalQueue = MCPReviewQueue(stateURL: persistence.fileURL)
+
+        // Part A: Start drain concurrently with removing libA -> must never recreate queue or review state.
+        XCTAssertTrue(try externalQueue.submit(library: libA, path: "race.md", revision: sha256(docAText)))
+        let drainTaskA = Task { await store.drainMCPReviewQueue() }
+        store.removeLibrary(id: libA.id)
+        await drainTaskA.value
+        await store.lastRemoveLibraryTask?.value
+
+        XCTAssertTrue(try externalQueue.pendingRequests(forLibraryID: libA.id).isEmpty)
+        XCTAssertFalse(externalQueue.hasAcknowledged(libraryID: libA.id, path: "race.md", revision: sha256(docAText)))
+        let libAState = await reviewStore.libraryState(for: libA.id)
+        XCTAssertNil(libAState)
+        XCTAssertEqual(try directorySnapshot(at: rootA), beforeRootA)
+
+        // Part B: Start drain while libB points at rootB1 (missing report.html), and immediately
+        // reconnect libB to rootB2 across the await -> stale rootB1 validation must not discard
+        // the request, and rootB2's snapshot must surface report.html.
+        XCTAssertTrue(try externalQueue.submit(library: libB, path: "report.html", revision: sha256(docB2Text)))
+        let drainTaskB = Task { await store.drainMCPReviewQueue() }
+        store.reconnectLibrary(id: libB.id, to: rootB2)
+        await drainTaskB.value
+        await store.lastMonitoringTask?.value
+
+        let reportID = DocumentID(libraryID: libB.id, relativePath: "report.html")
+        let settled = await waitUntil {
+            guard let state = await reviewStore.documentState(for: reportID) else { return false }
+            return state.isCurrentRevisionReviewRequested && state.status == .unread
+        }
+        XCTAssertTrue(settled, "Reconnecting a library during a concurrent drain must not discard requests against the old root.")
+        XCTAssertTrue(try externalQueue.pendingRequests(forLibraryID: libB.id).isEmpty)
+    }
+
+    func testStartMCPReviewQueueMonitoringDoesNotRetainAppStoreAcrossWakeStream() async throws {
+        let workspace = try makeTempDirectory(prefix: "MCPWeakWakeStream")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
+        weak var weakStore: AppStore?
+
+        do {
+            let (store, _, _) = try makeStore(appSupportDir: appSupport)
+            weakStore = store
+            store.startMCPReviewQueueMonitoring()
+            // Allow the initial drain inside the wake task to run and suspend on `for await _ in wakeStream`.
+            try? await Task.sleep(for: .milliseconds(50))
+            // Intentionally do NOT call `shutdownMonitoring()` before releasing `store`.
+        }
+
+        let released = await waitUntil(timeoutSeconds: 2.0) {
+            weakStore == nil
+        }
+        XCTAssertTrue(released, "AppStore must not be retained across the MCP review queue wake stream.")
     }
 }
