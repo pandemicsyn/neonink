@@ -3,6 +3,7 @@
  * Shell for the landing page, which sits outside Starlight's docs layout but
  * shares its theme storage, palettes and fonts.
  */
+import { socialImage } from '../social.mjs';
 import ThemeBoot from '../components/ThemeBoot.astro';
 import '../styles/theme.css';
 
@@ -25,10 +26,15 @@ const canonical = new URL(Astro.url.pathname, Astro.site);
 		<link rel="canonical" href={canonical} />
 		<link rel="icon" href="/favicon.svg" type="image/svg+xml" />
 		<link rel="sitemap" href="/sitemap-index.xml" />
+		<meta property="og:site_name" content="Neon Ink" />
 		<meta property="og:type" content="website" />
 		<meta property="og:title" content={title} />
 		<meta property="og:description" content={description} />
 		<meta property="og:url" content={canonical} />
+		<meta name="twitter:card" content="summary_large_image" />
+		<meta name="twitter:title" content={title} />
+		<meta name="twitter:description" content={description} />
+		{socialImage.map((attrs) => <meta {...attrs} />)}
 		<meta name="theme-color" content="#0B0A10" />
 		<ThemeBoot />
 	</head>
