@@ -1,0 +1,384 @@
+import Foundation
+
+public enum LibraryScanError: Error, LocalizedError, Equatable, Sendable {
+    case folderUnavailable(String)
+    case notADirectory(String)
+    case unreadable(String)
+    case cancelled
+
+    public var errorDescription: String? {
+        switch self {
+        case .folderUnavailable(let path):
+            return "Folder is unavailable: \(path)"
+        case .notADirectory(let path):
+            return "Selected path is not a folder: \(path)"
+        case .unreadable(let path):
+            return "Cannot read folder: \(path)"
+        case .cancelled:
+            return "Library scan was cancelled."
+        }
+    }
+}
+
+public enum ResolvedLink: Equatable, Sendable {
+    case internalAnchor(fragment: String)
+    case libraryDocument(DocumentID, fragment: String?)
+    case external(URL)
+    case missing(path: String)
+    case blocked(reason: String)
+}
+
+public enum LibraryFileSystem {
+    public static func canonicalDirectoryURL(for url: URL) -> URL {
+        url.standardizedFileURL.resolvingSymlinksInPath().standardizedFileURL
+    }
+
+    public static func filesystemIdentity(of url: URL) -> FilesystemIdentity? {
+        let canonical = canonicalDirectoryURL(for: url)
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: canonical.path),
+              (attrs[.type] as? FileAttributeType) == .typeDirectory,
+              let sysNum = (attrs[.systemNumber] as? NSNumber)?.uint64Value,
+              let fileNum = (attrs[.systemFileNumber] as? NSNumber)?.uint64Value else {
+            return nil
+        }
+        return FilesystemIdentity(systemNumber: sysNum, fileNumber: fileNum)
+    }
+
+    public static func isDirectoryAvailable(_ url: URL) -> Bool {
+        var isDir: ObjCBool = false
+        let canonical = canonicalDirectoryURL(for: url)
+        guard FileManager.default.fileExists(atPath: canonical.path, isDirectory: &isDir),
+              isDir.boolValue,
+              FileManager.default.isReadableFile(atPath: canonical.path) else {
+            return false
+        }
+        return true
+    }
+
+    /// Checks whether `candidate` is equal to or strictly inside `root` by path components.
+    public static func pathComponentsContain(root: URL, candidate: URL) -> Bool {
+        let rootParts = canonicalDirectoryURL(for: root).pathComponents
+        let candidateParts = candidate.standardizedFileURL.pathComponents
+        guard candidateParts.count >= rootParts.count else { return false }
+        return Array(candidateParts.prefix(rootParts.count)) == rootParts
+    }
+
+    public static func relativePath(from root: URL, to target: URL) -> String? {
+        let canonicalRoot = canonicalDirectoryURL(for: root)
+        let standardizedTarget = target.standardizedFileURL
+        let rootParts = canonicalRoot.pathComponents
+        let targetParts = standardizedTarget.pathComponents
+        guard targetParts.count >= rootParts.count,
+              Array(targetParts.prefix(rootParts.count)) == rootParts else {
+            return nil
+        }
+        return targetParts.dropFirst(rootParts.count).joined(separator: "/")
+    }
+
+    public static func detectOverlap(
+        candidateURL: URL,
+        existingLibraries: [LibraryRecord],
+        ignoringLibraryID: UUID? = nil
+    ) -> LibraryOverlap? {
+        let candidateCanonical = canonicalDirectoryURL(for: candidateURL)
+        let candidateIdentity = filesystemIdentity(of: candidateCanonical)
+
+        for existing in existingLibraries where existing.id != ignoringLibraryID {
+            let existingCanonical = canonicalDirectoryURL(for: existing.rootURL)
+            if let candidateIdentity,
+               let existingIdentity = filesystemIdentity(of: existingCanonical),
+               candidateIdentity == existingIdentity {
+                return .exactDuplicate(existing: existing)
+            }
+            if candidateCanonical.path == existingCanonical.path {
+                return .exactDuplicate(existing: existing)
+            }
+            if pathComponentsContain(root: existingCanonical, candidate: candidateCanonical),
+               let sub = relativePath(from: existingCanonical, to: candidateCanonical),
+               !sub.isEmpty {
+                return .insideExisting(existing: existing, relativeSubpath: sub)
+            }
+            if pathComponentsContain(root: candidateCanonical, candidate: existingCanonical) {
+                return .enclosesExisting(existing: existing)
+            }
+        }
+        return nil
+    }
+
+    /// Strictly resolves a document relative path within `libraryRoot`.
+    /// Rejects path traversal (`..`), symlinks pointing outside `libraryRoot`, and non-regular files.
+    public static func resolveDocumentURL(relativePath: String, in libraryRoot: URL) -> URL? {
+        guard !relativePath.isEmpty, !relativePath.hasPrefix("/") else { return nil }
+        let canonicalRoot = canonicalDirectoryURL(for: libraryRoot)
+        let candidate = canonicalRoot.appendingPathComponent(relativePath).standardizedFileURL
+        guard pathComponentsContain(root: canonicalRoot, candidate: candidate) else { return nil }
+
+        let resolved = candidate.resolvingSymlinksInPath().standardizedFileURL
+        guard pathComponentsContain(root: canonicalRoot, candidate: resolved) else { return nil }
+
+        guard let values = try? resolved.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+              values.isRegularFile == true else {
+            return nil
+        }
+        return resolved
+    }
+
+    /// Resolves a local asset (e.g., image) relative to `documentURL` strictly inside `libraryRoot`.
+    public static func resolveLocalAssetURL(
+        source: String,
+        relativeTo documentURL: URL,
+        in libraryRoot: URL
+    ) -> URL? {
+        let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.contains("://") || trimmed.hasPrefix("data:") || trimmed.hasPrefix("javascript:") {
+            return nil
+        }
+        let decoded = trimmed.removingPercentEncoding ?? trimmed
+        let cleanPath = decoded.split(separator: "#", maxSplits: 1).first.map(String.init) ?? decoded
+        let pathOnly = cleanPath.split(separator: "?", maxSplits: 1).first.map(String.init) ?? cleanPath
+        guard !pathOnly.isEmpty else { return nil }
+
+        let canonicalRoot = canonicalDirectoryURL(for: libraryRoot)
+        let baseDir = documentURL.deletingLastPathComponent().standardizedFileURL
+        let candidate: URL
+        if pathOnly.hasPrefix("/") {
+            // Treat root-relative path inside markdown as relative to library root, never host filesystem root.
+            let stripped = String(pathOnly.dropFirst())
+            candidate = canonicalRoot.appendingPathComponent(stripped).standardizedFileURL
+        } else {
+            candidate = baseDir.appendingPathComponent(pathOnly).standardizedFileURL
+        }
+
+        guard pathComponentsContain(root: canonicalRoot, candidate: candidate) else { return nil }
+        let resolved = candidate.resolvingSymlinksInPath().standardizedFileURL
+        guard pathComponentsContain(root: canonicalRoot, candidate: resolved) else { return nil }
+        guard let values = try? resolved.resourceValues(forKeys: [.isRegularFileKey]),
+              values.isRegularFile == true else {
+            return nil
+        }
+        return resolved
+    }
+
+    public static func resolveLink(
+        href: String,
+        from document: DocumentID,
+        in library: LibraryRecord
+    ) -> ResolvedLink {
+        let trimmed = href.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return .blocked(reason: "Empty link target.")
+        }
+
+        if trimmed.hasPrefix("#") {
+            let fragment = String(trimmed.dropFirst()).removingPercentEncoding ?? String(trimmed.dropFirst())
+            return .internalAnchor(fragment: fragment)
+        }
+
+        // Check scheme safely
+        let strippedControl = String(trimmed.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) })
+        if let url = URL(string: strippedControl), let scheme = url.scheme?.lowercased(), !scheme.isEmpty {
+            if ["http", "https", "mailto"].contains(scheme) {
+                return .external(url)
+            }
+            return .blocked(reason: "Blocked unsupported link scheme: \(scheme)")
+        }
+
+        // Split relative path and optional #fragment
+        let parts = trimmed.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
+        let rawPath = String(parts[0])
+        let fragment = parts.count > 1 ? (String(parts[1]).removingPercentEncoding ?? String(parts[1])) : nil
+        let decodedPath = rawPath.removingPercentEncoding ?? rawPath
+
+        let canonicalRoot = canonicalDirectoryURL(for: library.rootURL)
+        guard let currentURL = resolveDocumentURL(relativePath: document.relativePath, in: canonicalRoot) else {
+            return .blocked(reason: "Current document could not be resolved.")
+        }
+
+        let baseDir = currentURL.deletingLastPathComponent().standardizedFileURL
+        let candidate: URL
+        if decodedPath.hasPrefix("/") {
+            candidate = canonicalRoot.appendingPathComponent(String(decodedPath.dropFirst())).standardizedFileURL
+        } else {
+            candidate = baseDir.appendingPathComponent(decodedPath).standardizedFileURL
+        }
+
+        guard pathComponentsContain(root: canonicalRoot, candidate: candidate) else {
+            return .blocked(reason: "Link points outside the library “\(library.displayName)”.")
+        }
+
+        // Try exact path first, then implicit .md extension
+        var resolvedTarget: URL?
+        let candidatesToTry: [URL] = {
+            if candidate.pathExtension.isEmpty {
+                return [candidate, candidate.appendingPathExtension("md"), candidate.appendingPathExtension("markdown")]
+            }
+            return [candidate]
+        }()
+
+        for option in candidatesToTry {
+            let resolved = option.resolvingSymlinksInPath().standardizedFileURL
+            guard pathComponentsContain(root: canonicalRoot, candidate: resolved) else {
+                return .blocked(reason: "Link target escapes library via symlink.")
+            }
+            if let values = try? resolved.resourceValues(forKeys: [.isRegularFileKey]),
+               values.isRegularFile == true,
+               DocumentFormat.from(fileExtension: resolved.pathExtension) != nil {
+                resolvedTarget = resolved
+                break
+            }
+        }
+
+        guard let target = resolvedTarget else {
+            return .missing(path: decodedPath)
+        }
+
+        guard let targetRelativePath = relativePath(from: canonicalRoot, to: target), !targetRelativePath.isEmpty else {
+            return .blocked(reason: "Link target is outside the library root.")
+        }
+
+        return .libraryDocument(
+            DocumentID(libraryID: library.id, relativePath: targetRelativePath),
+            fragment: fragment
+        )
+    }
+
+    public static func scanLibrary(_ library: LibraryRecord) -> Result<[DocumentItem], LibraryScanError> {
+        let canonicalRoot = canonicalDirectoryURL(for: library.rootURL)
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: canonicalRoot.path, isDirectory: &isDir) else {
+            return .failure(.folderUnavailable(library.rootPath))
+        }
+        guard isDir.boolValue else {
+            return .failure(.notADirectory(library.rootPath))
+        }
+        guard FileManager.default.isReadableFile(atPath: canonicalRoot.path) else {
+            return .failure(.unreadable(library.rootPath))
+        }
+
+        let excludedNames = Set(library.exclusions)
+        let resourceKeys: [URLResourceKey] = [
+            .isDirectoryKey,
+            .isRegularFileKey,
+            .isSymbolicLinkKey,
+            .fileSizeKey,
+            .contentModificationDateKey
+        ]
+
+        guard let enumerator = FileManager.default.enumerator(
+            at: canonicalRoot,
+            includingPropertiesForKeys: resourceKeys,
+            options: [.skipsHiddenFiles, .skipsPackageDescendants]
+        ) else {
+            return .failure(.unreadable(library.rootPath))
+        }
+
+        let rootComponentsCount = canonicalRoot.pathComponents.count
+        var items: [DocumentItem] = []
+
+        for case let fileURL as URL in enumerator {
+            if Task.isCancelled {
+                return .failure(.cancelled)
+            }
+            guard let values = try? fileURL.resourceValues(forKeys: Set(resourceKeys)) else {
+                continue
+            }
+            if values.isSymbolicLink == true {
+                enumerator.skipDescendants()
+                continue
+            }
+            let name = fileURL.lastPathComponent
+            if values.isDirectory == true {
+                if excludedNames.contains(name) {
+                    enumerator.skipDescendants()
+                }
+                continue
+            }
+            guard values.isRegularFile == true,
+                  let format = DocumentFormat.from(fileExtension: fileURL.pathExtension) else {
+                continue
+            }
+
+            let standardized = fileURL.standardizedFileURL
+            let relPath = standardized.pathComponents.dropFirst(rootComponentsCount).joined(separator: "/")
+            guard !relPath.isEmpty else { continue }
+
+            let docID = DocumentID(libraryID: library.id, relativePath: relPath)
+            let stem = (name as NSString).deletingPathExtension
+            let dirPath = docID.directoryPath
+
+            items.append(
+                DocumentItem(
+                    id: docID,
+                    title: stem.isEmpty ? name : stem,
+                    fileName: name,
+                    relativePath: relPath,
+                    directoryPath: dirPath,
+                    format: format,
+                    fileSize: Int64(values.fileSize ?? 0),
+                    modifiedAt: values.contentModificationDate
+                )
+            )
+        }
+
+        items.sort {
+            $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending
+        }
+        return .success(items)
+    }
+
+    public static func buildFolderTree(for libraryID: UUID, from items: [DocumentItem]) -> [FolderNode] {
+        final class BuilderNode {
+            let name: String
+            let relativePath: String
+            var children: [String: BuilderNode] = [:]
+            var directCount: Int = 0
+
+            init(name: String, relativePath: String) {
+                self.name = name
+                self.relativePath = relativePath
+            }
+
+            func freeze(libraryID: UUID) -> FolderNode {
+                let sortedChildren = children.values
+                    .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+                    .map { $0.freeze(libraryID: libraryID) }
+                let totalCount = directCount + sortedChildren.reduce(0) { $0 + $1.documentCount }
+                return FolderNode(
+                    libraryID: libraryID,
+                    name: name,
+                    relativePath: relativePath,
+                    children: sortedChildren,
+                    documentCount: totalCount
+                )
+            }
+        }
+
+        let root = BuilderNode(name: "", relativePath: "")
+        for item in items {
+            let dir = item.directoryPath
+            guard !dir.isEmpty else {
+                root.directCount += 1
+                continue
+            }
+            let components = dir.split(separator: "/").map(String.init)
+            var current = root
+            var accumulated = ""
+            for comp in components {
+                accumulated = accumulated.isEmpty ? comp : "\(accumulated)/\(comp)"
+                if let existing = current.children[comp] {
+                    current = existing
+                } else {
+                    let next = BuilderNode(name: comp, relativePath: accumulated)
+                    current.children[comp] = next
+                    current = next
+                }
+            }
+            current.directCount += 1
+        }
+
+        return root.children.values
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            .map { $0.freeze(libraryID: libraryID) }
+    }
+}
