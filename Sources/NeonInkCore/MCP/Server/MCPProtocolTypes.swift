@@ -20,6 +20,14 @@ public enum MCPProtocolVersion {
         return latestVersion
     }
 
+    public static func supportsToolAnnotations(_ version: String) -> Bool {
+        version == "2025-11-25" || version == "2025-06-18" || version == "2025-03-26"
+    }
+
+    public static func supportsServerInfoTitle(_ version: String) -> Bool {
+        version == "2025-11-25" || version == "2025-06-18"
+    }
+
     public static func supportsStructuredContent(_ version: String) -> Bool {
         version == "2025-11-25" || version == "2025-06-18"
     }

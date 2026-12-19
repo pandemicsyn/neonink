@@ -2,8 +2,11 @@ import Foundation
 
 /// Authoritative MCP tool discovery definitions and JSON Schemas for all supported M3 tools.
 public enum MCPToolCatalog {
-    public static func definitions(limits: MCPInputLimits = .default) -> [MCPToolDefinition] {
-        [
+    public static func definitions(
+        limits: MCPInputLimits = .default,
+        includeAnnotations: Bool = true
+    ) -> [MCPToolDefinition] {
+        let baseDefinitions = [
             listLibrariesDefinition(),
             listDocumentsDefinition(limits: limits),
             searchDefinition(limits: limits),
@@ -16,6 +19,17 @@ public enum MCPToolCatalog {
             replaceReportDefinition(limits: limits),
             requestReviewDefinition(limits: limits)
         ]
+        guard includeAnnotations else {
+            return baseDefinitions.map { definition in
+                MCPToolDefinition(
+                    name: definition.name,
+                    description: definition.description,
+                    inputSchema: definition.inputSchema,
+                    annotations: nil
+                )
+            }
+        }
+        return baseDefinitions
     }
 
     private static func listLibrariesDefinition() -> MCPToolDefinition {
@@ -41,7 +55,7 @@ public enum MCPToolCatalog {
                     "library_id": uuidSchema("Identifier of an explicitly shared library."),
                     "path_prefix": stringSchema(
                         "Optional relative folder prefix inside the library.",
-                        maxLength: limits.maxPathBytes
+                        maxBytes: limits.maxPathBytes
                     ),
                     "format": formatSchema("Optional document format filter ('markdown' or 'html')."),
                     "limit": integerSchema(
@@ -75,7 +89,7 @@ public enum MCPToolCatalog {
                     "query": stringSchema(
                         "Search query string.",
                         minLength: 1,
-                        maxLength: limits.maxQueryBytes
+                        maxBytes: limits.maxQueryBytes
                     ),
                     "library_id": uuidSchema("Optional shared library identifier to scope search."),
                     "format": formatSchema("Optional document format filter ('markdown' or 'html')."),
@@ -105,7 +119,7 @@ public enum MCPToolCatalog {
                     "library_id": uuidSchema("Identifier of an explicitly shared library."),
                     "path": relativePathSchema(
                         "Relative path to a Markdown or HTML document inside the library.",
-                        maxLength: limits.maxPathBytes
+                        maxBytes: limits.maxPathBytes
                     )
                 ],
                 required: ["library_id", "path"]
@@ -128,7 +142,7 @@ public enum MCPToolCatalog {
                     "library_id": uuidSchema("Identifier of an explicitly shared library."),
                     "path": relativePathSchema(
                         "Relative path to a Markdown or HTML document inside the library.",
-                        maxLength: limits.maxPathBytes
+                        maxBytes: limits.maxPathBytes
                     ),
                     "max_bytes": integerSchema(
                         "Optional UTF-8 byte cap for returned content.",
@@ -156,12 +170,12 @@ public enum MCPToolCatalog {
                     "library_id": uuidSchema("Identifier of an explicitly shared library."),
                     "path": relativePathSchema(
                         "Relative path to the Markdown document inside the library.",
-                        maxLength: limits.maxPathBytes
+                        maxBytes: limits.maxPathBytes
                     ),
                     "section_id": stringSchema(
                         "Opaque revision-bound section identifier returned by get_outline.",
                         minLength: 1,
-                        maxLength: limits.maxSectionIDBytes
+                        maxBytes: limits.maxSectionIDBytes
                     ),
                     "expected_revision": revisionSchema(
                         "Optional lowercase 64-character SHA-256 revision to verify before reading."
@@ -187,7 +201,7 @@ public enum MCPToolCatalog {
                     "library_id": uuidSchema("Identifier of an explicitly shared library."),
                     "path": relativePathSchema(
                         "Relative path to the target Markdown or HTML document inside the library.",
-                        maxLength: limits.maxPathBytes
+                        maxBytes: limits.maxPathBytes
                     ),
                     "limit": integerSchema(
                         "Maximum number of backlinks to return (default 50).",
@@ -215,11 +229,11 @@ public enum MCPToolCatalog {
                     "library_id": uuidSchema("Identifier of a read/write shared library."),
                     "path": relativePathSchema(
                         "Relative path for the new Markdown or HTML document.",
-                        maxLength: limits.maxPathBytes
+                        maxBytes: limits.maxPathBytes
                     ),
                     "content": stringSchema(
                         "Full UTF-8 content for the new document.",
-                        maxLength: limits.maxContentBytes
+                        maxBytes: limits.maxContentBytes
                     ),
                     "preview": previewSchema()
                 ],
@@ -243,7 +257,7 @@ public enum MCPToolCatalog {
                     "library_id": uuidSchema("Identifier of a read/write shared library."),
                     "path": relativePathSchema(
                         "Relative path to the Markdown document.",
-                        maxLength: limits.maxPathBytes
+                        maxBytes: limits.maxPathBytes
                     ),
                     "expected_revision": revisionSchema(
                         "Required lowercase 64-character SHA-256 revision of the current file bytes."
@@ -251,11 +265,11 @@ public enum MCPToolCatalog {
                     "section_id": stringSchema(
                         "Opaque revision-bound section identifier from get_outline.",
                         minLength: 1,
-                        maxLength: limits.maxSectionIDBytes
+                        maxBytes: limits.maxSectionIDBytes
                     ),
                     "content": stringSchema(
                         "Replacement Markdown for the section, including its heading line.",
-                        maxLength: limits.maxContentBytes
+                        maxBytes: limits.maxContentBytes
                     ),
                     "preview": previewSchema()
                 ],
@@ -263,7 +277,7 @@ public enum MCPToolCatalog {
             ),
             annotations: MCPToolAnnotations(
                 readOnlyHint: false,
-                destructiveHint: false,
+                destructiveHint: true,
                 idempotentHint: false,
                 openWorldHint: false
             )
@@ -279,14 +293,14 @@ public enum MCPToolCatalog {
                     "library_id": uuidSchema("Identifier of a read/write shared library."),
                     "path": relativePathSchema(
                         "Relative path to the HTML report (.html or .htm).",
-                        maxLength: limits.maxPathBytes
+                        maxBytes: limits.maxPathBytes
                     ),
                     "expected_revision": revisionSchema(
                         "Required lowercase 64-character SHA-256 revision of the current report bytes."
                     ),
                     "content": stringSchema(
                         "Complete replacement HTML document content.",
-                        maxLength: limits.maxContentBytes
+                        maxBytes: limits.maxContentBytes
                     ),
                     "preview": previewSchema()
                 ],
@@ -294,7 +308,7 @@ public enum MCPToolCatalog {
             ),
             annotations: MCPToolAnnotations(
                 readOnlyHint: false,
-                destructiveHint: false,
+                destructiveHint: true,
                 idempotentHint: false,
                 openWorldHint: false
             )
@@ -310,7 +324,7 @@ public enum MCPToolCatalog {
                     "library_id": uuidSchema("Identifier of a read/write shared library."),
                     "path": relativePathSchema(
                         "Relative path to the Markdown or HTML document inside the library.",
-                        maxLength: limits.maxPathBytes
+                        maxBytes: limits.maxPathBytes
                     ),
                     "expected_revision": revisionSchema(
                         "Required lowercase 64-character SHA-256 revision of the bytes being submitted for review."
@@ -352,12 +366,11 @@ public enum MCPToolCatalog {
         ])
     }
 
-    private static func relativePathSchema(_ description: String, maxLength: Int) -> MCPJSONValue {
+    private static func relativePathSchema(_ description: String, maxBytes: Int) -> MCPJSONValue {
         .object([
             "type": .string("string"),
             "minLength": .int(1),
-            "maxLength": .int(Int64(maxLength)),
-            "description": .string(description)
+            "description": .string(describeUTF8ByteLimit(description, maxBytes: maxBytes))
         ])
     }
 
@@ -382,19 +395,22 @@ public enum MCPToolCatalog {
     private static func stringSchema(
         _ description: String,
         minLength: Int? = nil,
-        maxLength: Int? = nil
+        maxBytes: Int? = nil
     ) -> MCPJSONValue {
         var schema: [String: MCPJSONValue] = [
             "type": .string("string"),
-            "description": .string(description)
+            "description": .string(
+                maxBytes.map { describeUTF8ByteLimit(description, maxBytes: $0) } ?? description
+            )
         ]
         if let minLength {
             schema["minLength"] = .int(Int64(minLength))
         }
-        if let maxLength {
-            schema["maxLength"] = .int(Int64(maxLength))
-        }
         return .object(schema)
+    }
+
+    private static func describeUTF8ByteLimit(_ description: String, maxBytes: Int) -> String {
+        "\(description) Maximum \(maxBytes) UTF-8 bytes."
     }
 
     private static func integerSchema(

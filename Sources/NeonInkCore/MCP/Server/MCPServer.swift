@@ -176,7 +176,12 @@ public actor MCPServer {
 
         let paramsObject: [String: MCPJSONValue]
         if let rawParams = envelope["params"] {
-            guard case .object(let dictionary) = rawParams else {
+            switch rawParams {
+            case .object(let dictionary):
+                paramsObject = dictionary
+            case .null:
+                paramsObject = [:]
+            default:
                 if isNotification {
                     return nil
                 }
@@ -186,7 +191,6 @@ public actor MCPServer {
                     message: "Invalid params: 'params' must be a JSON object."
                 )
             }
-            paramsObject = dictionary
         } else {
             paramsObject = [:]
         }
@@ -325,10 +329,18 @@ public actor MCPServer {
         self.negotiatedProtocolVersion = negotiated
         self.clientInfo = MCPClientInfo(name: clientName, version: clientVersion)
 
+        let negotiatedServerInfo = MCPProtocolVersion.supportsServerInfoTitle(negotiated)
+            ? configuration.serverInfo
+            : MCPServerInfo(
+                name: configuration.serverInfo.name,
+                version: configuration.serverInfo.version,
+                title: nil
+            )
+
         let result = MCPInitializeResult(
             protocolVersion: negotiated,
             capabilities: MCPServerCapabilities(tools: MCPToolCapabilities(listChanged: false)),
-            serverInfo: configuration.serverInfo,
+            serverInfo: negotiatedServerInfo,
             instructions: configuration.instructions
         )
 
@@ -352,7 +364,17 @@ public actor MCPServer {
             return .failure(id: id, code: .invalidParams, message: "Invalid params.")
         }
 
-        if let rawCursor = params["cursor"] {
+        if let rawMeta = params["_meta"], rawMeta != .null {
+            guard case .object = rawMeta else {
+                return .failure(
+                    id: id,
+                    code: .invalidParams,
+                    message: "Invalid params: '_meta' must be a JSON object."
+                )
+            }
+        }
+
+        if let rawCursor = params["cursor"], rawCursor != .null {
             guard case .string(let cursor) = rawCursor, cursor.isEmpty else {
                 return .failure(
                     id: id,
@@ -362,8 +384,13 @@ public actor MCPServer {
             }
         }
 
+        let includeAnnotations = negotiatedProtocolVersion
+            .map(MCPProtocolVersion.supportsToolAnnotations) ?? false
         let result = MCPListToolsResult(
-            tools: MCPToolCatalog.definitions(limits: configuration.limits)
+            tools: MCPToolCatalog.definitions(
+                limits: configuration.limits,
+                includeAnnotations: includeAnnotations
+            )
         )
         do {
             return .success(id: id, result: try MCPJSONCodec.toJSONValue(result))
@@ -388,6 +415,16 @@ public actor MCPServer {
             return .failure(id: id, code: .invalidParams, message: "Invalid params.")
         }
 
+        if let rawMeta = params["_meta"], rawMeta != .null {
+            guard case .object = rawMeta else {
+                return .failure(
+                    id: id,
+                    code: .invalidParams,
+                    message: "Invalid params: '_meta' must be a JSON object."
+                )
+            }
+        }
+
         guard case .string(let rawName) = params["name"],
               !rawName.isEmpty,
               rawName.utf8.count <= 128 else {
@@ -407,7 +444,7 @@ public actor MCPServer {
         }
 
         let arguments: [String: MCPJSONValue]
-        if let rawArguments = params["arguments"] {
+        if let rawArguments = params["arguments"], rawArguments != .null {
             guard case .object(let dict) = rawArguments else {
                 return .failure(
                     id: id,
@@ -424,11 +461,17 @@ public actor MCPServer {
             let toolCallResult = try await dispatchTool(toolName, arguments: arguments)
             return .success(id: id, result: try MCPJSONCodec.toJSONValue(toolCallResult))
         } catch let validationError as MCPArgumentValidationError {
-            return .failure(
-                id: id,
-                code: .invalidParams,
-                message: validationError.message
+            let errorResult = makeToolErrorResult(
+                MCPToolExecutionError(
+                    code: validationError.code,
+                    message: validationError.message
+                )
             )
+            do {
+                return .success(id: id, result: try MCPJSONCodec.toJSONValue(errorResult))
+            } catch {
+                return .failure(id: id, code: .internalError, message: "Internal server error.")
+            }
         } catch let executionError as MCPToolExecutionError {
             let errorResult = makeToolErrorResult(executionError)
             do {

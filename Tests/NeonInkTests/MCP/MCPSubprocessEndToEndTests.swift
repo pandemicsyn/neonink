@@ -342,21 +342,15 @@ final class MCPSubprocessEndToEndTests: XCTestCase {
         XCTAssertEqual(privateRead.payload["error"]?.objectValue?["code"]?.stringValue, "access_denied")
         XCTAssertFalse(privateRead.rawText.contains("PrivateVaultFolder"))
 
-        // 3. Traversal, symlink escape, and excluded paths are blocked
-        let traversalResp = try client.sendRequest(
-            method: "tools/call",
-            params: [
-                "name": .string("read_document"),
-                "arguments": .object([
-                    "library_id": .string(workspace.readWriteLibrary.id.uuidString),
-                    "path": .string("../PrivateVaultFolder/secret.md")
-                ])
-            ]
-        )
-        XCTAssertEqual(
-            traversalResp["error"]?.objectValue?["code"]?.intValue,
-            Int64(MCPJSONRPCErrorCode.invalidParams.rawValue)
-        )
+        // 3. Traversal, symlink escape, and excluded paths are blocked with recoverable invalid_path tool errors
+        let traversalRead = try client.callTool("read_document", arguments: [
+            "library_id": .string(workspace.readWriteLibrary.id.uuidString),
+            "path": .string("../PrivateVaultFolder/secret.md")
+        ])
+        XCTAssertTrue(traversalRead.isError)
+        XCTAssertEqual(traversalRead.payload["error"]?.objectValue?["code"]?.stringValue, "invalid_path")
+        XCTAssertFalse(traversalRead.rawText.contains("ULTRA_PRIVATE_SECRET_TOKEN"))
+        XCTAssertFalse(traversalRead.rawText.contains("PrivateVaultFolder"))
 
         let symlinkRead = try client.callTool("read_document", arguments: [
             "library_id": .string(workspace.readWriteLibrary.id.uuidString),
@@ -598,7 +592,7 @@ final class MCPSubprocessEndToEndTests: XCTestCase {
         let htmlV1 = "<!doctype html><html><head><title>Bench v1</title></head><body><p>p99: 14ms</p></body></html>\n"
         let htmlV2 = "<!doctype html><html><head><title>Bench v2</title></head><body><p>p99: 9ms</p></body></html>\n"
 
-        // 1. create_document defaults to preview: true (does not touch disk)
+        // 1. create_document defaults to preview: true (and explicit preview: null also never commits)
         let createPreview = try client.callTool("create_document", arguments: [
             "library_id": .string(rwID),
             "path": .string(reportPath),
@@ -608,6 +602,17 @@ final class MCPSubprocessEndToEndTests: XCTestCase {
         XCTAssertEqual(createPreview.payload["preview"]?.boolValue, true)
         XCTAssertEqual(createPreview.payload["applied"]?.boolValue, false)
         XCTAssertEqual(createPreview.payload["format"]?.stringValue, "html")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: reportURL.path))
+
+        let createNullPreview = try client.callTool("create_document", arguments: [
+            "library_id": .string(rwID),
+            "path": .string(reportPath),
+            "content": .string(htmlV1),
+            "preview": .null
+        ])
+        XCTAssertFalse(createNullPreview.isError)
+        XCTAssertEqual(createNullPreview.payload["preview"]?.boolValue, true)
+        XCTAssertEqual(createNullPreview.payload["applied"]?.boolValue, false)
         XCTAssertFalse(FileManager.default.fileExists(atPath: reportURL.path))
 
         // 2. create_document with preview: false creates the HTML file on disk

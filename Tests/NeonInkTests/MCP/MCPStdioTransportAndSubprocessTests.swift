@@ -214,14 +214,16 @@ final class MCPStdioTransportAndSubprocessTests: XCTestCase {
             "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}",
             // 5. tools/list
             "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/list\"}",
-            // 6. Invalid tool args (missing expected_revision) -> -32602
+            // 6. Invalid tool args (missing expected_revision) -> recoverable CallToolResult(isError: true, invalid_arguments)
             "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"update_section\",\"arguments\":{\"library_id\":\"\(sampleLibraryID)\",\"path\":\"notes.md\",\"section_id\":\"sec:1\",\"content\":\"## Hi\"}}}",
-            // 7. list_libraries with no grants -> empty list (no libraries shared by default)
-            "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"name\":\"list_libraries\",\"arguments\":{}}}",
-            // 8. Access to unknown/unshared library fails closed with access_denied
-            "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"list_documents\",\"arguments\":{\"library_id\":\"\(sampleLibraryID)\"}}}",
-            // 9. Unknown method -> -32601
-            "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"prompts/list\"}"
+            // 7. Unknown tool -> JSON-RPC -32602
+            "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"name\":\"does_not_exist\",\"arguments\":{}}}",
+            // 8. list_libraries with no grants -> empty list (no libraries shared by default)
+            "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"list_libraries\",\"arguments\":{}}}",
+            // 9. Access to unknown/unshared library fails closed with access_denied
+            "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{\"name\":\"list_documents\",\"arguments\":{\"library_id\":\"\(sampleLibraryID)\"}}}",
+            // 10. Unknown method -> -32601
+            "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"prompts/list\"}"
         ]
         let stdinPayload = scriptLines.joined(separator: "\n") + "\n"
 
@@ -237,7 +239,7 @@ final class MCPStdioTransportAndSubprocessTests: XCTestCase {
         let outputLines = result.stdout
             .split(separator: "\n", omittingEmptySubsequences: false)
             .filter { !$0.isEmpty }
-        XCTAssertEqual(outputLines.count, 9, "Expected 9 responses (notification emits none). Raw stdout: \(result.stdout)")
+        XCTAssertEqual(outputLines.count, 10, "Expected 10 responses (notification emits none). Raw stdout: \(result.stdout)")
 
         let r1 = try decodeJSONObject(String(outputLines[0]))
         XCTAssertEqual(r1["id"], .int(1))
@@ -265,27 +267,35 @@ final class MCPStdioTransportAndSubprocessTests: XCTestCase {
 
         let r6 = try decodeJSONObject(String(outputLines[5]))
         XCTAssertEqual(r6["id"], .int(5))
-        XCTAssertEqual(r6["error"]?.objectValue?["code"]?.intValue, Int64(MCPJSONRPCErrorCode.invalidParams.rawValue))
+        let invalidArgsResult = try XCTUnwrap(r6["result"]?.objectValue)
+        XCTAssertEqual(invalidArgsResult["isError"]?.boolValue, true)
+        let invalidArgsText = try XCTUnwrap(invalidArgsResult["content"]?.arrayValue?.first?.objectValue?["text"]?.stringValue)
+        let invalidArgsJSON = try decodeJSONObject(invalidArgsText)
+        XCTAssertEqual(invalidArgsJSON["error"]?.objectValue?["code"]?.stringValue, "invalid_arguments")
 
         let r7 = try decodeJSONObject(String(outputLines[6]))
         XCTAssertEqual(r7["id"], .int(6))
-        let listLibsResult = try XCTUnwrap(r7["result"]?.objectValue)
+        XCTAssertEqual(r7["error"]?.objectValue?["code"]?.intValue, Int64(MCPJSONRPCErrorCode.invalidParams.rawValue))
+
+        let r8 = try decodeJSONObject(String(outputLines[7]))
+        XCTAssertEqual(r8["id"], .int(7))
+        let listLibsResult = try XCTUnwrap(r8["result"]?.objectValue)
         XCTAssertEqual(listLibsResult["isError"]?.boolValue, false)
         let listLibsText = try XCTUnwrap(listLibsResult["content"]?.arrayValue?.first?.objectValue?["text"]?.stringValue)
         let listLibsJSON = try decodeJSONObject(listLibsText)
         XCTAssertEqual(listLibsJSON["libraries"]?.arrayValue, [])
 
-        let r8 = try decodeJSONObject(String(outputLines[7]))
-        XCTAssertEqual(r8["id"], .int(7))
-        let deniedResult = try XCTUnwrap(r8["result"]?.objectValue)
+        let r9 = try decodeJSONObject(String(outputLines[8]))
+        XCTAssertEqual(r9["id"], .int(8))
+        let deniedResult = try XCTUnwrap(r9["result"]?.objectValue)
         XCTAssertEqual(deniedResult["isError"]?.boolValue, true)
         let deniedText = try XCTUnwrap(deniedResult["content"]?.arrayValue?.first?.objectValue?["text"]?.stringValue)
         let deniedJSON = try decodeJSONObject(deniedText)
         XCTAssertEqual(deniedJSON["error"]?.objectValue?["code"]?.stringValue, "access_denied")
 
-        let r9 = try decodeJSONObject(String(outputLines[8]))
-        XCTAssertEqual(r9["id"], .int(8))
-        XCTAssertEqual(r9["error"]?.objectValue?["code"]?.intValue, Int64(MCPJSONRPCErrorCode.methodNotFound.rawValue))
+        let r10 = try decodeJSONObject(String(outputLines[9]))
+        XCTAssertEqual(r10["id"], .int(9))
+        XCTAssertEqual(r10["error"]?.objectValue?["code"]?.intValue, Int64(MCPJSONRPCErrorCode.methodNotFound.rawValue))
 
         // Running neonink-mcp without grants must not create state.json
         XCTAssertFalse(FileManager.default.fileExists(atPath: stateURL.path))

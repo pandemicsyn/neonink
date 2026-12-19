@@ -53,10 +53,11 @@ swift build --product neonink-mcp
 
 ## Transport, framing, and input bounds
 
-- **Protocol:** JSON-RPC 2.0 over newline-delimited stdio (`\n` framed; `\r\n` tolerated on input). Supported MCP protocol revisions: `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`.
+- **Protocol:** JSON-RPC 2.0 over newline-delimited stdio (`\n` framed; `\r\n` tolerated on input). Supported MCP protocol revisions: `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`. Versioned response fields are gated to the negotiated revision (`tools[].annotations` for `2025-03-26+`; `serverInfo.title` and `structuredContent` for `2025-06-18+`; omitted on `2024-11-05`).
 - **Stdout protection:** At startup, `neonink-mcp` duplicates `stdout` onto a private descriptor reserved solely for JSON-RPC frames and redirects `STDOUT_FILENO` to `STDERR_FILENO`. All diagnostic logs go to `stderr`, preventing accidental log output from corrupting the protocol stream.
 - **Lifecycle:** Clients must complete `initialize` before calling `tools/list` or `tools/call` (pre-initialization tool requests return JSON-RPC `-32002`). `ping` is accepted at any time. Notifications (`notifications/initialized`, `notifications/cancelled`) produce no response.
-- **Input bounds:** Messages are read incrementally with a hard per-message byte cap (4 MiB by default; oversized lines are discarded without unbounded buffering). JSON nesting depth (32), content size (2 MiB), path length (1024 bytes), query length (512 bytes), section ID length (512 bytes), and pagination limits are enforced before dispatch.
+- **Optional `null` handling:** Optional protocol fields (`params` on requests/notifications without required params, `tools/list` `cursor`, `tools/call` `arguments`, `_meta`) and optional tool arguments treat explicit JSON `null` as omitted. On write tools, `preview: null` falls back to the safe `preview: true` default and never commits. Required fields and JSON-RPC request `id` still reject `null`.
+- **Input bounds:** Messages are read incrementally with a hard per-message byte cap (4 MiB by default; oversized lines are discarded without unbounded buffering). JSON nesting depth (32), pagination limits, and UTF-8 byte caps—content (2 MiB / 2,097,152 UTF-8 bytes), path and `path_prefix` (1024 UTF-8 bytes), query (512 UTF-8 bytes), and section ID (512 UTF-8 bytes)—are enforced before dispatch. Because JSON Schema `maxLength` counts Unicode code points rather than UTF-8 bytes, tool schemas state these UTF-8 byte caps in property descriptions instead of setting `maxLength` (except `expected_revision`, which is a fixed 64-character ASCII hex string).
 
 ## Tools
 
@@ -83,6 +84,8 @@ All wire names and fields use `snake_case`. `library_id` is a UUID string, `path
 | `replace_report` | `library_id`, `path`, `expected_revision`, `content` | `preview` (default `true`) | HTML only (`.html`, `.htm`). Replaces the complete file atomically. |
 | `request_review` | `library_id`, `path`, `expected_revision` | — | Markdown or HTML. Verifies current bytes and enqueues a deduplicated pending review request (`created: true` or `false`). |
 
+Tool annotations (`2025-03-26+`) set `destructiveHint: true` on `update_section` and `replace_report` because committing with `preview: false` overwrites existing file content, and `destructiveHint: false` on additive `create_document`, `request_review`, and all read-only tools.
+
 Write tools return:
 
 ```json
@@ -101,8 +104,8 @@ Write tools return:
 
 ## Errors
 
-- **Protocol and schema errors** return standard JSON-RPC 2.0 error responses (`-32700` Parse error, `-32600` Invalid Request, `-32601` Method not found, `-32602` Invalid params, `-32002` Server not initialized).
-- **Tool execution errors** return an MCP `CallToolResult` with `"isError": true` and a JSON payload:
+- **Protocol and RPC errors** return standard JSON-RPC 2.0 error responses (`-32700` Parse error, `-32600` Invalid Request, `-32601` Method not found, `-32602` Invalid params for malformed RPC envelopes/params, unsupported cursors, unknown tool names, or non-object `arguments`, `-32002` Server not initialized).
+- **Tool input validation and execution errors** for known tools return an MCP `CallToolResult` with `"isError": true` and a structured JSON payload so agents can inspect the error code and self-correct:
 
 ```json
 {

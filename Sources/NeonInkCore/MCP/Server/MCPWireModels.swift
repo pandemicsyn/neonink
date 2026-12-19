@@ -1072,9 +1072,11 @@ extension MCPRequestReviewResponse: Codable {
 // MARK: - Strict Wire Argument Validation
 
 public struct MCPArgumentValidationError: Error, Equatable, Sendable {
+    public let code: MCPToolErrorCode
     public let message: String
 
-    public init(_ message: String) {
+    public init(_ message: String, code: MCPToolErrorCode = .invalidArguments) {
+        self.code = code
         self.message = message
     }
 }
@@ -1127,7 +1129,7 @@ public enum MCPArgumentValidator {
         _ key: String,
         in arguments: [String: MCPJSONValue]
     ) throws -> UUID? {
-        guard let raw = arguments[key] else {
+        guard let raw = arguments[key], raw != .null else {
             return nil
         }
         guard case .string(let stringValue) = raw,
@@ -1156,7 +1158,7 @@ public enum MCPArgumentValidator {
         _ key: String,
         in arguments: [String: MCPJSONValue]
     ) throws -> String? {
-        guard let raw = arguments[key] else {
+        guard let raw = arguments[key], raw != .null else {
             return nil
         }
         guard case .string(let value) = raw, isValidRevision(value) else {
@@ -1184,7 +1186,8 @@ public enum MCPArgumentValidator {
         }
         if value.utf8.count > maxBytes {
             throw MCPArgumentValidationError(
-                "Argument '\(key)' exceeds maximum size of \(maxBytes) bytes."
+                "Argument '\(key)' exceeds maximum size of \(maxBytes) UTF-8 bytes.",
+                code: .payloadTooLarge
             )
         }
         let check = trimCheck ? value.trimmingCharacters(in: .whitespacesAndNewlines) : value
@@ -1210,7 +1213,8 @@ public enum MCPArgumentValidator {
         }
         if value.utf8.count > maxBytes {
             throw MCPArgumentValidationError(
-                "Argument '\(key)' exceeds maximum size of \(maxBytes) bytes."
+                "Argument '\(key)' exceeds maximum size of \(maxBytes) UTF-8 bytes.",
+                code: .payloadTooLarge
             )
         }
         return value
@@ -1222,13 +1226,31 @@ public enum MCPArgumentValidator {
         allowedFormats: MCPAllowedFormats,
         maxBytes: Int
     ) throws -> String {
-        let value = try requiredNonEmptyString(key, in: arguments, maxBytes: maxBytes, trimCheck: false)
+        guard let raw = arguments[key] else {
+            throw MCPArgumentValidationError("Missing required argument '\(key)'.")
+        }
+        guard case .string(let value) = raw else {
+            throw MCPArgumentValidationError("Argument '\(key)' must be a string.")
+        }
+        if value.utf8.count > maxBytes {
+            throw MCPArgumentValidationError(
+                "Argument '\(key)' exceeds maximum size of \(maxBytes) UTF-8 bytes.",
+                code: .payloadTooLarge
+            )
+        }
+        guard !value.isEmpty else {
+            throw MCPArgumentValidationError(
+                "Argument '\(key)' must not be empty.",
+                code: .invalidPath
+            )
+        }
         try validateRelativePath(value, allowTrailingSlash: false, key: key)
 
         let ext = (value as NSString).pathExtension
         guard let format = DocumentFormat.from(fileExtension: ext) else {
             throw MCPArgumentValidationError(
-                "Argument '\(key)' must target a Markdown or HTML document."
+                "Argument '\(key)' must target a Markdown or HTML document.",
+                code: .unsupportedFormat
             )
         }
 
@@ -1238,13 +1260,15 @@ public enum MCPArgumentValidator {
         case .markdownOnly:
             guard format == .markdown else {
                 throw MCPArgumentValidationError(
-                    "Argument '\(key)' must target a Markdown document."
+                    "Argument '\(key)' must target a Markdown document.",
+                    code: .unsupportedFormat
                 )
             }
         case .htmlOnly:
             guard format == .html else {
                 throw MCPArgumentValidationError(
-                    "Argument '\(key)' must target an HTML document."
+                    "Argument '\(key)' must target an HTML document.",
+                    code: .unsupportedFormat
                 )
             }
         }
@@ -1256,7 +1280,7 @@ public enum MCPArgumentValidator {
         in arguments: [String: MCPJSONValue],
         maxBytes: Int
     ) throws -> String? {
-        guard let raw = arguments[key] else {
+        guard let raw = arguments[key], raw != .null else {
             return nil
         }
         guard case .string(let value) = raw else {
@@ -1264,7 +1288,8 @@ public enum MCPArgumentValidator {
         }
         if value.utf8.count > maxBytes {
             throw MCPArgumentValidationError(
-                "Argument '\(key)' exceeds maximum size of \(maxBytes) bytes."
+                "Argument '\(key)' exceeds maximum size of \(maxBytes) UTF-8 bytes.",
+                code: .payloadTooLarge
             )
         }
         if value.isEmpty {
@@ -1282,7 +1307,7 @@ public enum MCPArgumentValidator {
         _ key: String,
         in arguments: [String: MCPJSONValue]
     ) throws -> DocumentFormat? {
-        guard let raw = arguments[key] else {
+        guard let raw = arguments[key], raw != .null else {
             return nil
         }
         guard case .string(let value) = raw,
@@ -1299,7 +1324,7 @@ public enum MCPArgumentValidator {
         in arguments: [String: MCPJSONValue],
         default defaultValue: Bool
     ) throws -> Bool {
-        guard let raw = arguments[key] else {
+        guard let raw = arguments[key], raw != .null else {
             return defaultValue
         }
         guard case .bool(let value) = raw else {
@@ -1314,7 +1339,7 @@ public enum MCPArgumentValidator {
         default defaultValue: Int,
         range: ClosedRange<Int>
     ) throws -> Int {
-        guard let raw = arguments[key] else {
+        guard let raw = arguments[key], raw != .null else {
             return defaultValue
         }
         guard case .int(let int64Value) = raw,
@@ -1332,7 +1357,7 @@ public enum MCPArgumentValidator {
         in arguments: [String: MCPJSONValue],
         range: ClosedRange<Int>
     ) throws -> Int? {
-        guard let raw = arguments[key] else {
+        guard let raw = arguments[key], raw != .null else {
             return nil
         }
         guard case .int(let int64Value) = raw,
@@ -1352,17 +1377,20 @@ public enum MCPArgumentValidator {
     ) throws {
         for scalar in value.unicodeScalars where scalar.value < 0x20 || scalar.value == 0x7F {
             throw MCPArgumentValidationError(
-                "Argument '\(key)' must not contain control characters."
+                "Argument '\(key)' must not contain control characters.",
+                code: .invalidPath
             )
         }
         if value.hasPrefix("/") || value.hasPrefix("~") || value.contains("\\") {
             throw MCPArgumentValidationError(
-                "Argument '\(key)' must be a relative forward-slash path within the library."
+                "Argument '\(key)' must be a relative forward-slash path within the library.",
+                code: .invalidPath
             )
         }
         if !allowTrailingSlash && value.hasSuffix("/") {
             throw MCPArgumentValidationError(
-                "Argument '\(key)' must refer to a file, not a directory."
+                "Argument '\(key)' must refer to a file, not a directory.",
+                code: .invalidPath
             )
         }
         var trimmed = value
@@ -1375,7 +1403,8 @@ public enum MCPArgumentValidator {
         for segment in segments {
             if segment.isEmpty || segment == "." || segment == ".." {
                 throw MCPArgumentValidationError(
-                    "Argument '\(key)' contains a disallowed path segment."
+                    "Argument '\(key)' contains a disallowed path segment.",
+                    code: .invalidPath
                 )
             }
         }

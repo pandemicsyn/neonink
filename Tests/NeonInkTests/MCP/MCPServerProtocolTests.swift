@@ -276,9 +276,37 @@ final class MCPServerProtocolTests: XCTestCase {
 
         for tool in tools {
             let obj = try XCTUnwrap(tool.objectValue)
+            let name = try XCTUnwrap(obj["name"]?.stringValue)
             let schema = try XCTUnwrap(obj["inputSchema"]?.objectValue)
             XCTAssertEqual(schema["type"]?.stringValue, "object")
             XCTAssertEqual(schema["additionalProperties"]?.boolValue, false)
+
+            let annotations = try XCTUnwrap(obj["annotations"]?.objectValue)
+            let expectedDestructive = name == "update_section" || name == "replace_report"
+            XCTAssertEqual(
+                annotations["destructiveHint"]?.boolValue,
+                expectedDestructive,
+                "Unexpected destructiveHint for tool '\(name)'"
+            )
+
+            let properties = try XCTUnwrap(schema["properties"]?.objectValue)
+            for (propName, propValue) in properties {
+                let propObj = try XCTUnwrap(propValue.objectValue)
+                if ["path", "path_prefix", "query", "section_id", "content"].contains(propName) {
+                    XCTAssertNil(
+                        propObj["maxLength"],
+                        "UTF-8-byte-bounded property '\(name).\(propName)' must not advertise code-point maxLength."
+                    )
+                    let desc = try XCTUnwrap(propObj["description"]?.stringValue)
+                    XCTAssertTrue(
+                        desc.contains("UTF-8 bytes"),
+                        "Property '\(name).\(propName)' description should document UTF-8 byte limit: \(desc)"
+                    )
+                } else if propName == "expected_revision" {
+                    XCTAssertEqual(propObj["minLength"]?.intValue, 64)
+                    XCTAssertEqual(propObj["maxLength"]?.intValue, 64)
+                }
+            }
         }
     }
 
@@ -443,19 +471,310 @@ final class MCPServerProtocolTests: XCTestCase {
         XCTAssertEqual(reviewPayload["revision"]?.stringValue, sampleRevision)
     }
 
-    func testLegacy2024ProtocolOmitsStructuredContentField() async throws {
-        let server = MCPServer(handler: FakeMCPToolHandler())
-        _ = try await initializeServer(server, protocolVersion: "2024-11-05")
-        let response = try await callTool(server, id: 2, name: "list_libraries")
-        let result = try XCTUnwrap(response["result"]?.objectValue)
-        XCTAssertNil(result["structuredContent"])
-        let payload = try decodeToolPayloadText(response)
-        XCTAssertEqual(payload["libraries"]?.arrayValue?.count, 2)
+    func testProtocolVersionGatingAcrossSupportedRevisions() async throws {
+        // 2024-11-05: omit serverInfo.title, tools[].annotations, and structuredContent
+        let server2024 = MCPServer(handler: FakeMCPToolHandler())
+        let init2024 = try await initializeServer(server2024, protocolVersion: "2024-11-05")
+        let serverInfo2024 = try XCTUnwrap(init2024["result"]?.objectValue?["serverInfo"]?.objectValue)
+        XCTAssertEqual(serverInfo2024["name"]?.stringValue, MCPServerInfo.defaultName)
+        XCTAssertEqual(serverInfo2024["version"]?.stringValue, MCPServerInfo.defaultVersion)
+        XCTAssertNil(serverInfo2024["title"])
+
+        let list2024 = try await sendRequired(server2024, [
+            "jsonrpc": .string("2.0"),
+            "id": .int(2),
+            "method": .string("tools/list")
+        ])
+        let tools2024 = try XCTUnwrap(list2024["result"]?.objectValue?["tools"]?.arrayValue)
+        XCTAssertEqual(tools2024.count, 11)
+        for tool in tools2024 {
+            XCTAssertNil(tool.objectValue?["annotations"])
+        }
+
+        let call2024 = try await callTool(server2024, id: 3, name: "list_libraries")
+        let result2024 = try XCTUnwrap(call2024["result"]?.objectValue)
+        XCTAssertNil(result2024["structuredContent"])
+        let payload2024 = try decodeToolPayloadText(call2024)
+        XCTAssertEqual(payload2024["libraries"]?.arrayValue?.count, 2)
+
+        // 2025-03-26: omit serverInfo.title and structuredContent, include tools[].annotations
+        let server202503 = MCPServer(handler: FakeMCPToolHandler())
+        let init202503 = try await initializeServer(server202503, protocolVersion: "2025-03-26")
+        let serverInfo202503 = try XCTUnwrap(init202503["result"]?.objectValue?["serverInfo"]?.objectValue)
+        XCTAssertNil(serverInfo202503["title"])
+
+        let list202503 = try await sendRequired(server202503, [
+            "jsonrpc": .string("2.0"),
+            "id": .int(2),
+            "method": .string("tools/list")
+        ])
+        let tools202503 = try XCTUnwrap(list202503["result"]?.objectValue?["tools"]?.arrayValue)
+        XCTAssertEqual(tools202503.count, 11)
+        for tool in tools202503 {
+            XCTAssertNotNil(tool.objectValue?["annotations"])
+        }
+
+        let call202503 = try await callTool(server202503, id: 3, name: "list_libraries")
+        XCTAssertNil(call202503["result"]?.objectValue?["structuredContent"])
+
+        // 2025-06-18 & 2025-11-25: include serverInfo.title, tools[].annotations, and structuredContent
+        for modernVersion in ["2025-06-18", "2025-11-25"] {
+            let modernServer = MCPServer(handler: FakeMCPToolHandler())
+            let initResp = try await initializeServer(modernServer, protocolVersion: modernVersion)
+            let serverInfo = try XCTUnwrap(initResp["result"]?.objectValue?["serverInfo"]?.objectValue)
+            XCTAssertEqual(serverInfo["title"]?.stringValue, MCPServerInfo.defaultTitle)
+
+            let listResp = try await sendRequired(modernServer, [
+                "jsonrpc": .string("2.0"),
+                "id": .int(2),
+                "method": .string("tools/list")
+            ])
+            let tools = try XCTUnwrap(listResp["result"]?.objectValue?["tools"]?.arrayValue)
+            XCTAssertEqual(tools.count, 11)
+            for tool in tools {
+                XCTAssertNotNil(tool.objectValue?["annotations"])
+            }
+
+            let callResp = try await callTool(modernServer, id: 3, name: "list_libraries")
+            XCTAssertNotNil(callResp["result"]?.objectValue?["structuredContent"])
+        }
+    }
+
+    func testExplicitNullHandlingForProtocolAndOptionalToolFields() async throws {
+        let fake = FakeMCPToolHandler()
+        let server = MCPServer(handler: fake)
+
+        // ping with explicit params: null succeeds
+        let pingNull = try await sendRequired(server, [
+            "jsonrpc": .string("2.0"),
+            "id": .int(1),
+            "method": .string("ping"),
+            "params": .null
+        ])
+        XCTAssertEqual(pingNull["result"], .object([:]))
+
+        // initialize with params: null or required fields null still fails with -32602
+        let initNullParams = try await sendRequired(server, [
+            "jsonrpc": .string("2.0"),
+            "id": .int(2),
+            "method": .string("initialize"),
+            "params": .null
+        ])
+        XCTAssertEqual(
+            initNullParams["error"]?.objectValue?["code"]?.intValue,
+            Int64(MCPJSONRPCErrorCode.invalidParams.rawValue)
+        )
+
+        let initNullCaps = try await sendRequired(server, [
+            "jsonrpc": .string("2.0"),
+            "id": .int(3),
+            "method": .string("initialize"),
+            "params": .object([
+                "protocolVersion": .string(MCPProtocolVersion.latestVersion),
+                "capabilities": .null,
+                "clientInfo": .object(["name": .string("test"), "version": .string("1.0")])
+            ])
+        ])
+        XCTAssertEqual(
+            initNullCaps["error"]?.objectValue?["code"]?.intValue,
+            Int64(MCPJSONRPCErrorCode.invalidParams.rawValue)
+        )
+
+        // Valid initialize followed by notifications/initialized with params: null
+        _ = try await sendRequired(server, [
+            "jsonrpc": .string("2.0"),
+            "id": .int(4),
+            "method": .string("initialize"),
+            "params": .object([
+                "protocolVersion": .string(MCPProtocolVersion.latestVersion),
+                "capabilities": .object([:]),
+                "clientInfo": .object(["name": .string("null-test"), "version": .string("1.0")])
+            ])
+        ])
+        let initializedNullParams = try await send(server, [
+            "jsonrpc": .string("2.0"),
+            "method": .string("notifications/initialized"),
+            "params": .null
+        ])
+        XCTAssertNil(initializedNullParams)
+        let state = await server.sessionState
+        XCTAssertTrue(state.receivedInitializedNotification)
+
+        // tools/list with params: null, cursor: null, _meta: null succeeds
+        let listNullParams = try await sendRequired(server, [
+            "jsonrpc": .string("2.0"),
+            "id": .int(5),
+            "method": .string("tools/list"),
+            "params": .null
+        ])
+        XCTAssertEqual(listNullParams["result"]?.objectValue?["tools"]?.arrayValue?.count, 11)
+
+        let listNullCursor = try await sendRequired(server, [
+            "jsonrpc": .string("2.0"),
+            "id": .int(6),
+            "method": .string("tools/list"),
+            "params": .object(["cursor": .null, "_meta": .null])
+        ])
+        XCTAssertEqual(listNullCursor["result"]?.objectValue?["tools"]?.arrayValue?.count, 11)
+
+        // tools/list with non-object _meta fails with -32602
+        let listBadMeta = try await sendRequired(server, [
+            "jsonrpc": .string("2.0"),
+            "id": .int(7),
+            "method": .string("tools/list"),
+            "params": .object(["_meta": .string("invalid")])
+        ])
+        XCTAssertEqual(
+            listBadMeta["error"]?.objectValue?["code"]?.intValue,
+            Int64(MCPJSONRPCErrorCode.invalidParams.rawValue)
+        )
+
+        // tools/call with arguments: null and _meta: null succeeds for parameterless tool
+        let callNullArgs = try await sendRequired(server, [
+            "jsonrpc": .string("2.0"),
+            "id": .int(8),
+            "method": .string("tools/call"),
+            "params": .object([
+                "name": .string("list_libraries"),
+                "arguments": .null,
+                "_meta": .null
+            ])
+        ])
+        XCTAssertEqual(callNullArgs["result"]?.objectValue?["isError"]?.boolValue, false)
+
+        // tools/call with arguments: null for a tool with required args returns recoverable isError=true
+        let callNullArgsRequiredTool = try await sendRequired(server, [
+            "jsonrpc": .string("2.0"),
+            "id": .int(9),
+            "method": .string("tools/call"),
+            "params": .object([
+                "name": .string("read_document"),
+                "arguments": .null
+            ])
+        ])
+        XCTAssertEqual(callNullArgsRequiredTool["result"]?.objectValue?["isError"]?.boolValue, true)
+        XCTAssertEqual(
+            try decodeToolPayloadText(callNullArgsRequiredTool)["error"]?.objectValue?["code"]?.stringValue,
+            "invalid_arguments"
+        )
+
+        // Optional tool arguments set to null fall back to defaults cleanly
+        let listDocsNullOpts = try await callTool(server, id: 10, name: "list_documents", arguments: [
+            "library_id": .string(sampleLibraryID.uuidString),
+            "path_prefix": .null,
+            "format": .null,
+            "limit": .null,
+            "offset": .null
+        ])
+        XCTAssertEqual(listDocsNullOpts["result"]?.objectValue?["isError"]?.boolValue, false)
+        XCTAssertEqual(fake.recordedCalls.listDocuments.last?.pathPrefix, nil)
+        XCTAssertEqual(fake.recordedCalls.listDocuments.last?.format, nil)
+        XCTAssertEqual(fake.recordedCalls.listDocuments.last?.limit, 100)
+        XCTAssertEqual(fake.recordedCalls.listDocuments.last?.offset, 0)
+
+        let searchNullOpts = try await callTool(server, id: 11, name: "search", arguments: [
+            "query": .string("rollback"),
+            "library_id": .null,
+            "format": .null,
+            "limit": .null
+        ])
+        XCTAssertEqual(searchNullOpts["result"]?.objectValue?["isError"]?.boolValue, false)
+        XCTAssertEqual(fake.recordedCalls.search.last?.libraryID, nil)
+        XCTAssertEqual(fake.recordedCalls.search.last?.format, nil)
+        XCTAssertEqual(fake.recordedCalls.search.last?.limit, 20)
+
+        let readDocNullMax = try await callTool(server, id: 12, name: "read_document", arguments: [
+            "library_id": .string(sampleLibraryID.uuidString),
+            "path": .string("plans/migration.md"),
+            "max_bytes": .null
+        ])
+        XCTAssertEqual(readDocNullMax["result"]?.objectValue?["isError"]?.boolValue, false)
+        XCTAssertNil(fake.recordedCalls.readDocument.last?.maxBytes)
+
+        let readSecNullRev = try await callTool(server, id: 13, name: "read_section", arguments: [
+            "library_id": .string(sampleLibraryID.uuidString),
+            "path": .string("plans/migration.md"),
+            "section_id": .string("sec:1"),
+            "expected_revision": .null
+        ])
+        XCTAssertEqual(readSecNullRev["result"]?.objectValue?["isError"]?.boolValue, false)
+        XCTAssertNil(fake.recordedCalls.readSection.last?.expectedRevision)
+
+        let backlinksNullLimit = try await callTool(server, id: 14, name: "get_backlinks", arguments: [
+            "library_id": .string(sampleLibraryID.uuidString),
+            "path": .string("plans/migration.md"),
+            "limit": .null
+        ])
+        XCTAssertEqual(backlinksNullLimit["result"]?.objectValue?["isError"]?.boolValue, false)
+        XCTAssertEqual(fake.recordedCalls.getBacklinks.last?.limit, 50)
+
+        // preview: null on write tools defaults safely to preview: true (NEVER commits)
+        let createNullPreview = try await callTool(server, id: 15, name: "create_document", arguments: [
+            "library_id": .string(sampleLibraryID.uuidString),
+            "path": .string("plans/null-preview.md"),
+            "content": .string("# Preview\n"),
+            "preview": .null
+        ])
+        XCTAssertEqual(createNullPreview["result"]?.objectValue?["isError"]?.boolValue, false)
+        XCTAssertEqual(try decodeToolPayloadText(createNullPreview)["preview"]?.boolValue, true)
+        XCTAssertEqual(try decodeToolPayloadText(createNullPreview)["applied"]?.boolValue, false)
+        XCTAssertEqual(fake.recordedCalls.createDocument.last?.preview, true)
+
+        let updateNullPreview = try await callTool(server, id: 16, name: "update_section", arguments: [
+            "library_id": .string(sampleLibraryID.uuidString),
+            "path": .string("plans/migration.md"),
+            "expected_revision": .string(sampleRevision),
+            "section_id": .string("sec:1"),
+            "content": .string("## Rollout\n"),
+            "preview": .null
+        ])
+        XCTAssertEqual(updateNullPreview["result"]?.objectValue?["isError"]?.boolValue, false)
+        XCTAssertEqual(try decodeToolPayloadText(updateNullPreview)["preview"]?.boolValue, true)
+        XCTAssertEqual(try decodeToolPayloadText(updateNullPreview)["applied"]?.boolValue, false)
+        XCTAssertEqual(fake.recordedCalls.updateSection.last?.preview, true)
+
+        let replaceNullPreview = try await callTool(server, id: 17, name: "replace_report", arguments: [
+            "library_id": .string(sampleLibraryID.uuidString),
+            "path": .string("reports/bench.html"),
+            "expected_revision": .string(sampleRevision),
+            "content": .string("<html></html>"),
+            "preview": .null
+        ])
+        XCTAssertEqual(replaceNullPreview["result"]?.objectValue?["isError"]?.boolValue, false)
+        XCTAssertEqual(try decodeToolPayloadText(replaceNullPreview)["preview"]?.boolValue, true)
+        XCTAssertEqual(try decodeToolPayloadText(replaceNullPreview)["applied"]?.boolValue, false)
+        XCTAssertEqual(fake.recordedCalls.replaceReport.last?.preview, true)
+
+        // Required tool arguments set to null are still rejected with invalid_arguments
+        let nullRequiredCases: [(String, [String: MCPJSONValue])] = [
+            ("list_documents", ["library_id": .null]),
+            ("search", ["query": .null]),
+            ("read_document", ["library_id": .string(sampleLibraryID.uuidString), "path": .null]),
+            ("create_document", [
+                "library_id": .string(sampleLibraryID.uuidString),
+                "path": .string("plans/new.md"),
+                "content": .null
+            ]),
+            ("request_review", [
+                "library_id": .string(sampleLibraryID.uuidString),
+                "path": .string("plans/migration.md"),
+                "expected_revision": .null
+            ])
+        ]
+        for (offset, entry) in nullRequiredCases.enumerated() {
+            let resp = try await callTool(server, id: Int64(20 + offset), name: entry.0, arguments: entry.1)
+            XCTAssertEqual(resp["result"]?.objectValue?["isError"]?.boolValue, true)
+            XCTAssertEqual(
+                try decodeToolPayloadText(resp)["error"]?.objectValue?["code"]?.stringValue,
+                "invalid_arguments",
+                "Expected invalid_arguments for null required field on '\(entry.0)'"
+            )
+        }
     }
 
     // MARK: - Strict Validation & Input Bounds
 
-    func testRejectsTraversalUnsupportedFormatsBadRevisionsAndBounds() async throws {
+    func testRejectsMalformedRPCWithInvalidParamsAndToolInputErrorsAsRecoverableToolResults() async throws {
         let limits = MCPInputLimits(
             maxMessageBytes: 64 * 1024,
             maxPathBytes: 64,
@@ -470,96 +789,180 @@ final class MCPServerProtocolTests: XCTestCase {
         )
         _ = try await initializeServer(server)
 
-        let invalidCalls: [(String, [String: MCPJSONValue])] = [
+        // Malformed RPC parameters and unknown tools remain JSON-RPC -32602
+        let protocolInvalidParamsRequests: [[String: MCPJSONValue]] = [
             // Unknown tool
-            ("delete_everything", [:]),
+            [
+                "jsonrpc": .string("2.0"),
+                "id": .int(1),
+                "method": .string("tools/call"),
+                "params": .object(["name": .string("delete_everything"), "arguments": .object([:])])
+            ],
+            // Missing / null tool name
+            [
+                "jsonrpc": .string("2.0"),
+                "id": .int(2),
+                "method": .string("tools/call"),
+                "params": .object(["name": .null, "arguments": .object([:])])
+            ],
+            // Non-object / non-null arguments
+            [
+                "jsonrpc": .string("2.0"),
+                "id": .int(3),
+                "method": .string("tools/call"),
+                "params": .object(["name": .string("list_libraries"), "arguments": .array([])])
+            ],
+            // Unknown top-level key in tools/call params
+            [
+                "jsonrpc": .string("2.0"),
+                "id": .int(4),
+                "method": .string("tools/call"),
+                "params": .object(["name": .string("list_libraries"), "unexpected": .bool(true)])
+            ],
+            // Non-object _meta in tools/call params
+            [
+                "jsonrpc": .string("2.0"),
+                "id": .int(5),
+                "method": .string("tools/call"),
+                "params": .object(["name": .string("list_libraries"), "_meta": .int(1)])
+            ],
+            // Non-object / non-null top-level params
+            [
+                "jsonrpc": .string("2.0"),
+                "id": .int(6),
+                "method": .string("tools/list"),
+                "params": .array([])
+            ]
+        ]
+
+        for request in protocolInvalidParamsRequests {
+            let response = try await sendRequired(server, request)
+            XCTAssertEqual(
+                response["error"]?.objectValue?["code"]?.intValue,
+                Int64(MCPJSONRPCErrorCode.invalidParams.rawValue),
+                "Expected JSON-RPC -32602 for malformed RPC request: \(request)"
+            )
+        }
+
+        // Invalid tool inputs on known tools return recoverable CallToolResult(isError: true)
+        let invalidToolCalls: [(String, [String: MCPJSONValue], String)] = [
             // Unknown argument on list_libraries
-            ("list_libraries", ["unexpected": .bool(true)]),
+            ("list_libraries", ["unexpected": .bool(true)], "invalid_arguments"),
             // Invalid UUID
-            ("list_documents", ["library_id": .string("not-a-uuid")]),
+            ("list_documents", ["library_id": .string("not-a-uuid")], "invalid_arguments"),
             // Limit out of bounds
-            ("list_documents", ["library_id": .string(sampleLibraryID.uuidString), "limit": .int(51)]),
+            ("list_documents", ["library_id": .string(sampleLibraryID.uuidString), "limit": .int(51)], "invalid_arguments"),
             // Path traversal variants
-            ("read_document", ["library_id": .string(sampleLibraryID.uuidString), "path": .string("../secret.md")]),
-            ("read_document", ["library_id": .string(sampleLibraryID.uuidString), "path": .string("a/../b.md")]),
-            ("read_document", ["library_id": .string(sampleLibraryID.uuidString), "path": .string("/etc/passwd.md")]),
-            ("read_document", ["library_id": .string(sampleLibraryID.uuidString), "path": .string("~/notes.md")]),
-            ("read_document", ["library_id": .string(sampleLibraryID.uuidString), "path": .string("a\\b.md")]),
-            ("read_document", ["library_id": .string(sampleLibraryID.uuidString), "path": .string("notes.md\n")]),
+            ("read_document", ["library_id": .string(sampleLibraryID.uuidString), "path": .string("../secret.md")], "invalid_path"),
+            ("read_document", ["library_id": .string(sampleLibraryID.uuidString), "path": .string("a/../b.md")], "invalid_path"),
+            ("read_document", ["library_id": .string(sampleLibraryID.uuidString), "path": .string("/etc/passwd.md")], "invalid_path"),
+            ("read_document", ["library_id": .string(sampleLibraryID.uuidString), "path": .string("~/notes.md")], "invalid_path"),
+            ("read_document", ["library_id": .string(sampleLibraryID.uuidString), "path": .string("a\\b.md")], "invalid_path"),
+            ("read_document", ["library_id": .string(sampleLibraryID.uuidString), "path": .string("notes.md\n")], "invalid_path"),
+            ("read_document", ["library_id": .string(sampleLibraryID.uuidString), "path": .string("notes.md\0")], "invalid_path"),
+            ("read_document", ["library_id": .string(sampleLibraryID.uuidString), "path": .string("")], "invalid_path"),
+            ("list_documents", ["library_id": .string(sampleLibraryID.uuidString), "path_prefix": .string("../outside")], "invalid_path"),
             // Unsupported file extension
-            ("read_document", ["library_id": .string(sampleLibraryID.uuidString), "path": .string("notes.txt")]),
-            // HTML passed to update_section (Markdown only)
+            ("read_document", ["library_id": .string(sampleLibraryID.uuidString), "path": .string("notes.txt")], "unsupported_format"),
+            // HTML passed to read_section / update_section (Markdown only)
+            ("read_section", [
+                "library_id": .string(sampleLibraryID.uuidString),
+                "path": .string("report.html"),
+                "section_id": .string("sec:1")
+            ], "unsupported_format"),
             ("update_section", [
                 "library_id": .string(sampleLibraryID.uuidString),
                 "path": .string("report.html"),
                 "expected_revision": .string(sampleRevision),
                 "section_id": .string("sec:1"),
                 "content": .string("## Heading\n")
-            ]),
+            ], "unsupported_format"),
             // Markdown passed to replace_report (HTML only)
             ("replace_report", [
                 "library_id": .string(sampleLibraryID.uuidString),
                 "path": .string("plan.md"),
                 "expected_revision": .string(sampleRevision),
                 "content": .string("<html></html>")
-            ]),
+            ], "unsupported_format"),
             // Missing expected_revision on update_section / replace_report / request_review
             ("update_section", [
                 "library_id": .string(sampleLibraryID.uuidString),
                 "path": .string("plan.md"),
                 "section_id": .string("sec:1"),
                 "content": .string("## H\n")
-            ]),
+            ], "invalid_arguments"),
             ("replace_report", [
                 "library_id": .string(sampleLibraryID.uuidString),
                 "path": .string("report.html"),
                 "content": .string("<html></html>")
-            ]),
+            ], "invalid_arguments"),
             ("request_review", [
                 "library_id": .string(sampleLibraryID.uuidString),
                 "path": .string("plan.md")
-            ]),
+            ], "invalid_arguments"),
             // Uppercase / malformed revision hex
             ("request_review", [
                 "library_id": .string(sampleLibraryID.uuidString),
                 "path": .string("plan.md"),
                 "expected_revision": .string(String(repeating: "A", count: 64))
-            ]),
+            ], "invalid_arguments"),
             ("request_review", [
                 "library_id": .string(sampleLibraryID.uuidString),
                 "path": .string("plan.md"),
                 "expected_revision": .string("abc123")
-            ]),
+            ], "invalid_arguments"),
             // Non-boolean preview
             ("create_document", [
                 "library_id": .string(sampleLibraryID.uuidString),
                 "path": .string("plan.md"),
                 "content": .string("# Hi"),
                 "preview": .string("false")
-            ]),
+            ], "invalid_arguments"),
             // Oversized content
             ("create_document", [
                 "library_id": .string(sampleLibraryID.uuidString),
                 "path": .string("plan.md"),
                 "content": .string(String(repeating: "x", count: 1025))
-            ]),
-            // Oversized query
-            ("search", ["query": .string(String(repeating: "q", count: 33))]),
+            ], "payload_too_large"),
+            // Oversized query (ASCII and multi-byte UTF-8)
+            ("search", ["query": .string(String(repeating: "q", count: 33))], "payload_too_large"),
+            ("search", ["query": .string(String(repeating: "é", count: 17))], "payload_too_large"),
+            // Oversized path & section_id
+            ("read_document", [
+                "library_id": .string(sampleLibraryID.uuidString),
+                "path": .string(String(repeating: "a", count: 62) + ".md")
+            ], "payload_too_large"),
+            ("read_section", [
+                "library_id": .string(sampleLibraryID.uuidString),
+                "path": .string("plan.md"),
+                "section_id": .string(String(repeating: "s", count: 33))
+            ], "payload_too_large"),
             // Empty whitespace query
-            ("search", ["query": .string("   \t  ")])
+            ("search", ["query": .string("   \t  ")], "invalid_arguments")
         ]
 
-        for (index, entry) in invalidCalls.enumerated() {
+        for (index, entry) in invalidToolCalls.enumerated() {
             let response = try await callTool(
                 server,
                 id: Int64(100 + index),
                 name: entry.0,
                 arguments: entry.1
             )
+            XCTAssertNil(
+                response["error"],
+                "Tool input error for '\(entry.0)' should return CallToolResult(isError: true), not JSON-RPC error: \(response)"
+            )
+            let result = try XCTUnwrap(response["result"]?.objectValue)
             XCTAssertEqual(
-                response["error"]?.objectValue?["code"]?.intValue,
-                Int64(MCPJSONRPCErrorCode.invalidParams.rawValue),
-                "Expected -32602 for tool '\(entry.0)' with args \(entry.1)"
+                result["isError"]?.boolValue,
+                true,
+                "Expected isError: true for tool '\(entry.0)' with args \(entry.1)"
+            )
+            let errorBody = try decodeToolPayloadText(response)["error"]?.objectValue
+            XCTAssertEqual(
+                errorBody?["code"]?.stringValue,
+                entry.2,
+                "Expected error code '\(entry.2)' for tool '\(entry.0)' with args \(entry.1)"
             )
         }
     }
