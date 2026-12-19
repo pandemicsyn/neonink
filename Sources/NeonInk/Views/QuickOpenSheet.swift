@@ -1,5 +1,5 @@
-import SwiftUI
 import NeonInkCore
+import SwiftUI
 
 struct QuickOpenSheet: View {
     @Bindable var store: AppStore

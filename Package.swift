@@ -46,6 +46,5 @@ let package = Package(
                 .product(name: "MarkdownKit", package: "MarkdownKit")
             ]
         )
-    ],
-    swiftLanguageModes: [.v5]
+    ]
 )
