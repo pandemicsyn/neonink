@@ -145,10 +145,10 @@ struct NeonInkApp: App {
                 .keyboardShortcut("o", modifiers: [.command, .option])
 
                 Button(store.showSourceView ? "Show Rendered Reader" : "Show Source View") {
-                    store.showSourceView.toggle()
+                    store.toggleSourceView()
                 }
                 .keyboardShortcut("u", modifiers: [.command, .option])
-                .disabled(store.loadedDocument == nil)
+                .disabled(!store.canToggleSourceView)
 
                 Button(store.isDistractionFree ? "Exit Distraction-Free Mode" : "Distraction-Free Mode") {
                     store.isDistractionFree.toggle()

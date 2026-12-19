@@ -46,9 +46,25 @@ public final class AppStore {
     public var isLoadingDocument: Bool = false
     public var isRenderingDocument: Bool = false
 
-    public var showSourceView: Bool = false
+    public private(set) var presentationState: DocumentPresentationState = DocumentPresentationState()
     public var showOutline: Bool = true
     public var isDistractionFree: Bool = false
+
+    public var presentationMode: ReaderPresentationMode {
+        presentationState.presentationMode(for: loadedDocument)
+    }
+
+    public var showSourceView: Bool {
+        presentationMode.isSourceMode
+    }
+
+    public var canToggleSourceView: Bool {
+        presentationState.canToggleSourceView(for: loadedDocument)
+    }
+
+    public var isViewingIsolatedHTML: Bool {
+        presentationMode.isIsolatedHTML
+    }
 
     public var isQuickOpenPresented: Bool = false
     public var isSettingsPresented: Bool = false
@@ -443,7 +459,7 @@ public final class AppStore {
         loadedDocument = nil
         renderedDocument = nil
         activeHeadingID = nil
-        showSourceView = false
+        presentationState.reset()
         clearFindMatches()
         scheduleSave()
     }
@@ -471,7 +487,7 @@ public final class AppStore {
 
         currentDocumentID = docID
         libraries[libIndex].lastDocumentPath = docID.relativePath
-        showSourceView = false
+        presentationState.reset()
         clearFindMatches()
 
         // Ensure sidebar scope doesn't hide the opened document if user is in another single library
@@ -518,9 +534,7 @@ public final class AppStore {
                 self.renderedDocument = nil
             case .success(let loaded):
                 self.loadedDocument = loaded
-                if loaded.format == .markdown, loaded.fallbackReason != nil {
-                    self.showSourceView = true
-                }
+                self.presentationState.applyLoadedDocument(loaded)
                 if loaded.canRenderRichMarkdown, let ast = loaded.parsedDocument {
                     self.startRender(document: ast, outline: loaded.outline, snapshot: snapshot, width: width)
                 } else {
@@ -605,9 +619,29 @@ public final class AppStore {
         }
     }
 
+    @discardableResult
+    public func toggleSourceView() -> Bool {
+        let changed = presentationState.toggleSourceView(for: loadedDocument)
+        if changed, isFindPresented {
+            recomputeFindMatches()
+        }
+        return changed
+    }
+
+    @discardableResult
+    public func setShowSourceView(_ showSource: Bool) -> Bool {
+        let previous = showSourceView
+        let accepted = presentationState.setShowSourceView(showSource, for: loadedDocument)
+        if showSourceView != previous, isFindPresented {
+            recomputeFindMatches()
+        }
+        return accepted
+    }
+
     public func jumpToHeading(_ heading: OutlineHeading) {
+        guard loadedDocument?.canRenderRichMarkdown == true else { return }
         if showSourceView {
-            showSourceView = false
+            _ = setShowSourceView(false)
         }
         pendingScrollTarget = .headingSlug(heading.slug)
         activeHeadingID = heading.id
@@ -707,7 +741,7 @@ public final class AppStore {
         }
 
         let haystack: NSString
-        if !showSourceView, let rendered = renderedDocument {
+        if presentationMode == .richMarkdown, let rendered = renderedDocument {
             haystack = rendered.attributedString.string as NSString
         } else if let loaded = loadedDocument {
             haystack = loaded.sourceText as NSString

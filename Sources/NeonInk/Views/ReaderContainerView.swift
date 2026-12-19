@@ -5,6 +5,7 @@ import NeonInkCore
 struct ReaderContainerView: View {
     @Bindable var store: AppStore
     @FocusState private var isFindFieldFocused: Bool
+    @State private var isolatedHTMLState: IsolatedHTMLPreviewState = .idle
 
     private var currentLibrary: LibraryRecord? {
         guard let docID = store.currentDocumentID else { return nil }
@@ -20,13 +21,31 @@ struct ReaderContainerView: View {
     }
 
     private var isViewingIsolatedHTML: Bool {
-        if let loaded = store.loadedDocument {
-            return loaded.format == .html && !store.showSourceView
+        guard store.isViewingIsolatedHTML else { return false }
+        if case .failed = isolatedHTMLState {
+            return false
         }
-        if let docID = store.currentDocumentID {
-            return docID.format == .html && !store.showSourceView
+        return true
+    }
+
+    private var sourceToggleHelpText: String {
+        guard let loaded = store.loadedDocument else {
+            return "Show Source View (⌥⌘U)"
         }
-        return false
+        if loaded.forcesSourceFallback {
+            return "Source preview only — rendered view is unavailable for this file"
+        }
+        if loaded.format == .html {
+            return store.showSourceView ? "Show Isolated HTML Preview (⌥⌘U)" : "Show Source View (⌥⌘U)"
+        }
+        return store.showSourceView ? "Show Rendered Reader (⌥⌘U)" : "Show Source View (⌥⌘U)"
+    }
+
+    private var sourceToggleAccessibilityHint: String {
+        if store.loadedDocument?.forcesSourceFallback == true {
+            return "Rendered view is disabled for this file; showing bounded source preview"
+        }
+        return "Toggle between rendered document and raw source text"
     }
 
     var body: some View {
@@ -89,6 +108,14 @@ struct ReaderContainerView: View {
                 }
             }
         }
+        .onChange(of: store.currentDocumentID) { _, _ in
+            isolatedHTMLState = .idle
+        }
+        .onChange(of: store.presentationMode) { _, mode in
+            if !mode.isIsolatedHTML {
+                isolatedHTMLState = .idle
+            }
+        }
         .onChange(of: store.showSourceView) { _, _ in
             if store.isFindPresented {
                 store.recomputeFindMatches()
@@ -149,13 +176,13 @@ struct ReaderContainerView: View {
                 toolbarIconButton(
                     systemImage: "chevron.left.forwardslash.chevron.right",
                     isActive: store.showSourceView,
-                    isDisabled: store.loadedDocument == nil,
-                    help: store.showSourceView ? "Show Rendered Reader (⌥⌘U)" : "Show Source View (⌥⌘U)",
+                    isDisabled: !store.canToggleSourceView,
+                    help: sourceToggleHelpText,
                     accessibilityLabel: store.showSourceView ? "Rendered View" : "Source View",
-                    accessibilityHint: "Toggle between rendered document and raw source text",
+                    accessibilityHint: sourceToggleAccessibilityHint,
                     colors: colors
                 ) {
-                    store.showSourceView.toggle()
+                    store.toggleSourceView()
                 }
 
                 toolbarIconButton(
@@ -377,7 +404,7 @@ struct ReaderContainerView: View {
                 .foregroundStyle(.orange)
                 .accessibilityHidden(true)
 
-            Text(reason.title)
+            Text(reason.bannerMessage(for: loaded.format))
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(colors.text.swiftUIColor)
                 .fixedSize(horizontal: false, vertical: true)
@@ -630,53 +657,32 @@ struct ReaderContainerView: View {
         if store.currentDocumentID == nil {
             emptyReaderState(colors: colors)
         } else if let loaded = store.loadedDocument {
-            if loaded.format == .html && !store.showSourceView, let lib = store.library(for: loaded.id.libraryID) {
-                IsolatedHTMLPreviewView(
-                    documentURL: loaded.fileURL,
-                    libraryRootURL: lib.rootURL,
-                    onBlockedNavigation: { message in
-                        store.showBanner(message, kind: .warning)
-                    }
-                )
-            } else {
-                ZStack(alignment: .topTrailing) {
-                    SelectableReaderView(
-                        renderedDocument: store.renderedDocument,
-                        sourceText: loaded.sourceText,
-                        isSourceMode: store.showSourceView,
-                        themeSnapshot: store.activeThemeSnapshot,
-                        findMatches: store.findMatches,
-                        activeFindMatchIndex: store.currentFindMatchIndex,
-                        findRevision: store.findRevision,
-                        scrollTarget: store.pendingScrollTarget,
-                        scrollRequestRevision: store.scrollRequestRevision,
-                        onContentWidthChange: { width in
-                            store.reRenderPreservingAnchor(contentWidth: width)
+            switch store.presentationMode {
+            case .isolatedHTML:
+                if let lib = store.library(for: loaded.id.libraryID) {
+                    IsolatedHTMLPreviewView(
+                        documentURL: loaded.fileURL,
+                        libraryRootURL: lib.rootURL,
+                        colors: colors,
+                        onBlockedNavigation: { message in
+                            store.showBanner(message, kind: .warning)
                         },
-                        onReadingPositionChange: { offset, fraction in
-                            store.reportReadingPosition(characterOffset: offset, scrollFraction: fraction)
+                        onViewSource: {
+                            store.setShowSourceView(true)
                         },
-                        onLinkTap: { rawHref in
-                            store.handleLinkTap(rawHref: rawHref)
+                        onStateChange: { newState in
+                            isolatedHTMLState = newState
                         }
                     )
-
-                    if store.isRenderingDocument && !store.showSourceView && store.renderedDocument == nil {
-                        ProgressView("Rendering…")
-                            .controlSize(.small)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .fill(colors.windowBackground.swiftUIColor)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .stroke(colors.border.swiftUIColor, lineWidth: 1)
-                            )
-                            .padding(16)
-                    }
+                } else {
+                    selectableReaderBody(loaded: loaded, isSourceMode: true, colors: colors)
                 }
+            case .richMarkdown:
+                selectableReaderBody(loaded: loaded, isSourceMode: false, colors: colors)
+            case .source:
+                selectableReaderBody(loaded: loaded, isSourceMode: true, colors: colors)
+            case .empty:
+                emptyReaderState(colors: colors)
             }
         } else if store.isLoadingDocument {
             VStack(spacing: 10) {
@@ -704,6 +710,51 @@ struct ReaderContainerView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .padding(24)
+        }
+    }
+
+    private func selectableReaderBody(
+        loaded: LoadedDocument,
+        isSourceMode: Bool,
+        colors: ThemePaletteColors
+    ) -> some View {
+        ZStack(alignment: .topTrailing) {
+            SelectableReaderView(
+                renderedDocument: store.renderedDocument,
+                sourceText: loaded.sourceText,
+                isSourceMode: isSourceMode,
+                themeSnapshot: store.activeThemeSnapshot,
+                findMatches: store.findMatches,
+                activeFindMatchIndex: store.currentFindMatchIndex,
+                findRevision: store.findRevision,
+                scrollTarget: store.pendingScrollTarget,
+                scrollRequestRevision: store.scrollRequestRevision,
+                onContentWidthChange: { width in
+                    store.reRenderPreservingAnchor(contentWidth: width)
+                },
+                onReadingPositionChange: { offset, fraction in
+                    store.reportReadingPosition(characterOffset: offset, scrollFraction: fraction)
+                },
+                onLinkTap: { rawHref in
+                    store.handleLinkTap(rawHref: rawHref)
+                }
+            )
+
+            if store.isRenderingDocument && !isSourceMode && store.renderedDocument == nil {
+                ProgressView("Rendering…")
+                    .controlSize(.small)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(colors.windowBackground.swiftUIColor)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .stroke(colors.border.swiftUIColor, lineWidth: 1)
+                    )
+                    .padding(16)
+            }
         }
     }
 

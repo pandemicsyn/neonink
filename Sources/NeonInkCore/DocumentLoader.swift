@@ -9,20 +9,124 @@ public enum DocumentFallbackReason: Equatable, Sendable {
     case readError(String)
 
     public var title: String {
-        switch self {
-        case .fileTooLarge(let actual, let limit):
+        bannerMessage(for: .markdown)
+    }
+
+    public func bannerMessage(for format: DocumentFormat) -> String {
+        switch (format, self) {
+        case (.html, .fileTooLarge(let actual, let limit)):
+            let actualMB = String(format: "%.2f MiB", Double(actual) / (1024 * 1024))
+            let limitMB = String(format: "%.0f MiB", Double(limit) / (1024 * 1024))
+            return "HTML file exceeds the \(limitMB) isolated preview limit (\(actualMB)). Showing a bounded 64 KiB source preview."
+        case (.html, .invalidUTF8):
+            return "HTML file is not valid UTF-8 text. Showing a bounded source preview."
+        case (.html, .parserRejected(let actual, let limit)):
+            return "HTML file exceeded the \(limit) byte preview limit (\(actual) bytes). Showing a bounded source preview."
+        case (.html, .emptyDocument):
+            return "HTML file has no previewable content. Showing source."
+        case (.html, .readError(let detail)):
+            return "Could not prepare isolated HTML preview: \(detail) Showing source."
+        case (.markdown, .fileTooLarge(let actual, let limit)):
             let actualMB = String(format: "%.2f MiB", Double(actual) / (1024 * 1024))
             let limitMB = String(format: "%.0f MiB", Double(limit) / (1024 * 1024))
             return "File exceeds the \(limitMB) rich rendering limit (\(actualMB)). Showing a bounded 64 KiB source preview."
-        case .invalidUTF8:
+        case (.markdown, .invalidUTF8):
             return "File is not valid UTF-8 text. Showing a bounded source preview."
-        case .parserRejected(let actual, let limit):
+        case (.markdown, .parserRejected(let actual, let limit)):
             return "Markdown parser rejected input (\(actual) bytes > \(limit) bytes). Showing source."
-        case .emptyDocument:
+        case (.markdown, .emptyDocument):
             return "No renderable Markdown blocks found. Showing source."
-        case .readError(let detail):
+        case (.markdown, .readError(let detail)):
             return "Could not load document: \(detail)"
         }
+    }
+}
+
+public enum ReaderPresentationMode: Equatable, Sendable {
+    case empty
+    case richMarkdown
+    case isolatedHTML
+    case source(isForcedFallback: Bool)
+
+    public var isSourceMode: Bool {
+        if case .source = self {
+            return true
+        }
+        return false
+    }
+
+    public var isIsolatedHTML: Bool {
+        self == .isolatedHTML
+    }
+}
+
+/// Authoritative presentation and source-toggle gating for loaded documents.
+/// Ensures any document with a `DocumentFallbackReason` (including oversized or invalid-UTF-8 HTML)
+/// stays locked in bounded source view and cannot be toggled into full WebKit or rich rendering.
+public struct DocumentPresentationState: Equatable, Sendable {
+    public private(set) var showSourceView: Bool
+
+    public init(showSourceView: Bool = false) {
+        self.showSourceView = showSourceView
+    }
+
+    public mutating func reset() {
+        showSourceView = false
+    }
+
+    public mutating func applyLoadedDocument(_ document: LoadedDocument) {
+        if document.forcesSourceFallback {
+            showSourceView = true
+        }
+    }
+
+    public func presentationMode(for document: LoadedDocument?) -> ReaderPresentationMode {
+        guard let document else { return .empty }
+        if document.forcesSourceFallback {
+            return .source(isForcedFallback: true)
+        }
+        if showSourceView {
+            return .source(isForcedFallback: false)
+        }
+        if document.canRenderIsolatedHTML {
+            return .isolatedHTML
+        }
+        if document.canRenderRichMarkdown {
+            return .richMarkdown
+        }
+        return .source(isForcedFallback: true)
+    }
+
+    public func canToggleSourceView(for document: LoadedDocument?) -> Bool {
+        guard let document else { return false }
+        return document.canRenderDocument
+    }
+
+    @discardableResult
+    public mutating func toggleSourceView(for document: LoadedDocument?) -> Bool {
+        guard let document else { return false }
+        guard document.canRenderDocument else {
+            showSourceView = true
+            return false
+        }
+        showSourceView.toggle()
+        return true
+    }
+
+    @discardableResult
+    public mutating func setShowSourceView(_ requested: Bool, for document: LoadedDocument?) -> Bool {
+        guard let document else {
+            if !requested {
+                showSourceView = false
+            }
+            return false
+        }
+        if !requested && document.forcesSourceFallback {
+            showSourceView = true
+            return false
+        }
+        showSourceView = requested
+        return true
     }
 }
 
@@ -40,6 +144,18 @@ public struct LoadedDocument: Sendable {
 
     public var canRenderRichMarkdown: Bool {
         format == .markdown && parsedDocument != nil && fallbackReason == nil
+    }
+
+    public var canRenderIsolatedHTML: Bool {
+        format == .html && fallbackReason == nil
+    }
+
+    public var canRenderDocument: Bool {
+        canRenderRichMarkdown || canRenderIsolatedHTML
+    }
+
+    public var forcesSourceFallback: Bool {
+        fallbackReason != nil || !canRenderDocument
     }
 
     public init(

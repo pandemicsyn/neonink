@@ -781,6 +781,660 @@ final class ReaderAndHTMLTests: XCTestCase {
         XCTAssertEqual(isolatedStatus, "Script inactive")
         XCTAssertEqual(computedColor, "rgb(18, 52, 86)", "Authored inline CSS must remain intact inside isolated HTML preview.")
     }
+
+    // MARK: - IsolatedHTMLPreviewController Fail-Closed & Stale Async Gating (PR #1 Blocker 1)
+
+    @MainActor
+    func testIsolatedHTMLPreviewControllerFailsClosedWhenContentRuleStoreIsMissing() throws {
+        let workspace = try makeTempDirectory(prefix: "HTMLMissingStore")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let libraryRoot = workspace.appendingPathComponent("Library", isDirectory: true)
+        let reportURL = try writeUTF8("<html><body><p>Sensitive Report</p></body></html>", to: "report.html", in: libraryRoot)
+
+        let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 640, height: 480), configuration: HTMLIsolation.makeIsolatedWebViewConfiguration())
+        var loadedURLs: [URL] = []
+        var observedStates: [IsolatedHTMLPreviewState] = []
+
+        let controller = IsolatedHTMLPreviewController(
+            ruleCompiler: HTMLIsolation.makeContentRuleCompiler(storeProvider: { nil }),
+            loadHandler: { _, url, _ in
+                loadedURLs.append(url)
+            }
+        )
+        controller.onStateChange = { observedStates.append($0) }
+        controller.attach(webView: webView)
+
+        controller.load(documentURL: reportURL, libraryRootURL: libraryRoot)
+
+        XCTAssertEqual(controller.state, .failed(.missingContentRuleStore))
+        XCTAssertFalse(controller.hasInstalledContentRules)
+        XCTAssertTrue(loadedURLs.isEmpty, "Controller must fail closed and never load HTML when WKContentRuleListStore is missing.")
+        XCTAssertNil(webView.url)
+        XCTAssertEqual(observedStates.last, .failed(.missingContentRuleStore))
+
+        // Defense-in-depth: navigation delegate must cancel navigation while rules are not installed
+        let navPolicy = evaluateDecisionPolicy(
+            on: controller,
+            webView: webView,
+            url: reportURL
+        )
+        XCTAssertEqual(navPolicy.policy, .cancel)
+        XCTAssertFalse(navPolicy.allowsJavaScript)
+    }
+
+    @MainActor
+    func testIsolatedHTMLPreviewControllerFailsClosedOnRuleCompilationErrorAndEmptyRuleList() async throws {
+        let workspace = try makeTempDirectory(prefix: "HTMLCompileFailure")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let libraryRoot = workspace.appendingPathComponent("Library", isDirectory: true)
+        let ruleStoreDir = workspace.appendingPathComponent("RuleStore", isDirectory: true)
+        try FileManager.default.createDirectory(at: ruleStoreDir, withIntermediateDirectories: true)
+
+        let reportURL = try writeUTF8("<html><body><p>Should not load</p></body></html>", to: "report.html", in: libraryRoot)
+
+        // Part A: Real WKContentRuleListStore compilation failure via malformed JSON rules
+        let ruleStore = try XCTUnwrap(WKContentRuleListStore(url: ruleStoreDir))
+        let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 640, height: 480), configuration: HTMLIsolation.makeIsolatedWebViewConfiguration())
+        var loadedURLs: [URL] = []
+
+        let failedExpectation = expectation(description: "Rule compilation failure state emitted")
+        let controller = IsolatedHTMLPreviewController(
+            ruleListIdentifier: "neonink-test-invalid-rules",
+            encodedRuleList: "{not valid json",
+            ruleCompiler: HTMLIsolation.makeContentRuleCompiler(storeProvider: { ruleStore }),
+            loadHandler: { _, url, _ in
+                loadedURLs.append(url)
+            }
+        )
+        controller.onStateChange = { state in
+            if case .failed(.ruleCompilationFailed) = state {
+                failedExpectation.fulfill()
+            }
+        }
+        controller.attach(webView: webView)
+        controller.load(documentURL: reportURL, libraryRootURL: libraryRoot)
+
+        await fulfillment(of: [failedExpectation], timeout: 5.0)
+
+        guard case .failed(.ruleCompilationFailed(let detail)) = controller.state else {
+            return XCTFail("Expected .failed(.ruleCompilationFailed), got \(controller.state)")
+        }
+        XCTAssertFalse(detail.isEmpty)
+        XCTAssertFalse(controller.hasInstalledContentRules)
+        XCTAssertTrue(loadedURLs.isEmpty, "Controller must fail closed and never load HTML when rule compilation fails.")
+        XCTAssertNil(webView.url)
+
+        let navPolicy = evaluateDecisionPolicy(on: controller, webView: webView, url: reportURL)
+        XCTAssertEqual(navPolicy.policy, .cancel)
+        XCTAssertFalse(navPolicy.allowsJavaScript)
+
+        // Part B: Empty/nil rule list returned without explicit error must also fail closed
+        let emptyWebView = WKWebView(frame: NSRect(x: 0, y: 0, width: 640, height: 480), configuration: HTMLIsolation.makeIsolatedWebViewConfiguration())
+        var emptyLoadedURLs: [URL] = []
+        let emptyController = IsolatedHTMLPreviewController(
+            ruleCompiler: { _, _, completion in
+                completion(.emptyRuleList)
+            },
+            loadHandler: { _, url, _ in
+                emptyLoadedURLs.append(url)
+            }
+        )
+        emptyController.attach(webView: emptyWebView)
+        emptyController.load(documentURL: reportURL, libraryRootURL: libraryRoot)
+
+        XCTAssertEqual(emptyController.state, .failed(.ruleListUnavailable))
+        XCTAssertFalse(emptyController.hasInstalledContentRules)
+        XCTAssertTrue(emptyLoadedURLs.isEmpty)
+    }
+
+    @MainActor
+    func testIsolatedHTMLPreviewControllerPreventsStaleAsyncCompletionsAndResetsOnReattach() async throws {
+        let workspace = try makeTempDirectory(prefix: "HTMLStaleAsync")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let libraryRoot = workspace.appendingPathComponent("Library", isDirectory: true)
+        let ruleStoreDir = workspace.appendingPathComponent("RuleStore", isDirectory: true)
+        try FileManager.default.createDirectory(at: ruleStoreDir, withIntermediateDirectories: true)
+
+        let oldURL = try writeUTF8("<html><body>Old</body></html>", to: "old.html", in: libraryRoot)
+        let newURL = try writeUTF8("<html><body>New</body></html>", to: "new.html", in: libraryRoot)
+
+        let ruleStore = try XCTUnwrap(WKContentRuleListStore(url: ruleStoreDir))
+        let compiledRuleList = try await ruleStore.compileContentRuleList(
+            forIdentifier: "neonink-test-stale-async",
+            encodedContentRuleList: HTMLIsolation.blockAllRemoteContentRuleListJSON
+        )
+        let realRuleList = try XCTUnwrap(compiledRuleList)
+
+        // Scenario A: Stale first completion resolves BEFORE second completion -> old file must NOT load
+        do {
+            var pendingCompletions: [@MainActor (ContentRuleCompilationResult) -> Void] = []
+            var loadedURLs: [URL] = []
+            let webView = WKWebView(frame: .zero, configuration: HTMLIsolation.makeIsolatedWebViewConfiguration())
+            let controller = IsolatedHTMLPreviewController(
+                ruleCompiler: { _, _, completion in
+                    pendingCompletions.append(completion)
+                },
+                loadHandler: { _, url, _ in
+                    loadedURLs.append(url)
+                }
+            )
+            controller.attach(webView: webView)
+
+            controller.load(documentURL: oldURL, libraryRootURL: libraryRoot)
+            controller.load(documentURL: newURL, libraryRootURL: libraryRoot)
+            XCTAssertEqual(pendingCompletions.count, 2)
+
+            // Fire stale completion #1 (oldURL)
+            pendingCompletions[0](.compiled(realRuleList))
+            XCTAssertTrue(loadedURLs.isEmpty, "Stale completion for old.html must not load old.html.")
+            XCTAssertEqual(controller.state, .preparing)
+            XCTAssertFalse(controller.hasInstalledContentRules)
+
+            // Fire current completion #2 (newURL)
+            pendingCompletions[1](.compiled(realRuleList))
+            XCTAssertEqual(loadedURLs, [newURL])
+            XCTAssertEqual(controller.state, .loaded(newURL))
+            XCTAssertTrue(controller.hasInstalledContentRules)
+        }
+
+        // Scenario B: Newer completion resolves first, then late stale completion arrives -> must NOT overwrite
+        do {
+            var pendingCompletions: [@MainActor (ContentRuleCompilationResult) -> Void] = []
+            var loadedURLs: [URL] = []
+            let webView = WKWebView(frame: .zero, configuration: HTMLIsolation.makeIsolatedWebViewConfiguration())
+            let controller = IsolatedHTMLPreviewController(
+                ruleCompiler: { _, _, completion in
+                    pendingCompletions.append(completion)
+                },
+                loadHandler: { _, url, _ in
+                    loadedURLs.append(url)
+                }
+            )
+            controller.attach(webView: webView)
+
+            controller.load(documentURL: oldURL, libraryRootURL: libraryRoot)
+            controller.load(documentURL: newURL, libraryRootURL: libraryRoot)
+            XCTAssertEqual(pendingCompletions.count, 2)
+
+            pendingCompletions[1](.compiled(realRuleList))
+            XCTAssertEqual(loadedURLs, [newURL])
+            XCTAssertEqual(controller.state, .loaded(newURL))
+
+            // Late stale completion #1 arrives after newURL is already loaded
+            pendingCompletions[0](.compiled(realRuleList))
+            XCTAssertEqual(loadedURLs, [newURL], "Late stale completion must never load old.html after new.html loaded.")
+            XCTAssertEqual(controller.state, .loaded(newURL))
+        }
+
+        // Scenario C: Stale failure must NOT fail a newer active request
+        do {
+            var pendingCompletions: [@MainActor (ContentRuleCompilationResult) -> Void] = []
+            var loadedURLs: [URL] = []
+            let webView = WKWebView(frame: .zero, configuration: HTMLIsolation.makeIsolatedWebViewConfiguration())
+            let controller = IsolatedHTMLPreviewController(
+                ruleCompiler: { _, _, completion in
+                    pendingCompletions.append(completion)
+                },
+                loadHandler: { _, url, _ in
+                    loadedURLs.append(url)
+                }
+            )
+            controller.attach(webView: webView)
+
+            controller.load(documentURL: oldURL, libraryRootURL: libraryRoot)
+            controller.load(documentURL: newURL, libraryRootURL: libraryRoot)
+
+            pendingCompletions[0](.failed("stale transient error"))
+            XCTAssertEqual(controller.state, .preparing, "Stale error must not put newer request into failed state.")
+            XCTAssertTrue(loadedURLs.isEmpty)
+
+            pendingCompletions[1](.compiled(realRuleList))
+            XCTAssertEqual(loadedURLs, [newURL])
+            XCTAssertEqual(controller.state, .loaded(newURL))
+        }
+
+        // Scenario D: Completion firing after invalidate() must NOT load anything
+        do {
+            var pendingCompletions: [@MainActor (ContentRuleCompilationResult) -> Void] = []
+            var loadedURLs: [URL] = []
+            let webView = WKWebView(frame: .zero, configuration: HTMLIsolation.makeIsolatedWebViewConfiguration())
+            let controller = IsolatedHTMLPreviewController(
+                ruleCompiler: { _, _, completion in
+                    pendingCompletions.append(completion)
+                },
+                loadHandler: { _, url, _ in
+                    loadedURLs.append(url)
+                }
+            )
+            controller.attach(webView: webView)
+            controller.load(documentURL: oldURL, libraryRootURL: libraryRoot)
+            controller.invalidate()
+
+            pendingCompletions[0](.compiled(realRuleList))
+            XCTAssertTrue(loadedURLs.isEmpty, "Invalidated controller must ignore late async completion.")
+            XCTAssertFalse(controller.hasInstalledContentRules)
+            XCTAssertEqual(controller.state, .idle)
+        }
+
+        // Scenario E: Reattaching controller to a different WKWebView must reset installed rules
+        // and invalidate prior in-flight requests so rules on webView1 never count for webView2.
+        do {
+            var pendingCompletions: [@MainActor (ContentRuleCompilationResult) -> Void] = []
+            var loadedPairs: [(ObjectIdentifier, URL)] = []
+            let webView1 = WKWebView(frame: .zero, configuration: HTMLIsolation.makeIsolatedWebViewConfiguration())
+            let webView2 = WKWebView(frame: .zero, configuration: HTMLIsolation.makeIsolatedWebViewConfiguration())
+
+            let controller = IsolatedHTMLPreviewController(
+                ruleCompiler: { _, _, completion in
+                    pendingCompletions.append(completion)
+                },
+                loadHandler: { webView, url, _ in
+                    loadedPairs.append((ObjectIdentifier(webView), url))
+                }
+            )
+
+            controller.attach(webView: webView1)
+            controller.load(documentURL: oldURL, libraryRootURL: libraryRoot)
+            XCTAssertEqual(pendingCompletions.count, 1)
+            pendingCompletions[0](.compiled(realRuleList))
+            XCTAssertTrue(controller.hasInstalledContentRules)
+            XCTAssertEqual(loadedPairs.count, 1)
+            XCTAssertEqual(loadedPairs[0].0, ObjectIdentifier(webView1))
+
+            // Start a second load on webView1? Rules are installed, so let's also test replacing webView1 with webView2:
+            controller.attach(webView: webView2)
+            XCTAssertFalse(controller.hasInstalledContentRules, "Reattaching to a different WKWebView must reset hasInstalledContentRules.")
+            XCTAssertEqual(controller.state, .idle)
+            XCTAssertNil(webView1.navigationDelegate)
+            XCTAssertTrue(webView2.navigationDelegate === controller)
+
+            // Loading on webView2 MUST compile rules again instead of reusing webView1's installed flag
+            controller.load(documentURL: newURL, libraryRootURL: libraryRoot)
+            XCTAssertEqual(pendingCompletions.count, 2, "Reattached WKWebView must compile and install rules before loading.")
+            XCTAssertEqual(loadedPairs.count, 1, "webView2 must not load before its own rules are installed.")
+
+            // Fail compilation on webView2 -> must fail closed on webView2
+            pendingCompletions[1](.missingStore)
+            XCTAssertEqual(controller.state, .failed(.missingContentRuleStore))
+            XCTAssertFalse(controller.hasInstalledContentRules)
+            XCTAssertEqual(loadedPairs.count, 1)
+
+            // Also verify in-flight compilation on webView2 is invalidated if reattached to webView3
+            let webView3 = WKWebView(frame: .zero, configuration: HTMLIsolation.makeIsolatedWebViewConfiguration())
+            controller.load(documentURL: newURL, libraryRootURL: libraryRoot, forceReload: true)
+            XCTAssertEqual(pendingCompletions.count, 3)
+            controller.attach(webView: webView3)
+            pendingCompletions[2](.compiled(realRuleList))
+            XCTAssertFalse(controller.hasInstalledContentRules)
+            XCTAssertEqual(loadedPairs.count, 1, "In-flight compilation from previous WKWebView must not load after reattach.")
+        }
+    }
+
+    @MainActor
+    func testIsolatedHTMLPreviewControllerNormalPathCompilesRulesLoadsAndBlocksScripts() async throws {
+        let workspace = try makeTempDirectory(prefix: "HTMLControllerNormal")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let libraryRoot = workspace.appendingPathComponent("Library", isDirectory: true)
+        let ruleStoreDir = workspace.appendingPathComponent("RuleStore", isDirectory: true)
+        try FileManager.default.createDirectory(at: ruleStoreDir, withIntermediateDirectories: true)
+
+        let report1HTML = """
+        <!doctype html>
+        <html>
+        <head>
+          <meta charset="utf-8">
+          <style>body { color: rgb(20, 60, 100); }</style>
+        </head>
+        <body>
+          <p id="status">Script inactive</p>
+          <p id="doc">Report One</p>
+          <script>document.getElementById('status').textContent = 'Script ran';</script>
+        </body>
+        </html>
+        """
+        let report2HTML = """
+        <!doctype html>
+        <html>
+        <head><meta charset="utf-8"></head>
+        <body><p id="doc">Report Two</p></body>
+        </html>
+        """
+
+        let report1URL = try writeUTF8(report1HTML, to: "reports/one.html", in: libraryRoot)
+        let report2URL = try writeUTF8(report2HTML, to: "reports/two.html", in: libraryRoot)
+
+        let ruleStore = try XCTUnwrap(WKContentRuleListStore(url: ruleStoreDir))
+        let baseCompiler = HTMLIsolation.makeContentRuleCompiler(storeProvider: { ruleStore })
+        var compileInvocations = 0
+
+        let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 640, height: 480), configuration: HTMLIsolation.makeIsolatedWebViewConfiguration())
+        let controller = IsolatedHTMLPreviewController(
+            ruleListIdentifier: "neonink-test-normal-path",
+            ruleCompiler: { identifier, rules, completion in
+                compileInvocations += 1
+                baseCompiler(identifier, rules, completion)
+            }
+        )
+        controller.attach(webView: webView)
+
+        let firstLoaded = expectation(description: "First HTML report finished loading")
+        controller.onNavigationDidFinish = { _ in
+            firstLoaded.fulfill()
+        }
+        controller.load(documentURL: report1URL, libraryRootURL: libraryRoot)
+        await fulfillment(of: [firstLoaded], timeout: 10.0)
+
+        XCTAssertEqual(controller.state, .loaded(report1URL))
+        XCTAssertTrue(controller.hasInstalledContentRules)
+        XCTAssertEqual(compileInvocations, 1)
+
+        let statusText = try await webView.evaluateJavaScript(
+            "document.getElementById('status').textContent",
+            in: nil,
+            contentWorld: .defaultClient
+        ) as? String
+        let doc1Text = try await webView.evaluateJavaScript(
+            "document.getElementById('doc').textContent",
+            in: nil,
+            contentWorld: .defaultClient
+        ) as? String
+        let colorText = try await webView.evaluateJavaScript(
+            "getComputedStyle(document.body).color",
+            in: nil,
+            contentWorld: .defaultClient
+        ) as? String
+        XCTAssertEqual(statusText, "Script inactive")
+        XCTAssertEqual(doc1Text, "Report One")
+        XCTAssertEqual(colorText, "rgb(20, 60, 100)")
+
+        // Switching to a second HTML document on the same WKWebView reuses compiled rules and loads report2
+        let secondLoaded = expectation(description: "Second HTML report finished loading")
+        controller.onNavigationDidFinish = { _ in
+            secondLoaded.fulfill()
+        }
+        controller.load(documentURL: report2URL, libraryRootURL: libraryRoot)
+        await fulfillment(of: [secondLoaded], timeout: 10.0)
+
+        XCTAssertEqual(controller.state, .loaded(report2URL))
+        XCTAssertEqual(compileInvocations, 1, "Compiled rules on same WKWebView should be reused across document switches.")
+
+        let doc2Text = try await webView.evaluateJavaScript(
+            "document.getElementById('doc').textContent",
+            in: nil,
+            contentWorld: .defaultClient
+        ) as? String
+        XCTAssertEqual(doc2Text, "Report Two")
+
+        // Verify navigation policy blocks remote URLs and reports callback while allowing current document
+        var blockedMessage: String?
+        let blockedExpectation = expectation(description: "Blocked remote navigation reported")
+        controller.onBlockedNavigation = { message in
+            blockedMessage = message
+            blockedExpectation.fulfill()
+        }
+
+        let remotePolicy = evaluateDecisionPolicy(
+            on: controller,
+            webView: webView,
+            url: URL(string: "https://example.com/exfil")!
+        )
+        XCTAssertEqual(remotePolicy.policy, .cancel)
+        XCTAssertFalse(remotePolicy.allowsJavaScript)
+
+        await fulfillment(of: [blockedExpectation], timeout: 2.0)
+        XCTAssertTrue(blockedMessage?.contains("https://example.com/exfil") == true)
+
+        let allowedPolicy = evaluateDecisionPolicy(on: controller, webView: webView, url: report2URL)
+        XCTAssertEqual(allowedPolicy.policy, .allow)
+        XCTAssertFalse(allowedPolicy.allowsJavaScript)
+    }
+
+    // MARK: - HTML Fallback Gating & Size Boundaries (PR #1 Blocker 2)
+
+    private func makeSyntheticHTMLFile(
+        exactByteCount: Int,
+        marker: String,
+        at fileURL: URL
+    ) throws {
+        let headerPrefix = "<!doctype html><html><body><p>\n\n" // 32 ASCII bytes
+        let tail = "\n</p><p>\(marker)</p></body></html>\n"
+        let headerBytes = Data(headerPrefix.utf8)
+        let tailBytes = Data(tail.utf8)
+        XCTAssertEqual(headerBytes.count, 32)
+        XCTAssertGreaterThan(exactByteCount, headerBytes.count + tailBytes.count + 64)
+
+        let lineText = "Telemetry 21.5°C: isolated HTML boundary payload line ok.    \n"
+        var lineBytes = Data(lineText.utf8)
+        while lineBytes.count < 64 {
+            lineBytes.insert(0x20, at: lineBytes.count - 1)
+        }
+        XCTAssertEqual(lineBytes.count, 64)
+
+        var chunk = Data(capacity: 2048)
+        for _ in 0..<32 {
+            chunk.append(lineBytes)
+        }
+        XCTAssertEqual(chunk.count, 2048)
+
+        var output = Data(capacity: exactByteCount)
+        output.append(headerBytes)
+
+        let budgetForBody = exactByteCount - headerBytes.count - tailBytes.count
+        let fullChunks = budgetForBody / chunk.count
+        for _ in 0..<fullChunks {
+            output.append(chunk)
+        }
+        let remainder = budgetForBody - (fullChunks * chunk.count)
+        if remainder > 0 {
+            output.append(Data(repeating: 0x78, count: remainder)) // 'x'
+        }
+        output.append(tailBytes)
+        XCTAssertEqual(output.count, exactByteCount)
+
+        let decoded = try XCTUnwrap(String(data: output, encoding: .utf8))
+        XCTAssertLessThan(decoded.count, decoded.utf8.count)
+
+        try FileManager.default.createDirectory(
+            at: fileURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try output.write(to: fileURL, options: .atomic)
+    }
+
+    func testHTMLSizeBoundariesAndAllFallbackReasonsLockBoundedSourceAndBlockWebKit() throws {
+        let root = try makeTempDirectory(prefix: "HTMLFallbackGating")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let library = LibraryRecord(displayName: "HTMLLib", rootPath: root.path)
+
+        // 1. Exact 2 MiB (2_097_152 bytes) valid UTF-8 HTML -> allowed in isolated HTML preview, toggleable
+        let exact2MiBURL = root.appendingPathComponent("exact-2mib.html")
+        try makeSyntheticHTMLFile(exactByteCount: 2_097_152, marker: "BOUNDARY_2MIB_OK", at: exact2MiBURL)
+
+        let loaded2MiB = try DocumentLoader.load(
+            documentID: DocumentID(libraryID: library.id, relativePath: "exact-2mib.html"),
+            in: library
+        )
+        XCTAssertEqual(loaded2MiB.format, .html)
+        XCTAssertNil(loaded2MiB.fallbackReason)
+        XCTAssertFalse(loaded2MiB.isTruncatedExcerpt)
+        XCTAssertEqual(loaded2MiB.fileSizeBytes, 2_097_152)
+        XCTAssertTrue(loaded2MiB.canRenderIsolatedHTML)
+        XCTAssertTrue(loaded2MiB.canRenderDocument)
+        XCTAssertFalse(loaded2MiB.forcesSourceFallback)
+        XCTAssertTrue(loaded2MiB.sourceText.contains("BOUNDARY_2MIB_OK"))
+
+        var state = DocumentPresentationState()
+        state.applyLoadedDocument(loaded2MiB)
+        XCTAssertEqual(state.presentationMode(for: loaded2MiB), .isolatedHTML)
+        XCTAssertTrue(state.canToggleSourceView(for: loaded2MiB))
+        XCTAssertTrue(state.toggleSourceView(for: loaded2MiB))
+        XCTAssertEqual(state.presentationMode(for: loaded2MiB), .source(isForcedFallback: false))
+        XCTAssertTrue(state.toggleSourceView(for: loaded2MiB))
+        XCTAssertEqual(state.presentationMode(for: loaded2MiB), .isolatedHTML)
+
+        // 2. Exact 2 MiB + 1 byte (2_097_153 bytes) HTML -> .fileTooLarge bounded 64 KiB source,
+        //    original file untouched & accessible via fileURL, NO toggling into WebKit!
+        let overLimitURL = root.appendingPathComponent("over-2mib.html")
+        try makeSyntheticHTMLFile(exactByteCount: 2_097_153, marker: "SHOULD_NOT_LOAD_IN_WEBKIT", at: overLimitURL)
+        let hashBefore = try sha256Hex(of: overLimitURL)
+
+        let loadedOverLimit = try DocumentLoader.load(
+            documentID: DocumentID(libraryID: library.id, relativePath: "over-2mib.html"),
+            in: library
+        )
+        XCTAssertEqual(loadedOverLimit.format, .html)
+        XCTAssertEqual(
+            loadedOverLimit.fallbackReason,
+            .fileTooLarge(actualBytes: 2_097_153, limitBytes: DocumentLoader.defaultMaxRenderBytes)
+        )
+        XCTAssertTrue(loadedOverLimit.isTruncatedExcerpt)
+        XCTAssertLessThanOrEqual(loadedOverLimit.sourceText.utf8.count, DocumentLoader.fallbackExcerptBytes)
+        XCTAssertFalse(loadedOverLimit.sourceText.contains("SHOULD_NOT_LOAD_IN_WEBKIT"))
+        XCTAssertEqual(loadedOverLimit.fileURL.resolvingSymlinksInPath(), overLimitURL.resolvingSymlinksInPath())
+        XCTAssertEqual(try sha256Hex(of: overLimitURL), hashBefore, "Oversized HTML file must remain untouched on disk.")
+        XCTAssertFalse(loadedOverLimit.canRenderIsolatedHTML)
+        XCTAssertFalse(loadedOverLimit.canRenderDocument)
+        XCTAssertTrue(loadedOverLimit.forcesSourceFallback)
+
+        state.reset()
+        state.applyLoadedDocument(loadedOverLimit)
+        XCTAssertEqual(state.presentationMode(for: loadedOverLimit), .source(isForcedFallback: true))
+        XCTAssertFalse(state.canToggleSourceView(for: loadedOverLimit))
+        XCTAssertFalse(state.toggleSourceView(for: loadedOverLimit), "Oversized HTML must refuse toggling into WebKit.")
+        XCTAssertEqual(state.presentationMode(for: loadedOverLimit), .source(isForcedFallback: true))
+        XCTAssertFalse(state.setShowSourceView(false, for: loadedOverLimit), "Oversized HTML must refuse disabling source view.")
+        XCTAssertEqual(state.presentationMode(for: loadedOverLimit), .source(isForcedFallback: true))
+
+        // 3. Invalid UTF-8 HTML (both small and > 64 KiB) -> .invalidUTF8 bounded source, NO WebKit!
+        let smallInvalidURL = try writeData(Data([0x3C, 0x70, 0x3E, 0xFF, 0xFE, 0x80]), to: "invalid-small.html", in: root)
+        let loadedSmallInvalid = try DocumentLoader.load(
+            documentID: DocumentID(libraryID: library.id, relativePath: "invalid-small.html"),
+            in: library
+        )
+        XCTAssertEqual(loadedSmallInvalid.format, .html)
+        XCTAssertEqual(loadedSmallInvalid.fallbackReason, .invalidUTF8)
+        XCTAssertFalse(loadedSmallInvalid.isTruncatedExcerpt)
+        XCTAssertEqual(loadedSmallInvalid.fileURL.resolvingSymlinksInPath(), smallInvalidURL.resolvingSymlinksInPath())
+        XCTAssertFalse(loadedSmallInvalid.canRenderIsolatedHTML)
+        XCTAssertTrue(loadedSmallInvalid.forcesSourceFallback)
+
+        var largeInvalidData = Data("<!doctype html><html><body>".utf8)
+        largeInvalidData.append(Data(repeating: 0x61, count: 100_000))
+        largeInvalidData.append(Data([0xFF, 0xFE]))
+        _ = try writeData(largeInvalidData, to: "invalid-large.html", in: root)
+        let loadedLargeInvalid = try DocumentLoader.load(
+            documentID: DocumentID(libraryID: library.id, relativePath: "invalid-large.html"),
+            in: library
+        )
+        XCTAssertEqual(loadedLargeInvalid.format, .html)
+        XCTAssertEqual(loadedLargeInvalid.fallbackReason, .invalidUTF8)
+        XCTAssertTrue(loadedLargeInvalid.isTruncatedExcerpt)
+        XCTAssertLessThanOrEqual(loadedLargeInvalid.sourceText.utf8.count, DocumentLoader.fallbackExcerptBytes)
+        XCTAssertFalse(loadedLargeInvalid.canRenderIsolatedHTML)
+
+        state.reset()
+        state.applyLoadedDocument(loadedLargeInvalid)
+        XCTAssertEqual(state.presentationMode(for: loadedLargeInvalid), .source(isForcedFallback: true))
+        XCTAssertFalse(state.canToggleSourceView(for: loadedLargeInvalid))
+        XCTAssertFalse(state.toggleSourceView(for: loadedLargeInvalid))
+        XCTAssertEqual(state.presentationMode(for: loadedLargeInvalid), .source(isForcedFallback: true))
+
+        // 4. Exhaustively verify ALL DocumentFallbackReason cases lock HTML out of WebKit
+        let allFallbackReasons: [DocumentFallbackReason] = [
+            .fileTooLarge(actualBytes: 3_000_000, limitBytes: DocumentLoader.defaultMaxRenderBytes),
+            .invalidUTF8,
+            .parserRejected(actualBytes: 2_500_000, limitBytes: DocumentLoader.defaultMaxRenderBytes),
+            .emptyDocument,
+            .readError("Simulated read failure")
+        ]
+
+        for reason in allFallbackReasons {
+            let syntheticDoc = LoadedDocument(
+                id: DocumentID(libraryID: library.id, relativePath: "fallback.html"),
+                fileURL: overLimitURL,
+                format: .html,
+                fileSizeBytes: 1024,
+                sourceText: "<p>Bounded source excerpt</p>",
+                isTruncatedExcerpt: true,
+                parsedDocument: nil,
+                outline: [],
+                fallbackReason: reason,
+                parseDiagnostics: []
+            )
+            XCTAssertFalse(syntheticDoc.canRenderIsolatedHTML, "HTML fallback \(reason) must never allow isolated HTML.")
+            XCTAssertFalse(syntheticDoc.canRenderDocument, "HTML fallback \(reason) must not allow rendered mode.")
+            XCTAssertTrue(syntheticDoc.forcesSourceFallback)
+            XCTAssertFalse(reason.bannerMessage(for: .html).isEmpty)
+
+            var perReasonState = DocumentPresentationState(showSourceView: false)
+            // Even BEFORE applyLoadedDocument, presentationMode must fail closed into forced source!
+            XCTAssertEqual(perReasonState.presentationMode(for: syntheticDoc), .source(isForcedFallback: true))
+            perReasonState.applyLoadedDocument(syntheticDoc)
+            XCTAssertTrue(perReasonState.showSourceView)
+            XCTAssertFalse(perReasonState.canToggleSourceView(for: syntheticDoc))
+            XCTAssertFalse(perReasonState.toggleSourceView(for: syntheticDoc))
+            XCTAssertFalse(perReasonState.setShowSourceView(false, for: syntheticDoc))
+            XCTAssertEqual(perReasonState.presentationMode(for: syntheticDoc), .source(isForcedFallback: true))
+        }
+
+        // 5. Switching from a fallback HTML document back to a normal HTML document restores isolated preview
+        state.reset()
+        state.applyLoadedDocument(loaded2MiB)
+        XCTAssertEqual(state.presentationMode(for: loaded2MiB), .isolatedHTML)
+        XCTAssertTrue(state.canToggleSourceView(for: loaded2MiB))
+
+        // 6. Markdown fallback documents also lock source view and refuse toggling into rich render
+        let invalidMDBytes = Data([0x23, 0x20, 0xFF, 0xFE])
+        _ = try writeData(invalidMDBytes, to: "broken.md", in: root)
+        let loadedInvalidMD = try DocumentLoader.load(
+            documentID: DocumentID(libraryID: library.id, relativePath: "broken.md"),
+            in: library
+        )
+        XCTAssertEqual(loadedInvalidMD.fallbackReason, .invalidUTF8)
+        XCTAssertTrue(loadedInvalidMD.forcesSourceFallback)
+        state.reset()
+        state.applyLoadedDocument(loadedInvalidMD)
+        XCTAssertEqual(state.presentationMode(for: loadedInvalidMD), .source(isForcedFallback: true))
+        XCTAssertFalse(state.canToggleSourceView(for: loadedInvalidMD))
+        XCTAssertFalse(state.toggleSourceView(for: loadedInvalidMD))
+    }
+
+    @MainActor
+    private func evaluateDecisionPolicy(
+        on controller: IsolatedHTMLPreviewController,
+        webView: WKWebView,
+        url: URL
+    ) -> (policy: WKNavigationActionPolicy, allowsJavaScript: Bool) {
+        let action = FakeNavigationAction(url: url)
+        let prefs = WKWebpagePreferences()
+        prefs.allowsContentJavaScript = true
+
+        var capturedPolicy: WKNavigationActionPolicy = .cancel
+        var capturedAllowsJS = true
+        controller.webView(webView, decidePolicyFor: action, preferences: prefs) { policy, updatedPrefs in
+            capturedPolicy = policy
+            capturedAllowsJS = updatedPrefs.allowsContentJavaScript
+        }
+        return (capturedPolicy, capturedAllowsJS)
+    }
+}
+
+private final class FakeNavigationAction: WKNavigationAction {
+    private let _request: URLRequest
+
+    init(url: URL) {
+        self._request = URLRequest(url: url)
+        super.init()
+    }
+
+    override var request: URLRequest {
+        _request
+    }
 }
 
 // MARK: - WKNavigationDelegate Test Helper
