@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 public enum LibraryScanError: Error, LocalizedError, Equatable, Sendable {
@@ -42,6 +43,117 @@ public enum LibraryFileSystem {
             return nil
         }
         return FilesystemIdentity(systemNumber: sysNum, fileNumber: fileNum)
+    }
+
+    /// Returns the filesystem identity (device + inode) for a regular file without following a leaf symlink.
+    public static func fileIdentity(of url: URL) -> FilesystemIdentity? {
+        let standardized = url.standardizedFileURL
+        let canonicalParent = canonicalDirectoryURL(for: standardized.deletingLastPathComponent())
+        let canonicalFile = canonicalParent.appendingPathComponent(standardized.lastPathComponent, isDirectory: false)
+        var st = stat()
+        guard lstat(canonicalFile.path, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG else {
+            return nil
+        }
+        return FilesystemIdentity(
+            systemNumber: UInt64(bitPattern: Int64(st.st_dev)),
+            fileNumber: UInt64(st.st_ino)
+        )
+    }
+
+    /// Normalizes library exclusion patterns (trimming whitespace, leading `./`, and leading/trailing slashes).
+    public static func normalizedExclusions(_ exclusions: [String]) -> [String] {
+        var seen: Set<String> = []
+        var result: [String] = []
+        for raw in exclusions {
+            var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            while trimmed.hasPrefix("./") {
+                trimmed.removeFirst(2)
+            }
+            trimmed = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            guard !trimmed.isEmpty, trimmed != ".", seen.insert(trimmed).inserted else { continue }
+            result.append(trimmed)
+        }
+        return result
+    }
+
+    /// Returns true if `relativePath` (relative to a library root) should be excluded under hidden-path
+    /// rules or `exclusions` (supports component names, relative subpath prefixes, and shell globs).
+    public static func isPathExcluded(
+        relativePath: String,
+        exclusions: [String],
+        isDirectory: Bool = false
+    ) -> Bool {
+        isPathExcluded(
+            relativePath: relativePath,
+            normalizedExclusions: normalizedExclusions(exclusions),
+            isDirectory: isDirectory
+        )
+    }
+
+    static func isPathExcluded(
+        relativePath: String,
+        normalizedExclusions: [String],
+        isDirectory: Bool = false
+    ) -> Bool {
+        let cleaned = relativePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !cleaned.isEmpty else { return false }
+
+        let components = cleaned.split(separator: "/").map(String.init)
+        guard !components.isEmpty else { return false }
+
+        // Hidden files and directories are always excluded, matching FileManager `.skipsHiddenFiles`.
+        if components.contains(where: { $0.hasPrefix(".") }) {
+            return true
+        }
+
+        for pattern in normalizedExclusions {
+            let hasWildcard = pattern.contains("*") || pattern.contains("?") || pattern.contains("[")
+            if pattern.contains("/") {
+                if hasWildcard {
+                    if pattern.hasSuffix("/**") {
+                        let prefix = String(pattern.dropLast(3))
+                        if !prefix.isEmpty && (cleaned == prefix || cleaned.hasPrefix(prefix + "/")) {
+                            return true
+                        }
+                    }
+                    if fnmatch(pattern, cleaned, FNM_PATHNAME) == 0 {
+                        return true
+                    }
+                    // Also check ancestor directory prefixes so descendants of a matched directory are excluded.
+                    var prefix = ""
+                    for index in 0..<(components.count - 1) {
+                        prefix = prefix.isEmpty ? components[index] : "\(prefix)/\(components[index])"
+                        if fnmatch(pattern, prefix, FNM_PATHNAME) == 0 {
+                            return true
+                        }
+                    }
+                } else {
+                    if cleaned == pattern || cleaned.hasPrefix(pattern + "/") {
+                        return true
+                    }
+                }
+            } else {
+                if hasWildcard {
+                    if components.contains(where: { fnmatch(pattern, $0, 0) == 0 }) {
+                        return true
+                    }
+                } else {
+                    if components.contains(pattern) {
+                        return true
+                    }
+                }
+            }
+        }
+
+        _ = isDirectory
+        return false
+    }
+
+    /// Resolves a `DocumentID` within its owning `LibraryRecord`.
+    public static func resolveDocumentURL(for documentID: DocumentID, in library: LibraryRecord) -> URL? {
+        guard documentID.libraryID == library.id else { return nil }
+        return resolveDocumentURL(relativePath: documentID.relativePath, in: library.rootURL)
     }
 
     public static func isDirectoryAvailable(_ url: URL) -> Bool {
@@ -140,7 +252,7 @@ public enum LibraryFileSystem {
         guard !pathOnly.isEmpty else { return nil }
 
         let canonicalRoot = canonicalDirectoryURL(for: libraryRoot)
-        let baseDir = documentURL.deletingLastPathComponent().standardizedFileURL
+        let baseDir = canonicalDirectoryURL(for: documentURL.deletingLastPathComponent())
         let candidate: URL
         if pathOnly.hasPrefix("/") {
             // Treat root-relative path inside markdown as relative to library root, never host filesystem root.
@@ -184,18 +296,22 @@ public enum LibraryFileSystem {
             return .blocked(reason: "Blocked unsupported link scheme: \(scheme)")
         }
 
-        // Split relative path and optional #fragment
+        // Split relative path and optional #fragment / ?query
         let parts = trimmed.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
         let rawPath = String(parts[0])
+        let pathWithoutQuery = rawPath.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? rawPath
         let fragment = parts.count > 1 ? (String(parts[1]).removingPercentEncoding ?? String(parts[1])) : nil
-        let decodedPath = rawPath.removingPercentEncoding ?? rawPath
+        let decodedPath = pathWithoutQuery.removingPercentEncoding ?? pathWithoutQuery
+        guard !decodedPath.isEmpty else {
+            return .blocked(reason: "Empty link target.")
+        }
 
         let canonicalRoot = canonicalDirectoryURL(for: library.rootURL)
         guard let currentURL = resolveDocumentURL(relativePath: document.relativePath, in: canonicalRoot) else {
             return .blocked(reason: "Current document could not be resolved.")
         }
 
-        let baseDir = currentURL.deletingLastPathComponent().standardizedFileURL
+        let baseDir = canonicalDirectoryURL(for: currentURL.deletingLastPathComponent())
         let candidate: URL
         if decodedPath.hasPrefix("/") {
             candidate = canonicalRoot.appendingPathComponent(String(decodedPath.dropFirst())).standardizedFileURL
@@ -243,6 +359,21 @@ public enum LibraryFileSystem {
         )
     }
 
+    static func isTransientNotFoundError(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        if nsError.domain == NSCocoaErrorDomain &&
+            (nsError.code == CocoaError.fileReadNoSuchFile.rawValue || nsError.code == CocoaError.fileNoSuchFile.rawValue) {
+            return true
+        }
+        if nsError.domain == NSPOSIXErrorDomain && nsError.code == Int(ENOENT) {
+            return true
+        }
+        if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? NSError {
+            return isTransientNotFoundError(underlying)
+        }
+        return false
+    }
+
     public static func scanLibrary(_ library: LibraryRecord) -> Result<[DocumentItem], LibraryScanError> {
         let canonicalRoot = canonicalDirectoryURL(for: library.rootURL)
         var isDir: ObjCBool = false
@@ -256,7 +387,7 @@ public enum LibraryFileSystem {
             return .failure(.unreadable(library.rootPath))
         }
 
-        let excludedNames = Set(library.exclusions)
+        let normalized = normalizedExclusions(library.exclusions)
         let resourceKeys: [URLResourceKey] = [
             .isDirectoryKey,
             .isRegularFileKey,
@@ -265,10 +396,30 @@ public enum LibraryFileSystem {
             .contentModificationDateKey
         ]
 
+        var enumerationError: LibraryScanError?
+
         guard let enumerator = FileManager.default.enumerator(
             at: canonicalRoot,
             includingPropertiesForKeys: resourceKeys,
-            options: [.skipsHiddenFiles, .skipsPackageDescendants]
+            options: [.skipsHiddenFiles, .skipsPackageDescendants],
+            errorHandler: { failingURL, error in
+                if Task.isCancelled {
+                    enumerationError = .cancelled
+                    return false
+                }
+                if isTransientNotFoundError(error) {
+                    return true
+                }
+                let candidateRel = relativePath(from: canonicalRoot, to: failingURL.standardizedFileURL)
+                    ?? relativePath(from: canonicalRoot, to: canonicalDirectoryURL(for: failingURL))
+                if let candidateRel,
+                   !candidateRel.isEmpty,
+                   isPathExcluded(relativePath: candidateRel, normalizedExclusions: normalized, isDirectory: true) {
+                    return true
+                }
+                enumerationError = .unreadable(failingURL.path)
+                return false
+            }
         ) else {
             return .failure(.unreadable(library.rootPath))
         }
@@ -280,28 +431,44 @@ public enum LibraryFileSystem {
             if Task.isCancelled {
                 return .failure(.cancelled)
             }
-            guard let values = try? fileURL.resourceValues(forKeys: Set(resourceKeys)) else {
-                continue
+            if let enumerationError {
+                return .failure(enumerationError)
             }
+
+            let standardized = fileURL.standardizedFileURL
+            let relPath = standardized.pathComponents.dropFirst(rootComponentsCount).joined(separator: "/")
+
+            let values: URLResourceValues
+            do {
+                values = try fileURL.resourceValues(forKeys: Set(resourceKeys))
+            } catch {
+                if isTransientNotFoundError(error) {
+                    continue
+                }
+                if !relPath.isEmpty,
+                   isPathExcluded(relativePath: relPath, normalizedExclusions: normalized, isDirectory: false) {
+                    continue
+                }
+                return .failure(.unreadable(fileURL.path))
+            }
+
             if values.isSymbolicLink == true {
-                enumerator.skipDescendants()
                 continue
             }
+            guard !relPath.isEmpty else { continue }
+
             let name = fileURL.lastPathComponent
             if values.isDirectory == true {
-                if excludedNames.contains(name) {
+                if isPathExcluded(relativePath: relPath, normalizedExclusions: normalized, isDirectory: true) {
                     enumerator.skipDescendants()
                 }
                 continue
             }
             guard values.isRegularFile == true,
+                  !isPathExcluded(relativePath: relPath, normalizedExclusions: normalized, isDirectory: false),
                   let format = DocumentFormat.from(fileExtension: fileURL.pathExtension) else {
                 continue
             }
-
-            let standardized = fileURL.standardizedFileURL
-            let relPath = standardized.pathComponents.dropFirst(rootComponentsCount).joined(separator: "/")
-            guard !relPath.isEmpty else { continue }
 
             let docID = DocumentID(libraryID: library.id, relativePath: relPath)
             let stem = (name as NSString).deletingPathExtension
@@ -319,6 +486,13 @@ public enum LibraryFileSystem {
                     modifiedAt: values.contentModificationDate
                 )
             )
+        }
+
+        if Task.isCancelled {
+            return .failure(.cancelled)
+        }
+        if let enumerationError {
+            return .failure(enumerationError)
         }
 
         items.sort {

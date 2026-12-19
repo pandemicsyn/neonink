@@ -1,0 +1,1078 @@
+import Foundation
+@testable import NeonInkCore
+import XCTest
+
+final class SearchCoordinatorRemediationTests: XCTestCase {
+    // MARK: - Helpers
+
+    private func makeTempDirectory(prefix: String = "NeonInkSearchRemediation") throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    @discardableResult
+    private func writeUTF8(_ content: String, to relativePath: String, in root: URL) throws -> URL {
+        let fileURL = root.appendingPathComponent(relativePath, isDirectory: false)
+        try FileManager.default.createDirectory(
+            at: fileURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try Data(content.utf8).write(to: fileURL, options: .atomic)
+        return fileURL
+    }
+
+    // MARK: - 1. Mid-Rebuild Updates After Disk Scan Drain Cleanly
+
+    func testRebuildDrainsLateUpdatesAfterDiskScanWithHasPendingWorkFalseBacklinksAndQueries() async throws {
+        let workspace = try makeTempDirectory(prefix: "RebuildPostScanDrain")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
+        let dbURL = workspace.appendingPathComponent("AppSupport/search.sqlite", isDirectory: false)
+        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: libRoot.appendingPathComponent("docs", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+
+        _ = try writeUTF8("# Hub\n\nLinks to [Late Target](docs/target.md).\n", to: "Hub.md", in: libRoot)
+        _ = try writeUTF8("# Alpha\n\nInitial oldalphatoken content.\n", to: "Alpha.md", in: libRoot)
+        _ = try writeUTF8("# Obsolete\n\nDoomed obsoletetoken content.\n", to: "Obsolete.md", in: libRoot)
+
+        let library = LibraryRecord(displayName: "PostScanLib", rootPath: libRoot.path)
+        let coordinator = SearchIndexCoordinator(databaseURL: dbURL)
+
+        try await coordinator.enqueueSync(for: library, reconciliation: nil, forceFullSync: true)
+        let pendingAfterInitialSync = await coordinator.hasPendingWork()
+        XCTAssertFalse(pendingAfterInitialSync)
+
+        let dbInodeBefore = try XCTUnwrap(LibraryFileSystem.fileIdentity(of: dbURL))
+
+        let targetID = DocumentID(libraryID: library.id, relativePath: "docs/target.md")
+        let lateID = DocumentID(libraryID: library.id, relativePath: "late-arrival.md")
+        let alphaID = DocumentID(libraryID: library.id, relativePath: "Alpha.md")
+        let obsoleteID = DocumentID(libraryID: library.id, relativePath: "Obsolete.md")
+
+        let injected = LockedOnce()
+        let sawPendingDuringRebuild = LockedBool()
+
+        // Inject edits AFTER `targetIndex.rebuild` has finished scanning disk, while `isRebuilding` is still true.
+        await coordinator.setHooks(onRebuildDidScanDisk: {
+            guard injected.take() else { return }
+            try? Data("# Target\n\nTarget created after disk scan.\n".utf8).write(
+                to: libRoot.appendingPathComponent("docs/target.md"),
+                options: .atomic
+            )
+            try? Data("# Late Arrival\n\nUnique postscanmarker token.\n".utf8).write(
+                to: libRoot.appendingPathComponent("late-arrival.md"),
+                options: .atomic
+            )
+            try? Data("# Alpha\n\nUpdated freshalphatoken content.\n".utf8).write(
+                to: libRoot.appendingPathComponent("Alpha.md"),
+                options: .atomic
+            )
+            try? FileManager.default.removeItem(at: libRoot.appendingPathComponent("Obsolete.md"))
+
+            let reconciliation = LibraryReconciliation(
+                libraryID: library.id,
+                added: [targetID, lateID],
+                modified: [alphaID],
+                removed: [obsoleteID]
+            )
+            try? await coordinator.enqueueSync(for: library, reconciliation: reconciliation, forceFullSync: false)
+            let pending = await coordinator.hasPendingWork(for: library.id)
+            sawPendingDuringRebuild.set(pending)
+        })
+
+        let summary = try await coordinator.rebuild(libraries: [library])
+
+        XCTAssertTrue(sawPendingDuringRebuild.value, "Late sync should have queued while rebuild was active.")
+        let pendingAfterRebuild = await coordinator.hasPendingWork()
+        let libPendingAfterRebuild = await coordinator.hasPendingWork(for: library.id)
+        XCTAssertFalse(pendingAfterRebuild, "Coordinator must drain all mid-rebuild queued work before returning.")
+        XCTAssertFalse(libPendingAfterRebuild)
+        XCTAssertEqual(summary.totalIndexedDocuments, 4)
+
+        // Transactional rebuild kept the exact live SQLite inode.
+        let dbInodeAfter = try XCTUnwrap(LibraryFileSystem.fileIdentity(of: dbURL))
+        XCTAssertEqual(dbInodeBefore, dbInodeAfter)
+
+        // Late-created file is searchable.
+        let lateHits = try await coordinator.searchWithSnippets("postscanmarker", in: [library])
+        XCTAssertEqual(lateHits.map(\.result.documentID), [lateID])
+
+        // Post-scan edit replaced old term with new term.
+        let oldAlphaHits = try await coordinator.searchWithSnippets("oldalphatoken", in: [library])
+        XCTAssertTrue(oldAlphaHits.isEmpty)
+        let freshAlphaHits = try await coordinator.searchWithSnippets("freshalphatoken", in: [library])
+        XCTAssertEqual(freshAlphaHits.map(\.result.documentID), [alphaID])
+
+        // Post-scan deletion was removed from index.
+        let obsoleteHits = try await coordinator.searchWithSnippets("obsoletetoken", in: [library])
+        XCTAssertTrue(obsoleteHits.isEmpty)
+
+        // Backlinks to newly created target converged without touching Hub.md.
+        let backlinks = try await coordinator.backlinks(
+            libraryID: library.id,
+            relativePath: "docs/target.md",
+            in: [library]
+        )
+        XCTAssertEqual(backlinks.map(\.relativePath), ["Hub.md"])
+    }
+
+    // MARK: - 2. Cancelling Secondary Overlapping Rebuild Throws CancellationError Immediately
+
+    func testCancellingSecondaryOverlappingRebuildThrowsCancellationErrorWithoutBusySpin() async throws {
+        let workspace = try makeTempDirectory(prefix: "RebuildSecondaryCancel")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
+        let dbURL = workspace.appendingPathComponent("AppSupport/search.sqlite", isDirectory: false)
+        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
+        _ = try writeUTF8("# Note\n\nSearchable canceltesttoken.\n", to: "note.md", in: libRoot)
+
+        let library = LibraryRecord(displayName: "CancelLib", rootPath: libRoot.path)
+        let coordinator = SearchIndexCoordinator(databaseURL: dbURL)
+
+        let enteredStart = AsyncSignal()
+        let releaseStart = AsyncSignal()
+        let pauseOnce = LockedOnce()
+
+        await coordinator.setHooks(onRebuildDidStart: {
+            guard pauseOnce.take() else { return }
+            await enteredStart.signal()
+            await releaseStart.wait()
+        })
+
+        let primaryTask = Task {
+            try await coordinator.rebuild(libraries: [library])
+        }
+        await enteredStart.wait()
+
+        // Launch secondary overlapping rebuild while primary is paused inside rebuild.
+        let secondaryTask = Task {
+            try await coordinator.rebuild(libraries: [library])
+        }
+
+        // Wait deterministically for secondaryTask to enter the actor and queue its continuation.
+        await Task.yield()
+        _ = await coordinator.hasPendingWork()
+
+        // Cancel secondary WHILE primary is still paused! Secondary must throw CancellationError promptly.
+        secondaryTask.cancel()
+        do {
+            _ = try await secondaryTask.value
+            XCTFail("Expected secondary overlapping rebuild to throw CancellationError upon cancellation.")
+        } catch is CancellationError {
+            // Expected.
+        } catch {
+            XCTFail("Expected CancellationError, got: \(error)")
+        }
+
+        // Primary must still be running until we release its barrier, then complete cleanly.
+        await releaseStart.signal()
+        let summary = try await primaryTask.value
+        XCTAssertEqual(summary.totalIndexedDocuments, 1)
+        let pendingAfterPrimary = await coordinator.hasPendingWork()
+        XCTAssertFalse(pendingAfterPrimary)
+
+        let hits = try await coordinator.searchWithSnippets("canceltesttoken", in: [library])
+        XCTAssertEqual(hits.count, 1)
+    }
+
+    // MARK: - 3. Coalesced Rebuilds Return Real Summary & Propagate Errors
+
+    func testCoalescedOverlappingRebuildsReturnRealSummaryAndPropagateFailure() async throws {
+        let workspace = try makeTempDirectory(prefix: "RebuildCoalesce")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let rootA = workspace.appendingPathComponent("A", isDirectory: true)
+        let rootB = workspace.appendingPathComponent("B", isDirectory: true)
+        let dbURL = workspace.appendingPathComponent("AppSupport/search.sqlite", isDirectory: false)
+        try FileManager.default.createDirectory(at: rootA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: rootB, withIntermediateDirectories: true)
+        _ = try writeUTF8("# Doc A\n\nAlpha coalescedtoken.\n", to: "a.md", in: rootA)
+        _ = try writeUTF8("# Doc B\n\nBeta coalescedtoken.\n", to: "b.md", in: rootB)
+
+        let libA = LibraryRecord(displayName: "A", rootPath: rootA.path)
+        let libB = LibraryRecord(displayName: "B", rootPath: rootB.path)
+        let coordinator = SearchIndexCoordinator(databaseURL: dbURL)
+
+        let enteredStart = AsyncSignal()
+        let releaseStart = AsyncSignal()
+        let pauseOnce = LockedOnce()
+
+        await coordinator.setHooks(onRebuildDidStart: {
+            guard pauseOnce.take() else { return }
+            await enteredStart.signal()
+            await releaseStart.wait()
+        })
+
+        let primaryTask = Task {
+            try await coordinator.rebuild(libraries: [libA])
+        }
+        await enteredStart.wait()
+
+        // Secondary requests rebuilding BOTH libA and libB -> coalesces into follow-up pass.
+        let secondaryTask = Task {
+            try await coordinator.rebuild(libraries: [libA, libB])
+        }
+        await Task.yield()
+        _ = await coordinator.hasPendingWork()
+
+        await releaseStart.signal()
+        let (summary1, summary2) = try await (primaryTask.value, secondaryTask.value)
+
+        XCTAssertEqual(summary1.totalIndexedDocuments, 2)
+        XCTAssertEqual(summary2.totalIndexedDocuments, 2)
+        XCTAssertEqual(Set(summary2.librarySummaries.map(\.libraryID)), [libA.id, libB.id])
+        XCTAssertEqual(summary1, summary2)
+        let pendingAfterCoalesced = await coordinator.hasPendingWork()
+        XCTAssertFalse(pendingAfterCoalesced)
+
+        let hits = try await coordinator.searchWithSnippets("coalescedtoken", in: [libA, libB])
+        XCTAssertEqual(Set(hits.map(\.result.libraryID)), [libA.id, libB.id])
+
+        // Failure propagation: databaseURL pointing to a directory fails SQLite open for BOTH callers.
+        let badDBDir = workspace.appendingPathComponent("NotAFileDB", isDirectory: true)
+        try FileManager.default.createDirectory(at: badDBDir, withIntermediateDirectories: true)
+        let failingCoordinator = SearchIndexCoordinator(databaseURL: badDBDir)
+
+        let failEntered = AsyncSignal()
+        let failRelease = AsyncSignal()
+        let failPauseOnce = LockedOnce()
+        await failingCoordinator.setHooks(onRebuildDidStart: {
+            guard failPauseOnce.take() else { return }
+            await failEntered.signal()
+            await failRelease.wait()
+        })
+
+        let failPrimary = Task {
+            try await failingCoordinator.rebuild(libraries: [libA])
+        }
+        await failEntered.wait()
+
+        let failSecondary = Task {
+            try await failingCoordinator.rebuild(libraries: [libA, libB])
+        }
+        await Task.yield()
+        _ = await failingCoordinator.hasPendingWork()
+        await failRelease.signal()
+
+        do {
+            _ = try await failPrimary.value
+            XCTFail("Expected primary failing rebuild to throw.")
+        } catch is SearchDatabaseError {
+            // Expected.
+        }
+
+        do {
+            _ = try await failSecondary.value
+            XCTFail("Expected secondary coalesced rebuild to receive the thrown error.")
+        } catch is SearchDatabaseError {
+            // Expected.
+        }
+
+        let pendingAfterFailure = await failingCoordinator.hasPendingWork()
+        XCTAssertFalse(pendingAfterFailure)
+    }
+
+    // MARK: - 4. Library Removal During Active Rebuild & Queued Sync Converges
+
+    func testRemoveLibraryDuringRebuildDoesNotResurrectLibraryAndConvergesPendingWork() async throws {
+        let workspace = try makeTempDirectory(prefix: "RebuildRemoveLib")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let rootA = workspace.appendingPathComponent("A", isDirectory: true)
+        let rootB = workspace.appendingPathComponent("B", isDirectory: true)
+        let dbURL = workspace.appendingPathComponent("AppSupport/search.sqlite", isDirectory: false)
+        try FileManager.default.createDirectory(at: rootA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: rootB, withIntermediateDirectories: true)
+
+        _ = try writeUTF8("# Doc A\n\nRemoved removaltoken linking to [Target](target.md).\n", to: "a.md", in: rootA)
+        _ = try writeUTF8("# Target A\n\nTarget content.\n", to: "target.md", in: rootA)
+        _ = try writeUTF8("# Doc B\n\nSurvivor removaltoken.\n", to: "b.md", in: rootB)
+
+        let libA = LibraryRecord(displayName: "A", rootPath: rootA.path)
+        let libB = LibraryRecord(displayName: "B", rootPath: rootB.path)
+        let coordinator = SearchIndexCoordinator(databaseURL: dbURL)
+
+        let removedOnce = LockedOnce()
+        await coordinator.setHooks(onRebuildDidScanDisk: {
+            guard removedOnce.take() else { return }
+            // Queue a sync for libA and then remove libA AFTER disk scan already indexed libA.
+            try? await coordinator.enqueueSync(for: libA, reconciliation: nil, forceFullSync: true)
+            try? await coordinator.removeLibrary(libA.id)
+        })
+
+        let summary = try await coordinator.rebuild(libraries: [libA, libB])
+
+        let pendingAll = await coordinator.hasPendingWork()
+        let pendingA = await coordinator.hasPendingWork(for: libA.id)
+        XCTAssertFalse(pendingAll)
+        XCTAssertFalse(pendingA)
+        XCTAssertEqual(summary.totalIndexedDocuments, 1)
+
+        let hits = try await coordinator.searchWithSnippets("removaltoken", in: [libA, libB])
+        XCTAssertEqual(hits.map(\.result.libraryID), [libB.id])
+
+        let removedBacklinks = try await coordinator.backlinks(
+            libraryID: libA.id,
+            relativePath: "target.md",
+            in: [libA, libB]
+        )
+        XCTAssertTrue(removedBacklinks.isEmpty)
+    }
+
+    // MARK: - 5. Offline Library During Post-Rebuild Drain & Failed EnqueueSync Converge
+
+    func testOfflineLibraryDuringPostRebuildDrainAndDirectSyncFailureConverge() async throws {
+        let workspace = try makeTempDirectory(prefix: "RebuildOfflineDrain")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let onlineRoot = workspace.appendingPathComponent("Online", isDirectory: true)
+        let offlineRoot = workspace.appendingPathComponent("Offline", isDirectory: true)
+        let parkedRoot = workspace.appendingPathComponent("OfflineParked", isDirectory: true)
+        let dbURL = workspace.appendingPathComponent("AppSupport/search.sqlite", isDirectory: false)
+        try FileManager.default.createDirectory(at: onlineRoot, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: offlineRoot, withIntermediateDirectories: true)
+
+        _ = try writeUTF8("# Online\n\nInitial online doc.\n", to: "online.md", in: onlineRoot)
+        _ = try writeUTF8("# Offline\n\nInitial offline doc.\n", to: "offline.md", in: offlineRoot)
+
+        let onlineLib = LibraryRecord(displayName: "Online", rootPath: onlineRoot.path)
+        let offlineLib = LibraryRecord(displayName: "Offline", rootPath: offlineRoot.path)
+        let coordinator = SearchIndexCoordinator(databaseURL: dbURL)
+
+        let injected = LockedOnce()
+        await coordinator.setHooks(onRebuildDidScanDisk: {
+            guard injected.take() else { return }
+            try? Data("# Late Online\n\nUnique survivoronlinetoken.\n".utf8).write(
+                to: onlineRoot.appendingPathComponent("late-online.md"),
+                options: .atomic
+            )
+            // Queue full sync for offlineLib, then take offlineLib offline before Phase 2 drains.
+            try? await coordinator.enqueueSync(for: offlineLib, reconciliation: nil, forceFullSync: true)
+            try? await coordinator.enqueueSync(
+                for: onlineLib,
+                reconciliation: LibraryReconciliation(
+                    libraryID: onlineLib.id,
+                    added: [DocumentID(libraryID: onlineLib.id, relativePath: "late-online.md")]
+                ),
+                forceFullSync: false
+            )
+            try? FileManager.default.moveItem(at: offlineRoot, to: parkedRoot)
+        })
+
+        let summary = try await coordinator.rebuild(libraries: [onlineLib, offlineLib])
+
+        let pendingAfterDrain = await coordinator.hasPendingWork()
+        XCTAssertFalse(pendingAfterDrain)
+        XCTAssertTrue(summary.unavailableLibraryIDs.contains(offlineLib.id))
+
+        let onlineHits = try await coordinator.searchWithSnippets("survivoronlinetoken", in: [onlineLib, offlineLib])
+        XCTAssertEqual(onlineHits.map(\.result.relativePath), ["late-online.md"])
+
+        // Direct enqueueSync on an offline library fails and leaves zero pending work behind.
+        do {
+            try await coordinator.enqueueSync(for: offlineLib, reconciliation: nil, forceFullSync: true)
+            XCTFail("Expected enqueueSync on offline library to throw.")
+        } catch is LibraryScanError {
+            // Expected.
+        }
+        let pendingAfterSyncFail = await coordinator.hasPendingWork()
+        let offlinePendingAfterSyncFail = await coordinator.hasPendingWork(for: offlineLib.id)
+        XCTAssertFalse(pendingAfterSyncFail)
+        XCTAssertFalse(offlinePendingAfterSyncFail)
+    }
+
+    // MARK: - 6. Corruption Recovery (FTS5 Shadow Table, Live Handle In-Place, External Atomic Replacement)
+
+    func testCorruptionRecoveryCoversFTS5ShadowCorruptionLiveInPlaceCorruptionAndAtomicReplacement() async throws {
+        let workspace = try makeTempDirectory(prefix: "CorruptionRecovery")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
+        let dbURL = workspace.appendingPathComponent("AppSupport/search.sqlite", isDirectory: false)
+        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
+
+        _ = try writeUTF8("# Hub\n\nSee [Guide](guide.md) for recovery.\n", to: "hub.md", in: libRoot)
+        _ = try writeUTF8("# Guide\n\nDurable corruptionrecoveryphrase text.\n", to: "guide.md", in: libRoot)
+        let library = LibraryRecord(displayName: "RecoveryLib", rootPath: libRoot.path)
+
+        // Part A: Corrupt FTS5 content payload in-place to produce a malformed inverted index.
+        do {
+            let initial = try SearchIndex(databaseURL: dbURL)
+            _ = try await initial.rebuild(libraries: [library])
+            let initialOK = try await initial.integrityCheck()
+            XCTAssertTrue(initialOK)
+        }
+
+        do {
+            var bytes = try Data(contentsOf: dbURL)
+            let needle = Data("corruptionrecoveryphrase".utf8)
+            let range = try XCTUnwrap(bytes.range(of: needle), "Expected indexed text in SQLite file.")
+            bytes[range.lowerBound] = UInt8(ascii: "x")
+            try bytes.write(to: dbURL, options: .atomic)
+        }
+
+        let recoveredFTS = try SearchIndex(databaseURL: dbURL)
+        XCTAssertTrue(recoveredFTS.didRecoverFromCorruption, "FTS5 inverted-index corruption must trigger automatic recovery on open.")
+        let recoveredOK = try await recoveredFTS.integrityCheck()
+        XCTAssertTrue(recoveredOK)
+
+        // Part B: In-place file corruption (same inode) while coordinator already holds a live SearchIndex handle.
+        let coordinator = SearchIndexCoordinator(databaseURL: dbURL)
+        _ = try await coordinator.rebuild(libraries: [library])
+        let initialHits = try await coordinator.searchWithSnippets("corruptionrecoveryphrase", in: [library])
+        XCTAssertEqual(initialHits.count, 1)
+
+        do {
+            let handle = try FileHandle(forUpdating: dbURL)
+            defer { try? handle.close() }
+            try handle.truncate(atOffset: 0)
+            try handle.write(contentsOf: Data(repeating: 0x5A, count: 4096))
+            try handle.synchronize()
+        }
+
+        let summaryAfterInPlace = try await coordinator.rebuild(libraries: [library])
+        XCTAssertEqual(summaryAfterInPlace.totalIndexedDocuments, 2)
+        let pendingAfterInPlace = await coordinator.hasPendingWork()
+        XCTAssertFalse(pendingAfterInPlace)
+        let inPlaceHits = try await coordinator.searchWithSnippets("corruptionrecoveryphrase", in: [library])
+        XCTAssertEqual(inPlaceHits.count, 1)
+        let inPlaceBacklinks = try await coordinator.backlinks(libraryID: library.id, relativePath: "guide.md", in: [library])
+        XCTAssertEqual(inPlaceBacklinks.map(\.relativePath), ["hub.md"])
+
+        // Part C: External atomic replacement with corrupt bytes (new inode) while coordinator holds a live handle.
+        try Data("externally replaced corrupt sqlite bytes".utf8).write(to: dbURL, options: .atomic)
+
+        let summaryAfterAtomicReplace = try await coordinator.rebuild(libraries: [library])
+        XCTAssertEqual(summaryAfterAtomicReplace.totalIndexedDocuments, 2)
+        let pendingAfterAtomicReplace = await coordinator.hasPendingWork()
+        XCTAssertFalse(pendingAfterAtomicReplace)
+
+        // Opening a brand-new SearchIndex on the same path confirms the on-disk file was recovered & rebuilt.
+        let verifiedReopen = try SearchIndex(databaseURL: dbURL)
+        XCTAssertFalse(verifiedReopen.didRecoverFromCorruption)
+        let reopenedHits = try await verifiedReopen.search("corruptionrecoveryphrase", in: [library])
+        XCTAssertEqual(reopenedHits.count, 1)
+    }
+
+    // MARK: - 7. Launch Corruption Recovery With Connected Libraries & Concurrent Monitor Syncs
+
+    @MainActor
+    func testLaunchCorruptionRecoveryWithConnectedLibrariesConvergesBusyStateSearchAndBacklinks() async throws {
+        let workspace = try makeTempDirectory(prefix: "LaunchCorruptionRecovery")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let alphaRoot = workspace.appendingPathComponent("Alpha", isDirectory: true)
+        let betaRoot = workspace.appendingPathComponent("Beta", isDirectory: true)
+        let dbURL = workspace.appendingPathComponent("AppSupport/search.sqlite", isDirectory: false)
+        try FileManager.default.createDirectory(at: alphaRoot, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: betaRoot, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dbURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+
+        _ = try writeUTF8("# Alpha Hub\n\nPoints to [Target](target.md).\n", to: "hub.md", in: alphaRoot)
+        _ = try writeUTF8("# Alpha Target\n\nContains launchrecoveryalpha token.\n", to: "target.md", in: alphaRoot)
+        _ = try writeUTF8("# Beta Note\n\nContains launchrecoverybeta token.\n", to: "notes.md", in: betaRoot)
+
+        // Corrupt search.sqlite before launch!
+        try Data("corrupted sqlite file before launch!".utf8).write(to: dbURL, options: .atomic)
+
+        let alphaLib = LibraryRecord(displayName: "Alpha", rootPath: alphaRoot.path)
+        let betaLib = LibraryRecord(displayName: "Beta", rootPath: betaRoot.path)
+        let libraries = [alphaLib, betaLib]
+        let targetDocID = DocumentID(libraryID: alphaLib.id, relativePath: "target.md")
+
+        let coordinator = SearchIndexCoordinator(databaseURL: dbURL)
+        let session = SearchSessionController(coordinator: coordinator)
+        let monitor = LibraryChangeMonitor()
+        defer { Task { await monitor.shutdown() } }
+
+        var observedBusyStates: [Bool] = []
+        var observedBanners: [(String, Bool)] = []
+        session.onRebuildingStateChange = { observedBusyStates.append($0) }
+        session.onBanner = { message, isWarning in observedBanners.append((message, isWarning)) }
+
+        var syncTasks: [Task<Void, Never>] = []
+        let eventLoopTask = Task { @MainActor in
+            let stream = await monitor.events()
+            for await event in stream {
+                guard !Task.isCancelled else { break }
+                switch event {
+                case .baseline(let snapshot):
+                    if let lib = libraries.first(where: { $0.id == snapshot.libraryID }) {
+                        let t = session.enqueueSync(
+                            for: lib,
+                            reconciliation: nil,
+                            forceFullSync: true,
+                            isLibraryPresent: { true },
+                            onSynced: {},
+                            onCorruption: {}
+                        )
+                        syncTasks.append(t)
+                    }
+                case .coldStart(let snapshot, let rec), .updated(let snapshot, let rec):
+                    if let lib = libraries.first(where: { $0.id == snapshot.libraryID }) {
+                        let t = session.enqueueSync(
+                            for: lib,
+                            reconciliation: rec,
+                            forceFullSync: true,
+                            isLibraryPresent: { true },
+                            onSynced: {},
+                            onCorruption: {}
+                        )
+                        syncTasks.append(t)
+                    }
+                case .unavailable, .stopped:
+                    break
+                }
+            }
+        }
+        defer { eventLoopTask.cancel() }
+
+        var postRebuildRefreshTask: Task<Void, Never>?
+
+        // Mirror `AppStore.restoreOnLaunch()`: open/recover triggers rebuildSearchIndex() RIGHT BEFORE
+        // `changeMonitor.startMonitoringLibraries(...)` starts enqueuing syncs concurrently!
+        let recoveryRebuildTask = await session.restoreIndexOnLaunch(
+            libraries: libraries,
+            hasActiveDocument: { true },
+            hasSearchQuery: { false },
+            onSettledRefresh: {
+                postRebuildRefreshTask = session.refreshBacklinks(
+                    for: targetDocID,
+                    libraries: libraries,
+                    offlineLibraryIDs: [],
+                    currentDocumentProvider: { targetDocID }
+                )
+            }
+        )
+
+        XCTAssertNotNil(recoveryRebuildTask, "Corrupt search.sqlite on launch must trigger recovery rebuild.")
+        XCTAssertTrue(session.isRebuildingSearchIndex)
+
+        _ = await monitor.startMonitoringLibraries(libraries, baselines: [:])
+
+        // Wait for recovery rebuild and any concurrent monitor-enqueued syncs to finish.
+        await recoveryRebuildTask?.value
+        for task in syncTasks {
+            await task.value
+        }
+        await postRebuildRefreshTask?.value
+
+        // Busy state and coordinator queue MUST converge cleanly (never wedged!).
+        XCTAssertFalse(session.isRebuildingSearchIndex, "isRebuildingSearchIndex must reset to false after launch corruption recovery.")
+        XCTAssertEqual(session.activeRebuildRequests, 0)
+        let pendingAfterLaunchRecovery = await coordinator.hasPendingWork()
+        XCTAssertFalse(pendingAfterLaunchRecovery)
+        XCTAssertEqual(session.searchState, .idle)
+        XCTAssertEqual(observedBusyStates.first, true)
+        XCTAssertEqual(observedBusyStates.last, false)
+        XCTAssertEqual(observedBanners.count, 1)
+        XCTAssertEqual(observedBanners.first?.1, false)
+
+        // Backlinks for open target document converged to .loaded (never stuck on .loading).
+        if case .loaded(let rows) = session.backlinksState {
+            XCTAssertEqual(rows.map(\.sourceRelativePath), ["hub.md"])
+        } else {
+            XCTFail("Expected .loaded backlinks after launch recovery, got: \(session.backlinksState)")
+        }
+
+        // Live full-text search works across both connected libraries immediately!
+        let alphaSearch = session.executeSearch(
+            query: "launchrecoveryalpha",
+            scope: .allLibraries,
+            libraries: libraries,
+            offlineLibraryIDs: [],
+            modifiedDatesByDocumentID: [:]
+        )
+        await alphaSearch?.value
+        XCTAssertEqual(session.searchState.results.map(\.documentID), [targetDocID])
+
+        let betaSearch = session.executeSearch(
+            query: "launchrecoverybeta",
+            scope: .allLibraries,
+            libraries: libraries,
+            offlineLibraryIDs: [],
+            modifiedDatesByDocumentID: [:]
+        )
+        await betaSearch?.value
+        XCTAssertEqual(
+            session.searchState.results.map(\.documentID),
+            [DocumentID(libraryID: betaLib.id, relativePath: "notes.md")]
+        )
+    }
+
+    // MARK: - 8. UI Busy State Converges Across Overlapping Rebuilds & Rebuild Failures
+
+    @MainActor
+    func testUIBusyStateConvergesForOverlappingRebuildsAndRebuildFailure() async throws {
+        let workspace = try makeTempDirectory(prefix: "UIBusyStateConvergence")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
+        let dbURL = workspace.appendingPathComponent("AppSupport/search.sqlite", isDirectory: false)
+        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
+
+        _ = try writeUTF8("# Hub\n\nLinks to [Target](target.md).\n", to: "hub.md", in: libRoot)
+        _ = try writeUTF8("# Target\n\nContains busyconvergetoken.\n", to: "target.md", in: libRoot)
+
+        let library = LibraryRecord(displayName: "BusyLib", rootPath: libRoot.path)
+        let targetID = DocumentID(libraryID: library.id, relativePath: "target.md")
+        let coordinator = SearchIndexCoordinator(databaseURL: dbURL)
+        let session = SearchSessionController(coordinator: coordinator)
+
+        let enteredStart = AsyncSignal()
+        let releaseStart = AsyncSignal()
+        let pauseOnce = LockedOnce()
+        await coordinator.setHooks(onRebuildDidStart: {
+            guard pauseOnce.take() else { return }
+            await enteredStart.signal()
+            await releaseStart.wait()
+        })
+
+        var banners: [(String, Bool)] = []
+        session.onBanner = { message, isWarning in banners.append((message, isWarning)) }
+
+        var settledSearchTask: Task<Void, Never>?
+        var settledBacklinksTask: Task<Void, Never>?
+
+        let settledRefresh: @MainActor () -> Void = {
+            settledSearchTask = session.executeSearch(
+                query: "busyconvergetoken",
+                scope: .allLibraries,
+                libraries: [library],
+                offlineLibraryIDs: [],
+                modifiedDatesByDocumentID: [:]
+            )
+            settledBacklinksTask = session.refreshBacklinks(
+                for: targetID,
+                libraries: [library],
+                offlineLibraryIDs: [],
+                currentDocumentProvider: { targetID }
+            )
+        }
+
+        let rebuildTask1 = session.rebuildSearchIndex(
+            libraries: [library],
+            hasActiveDocument: { true },
+            hasSearchQuery: { true },
+            onSettledRefresh: settledRefresh
+        )
+        await enteredStart.wait()
+
+        // Second overlapping rebuild request increments request counter cleanly.
+        let rebuildTask2 = session.rebuildSearchIndex(
+            libraries: [library],
+            hasActiveDocument: { true },
+            hasSearchQuery: { true },
+            onSettledRefresh: settledRefresh
+        )
+        XCTAssertTrue(session.isRebuildingSearchIndex)
+        XCTAssertEqual(session.activeRebuildRequests, 2)
+        XCTAssertEqual(session.backlinksState, .loading)
+
+        await releaseStart.signal()
+        await rebuildTask1.value
+        await rebuildTask2.value
+        await settledSearchTask?.value
+        await settledBacklinksTask?.value
+
+        XCTAssertFalse(session.isRebuildingSearchIndex)
+        XCTAssertEqual(session.activeRebuildRequests, 0)
+        XCTAssertEqual(banners.count, 1, "Overlapping coalesced rebuilds should surface one completion banner.")
+        XCTAssertEqual(banners.first?.1, false)
+        XCTAssertEqual(session.searchState.results.map(\.documentID), [targetID])
+        if case .loaded(let rows) = session.backlinksState {
+            XCTAssertEqual(rows.map(\.sourceRelativePath), ["hub.md"])
+        } else {
+            XCTFail("Expected .loaded backlinks after overlapping rebuilds, got: \(session.backlinksState)")
+        }
+
+        // Failure case: rebuild failure must clear busy state AND move backlinks out of .loading!
+        let badDBDir = workspace.appendingPathComponent("BadDBDir", isDirectory: true)
+        try FileManager.default.createDirectory(at: badDBDir, withIntermediateDirectories: true)
+        let failingSession = SearchSessionController(
+            coordinator: SearchIndexCoordinator(databaseURL: badDBDir)
+        )
+        var failureBanners: [(String, Bool)] = []
+        failingSession.onBanner = { message, isWarning in failureBanners.append((message, isWarning)) }
+
+        let failedTask = failingSession.rebuildSearchIndex(
+            libraries: [library],
+            hasActiveDocument: { true },
+            hasSearchQuery: { false },
+            onSettledRefresh: {}
+        )
+        await failedTask.value
+
+        XCTAssertFalse(failingSession.isRebuildingSearchIndex)
+        XCTAssertEqual(failingSession.activeRebuildRequests, 0)
+        if case .error = failingSession.searchState {
+            // Expected.
+        } else {
+            XCTFail("Expected .error searchState after rebuild failure, got: \(failingSession.searchState)")
+        }
+        if case .unavailable = failingSession.backlinksState {
+            // Expected (never stuck on .loading!).
+        } else {
+            XCTFail("Expected .unavailable backlinksState after rebuild failure, got: \(failingSession.backlinksState)")
+        }
+        XCTAssertEqual(failureBanners.count, 1)
+        XCTAssertEqual(failureBanners.first?.1, true)
+    }
+
+    // MARK: - 9. Late Sync & Late Coalesced Rebuild During Final Summary Refresh Await
+
+    func testLateSyncDuringSummaryRefreshDrainsWithoutFullRescanAndConverges() async throws {
+        let workspace = try makeTempDirectory(prefix: "SummaryRefreshLateSync")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
+        let dbURL = workspace.appendingPathComponent("AppSupport/search.sqlite", isDirectory: false)
+        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: libRoot.appendingPathComponent("docs", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+
+        _ = try writeUTF8("# Hub\n\nLinks to [Summary Target](docs/summary-target.md).\n", to: "Hub.md", in: libRoot)
+        let library = LibraryRecord(displayName: "SummarySyncLib", rootPath: libRoot.path)
+        let coordinator = SearchIndexCoordinator(databaseURL: dbURL)
+
+        let rebuildPassCount = LockedInt()
+        let injectedPostScan = LockedOnce()
+        let injectedDuringSummary = LockedOnce()
+        let sawPendingDuringSummary = LockedBool()
+
+        let midDocID = DocumentID(libraryID: library.id, relativePath: "mid-scan.md")
+        let lateDocID = DocumentID(libraryID: library.id, relativePath: "late-summary.md")
+        let lateTargetID = DocumentID(libraryID: library.id, relativePath: "docs/summary-target.md")
+
+        await coordinator.setHooks(
+            onRebuildDidStart: {
+                rebuildPassCount.increment()
+            },
+            onRebuildDidScanDisk: {
+                guard injectedPostScan.take() else { return }
+                try? Data("# Mid Scan\n\nTriggers phase-2 drain.\n".utf8).write(
+                    to: libRoot.appendingPathComponent("mid-scan.md"),
+                    options: .atomic
+                )
+                try? await coordinator.enqueueSync(
+                    for: library,
+                    reconciliation: LibraryReconciliation(libraryID: library.id, added: [midDocID]),
+                    forceFullSync: false
+                )
+            },
+            onRebuildDidRefreshSummary: {
+                guard injectedDuringSummary.take() else { return }
+                try? Data("# Late Summary\n\nContains latesummarysynctoken marker.\n".utf8).write(
+                    to: libRoot.appendingPathComponent("late-summary.md"),
+                    options: .atomic
+                )
+                try? Data("# Summary Target\n\nBacklink target added during summary refresh.\n".utf8).write(
+                    to: libRoot.appendingPathComponent("docs/summary-target.md"),
+                    options: .atomic
+                )
+                try? await coordinator.enqueueSync(
+                    for: library,
+                    reconciliation: LibraryReconciliation(libraryID: library.id, added: [lateDocID, lateTargetID]),
+                    forceFullSync: false
+                )
+                let pending = await coordinator.hasPendingWork(for: library.id)
+                sawPendingDuringSummary.set(pending)
+            }
+        )
+
+        let summary = try await coordinator.rebuild(libraries: [library])
+
+        XCTAssertTrue(sawPendingDuringSummary.value, "Late sync should have queued during summary refresh suspension.")
+        XCTAssertEqual(rebuildPassCount.value, 1, "Normal late sync during summary refresh must drain incrementally without an unnecessary full rescan.")
+        let pendingAfter = await coordinator.hasPendingWork()
+        XCTAssertFalse(pendingAfter, "Coordinator must drain late syncs arriving during summary refresh before returning.")
+        XCTAssertEqual(summary.totalIndexedDocuments, 4)
+
+        let lateHits = try await coordinator.searchWithSnippets("latesummarysynctoken", in: [library])
+        XCTAssertEqual(lateHits.map(\.result.documentID), [lateDocID])
+
+        let backlinks = try await coordinator.backlinks(
+            libraryID: library.id,
+            relativePath: "docs/summary-target.md",
+            in: [library]
+        )
+        XCTAssertEqual(backlinks.map(\.relativePath), ["Hub.md"])
+    }
+
+    func testLateCoalescedRebuildDuringSummaryRefreshRunsFollowUpPassWithoutDroppingRequest() async throws {
+        let workspace = try makeTempDirectory(prefix: "SummaryRefreshLateRebuild")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let rootA = workspace.appendingPathComponent("A", isDirectory: true)
+        let rootB = workspace.appendingPathComponent("B", isDirectory: true)
+        let dbURL = workspace.appendingPathComponent("AppSupport/search.sqlite", isDirectory: false)
+        try FileManager.default.createDirectory(at: rootA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: rootB, withIntermediateDirectories: true)
+
+        _ = try writeUTF8("# Doc A\n\nAlpha latesummaryrebuildtoken.\n", to: "a.md", in: rootA)
+        _ = try writeUTF8("# Doc B\n\nBeta latesummaryrebuildtoken.\n", to: "b.md", in: rootB)
+
+        let libA = LibraryRecord(displayName: "A", rootPath: rootA.path)
+        let libB = LibraryRecord(displayName: "B", rootPath: rootB.path)
+        let coordinator = SearchIndexCoordinator(databaseURL: dbURL)
+
+        let rebuildPassCount = LockedInt()
+        let injectedPostScan = LockedOnce()
+        let injectedRebuildDuringSummary = LockedOnce()
+        let secondaryTaskBox = LockedBox<Task<SearchRebuildSummary, Error>>()
+
+        let midDocID = DocumentID(libraryID: libA.id, relativePath: "mid-a.md")
+
+        await coordinator.setHooks(
+            onRebuildDidStart: {
+                rebuildPassCount.increment()
+            },
+            onRebuildDidScanDisk: {
+                guard injectedPostScan.take() else { return }
+                try? Data("# Mid A\n\nTriggers phase-2 summary refresh.\n".utf8).write(
+                    to: rootA.appendingPathComponent("mid-a.md"),
+                    options: .atomic
+                )
+                try? await coordinator.enqueueSync(
+                    for: libA,
+                    reconciliation: LibraryReconciliation(libraryID: libA.id, added: [midDocID]),
+                    forceFullSync: false
+                )
+            },
+            onRebuildDidRefreshSummary: {
+                guard injectedRebuildDuringSummary.take() else { return }
+                let secondary = Task {
+                    try await coordinator.rebuild(libraries: [libA, libB])
+                }
+                secondaryTaskBox.set(secondary)
+                // Wait deterministically until secondary has registered in `pendingRebuildRequests` before hook returns.
+                while await coordinator.pendingRebuildRequestCount == 0 {
+                    await Task.yield()
+                }
+            }
+        )
+
+        let summary1 = try await coordinator.rebuild(libraries: [libA])
+        let secondaryTask = try XCTUnwrap(secondaryTaskBox.value)
+        let summary2 = try await secondaryTask.value
+
+        XCTAssertEqual(rebuildPassCount.value, 2, "Coalesced rebuild arriving during summary refresh must execute a follow-up rebuild pass.")
+        XCTAssertEqual(summary1, summary2)
+        XCTAssertEqual(summary2.totalIndexedDocuments, 3)
+        XCTAssertEqual(Set(summary2.librarySummaries.map(\.libraryID)), [libA.id, libB.id])
+
+        let pendingAfter = await coordinator.hasPendingWork()
+        XCTAssertFalse(pendingAfter)
+
+        let hits = try await coordinator.searchWithSnippets("latesummaryrebuildtoken", in: [libA, libB])
+        XCTAssertEqual(Set(hits.map(\.result.libraryID)), [libA.id, libB.id])
+    }
+
+    // MARK: - 10. Queued Search Sync After RemoveLibrary Respects Tombstone
+
+    @MainActor
+    func testLateEnqueueSyncAfterRemoveLibraryRespectsTombstoneAndWritesNoRows() async throws {
+        let workspace = try makeTempDirectory(prefix: "SearchTombstoneLateSync")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let rootA = workspace.appendingPathComponent("Alpha", isDirectory: true)
+        let rootB = workspace.appendingPathComponent("Beta", isDirectory: true)
+        let dbURL = workspace.appendingPathComponent("AppSupport/search.sqlite", isDirectory: false)
+        try FileManager.default.createDirectory(at: rootA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: rootB, withIntermediateDirectories: true)
+
+        _ = try writeUTF8("# Alpha\n\nSurvivor tombstonesurvivortoken content.\n", to: "alpha.md", in: rootA)
+        _ = try writeUTF8("# Beta Hub\n\nRemoved tombstonedbetatoken linking to [Target](target.md).\n", to: "hub.md", in: rootB)
+        _ = try writeUTF8("# Beta Target\n\nTarget content.\n", to: "target.md", in: rootB)
+
+        let libA = LibraryRecord(displayName: "Alpha", rootPath: rootA.path)
+        let libB = LibraryRecord(displayName: "Beta", rootPath: rootB.path)
+        let betaHubID = DocumentID(libraryID: libB.id, relativePath: "hub.md")
+
+        let coordinator = SearchIndexCoordinator(databaseURL: dbURL)
+        let session = SearchSessionController(coordinator: coordinator)
+
+        // Initial sync indexes both libraries.
+        try await coordinator.enqueueSync(for: libA, reconciliation: nil, forceFullSync: true)
+        try await coordinator.enqueueSync(for: libB, reconciliation: nil, forceFullSync: true)
+
+        let initialCount = try await SearchIndex(databaseURL: dbURL).documentCount()
+        XCTAssertEqual(initialCount, 3)
+
+        // Remove libB -> records tombstone and removes libB rows from search.sqlite.
+        try await coordinator.removeLibrary(libB.id)
+
+        // Late full and incremental enqueueSync calls directly on coordinator must be dropped.
+        try await coordinator.enqueueSync(for: libB, reconciliation: nil, forceFullSync: true)
+        try await coordinator.enqueueSync(
+            for: libB,
+            reconciliation: LibraryReconciliation(libraryID: libB.id, added: [betaHubID]),
+            forceFullSync: false
+        )
+
+        // Simulate an already-started SearchSessionController.enqueueSync that passed `isLibraryPresent()`
+        // right before removal and hops onto SearchIndexCoordinator after `removeLibrary(libB.id)`.
+        var isLibBPresentCalls = 0
+        var onSyncedCalled = false
+        let lateSessionSync = session.enqueueSync(
+            for: libB,
+            reconciliation: nil,
+            forceFullSync: true,
+            isLibraryPresent: {
+                isLibBPresentCalls += 1
+                // True before hopping onto coordinator, false when returning to MainActor after removal.
+                return isLibBPresentCalls == 1
+            },
+            onSynced: {
+                onSyncedCalled = true
+            },
+            onCorruption: {}
+        )
+        await lateSessionSync.value
+
+        XCTAssertEqual(isLibBPresentCalls, 2)
+        XCTAssertFalse(onSyncedCalled)
+
+        // Also verify a late enqueueSync arriving during an active rebuild after removal stays tombstoned.
+        let injectedAfterRemoval = LockedOnce()
+        await coordinator.setHooks(onRebuildDidScanDisk: {
+            guard injectedAfterRemoval.take() else { return }
+            try? await coordinator.enqueueSync(for: libB, reconciliation: nil, forceFullSync: true)
+        })
+        let summary = try await coordinator.rebuild(libraries: [libA])
+        XCTAssertEqual(summary.totalIndexedDocuments, 1)
+
+        let pendingAll = await coordinator.hasPendingWork()
+        let pendingB = await coordinator.hasPendingWork(for: libB.id)
+        XCTAssertFalse(pendingAll)
+        XCTAssertFalse(pendingB)
+
+        // Verify search.sqlite has zero rows and zero backlinks for removed libB.
+        let removedHits = try await coordinator.searchWithSnippets("tombstonedbetatoken", in: [libA, libB])
+        XCTAssertTrue(removedHits.isEmpty, "Removed library must never be re-indexed by late enqueueSync.")
+        let removedBacklinks = try await coordinator.backlinks(
+            libraryID: libB.id,
+            relativePath: "target.md",
+            in: [libA, libB]
+        )
+        XCTAssertTrue(removedBacklinks.isEmpty)
+
+        // Verify surviving libA continues to sync and update normally.
+        _ = try writeUTF8("# Alpha\n\nUpdated alphasyncafterremovaltoken content.\n", to: "alpha.md", in: rootA)
+        try await coordinator.enqueueSync(
+            for: libA,
+            reconciliation: LibraryReconciliation(
+                libraryID: libA.id,
+                modified: [DocumentID(libraryID: libA.id, relativePath: "alpha.md")]
+            ),
+            forceFullSync: false
+        )
+        let updatedAlphaHits = try await coordinator.searchWithSnippets("alphasyncafterremovaltoken", in: [libA])
+        XCTAssertEqual(updatedAlphaHits.map(\.result.libraryID), [libA.id])
+
+        let finalSQLiteCount = try await SearchIndex(databaseURL: dbURL).documentCount()
+        XCTAssertEqual(finalSQLiteCount, 1, "search.sqlite must contain only surviving library rows.")
+    }
+}
+
+// MARK: - Deterministic Concurrency Primitives for Tests
+
+private actor AsyncSignal {
+    private var isSignaled = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func signal() {
+        isSignaled = true
+        let pending = waiters
+        waiters.removeAll()
+        for waiter in pending {
+            waiter.resume()
+        }
+    }
+
+    func wait() async {
+        if isSignaled {
+            return
+        }
+        await withCheckedContinuation { continuation in
+            if isSignaled {
+                continuation.resume()
+                return
+            }
+            waiters.append(continuation)
+        }
+    }
+}
+
+private final class LockedOnce: @unchecked Sendable {
+    private let lock = NSLock()
+    private var taken = false
+
+    func take() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if taken { return false }
+        taken = true
+        return true
+    }
+}
+
+private final class LockedBool: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage = false
+
+    func set(_ newValue: Bool) {
+        lock.lock()
+        storage = newValue
+        lock.unlock()
+    }
+
+    var value: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage
+    }
+}
+
+private final class LockedInt: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage = 0
+
+    func increment() {
+        lock.lock()
+        storage += 1
+        lock.unlock()
+    }
+
+    var value: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage
+    }
+}
+
+private final class LockedBox<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: Value?
+
+    func set(_ newValue: Value) {
+        lock.lock()
+        storage = newValue
+        lock.unlock()
+    }
+
+    var value: Value? {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage
+    }
+}

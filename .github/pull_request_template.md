@@ -2,13 +2,12 @@
 
 <!-- Describe what changed and why. Link the relevant milestone or roadmap item. -->
 
-## Visual Verification (Screenshots / Screen Recordings)
+## Screenshots
 
-<!-- Required for any UI, rendering, theme, layout, or interaction change.
-Use `cap` (installed locally) to produce a crisp, social-ready (X/LinkedIn) demo video (16:9 widescreen, Studio framing/rounding/shadow, clean cuts, subtle zooms, 1080p60 export, `cap upload`) and/or screenshots.
-For non-UI/backend-only changes, state "N/A — no UI or visual changes." -->
+<!-- For UI, rendering, theme, layout or interaction changes, embed current screenshots
+using synthetic content from the pr-assets branch. Otherwise mark this section N/A. -->
 
-- [ ] Added screenshots and/or a polished screen recording demonstrating the changes (or marked N/A)
+- [ ] Verified that the screenshots load and contain no private information, or marked N/A
 
 ## Testing
 
@@ -20,4 +19,4 @@ For non-UI/backend-only changes, state "N/A — no UI or visual changes." -->
 
 ## Tweet This Progress
 
-<!-- Short, ready-to-post progress blurb for X / LinkedIn highlighting what shipped (with the Cap demo link when available). -->
+<!-- Short, ready-to-post progress blurb for X / LinkedIn highlighting what shipped. -->

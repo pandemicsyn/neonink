@@ -1,0 +1,465 @@
+import Foundation
+
+public struct SearchSyncSummary: Sendable, Equatable {
+    public let libraryID: UUID
+    public let indexedCount: Int
+    public let unchangedCount: Int
+    public let deletedCount: Int
+    public let skippedCount: Int
+    public let totalIndexedInLibrary: Int
+
+    public init(
+        libraryID: UUID,
+        indexedCount: Int,
+        unchangedCount: Int,
+        deletedCount: Int,
+        skippedCount: Int,
+        totalIndexedInLibrary: Int
+    ) {
+        self.libraryID = libraryID
+        self.indexedCount = indexedCount
+        self.unchangedCount = unchangedCount
+        self.deletedCount = deletedCount
+        self.skippedCount = skippedCount
+        self.totalIndexedInLibrary = totalIndexedInLibrary
+    }
+}
+
+public struct SearchRebuildSummary: Sendable, Equatable {
+    public let librarySummaries: [SearchSyncSummary]
+    public let unavailableLibraryIDs: Set<UUID>
+    public let totalIndexedDocuments: Int
+
+    public init(
+        librarySummaries: [SearchSyncSummary],
+        unavailableLibraryIDs: Set<UUID>,
+        totalIndexedDocuments: Int
+    ) {
+        self.librarySummaries = librarySummaries
+        self.unavailableLibraryIDs = unavailableLibraryIDs
+        self.totalIndexedDocuments = totalIndexedDocuments
+    }
+}
+
+private enum BoundedDocumentReader {
+    struct LoadedSource {
+        let source: String
+        let revisionData: Data
+        let isTruncatedExcerpt: Bool
+        let fileSizeBytes: Int64
+    }
+
+    static func read(
+        fileURL: URL,
+        maxFileBytes: Int,
+        excerptBytes: Int = DocumentLoader.fallbackExcerptBytes
+    ) -> LoadedSource? {
+        guard let handle = try? FileHandle(forReadingFrom: fileURL) else {
+            return nil
+        }
+        defer { try? handle.close() }
+
+        guard let rawSize = try? handle.seekToEnd() else {
+            return nil
+        }
+        let fileSize = Int64(rawSize)
+        do {
+            try handle.seek(toOffset: 0)
+        } catch {
+            return nil
+        }
+
+        let effectiveExcerptBytes = max(0, min(maxFileBytes, excerptBytes))
+
+        if rawSize > UInt64(maxFileBytes) {
+            let excerpt: Data
+            do {
+                excerpt = try handle.read(upToCount: effectiveExcerptBytes) ?? Data()
+            } catch {
+                return nil
+            }
+            guard let decoded = decodeUTF8Prefix(excerpt) else {
+                return nil
+            }
+            var revisionBytes = Data("excerpt:\(fileSize):".utf8)
+            revisionBytes.append(excerpt)
+            return LoadedSource(
+                source: decoded,
+                revisionData: revisionBytes,
+                isTruncatedExcerpt: true,
+                fileSizeBytes: fileSize
+            )
+        }
+
+        let data: Data
+        do {
+            data = try handle.read(upToCount: maxFileBytes + 1) ?? Data()
+        } catch {
+            return nil
+        }
+        if data.count > maxFileBytes {
+            let excerpt = Data(data.prefix(effectiveExcerptBytes))
+            guard let decoded = decodeUTF8Prefix(excerpt) else {
+                return nil
+            }
+            var revisionBytes = Data("excerpt:\(data.count):".utf8)
+            revisionBytes.append(excerpt)
+            return LoadedSource(
+                source: decoded,
+                revisionData: revisionBytes,
+                isTruncatedExcerpt: true,
+                fileSizeBytes: Int64(data.count)
+            )
+        }
+
+        guard let decoded = String(data: data, encoding: .utf8) else {
+            return nil
+        }
+        return LoadedSource(
+            source: decoded,
+            revisionData: data,
+            isTruncatedExcerpt: false,
+            fileSizeBytes: Int64(data.count)
+        )
+    }
+
+    /// Decodes a bounded byte prefix as valid UTF-8, trimming up to 3 trailing bytes if a
+    /// multi-byte UTF-8 sequence was cut at the buffer boundary. Returns `nil` for binary/invalid UTF-8.
+    private static func decodeUTF8Prefix(_ data: Data) -> String? {
+        if let exact = String(data: data, encoding: .utf8) {
+            return exact
+        }
+        let maxTrim = min(3, data.count)
+        for trim in 1...maxTrim {
+            let candidate = data.prefix(data.count - trim)
+            if let decoded = String(data: candidate, encoding: .utf8) {
+                return decoded
+            }
+        }
+        return nil
+    }
+}
+
+public extension SearchIndex {
+    /// Incrementally updates or deletes a single document inside `library`, converging backlinks
+    /// from unchanged referring documents when target membership changes (appears, disappears,
+    /// moves, or is excluded/reincluded) without reparsing referring documents.
+    ///
+    /// Returns `true` if the document was inserted/updated, or `false` if it was unchanged,
+    /// skipped, excluded, or deleted.
+    @discardableResult
+    func syncDocument(
+        relativePath: String,
+        in library: LibraryRecord,
+        maxFileBytes: Int = DocumentLoader.defaultMaxRenderBytes,
+        forceReindex: Bool = false,
+        revisionProvider: (@Sendable (DocumentItem, Data) -> String)? = nil
+    ) throws -> Bool {
+        let normalizedInputPath = normalizeRelativePath(relativePath)
+
+        func deleteAndRefreshBacklinks(_ targetPath: String) throws -> Bool {
+            try performTransaction {
+                try eraseInTransaction(libraryID: library.id, relativePath: targetPath)
+                if targetPath != relativePath {
+                    try eraseInTransaction(libraryID: library.id, relativePath: relativePath)
+                }
+                try refreshBacklinksInTransaction(
+                    in: library,
+                    changedTargetPaths: Set([targetPath, relativePath].filter { !$0.isEmpty }),
+                    excludingSourcePaths: []
+                )
+            }
+            return false
+        }
+
+        if SearchExclusions.isExcluded(relativePath: normalizedInputPath, in: library) {
+            return try deleteAndRefreshBacklinks(normalizedInputPath)
+        }
+
+        let ext = (normalizedInputPath as NSString).pathExtension
+        guard let format = DocumentFormat.from(fileExtension: ext) else {
+            return try deleteAndRefreshBacklinks(normalizedInputPath)
+        }
+
+        // Match `LibraryFileSystem.scanLibrary`: never index symbolic links directly.
+        let canonicalRoot = LibraryFileSystem.canonicalDirectoryURL(for: library.rootURL)
+        let directCandidateURL = canonicalRoot.appendingPathComponent(normalizedInputPath).standardizedFileURL
+        guard LibraryFileSystem.pathComponentsContain(root: canonicalRoot, candidate: directCandidateURL) else {
+            return try deleteAndRefreshBacklinks(normalizedInputPath)
+        }
+        if let directValues = try? directCandidateURL.resourceValues(forKeys: [.isSymbolicLinkKey]),
+           directValues.isSymbolicLink == true {
+            return try deleteAndRefreshBacklinks(normalizedInputPath)
+        }
+
+        guard let fileURL = LibraryFileSystem.resolveDocumentURL(
+            relativePath: normalizedInputPath,
+            in: library.rootURL
+        ) else {
+            return try deleteAndRefreshBacklinks(normalizedInputPath)
+        }
+
+        let values = try? fileURL.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey, .isSymbolicLinkKey])
+        if values?.isSymbolicLink == true {
+            return try deleteAndRefreshBacklinks(normalizedInputPath)
+        }
+
+        let canonicalPath = LibraryFileSystem.relativePath(from: library.rootURL, to: fileURL) ?? normalizedInputPath
+        if SearchExclusions.isExcluded(relativePath: canonicalPath, in: library) {
+            return try deleteAndRefreshBacklinks(canonicalPath)
+        }
+
+        guard let loaded = BoundedDocumentReader.read(fileURL: fileURL, maxFileBytes: maxFileBytes) else {
+            return try deleteAndRefreshBacklinks(canonicalPath)
+        }
+
+        let docID = DocumentID(libraryID: library.id, relativePath: canonicalPath)
+        let fileName = docID.fileName
+        let stem = (fileName as NSString).deletingPathExtension
+        let item = DocumentItem(
+            id: docID,
+            title: stem.isEmpty ? fileName : stem,
+            fileName: fileName,
+            relativePath: canonicalPath,
+            directoryPath: docID.directoryPath,
+            format: format,
+            fileSize: loaded.fileSizeBytes,
+            modifiedAt: values?.contentModificationDate
+        )
+
+        let revision = revisionProvider?(item, loaded.revisionData)
+            ?? SearchRecord.contentRevision(for: loaded.revisionData)
+
+        let existingRevision = try indexedRevision(libraryID: library.id, relativePath: canonicalPath)
+        if !forceReindex, existingRevision == revision {
+            return false
+        }
+
+        let extracted = SearchRecord.makeWithLinkCandidates(
+            item: item,
+            library: library,
+            revision: revision,
+            source: loaded.source
+        )
+        let wasNewlyAdded = (existingRevision == nil)
+
+        try performTransaction {
+            try replaceInTransaction(extracted.record, linkCandidates: extracted.linkCandidates)
+            if wasNewlyAdded || forceReindex {
+                try refreshBacklinksInTransaction(
+                    in: library,
+                    changedTargetPaths: [canonicalPath],
+                    excludingSourcePaths: [canonicalPath]
+                )
+            }
+        }
+        return true
+    }
+
+    /// Incrementally synchronizes one connected library against its current files and exclusions.
+    /// - Streams changed files one at a time inside a single atomic SQLite transaction.
+    /// - Skips parsing unchanged documents whose revision matches the indexed revision (unless `forceReindex` is true).
+    /// - Removes deleted or newly excluded documents and converges backlinks for unchanged referring
+    ///   documents whose targets appeared, disappeared, moved, or changed exclusion status.
+    func syncLibrary(
+        _ library: LibraryRecord,
+        maxFileBytes: Int = DocumentLoader.defaultMaxRenderBytes,
+        forceReindex: Bool = false,
+        revisionProvider: (@Sendable (DocumentItem, Data) -> String)? = nil
+    ) throws -> SearchSyncSummary {
+        let scannedItems = try LibraryFileSystem.scanLibrary(library).get()
+        let allowedItems = scannedItems.filter {
+            !SearchExclusions.isExcluded(relativePath: $0.relativePath, in: library)
+        }
+        let discoveredPaths = Set(allowedItems.map(\.relativePath))
+
+        var indexedCount = 0
+        var unchangedCount = 0
+        var deletedCount = 0
+        var skippedCount = 0
+        var totalIndexed = 0
+
+        try performTransaction {
+            let existingRevisions = try indexedRevisions(for: library.id)
+            var changedMembershipPaths = Set<String>()
+            var upsertedPaths = Set<String>()
+
+            let missingPaths = existingRevisions.keys
+                .filter { !discoveredPaths.contains($0) }
+                .sorted()
+            for relativePath in missingPaths {
+                try eraseInTransaction(libraryID: library.id, relativePath: relativePath)
+                changedMembershipPaths.insert(relativePath)
+                deletedCount += 1
+            }
+
+            for item in allowedItems {
+                if Task.isCancelled {
+                    throw LibraryScanError.cancelled
+                }
+
+                try autoreleasepool {
+                    guard let fileURL = LibraryFileSystem.resolveDocumentURL(
+                              relativePath: item.relativePath,
+                              in: library.rootURL
+                          ),
+                          let loaded = BoundedDocumentReader.read(fileURL: fileURL, maxFileBytes: maxFileBytes) else {
+                        if existingRevisions[item.relativePath] != nil {
+                            try eraseInTransaction(libraryID: library.id, relativePath: item.relativePath)
+                            changedMembershipPaths.insert(item.relativePath)
+                            deletedCount += 1
+                        }
+                        skippedCount += 1
+                        return
+                    }
+
+                    let revision = revisionProvider?(item, loaded.revisionData)
+                        ?? SearchRecord.contentRevision(for: loaded.revisionData)
+                    let existingRevision = existingRevisions[item.relativePath]
+
+                    if !forceReindex, existingRevision == revision {
+                        unchangedCount += 1
+                        return
+                    }
+
+                    let extracted = SearchRecord.makeWithLinkCandidates(
+                        item: item,
+                        library: library,
+                        revision: revision,
+                        source: loaded.source
+                    )
+                    try replaceInTransaction(extracted.record, linkCandidates: extracted.linkCandidates)
+                    upsertedPaths.insert(item.relativePath)
+                    indexedCount += 1
+
+                    if existingRevision == nil {
+                        changedMembershipPaths.insert(item.relativePath)
+                    }
+                }
+            }
+
+            if !changedMembershipPaths.isEmpty {
+                try refreshBacklinksInTransaction(
+                    in: library,
+                    changedTargetPaths: changedMembershipPaths,
+                    excludingSourcePaths: upsertedPaths
+                )
+            }
+
+            totalIndexed = try documentCount(for: library.id)
+        }
+
+        return SearchSyncSummary(
+            libraryID: library.id,
+            indexedCount: indexedCount,
+            unchangedCount: unchangedCount,
+            deletedCount: deletedCount,
+            skippedCount: skippedCount,
+            totalIndexedInLibrary: totalIndexed
+        )
+    }
+
+    /// Rebuilds the entire search index from scratch across all currently available libraries.
+    /// Streams documents one at a time inside a single atomic SQLite transaction so large
+    /// libraries do not accumulate all document bodies in memory, while rolling back cleanly
+    /// if any write or cancellation error occurs.
+    ///
+    /// Unavailable (disconnected) libraries are reported in `unavailableLibraryIDs` rather than failing the rebuild.
+    func rebuild(
+        libraries: [LibraryRecord],
+        maxFileBytes: Int = DocumentLoader.defaultMaxRenderBytes,
+        revisionProvider: (@Sendable (DocumentItem, Data) -> String)? = nil
+    ) throws -> SearchRebuildSummary {
+        var summaries: [SearchSyncSummary] = []
+        var unavailable = Set<UUID>()
+        var totalIndexedDocuments = 0
+
+        try performTransaction {
+            try clearAllDocumentsInTransaction()
+
+            for library in libraries {
+                if Task.isCancelled {
+                    throw LibraryScanError.cancelled
+                }
+                guard LibraryFileSystem.isDirectoryAvailable(library.rootURL) else {
+                    unavailable.insert(library.id)
+                    continue
+                }
+
+                let scannedItems: [DocumentItem]
+                switch LibraryFileSystem.scanLibrary(library) {
+                case .success(let items):
+                    scannedItems = items
+                case .failure(.folderUnavailable), .failure(.notADirectory), .failure(.unreadable):
+                    unavailable.insert(library.id)
+                    continue
+                case .failure(let error):
+                    throw error
+                }
+
+                let allowedItems = scannedItems.filter {
+                    !SearchExclusions.isExcluded(relativePath: $0.relativePath, in: library)
+                }
+
+                var libraryIndexed = 0
+                var librarySkipped = 0
+
+                for item in allowedItems {
+                    if Task.isCancelled {
+                        throw LibraryScanError.cancelled
+                    }
+
+                    try autoreleasepool {
+                        guard let fileURL = LibraryFileSystem.resolveDocumentURL(
+                                  relativePath: item.relativePath,
+                                  in: library.rootURL
+                              ),
+                              let loaded = BoundedDocumentReader.read(fileURL: fileURL, maxFileBytes: maxFileBytes) else {
+                            librarySkipped += 1
+                            return
+                        }
+
+                        let revision = revisionProvider?(item, loaded.revisionData)
+                            ?? SearchRecord.contentRevision(for: loaded.revisionData)
+                        let extracted = SearchRecord.makeWithLinkCandidates(
+                            item: item,
+                            library: library,
+                            revision: revision,
+                            source: loaded.source
+                        )
+                        try replaceInTransaction(extracted.record, linkCandidates: extracted.linkCandidates)
+                        libraryIndexed += 1
+                    }
+                }
+
+                let libraryTotal = try documentCount(for: library.id)
+                summaries.append(
+                    SearchSyncSummary(
+                        libraryID: library.id,
+                        indexedCount: libraryIndexed,
+                        unchangedCount: 0,
+                        deletedCount: 0,
+                        skippedCount: librarySkipped,
+                        totalIndexedInLibrary: libraryTotal
+                    )
+                )
+            }
+
+            totalIndexedDocuments = try documentCount()
+        }
+
+        return SearchRebuildSummary(
+            librarySummaries: summaries,
+            unavailableLibraryIDs: unavailable,
+            totalIndexedDocuments: totalIndexedDocuments
+        )
+    }
+
+    private func normalizeRelativePath(_ relativePath: String) -> String {
+        let components = relativePath
+            .split(separator: "/")
+            .map(String.init)
+            .filter { !$0.isEmpty && $0 != "." }
+        return components.joined(separator: "/")
+    }
+}
