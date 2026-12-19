@@ -1,32 +1,30 @@
 # Neon Ink
 
-**A home for the Markdown you already have.**
+**For everything you write. And everything your agents write.**
 
-Neon Ink is a personal knowledge base for macOS. Bring your notes, project docs and HTML reports together in one reader while keeping every file where it is. If you use AI agents, you can give them access to individual libraries through the Model Context Protocol (MCP).
+A native Markdown workspace for your Mac. Beautiful to read, effortless to navigate, and built for working alongside AI agents.
 
-**Status — Research and prototyping.** The reader, diagram and 3D experiments are complete enough to guide the first build. There’s no installable app or MCP server yet.
+**Available today** — Build the native reader from source on macOS 26 or later with Swift 6.2 using `swift run NeonInk`. You can read Markdown and preview HTML reports with scripts disabled. Editing, the review inbox, annotations and MCP access are planned.
 
-Project domain — [neonink.app](https://neonink.app)
+[neonink.app](https://neonink.app) · [Product vision](PRODUCT.md) · [Roadmap](ROADMAP.md)
 
-## Start with your folders
+## The review workflow we’re building
 
-Choose **Add Library** and pick a directory. Add as many as you like. Your personal notes, a whole Git repository and a single project’s docs folder can sit side by side in the sidebar. Each library keeps its folder structure. Browse one at a time or search **All Libraries**.
+Your agent sends a Markdown migration plan and an HTML benchmark report to your review inbox. Halfway through the plan, you highlight a paragraph and ask, “How do we roll back if the migration fails?”
 
-There’s no import step. Keep using Finder, Git and your favorite editor. Removing a library from Neon Ink leaves the files on disk. You can use the entire reading and writing workflow without connecting an agent.
+Share that comment with the agent. When it revises the plan, see exactly what changed, check the rollback steps and approve that version. Your private notes stay private.
 
-## When you work with agents
+The plan is to support agents through the Model Context Protocol (MCP). You’ll choose which libraries they can read or update. The files will stay in your project folder.
 
-You ask an agent to revise a migration plan and benchmark two alternatives. It sends the Markdown plan and an interactive HTML report to your Neon Ink inbox for review. When you come back, the plan opens where you left off. You can see which sections changed, follow the new sequence diagram and open the report alongside it to compare the results. You correct one assumption in Markdown. The next time the agent tries to edit that section, it has to account for your change.
+## Start with your own notes today
 
-## What we’re building
+Choose **Add Library** and pick a folder. Add a personal notebook, an entire Git repository or just one project’s docs. Keep using Finder, Git and your favorite editor. Removing a library leaves every file in place.
 
-- **A reader first.** Comfortable typography, selectable text, fast navigation and smooth scrolling through long technical documents.
-- **Make it yours.** Pair a light theme with a dark one, preview colors on your own notes and create or share custom themes. Keep your preferred type and reading width across themes.
-- **A Markdown editor.** Switch from a paragraph to its source, make a change and return to the same place.
-- **Multiple libraries.** Give folders friendly names, choose what to exclude and jump between projects without losing your place.
-- **A review inbox.** See new and updated Markdown documents and HTML reports, jump to pending requests and track which versions you’ve reviewed.
-- **Tools for agents.** A standalone MCP server for searching, reading and updating sections, even when the app is closed.
-- **Rich previews.** Mermaid diagrams, local HTML reports and STL models alongside the notes that explain them.
+- **Find the right document.** Quick Open searches filenames across libraries and shows paths to distinguish copies of the same name.
+- **Settle in for a long read.** Jump between headings, follow relative links, select text across paragraphs and return to your place in each library.
+- **Make it yours.** Pair light and dark themes, customize a palette and keep your preferred type and reading width.
+
+No agent setup is required.
 
 ## Explore the project
 

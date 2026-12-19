@@ -1,0 +1,51 @@
+# Neon Ink
+
+**For everything you write. And everything your agents write.**
+
+A native Markdown workspace for your Mac. Beautiful to read, effortless to navigate, and built for working alongside AI agents.
+
+## Why Neon Ink exists
+
+The exceptional Markdown reader is what makes people enjoy using Neon Ink. The agent review workflow is what makes them seek it out in the first place.
+
+An agent can write a plan, compare three approaches and generate a report while you’re in a meeting. When you get back, you need to know what deserves your attention, where the evidence is and whether the revision addressed your concern. The document should carry that conversation forward, even if you close the chat or switch agents.
+
+The same reader should feel right on a quiet Sunday with ten years of personal notes. Someone who never connects an agent should still have a reason to open Neon Ink every day.
+
+## Two ways in
+
+### Open a folder you already use
+
+Add a notes folder and a project repository. Find the right README by its path, follow a relative link and jump to a heading. Switch libraries, then return to the paragraph you were reading. Keep editing in your preferred tools. Removing a library leaves the folder untouched.
+
+This is the starting experience in the current reader. A first scan should never turn years of existing notes into a backlog of review requests.
+
+### Review a document an agent wrote
+
+This is the **planned v1 workflow**. It should work with whichever agent you choose through the Model Context Protocol (MCP).
+
+1. You grant an agent access to one project library.
+2. It writes a Markdown migration plan and an HTML benchmark report to that folder, then requests review.
+3. Your inbox shows the two files. You open the plan and read the supporting report.
+4. You select the rollout paragraph and ask, “How do we roll back if the migration fails?” You share that comment and keep a separate highlight private.
+5. The agent reads the shared feedback and revises the plan. If you edited it in the meantime, the agent must reread the current revision before writing.
+6. You compare the revision with the one you commented on, check the rollback steps and resolve the thread.
+7. You approve that revision. Another change puts the document back in review.
+
+Opening a file, resolving a comment and approving a revision are three different decisions. Only the reviewer can give approval.
+
+## Product principles
+
+1. **Reading is sacred.** Keep text selectable and navigation responsive. When a diagram takes time to render, let the reader keep reading without losing their place.
+2. **Humans stay in control.** Make changes inspectable. Preserve conflicting edits. Give the reviewer the final say.
+3. **Files are the source of truth.** Markdown and HTML stay in ordinary folders. Keep indexes, reading history and private notes outside those folders. Losing an index must never cost someone a document.
+4. **Agent-native, agent-optional.** Open a folder without setup. Start with no libraries shared over MCP. Give people separate choices about reading, writing and sharing feedback.
+5. **Feedback belongs in context.** Keep a comment attached to its passage across revisions. If the passage disappears or has two plausible matches, ask the reader where it belongs.
+
+## How we talk about it
+
+Write for the person reading the plan. Lead with what they can do, then explain the technology when it matters. “Select a paragraph and ask for the missing rollback steps” tells a clearer story than a list of MCP tools.
+
+Use concrete examples from personal notes and technical work. Keep the tone calm, precise and human. Show the real reader in demos. Label planned workflows clearly wherever they appear.
+
+Use the [roadmap](ROADMAP.md) to check delivery status and the [feature catalog](docs/features.md) to explore ideas. When deciding what to build, ask whether it makes a document easier to read, a change easier to judge or the next revision easier to direct.
