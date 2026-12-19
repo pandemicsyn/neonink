@@ -1,0 +1,32 @@
+# SwiftFormat configuration for Neon Ink.
+# Run `script/format.sh` to format, or `script/format.sh --lint` to check (CI does this).
+# The pinned SwiftFormat version lives in script/format.sh.
+
+--swift-version 6.2
+--exclude .build,site
+
+# Match the existing house style: four-space indents, no trailing commas,
+# unspaced range operators (0..<n), explicit `self` left to the author.
+--indent 4
+--trailing-commas never
+--ranges no-space
+
+# Off for now: these rewrite working code or undo deliberate formatting
+# (aligned comments, digit grouping, explicit types). Turn them on one at a
+# time, each in its own formatting commit, once open milestone branches land.
+--disable andOperator
+--disable conditionalAssignment
+--disable consecutiveSpaces
+--disable hoistPatternLet
+--disable hoistTry
+--disable nestedIf
+--disable noForceUnwrapInTests
+--disable numberFormatting
+--disable preferKeyPath
+--disable redundantClosure
+--disable redundantReturn
+--disable redundantSelf
+--disable redundantType
+--disable repeatedGuard
+--disable unusedArguments
+--disable wrapMultilineStatementBraces
