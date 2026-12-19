@@ -34,6 +34,7 @@ final class AgentServerModel {
     private let makeService: Factory
     private var service: (any AgentEndpoint)?
     private var stopping: Task<Void, Never>?
+    @ObservationIgnored private var waitingTransitions: [CheckedContinuation<Void, Never>] = []
     private var generation = 0
     private var didStart = false
     private var terminating = false
@@ -46,6 +47,9 @@ final class AgentServerModel {
     private(set) var isBusy = false
     private(set) var isRunning = false
     private(set) var launchAtLogin = false
+    private(set) var launchAtLoginMessage: String?
+    private(set) var changingLoginItem = false
+    var isStopping: Bool { stopping != nil }
     private(set) var errorMessage: String?
     private(set) var activeSubscriptions = 0
     private(set) var activity: [AgentActivity] = []
@@ -87,9 +91,7 @@ final class AgentServerModel {
         self.canLaunchAtLogin = Bundle.main.bundleURL.pathExtension == "app"
             && Bundle.main.bundleIdentifier == "app.neonink.NeonInk"
             && file == PersistenceStore().fileURL.standardizedFileURL
-        if canLaunchAtLogin {
-            launchAtLogin = SMAppService.mainApp.status == .enabled
-        }
+        refreshLaunchAtLoginStatus()
     }
 
     private func savePreferences() {
@@ -141,9 +143,22 @@ final class AgentServerModel {
         _ action: TokenAction = .load,
         change: () -> Void
     ) async {
-        guard !isBusy, !terminating else { return }
-        isBusy = true
-        defer { isBusy = false }
+        guard !terminating else { return }
+        // The menu and Settings can issue actions concurrently. In particular,
+        // a confirmed revocation must not get dropped while a bind is pending.
+        if isBusy {
+            await withCheckedContinuation { waitingTransitions.append($0) }
+        } else {
+            isBusy = true
+        }
+        defer {
+            if waitingTransitions.isEmpty {
+                isBusy = false
+            } else {
+                waitingTransitions.removeFirst().resume()
+            }
+        }
+        guard !terminating else { return }
         errorMessage = nil
         change()
         savePreferences()
@@ -244,10 +259,22 @@ final class AgentServerModel {
     func copyToken() async -> Bool {
         guard !isBusy, !terminating else { return false }
         let current = generation
-        let token = try? await Task.detached { [tokens] in try tokens.load() }.value
+        let token: String?
+        do {
+            token = try await Task.detached { [tokens] in try tokens.load() }.value
+        } catch {
+            // A cancelled Keychain prompt is a copy error, not a server error.
+            return false
+        }
         guard current == generation, !isBusy, !terminating else { return false }
         guard let token else {
-            errorMessage = "Couldn’t read the token from Keychain."
+            hasToken = false
+            savePreferences()
+            clearTokenCopy()
+            if isRunning {
+                errorMessage = "The token is missing from Keychain. Create a new token to restart the server."
+                await stopListening()
+            }
             return false
         }
         let board = NSPasteboard.general
@@ -271,8 +298,18 @@ final class AgentServerModel {
         self.copiedTokenChange = nil
     }
 
+    func refreshLaunchAtLoginStatus() {
+        guard canLaunchAtLogin else { return }
+        let status = SMAppService.mainApp.status
+        launchAtLogin = status == .enabled
+        launchAtLoginMessage = status == .requiresApproval
+            ? "Allow Neon Ink in System Settings → General → Login Items & Extensions." : nil
+    }
+
     func setLaunchAtLogin(_ value: Bool) async {
-        guard canLaunchAtLogin, !isBusy, !terminating else { return }
+        guard canLaunchAtLogin, !changingLoginItem, !terminating else { return }
+        changingLoginItem = true
+        defer { changingLoginItem = false }
         let app = SMAppService.mainApp
         do {
             if value {
@@ -280,11 +317,12 @@ final class AgentServerModel {
             } else {
                 try await app.unregister()
             }
-            errorMessage = app.status == .requiresApproval
-                ? "Allow Neon Ink in System Settings → General → Login Items & Extensions." : nil
+            refreshLaunchAtLoginStatus()
         } catch {
-            errorMessage = "Couldn’t update login items. Check System Settings → General → Login Items & Extensions."
+            refreshLaunchAtLoginStatus()
+            if launchAtLoginMessage == nil {
+                launchAtLoginMessage = "Couldn’t update login items. Check System Settings → General → Login Items & Extensions."
+            }
         }
-        launchAtLogin = app.status == .enabled
     }
 }

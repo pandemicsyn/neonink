@@ -235,7 +235,7 @@ final class AppStoreMCPAccessTests: XCTestCase {
         await store.lastMonitoringTask?.value
         XCTAssertTrue(store.setMCPAccessLevel(.readWrite, for: lib.id))
 
-        store.updateLibraryExclusions(id: lib.id, exclusions: ["private-drafts", "build"])
+        XCTAssertTrue(store.updateLibraryExclusions(id: lib.id, exclusions: ["private-drafts", "build"]))
         await store.lastMonitoringTask?.value
 
         XCTAssertEqual(store.mcpAccessLevel(for: lib.id), .readWrite)
@@ -399,7 +399,7 @@ final class AppStoreMCPAccessTests: XCTestCase {
 
         // Exclusions update must roll back when state.json cannot be saved.
         let originalExclusions = try XCTUnwrap(store.library(for: lib.id)).exclusions
-        store.updateLibraryExclusions(id: lib.id, exclusions: ["secrets"])
+        XCTAssertFalse(store.updateLibraryExclusions(id: lib.id, exclusions: ["secrets"]))
         XCTAssertEqual(store.library(for: lib.id)?.exclusions, originalExclusions)
         XCTAssertEqual(store.statusBanner?.kind, .warning)
 

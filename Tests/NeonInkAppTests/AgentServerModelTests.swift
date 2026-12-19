@@ -34,16 +34,21 @@ final class AgentServerModelTests: XCTestCase {
         let observer: MCPHTTPObserver
         let token: String
         let fail: Bool
+        let startupGate: AsyncStream<Void>?
 
-        init(token: String, observer: @escaping MCPHTTPObserver, fail: Bool) {
+        init(token: String, observer: @escaping MCPHTTPObserver, fail: Bool, startupGate: AsyncStream<Void>? = nil) {
             self.token = token
             self.observer = observer
             self.fail = fail
+            self.startupGate = startupGate
         }
 
         func start(port: Int) async throws -> Int {
             if fail { throw CocoaError(.fileWriteFileExists) }
             self.port.withLock { $0 = port }
+            if let startupGate {
+                for await _ in startupGate { break }
+            }
             return port
         }
 
@@ -202,6 +207,58 @@ final class AgentServerModelTests: XCTestCase {
         XCTAssertEqual(model.recentClients, ["Test"])
         model.clearActivity()
         XCTAssertTrue(model.recentClients.isEmpty)
+    }
+
+    func testRevokeConfirmedWhileStartingWaitsForShutdownAndClearsToken() async throws {
+        let (store, defaults, tokens) = try fixture()
+        let gate = AsyncStream<Void>.makeStream()
+        defer { gate.continuation.finish() }
+        var endpoint: Endpoint?
+        let model = AgentServerModel(store: store, defaults: defaults, tokens: tokens) { _, token, observer in
+            let instance = Endpoint(token: token, observer: observer, fail: false, startupGate: gate.stream)
+            endpoint = instance
+            return instance
+        }
+        store.agentServer = model
+        let launch = Task { await model.setEnabled(true) }
+        for _ in 0..<100 where endpoint?.isRunning != true {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let starting = try XCTUnwrap(endpoint)
+        XCTAssertTrue(starting.isRunning)
+        XCTAssertTrue(model.isBusy)
+        Task { @MainActor in gate.continuation.finish() }
+        await model.revokeToken()
+        await launch.value
+        XCTAssertFalse(model.isBusy)
+        XCTAssertFalse(starting.isRunning)
+        XCTAssertFalse(model.enabled)
+        XCTAssertFalse(model.hasToken)
+        XCTAssertNil(try tokens.load())
+    }
+
+    func testKeychainCopyFailureDoesNotResumePausedServerOrHideMissingToken() async throws {
+        let (store, defaults, tokens) = try fixture()
+        let model = AgentServerModel(store: store, defaults: defaults, tokens: tokens) { _, token, observer in
+            Endpoint(token: token, observer: observer, fail: false)
+        }
+        store.agentServer = model
+        await model.setEnabled(true)
+        await model.setPaused(true)
+        tokens.locked.withLock { $0 = true }
+        let copied = await model.copyToken()
+        XCTAssertFalse(copied)
+        XCTAssertNil(model.errorMessage)
+        XCTAssertTrue(model.isPaused)
+        XCTAssertTrue(model.hasToken)
+        tokens.locked.withLock { $0 = false }
+        try tokens.remove()
+        let missing = await model.copyToken()
+        XCTAssertFalse(missing)
+        XCTAssertFalse(model.hasToken)
+        XCTAssertNil(model.errorMessage)
+        XCTAssertTrue(model.isPaused)
+        XCTAssertFalse(model.isRunning)
     }
 
     func testRotatingAndRevokingCredentialsOverLoopback() async throws {

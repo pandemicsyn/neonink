@@ -1294,12 +1294,13 @@ public final class AppStore {
         openExclusionsEditor(for: libraryID)
     }
 
-    public func updateLibraryExclusions(id: UUID, exclusions: [String]) {
-        guard let index = libraries.firstIndex(where: { $0.id == id }) else { return }
+    @discardableResult
+    public func updateLibraryExclusions(id: UUID, exclusions: [String]) -> Bool {
+        guard let index = libraries.firstIndex(where: { $0.id == id }) else { return false }
         let cleaned = LibraryExclusionsDraft(patterns: exclusions).patterns
         guard libraries[index].exclusions != cleaned else {
             exclusionsEditorLibrary = nil
-            return
+            return true
         }
 
         let previousExclusions = libraries[index].exclusions
@@ -1313,7 +1314,7 @@ public final class AppStore {
                 "Could not save exclusions for “\(libraries[index].displayName)”: \(error.localizedDescription)",
                 kind: .warning
             )
-            return
+            return false
         }
 
         let updatedLibrary = libraries[index]
@@ -1336,6 +1337,7 @@ public final class AppStore {
             }
         }
         showBanner("Updated exclusions for “\(updatedLibrary.displayName)” and rescanning.", kind: .info)
+        return true
     }
 
     public func presentAddLibraryPanel() {

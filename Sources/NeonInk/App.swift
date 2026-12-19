@@ -130,12 +130,7 @@ struct NeonInkApp: App {
             )
         }
 
-        MenuBarExtra(
-            isInserted: Binding(
-                get: { store.agentServer.enabled },
-                set: { _ in }
-            )
-        ) {
+        MenuBarExtra(isInserted: .constant(store.agentServer.enabled)) {
             AgentMenuBarContent(
                 store: store,
                 coordinator: coordinator
@@ -171,14 +166,18 @@ struct NeonInkApp: App {
             return !coordinator.openMainWindow()
         }
         delegate.onShouldTerminate = {
+            if coordinator.isTerminating {
+                return coordinator.hasRepliedToTermination ? .terminateNow : .terminateLater
+            }
             store.agentServer.prepareToQuit()
 
             let needsLibraryCleanup = store.hasPendingLibraryRemovalCleanup
-            let needsAgentShutdown = store.agentServer.isRunning || store.agentServer.isBusy
+            let busy = store.agentServer.isBusy || store.agentServer.isStopping
+            let needsAgentShutdown = store.agentServer.isRunning || busy
             guard AppLifecyclePolicy.shouldDeferTermination(
                 hasPendingLibraryRemovalCleanup: needsLibraryCleanup,
                 agentServerIsRunning: store.agentServer.isRunning,
-                agentServerIsBusy: store.agentServer.isBusy
+                agentServerIsBusy: busy
             ) else {
                 return .terminateNow
             }

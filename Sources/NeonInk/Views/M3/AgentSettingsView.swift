@@ -4,6 +4,7 @@ import SwiftUI
 
 struct AgentSettingsView: View {
     let store: AppStore
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var portDraft: String
     @State private var selectedClient: MCPClientConfiguration = .codex
@@ -19,6 +20,8 @@ struct AgentSettingsView: View {
     @State private var editingSharingLibrary: LibraryRecord?
     @State private var editingExclusionsLibrary: LibraryRecord?
     @State private var pendingExclusionsLibraryID: UUID?
+    @State private var sharingSaveError: String?
+    @State private var confirmResetSharing = false
 
     private enum TokenCopyFeedback: Equatable {
         case copied
@@ -84,6 +87,15 @@ struct AgentSettingsView: View {
         .onAppear {
             portDraft = String(agentServer.port)
             store.refreshMCPAccessState()
+            agentServer.refreshLaunchAtLoginStatus()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { agentServer.refreshLaunchAtLoginStatus() }
+        }
+        .onChange(of: store.libraries.map(\.id)) { _, ids in
+            if let id = editingSharingLibrary?.id, !ids.contains(id) { editingSharingLibrary = nil }
+            if let id = pendingExclusionsLibraryID, !ids.contains(id) { pendingExclusionsLibraryID = nil }
+            if let id = editingExclusionsLibrary?.id, !ids.contains(id) { editingExclusionsLibrary = nil }
         }
         .onChange(of: agentServer.port) { _, newPort in
             portDraft = String(newPort)
@@ -99,6 +111,7 @@ struct AgentSettingsView: View {
                     await agentServer.rotateToken()
                 }
             }
+            .disabled(agentServer.isBusy)
             Button("Cancel", role: .cancel) {}
         } message: {
             Text(
@@ -112,11 +125,20 @@ struct AgentSettingsView: View {
                     await agentServer.revokeToken()
                 }
             }
+            .disabled(agentServer.isBusy)
             Button("Cancel", role: .cancel) {}
         } message: {
             Text(
                 "This deletes the token from Keychain and turns off MCP Server. Connected agents will immediately lose access."
             )
+        }
+        .alert("Reset Sharing Settings?", isPresented: $confirmResetSharing) {
+            Button("Reset Sharing", role: .destructive) {
+                _ = store.resetAllMCPAccessGrants()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("All libraries will become private. You can share them again individually.")
         }
         .sheet(
             item: $editingSharingLibrary,
@@ -138,6 +160,8 @@ struct AgentSettingsView: View {
                 onSave: { libraryID, level in
                     if store.setMCPAccessLevel(level, for: libraryID) {
                         editingSharingLibrary = nil
+                    } else {
+                        showSaveError()
                     }
                 },
                 onOpenExclusions: { libraryID in
@@ -145,12 +169,17 @@ struct AgentSettingsView: View {
                     editingSharingLibrary = nil
                 },
                 onResetAllGrants: {
-                    _ = store.resetAllMCPAccessGrants()
+                    if !store.resetAllMCPAccessGrants() { showSaveError() }
                 },
                 onCancel: {
                     editingSharingLibrary = nil
                 }
             )
+            .alert("Changes Couldn’t Be Saved", isPresented: saveErrorVisible) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(sharingSaveError ?? "")
+            }
         }
         .sheet(item: $editingExclusionsLibrary) { library in
             let liveLibrary = store.library(for: library.id) ?? library
@@ -162,14 +191,31 @@ struct AgentSettingsView: View {
                 suggestedFolderPaths: store.suggestedExclusionFolders(for: liveLibrary.id),
                 colors: store.activeColors,
                 onSave: { libraryID, updatedExclusions in
-                    store.updateLibraryExclusions(id: libraryID, exclusions: updatedExclusions)
-                    editingExclusionsLibrary = nil
+                    if store.updateLibraryExclusions(id: libraryID, exclusions: updatedExclusions) {
+                        editingExclusionsLibrary = nil
+                    } else {
+                        showSaveError()
+                    }
                 },
                 onCancel: {
                     editingExclusionsLibrary = nil
                 }
             )
+            .alert("Changes Couldn’t Be Saved", isPresented: saveErrorVisible) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(sharingSaveError ?? "")
+            }
         }
+    }
+
+    private func showSaveError() {
+        sharingSaveError = store.statusBanner?.kind == .warning
+            ? store.statusBanner?.message : "Check the library and try again."
+    }
+
+    private var saveErrorVisible: Binding<Bool> {
+        Binding(get: { sharingSaveError != nil }, set: { if !$0 { sharingSaveError = nil } })
     }
 
     // MARK: - Top Bar
@@ -249,7 +295,7 @@ struct AgentSettingsView: View {
 
             Spacer(minLength: 8)
 
-            if agentServer.enabled && !agentServer.isRunning {
+            if agentServer.enabled && !agentServer.isPaused && !agentServer.isRunning {
                 Button("Retry") {
                     Task {
                         await agentServer.setEnabled(true)
@@ -391,6 +437,12 @@ struct AgentSettingsView: View {
                         )
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                        if let message = agentServer.launchAtLoginMessage {
+                            Text(message)
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
 
                     Spacer(minLength: 8)
@@ -408,7 +460,7 @@ struct AgentSettingsView: View {
                     )
                     .toggleStyle(.switch)
                     .labelsHidden()
-                    .disabled(!agentServer.canLaunchAtLogin || agentServer.isBusy)
+                    .disabled(!agentServer.canLaunchAtLogin || agentServer.changingLoginItem)
                     .accessibilityLabel("Launch Neon Ink at Login")
                 }
             }
@@ -651,7 +703,7 @@ struct AgentSettingsView: View {
 
                         if store.canResetMCPAccessGrants {
                             Button("Reset Sharing…") {
-                                _ = store.resetAllMCPAccessGrants()
+                                confirmResetSharing = true
                             }
                             .controlSize(.small)
                             .buttonStyle(.bordered)
@@ -952,7 +1004,7 @@ struct AgentSettingsView: View {
     private func copyTokenFromKeychain() {
         Task {
             let copied = await agentServer.copyToken()
-            tokenCopyFeedback = copied ? .copied : .failed
+            tokenCopyFeedback = copied ? .copied : (agentServer.hasToken ? .failed : nil)
             scheduleFeedbackReset()
         }
     }
