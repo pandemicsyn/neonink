@@ -1,0 +1,80 @@
+Neon Ink License, Version 1.0
+
+Copyright (c) 2026 Florian Hines
+
+Scope
+
+"We" means the copyright holders offering the covered material under this
+license. "You" means the person or entity exercising rights under it.
+
+The "Work" means each version of Neon Ink that we make available under this
+license, including all source code, documentation, artwork, assets and other
+files in the repository. Material expressly identified as separately licensed
+remains subject to its own terms.
+
+License grant
+
+Subject to the terms below, we grant you a worldwide, royalty-free,
+nonexclusive license to use, copy, modify, prepare derivative works of,
+publicly display, publicly perform and distribute the Work for any purpose
+except a Competing Use.
+
+Competing Use
+
+A Competing Use means making the Work, including a modified version or a
+derivative work, available to others as part of a commercial product or
+service that meets any of the following conditions.
+
+1. It substitutes for the Work.
+2. It substitutes for another product or service we offer using the Work
+   when we first make that version available.
+3. It provides the same or substantially similar functionality as the Work.
+
+Permitted uses expressly include internal business use, noncommercial
+education and research, and professional services for others who use the
+Work in compliance with this license.
+
+Redistribution
+
+These terms apply to copies, modifications and derivative works of the Work.
+When distributing them under this license, retain the copyright notices
+and include a copy of this license or a link to it.
+
+Patents
+
+We grant you a license under our patent claims necessarily infringed by
+your permitted use of the Work. This patent license terminates immediately
+if you assert against any party that the Work infringes or contributes to
+the infringement of a patent.
+
+Trademarks
+
+You may use our names and marks to identify the origin of the Work and to
+reproduce the required notices. We grant no other trademark rights.
+
+Automatic Apache License 2.0 grant
+
+We irrevocably grant you an additional license to each version of the Work
+under the Apache License, Version 2.0, effective automatically on the first
+anniversary of the date we first make that version available to others
+under this license. Each Git commit we share counts as a version, whether
+or not tagged as a release. The date of first availability controls, even
+if the commit was authored earlier.
+
+Each version has its own anniversary. Later changes or republication do
+not restart the clock for an earlier version. Once the Apache grant takes
+effect, you may use that version under the Apache License, Version 2.0
+alone, free of the Competing Use restriction and other conditions of the
+Neon Ink License. No further action by us is required.
+
+The Apache License, Version 2.0, is available at
+https://www.apache.org/licenses/LICENSE-2.0
+
+Disclaimer and limitation of liability
+
+TO THE EXTENT PERMITTED BY LAW, WE PROVIDE THE WORK "AS IS", WITHOUT
+WARRANTIES OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE, TITLE AND NON-INFRINGEMENT. WE WILL NOT
+BE LIABLE FOR ANY CLAIM, LOSS OR DAMAGE ARISING FROM THE WORK OR ITS USE,
+INCLUDING DIRECT, INDIRECT, INCIDENTAL, SPECIAL OR CONSEQUENTIAL DAMAGES,
+EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGES.
