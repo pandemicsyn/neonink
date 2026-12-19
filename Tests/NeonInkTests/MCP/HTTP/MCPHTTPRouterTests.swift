@@ -283,6 +283,15 @@ final class MCPHTTPRouterTests: XCTestCase {
         return server
     }
 
+    /// Keep the XCTest metatype out of the task capture for toolchains
+    /// whose isolation checker cannot analyze Self.testPort here.
+    private func startRequest(_ request: MCP.HTTPRequest, on router: MCPHTTPRouter) -> Task<MCP.HTTPResponse, Never> {
+        let port = Self.testPort
+        return Task { @Sendable [router, request, port] in
+            await router.handle(request, port: port)
+        }
+    }
+
     private func waitUntil(
         timeout: Duration = .seconds(3),
         condition: @escaping @Sendable () -> Bool
@@ -1262,9 +1271,7 @@ final class MCPHTTPRouterTests: XCTestCase {
             toolName: MCPToolName.search.rawValue,
             arguments: ["query": "slow"]
         )
-        let handleTask = Task {
-            await router.handle(req, port: Self.testPort)
-        }
+        let handleTask = startRequest(req, on: router)
 
         let didStart = await waitUntil { started.withLock { $0 } }
         XCTAssertTrue(didStart, "Expected slow tool handler to start")
@@ -1297,14 +1304,14 @@ final class MCPHTTPRouterTests: XCTestCase {
         }
         let request = try makeDiscoverRequest(id: 40)
         let listen = try makeListenRequest(id: 41)
-        let first = Task { await router.handle(request, port: Self.testPort) }
+        let first = startRequest(request, on: router)
         let wasStarting = await waitUntil { entered.withLock { $0 } }
         XCTAssertTrue(wasStarting)
         let stop = Task { await router.stop() }
         let wasCancelled = await waitUntil { cancelled.withLock { $0 } }
         XCTAssertTrue(wasCancelled)
         let otherStop = Task { await router.stop() }
-        let duringStop = Task { await router.handle(listen, port: Self.testPort) }
+        let duringStop = startRequest(listen, on: router)
         let unauthorized = await router.handle(
             try makeDiscoverRequest(id: 42, authorization: nil), port: Self.testPort
         )
