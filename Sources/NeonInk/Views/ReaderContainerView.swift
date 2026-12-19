@@ -12,12 +12,9 @@ struct ReaderContainerView: View {
         return store.library(for: docID.libraryID)
     }
 
-    private var shouldShowOutlinePanel: Bool {
-        guard let loaded = store.loadedDocument else { return false }
-        return store.showOutline
-            && !store.isDistractionFree
-            && !loaded.outline.isEmpty
-            && !store.showSourceView
+    private var shouldShowInspectorPanel: Bool {
+        guard store.currentDocumentID != nil else { return false }
+        return store.showOutline && !store.isDistractionFree
     }
 
     private var isViewingIsolatedHTML: Bool {
@@ -97,13 +94,13 @@ struct ReaderContainerView: View {
                 readerBody(colors: colors)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                if shouldShowOutlinePanel, let loaded = store.loadedDocument {
+                if shouldShowInspectorPanel {
                     Rectangle()
                         .fill(colors.border.swiftUIColor)
                         .frame(width: 1)
 
-                    outlinePanel(headings: loaded.outline, colors: colors)
-                        .frame(width: 230)
+                    inspectorPanel(colors: colors)
+                        .frame(width: 244)
                 }
             }
         }
@@ -206,14 +203,37 @@ struct ReaderContainerView: View {
 
                 toolbarIconButton(
                     systemImage: "list.bullet.indent",
-                    isActive: store.showOutline && !store.isDistractionFree,
-                    isDisabled: (store.loadedDocument?.outline.isEmpty ?? true) || store.showSourceView || store.isDistractionFree,
-                    help: store.showOutline ? "Hide Outline (⌥⌘O)" : "Show Outline (⌥⌘O)",
-                    accessibilityLabel: store.showOutline ? "Hide Outline" : "Show Outline",
-                    accessibilityHint: "Toggle the document heading outline sidebar",
+                    isActive: store.showOutline && !store.isDistractionFree && store.selectedInspectorTab == .outline,
+                    isDisabled: store.currentDocumentID == nil || store.isDistractionFree,
+                    help: store.showOutline && store.selectedInspectorTab == .outline ? "Hide Outline (⌥⌘O)" : "Show Outline (⌥⌘O)",
+                    accessibilityLabel: "Document Outline",
+                    accessibilityHint: "Show or hide the document heading outline inspector",
                     colors: colors
                 ) {
-                    store.showOutline.toggle()
+                    if store.showOutline && store.selectedInspectorTab == .outline {
+                        store.showOutline = false
+                    } else {
+                        store.selectedInspectorTab = .outline
+                        store.showOutline = true
+                    }
+                }
+
+                toolbarIconButton(
+                    systemImage: "link",
+                    isActive: store.showOutline && !store.isDistractionFree && store.selectedInspectorTab == .backlinks,
+                    isDisabled: store.currentDocumentID == nil || store.isDistractionFree,
+                    help: store.showOutline && store.selectedInspectorTab == .backlinks ? "Hide Backlinks (⌥⌘B)" : "Show Backlinks (⌥⌘B)",
+                    accessibilityLabel: "Document Backlinks, \(store.backlinksCount)",
+                    accessibilityHint: "Show or hide documents linking to the current note",
+                    colors: colors
+                ) {
+                    if store.showOutline && store.selectedInspectorTab == .backlinks {
+                        store.showOutline = false
+                    } else {
+                        store.selectedInspectorTab = .backlinks
+                        store.showOutline = true
+                        store.refreshBacklinksForCurrentDocument()
+                    }
                 }
 
                 toolbarIconButton(
@@ -801,6 +821,7 @@ struct ReaderContainerView: View {
                     IsolatedHTMLPreviewView(
                         documentURL: loaded.fileURL,
                         libraryRootURL: lib.rootURL,
+                        contentRevision: loaded.contentRevision,
                         colors: colors,
                         onBlockedNavigation: { message in
                             store.showBanner(message, kind: .warning)
@@ -810,7 +831,13 @@ struct ReaderContainerView: View {
                         },
                         onStateChange: { newState in
                             isolatedHTMLState = newState
-                            store.handleIsolatedHTMLPreviewStateChange(newState, for: loaded.id)
+                        },
+                        onDocumentNavigationDidFinish: { finishedURL, finishedRevision in
+                            store.handleIsolatedHTMLNavigationDidFinish(
+                                url: finishedURL,
+                                contentRevision: finishedRevision,
+                                for: loaded.id
+                            )
                         }
                     )
                 } else {
@@ -919,11 +946,12 @@ struct ReaderContainerView: View {
             }
 
             VStack(alignment: .leading, spacing: 8) {
-                shortcutRow(keys: "⌘K", label: "Quick Open across libraries", colors: colors)
+                shortcutRow(keys: "⌘K", label: "Quick Open by filename", colors: colors)
+                shortcutRow(keys: "⌥⌘F", label: "Full-text search across libraries", colors: colors)
+                shortcutRow(keys: "⇧⌘I", label: "Review Inbox", colors: colors)
                 shortcutRow(keys: "⌘F", label: "Find in current document", colors: colors)
                 shortcutRow(keys: "⌘,", label: "Appearance & Themes", colors: colors)
                 shortcutRow(keys: "⇧⌘F", label: "Toggle Distraction-Free Mode", colors: colors)
-                shortcutRow(keys: "⌘[  ⌘]", label: "Navigate Back & Forward", colors: colors)
             }
             .padding(16)
             .frame(width: 310)
@@ -1007,30 +1035,137 @@ struct ReaderContainerView: View {
         .accessibilityLabel("\(label), shortcut \(keys)")
     }
 
-    // MARK: - Outline Panel
+    // MARK: - Right Inspector (Outline + Backlinks)
 
-    private func outlinePanel(headings: [OutlineHeading], colors: ThemePaletteColors) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text("OUTLINE")
-                    .font(.system(size: 10, weight: .semibold))
-                    .tracking(0.6)
-                    .foregroundStyle(colors.mutedText.swiftUIColor)
-                    .accessibilityAddTraits(.isHeader)
+    private func inspectorPanel(colors: ThemePaletteColors) -> some View {
+        let headings = (store.showSourceView ? [] : (store.loadedDocument?.outline ?? []))
+        let backlinkCount = store.backlinksCount
 
-                Spacer()
-
-                Text("\(headings.count)")
-                    .font(.system(size: 10, weight: .medium, design: .rounded))
-                    .foregroundStyle(colors.mutedText.swiftUIColor)
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 4) {
+                inspectorTabButton(
+                    tab: .outline,
+                    count: headings.count,
+                    colors: colors
+                )
+                inspectorTabButton(
+                    tab: .backlinks,
+                    count: backlinkCount,
+                    colors: colors
+                )
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 7)
+            .background(colors.sidebarBackground.swiftUIColor)
 
             Rectangle()
                 .fill(colors.border.swiftUIColor)
                 .frame(height: 1)
 
+            switch store.selectedInspectorTab {
+            case .outline:
+                outlineContent(headings: headings, colors: colors)
+            case .backlinks:
+                BacklinksPanelView(
+                    targetDocumentID: store.currentDocumentID,
+                    targetDocumentTitle: store.currentDocumentID.flatMap { docID in
+                        store.documentsByLibrary[docID.libraryID]?.first(where: { $0.id == docID })?.title
+                    },
+                    state: store.backlinksState,
+                    selectedSourceDocumentID: nil,
+                    colors: colors,
+                    onOpenBacklink: { mention in
+                        store.openBacklink(mention)
+                    },
+                    onRefresh: {
+                        store.refreshBacklinksForCurrentDocument()
+                    }
+                )
+            }
+        }
+        .background(colors.sidebarBackground.swiftUIColor)
+    }
+
+    private func inspectorTabButton(
+        tab: ReaderInspectorTab,
+        count: Int,
+        colors: ThemePaletteColors
+    ) -> some View {
+        let isSelected = (store.selectedInspectorTab == tab)
+
+        return Button {
+            store.selectedInspectorTab = tab
+            if tab == .backlinks {
+                store.refreshBacklinksForCurrentDocument()
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(tab.displayName)
+                    .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(isSelected ? colors.accent.swiftUIColor : colors.mutedText.swiftUIColor)
+                    .lineLimit(1)
+
+                Text("\(count)")
+                    .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                    .foregroundStyle(isSelected ? colors.accent.swiftUIColor : colors.mutedText.swiftUIColor)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 1)
+                    .background(
+                        Capsule()
+                            .fill(
+                                isSelected
+                                    ? colors.accent.swiftUIColor.opacity(0.16)
+                                    : colors.windowBackground.swiftUIColor.opacity(0.7)
+                            )
+                    )
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 4)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(isSelected ? colors.selection.swiftUIColor : Color.clear)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .stroke(
+                        isSelected ? colors.accent.swiftUIColor.opacity(0.45) : Color.clear,
+                        lineWidth: 1
+                    )
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(tab.displayName), \(count)")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    @ViewBuilder
+    private func outlineContent(headings: [OutlineHeading], colors: ThemePaletteColors) -> some View {
+        if headings.isEmpty {
+            VStack(spacing: 8) {
+                Spacer()
+                Image(systemName: "list.bullet.indent")
+                    .font(.system(size: 24, weight: .light))
+                    .foregroundStyle(colors.mutedText.swiftUIColor)
+                    .accessibilityHidden(true)
+                Text(store.showSourceView ? "Outline hidden in source view" : "No headings")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(colors.text.swiftUIColor)
+                    .multilineTextAlignment(.center)
+                Text(
+                    store.showSourceView
+                        ? "Switch back to rendered Markdown to navigate by heading."
+                        : "Markdown headings in this document will appear here."
+                )
+                .font(.system(size: 11))
+                .foregroundStyle(colors.mutedText.swiftUIColor)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 185)
+                Spacer()
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(14)
+        } else {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
                     ForEach(headings) { heading in
@@ -1080,6 +1215,5 @@ struct ReaderContainerView: View {
                 .padding(8)
             }
         }
-        .background(colors.sidebarBackground.swiftUIColor)
     }
 }

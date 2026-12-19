@@ -418,3 +418,295 @@ public enum SearchPresentationAdapter {
         }
     }
 }
+
+// MARK: - Search Index Sync & Rebuild Coordinator
+
+/// Actor that serializes and coalesces per-library incremental syncs and full index rebuilds
+/// so rapid watcher bursts or edits arriving during a sync or rebuild are NEVER dropped,
+/// overlapping rebuild requests coalesce cleanly, and normal rebuilds run transactionally
+/// without unlinking a live SQLite database handle.
+public actor SearchIndexCoordinator {
+    public nonisolated let databaseURL: URL
+    public nonisolated let incrementalBatchLimit: Int
+
+    private struct PendingLibraryWork {
+        var library: LibraryRecord
+        var requiresFullSync: Bool
+        var dirtyPaths: Set<String>
+    }
+
+    private var index: SearchIndex?
+    private var isRebuilding: Bool = false
+    private var pendingRebuildLibraries: [LibraryRecord]?
+    private var pendingWorkByLibrary: [UUID: PendingLibraryWork] = [:]
+    private var activeLibraryWorkers: Set<UUID> = []
+    private var removedLibraryIDs: Set<UUID> = []
+
+    /// Test/diagnostics hook invoked after a library sync finishes.
+    private var onLibrarySyncCompleted: (@Sendable (UUID) -> Void)?
+    /// Test/diagnostics hook invoked when a rebuild starts (after `isRebuilding` is set).
+    private var onRebuildDidStart: (@Sendable () async -> Void)?
+
+    public init(
+        databaseURL: URL,
+        initialIndex: SearchIndex? = nil,
+        incrementalBatchLimit: Int = 20
+    ) {
+        self.databaseURL = databaseURL
+        self.index = initialIndex
+        self.incrementalBatchLimit = max(1, incrementalBatchLimit)
+    }
+
+    public func setHooks(
+        onLibrarySyncCompleted: (@Sendable (UUID) -> Void)? = nil,
+        onRebuildDidStart: (@Sendable () async -> Void)? = nil
+    ) {
+        self.onLibrarySyncCompleted = onLibrarySyncCompleted
+        self.onRebuildDidStart = onRebuildDidStart
+    }
+
+    /// Opens (or returns the already-opened) `SearchIndex` off the main thread.
+    public func openIndex() throws -> (index: SearchIndex, didRecoverFromCorruption: Bool) {
+        if let index {
+            return (index, false)
+        }
+        let opened = try SearchIndex(databaseURL: databaseURL)
+        self.index = opened
+        return (opened, opened.didRecoverFromCorruption)
+    }
+
+    public func currentIndex() -> SearchIndex? {
+        index
+    }
+
+    public func hasPendingWork(for libraryID: UUID? = nil) -> Bool {
+        if let libraryID {
+            return pendingWorkByLibrary[libraryID] != nil || activeLibraryWorkers.contains(libraryID)
+        }
+        return isRebuilding || pendingRebuildLibraries != nil || !pendingWorkByLibrary.isEmpty || !activeLibraryWorkers.isEmpty
+    }
+
+    /// Enqueues an incremental or full sync for `library`.
+    /// Merges dirty paths and `requiresFullSync` with any already-queued work so events arriving
+    /// during an active sync or rebuild are never dropped.
+    public func enqueueSync(
+        for library: LibraryRecord,
+        reconciliation: LibraryReconciliation?,
+        forceFullSync: Bool
+    ) async throws {
+        removedLibraryIDs.remove(library.id)
+
+        let incomingPaths: Set<String>
+        let needsFull: Bool
+        if forceFullSync || reconciliation == nil {
+            incomingPaths = []
+            needsFull = true
+        } else if let reconciliation {
+            if !reconciliation.hasChanges {
+                return
+            }
+            var paths = Set<String>()
+            for id in reconciliation.removed { paths.insert(id.relativePath) }
+            for id in reconciliation.renamed.keys { paths.insert(id.relativePath) }
+            for id in reconciliation.added { paths.insert(id.relativePath) }
+            for id in reconciliation.modified { paths.insert(id.relativePath) }
+            for id in reconciliation.renamed.values { paths.insert(id.relativePath) }
+            incomingPaths = paths
+            needsFull = paths.count > incrementalBatchLimit
+        } else {
+            incomingPaths = []
+            needsFull = true
+        }
+
+        if var existing = pendingWorkByLibrary[library.id] {
+            existing.library = library
+            existing.requiresFullSync = existing.requiresFullSync || needsFull
+            if !existing.requiresFullSync {
+                existing.dirtyPaths.formUnion(incomingPaths)
+                if existing.dirtyPaths.count > incrementalBatchLimit {
+                    existing.requiresFullSync = true
+                    existing.dirtyPaths.removeAll()
+                }
+            } else {
+                existing.dirtyPaths.removeAll()
+            }
+            pendingWorkByLibrary[library.id] = existing
+        } else {
+            pendingWorkByLibrary[library.id] = PendingLibraryWork(
+                library: library,
+                requiresFullSync: needsFull,
+                dirtyPaths: needsFull ? [] : incomingPaths
+            )
+        }
+
+        // If a rebuild or another drain worker for this library is running, the queued work
+        // stays preserved in `pendingWorkByLibrary` and will be drained automatically.
+        if isRebuilding || activeLibraryWorkers.contains(library.id) {
+            return
+        }
+
+        try await drainLibrary(library.id)
+    }
+
+    /// Removes a library from the index and discards any queued work for it.
+    public func removeLibrary(_ libraryID: UUID) async throws {
+        removedLibraryIDs.insert(libraryID)
+        pendingWorkByLibrary.removeValue(forKey: libraryID)
+        let (activeIndex, _) = try openIndex()
+        try await activeIndex.removeLibrary(libraryID)
+    }
+
+    /// Prunes indexed documents belonging to libraries outside `allowedLibraryIDs`.
+    public func pruneLibraries(keeping allowedLibraryIDs: Set<UUID>) async throws {
+        let (activeIndex, _) = try openIndex()
+        try await activeIndex.pruneLibraries(keeping: allowedLibraryIDs)
+    }
+
+    /// Runs a transactional rebuild across `libraries` without unlinking the live SQLite database
+    /// (unless the file is missing or corrupted, in which case the live handle is released first).
+    /// Overlapping rebuild requests are coalesced rather than running concurrently, and any
+    /// watcher syncs enqueued during the rebuild are drained immediately afterward.
+    @discardableResult
+    public func rebuild(libraries: [LibraryRecord]) async throws -> SearchRebuildSummary {
+        if isRebuilding {
+            pendingRebuildLibraries = libraries
+            // Wait until the active rebuild (and any coalesced follow-up) finishes.
+            while isRebuilding {
+                await Task.yield()
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            let (activeIndex, _) = try openIndex()
+            let total = (try? await activeIndex.documentCount()) ?? 0
+            return SearchRebuildSummary(
+                librarySummaries: [],
+                unavailableLibraryIDs: [],
+                totalIndexedDocuments: total
+            )
+        }
+
+        isRebuilding = true
+        defer { isRebuilding = false }
+
+        var latestLibraries = libraries
+        var lastSummary = SearchRebuildSummary(
+            librarySummaries: [],
+            unavailableLibraryIDs: [],
+            totalIndexedDocuments: 0
+        )
+
+        while true {
+            pendingRebuildLibraries = nil
+
+            // Notify hook (used in tests to inject file changes mid-rebuild).
+            if let onRebuildDidStart {
+                await onRebuildDidStart()
+            }
+
+            let targetIndex = try prepareIndexForTransactionalRebuild()
+            do {
+                lastSummary = try await targetIndex.rebuild(libraries: latestLibraries)
+            } catch let dbError as SearchDatabaseError where dbError.isCorruption {
+                // Only unlink & recreate when SQLite actually reports corruption, releasing the live handle first.
+                self.index = nil
+                let recreated = try SearchIndex.recreate(databaseURL: databaseURL)
+                self.index = recreated
+                lastSummary = try await recreated.rebuild(libraries: latestLibraries)
+            }
+
+            if let coalescedLibraries = pendingRebuildLibraries {
+                latestLibraries = coalescedLibraries
+                continue
+            }
+            break
+        }
+
+        // Drain any per-library syncs that arrived while the rebuild was executing!
+        let interruptedLibraryIDs = Array(pendingWorkByLibrary.keys).sorted { $0.uuidString < $1.uuidString }
+        for libID in interruptedLibraryIDs {
+            if !removedLibraryIDs.contains(libID) {
+                try await drainLibrary(libID)
+            } else {
+                pendingWorkByLibrary.removeValue(forKey: libID)
+            }
+        }
+
+        return lastSummary
+    }
+
+    public func searchWithSnippets(
+        _ query: String,
+        in libraries: [LibraryRecord],
+        allowedLibraryIDs: Set<UUID>? = nil,
+        limit: Int = 100
+    ) async throws -> [SearchSnippetResult] {
+        let (activeIndex, _) = try openIndex()
+        return try await activeIndex.searchWithSnippets(
+            query,
+            in: libraries,
+            allowedLibraryIDs: allowedLibraryIDs,
+            limit: limit
+        )
+    }
+
+    public func backlinks(
+        libraryID: UUID,
+        relativePath: String,
+        in libraries: [LibraryRecord],
+        allowedLibraryIDs: Set<UUID>? = nil
+    ) async throws -> [SearchResult] {
+        let (activeIndex, _) = try openIndex()
+        return try await activeIndex.backlinks(
+            libraryID: libraryID,
+            relativePath: relativePath,
+            in: libraries,
+            allowedLibraryIDs: allowedLibraryIDs
+        )
+    }
+
+    // MARK: - Private Helpers
+
+    private func prepareIndexForTransactionalRebuild() throws -> SearchIndex {
+        let dbExists = FileManager.default.fileExists(atPath: databaseURL.path)
+        if let existing = index, dbExists {
+            // Keep existing live connection and rebuild transactionally without unlinking!
+            return existing
+        }
+        // Database file was deleted externally or not yet opened: release any stale handle first, then open fresh.
+        self.index = nil
+        let fresh = try SearchIndex(databaseURL: databaseURL)
+        self.index = fresh
+        return fresh
+    }
+
+    private func drainLibrary(_ libraryID: UUID) async throws {
+        guard !activeLibraryWorkers.contains(libraryID) else { return }
+        activeLibraryWorkers.insert(libraryID)
+        defer { activeLibraryWorkers.remove(libraryID) }
+
+        while !isRebuilding, let work = pendingWorkByLibrary.removeValue(forKey: libraryID) {
+            guard !removedLibraryIDs.contains(libraryID) else { break }
+            let (activeIndex, _) = try openIndex()
+
+            if work.requiresFullSync {
+                _ = try await activeIndex.syncLibrary(work.library)
+            } else {
+                for path in work.dirtyPaths.sorted() {
+                    if isRebuilding {
+                        // Put remaining work back so it runs right after rebuild completes.
+                        var remaining = pendingWorkByLibrary[libraryID] ?? PendingLibraryWork(
+                            library: work.library,
+                            requiresFullSync: true,
+                            dirtyPaths: []
+                        )
+                        remaining.requiresFullSync = true
+                        pendingWorkByLibrary[libraryID] = remaining
+                        return
+                    }
+                    guard !removedLibraryIDs.contains(libraryID) else { break }
+                    _ = try await activeIndex.syncDocument(relativePath: path, in: work.library)
+                }
+            }
+            onLibrarySyncCompleted?(libraryID)
+        }
+    }
+}

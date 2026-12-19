@@ -16,6 +16,7 @@ public struct ReviewInboxView: View {
     private let hasConnectedLibraries: Bool
     private let baselineEstablished: Bool
     private let isRefreshing: Bool
+    private let errorMessage: String?
     private let colors: ThemePaletteColors
     private let onOpenDocument: (ReviewInboxRowItem) -> Void
     private let onMarkReviewed: (ReviewInboxRowItem) -> Void
@@ -34,6 +35,7 @@ public struct ReviewInboxView: View {
         hasConnectedLibraries: Bool = true,
         baselineEstablished: Bool = true,
         isRefreshing: Bool = false,
+        errorMessage: String? = nil,
         colors: ThemePaletteColors,
         onOpenDocument: @escaping (ReviewInboxRowItem) -> Void,
         onMarkReviewed: @escaping (ReviewInboxRowItem) -> Void,
@@ -49,6 +51,7 @@ public struct ReviewInboxView: View {
         self.hasConnectedLibraries = hasConnectedLibraries
         self.baselineEstablished = baselineEstablished
         self.isRefreshing = isRefreshing
+        self.errorMessage = errorMessage
         self.colors = colors
         self.onOpenDocument = onOpenDocument
         self.onMarkReviewed = onMarkReviewed
@@ -121,6 +124,13 @@ public struct ReviewInboxView: View {
             Rectangle()
                 .fill(colors.border.swiftUIColor)
                 .frame(height: 1)
+
+            if let errorMessage, !errorMessage.isEmpty {
+                errorBanner(message: errorMessage)
+                Rectangle()
+                    .fill(colors.border.swiftUIColor)
+                    .frame(height: 1)
+            }
 
             contentArea(
                 visible: currentVisible,
@@ -364,6 +374,27 @@ public struct ReviewInboxView: View {
         .background(colors.sidebarBackground.swiftUIColor.opacity(0.85))
     }
 
+    private func errorBanner(message: String) -> some View {
+        HStack(alignment: .center, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.orange)
+                .accessibilityHidden(true)
+
+            Text(message)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(colors.text.swiftUIColor)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Spacer(minLength: 4)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Color.orange.opacity(0.12))
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Review inbox storage error: \(message)")
+    }
+
     // MARK: - Content Area
 
     @ViewBuilder
@@ -372,7 +403,24 @@ public struct ReviewInboxView: View {
         duplicates: Set<String>,
         emptyKind: ReviewInboxEmptyStateKind?
     ) -> some View {
-        if let emptyKind {
+        if let errorMessage, !errorMessage.isEmpty, visible.isEmpty {
+            M2EmptyStateView(
+                systemImage: "exclamationmark.triangle.fill",
+                tint: .orange,
+                title: "Review Inbox unavailable",
+                message: errorMessage,
+                colors: colors
+            ) {
+                if let onRefresh {
+                    Button {
+                        onRefresh()
+                    } label: {
+                        M2SecondaryButtonLabel("Retry", systemImage: "arrow.clockwise", colors: colors, tint: .orange)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        } else if let emptyKind {
             emptyStateView(for: emptyKind)
         } else {
             let safeIndex = M2KeyboardNavigation.clampedIndex(keyboardSelectedIndex, count: visible.count) ?? 0

@@ -26,12 +26,35 @@ public struct NavigationEntry: Equatable {
     public let anchor: ReadingAnchor?
 }
 
+public enum WorkspaceMiddlePane: Equatable {
+    case documents
+    case search
+    case reviewInbox
+}
+
+public enum ReaderInspectorTab: String, CaseIterable, Identifiable, Equatable {
+    case outline
+    case backlinks
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .outline: return "Outline"
+        case .backlinks: return "Backlinks"
+        }
+    }
+}
+
 @MainActor
 @Observable
 public final class AppStore {
     public let persistence: PersistenceStore
     public let changeMonitor: LibraryChangeMonitor
     public let reviewInboxStore: ReviewInboxStore?
+    public let searchCoordinator: SearchIndexCoordinator
+
+    public var reviewStoreErrorMessage: String?
 
     public var libraries: [LibraryRecord] = []
     public var documentsByLibrary: [UUID: [DocumentItem]] = [:]
@@ -40,8 +63,29 @@ public final class AppStore {
     public var scanningLibraryIDs: Set<UUID> = []
 
     public var selectedSidebar: SidebarSelection = .allLibraries
-    public var isReviewInboxSelected: Bool = false
+    public var middlePane: WorkspaceMiddlePane = .documents
     public var listFilterQuery: String = ""
+
+    public var isReviewInboxSelected: Bool {
+        middlePane == .reviewInbox
+    }
+
+    public var isSearchSelected: Bool {
+        middlePane == .search
+    }
+
+    // MARK: - M2 Full-Text Search & Backlinks UI State
+
+    public var searchQuery: String = ""
+    public var searchScope: FullTextSearchScope = .allLibraries
+    public var searchState: FullTextSearchState = .idle
+    public var isRebuildingSearchIndex: Bool = false
+    public var backlinksState: BacklinksPanelState = .noDocumentSelected
+    public var selectedInspectorTab: ReaderInspectorTab = .outline
+
+    public var backlinksCount: Int {
+        BacklinksPresentation.groupedSources(from: backlinksState.items).count
+    }
 
     // MARK: - M2 Review Inbox & Exclusions UI State
 
@@ -148,6 +192,12 @@ public final class AppStore {
     private var activeLoadToken: UInt64 = 0
     private var pendingViewReceipt: PendingViewReceipt?
 
+    private var searchQueryToken: UInt64 = 0
+    private var backlinksQueryToken: UInt64 = 0
+    private var pendingFullSearchResyncLibraryIDs: Set<UUID> = []
+    private var searchDebounceTask: Task<Void, Never>?
+    private var backlinksTask: Task<Void, Never>?
+
     private var monitorEventsTask: Task<Void, Never>?
     private var loadTask: Task<Void, Never>?
     private var renderTask: Task<Void, Never>?
@@ -159,16 +209,28 @@ public final class AppStore {
         persistence: PersistenceStore = PersistenceStore(),
         changeMonitor: LibraryChangeMonitor = LibraryChangeMonitor(),
         reviewInboxStore: ReviewInboxStore? = nil,
+        searchIndex: SearchIndex? = nil,
         autoLaunchRestore: Bool = true
     ) {
         self.persistence = persistence
         self.changeMonitor = changeMonitor
+        self.searchCoordinator = SearchIndexCoordinator(
+            databaseURL: persistence.searchDatabaseURL,
+            initialIndex: searchIndex
+        )
         if let reviewInboxStore {
             self.reviewInboxStore = reviewInboxStore
+            self.reviewStoreErrorMessage = nil
         } else {
-            self.reviewInboxStore = try? ReviewInboxStore(
-                storageDirectoryURL: persistence.reviewStorageDirectoryURL
-            )
+            do {
+                self.reviewInboxStore = try ReviewInboxStore(
+                    storageDirectoryURL: persistence.reviewStorageDirectoryURL
+                )
+                self.reviewStoreErrorMessage = nil
+            } catch {
+                self.reviewInboxStore = nil
+                self.reviewStoreErrorMessage = "Could not open durable review store: \(error.localizedDescription)"
+            }
         }
 
         let snapshot = persistence.load()
@@ -237,7 +299,20 @@ public final class AppStore {
 
         Task { [weak self] in
             guard let self else { return }
+            if let reviewStoreErrorMessage = self.reviewStoreErrorMessage {
+                self.showBanner(reviewStoreErrorMessage, kind: .warning)
+            }
             await self.refreshReviewInboxFromStore()
+            do {
+                let (_, didRecover) = try await self.searchCoordinator.openIndex()
+                let knownIDs = Set(self.libraries.map(\.id))
+                try await self.searchCoordinator.pruneLibraries(keeping: knownIDs)
+                if didRecover {
+                    self.rebuildSearchIndex()
+                }
+            } catch {
+                self.searchState = .error("Search index could not be opened: \(error.localizedDescription)")
+            }
             _ = await self.changeMonitor.startMonitoringLibraries(libsToMonitor, baselines: savedBaselines)
         }
 
@@ -253,6 +328,10 @@ public final class AppStore {
     public func shutdownMonitoring() {
         monitorEventsTask?.cancel()
         monitorEventsTask = nil
+        searchDebounceTask?.cancel()
+        searchDebounceTask = nil
+        backlinksTask?.cancel()
+        backlinksTask = nil
         let monitor = changeMonitor
         Task {
             await monitor.shutdown()
@@ -301,12 +380,24 @@ public final class AppStore {
             // Never treat an unavailable library as empty: keep persisted `libraryBaselines[libraryID]`
             // intact and record disconnection in `ReviewInboxStore`.
             if let reviewInboxStore {
-                try? await reviewInboxStore.markLibraryDisconnected(
-                    libraryID: libraryID,
-                    reason: error.localizedDescription
-                )
+                do {
+                    try await reviewInboxStore.markLibraryDisconnected(
+                        libraryID: libraryID,
+                        reason: error.localizedDescription
+                    )
+                } catch {
+                    reviewStoreErrorMessage = "Could not persist offline state: \(error.localizedDescription)"
+                    showBanner(reviewStoreErrorMessage!, kind: .warning)
+                }
             }
             await refreshReviewInboxFromStore()
+            // Re-run active search / backlinks so disconnected library results never leak.
+            if isSearchSelected && !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                executeSearchNow()
+            }
+            if currentDocumentID?.libraryID == libraryID {
+                refreshBacklinksForCurrentDocument()
+            }
 
         case .stopped(let libraryID):
             scanningLibraryIDs.remove(libraryID)
@@ -400,8 +491,27 @@ public final class AppStore {
                 reconciliation: reconciliation,
                 activeExclusions: libraries[libIndex].exclusions
             )
-            _ = try? await reviewInboxStore.reconcile(reviewSnapshot)
+            do {
+                _ = try await reviewInboxStore.reconcile(reviewSnapshot)
+                if reviewStoreErrorMessage != nil {
+                    reviewStoreErrorMessage = nil
+                }
+            } catch {
+                let message = "Could not update review inbox state: \(error.localizedDescription)"
+                reviewStoreErrorMessage = message
+                showBanner(message, kind: .warning)
+            }
         }
+
+        // Synchronize the disposable SQLite FTS5 search & backlinks index off the main thread.
+        let forceFullSync = isInitialBaseline
+            || reconciliation == nil
+            || pendingFullSearchResyncLibraryIDs.remove(libraryID) != nil
+        scheduleSearchSync(
+            for: libraries[libIndex],
+            reconciliation: reconciliation,
+            forceFullSync: forceFullSync
+        )
 
         await refreshReviewInboxFromStore()
 
@@ -444,7 +554,11 @@ public final class AppStore {
             appearance: appearance,
             libraryBaselines: libraryBaselines
         )
-        try? persistence.save(snapshot)
+        do {
+            try persistence.save(snapshot)
+        } catch {
+            showBanner("Could not save app state: \(error.localizedDescription)", kind: .warning)
+        }
     }
 
     private func scheduleSave() {
@@ -456,10 +570,297 @@ public final class AppStore {
         }
     }
 
+    // MARK: - Full-Text Search, Backlinks & Index Recovery
+
+    private func connectedLibrariesSnapshot() -> [LibraryRecord] {
+        libraries.filter { !offlineLibraryIDs.contains($0.id) }
+    }
+
+    public func selectSearch(scope: FullTextSearchScope? = nil) {
+        if let scope {
+            searchScope = scope
+        } else if middlePane != .search,
+                  searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  let libID = selectedSidebar.libraryID {
+            searchScope = .library(libID)
+        }
+        middlePane = .search
+        if !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            executeSearchNow()
+        } else if !isRebuildingSearchIndex {
+            searchState = .idle
+        }
+    }
+
+    public func updateSearchQuery(_ newQuery: String) {
+        searchQuery = newQuery
+        scheduleDebouncedSearch()
+    }
+
+    public func updateSearchScope(_ newScope: FullTextSearchScope) {
+        searchScope = newScope
+        if !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            executeSearchNow()
+        }
+    }
+
+    private func scheduleDebouncedSearch() {
+        searchDebounceTask?.cancel()
+        let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            searchQueryToken &+= 1
+            if !isRebuildingSearchIndex {
+                searchState = .idle
+            }
+            return
+        }
+        if !isRebuildingSearchIndex {
+            searchState = .searching
+        }
+        searchDebounceTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(140))
+            guard !Task.isCancelled, let self else { return }
+            self.executeSearchNow()
+        }
+    }
+
+    public func executeSearchNow() {
+        searchDebounceTask?.cancel()
+        let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        searchQueryToken &+= 1
+        let token = searchQueryToken
+
+        guard !trimmed.isEmpty else {
+            if !isRebuildingSearchIndex {
+                searchState = .idle
+            }
+            return
+        }
+        if isRebuildingSearchIndex {
+            searchState = .indexing(progress: nil, message: "Rebuilding local search index…")
+            return
+        }
+
+        let connectedLibs = connectedLibrariesSnapshot()
+        let resolvedScope = FullTextSearchPresentation.resolvedScope(
+            searchScope,
+            availableLibraries: searchLibraryOptions
+        )
+        let allowedIDs: Set<UUID> = {
+            switch resolvedScope {
+            case .allLibraries:
+                return Set(connectedLibs.map(\.id))
+            case .library(let id):
+                return connectedLibs.contains(where: { $0.id == id }) ? [id] : []
+            }
+        }()
+
+        guard !allowedIDs.isEmpty else {
+            searchState = .results([])
+            return
+        }
+
+        let libraryNamesByID = Dictionary(uniqueKeysWithValues: libraries.map { ($0.id, $0.displayName) })
+        let exclusionsByLibraryID = Dictionary(uniqueKeysWithValues: libraries.map { ($0.id, $0.exclusions) })
+        var modifiedByDocID: [DocumentID: Date] = [:]
+        for docs in documentsByLibrary.values {
+            for doc in docs {
+                if let modifiedAt = doc.modifiedAt {
+                    modifiedByDocID[doc.id] = modifiedAt
+                }
+            }
+        }
+
+        searchState = .searching
+
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let rawMatches = try await self.searchCoordinator.searchWithSnippets(
+                    trimmed,
+                    in: connectedLibs,
+                    allowedLibraryIDs: allowedIDs,
+                    limit: 150
+                )
+                guard self.searchQueryToken == token else { return }
+                // Defensively enforce shared LibraryFileSystem.isPathExcluded so excluded paths never leak.
+                let filtered = rawMatches.filter { match in
+                    guard let exclusions = exclusionsByLibraryID[match.result.libraryID] else {
+                        return false
+                    }
+                    return !LibraryFileSystem.isPathExcluded(
+                        relativePath: match.result.relativePath,
+                        exclusions: exclusions
+                    )
+                }
+                let rows = SearchPresentationAdapter.makeSearchResultRowItems(
+                    from: filtered,
+                    libraryNamesByID: libraryNamesByID,
+                    modifiedDatesByDocumentID: modifiedByDocID
+                )
+                self.searchState = .results(rows)
+            } catch let dbError as SearchDatabaseError where dbError.isCorruption {
+                guard self.searchQueryToken == token else { return }
+                self.searchState = .error("Local search index needs recovery (\(dbError.message)).")
+            } catch {
+                guard self.searchQueryToken == token else { return }
+                self.searchState = .error("Search failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    public func openSearchResult(_ item: SearchResultRowItem) {
+        openDocument(
+            item.documentID,
+            recordHistory: true,
+            targetSlug: item.matchedHeadingSlug,
+            keepMiddlePane: true
+        )
+    }
+
+    public func refreshBacklinksForCurrentDocument() {
+        backlinksTask?.cancel()
+        backlinksQueryToken &+= 1
+        let token = backlinksQueryToken
+
+        guard let docID = currentDocumentID else {
+            backlinksState = .noDocumentSelected
+            return
+        }
+        guard let library = library(for: docID.libraryID) else {
+            backlinksState = .unavailable("Library is no longer connected.")
+            return
+        }
+        guard !offlineLibraryIDs.contains(docID.libraryID) else {
+            backlinksState = .unavailable("“\(library.displayName)” is currently offline.")
+            return
+        }
+        if isRebuildingSearchIndex {
+            backlinksState = .loading
+            return
+        }
+
+        let connectedLibs = connectedLibrariesSnapshot()
+        let libraryNamesByID = Dictionary(uniqueKeysWithValues: libraries.map { ($0.id, $0.displayName) })
+        let libraryExclusions = library.exclusions
+        backlinksState = .loading
+
+        backlinksTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let rawResults = try await self.searchCoordinator.backlinks(
+                    libraryID: docID.libraryID,
+                    relativePath: docID.relativePath,
+                    in: connectedLibs,
+                    allowedLibraryIDs: [docID.libraryID]
+                )
+                guard !Task.isCancelled, self.backlinksQueryToken == token, self.currentDocumentID == docID else {
+                    return
+                }
+                let filtered = rawResults.filter { result in
+                    !LibraryFileSystem.isPathExcluded(
+                        relativePath: result.relativePath,
+                        exclusions: libraryExclusions
+                    )
+                }
+                let rows = SearchPresentationAdapter.makeBacklinkRowItems(
+                    from: filtered,
+                    libraryNamesByID: libraryNamesByID,
+                    targetLibraryID: docID.libraryID
+                )
+                self.backlinksState = .loaded(rows)
+            } catch {
+                guard !Task.isCancelled, self.backlinksQueryToken == token, self.currentDocumentID == docID else {
+                    return
+                }
+                self.backlinksState = .unavailable("Could not query backlinks: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    public func openBacklink(_ item: BacklinkRowItem) {
+        openDocument(
+            item.sourceDocumentID,
+            recordHistory: true,
+            targetSlug: item.sourceHeadingSlug,
+            keepMiddlePane: true
+        )
+    }
+
+    private func scheduleSearchSync(
+        for library: LibraryRecord,
+        reconciliation: LibraryReconciliation?,
+        forceFullSync: Bool
+    ) {
+        // Never cancel prior per-library work or drop events during rebuild:
+        // `SearchIndexCoordinator` merges dirty paths and drains catch-up work automatically.
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.searchCoordinator.enqueueSync(
+                    for: library,
+                    reconciliation: reconciliation,
+                    forceFullSync: forceFullSync
+                )
+                if self.isSearchSelected && !self.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    self.executeSearchNow()
+                }
+                if self.currentDocumentID?.libraryID == library.id {
+                    self.refreshBacklinksForCurrentDocument()
+                }
+            } catch let dbError as SearchDatabaseError where dbError.isCorruption {
+                self.rebuildSearchIndex()
+            } catch {
+                // Non-fatal transient error; surfaced if user searches or triggers rebuild.
+            }
+        }
+    }
+
+    /// Rebuilds the disposable local SQLite search & backlinks database transactionally across connected
+    /// libraries without unlinking a live database handle and without touching user files or review history.
+    /// Overlapping rebuild requests coalesce cleanly inside `SearchIndexCoordinator`.
+    public func rebuildSearchIndex() {
+        let alreadyRebuilding = isRebuildingSearchIndex
+        isRebuildingSearchIndex = true
+        searchState = .indexing(progress: nil, message: "Rebuilding local search & backlinks index…")
+        if currentDocumentID != nil {
+            backlinksState = .loading
+        }
+
+        let currentLibraries = libraries
+
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let summary = try await self.searchCoordinator.rebuild(libraries: currentLibraries)
+                let stillWorking = await self.searchCoordinator.hasPendingWork()
+                if !stillWorking {
+                    self.isRebuildingSearchIndex = false
+                }
+                if self.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    self.searchState = .idle
+                } else {
+                    self.executeSearchNow()
+                }
+                self.refreshBacklinksForCurrentDocument()
+                if !alreadyRebuilding {
+                    self.showBanner(
+                        "Rebuilt search index (\(summary.totalIndexedDocuments) documents).",
+                        kind: .info
+                    )
+                }
+            } catch {
+                self.isRebuildingSearchIndex = false
+                self.searchState = .error("Search rebuild failed: \(error.localizedDescription)")
+                self.showBanner("Search rebuild failed: \(error.localizedDescription)", kind: .warning)
+            }
+        }
+    }
+
     // MARK: - Review Inbox Queries & Explicit Actions
 
     public func selectReviewInbox() {
-        isReviewInboxSelected = true
+        middlePane = .reviewInbox
         Task { [weak self] in
             await self?.refreshReviewInboxFromStore()
         }
@@ -691,6 +1092,7 @@ public final class AppStore {
         libraries[index].exclusions = cleaned
         let updatedLibrary = libraries[index]
         exclusionsEditorLibrary = nil
+        pendingFullSearchResyncLibraryIDs.insert(id)
         saveImmediately()
 
         ensureMonitoringEventLoopStarted()
@@ -774,7 +1176,7 @@ public final class AppStore {
             bookmarkData: bookmark
         )
         libraries.append(record)
-        isReviewInboxSelected = false
+        middlePane = .documents
         selectedSidebar = .library(record.id)
         saveImmediately()
 
@@ -813,6 +1215,7 @@ public final class AppStore {
         offlineLibraryIDs.remove(id)
         let updatedLibrary = libraries[index]
         let savedBaseline = libraryBaselines[id]
+        pendingFullSearchResyncLibraryIDs.insert(id)
         saveImmediately()
         showBanner("Reconnected “\(updatedLibrary.displayName)”.", kind: .info)
 
@@ -880,10 +1283,20 @@ public final class AppStore {
         Task { [weak self] in
             guard let self else { return }
             await self.changeMonitor.stopMonitoring(libraryID: id)
+            try? await self.searchCoordinator.removeLibrary(id)
             if let reviewInboxStore = self.reviewInboxStore {
-                try? await reviewInboxStore.removeLibrary(id)
+                do {
+                    try await reviewInboxStore.removeLibrary(id)
+                } catch {
+                    self.reviewStoreErrorMessage = "Could not clear review state for removed library: \(error.localizedDescription)"
+                    self.showBanner(self.reviewStoreErrorMessage!, kind: .warning)
+                }
             }
             await self.refreshReviewInboxFromStore()
+            if self.isSearchSelected && !self.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                self.executeSearchNow()
+            }
+            self.refreshBacklinksForCurrentDocument()
         }
 
         showBanner("Removed “\(lib.displayName)” from Neon Ink. Folder on disk was left untouched.", kind: .info)
@@ -952,7 +1365,7 @@ public final class AppStore {
 
     public func selectSidebar(_ selection: SidebarSelection) {
         let previousLibraryID = selectedSidebar.libraryID
-        isReviewInboxSelected = false
+        middlePane = .documents
         selectedSidebar = selection
 
         // When switching libraries, restore that library's independent last document & reading position!
@@ -981,6 +1394,7 @@ public final class AppStore {
         loadedDocument = nil
         renderedDocument = nil
         activeHeadingID = nil
+        backlinksState = .noDocumentSelected
         presentationState.reset()
         clearFindMatches()
         scheduleSave()
@@ -991,7 +1405,7 @@ public final class AppStore {
         recordHistory: Bool = true,
         targetAnchor: ReadingAnchor? = nil,
         targetSlug: String? = nil,
-        keepReviewInboxOpen: Bool = false
+        keepMiddlePane: Bool = false
     ) {
         guard let libIndex = libraries.firstIndex(where: { $0.id == docID.libraryID }) else { return }
 
@@ -1021,7 +1435,7 @@ public final class AppStore {
         clearFindMatches()
 
         // Ensure sidebar scope doesn't hide the opened document when browsing libraries
-        if !keepReviewInboxOpen {
+        if !keepMiddlePane {
             if case .library(let scopedID) = selectedSidebar, scopedID != docID.libraryID {
                 selectedSidebar = .library(docID.libraryID)
             } else if case .folder(let scopedID, let folderPath) = selectedSidebar {
@@ -1030,6 +1444,8 @@ public final class AppStore {
                 }
             }
         }
+
+        refreshBacklinksForCurrentDocument()
 
         let library = libraries[libIndex]
         let savedAnchor = targetAnchor ?? library.readingPositions[docID.relativePath]
@@ -1053,11 +1469,11 @@ public final class AppStore {
         let reviewStore = reviewInboxStore
 
         loadTask = Task { [weak self] in
-            let loadOutcome: Result<(LoadedDocument, String), Error> = await Task.detached(priority: .userInitiated) {
+            // DocumentLoader.load binds `contentRevision` directly to the exact open file descriptor
+            // bytes it read — zero TOCTOU race with intervening atomic saves.
+            let loadOutcome: Result<LoadedDocument, Error> = await Task.detached(priority: .userInitiated) {
                 Result {
-                    let loaded = try DocumentLoader.load(documentID: docID, in: library)
-                    let revision = try DocumentRevisionHasher.sha256Hex(ofFileAt: loaded.fileURL)
-                    return (loaded, revision)
+                    try DocumentLoader.load(documentID: docID, in: library)
                 }
             }.value
 
@@ -1072,7 +1488,8 @@ public final class AppStore {
                 self.loadedDocument = nil
                 self.renderedDocument = nil
                 self.currentDocumentRevision = nil
-            case .success(let (loaded, loadedRevision)):
+            case .success(let loaded):
+                let loadedRevision = loaded.contentRevision
                 // Capture previous last-read source BEFORE advancing `lastReadRevision` so diffs remain viewable.
                 var capturedComparison: DocumentChangeComparisonContext?
                 var docReviewState: ReviewDocumentState?
@@ -1181,11 +1598,9 @@ public final class AppStore {
         let reviewStore = reviewInboxStore
 
         loadTask = Task { [weak self] in
-            let loadOutcome: Result<(LoadedDocument, String), Error> = await Task.detached(priority: .userInitiated) {
+            let loadOutcome: Result<LoadedDocument, Error> = await Task.detached(priority: .userInitiated) {
                 Result {
-                    let loaded = try DocumentLoader.load(documentID: docID, in: library)
-                    let revision = try DocumentRevisionHasher.sha256Hex(ofFileAt: loaded.fileURL)
-                    return (loaded, revision)
+                    try DocumentLoader.load(documentID: docID, in: library)
                 }
             }.value
 
@@ -1197,7 +1612,8 @@ public final class AppStore {
             case .failure:
                 // File may be mid-write or vanished; keep existing rendered view intact.
                 return
-            case .success(let (loaded, loadedRevision)):
+            case .success(let loaded):
+                let loadedRevision = loaded.contentRevision
                 // Build/refresh comparison against the durable retained last-read source (never silently advancing it!).
                 var nextComparison: DocumentChangeComparisonContext?
                 var docReviewState: ReviewDocumentState?
@@ -1301,18 +1717,27 @@ public final class AppStore {
         }
     }
 
-    /// Invoked by `ReaderContainerView` when `IsolatedHTMLPreviewView` transitions state.
-    /// Ensures HTML reports are marked read ONLY after isolated preview succeeds (never while preparing or failed).
-    public func handleIsolatedHTMLPreviewStateChange(_ newState: IsolatedHTMLPreviewState, for docID: DocumentID) {
+    /// Invoked by `ReaderContainerView` ONLY when `IsolatedHTMLPreviewController`'s active `WKNavigation`
+    /// actually finishes (`didFinish`) for the matching document URL and content revision.
+    /// Excludes navigation failures, stale callbacks, and non-user external reloads.
+    public func handleIsolatedHTMLNavigationDidFinish(
+        url: URL,
+        contentRevision: String?,
+        for docID: DocumentID
+    ) {
         guard currentDocumentID == docID,
+              let loaded = loadedDocument,
+              loaded.id == docID,
               let receipt = pendingViewReceipt,
               receipt.documentID == docID,
-              receipt.token == activeLoadToken else {
+              receipt.token == activeLoadToken,
+              receipt.shouldMarkReadOnSuccess,
+              let contentRevision,
+              receipt.revision == contentRevision,
+              url.standardizedFileURL.resolvingSymlinksInPath().path == loaded.fileURL.standardizedFileURL.resolvingSymlinksInPath().path else {
             return
         }
-        if case .loaded = newState {
-            completeSuccessfulUserViewIfPending(for: docID, token: receipt.token)
-        }
+        completeSuccessfulUserViewIfPending(for: docID, token: receipt.token)
     }
 
     private func completeSuccessfulUserViewIfPending(for docID: DocumentID, token: UInt64) {
@@ -1330,15 +1755,20 @@ public final class AppStore {
 
         Task { [weak self] in
             guard let self else { return }
-            let result = try? await reviewInboxStore.markRead(
-                documentID: docID,
-                expectedRevision: receipt.revision,
-                sourceText: receipt.sourceText
-            )
-            guard self.activeLoadToken == token, self.currentDocumentID == docID else { return }
-            await self.refreshReviewInboxFromStore()
-            if case .rejected(.staleRevision) = result {
-                _ = await self.changeMonitor.rescan(libraryID: docID.libraryID, forceFullHash: false)
+            do {
+                let result = try await reviewInboxStore.markRead(
+                    documentID: docID,
+                    expectedRevision: receipt.revision,
+                    sourceText: receipt.sourceText
+                )
+                guard self.activeLoadToken == token, self.currentDocumentID == docID else { return }
+                await self.refreshReviewInboxFromStore()
+                if case .rejected(.staleRevision) = result {
+                    _ = await self.changeMonitor.rescan(libraryID: docID.libraryID, forceFullHash: false)
+                }
+            } catch {
+                self.reviewStoreErrorMessage = "Could not record read state: \(error.localizedDescription)"
+                self.showBanner(self.reviewStoreErrorMessage!, kind: .warning)
             }
         }
     }

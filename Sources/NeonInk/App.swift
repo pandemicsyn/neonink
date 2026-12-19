@@ -106,12 +106,22 @@ struct NeonInkApp: App {
                 }
                 .keyboardShortcut("k", modifiers: .command)
 
+                Button("Search Libraries…") {
+                    store.selectSearch()
+                }
+                .keyboardShortcut("f", modifiers: [.command, .option])
+
                 Divider()
 
                 Button("Refresh Libraries") {
                     store.refreshAllLibraries()
                 }
                 .keyboardShortcut("r", modifiers: .command)
+
+                Button("Rebuild Search Index") {
+                    store.rebuildSearchIndex()
+                }
+                .disabled(store.libraries.isEmpty || store.isRebuildingSearchIndex)
             }
 
             CommandGroup(replacing: .appSettings) {
@@ -181,10 +191,18 @@ struct NeonInkApp: App {
 
                 Divider()
 
-                Button(store.showOutline ? "Hide Outline" : "Show Outline") {
+                Button(store.showOutline ? "Hide Inspector" : "Show Inspector") {
                     store.showOutline.toggle()
                 }
                 .keyboardShortcut("o", modifiers: [.command, .option])
+
+                Button("Show Backlinks") {
+                    store.showOutline = true
+                    store.selectedInspectorTab = .backlinks
+                    store.refreshBacklinksForCurrentDocument()
+                }
+                .keyboardShortcut("b", modifiers: [.command, .option])
+                .disabled(store.currentDocumentID == nil)
 
                 Button(store.showSourceView ? "Show Rendered Reader" : "Show Source View") {
                     store.toggleSourceView()
@@ -216,7 +234,34 @@ struct MainContentView: View {
                     SidebarView(store: store)
                         .navigationSplitViewColumnWidth(min: 200, ideal: 240, max: 320)
                 } content: {
-                    if store.isReviewInboxSelected {
+                    switch store.middlePane {
+                    case .search:
+                        FullTextSearchView(
+                            query: Binding(
+                                get: { store.searchQuery },
+                                set: { store.updateSearchQuery($0) }
+                            ),
+                            scope: Binding(
+                                get: { store.searchScope },
+                                set: { store.updateSearchScope($0) }
+                            ),
+                            libraries: store.searchLibraryOptions,
+                            state: store.searchState,
+                            selectedDocumentID: store.currentDocumentID,
+                            colors: colors,
+                            onOpenResult: { item in
+                                store.openSearchResult(item)
+                            },
+                            onRequestRebuildIndex: {
+                                store.rebuildSearchIndex()
+                            },
+                            onDismiss: {
+                                store.middlePane = .documents
+                            }
+                        )
+                        .navigationSplitViewColumnWidth(min: 260, ideal: 320, max: 440)
+
+                    case .reviewInbox:
                         ReviewInboxView(
                             entries: store.reviewInboxEntries,
                             filter: $store.reviewInboxFilter,
@@ -226,12 +271,13 @@ struct MainContentView: View {
                             hasConnectedLibraries: !store.libraries.isEmpty,
                             baselineEstablished: store.reviewBaselineEstablished,
                             isRefreshing: store.isRefreshingReviewInbox,
+                            errorMessage: store.reviewStoreErrorMessage,
                             colors: colors,
                             onOpenDocument: { entry in
                                 store.openDocument(
                                     entry.documentID,
                                     recordHistory: true,
-                                    keepReviewInboxOpen: true
+                                    keepMiddlePane: true
                                 )
                             },
                             onMarkReviewed: { entry in
@@ -248,7 +294,8 @@ struct MainContentView: View {
                             }
                         )
                         .navigationSplitViewColumnWidth(min: 260, ideal: 310, max: 420)
-                    } else {
+
+                    case .documents:
                         DocumentListView(store: store)
                             .navigationSplitViewColumnWidth(min: 230, ideal: 280, max: 380)
                     }
