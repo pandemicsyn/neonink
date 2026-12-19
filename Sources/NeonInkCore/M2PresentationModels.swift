@@ -823,14 +823,14 @@ public enum ReviewInboxChangeKind: Hashable, Codable, Sendable {
     }
 }
 
-public enum ReviewInboxFilter: String, CaseIterable, Identifiable, Hashable, Sendable {
+public enum ReviewInboxPresentationFilter: String, CaseIterable, Identifiable, Hashable, Sendable {
     case needsReview
     case unread
     case readPending
     case reviewed
     case all
 
-    public static let defaultFilter: ReviewInboxFilter = .needsReview
+    public static let defaultFilter: ReviewInboxPresentationFilter = .needsReview
 
     public var id: String { rawValue }
 
@@ -969,7 +969,7 @@ public struct ReviewInboxRowItem: Identifiable, Hashable, Sendable {
     }
 }
 
-public struct ReviewInboxCounts: Equatable, Sendable {
+public struct ReviewInboxPresentationCounts: Equatable, Sendable {
     /// Total entries awaiting explicit review (`unreadNeedsReview + readNeedsReview`).
     public let needsReview: Int
     /// Total entries whose current revision has not yet been opened/read (independent of review state).
@@ -1031,7 +1031,7 @@ public enum ReviewInboxPresentation {
     public static func counts(
         for entries: [ReviewInboxRowItem],
         scopeLibraryID: UUID? = nil
-    ) -> ReviewInboxCounts {
+    ) -> ReviewInboxPresentationCounts {
         let scoped = scopeLibraryID.map { libID in
             entries.filter { $0.documentID.libraryID == libID }
         } ?? entries
@@ -1058,7 +1058,7 @@ public enum ReviewInboxPresentation {
             }
         }
 
-        return ReviewInboxCounts(
+        return ReviewInboxPresentationCounts(
             needsReview: needsReviewCount,
             unread: unreadCount,
             unreadNeedsReview: unreadPendingCount,
@@ -1069,7 +1069,7 @@ public enum ReviewInboxPresentation {
 
     public static func filteredEntries(
         _ entries: [ReviewInboxRowItem],
-        filter: ReviewInboxFilter,
+        filter: ReviewInboxPresentationFilter,
         scopeLibraryID: UUID? = nil
     ) -> [ReviewInboxRowItem] {
         entries.filter { entry in
@@ -1095,7 +1095,7 @@ public enum ReviewInboxPresentation {
     /// Returns `nil` when there are no pending entries visible under the active filter and library scope.
     public static func bulkReviewAction(
         entries: [ReviewInboxRowItem],
-        filter: ReviewInboxFilter,
+        filter: ReviewInboxPresentationFilter,
         scopeLibraryID: UUID? = nil,
         scopeLibraryName: String? = nil
     ) -> ReviewInboxBulkReviewAction? {
@@ -1145,7 +1145,7 @@ public enum ReviewInboxPresentation {
         baselineEstablished: Bool,
         allEntries: [ReviewInboxRowItem],
         visibleEntries: [ReviewInboxRowItem],
-        filter: ReviewInboxFilter,
+        filter: ReviewInboxPresentationFilter,
         scopeLibraryID: UUID? = nil
     ) -> ReviewInboxEmptyStateKind? {
         if !hasConnectedLibraries {

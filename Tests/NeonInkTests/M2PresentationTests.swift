@@ -418,7 +418,7 @@ final class M2PresentationTests: XCTestCase {
     }
 
     func testReviewInboxIndependentFilteringCountsScopedBulkActionsAndEmptyStates() {
-        XCTAssertEqual(ReviewInboxFilter.defaultFilter, .needsReview)
+        XCTAssertEqual(ReviewInboxPresentationFilter.defaultFilter, .needsReview)
 
         let libA = UUID()
         let libB = UUID()
@@ -481,7 +481,7 @@ final class M2PresentationTests: XCTestCase {
         let allCounts = ReviewInboxPresentation.counts(for: entries)
         XCTAssertEqual(
             allCounts,
-            ReviewInboxCounts(
+            ReviewInboxPresentationCounts(
                 needsReview: 3,       // unreadPending + readPending + deletedUnreadPending
                 unread: 3,            // unreadPending + unreadReviewed + deletedUnreadPending (NOT readPending!)
                 unreadNeedsReview: 2, // unreadPending + deletedUnreadPending
@@ -511,11 +511,11 @@ final class M2PresentationTests: XCTestCase {
         // Per-library scoping
         XCTAssertEqual(
             ReviewInboxPresentation.counts(for: entries, scopeLibraryID: libA),
-            ReviewInboxCounts(needsReview: 2, unread: 1, unreadNeedsReview: 1, readNeedsReview: 1, reviewed: 0)
+            ReviewInboxPresentationCounts(needsReview: 2, unread: 1, unreadNeedsReview: 1, readNeedsReview: 1, reviewed: 0)
         )
         XCTAssertEqual(
             ReviewInboxPresentation.counts(for: entries, scopeLibraryID: libB),
-            ReviewInboxCounts(needsReview: 1, unread: 2, unreadNeedsReview: 1, readNeedsReview: 0, reviewed: 2)
+            ReviewInboxPresentationCounts(needsReview: 1, unread: 2, unreadNeedsReview: 1, readNeedsReview: 0, reviewed: 2)
         )
 
         // Scoped bulk review actions only target currently visible pending entries

@@ -3,13 +3,13 @@ import NeonInkCore
 
 /// Themed review inbox presentation component tracking per-revision reading and inbox review independently.
 ///
-/// Defaults to `ReviewInboxFilter.needsReview` (all pending revisions, including opened ones).
+/// Defaults to `ReviewInboxPresentationFilter.needsReview` (all pending revisions, including opened ones).
 /// Opening a document marks the current revision read without marking it reviewed.
 /// Marking reviewed clears an entry from Needs Review without implying formal human approval
 /// and without changing reading history. Reopening review preserves reading history.
 public struct ReviewInboxView: View {
     private let entries: [ReviewInboxRowItem]
-    @Binding private var filter: ReviewInboxFilter
+    @Binding private var filter: ReviewInboxPresentationFilter
     private let libraries: [SearchLibraryOption]
     private let scopeBinding: Binding<FullTextSearchScope>?
     private let selectedDocumentID: DocumentID?
@@ -27,7 +27,7 @@ public struct ReviewInboxView: View {
 
     public init(
         entries: [ReviewInboxRowItem],
-        filter: Binding<ReviewInboxFilter>,
+        filter: Binding<ReviewInboxPresentationFilter>,
         libraries: [SearchLibraryOption] = [],
         scope: Binding<FullTextSearchScope>? = nil,
         selectedDocumentID: DocumentID? = nil,
@@ -71,7 +71,7 @@ public struct ReviewInboxView: View {
         return libraries.first { $0.id == scopeLibraryID }?.displayName
     }
 
-    private var counts: ReviewInboxCounts {
+    private var counts: ReviewInboxPresentationCounts {
         ReviewInboxPresentation.counts(for: entries, scopeLibraryID: scopeLibraryID)
     }
 
@@ -175,7 +175,7 @@ public struct ReviewInboxView: View {
 
     // MARK: - Header & Filter Bars
 
-    private func header(counts: ReviewInboxCounts) -> some View {
+    private func header(counts: ReviewInboxPresentationCounts) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .center, spacing: 8) {
                 HStack(spacing: 6) {
@@ -269,11 +269,11 @@ public struct ReviewInboxView: View {
         .background(colors.windowBackground.swiftUIColor)
     }
 
-    private func filterBar(counts: ReviewInboxCounts) -> some View {
+    private func filterBar(counts: ReviewInboxPresentationCounts) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
                 M2ScopePillButton(
-                    title: ReviewInboxFilter.needsReview.displayName,
+                    title: ReviewInboxPresentationFilter.needsReview.displayName,
                     count: counts.needsReview,
                     isSelected: filter == .needsReview,
                     colors: colors,
@@ -283,7 +283,7 @@ public struct ReviewInboxView: View {
                 }
 
                 M2ScopePillButton(
-                    title: ReviewInboxFilter.unread.displayName,
+                    title: ReviewInboxPresentationFilter.unread.displayName,
                     count: counts.unread,
                     isSelected: filter == .unread,
                     colors: colors,
@@ -293,7 +293,7 @@ public struct ReviewInboxView: View {
                 }
 
                 M2ScopePillButton(
-                    title: ReviewInboxFilter.readPending.displayName,
+                    title: ReviewInboxPresentationFilter.readPending.displayName,
                     count: counts.readNeedsReview,
                     isSelected: filter == .readPending,
                     colors: colors,
@@ -303,7 +303,7 @@ public struct ReviewInboxView: View {
                 }
 
                 M2ScopePillButton(
-                    title: ReviewInboxFilter.reviewed.displayName,
+                    title: ReviewInboxPresentationFilter.reviewed.displayName,
                     count: counts.reviewed,
                     isSelected: filter == .reviewed,
                     colors: colors,
@@ -313,7 +313,7 @@ public struct ReviewInboxView: View {
                 }
 
                 M2ScopePillButton(
-                    title: ReviewInboxFilter.all.displayName,
+                    title: ReviewInboxPresentationFilter.all.displayName,
                     count: counts.total,
                     isSelected: filter == .all,
                     colors: colors,
