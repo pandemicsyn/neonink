@@ -1,0 +1,336 @@
+import CoreFoundation
+import Foundation
+
+// MARK: - ThemeExportPayload
+
+public struct ThemeExportPayload: Codable, Equatable, Sendable {
+    public var schemaVersion: Int
+    public var name: String
+    public var appearance: ThemeAppearance
+    public var basePalette: String
+    public var colors: [String: String]
+
+    public init(
+        schemaVersion: Int = ThemeJSONCodec.currentSchemaVersion,
+        name: String,
+        appearance: ThemeAppearance,
+        basePalette: String,
+        colors: [String: String]
+    ) {
+        self.schemaVersion = schemaVersion
+        self.name = name
+        self.appearance = appearance
+        self.basePalette = basePalette
+        self.colors = colors
+    }
+}
+
+// MARK: - ThemeImportError
+
+public enum ThemeImportError: Error, LocalizedError, Equatable, Sendable {
+    case invalidJSON(String)
+    case unsupportedSchemaVersion(Int)
+    case missingField(String)
+    case invalidName(String)
+    case invalidAppearance(String)
+    case unknownBasePalette(String)
+    case invalidColorValue(role: String, value: String)
+    case unknownColorRole(String)
+    case unsafeContentDetected(String)
+    case payloadTooLarge
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidJSON(let detail):
+            return "Invalid theme JSON: \(detail)"
+        case .unsupportedSchemaVersion(let version):
+            return "Unsupported theme file version \(version). This version of Neon Ink supports schema version \(ThemeJSONCodec.currentSchemaVersion)."
+        case .missingField(let field):
+            return "Theme file is missing required field '\(field)'."
+        case .invalidName(let detail):
+            return "Invalid theme name: \(detail)"
+        case .invalidAppearance(let value):
+            return "Invalid appearance '\(value)'. Expected \"light\" or \"dark\"."
+        case .unknownBasePalette(let palette):
+            return "Unknown base palette '\(palette)'."
+        case .invalidColorValue(let role, let value):
+            return "Invalid hex color '\(value)' for role '\(role)'. Expected #RGB, #RRGGBB, or #RRGGBBAA."
+        case .unknownColorRole(let role):
+            return "Unknown color role '\(role)'."
+        case .unsafeContentDetected(let detail):
+            return "Theme file rejected for security: \(detail)"
+        case .payloadTooLarge:
+            return "Theme file exceeds the maximum allowed size of 64 KiB."
+        }
+    }
+}
+
+// MARK: - ThemeImportPreview
+
+public struct ThemeImportPreview: Equatable, Sendable {
+    public let theme: ThemeDefinition
+    public let resolvedColors: ThemePaletteColors
+    public let contrastReport: ThemeContrastReport
+    public let hasDuplicateName: Bool
+    public let suggestedName: String
+
+    public init(
+        theme: ThemeDefinition,
+        resolvedColors: ThemePaletteColors,
+        contrastReport: ThemeContrastReport,
+        hasDuplicateName: Bool,
+        suggestedName: String
+    ) {
+        self.theme = theme
+        self.resolvedColors = resolvedColors
+        self.contrastReport = contrastReport
+        self.hasDuplicateName = hasDuplicateName
+        self.suggestedName = suggestedName
+    }
+}
+
+// MARK: - ThemeJSONCodec
+
+public enum ThemeJSONCodec {
+    public static let currentSchemaVersion = 1
+    public static let maxPayloadBytes = 64 * 1024
+
+    private static let allowedTopLevelKeys: Set<String> = [
+        "schemaVersion",
+        "name",
+        "appearance",
+        "basePalette",
+        "colors"
+    ]
+
+    private static let unsafeSubstrings: [String] = [
+        "<script",
+        "</script",
+        "javascript:",
+        "vbscript:",
+        "http://",
+        "https://",
+        "file://",
+        "data:",
+        "../",
+        "..\\",
+        "/users/",
+        "~/"
+    ]
+
+    public static func exportJSON(theme: ThemeDefinition) throws -> Data {
+        let basePaletteID = ThemeCatalog.builtInTheme(id: theme.basePaletteID)?.id
+            ?? ThemeCatalog.defaultThemeID(for: theme.appearance)
+
+        var encodedColors: [String: String] = [:]
+        for (role, color) in theme.overrides {
+            encodedColors[role.rawValue] = color.hex
+        }
+
+        let payload = ThemeExportPayload(
+            schemaVersion: currentSchemaVersion,
+            name: theme.name,
+            appearance: theme.appearance,
+            basePalette: basePaletteID,
+            colors: encodedColors
+        )
+
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return try encoder.encode(payload)
+    }
+
+    public static func validateAndPreview(
+        data: Data,
+        existingCustomThemes: [ThemeDefinition]
+    ) -> Result<ThemeImportPreview, ThemeImportError> {
+        guard data.count <= maxPayloadBytes else {
+            return .failure(.payloadTooLarge)
+        }
+        guard !data.isEmpty else {
+            return .failure(.invalidJSON("The theme file is empty."))
+        }
+
+        let parsedObject: Any
+        do {
+            parsedObject = try JSONSerialization.jsonObject(with: data, options: [])
+        } catch {
+            return .failure(.invalidJSON(error.localizedDescription))
+        }
+
+        guard let root = parsedObject as? [String: Any] else {
+            return .failure(.invalidJSON("Theme JSON must be an object at the top level."))
+        }
+
+        // Scan the entire parsed tree for unsafe string patterns before trusting any field.
+        if let unsafeDetail = findUnsafeContent(in: root) {
+            return .failure(.unsafeContentDetected(unsafeDetail))
+        }
+
+        // Validate schemaVersion first so future schema versions report unsupportedSchemaVersion clearly.
+        guard let rawSchemaVersion = root["schemaVersion"] else {
+            return .failure(.missingField("schemaVersion"))
+        }
+        guard let schemaVersion = exactInteger(from: rawSchemaVersion) else {
+            return .failure(.invalidJSON("'schemaVersion' must be an integer."))
+        }
+        guard schemaVersion == currentSchemaVersion else {
+            return .failure(.unsupportedSchemaVersion(schemaVersion))
+        }
+
+        // Enforce strict allow-list of top-level keys for schema v1.
+        for key in root.keys.sorted() where !allowedTopLevelKeys.contains(key) {
+            return .failure(
+                .unsafeContentDetected("Unexpected or disallowed top-level key '\(key)'.")
+            )
+        }
+
+        // Validate name.
+        guard let rawName = root["name"] else {
+            return .failure(.missingField("name"))
+        }
+        guard let nameString = rawName as? String else {
+            return .failure(.invalidName("Theme name must be a string."))
+        }
+        let trimmedName = nameString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty else {
+            return .failure(.invalidName("Theme name cannot be empty."))
+        }
+        guard trimmedName.count <= 80 else {
+            return .failure(.invalidName("Theme name must be 80 characters or fewer."))
+        }
+        if trimmedName.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) {
+            return .failure(.invalidName("Theme name cannot contain control characters."))
+        }
+
+        // Validate appearance.
+        guard let rawAppearance = root["appearance"] else {
+            return .failure(.missingField("appearance"))
+        }
+        guard let appearanceString = rawAppearance as? String else {
+            return .failure(.invalidAppearance("\(rawAppearance)"))
+        }
+        guard let appearance = ThemeAppearance(rawValue: appearanceString) else {
+            return .failure(.invalidAppearance(appearanceString))
+        }
+
+        // Validate basePalette.
+        guard let rawBasePalette = root["basePalette"] else {
+            return .failure(.missingField("basePalette"))
+        }
+        guard let basePaletteID = rawBasePalette as? String else {
+            return .failure(.unknownBasePalette("\(rawBasePalette)"))
+        }
+        guard ThemeCatalog.builtInTheme(id: basePaletteID) != nil else {
+            return .failure(.unknownBasePalette(basePaletteID))
+        }
+
+        // Validate colors dictionary (named color overrides).
+        guard let rawColors = root["colors"] else {
+            return .failure(.missingField("colors"))
+        }
+        guard let colorsDict = rawColors as? [String: Any] else {
+            return .failure(.invalidJSON("'colors' must be an object mapping color roles to hex color strings."))
+        }
+
+        var overrides: [ThemeColorRole: HexColor] = [:]
+        for key in colorsDict.keys.sorted() {
+            guard let role = ThemeColorRole(rawValue: key) else {
+                return .failure(.unknownColorRole(key))
+            }
+            guard let valueString = colorsDict[key] as? String else {
+                return .failure(.invalidColorValue(role: key, value: "\(colorsDict[key] ?? "null")"))
+            }
+            guard let hexColor = HexColor(valueString) else {
+                return .failure(.invalidColorValue(role: key, value: valueString))
+            }
+            overrides[role] = hexColor
+        }
+
+        let existingNames = ThemeCatalog.builtInThemes.map(\.name) + existingCustomThemes.map(\.name)
+        let normalizedExisting = Set(
+            existingNames.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+        )
+        let hasDuplicateName = normalizedExisting.contains(trimmedName.lowercased())
+        let suggestedName = hasDuplicateName
+            ? ThemeCatalog.uniqueCustomName(basedOn: trimmedName, existingNames: existingNames)
+            : trimmedName
+
+        let importedTheme = ThemeDefinition(
+            id: "custom-\(UUID().uuidString.lowercased())",
+            name: trimmedName,
+            appearance: appearance,
+            group: .custom,
+            basePaletteID: basePaletteID,
+            overrides: overrides
+        )
+
+        let resolvedColors = ThemeCatalog.resolveColors(for: importedTheme)
+        let contrastReport = resolvedColors.contrastReport()
+
+        return .success(
+            ThemeImportPreview(
+                theme: importedTheme,
+                resolvedColors: resolvedColors,
+                contrastReport: contrastReport,
+                hasDuplicateName: hasDuplicateName,
+                suggestedName: suggestedName
+            )
+        )
+    }
+
+    // MARK: - Security & Type Helpers
+
+    private static func exactInteger(from value: Any) -> Int? {
+        guard let number = value as? NSNumber else {
+            return nil
+        }
+        if CFGetTypeID(number) == CFBooleanGetTypeID() {
+            return nil
+        }
+        let doubleValue = number.doubleValue
+        guard doubleValue.isFinite, floor(doubleValue) == doubleValue else {
+            return nil
+        }
+        guard doubleValue >= Double(Int.min), doubleValue <= Double(Int.max) else {
+            return nil
+        }
+        return number.intValue
+    }
+
+    private static func findUnsafeContent(in value: Any) -> String? {
+        if let string = value as? String {
+            return unsafePatternMatch(in: string)
+        }
+        if let dict = value as? [String: Any] {
+            for key in dict.keys.sorted() {
+                if let keyMatch = unsafePatternMatch(in: key) {
+                    return keyMatch
+                }
+                if let valueMatch = findUnsafeContent(in: dict[key] as Any) {
+                    return valueMatch
+                }
+            }
+            return nil
+        }
+        if let array = value as? [Any] {
+            for element in array {
+                if let match = findUnsafeContent(in: element) {
+                    return match
+                }
+            }
+            return nil
+        }
+        return nil
+    }
+
+    private static func unsafePatternMatch(in string: String) -> String? {
+        let lowered = string.lowercased()
+        for pattern in unsafeSubstrings {
+            if lowered.contains(pattern) {
+                return "Disallowed pattern '\(pattern)' found in theme data."
+            }
+        }
+        return nil
+    }
+}
