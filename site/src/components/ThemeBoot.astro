@@ -1,0 +1,33 @@
+---
+/**
+ * Applies the visitor's appearance before first paint, on every page.
+ *
+ * - `data-theme` (light | dark) follows Starlight's `starlight-theme` setting,
+ *   falling back to the system appearance.
+ * - `data-light` / `data-dark` hold the visitor's theme pick for each
+ *   appearance, like the light and dark rows in the app's Appearance settings.
+ *
+ * src/styles/generated/palettes.css turns those attributes into colors.
+ */
+import catalog from '../data/generated/themes.json';
+
+const ids = {
+	light: catalog.themes.filter((t) => t.appearance === 'light').map((t) => t.id),
+	dark: catalog.themes.filter((t) => t.appearance === 'dark').map((t) => t.id),
+};
+
+const script = `(() => {
+	const ids = ${JSON.stringify(ids)};
+	const read = (key) => { try { return localStorage.getItem(key); } catch { return null; } };
+	const root = document.documentElement;
+	const mode = read('starlight-theme');
+	root.dataset.theme = mode === 'light' || mode === 'dark' ? mode
+		: matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+	for (const appearance of ['light', 'dark']) {
+		const pick = read('neonink-' + appearance);
+		if (pick && ids[appearance].includes(pick)) root.dataset[appearance] = pick;
+	}
+})();`;
+---
+
+<script is:inline set:html={script} />

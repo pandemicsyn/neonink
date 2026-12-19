@@ -1,0 +1,46 @@
+# neonink.app
+
+The Neon Ink landing page and product docs, built with [Astro](https://astro.build) and [Starlight](https://starlight.astro.build) and served from a Cloudflare Worker with static assets.
+
+## Where the content comes from
+
+The landing page lives in `src/pages/index.astro`. Every other page is generated from the repository on each `dev` and `build` by `integrations/repo-docs.mjs`:
+
+| Site page | Source |
+| --- | --- |
+| `/overview/` | `README.md` |
+| `/roadmap/` | `ROADMAP.md` |
+| `/features/`, `/themes/`, `/architecture/`, `/research/` | `docs/*.md` |
+| `/research/reader-study` | `docs/reader-study.html` |
+
+Edit the originals, not the generated copies (they are gitignored). Repo-relative links are rewritten to site routes, and anything not published links to GitHub. Milestone progress on the landing page is counted from the checkboxes in `ROADMAP.md`.
+
+The homepage pairs the Milestone 1 trailer (`public/neon-ink.mp4`) with its Iceland field journal artwork (`src/assets/aurora.png`). The reader previews in `public/readers/<theme-id>.webp` are 1920 × 1239 captures of the same journal in each app theme. Keep the window size and pane positions consistent when updating them because the mobile layout crops to the reading pane. The Appearance screenshot comes from the Milestone 1 pull request.
+
+## Themes
+
+The site offers the same eight themes the Mac app ships. At build time the integration reads names, descriptions and colors from `Sources/NeonInkCore/ThemeCatalog.swift` and writes:
+
+- `src/styles/generated/palettes.css`: one rule per theme, with every palette color as a `--ni-*` custom property
+- `src/data/generated/themes.json`: the same data for the theme picker and the landing page gallery
+
+The build fails if it cannot read the catalog, so a renamed field never ships stale colors. Change a palette in Swift and the site follows on its next build.
+
+Like Settings → Appearance in the app, visitors choose System, Light or Dark and pick one theme for each appearance, from the header picker (`src/components/ThemePicker.astro`) or the gallery on the landing page. `src/styles/theme.css` maps the palette onto Starlight, so the docs follow the same choice. The site opens in Daybreak and Neon (`SITE_DEFAULTS` in `integrations/repo-docs.mjs`).
+
+## Commands
+
+Run from `site/`:
+
+| Command | Action |
+| --- | --- |
+| `pnpm install` | Install dependencies |
+| `pnpm dev` | Start the dev server at `localhost:4321`. Repo docs resync on save. |
+| `pnpm build` | Build the static site to `dist/` |
+| `pnpm preview` | Serve the built site locally |
+| `pnpm run deploy:dry-run` | Build and check the Worker without uploading |
+| `pnpm run deploy` | Build and deploy to Cloudflare (`pnpm deploy` is a pnpm built-in, so include `run`) |
+
+## Deployment
+
+`cloudflare.config.ts` defines an assets-only Worker named `neonink-site` with no server code. `cf deploy ./dist` uploads the prerendered pages, serves Starlight's `404.html` for unknown paths, and attaches the `neonink.app` custom domain. The domain's zone must be in the same Cloudflare account. Sign in once with `pnpm exec cf auth login`, or set `CLOUDFLARE_API_TOKEN` in CI.

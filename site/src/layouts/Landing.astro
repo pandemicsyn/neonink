@@ -1,0 +1,38 @@
+---
+/**
+ * Shell for the landing page, which sits outside Starlight's docs layout but
+ * shares its theme storage, palettes and fonts.
+ */
+import ThemeBoot from '../components/ThemeBoot.astro';
+import '../styles/theme.css';
+
+interface Props {
+	title: string;
+	description: string;
+}
+
+const { title, description } = Astro.props;
+const canonical = new URL(Astro.url.pathname, Astro.site);
+---
+
+<!doctype html>
+<html lang="en" data-theme="dark">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<title>{title}</title>
+		<meta name="description" content={description} />
+		<link rel="canonical" href={canonical} />
+		<link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+		<link rel="sitemap" href="/sitemap-index.xml" />
+		<meta property="og:type" content="website" />
+		<meta property="og:title" content={title} />
+		<meta property="og:description" content={description} />
+		<meta property="og:url" content={canonical} />
+		<meta name="theme-color" content="#0B0A10" />
+		<ThemeBoot />
+	</head>
+	<body>
+		<slot />
+	</body>
+</html>
