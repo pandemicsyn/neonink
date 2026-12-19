@@ -80,7 +80,7 @@ Embedded HTML follows the same trust rules as a standalone report. A library lin
 
 ## Agent tools
 
-Run the MCP server independently of the Mac app. Each library starts with agent access off. Allow explicit read-only or read/write access. These tool names are examples for interface design.
+Enable the [embedded MCP server](mcp.md) in Neon Ink and choose read-only or read/write access per library. Closing the reader window leaves the app in the menu bar. Pause access there or quit to disconnect. The table includes ideas beyond the current tool set.
 
 | Task | Candidate tools |
 | --- | --- |
@@ -104,7 +104,6 @@ Explore Finder Quick Look, a Share extension, Spotlight, Apple Shortcuts, Servic
 neonink open ./plan.md --heading "Implementation"
 neonink review ./comparison.html
 neonink search "authentication migration"
-neonink serve --mcp
 ```
 
 ## Priorities

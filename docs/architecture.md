@@ -1,6 +1,6 @@
 # Proposed architecture
 
-Neon Ink opens multiple directories in place. Each directory is a library. A person can edit the same Markdown file in another editor, an agent can update it through MCP, and the Mac app can be closed during either operation. The files on disk remain authoritative.
+Neon Ink opens multiple directories in place. Each directory is a library. External editors can update files at any time. Agents using MCP can work while the reader window is closed as long as Neon Ink is running and access is enabled. The files on disk remain authoritative.
 
 ## Components
 
@@ -8,11 +8,17 @@ Neon Ink opens multiple directories in place. Each directory is a library. A per
 |---|---|
 | Mac app | SwiftUI library navigation, AppKit reader, TextKit 2 source editor and review UI |
 | Shared Swift package | Root permissions, relative paths, file revisions, Markdown structure, search and writes |
-| Local MCP server | A standalone stdio executable exposing scoped operations from the shared package |
+| Local MCP server | An opt-in Streamable HTTP endpoint in the Mac app, sharing its access store and review queue |
 | Local SQLite index | Rebuildable titles, headings, text search, outgoing links and backlinks |
 | Preview services | Mermaid snapshots through WebKit, HTML previews in a separate web view and STL rendering through Model I/O and Metal |
 
-Start the prototype on macOS 26, the platform used for the [reader experiments](research.md). Keep the shared package independent of the UI so an MCP client can launch the server without launching the app.
+## Server lifecycle
+
+The app owns one server across all reader windows. The server is off by default. When enabled it stays available in the menu bar after the last window closes. Pause, token changes and Quit close open HTTP and subscription streams. Launch at login is a separate choice for an installed app.
+
+SwiftNIO listens only on IPv4 loopback. Requests pass through host, origin and bearer-token checks before the [Swift MCP SDK](https://github.com/modelcontextprotocol/swift-sdk) handles the stateless `2026-07-28` protocol. Each POST supplies its own protocol metadata. A `subscriptions/listen` POST can stay open to receive server-sent events about changes to `neonink://libraries`. Grant changes affect the next read. Only shared catalog changes wake subscribers. A pending write rechecks the endpoint lifetime when it takes the document lock and before the atomic rename. The review queue rechecks that lifetime and the current grant after acquiring its lock.
+
+The app and tools use the same grant store and review queue. MCP reads use the live filesystem within each authorized root. The reader maintains a separate rebuildable search index. A review request wakes the app in process and is also saved outside the library so an interrupted scan can resume on relaunch. See the [setup and transport guide](mcp.md).
 
 ## Library boundaries
 
@@ -40,7 +46,7 @@ Keep layout metrics separate from palette values. Reuse parsed content on color 
 
 ## An agent updates a section
 
-The proposed MCP interface starts with search, outline, read section and backlinks. An outline returns section identifiers scoped to the document revision. Reads return the current revision and enough context to distinguish repeated headings.
+The MCP interface exposes search, outlines, section reads and backlinks. An outline returns section identifiers scoped to the document revision. Reads return the current revision and enough context to distinguish repeated headings.
 
 For a write, the agent supplies the expected revision and a replacement range identified by section. The shared package checks that the target remains inside a writable root, rereads the file and prepares a diff. Preserve all bytes outside the selected range. Coordinate cooperating writers, recheck the revision before replacing the file atomically and return the resulting revision. On conflict, return a fresh revision and require a new read. Atomic replacement alone cannot prevent a race with an uncoordinated external writer.
 
@@ -62,4 +68,4 @@ Show the report in the isolated preview. An agent’s review request grants no p
 - **HTML** — Start with scripts and remote requests disabled. Allow an explicit trusted mode in a separate nonpersistent WKWebView. Restrict local assets, navigation and network access. Expose no native filesystem or MCP bridge to page scripts.
 - **STL** — Support standalone files and relative links in Markdown. Generate thumbnails asynchronously using a shared Metal pipeline. Open a live viewer on demand. Ask for scale before presenting physical dimensions because STL has no unit metadata.
 
-Store generated previews outside the library with bounded memory and disk usage. When the app is closed, the server can still work with files. The reader reconciles missed changes on the next launch without requiring a background rendering daemon.
+Store generated previews outside the library with bounded memory and disk usage. The reader reconciles external changes on the next launch. No renderer or MCP server runs after Quit.

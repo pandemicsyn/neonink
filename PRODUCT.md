@@ -34,6 +34,12 @@ This is the **planned v1 workflow**. It should work with whichever agent you cho
 
 Opening a file, resolving a comment and approving a revision are three different decisions. Only the reviewer can give approval.
 
+## When an agent is working
+
+You decide when Neon Ink is available to agents. The server starts off, and adding a folder keeps it private. Turn on agent access and choose what to share. Give a research agent read access to a reference library or let it revise a specific project.
+
+Close the reader window and leave Neon Ink in the menu bar while the agent works. You can check what came in, reopen the inbox or pause access there. Quitting the app ends the connection. An agent with its own filesystem tools can still edit files independently.
+
 ## Product principles
 
 1. **Reading is sacred.** Keep text selectable and navigation responsive. When a diagram takes time to render, let the reader keep reading without losing their place.

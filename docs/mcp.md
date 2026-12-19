@@ -1,76 +1,70 @@
-# Local MCP server (`neonink-mcp`)
+# Connect an agent to Neon Ink
 
-Neon Ink includes a standalone local Model Context Protocol (MCP) server over stdio so an AI agent can read and maintain Markdown documents and standalone HTML reports in libraries you explicitly share—without launching the Mac app.
+You can close the reader window while an agent updates a plan or sends a report for review. Neon Ink stays in the menu bar while the MCP server is enabled. **Quit Neon Ink** closes the local endpoint and disconnects agents.
 
-## Share a library
+## Set up access
 
-1. In the Neon Ink sidebar, right-click a library and choose **Agent Access → Agent Access Settings…**.
-2. Choose **Read Only** for research or **Read & Write** for edits and review requests. Check the folder and exclusions, then choose **Save Access**.
-3. Point your MCP client at the executable using the [configuration below](#example-mcp-client-configuration). For a development build, use the absolute path to `.build/debug/neonink-mcp`.
-4. Ask the agent to list shared libraries. Confirm that it sees only the folders you intended to share.
+1. Open **Settings → Agents** in Neon Ink and turn on the MCP server. The default endpoint is `http://127.0.0.1:7483/mcp`. If the port is busy, choose an available port from 1024 to 65535 and copy the new URL.
+2. Choose **Copy Token**. Supply the value to the process running your agent as `NEON_INK_MCP_TOKEN`. Treat the token as a password. Keep it out of documents, shell history and version control.
+3. Copy the configuration from **Client Setup** or configure the endpoint with an `Authorization: Bearer <token>` header. Use a client that supports [MCP 2026-07-28 over Streamable HTTP](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http). This is the only protocol revision Neon Ink serves.
+4. In the sidebar, right-click a library and choose **Agent Access**. Select **Read Only** for research or **Read & Write** for edits and review requests. Check your exclusions before granting access.
+5. Ask your agent to list the shared libraries. Verify the result before giving it a writing task.
 
-To revoke access, choose **Agent Access → Off**. These settings apply to clients using this server. They do not restrict other tools that can access files directly.
+The server and every library start **Off**. Turning on the server alone shares nothing. All callers with the token have the same grants. These controls apply to operations through Neon Ink. Other tools with filesystem access can still read or edit files directly.
 
-## Try a review with the app closed
+## Try a review
 
-Use a scratch library with a Markdown plan. Ask the agent to find a heading with `get_outline`, read the section, and preview a change with `update_section`. The replacement includes the heading. After you check the diff, have the agent repeat the call with `preview: false` and the same expected revision. If the file has changed, read it again and prepare a fresh preview.
+Use a scratch library with a Markdown plan. Ask your agent to find the rollout heading, read its section and preview a change. Review the diff before asking the agent to save it. A section replacement includes the heading. If the file changes in the meantime, read the new revision and prepare a fresh preview.
 
-Ask the agent to call `request_review` with the saved revision. Open Neon Ink and look in **Review Inbox**. The same workflow works for a standalone HTML report, using `replace_report` to update the whole file. Comments, private notes and revision approvals are planned for [Milestone 4](../ROADMAP.md).
+Ask the agent to call `request_review` with the saved revision. Open **Review Inbox** from the menu bar. The same workflow works for a standalone HTML report. Change it with `replace_report`, then request review of the new revision. The preview keeps scripts disabled. Comments, private notes and approval are planned for [Milestone 4](../ROADMAP.md).
 
-## Security and library boundaries
+## Control or stop access
 
-- **Per-call authorization and live revocation.** Every tool call reloads persisted grants from `<stateDir>/MCP/access.json`, verifies the library's live on-disk directory identity, and re-authorizes immediately before returning sensitive results or committing writes. Revoking or downgrading a library's grant takes effect immediately without restarting `neonink-mcp`.
-- **No grants by default.** Opening a folder in Neon Ink never shares it with MCP. Every library starts with MCP access off and requires an explicit `read_only` or `read_write` grant.
-- **No leakage of private libraries.** Unshared libraries, local root paths, and filesystem metadata are never returned in tool results or error messages. Requests targeting an unshared or unknown `library_id` receive the same sanitized `access_denied` error.
-- **Read/write required for mutations.** Creating documents, updating sections, replacing HTML reports, and submitting review requests all require a `read_write` grant.
-- **Markdown and standalone HTML only.** Paths outside supported Markdown (`.md`, `.markdown`, `.mdown`, `.mkd`) and HTML (`.html`, `.htm`) extensions are rejected.
-- **Preview by default on writes.** `create_document`, `update_section`, and `replace_report` default to `preview: true` and return a diff without touching disk. Agents must pass `preview: false` explicitly to commit.
-- **Revision-checked edits and review requests.** `update_section`, `replace_report`, and `request_review` require `expected_revision` (the lowercase 64-character SHA-256 hex digest of the current file bytes). Stale writes return a `conflict` error with the fresh `current_revision` so the agent must reread before trying again.
-- **No M4 comments or approvals yet.** Comment threads, private notes, and human revision approvals belong to Milestone 4 and are not exposed here.
-- **App-independent execution.** `neonink-mcp` links only `NeonInkCore` and derives its state outside user libraries from the app's `state.json` location (`~/Library/Application Support/NeonInk/state.json` by default). Running it never launches `Neon Ink.app`.
+- **Close the reader** to keep working in the background. **Pause MCP Server** stops the listener until you resume or relaunch. Turn the server off to keep it off across launches.
+- **Turn off a library** to remove it from the shared catalog. Removing or reconnecting a library also clears its grant. A folder whose identity changes needs a new grant.
+- **Rotate…** to replace the server credential. Update every authorized client. **Revoke…** deletes the credential and disables the server. The app stores the credential in the macOS Keychain. The copy action uses a local clipboard and clears the token after one minute if it is still there.
+- **Launch at Login** is optional in the installed app. Check System Settings if macOS requires approval.
+- **Activity** shows recent requests and active subscriptions in this app session. The result distinguishes a preview from a saved edit, a new review request from a duplicate, and a tool error from a successful HTTP exchange. Client names are self-reported. The log keeps up to 100 entries in memory and omits arguments, file contents and tokens.
 
-## Running `neonink-mcp`
+## HTTP and notifications
 
-In packaged macOS releases, `neonink-mcp` is bundled and signed inside the app:
+Neon Ink serves one endpoint on IPv4 loopback. It checks the host, origin and bearer token. Each POST contains one JSON-RPC request with protocol metadata. It can return a JSON response or a request-scoped server-sent event stream. No session bootstrap or separate executable is needed.
 
-```text
-/Applications/Neon Ink.app/Contents/MacOS/neonink-mcp
-```
-
-During local development:
+To verify the endpoint directly, run the following in a shell where the token is already available. Adjust the port if you changed it.
 
 ```sh
-swift build --product neonink-mcp
-.build/debug/neonink-mcp --version
+printf 'Authorization: Bearer %s\n' "$NEON_INK_MCP_TOKEN" | \
+  curl --fail-with-body --silent --show-error --noproxy '*' http://127.0.0.1:7483/mcp \
+    --header @- \
+    --header 'Content-Type: application/json' \
+    --header 'Accept: application/json, text/event-stream' \
+    --header 'MCP-Protocol-Version: 2026-07-28' \
+    --header 'Mcp-Method: server/discover' \
+    --data '{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}'
 ```
 
-### Command-line options
+Use `Mcp-Method` to match the JSON-RPC method. For `tools/call`, set `Mcp-Name` to the tool name. For `resources/read`, use the resource URI. Keep the protocol version in the header and body identical.
 
-| Option | Purpose |
-| --- | --- |
-| `--state-url <path>` | Override the `state.json` path used to derive MCP grant and review storage outside user libraries. |
-| `-v`, `--version` | Print the server name and version and exit. |
-| `-h`, `--help` | Print usage information and exit. |
-
-### Example MCP client configuration
+The `neonink://libraries` resource lists the currently shared libraries. Subscribe by sending a `subscriptions/listen` POST with the following body and matching headers.
 
 ```json
 {
-  "mcpServers": {
-    "neonink": {
-      "command": "/Applications/Neon Ink.app/Contents/MacOS/neonink-mcp"
-    }
+  "jsonrpc": "2.0",
+  "id": 2,
+  "method": "subscriptions/listen",
+  "params": {
+    "_meta": {
+      "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+      "io.modelcontextprotocol/clientCapabilities": {}
+    },
+    "notifications": { "resourceSubscriptions": ["neonink://libraries"] }
   }
 }
 ```
 
-## Transport, framing, and input bounds
+After `notifications/subscriptions/acknowledged`, keep the stream open. On `notifications/resources/updated`, read the catalog again. Closing the stream cancels that subscription. Reconnect and read the current catalog after a restart. This feed covers library sharing changes. Document comments and approval events are outside M3.
 
-- **Protocol:** JSON-RPC 2.0 over newline-delimited stdio (`\n` framed; `\r\n` tolerated on input). Supported MCP protocol revisions: `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`. Versioned response fields are gated to the negotiated revision (`tools[].annotations` for `2025-03-26+`; `serverInfo.title` and `structuredContent` for `2025-06-18+`; omitted on `2024-11-05`).
-- **Stdout protection:** At startup, `neonink-mcp` duplicates `stdout` onto a private descriptor reserved solely for JSON-RPC frames and redirects `STDOUT_FILENO` to `STDERR_FILENO`. All diagnostic logs go to `stderr`, preventing accidental log output from corrupting the protocol stream.
-- **Lifecycle:** Clients must complete `initialize` before calling `tools/list` or `tools/call` (pre-initialization tool requests return JSON-RPC `-32002`). `ping` is accepted at any time. Notifications (`notifications/initialized`, `notifications/cancelled`) produce no response.
-- **Optional `null` handling:** Optional protocol fields (`params` on requests/notifications without required params, `tools/list` `cursor`, `tools/call` `arguments`, `_meta`) and optional tool arguments treat explicit JSON `null` as omitted. On write tools, `preview: null` falls back to the safe `preview: true` default and never commits. Required fields and JSON-RPC request `id` still reject `null`.
-- **Input bounds:** Messages are read incrementally with a hard per-message byte cap (4 MiB by default; oversized lines are discarded without unbounded buffering). JSON nesting depth (32), pagination limits, and UTF-8 byte caps—content (2 MiB / 2,097,152 UTF-8 bytes), path and `path_prefix` (1024 UTF-8 bytes), query (512 UTF-8 bytes), and section ID (512 UTF-8 bytes)—are enforced before dispatch. Because JSON Schema `maxLength` counts Unicode code points rather than UTF-8 bytes, tool schemas state these UTF-8 byte caps in property descriptions instead of setting `maxLength` (except `expected_revision`, which is a fixed 64-character ASCII hex string).
+The HTTP request limit is 4 MiB. Tool input limits include 2 MiB of UTF-8 content, 1,024 bytes for a path or path prefix, and 512 bytes each for a query or section ID. Each write defaults to preview. A real edit must explicitly set `preview` to `false`.
 
 ## Tools
 
@@ -97,9 +91,9 @@ All wire names and fields use `snake_case`. `library_id` is a UUID string, `path
 | `replace_report` | `library_id`, `path`, `expected_revision`, `content` | `preview` (default `true`) | HTML only (`.html`, `.htm`). Replaces the complete file atomically. |
 | `request_review` | `library_id`, `path`, `expected_revision` | — | Markdown or HTML. Verifies current bytes and enqueues a deduplicated pending review request (`created: true` or `false`). |
 
-Tool annotations (`2025-03-26+`) set `destructiveHint: true` on `update_section` and `replace_report` because committing with `preview: false` overwrites existing file content, and `destructiveHint: false` on additive `create_document`, `request_review`, and all read-only tools.
+Tool annotations set `destructiveHint: true` on `update_section` and `replace_report` because committing with `preview: false` overwrites existing file content, and `destructiveHint: false` on additive `create_document`, `request_review`, and all read-only tools.
 
-Write tools return:
+A preview includes a diff and both revisions.
 
 ```json
 {
@@ -117,8 +111,9 @@ Write tools return:
 
 ## Errors
 
-- **Protocol and RPC errors** return standard JSON-RPC 2.0 error responses (`-32700` Parse error, `-32600` Invalid Request, `-32601` Method not found, `-32602` Invalid params for malformed RPC envelopes/params, unsupported cursors, unknown tool names, or non-object `arguments`, `-32002` Server not initialized).
-- **Tool input validation and execution errors** for known tools return an MCP `CallToolResult` with `"isError": true` and a structured JSON payload so agents can inspect the error code and self-correct:
+Check the endpoint and port if the connection fails. If authentication fails, check the bearer header and replace any stale token. The protocol version and request metadata must match the current specification.
+
+A failed tool call includes `isError: true` and a structured error. A conflict includes the current revision so the agent can reread the file.
 
 ```json
 {
@@ -130,6 +125,6 @@ Write tools return:
 }
 ```
 
-Defined error codes: `invalid_arguments`, `access_denied`, `write_access_required`, `not_found`, `conflict`, `unsupported_format`, `invalid_path`, `payload_too_large`, `service_unavailable`, and `internal_error`. Unexpected internal exceptions are logged only to `stderr` and returned as a sanitized `internal_error`.
+Tool errors include `invalid_arguments`, `access_denied`, `write_access_required`, `not_found`, `conflict`, `unsupported_format`, `invalid_path`, `payload_too_large`, `service_unavailable`, and `internal_error`. Unexpected errors use a generic message.
 
 See the [architecture](architecture.md) for how reads, atomic writes, and durable review requests fit alongside the Mac reader, and the [roadmap](../ROADMAP.md) for upcoming review features.

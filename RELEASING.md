@@ -1,6 +1,6 @@
 # Neon Ink macOS betas
 
-Use a Mac with macOS 26+, Swift 6.2, Python 3.9+ and Xcode command line tools.
+Use a Mac with macOS 26+, Swift 6.2.3 or later, Python 3.9+ and Xcode command line tools.
 Build on the architecture you want to distribute. Each DMG contains one architecture.
 
 ## Local build
