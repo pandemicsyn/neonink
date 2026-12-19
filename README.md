@@ -4,7 +4,7 @@
 
 A native Markdown workspace for your Mac. Beautiful to read, effortless to navigate, and built for working alongside AI agents.
 
-**Available today** — Build the native reader from source on macOS 26 or later with Swift 6.2 using `swift run NeonInk`. You can read Markdown and preview HTML reports with scripts disabled. The review inbox tracks new and changed files. Editing, annotations and MCP access are planned.
+**Available today** — Build the native reader from source on macOS 26 or later with Swift 6.2 using `swift run NeonInk`. You can read Markdown and preview HTML reports with scripts disabled. The review inbox tracks new and changed files. You can share individual libraries with an agent through the [local MCP server](docs/mcp.md). In-app editing, annotations and revision approval are planned.
 
 [neonink.app](https://neonink.app) · [Product vision](PRODUCT.md) · [Roadmap](ROADMAP.md)
 
@@ -13,8 +13,6 @@ A native Markdown workspace for your Mac. Beautiful to read, effortless to navig
 Your agent sends a Markdown migration plan and an HTML benchmark report to your review inbox. Halfway through the plan, you highlight a paragraph and ask, “How do we roll back if the migration fails?”
 
 Share that comment with the agent. When it revises the plan, see exactly what changed, check the rollback steps and approve that version. Your private notes stay private.
-
-The plan is to support agents through the Model Context Protocol (MCP). You’ll choose which libraries they can read or update. The files will stay in your project folder.
 
 ## Start with your own notes today
 
@@ -26,6 +24,14 @@ Choose **Add Library** and pick a folder. Add a personal notebook, an entire Git
 - **Make it yours.** Pair light and dark themes, customize a palette and keep your preferred type and reading width.
 
 No agent setup is required.
+
+## Connect an agent
+
+Every library starts with agent access **Off**. In the sidebar, right-click a library and choose **Agent Access**. Choose **Read Only** for search, outlines, section reads and backlinks. Choose **Read & Write** to let agents create documents, revise Markdown sections, replace HTML reports and request review.
+
+Point your MCP client at the [local server](docs/mcp.md). It works while Neon Ink is closed. Try asking your agent to find the rollout section of a plan and preview a change. Writes default to a preview. If the file changes before the agent commits its edit, the agent needs to read the new revision first.
+
+These settings apply to all clients using the same Neon Ink server state. They govern access through Neon Ink. An agent with separate filesystem access can still use its own tools.
 
 ## Explore the project
 
