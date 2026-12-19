@@ -1,0 +1,607 @@
+import AppKit
+import Foundation
+import MarkdownKit
+import NeonInkCore
+import XCTest
+
+final class ReadingAnchorRemapperTests: XCTestCase {
+    // MARK: - Helpers
+
+    private func makeTempDirectory(prefix: String = "NeonInkAnchorRemapTests") throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private func renderMarkdown(
+        _ markdown: String,
+        in root: URL,
+        fileName: String = "Plan.md"
+    ) async throws -> RenderedMarkdownDocument {
+        let fileURL = root.appendingPathComponent(fileName)
+        try Data(markdown.utf8).write(to: fileURL, options: .atomic)
+        let library = LibraryRecord(displayName: "SyntheticLib", rootPath: root.path)
+        let docID = DocumentID(libraryID: library.id, relativePath: fileName)
+        let loaded = try DocumentLoader.load(documentID: docID, in: library)
+        let ast = try XCTUnwrap(loaded.parsedDocument)
+        let snapshot = AppearancePreferences.default.snapshot(for: .light)
+        return await MarkdownDocumentRenderer.render(
+            document: ast,
+            outline: loaded.outline,
+            snapshot: snapshot,
+            contentWidth: 720
+        )
+    }
+
+    private func assertValidUTF16Boundary(_ offset: Int, in text: String, file: StaticString = #filePath, line: UInt = #line) {
+        let ns = text as NSString
+        if ns.length == 0 {
+            XCTAssertEqual(offset, 0, file: file, line: line)
+            return
+        }
+        XCTAssertGreaterThanOrEqual(offset, 0, file: file, line: line)
+        XCTAssertLessThan(offset, ns.length, file: file, line: line)
+        let composed = ns.rangeOfComposedCharacterSequence(at: offset)
+        XCTAssertEqual(
+            composed.location,
+            offset,
+            "UTF-16 offset \(offset) split a composed character sequence starting at \(composed.location).",
+            file: file,
+            line: line
+        )
+    }
+
+    // MARK: - M2 Core Scenario: Insert Section Above Current Paragraph
+
+    func testInsertSectionAboveCurrentParagraphRenderedMarkdown() async throws {
+        let root = try makeTempDirectory(prefix: "InsertAboveRendered")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let targetParagraph = "Drain canary workers for 120 seconds before reversing the schema pointer."
+
+        let priorMarkdown = """
+        # Storage Migration Plan
+
+        Summary of the zero-downtime migration from v1 to v2.
+
+        ## Overview
+
+        All active writers dual-write during the cutover window.
+
+        ## Rollout
+
+        Start with 5% of read replicas in us-west.
+
+        \(targetParagraph)
+
+        Confirm replication lag stays below 50ms before expanding traffic.
+
+        ## Post-Cutover
+
+        Archive legacy snapshots after seven days.
+        """
+
+        let insertedSection = """
+        ## Security Review
+
+        The audit team verified encryption-at-rest keys and token rotation scopes across every staging cluster.
+
+        - Confirm KMS key aliases match the production environment.
+        - Verify read-only service accounts cannot invoke cutover endpoints.
+        - Capture signed approval logs before starting traffic shifts.
+
+        Additional verification notes covering backup snapshots, audit trails, and automated alerting thresholds for every shard in the fleet.
+        """
+
+        let revisedMarkdown = priorMarkdown.replacingOccurrences(
+            of: "## Rollout",
+            with: "\(insertedSection)\n\n## Rollout"
+        )
+
+        let priorRendered = try await renderMarkdown(priorMarkdown, in: root, fileName: "Prior.md")
+        let currentRendered = try await renderMarkdown(revisedMarkdown, in: root, fileName: "Current.md")
+
+        let priorNS = priorRendered.attributedString.string as NSString
+        let currentNS = currentRendered.attributedString.string as NSString
+
+        let priorTargetRange = priorNS.range(of: targetParagraph)
+        let expectedCurrentRange = currentNS.range(of: targetParagraph)
+        XCTAssertNotEqual(priorTargetRange.location, NSNotFound)
+        XCTAssertNotEqual(expectedCurrentRange.location, NSNotFound)
+        XCTAssertGreaterThan(
+            expectedCurrentRange.location,
+            priorTargetRange.location + 200,
+            "Inserted section must significantly shift the paragraph UTF-16 offset."
+        )
+
+        let anchor = priorRendered.makeReadingAnchor(
+            atCharacterOffset: priorTargetRange.location,
+            scrollFraction: 0.52
+        )
+
+        // 1. Remap with prior + current rendered documents
+        let remappedWithPrior = ReadingAnchorRemapper.remap(
+            anchor: anchor,
+            from: priorRendered,
+            to: currentRendered
+        )
+        XCTAssertEqual(remappedWithPrior.utf16Offset, expectedCurrentRange.location)
+        XCTAssertEqual(remappedWithPrior.anchor.characterOffset, expectedCurrentRange.location)
+        XCTAssertEqual(remappedWithPrior.anchor.headingPath, ["Storage Migration Plan", "Rollout"])
+        XCTAssertFalse(remappedWithPrior.wasPassageRemoved)
+        XCTAssertGreaterThanOrEqual(remappedWithPrior.confidence, 0.9)
+        assertValidUTF16Boundary(remappedWithPrior.utf16Offset, in: currentRendered.attributedString.string)
+
+        // 2. Stateless remap (e.g. after app relaunch) also lands on the exact shifted paragraph
+        let remappedStateless = ReadingAnchorRemapper.remap(
+            anchor: anchor,
+            to: currentRendered
+        )
+        XCTAssertEqual(remappedStateless.utf16Offset, expectedCurrentRange.location)
+        XCTAssertFalse(remappedStateless.wasPassageRemoved)
+        assertValidUTF16Boundary(remappedStateless.utf16Offset, in: currentRendered.attributedString.string)
+    }
+
+    // MARK: - Repeated Passages & Repeated Headings
+
+    func testInsertSectionAboveWithIdenticalRepeatedSnippetDisambiguatesCorrectOccurrence() {
+        let repeatedLine = "Verify checksums before continuing to the next stage."
+
+        let priorMarkdown = """
+        # Release Runbook
+
+        ## Stage One
+
+        Prepare artifacts for staging verification.
+        \(repeatedLine)
+        Publish staging status to the team channel.
+
+        ## Stage Two
+
+        Deploy canary containers to production.
+        \(repeatedLine)
+        Monitor error budgets for fifteen minutes.
+        """
+
+        // Insert a brand-new section ABOVE Stage One that ALSO contains the exact same repeated sentence
+        let currentMarkdown = """
+        # Release Runbook
+
+        ## Preflight Notice
+
+        Confirm automated backups completed overnight.
+        \(repeatedLine)
+        Record the backup snapshot identifier.
+
+        ## Stage One
+
+        Prepare artifacts for staging verification.
+        \(repeatedLine)
+        Publish staging status to the team channel.
+
+        ## Stage Two
+
+        Deploy canary containers to production.
+        \(repeatedLine)
+        Monitor error budgets for fifteen minutes.
+        """
+
+        let priorSnapshot = AnchorDocumentSnapshot.markdownSource(priorMarkdown)
+        let currentSnapshot = AnchorDocumentSnapshot.markdownSource(currentMarkdown)
+
+        // User was reading the occurrence inside Stage Two
+        let priorNS = priorMarkdown as NSString
+        let stageTwoRange = priorNS.range(of: "## Stage Two")
+        let priorTarget = priorNS.range(
+            of: repeatedLine,
+            options: [],
+            range: NSRange(location: stageTwoRange.location, length: priorNS.length - stageTwoRange.location)
+        )
+        XCTAssertNotEqual(priorTarget.location, NSNotFound)
+
+        let anchor = priorSnapshot.makeReadingAnchor(atUTF16Offset: priorTarget.location, scrollFraction: 0.78)
+        let result = ReadingAnchorRemapper.remap(anchor: anchor, from: priorSnapshot, to: currentSnapshot)
+
+        let currentNS = currentMarkdown as NSString
+        let currentStageTwo = currentNS.range(of: "## Stage Two")
+        let expectedRange = currentNS.range(
+            of: repeatedLine,
+            options: [],
+            range: NSRange(location: currentStageTwo.location, length: currentNS.length - currentStageTwo.location)
+        )
+
+        XCTAssertEqual(result.utf16Offset, expectedRange.location)
+        XCTAssertEqual(result.anchor.headingPath, ["Release Runbook", "Stage Two"])
+        XCTAssertFalse(result.wasPassageRemoved)
+        XCTAssertFalse(result.wasAmbiguous)
+    }
+
+    func testRepeatedHeadingsAndRepeatedParagraphsInsideSameSection() {
+        let repeatedItem = "Run automated rollback verification."
+
+        let priorMarkdown = """
+        # Operations
+
+        ## Checklist
+
+        Alpha preface.
+        \(repeatedItem)
+        Alpha epilogue.
+
+        ## Checklist
+
+        Beta preface.
+        \(repeatedItem)
+        Middle commentary separating identical items.
+        \(repeatedItem)
+        Beta epilogue.
+        """
+
+        // Insert a long block above both Checklist sections
+        let currentMarkdown = """
+        # Operations
+
+        ## Executive Context
+
+        New introductory section shifting all repeated Checklist sections down significantly.
+
+        ## Checklist
+
+        Alpha preface.
+        \(repeatedItem)
+        Alpha epilogue.
+
+        ## Checklist
+
+        Beta preface.
+        \(repeatedItem)
+        Middle commentary separating identical items.
+        \(repeatedItem)
+        Beta epilogue.
+        """
+
+        let priorSnapshot = AnchorDocumentSnapshot.markdownSource(priorMarkdown)
+        let currentSnapshot = AnchorDocumentSnapshot.markdownSource(currentMarkdown)
+
+        // Locate the SECOND occurrence inside the SECOND `## Checklist` (right before "Beta epilogue.")
+        let priorNS = priorMarkdown as NSString
+        let betaEpilogue = priorNS.range(of: "Beta epilogue.")
+        let priorTarget = priorNS.range(
+            of: repeatedItem,
+            options: [.backwards],
+            range: NSRange(location: 0, length: betaEpilogue.location)
+        )
+        XCTAssertNotEqual(priorTarget.location, NSNotFound)
+
+        let anchor = priorSnapshot.makeReadingAnchor(atUTF16Offset: priorTarget.location, scrollFraction: 0.88)
+        let result = ReadingAnchorRemapper.remap(anchor: anchor, from: priorSnapshot, to: currentSnapshot)
+
+        let currentNS = currentMarkdown as NSString
+        let currentBetaEpilogue = currentNS.range(of: "Beta epilogue.")
+        let expectedRange = currentNS.range(
+            of: repeatedItem,
+            options: [.backwards],
+            range: NSRange(location: 0, length: currentBetaEpilogue.location)
+        )
+
+        XCTAssertEqual(result.utf16Offset, expectedRange.location)
+        XCTAssertFalse(result.wasPassageRemoved)
+    }
+
+    // MARK: - Removed Passages & Fuzzy Recovery
+
+    func testRemovedPassageRelocatesToSurvivingNeighborAndFlagsRemoval() {
+        let removedParagraph = "Legacy manual failover script runs from the bastion host."
+        let followingParagraph = "Automated health probes promote the standby replica within ten seconds."
+
+        let priorMarkdown = """
+        # Failover Guide
+
+        ## Procedure
+
+        Confirm primary telemetry has stopped reporting heartbeats.
+
+        \(removedParagraph)
+
+        \(followingParagraph)
+        """
+
+        let currentMarkdown = """
+        # Failover Guide
+
+        ## Prerequisites
+
+        Added prerequisites section above the failover procedure.
+
+        ## Procedure
+
+        Confirm primary telemetry has stopped reporting heartbeats.
+
+        \(followingParagraph)
+        """
+
+        let priorSnapshot = AnchorDocumentSnapshot.markdownSource(priorMarkdown)
+        let currentSnapshot = AnchorDocumentSnapshot.markdownSource(currentMarkdown)
+
+        let priorNS = priorMarkdown as NSString
+        let removedRange = priorNS.range(of: removedParagraph)
+        let anchor = priorSnapshot.makeReadingAnchor(atUTF16Offset: removedRange.location, scrollFraction: 0.65)
+
+        let result = ReadingAnchorRemapper.remap(anchor: anchor, from: priorSnapshot, to: currentSnapshot)
+
+        let expectedNeighborRange = (currentMarkdown as NSString).range(of: followingParagraph)
+        XCTAssertTrue(result.wasPassageRemoved)
+        XCTAssertEqual(result.strategy, .removedPassageNeighbor)
+        XCTAssertEqual(result.utf16Offset, expectedNeighborRange.location)
+        assertValidUTF16Boundary(result.utf16Offset, in: currentMarkdown)
+    }
+
+    func testRemovedEntireSubsectionFallsBackToParentHeading() {
+        let priorMarkdown = """
+        # Architecture
+
+        ## Storage Engine
+
+        ### Legacy WAL Format
+
+        Old write-ahead log notes that will be deleted altogether.
+
+        ## Query Planner
+
+        Cost-based optimizer details.
+        """
+
+        let currentMarkdown = """
+        # Architecture
+
+        ## Storage Engine
+
+        Streamlined storage overview after removing the legacy WAL subsection.
+
+        ## Query Planner
+
+        Cost-based optimizer details.
+        """
+
+        let priorSnapshot = AnchorDocumentSnapshot.markdownSource(priorMarkdown)
+        let currentSnapshot = AnchorDocumentSnapshot.markdownSource(currentMarkdown)
+
+        let oldRange = (priorMarkdown as NSString).range(of: "Old write-ahead log notes")
+        let anchor = priorSnapshot.makeReadingAnchor(atUTF16Offset: oldRange.location, scrollFraction: 0.45)
+
+        // Stateless remap (no prior snapshot) falls back cleanly to surviving parent heading `## Storage Engine`
+        let result = ReadingAnchorRemapper.remap(anchor: anchor, to: currentSnapshot)
+        let expectedHeadingRange = (currentMarkdown as NSString).range(of: "## Storage Engine")
+
+        XCTAssertTrue(result.wasPassageRemoved)
+        XCTAssertEqual(result.strategy, .headingFallback)
+        XCTAssertEqual(result.utf16Offset, expectedHeadingRange.location)
+    }
+
+    func testPartiallyEditedParagraphRecoversViaFuzzyMatch() {
+        let priorMarkdown = """
+        # Launch Plan
+
+        ## Rollback
+
+        Pause traffic shifting immediately if p99 latency exceeds 250ms for two consecutive minutes across primary shards.
+
+        ## Notes
+
+        Closing remarks.
+        """
+
+        let currentMarkdown = """
+        # Launch Plan
+
+        ## Pre-Launch Checks
+
+        Added pre-launch checklist above rollback.
+
+        ## Rollback
+
+        Halt traffic shifting immediately whenever p99 latency exceeds 200ms for three consecutive minutes across primary shards.
+
+        ## Notes
+
+        Closing remarks.
+        """
+
+        let priorSnapshot = AnchorDocumentSnapshot.markdownSource(priorMarkdown)
+        let currentSnapshot = AnchorDocumentSnapshot.markdownSource(currentMarkdown)
+
+        let priorRange = (priorMarkdown as NSString).range(of: "Pause traffic shifting immediately")
+        let anchor = priorSnapshot.makeReadingAnchor(atUTF16Offset: priorRange.location, scrollFraction: 0.5)
+
+        let result = ReadingAnchorRemapper.remap(anchor: anchor, from: priorSnapshot, to: currentSnapshot)
+        let revisedRange = (currentMarkdown as NSString).range(of: "Halt traffic shifting immediately")
+
+        XCTAssertFalse(result.wasPassageRemoved)
+        XCTAssertEqual(result.strategy, .fuzzyParagraphMatch)
+        XCTAssertEqual(result.utf16Offset, revisedRange.location)
+    }
+
+    // MARK: - Unicode, Emoji Surrogate Pairs & UTF-16 Boundary Safety
+
+    func testUnicodeSurrogatePairsCombiningMarksAndUTF16BoundarySafety() {
+        // Contains surrogate-pair emojis (🚀, 👨‍👩‍👧‍👦), CJK, NFC café, and curly quotes
+        let priorMarkdown = """
+        # 日本語ガイド 🚀
+
+        ## カフェ設定
+
+        Deploy 👨‍👩‍👧‍👦 “café” telemetry with\u{00A0}zero downtime.
+        """
+
+        // Revised version inserts emoji-heavy preamble above AND changes NFC café -> NFD cafe\u{0301} + straight quotes + normal space
+        let currentMarkdown = """
+        # 日本語ガイド 🚀
+
+        ## 新しい導入 🧪✨
+
+        👨‍👩‍👧‍👦 🚀 Preamble packed with multi-unit UTF-16 emojis and 漢字 characters.
+
+        ## カフェ設定
+
+        Deploy 👨‍👩‍👧‍👦 "cafe\u{0301}" telemetry with zero downtime.
+        """
+
+        let priorSnapshot = AnchorDocumentSnapshot.markdownSource(priorMarkdown)
+        let currentSnapshot = AnchorDocumentSnapshot.markdownSource(currentMarkdown)
+
+        let priorNS = priorMarkdown as NSString
+        let targetRange = priorNS.range(of: "Deploy 👨‍👩‍👧‍👦")
+        let anchor = priorSnapshot.makeReadingAnchor(atUTF16Offset: targetRange.location, scrollFraction: 0.8)
+
+        let result = ReadingAnchorRemapper.remap(anchor: anchor, from: priorSnapshot, to: currentSnapshot)
+        let expectedRange = (currentMarkdown as NSString).range(of: "Deploy 👨‍👩‍👧‍👦")
+
+        XCTAssertEqual(result.utf16Offset, expectedRange.location)
+        XCTAssertFalse(result.wasPassageRemoved)
+        assertValidUTF16Boundary(result.utf16Offset, in: currentMarkdown)
+
+        // Deliberately supply a mid-surrogate UTF-16 offset (inside 🚀) with no snippet;
+        // remapper must snap to a clean composed character boundary and never split the surrogate pair.
+        let rocketRange = (currentMarkdown as NSString).range(of: "🚀")
+        XCTAssertEqual(rocketRange.length, 2, "🚀 must be a 2-unit UTF-16 surrogate pair.")
+        let midSurrogateAnchor = ReadingAnchor(
+            headingPath: [],
+            snippet: "",
+            characterOffset: rocketRange.location + 1,
+            scrollFraction: 0
+        )
+        let snapped = ReadingAnchorRemapper.remap(anchor: midSurrogateAnchor, to: currentSnapshot)
+        XCTAssertEqual(snapped.utf16Offset, rocketRange.location)
+        assertValidUTF16Boundary(snapped.utf16Offset, in: currentMarkdown)
+    }
+
+    // MARK: - HTML Source Anchor Relocation
+
+    func testHTMLSourceAnchorRelocationWithInsertedSectionAndIgnoredScripts() {
+        let targetHTMLParagraph = "<p>Median parse latency dropped from 142ms to 38ms across the 2 MiB corpus.</p>"
+
+        let priorHTML = """
+        <!doctype html>
+        <html>
+        <head>
+          <title>Benchmark Report</title>
+          <style>/* <h2>Ignored Style Heading</h2> */ body { font-family: sans-serif; }</style>
+          <script>const fake = "<h2>Ignored Script Heading</h2>";</script>
+        </head>
+        <body>
+          <h1>Reader Benchmark Report</h1>
+          <h2>Latency Summary</h2>
+          \(targetHTMLParagraph)
+          <h2>Memory Profile</h2>
+          <p>Peak resident memory stayed below 85 MiB.</p>
+        </body>
+        </html>
+        """
+
+        let currentHTML = """
+        <!doctype html>
+        <html>
+        <head>
+          <title>Benchmark Report</title>
+          <style>/* <h2>Ignored Style Heading</h2> */ body { font-family: sans-serif; }</style>
+          <script>const fake = "<h2>Ignored Script Heading</h2>";</script>
+        </head>
+        <body>
+          <h1>Reader Benchmark Report</h1>
+          <!-- <h2>Commented Heading</h2> -->
+          <section>
+            <h2>Executive Highlights</h2>
+            <p>Added high-level summary before the latency breakdown.</p>
+          </section>
+          <h2>Latency Summary</h2>
+          \(targetHTMLParagraph)
+          <h2>Memory Profile</h2>
+          <p>Peak resident memory stayed below 85 MiB.</p>
+        </body>
+        </html>
+        """
+
+        let priorSnapshot = AnchorDocumentSnapshot.htmlSource(priorHTML)
+        let currentSnapshot = AnchorDocumentSnapshot.htmlSource(currentHTML)
+
+        // Verify <script>, <style>, and HTML comments did not pollute extracted headings
+        XCTAssertEqual(
+            priorSnapshot.headings.map(\.title),
+            ["Reader Benchmark Report", "Latency Summary", "Memory Profile"]
+        )
+        XCTAssertEqual(
+            currentSnapshot.headings.map(\.title),
+            ["Reader Benchmark Report", "Executive Highlights", "Latency Summary", "Memory Profile"]
+        )
+
+        let priorTarget = (priorHTML as NSString).range(of: targetHTMLParagraph)
+        let expectedCurrent = (currentHTML as NSString).range(of: targetHTMLParagraph)
+        let anchor = priorSnapshot.makeReadingAnchor(atUTF16Offset: priorTarget.location, scrollFraction: 0.55)
+
+        let result = ReadingAnchorRemapper.remap(
+            anchor: anchor,
+            fromSource: priorHTML,
+            toSource: currentHTML,
+            format: .html
+        )
+
+        XCTAssertEqual(result.utf16Offset, expectedCurrent.location)
+        XCTAssertEqual(result.anchor.headingPath, ["Reader Benchmark Report", "Latency Summary"])
+        XCTAssertFalse(result.wasPassageRemoved)
+        assertValidUTF16Boundary(result.utf16Offset, in: currentHTML)
+    }
+
+    // MARK: - Edge Cases & Large Input
+
+    func testEmptyAndOutOfBoundsFallbacks() {
+        let targetSnapshot = AnchorDocumentSnapshot.markdownSource("# Title\n\nShort body paragraph.\n")
+        let emptySnapshot = AnchorDocumentSnapshot.markdownSource("")
+
+        let staleAnchor = ReadingAnchor(
+            headingPath: ["Missing"],
+            snippet: "Deleted sentence",
+            characterOffset: 99_999,
+            scrollFraction: 0.5
+        )
+
+        let emptyResult = ReadingAnchorRemapper.remap(anchor: staleAnchor, to: emptySnapshot)
+        XCTAssertEqual(emptyResult.strategy, .emptyDocument)
+        XCTAssertEqual(emptyResult.utf16Offset, 0)
+        XCTAssertTrue(emptyResult.wasPassageRemoved)
+
+        let scrollFallback = ReadingAnchorRemapper.remap(anchor: staleAnchor, to: targetSnapshot)
+        XCTAssertEqual(scrollFallback.strategy, .scrollFractionFallback)
+        XCTAssertTrue(scrollFallback.wasPassageRemoved)
+        assertValidUTF16Boundary(scrollFallback.utf16Offset, in: targetSnapshot.text)
+    }
+
+    func testLargeDocumentAnchorRelocationRemainsFastAndAccurate() {
+        var sections: [String] = ["# Synthetic Large Manual\n"]
+        sections.reserveCapacity(1_500)
+        for i in 0..<1_400 {
+            sections.append("## Section \(i)\n\nTelemetry sample \(i): steady calibration metrics recorded cleanly across all nodes in cluster \(i % 16).\n")
+        }
+        let targetLine = "Unique final verification paragraph for cluster 9999 after prolonged burn-in."
+        sections.append("## Final Verification\n\n\(targetLine)\n")
+        let priorDoc = sections.joined(separator: "\n")
+
+        let insertedAbove = "## Newly Inserted Audit Section\n\n" + String(repeating: "Audit compliance entry verified.\n", count: 80) + "\n"
+        let currentDoc = insertedAbove + priorDoc
+
+        let priorSnapshot = AnchorDocumentSnapshot.markdownSource(priorDoc)
+        let currentSnapshot = AnchorDocumentSnapshot.markdownSource(currentDoc)
+
+        let priorTarget = (priorDoc as NSString).range(of: targetLine)
+        let expectedCurrent = (currentDoc as NSString).range(of: targetLine)
+        let anchor = priorSnapshot.makeReadingAnchor(atUTF16Offset: priorTarget.location, scrollFraction: 0.99)
+
+        let start = CFAbsoluteTimeGetCurrent()
+        let result = ReadingAnchorRemapper.remap(anchor: anchor, from: priorSnapshot, to: currentSnapshot)
+        let elapsed = CFAbsoluteTimeGetCurrent() - start
+
+        XCTAssertEqual(result.utf16Offset, expectedCurrent.location)
+        XCTAssertFalse(result.wasPassageRemoved)
+        XCTAssertLessThan(elapsed, 2.0, "Large document anchor relocation should stay responsive (took \(elapsed)s).")
+    }
+}
