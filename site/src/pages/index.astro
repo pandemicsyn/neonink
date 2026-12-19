@@ -5,14 +5,12 @@ import roadmap from '../data/generated/roadmap.json';
 import catalog from '../data/generated/themes.json';
 import Landing from '../layouts/Landing.astro';
 import appearanceShot from '../assets/screenshots/appearance.png';
-import neonShot from '../assets/screenshots/reader-neon.png';
-import paperShot from '../assets/screenshots/reader-paper.png';
+import Trailer from '../components/Trailer.astro';
 
 const repo = 'https://github.com/pandemicsyn/neonink';
 const shotSizes = '(min-width: 1264px) 1200px, calc(100vw - 4rem)';
 const shotWidths = [640, 960, 1200, 1600];
 
-const finished = roadmap.milestones.filter((m) => m.total > 0 && m.done === m.total).length;
 const firstOpen = roadmap.milestones.findIndex((m) => m.done < m.total);
 const milestones = roadmap.milestones.map((m, i) => {
 	const state = m.done === m.total ? 'done' : i === firstOpen ? 'next' : 'planned';
@@ -50,7 +48,7 @@ const cardStyle = (c: Record<string, string>) =>
 
 <Landing
 	title="Neon Ink — a home for the Markdown you already have"
-	description="Neon Ink is a reading-first personal knowledge base for macOS. Bring your notes, project docs and HTML reports into one reader, keep every file where it is, and share individual libraries with AI agents over MCP."
+	description="Read Markdown notes, project docs and HTML reports in one native Mac app. Open existing folders and keep every file in place."
 >
 	<header class="site-header">
 		<nav class="wrap nav" aria-label="Main">
@@ -70,45 +68,22 @@ const cardStyle = (c: Record<string, string>) =>
 	</header>
 
 	<main>
-		<section class="wrap hero">
-			<p class="eyebrow">~/Notes/neon-ink.md · macOS · {finished} of {roadmap.milestones.length} milestones built</p>
-			<h1 class="display">
-				<span class="md" aria-hidden="true">#</span>A home for the <em>Markdown</em> you already have.
-			</h1>
-			<div class="hero-foot">
+		<section class="hero">
+			<div class="wrap">
+				<p class="eyebrow"><span class="md" aria-hidden="true">#</span> Markdown reader for macOS</p>
+				<h1 class="display">A home for the <em>Markdown</em><br /> you already have.</h1>
 				<p class="lede">
-					A reading-first knowledge base for your Mac. Bring notes, project docs and HTML reports into one calm reader,
-					and leave every file exactly where it is.
+					Read notes, project docs and HTML reports together on your Mac.
+					Your files stay right where they are.
 				</p>
 				<div class="actions">
-					<a class="button primary" href="/roadmap/">Follow the roadmap</a>
+					<Trailer />
 					<a class="button" href={repo}>Star on GitHub</a>
 				</div>
 			</div>
-		</section>
-
-		<section class="wrap-wide shot" aria-label="Neon Ink app preview">
-			<figure class="only-dark">
-				<Image
-					src={neonShot}
-					widths={shotWidths}
-					sizes={shotSizes}
-					loading="eager"
-					fetchpriority="high"
-					alt="Neon Ink in the Neon theme: a sidebar of libraries, a document list, the Harbor field guide open in the reader, and its outline"
-				/>
-				<figcaption>Milestone 1 build · Neon theme · Harbor / survey/Guide.md</figcaption>
-			</figure>
-			<figure class="only-light">
-				<Image
-					src={paperShot}
-					widths={shotWidths}
-					sizes={shotSizes}
-					loading="eager"
-					alt="Neon Ink in the Paper theme, reading docs/architecture.md from a repository’s docs folder added as a library"
-				/>
-				<figcaption>Milestone 1 build · Paper theme · a repo’s docs folder, added in place</figcaption>
-			</figure>
+			<div class="horizon">
+				<div class="reader" role="img" aria-label="Neon Ink showing Chasing the aurora, an Iceland field note with a local image, a camera settings table and a heading outline"></div>
+			</div>
 		</section>
 
 		<section class="band" id="folders">
@@ -335,12 +310,6 @@ const cardStyle = (c: Record<string, string>) =>
 		padding-inline: clamp(1rem, 4vw, 2rem);
 	}
 
-	.wrap-wide {
-		max-width: 79rem;
-		margin-inline: auto;
-		padding-inline: clamp(1rem, 4vw, 2rem);
-	}
-
 	/* Header */
 	.site-header {
 		border-bottom: 1px solid var(--ni-hairline);
@@ -387,8 +356,15 @@ const cardStyle = (c: Record<string, string>) =>
 	@media (max-width: 48rem) {
 		.nav-links {
 			order: 3;
+			justify-content: space-between;
+			gap: 0.5rem;
+			font-size: 0.875rem;
 			width: 100%;
 		}
+	}
+
+	@media (max-width: 26rem) {
+		.nav-links a[href^="https://github.com"] { display: none; }
 	}
 
 	/* Type */
@@ -410,45 +386,91 @@ const cardStyle = (c: Record<string, string>) =>
 		color: var(--ni-accent);
 	}
 
+	.hero {
+		text-align: center;
+		padding-block: clamp(2rem, 4vw, 4rem) clamp(3rem, 6vw, 6rem);
+		isolation: isolate;
+	}
+
 	.eyebrow {
-		margin: 0 0 2rem;
-		font-family: var(--ni-font-mono);
-		font-size: 0.8125rem;
+		margin: 0 0 1rem;
+		font: 0.875rem var(--ni-font-mono);
 		color: var(--ni-muted-text);
 	}
 
-	/* Hero */
-	.hero {
-		padding-block: clamp(4rem, 10vw, 7.5rem) clamp(3rem, 6vw, 4.5rem);
-	}
-
 	.hero h1 {
-		font-size: clamp(3.25rem, 1rem + 7.4vw, 7.75rem);
+		font-size: clamp(2rem, 9.3vw, 6.5rem);
 		line-height: 0.98;
-		max-width: 14ch;
-	}
-
-	.hero h1 .md {
-		font-size: 0.42em;
-		vertical-align: 0.5em;
-		margin-right: 0.3em;
-	}
-
-	.hero-foot {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: flex-end;
-		gap: 2.5rem 4rem;
-		margin-top: 3rem;
 	}
 
 	.lede {
-		flex: 1 1 26rem;
-		max-width: 35rem;
-		margin: 0;
-		font-size: clamp(1.125rem, 1rem + 0.5vw, 1.3125rem);
-		line-height: 1.55;
+		max-width: 39rem;
+		margin: 1.5rem auto;
+		font-size: clamp(1rem, 1rem + 0.3vw, 1.25rem);
+		line-height: 1.5;
 		color: var(--ni-blockquote-text);
+		text-wrap: balance;
+	}
+
+	:global(:root[data-theme='light']) .horizon::before {
+		filter: invert(1) hue-rotate(180deg);
+	}
+
+	.hero .actions {
+		justify-content: center;
+	}
+
+	.horizon {
+		position: relative;
+		padding: clamp(4rem, 7vw, 8rem) 4vw 0;
+	}
+
+	.horizon::before {
+		content: '';
+		position: absolute;
+		z-index: -1;
+		inset: 0 0 auto;
+		height: clamp(22rem, 42vw, 48rem);
+		transform: translateY(-38%);
+		background: url('../assets/aurora.png') center / 100% 100% no-repeat;
+		mask-image: linear-gradient(transparent, black 43% 70%, transparent),
+			linear-gradient(90deg, black, transparent 37% 63%, black);
+		mask-composite: intersect;
+	}
+
+	.reader {
+		max-width: 64rem;
+		margin-inline: auto;
+		aspect-ratio: 1240 / 800;
+		border-radius: min(1.9vw, 1.25rem);
+		background: var(--ni-reader-background) var(--preview, url('/readers/neon.webp')) center / cover no-repeat;
+		box-shadow: 0 1.5rem 4rem #05051b40, 0 0 0 1px var(--ni-hairline);
+	}
+
+	:global(:root[data-theme='light']) .reader { --preview: url('/readers/daybreak.webp'); }
+	:global(:root[data-theme='light'][data-light='paper']) .reader { --preview: url('/readers/paper.webp'); }
+	:global(:root[data-theme='light'][data-light='parchment']) .reader { --preview: url('/readers/parchment.webp'); }
+	:global(:root[data-theme='light'][data-light='sea-glass']) .reader { --preview: url('/readers/sea-glass.webp'); }
+	:global(:root[data-theme='dark'][data-dark='midnight']) .reader { --preview: url('/readers/midnight.webp'); }
+	:global(:root[data-theme='dark'][data-dark='ember']) .reader { --preview: url('/readers/ember.webp'); }
+	:global(:root[data-theme='dark'][data-dark='deep-water']) .reader { --preview: url('/readers/deep-water.webp'); }
+
+	@media (max-width: 40rem) {
+		.horizon::before {
+			height: 15rem;
+			transform: translateY(-5%);
+			mask-image: linear-gradient(transparent, black 45% 70%, transparent);
+		}
+
+		.reader {
+			aspect-ratio: 1 / 1.44;
+			background-size: 260% auto;
+			background-position: 69.4% 94%;
+		}
+
+		.hero .actions {
+			font-size: 0.9375rem;
+		}
 	}
 
 	.actions {
@@ -461,7 +483,7 @@ const cardStyle = (c: Record<string, string>) =>
 		display: inline-flex;
 		align-items: center;
 		min-height: 3rem;
-		padding-inline: 1.375rem;
+		padding-inline: clamp(0.75rem, 3vw, 1.375rem);
 		border-radius: 0.625rem;
 		border: 1px solid var(--ni-border);
 		font-weight: 500;
@@ -485,10 +507,6 @@ const cardStyle = (c: Record<string, string>) =>
 	}
 
 	/* Screenshots */
-	.shot {
-		padding-bottom: clamp(5rem, 10vw, 8.75rem);
-	}
-
 	figure {
 		margin: 0;
 		display: flex;
@@ -500,11 +518,6 @@ const cardStyle = (c: Record<string, string>) =>
 		font-family: var(--ni-font-mono);
 		font-size: 0.8125rem;
 		color: var(--ni-muted-text);
-	}
-
-	:global(:root[data-theme='light']) .only-dark,
-	:global(:root:not([data-theme='light'])) .only-light {
-		display: none;
 	}
 
 	/* Sections */
