@@ -1,0 +1,350 @@
+import Foundation
+
+/// Main-actor state controller for full-text search queries, backlinks queries, incremental sync
+/// scheduling, and transactional search index rebuilds / launch corruption recovery.
+///
+/// Tracks `activeRebuildRequests` independently from `SearchIndexCoordinator.hasPendingWork()` so
+/// UI busy state (`isRebuildingSearchIndex`) converges reliably even while normal incremental syncs
+/// are in flight, when overlapping rebuilds coalesce, or when a rebuild fails.
+@MainActor
+public final class SearchSessionController {
+    public let coordinator: SearchIndexCoordinator
+
+    public private(set) var isRebuildingSearchIndex: Bool = false
+    public private(set) var searchState: FullTextSearchState = .idle
+    public private(set) var backlinksState: BacklinksPanelState = .noDocumentSelected
+    public private(set) var activeRebuildRequests: Int = 0
+
+    public var onRebuildingStateChange: (@MainActor (Bool) -> Void)?
+    public var onSearchStateChange: (@MainActor (FullTextSearchState) -> Void)?
+    public var onBacklinksStateChange: (@MainActor (BacklinksPanelState) -> Void)?
+    public var onBanner: (@MainActor (_ message: String, _ isWarning: Bool) -> Void)?
+
+    private var searchQueryToken: UInt64 = 0
+    private var backlinksQueryToken: UInt64 = 0
+    private var backlinksTask: Task<Void, Never>?
+
+    public init(coordinator: SearchIndexCoordinator) {
+        self.coordinator = coordinator
+    }
+
+    public func cancelPendingQueries() {
+        searchQueryToken &+= 1
+        backlinksQueryToken &+= 1
+        backlinksTask?.cancel()
+        backlinksTask = nil
+    }
+
+    public func invalidateSearchQueriesAndSetIdleIfNotRebuilding() {
+        searchQueryToken &+= 1
+        if !isRebuildingSearchIndex {
+            setSearchState(.idle)
+        }
+    }
+
+    public func setIdleIfNotRebuilding() {
+        if !isRebuildingSearchIndex {
+            setSearchState(.idle)
+        }
+    }
+
+    public func setSearchingIfNotRebuilding() {
+        if !isRebuildingSearchIndex {
+            setSearchState(.searching)
+        }
+    }
+
+    /// Opens the search index on launch, prunes removed libraries, and starts a recovery rebuild if
+    /// SQLite corruption was detected and cleared on open.
+    @discardableResult
+    public func restoreIndexOnLaunch(
+        libraries: [LibraryRecord],
+        hasActiveDocument: @escaping @MainActor () -> Bool,
+        hasSearchQuery: @escaping @MainActor () -> Bool,
+        onSettledRefresh: @escaping @MainActor () -> Void
+    ) async -> Task<Void, Never>? {
+        do {
+            let (_, didRecover) = try await coordinator.openIndex()
+            let knownIDs = Set(libraries.map(\.id))
+            try await coordinator.pruneLibraries(keeping: knownIDs)
+            if didRecover {
+                return rebuildSearchIndex(
+                    libraries: libraries,
+                    hasActiveDocument: hasActiveDocument,
+                    hasSearchQuery: hasSearchQuery,
+                    onSettledRefresh: onSettledRefresh
+                )
+            }
+            return nil
+        } catch {
+            setSearchState(.error("Search index could not be opened: \(error.localizedDescription)"))
+            return nil
+        }
+    }
+
+    @discardableResult
+    public func executeSearch(
+        query: String,
+        scope: FullTextSearchScope,
+        libraries: [LibraryRecord],
+        offlineLibraryIDs: Set<UUID>,
+        modifiedDatesByDocumentID: [DocumentID: Date]
+    ) -> Task<Void, Never>? {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        searchQueryToken &+= 1
+        let token = searchQueryToken
+
+        guard !trimmed.isEmpty else {
+            if !isRebuildingSearchIndex {
+                setSearchState(.idle)
+            }
+            return nil
+        }
+        if isRebuildingSearchIndex {
+            setSearchState(.indexing(progress: nil, message: "Rebuilding local search index…"))
+            return nil
+        }
+
+        let connectedLibs = libraries.filter { !offlineLibraryIDs.contains($0.id) }
+        let libraryOptions = libraries.map {
+            SearchLibraryOption(library: $0, isOffline: offlineLibraryIDs.contains($0.id))
+        }
+        let resolvedScope = FullTextSearchPresentation.resolvedScope(
+            scope,
+            availableLibraries: libraryOptions
+        )
+        let allowedIDs: Set<UUID> = {
+            switch resolvedScope {
+            case .allLibraries:
+                return Set(connectedLibs.map(\.id))
+            case .library(let id):
+                return connectedLibs.contains(where: { $0.id == id }) ? [id] : []
+            }
+        }()
+
+        guard !allowedIDs.isEmpty else {
+            setSearchState(.results([]))
+            return nil
+        }
+
+        let libraryNamesByID = Dictionary(uniqueKeysWithValues: libraries.map { ($0.id, $0.displayName) })
+        let exclusionsByLibraryID = Dictionary(uniqueKeysWithValues: libraries.map { ($0.id, $0.exclusions) })
+
+        setSearchState(.searching)
+
+        return Task { [weak self] in
+            guard let self else { return }
+            do {
+                let rawMatches = try await self.coordinator.searchWithSnippets(
+                    trimmed,
+                    in: connectedLibs,
+                    allowedLibraryIDs: allowedIDs,
+                    limit: 150
+                )
+                guard self.searchQueryToken == token, !self.isRebuildingSearchIndex else { return }
+                // Defensively enforce shared LibraryFileSystem.isPathExcluded so excluded paths never leak.
+                let filtered = rawMatches.filter { match in
+                    guard let exclusions = exclusionsByLibraryID[match.result.libraryID] else {
+                        return false
+                    }
+                    return !LibraryFileSystem.isPathExcluded(
+                        relativePath: match.result.relativePath,
+                        exclusions: exclusions
+                    )
+                }
+                let rows = SearchPresentationAdapter.makeSearchResultRowItems(
+                    from: filtered,
+                    libraryNamesByID: libraryNamesByID,
+                    modifiedDatesByDocumentID: modifiedDatesByDocumentID
+                )
+                self.setSearchState(.results(rows))
+            } catch let dbError as SearchDatabaseError where dbError.isCorruption {
+                guard self.searchQueryToken == token, !self.isRebuildingSearchIndex else { return }
+                self.setSearchState(.error("Local search index needs recovery (\(dbError.message))."))
+            } catch {
+                guard self.searchQueryToken == token, !self.isRebuildingSearchIndex else { return }
+                self.setSearchState(.error("Search failed: \(error.localizedDescription)"))
+            }
+        }
+    }
+
+    @discardableResult
+    public func refreshBacklinks(
+        for currentDocumentID: DocumentID?,
+        libraries: [LibraryRecord],
+        offlineLibraryIDs: Set<UUID>,
+        currentDocumentProvider: @escaping @MainActor () -> DocumentID?
+    ) -> Task<Void, Never>? {
+        backlinksTask?.cancel()
+        backlinksTask = nil
+        backlinksQueryToken &+= 1
+        let token = backlinksQueryToken
+
+        guard let docID = currentDocumentID else {
+            setBacklinksState(.noDocumentSelected)
+            return nil
+        }
+        guard let library = libraries.first(where: { $0.id == docID.libraryID }) else {
+            setBacklinksState(.unavailable("Library is no longer connected."))
+            return nil
+        }
+        guard !offlineLibraryIDs.contains(docID.libraryID) else {
+            setBacklinksState(.unavailable("“\(library.displayName)” is currently offline."))
+            return nil
+        }
+        if isRebuildingSearchIndex {
+            setBacklinksState(.loading)
+            return nil
+        }
+
+        let connectedLibs = libraries.filter { !offlineLibraryIDs.contains($0.id) }
+        let libraryNamesByID = Dictionary(uniqueKeysWithValues: libraries.map { ($0.id, $0.displayName) })
+        let libraryExclusions = library.exclusions
+        setBacklinksState(.loading)
+
+        let task = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let rawResults = try await self.coordinator.backlinks(
+                    libraryID: docID.libraryID,
+                    relativePath: docID.relativePath,
+                    in: connectedLibs,
+                    allowedLibraryIDs: [docID.libraryID]
+                )
+                guard !Task.isCancelled,
+                      self.backlinksQueryToken == token,
+                      !self.isRebuildingSearchIndex,
+                      currentDocumentProvider() == docID else {
+                    return
+                }
+                let filtered = rawResults.filter { result in
+                    !LibraryFileSystem.isPathExcluded(
+                        relativePath: result.relativePath,
+                        exclusions: libraryExclusions
+                    )
+                }
+                let rows = SearchPresentationAdapter.makeBacklinkRowItems(
+                    from: filtered,
+                    libraryNamesByID: libraryNamesByID,
+                    targetLibraryID: docID.libraryID
+                )
+                self.setBacklinksState(.loaded(rows))
+            } catch {
+                guard !Task.isCancelled,
+                      self.backlinksQueryToken == token,
+                      !self.isRebuildingSearchIndex,
+                      currentDocumentProvider() == docID else {
+                    return
+                }
+                self.setBacklinksState(.unavailable("Could not query backlinks: \(error.localizedDescription)"))
+            }
+        }
+        backlinksTask = task
+        return task
+    }
+
+    @discardableResult
+    public func enqueueSync(
+        for library: LibraryRecord,
+        reconciliation: LibraryReconciliation?,
+        forceFullSync: Bool,
+        isLibraryPresent: @escaping @MainActor () -> Bool,
+        onSynced: @escaping @MainActor () -> Void,
+        onCorruption: @escaping @MainActor () -> Void
+    ) -> Task<Void, Never> {
+        Task { [weak self] in
+            guard let self, isLibraryPresent() else { return }
+            do {
+                try await self.coordinator.enqueueSync(
+                    for: library,
+                    reconciliation: reconciliation,
+                    forceFullSync: forceFullSync
+                )
+                guard isLibraryPresent() else { return }
+                onSynced()
+            } catch let dbError as SearchDatabaseError where dbError.isCorruption {
+                guard isLibraryPresent() else { return }
+                onCorruption()
+            } catch {
+                // Non-fatal transient error; surfaced if user searches or triggers rebuild.
+            }
+        }
+    }
+
+    @discardableResult
+    public func rebuildSearchIndex(
+        libraries: [LibraryRecord],
+        hasActiveDocument: @escaping @MainActor () -> Bool,
+        hasSearchQuery: @escaping @MainActor () -> Bool,
+        onSettledRefresh: @escaping @MainActor () -> Void
+    ) -> Task<Void, Never> {
+        activeRebuildRequests += 1
+        searchQueryToken &+= 1
+        backlinksQueryToken &+= 1
+        backlinksTask?.cancel()
+        backlinksTask = nil
+
+        setRebuilding(true)
+        setSearchState(.indexing(progress: nil, message: "Rebuilding local search & backlinks index…"))
+        if hasActiveDocument() {
+            setBacklinksState(.loading)
+        }
+
+        return Task { [weak self] in
+            guard let self else { return }
+            let outcome: Result<SearchRebuildSummary, Error>
+            do {
+                let summary = try await self.coordinator.rebuild(libraries: libraries)
+                outcome = .success(summary)
+            } catch {
+                outcome = .failure(error)
+            }
+
+            self.activeRebuildRequests = max(0, self.activeRebuildRequests - 1)
+            guard self.activeRebuildRequests == 0 else {
+                return
+            }
+
+            self.setRebuilding(false)
+
+            switch outcome {
+            case .success(let summary):
+                if !hasSearchQuery() {
+                    self.setSearchState(.idle)
+                }
+                onSettledRefresh()
+                self.onBanner?(
+                    "Rebuilt search index (\(summary.totalIndexedDocuments) documents).",
+                    false
+                )
+
+            case .failure(let error):
+                let message = "Search rebuild failed: \(error.localizedDescription)"
+                self.setSearchState(.error(message))
+                if hasActiveDocument() {
+                    self.setBacklinksState(.unavailable(message))
+                } else {
+                    self.setBacklinksState(.noDocumentSelected)
+                }
+                self.onBanner?(message, true)
+            }
+        }
+    }
+
+    // MARK: - Private Helpers
+
+    private func setRebuilding(_ value: Bool) {
+        isRebuildingSearchIndex = value
+        onRebuildingStateChange?(value)
+    }
+
+    private func setSearchState(_ state: FullTextSearchState) {
+        searchState = state
+        onSearchStateChange?(state)
+    }
+
+    private func setBacklinksState(_ state: BacklinksPanelState) {
+        backlinksState = state
+        onBacklinksStateChange?(state)
+    }
+}

@@ -777,6 +777,10 @@ public actor SearchIndex {
             )
             try db.run("CREATE INDEX IF NOT EXISTS link_candidates_by_target ON link_candidates(candidate_target)")
         }
+
+        if verifyExisting {
+            try db.run("INSERT INTO content_fts(content_fts) VALUES('integrity-check')")
+        }
         return db
     }
 }

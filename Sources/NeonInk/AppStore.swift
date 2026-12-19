@@ -192,8 +192,7 @@ public final class AppStore {
     private var activeLoadToken: UInt64 = 0
     private var pendingViewReceipt: PendingViewReceipt?
 
-    private var searchQueryToken: UInt64 = 0
-    private var backlinksQueryToken: UInt64 = 0
+    private let searchSession: SearchSessionController
     private var pendingFullSearchResyncLibraryIDs: Set<UUID> = []
     private var searchDebounceTask: Task<Void, Never>?
     private var backlinksTask: Task<Void, Never>?
@@ -215,10 +214,12 @@ public final class AppStore {
     ) {
         self.persistence = persistence
         self.changeMonitor = changeMonitor
-        self.searchCoordinator = SearchIndexCoordinator(
+        let coordinator = SearchIndexCoordinator(
             databaseURL: persistence.searchDatabaseURL,
             initialIndex: searchIndex
         )
+        self.searchCoordinator = coordinator
+        self.searchSession = SearchSessionController(coordinator: coordinator)
         if let reviewInboxStore {
             self.reviewInboxStore = reviewInboxStore
             self.reviewStoreErrorMessage = nil
@@ -241,6 +242,7 @@ public final class AppStore {
         self.appearance = snapshot.appearance
         self.libraryBaselines = snapshot.libraryBaselines
         self.systemColorScheme = Self.detectSystemAppearance()
+        configureSearchSessionCallbacks()
 
         if autoLaunchRestore {
             restoreOnLaunch()
@@ -596,8 +598,19 @@ public final class AppStore {
 
     // MARK: - Full-Text Search, Backlinks & Index Recovery
 
-    private func connectedLibrariesSnapshot() -> [LibraryRecord] {
-        libraries.filter { !offlineLibraryIDs.contains($0.id) }
+    private func configureSearchSessionCallbacks() {
+        searchSession.onRebuildingStateChange = { [weak self] isRebuilding in
+            self?.isRebuildingSearchIndex = isRebuilding
+        }
+        searchSession.onSearchStateChange = { [weak self] state in
+            self?.searchState = state
+        }
+        searchSession.onBacklinksStateChange = { [weak self] state in
+            self?.backlinksState = state
+        }
+        searchSession.onBanner = { [weak self] message, isWarning in
+            self?.showBanner(message, kind: isWarning ? .warning : .info)
+        }
     }
 
     public func selectSearch(scope: FullTextSearchScope? = nil) {
@@ -611,8 +624,8 @@ public final class AppStore {
         middlePane = .search
         if !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             executeSearchNow()
-        } else if !isRebuildingSearchIndex {
-            searchState = .idle
+        } else {
+            searchSession.setIdleIfNotRebuilding()
         }
     }
 
@@ -632,15 +645,10 @@ public final class AppStore {
         searchDebounceTask?.cancel()
         let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            searchQueryToken &+= 1
-            if !isRebuildingSearchIndex {
-                searchState = .idle
-            }
+            searchSession.invalidateSearchQueriesAndSetIdleIfNotRebuilding()
             return
         }
-        if !isRebuildingSearchIndex {
-            searchState = .searching
-        }
+        searchSession.setSearchingIfNotRebuilding()
         searchDebounceTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(140))
             guard !Task.isCancelled, let self else { return }
@@ -650,42 +658,6 @@ public final class AppStore {
 
     public func executeSearchNow() {
         searchDebounceTask?.cancel()
-        let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        searchQueryToken &+= 1
-        let token = searchQueryToken
-
-        guard !trimmed.isEmpty else {
-            if !isRebuildingSearchIndex {
-                searchState = .idle
-            }
-            return
-        }
-        if isRebuildingSearchIndex {
-            searchState = .indexing(progress: nil, message: "Rebuilding local search index…")
-            return
-        }
-
-        let connectedLibs = connectedLibrariesSnapshot()
-        let resolvedScope = FullTextSearchPresentation.resolvedScope(
-            searchScope,
-            availableLibraries: searchLibraryOptions
-        )
-        let allowedIDs: Set<UUID> = {
-            switch resolvedScope {
-            case .allLibraries:
-                return Set(connectedLibs.map(\.id))
-            case .library(let id):
-                return connectedLibs.contains(where: { $0.id == id }) ? [id] : []
-            }
-        }()
-
-        guard !allowedIDs.isEmpty else {
-            searchState = .results([])
-            return
-        }
-
-        let libraryNamesByID = Dictionary(uniqueKeysWithValues: libraries.map { ($0.id, $0.displayName) })
-        let exclusionsByLibraryID = Dictionary(uniqueKeysWithValues: libraries.map { ($0.id, $0.exclusions) })
         var modifiedByDocID: [DocumentID: Date] = [:]
         for docs in documentsByLibrary.values {
             for doc in docs {
@@ -694,43 +666,13 @@ public final class AppStore {
                 }
             }
         }
-
-        searchState = .searching
-
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                let rawMatches = try await self.searchCoordinator.searchWithSnippets(
-                    trimmed,
-                    in: connectedLibs,
-                    allowedLibraryIDs: allowedIDs,
-                    limit: 150
-                )
-                guard self.searchQueryToken == token else { return }
-                // Defensively enforce shared LibraryFileSystem.isPathExcluded so excluded paths never leak.
-                let filtered = rawMatches.filter { match in
-                    guard let exclusions = exclusionsByLibraryID[match.result.libraryID] else {
-                        return false
-                    }
-                    return !LibraryFileSystem.isPathExcluded(
-                        relativePath: match.result.relativePath,
-                        exclusions: exclusions
-                    )
-                }
-                let rows = SearchPresentationAdapter.makeSearchResultRowItems(
-                    from: filtered,
-                    libraryNamesByID: libraryNamesByID,
-                    modifiedDatesByDocumentID: modifiedByDocID
-                )
-                self.searchState = .results(rows)
-            } catch let dbError as SearchDatabaseError where dbError.isCorruption {
-                guard self.searchQueryToken == token else { return }
-                self.searchState = .error("Local search index needs recovery (\(dbError.message)).")
-            } catch {
-                guard self.searchQueryToken == token else { return }
-                self.searchState = .error("Search failed: \(error.localizedDescription)")
-            }
-        }
+        _ = searchSession.executeSearch(
+            query: searchQuery,
+            scope: searchScope,
+            libraries: libraries,
+            offlineLibraryIDs: offlineLibraryIDs,
+            modifiedDatesByDocumentID: modifiedByDocID
+        )
     }
 
     public func openSearchResult(_ item: SearchResultRowItem) {
@@ -744,62 +686,12 @@ public final class AppStore {
 
     public func refreshBacklinksForCurrentDocument() {
         backlinksTask?.cancel()
-        backlinksQueryToken &+= 1
-        let token = backlinksQueryToken
-
-        guard let docID = currentDocumentID else {
-            backlinksState = .noDocumentSelected
-            return
-        }
-        guard let library = library(for: docID.libraryID) else {
-            backlinksState = .unavailable("Library is no longer connected.")
-            return
-        }
-        guard !offlineLibraryIDs.contains(docID.libraryID) else {
-            backlinksState = .unavailable("“\(library.displayName)” is currently offline.")
-            return
-        }
-        if isRebuildingSearchIndex {
-            backlinksState = .loading
-            return
-        }
-
-        let connectedLibs = connectedLibrariesSnapshot()
-        let libraryNamesByID = Dictionary(uniqueKeysWithValues: libraries.map { ($0.id, $0.displayName) })
-        let libraryExclusions = library.exclusions
-        backlinksState = .loading
-
-        backlinksTask = Task { [weak self] in
-            guard let self else { return }
-            do {
-                let rawResults = try await self.searchCoordinator.backlinks(
-                    libraryID: docID.libraryID,
-                    relativePath: docID.relativePath,
-                    in: connectedLibs,
-                    allowedLibraryIDs: [docID.libraryID]
-                )
-                guard !Task.isCancelled, self.backlinksQueryToken == token, self.currentDocumentID == docID else {
-                    return
-                }
-                let filtered = rawResults.filter { result in
-                    !LibraryFileSystem.isPathExcluded(
-                        relativePath: result.relativePath,
-                        exclusions: libraryExclusions
-                    )
-                }
-                let rows = SearchPresentationAdapter.makeBacklinkRowItems(
-                    from: filtered,
-                    libraryNamesByID: libraryNamesByID,
-                    targetLibraryID: docID.libraryID
-                )
-                self.backlinksState = .loaded(rows)
-            } catch {
-                guard !Task.isCancelled, self.backlinksQueryToken == token, self.currentDocumentID == docID else {
-                    return
-                }
-                self.backlinksState = .unavailable("Could not query backlinks: \(error.localizedDescription)")
-            }
-        }
+        backlinksTask = searchSession.refreshBacklinks(
+            for: currentDocumentID,
+            libraries: libraries,
+            offlineLibraryIDs: offlineLibraryIDs,
+            currentDocumentProvider: { [weak self] in self?.currentDocumentID }
+        )
     }
 
     public func openBacklink(_ item: BacklinkRowItem) {
@@ -818,67 +710,53 @@ public final class AppStore {
     ) {
         // Never cancel prior per-library work or drop events during rebuild:
         // `SearchIndexCoordinator` merges dirty paths and drains catch-up work automatically.
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                try await self.searchCoordinator.enqueueSync(
-                    for: library,
-                    reconciliation: reconciliation,
-                    forceFullSync: forceFullSync
-                )
+        let libraryID = library.id
+        _ = searchSession.enqueueSync(
+            for: library,
+            reconciliation: reconciliation,
+            forceFullSync: forceFullSync,
+            isLibraryPresent: { [weak self] in
+                self?.library(for: libraryID) != nil
+            },
+            onSynced: { [weak self] in
+                guard let self else { return }
                 if self.isSearchSelected && !self.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     self.executeSearchNow()
                 }
-                if self.currentDocumentID?.libraryID == library.id {
+                if self.currentDocumentID?.libraryID == libraryID {
                     self.refreshBacklinksForCurrentDocument()
                 }
-            } catch let dbError as SearchDatabaseError where dbError.isCorruption {
-                self.rebuildSearchIndex()
-            } catch {
-                // Non-fatal transient error; surfaced if user searches or triggers rebuild.
+            },
+            onCorruption: { [weak self] in
+                self?.rebuildSearchIndex()
             }
-        }
+        )
     }
 
     /// Rebuilds the disposable local SQLite search & backlinks database transactionally across connected
     /// libraries without unlinking a live database handle and without touching user files or review history.
     /// Overlapping rebuild requests coalesce cleanly inside `SearchIndexCoordinator`.
     public func rebuildSearchIndex() {
-        let alreadyRebuilding = isRebuildingSearchIndex
-        isRebuildingSearchIndex = true
-        searchState = .indexing(progress: nil, message: "Rebuilding local search & backlinks index…")
-        if currentDocumentID != nil {
-            backlinksState = .loading
-        }
+        searchDebounceTask?.cancel()
+        backlinksTask?.cancel()
+        backlinksTask = nil
 
         let currentLibraries = libraries
-
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                let summary = try await self.searchCoordinator.rebuild(libraries: currentLibraries)
-                let stillWorking = await self.searchCoordinator.hasPendingWork()
-                if !stillWorking {
-                    self.isRebuildingSearchIndex = false
-                }
-                if self.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    self.searchState = .idle
-                } else {
+        _ = searchSession.rebuildSearchIndex(
+            libraries: currentLibraries,
+            hasActiveDocument: { [weak self] in self?.currentDocumentID != nil },
+            hasSearchQuery: { [weak self] in
+                guard let self else { return false }
+                return !self.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            },
+            onSettledRefresh: { [weak self] in
+                guard let self else { return }
+                if !self.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     self.executeSearchNow()
                 }
                 self.refreshBacklinksForCurrentDocument()
-                if !alreadyRebuilding {
-                    self.showBanner(
-                        "Rebuilt search index (\(summary.totalIndexedDocuments) documents).",
-                        kind: .info
-                    )
-                }
-            } catch {
-                self.isRebuildingSearchIndex = false
-                self.searchState = .error("Search rebuild failed: \(error.localizedDescription)")
-                self.showBanner("Search rebuild failed: \(error.localizedDescription)", kind: .warning)
             }
-        }
+        )
     }
 
     // MARK: - Review Inbox Queries & Explicit Actions

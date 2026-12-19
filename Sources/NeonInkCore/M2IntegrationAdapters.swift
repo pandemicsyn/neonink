@@ -435,17 +435,33 @@ public actor SearchIndexCoordinator {
         var dirtyPaths: Set<String>
     }
 
+    private struct PendingRebuildRequest {
+        let waiterID: UUID
+        let libraries: [LibraryRecord]
+    }
+
     private var index: SearchIndex?
+    private var openedDatabaseIdentity: FilesystemIdentity?
+    private var didReportInitialRecovery: Bool = false
+
     private var isRebuilding: Bool = false
-    private var pendingRebuildLibraries: [LibraryRecord]?
+    private var isRunningRebuildPass: Bool = false
+    private var rebuildGeneration: UInt64 = 0
+    private var pendingRebuildRequests: [PendingRebuildRequest] = []
+    private var rebuildWaiters: [UUID: CheckedContinuation<SearchRebuildSummary, Error>] = [:]
+    private var lastRebuildResult: Result<SearchRebuildSummary, Error>?
+
     private var pendingWorkByLibrary: [UUID: PendingLibraryWork] = [:]
     private var activeLibraryWorkers: Set<UUID> = []
+    private var workerWaitersByLibrary: [UUID: [CheckedContinuation<Void, Never>]] = [:]
     private var removedLibraryIDs: Set<UUID> = []
 
     /// Test/diagnostics hook invoked after a library sync finishes.
     private var onLibrarySyncCompleted: (@Sendable (UUID) -> Void)?
-    /// Test/diagnostics hook invoked when a rebuild starts (after `isRebuilding` is set).
+    /// Test/diagnostics hook invoked when a rebuild pass starts (before scanning disk).
     private var onRebuildDidStart: (@Sendable () async -> Void)?
+    /// Test/diagnostics hook invoked after a rebuild pass finishes scanning disk (while `isRebuilding` is still true).
+    private var onRebuildDidScanDisk: (@Sendable () async -> Void)?
 
     public init(
         databaseURL: URL,
@@ -454,24 +470,31 @@ public actor SearchIndexCoordinator {
     ) {
         self.databaseURL = databaseURL
         self.index = initialIndex
+        self.openedDatabaseIdentity = initialIndex != nil ? LibraryFileSystem.fileIdentity(of: databaseURL) : nil
         self.incrementalBatchLimit = max(1, incrementalBatchLimit)
     }
 
     public func setHooks(
         onLibrarySyncCompleted: (@Sendable (UUID) -> Void)? = nil,
-        onRebuildDidStart: (@Sendable () async -> Void)? = nil
+        onRebuildDidStart: (@Sendable () async -> Void)? = nil,
+        onRebuildDidScanDisk: (@Sendable () async -> Void)? = nil
     ) {
         self.onLibrarySyncCompleted = onLibrarySyncCompleted
         self.onRebuildDidStart = onRebuildDidStart
+        self.onRebuildDidScanDisk = onRebuildDidScanDisk
     }
 
     /// Opens (or returns the already-opened) `SearchIndex` off the main thread.
     public func openIndex() throws -> (index: SearchIndex, didRecoverFromCorruption: Bool) {
         if let index {
-            return (index, false)
+            let recovered = !didReportInitialRecovery && index.didRecoverFromCorruption
+            didReportInitialRecovery = true
+            return (index, recovered)
         }
         let opened = try SearchIndex(databaseURL: databaseURL)
         self.index = opened
+        self.openedDatabaseIdentity = LibraryFileSystem.fileIdentity(of: databaseURL)
+        self.didReportInitialRecovery = true
         return (opened, opened.didRecoverFromCorruption)
     }
 
@@ -483,7 +506,10 @@ public actor SearchIndexCoordinator {
         if let libraryID {
             return pendingWorkByLibrary[libraryID] != nil || activeLibraryWorkers.contains(libraryID)
         }
-        return isRebuilding || pendingRebuildLibraries != nil || !pendingWorkByLibrary.isEmpty || !activeLibraryWorkers.isEmpty
+        return isRebuilding
+            || !pendingRebuildRequests.isEmpty
+            || !pendingWorkByLibrary.isEmpty
+            || !activeLibraryWorkers.isEmpty
     }
 
     /// Enqueues an incremental or full sync for `library`.
@@ -545,47 +571,62 @@ public actor SearchIndexCoordinator {
             return
         }
 
-        try await drainLibrary(library.id)
+        try await drainLibrary(library.id, allowDuringRebuildDrain: false)
     }
 
     /// Removes a library from the index and discards any queued work for it.
     public func removeLibrary(_ libraryID: UUID) async throws {
         removedLibraryIDs.insert(libraryID)
         pendingWorkByLibrary.removeValue(forKey: libraryID)
-        let (activeIndex, _) = try openIndex()
-        try await activeIndex.removeLibrary(libraryID)
+        do {
+            let (activeIndex, _) = try openIndex()
+            try await activeIndex.removeLibrary(libraryID)
+        } catch let dbError as SearchDatabaseError where dbError.isCorruption {
+            invalidateOpenIndex()
+            throw dbError
+        }
     }
 
     /// Prunes indexed documents belonging to libraries outside `allowedLibraryIDs`.
     public func pruneLibraries(keeping allowedLibraryIDs: Set<UUID>) async throws {
-        let (activeIndex, _) = try openIndex()
-        try await activeIndex.pruneLibraries(keeping: allowedLibraryIDs)
+        for libraryID in Array(pendingWorkByLibrary.keys) where !allowedLibraryIDs.contains(libraryID) {
+            pendingWorkByLibrary.removeValue(forKey: libraryID)
+            removedLibraryIDs.insert(libraryID)
+        }
+        do {
+            let (activeIndex, _) = try openIndex()
+            try await activeIndex.pruneLibraries(keeping: allowedLibraryIDs)
+        } catch let dbError as SearchDatabaseError where dbError.isCorruption {
+            invalidateOpenIndex()
+            throw dbError
+        }
     }
 
     /// Runs a transactional rebuild across `libraries` without unlinking the live SQLite database
-    /// (unless the file is missing or corrupted, in which case the live handle is released first).
-    /// Overlapping rebuild requests are coalesced rather than running concurrently, and any
-    /// watcher syncs enqueued during the rebuild are drained immediately afterward.
+    /// (unless the file is missing, externally replaced, or corrupted, in which case the live handle is released first).
+    /// Overlapping rebuild requests are coalesced via continuations rather than polling, and any
+    /// watcher syncs enqueued during the rebuild are drained immediately before returning.
     @discardableResult
     public func rebuild(libraries: [LibraryRecord]) async throws -> SearchRebuildSummary {
+        try Task.checkCancellation()
+
         if isRebuilding {
-            pendingRebuildLibraries = libraries
-            // Wait until the active rebuild (and any coalesced follow-up) finishes.
-            while isRebuilding {
-                await Task.yield()
-                try? await Task.sleep(for: .milliseconds(10))
+            let waiterID = UUID()
+            pendingRebuildRequests.append(PendingRebuildRequest(waiterID: waiterID, libraries: libraries))
+            return try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    registerRebuildWaiter(waiterID: waiterID, continuation: continuation)
+                }
+            } onCancel: {
+                Task {
+                    await self.cancelRebuildWaiter(waiterID)
+                }
             }
-            let (activeIndex, _) = try openIndex()
-            let total = (try? await activeIndex.documentCount()) ?? 0
-            return SearchRebuildSummary(
-                librarySummaries: [],
-                unavailableLibraryIDs: [],
-                totalIndexedDocuments: total
-            )
         }
 
         isRebuilding = true
-        defer { isRebuilding = false }
+        rebuildGeneration &+= 1
+        lastRebuildResult = nil
 
         var latestLibraries = libraries
         var lastSummary = SearchRebuildSummary(
@@ -593,44 +634,161 @@ public actor SearchIndexCoordinator {
             unavailableLibraryIDs: [],
             totalIndexedDocuments: 0
         )
+        var drainCorruptionRecoveriesRemaining = 1
 
-        while true {
-            pendingRebuildLibraries = nil
+        do {
+            while true {
+                // Phase 1: Run transactional disk rebuild pass(es), coalescing overlapping rebuild requests.
+                while true {
+                    try Task.checkCancellation()
+                    pendingRebuildRequests.removeAll()
+                    isRunningRebuildPass = true
 
-            // Notify hook (used in tests to inject file changes mid-rebuild).
-            if let onRebuildDidStart {
-                await onRebuildDidStart()
+                    if let onRebuildDidStart {
+                        await onRebuildDidStart()
+                    }
+                    try Task.checkCancellation()
+
+                    let librariesToBuild = latestLibraries.filter { !removedLibraryIDs.contains($0.id) }
+                    var targetIndex: SearchIndex? = try prepareIndexForTransactionalRebuild()
+                    do {
+                        guard let activeTarget = targetIndex else {
+                            throw SearchDatabaseError(code: 1, message: "Search index unavailable for rebuild.")
+                        }
+                        lastSummary = try await activeTarget.rebuild(libraries: librariesToBuild)
+                    } catch let dbError as SearchDatabaseError where dbError.isCorruption {
+                        // Release every reference to the live handle before unlinking & recreating.
+                        targetIndex = nil
+                        invalidateOpenIndex()
+                        let recreated = try SearchIndex.recreate(databaseURL: databaseURL)
+                        self.index = recreated
+                        self.openedDatabaseIdentity = LibraryFileSystem.fileIdentity(of: databaseURL)
+                        self.didReportInitialRecovery = true
+                        let retryLibraries = librariesToBuild.filter { !removedLibraryIDs.contains($0.id) }
+                        lastSummary = try await recreated.rebuild(libraries: retryLibraries)
+                    }
+
+                    if let onRebuildDidScanDisk {
+                        await onRebuildDidScanDisk()
+                    }
+
+                    // Ensure any library removed while the pass was in flight is not left behind in the index.
+                    let removedDuringPass = librariesToBuild
+                        .map(\.id)
+                        .filter { removedLibraryIDs.contains($0) }
+                    if !removedDuringPass.isEmpty, let activeIndex = self.index {
+                        for removedID in removedDuringPass {
+                            try await activeIndex.removeLibrary(removedID)
+                        }
+                        let updatedTotal = (try? await activeIndex.documentCount()) ?? lastSummary.totalIndexedDocuments
+                        lastSummary = SearchRebuildSummary(
+                            librarySummaries: lastSummary.librarySummaries.filter { !removedLibraryIDs.contains($0.libraryID) },
+                            unavailableLibraryIDs: lastSummary.unavailableLibraryIDs.subtracting(removedLibraryIDs),
+                            totalIndexedDocuments: updatedTotal
+                        )
+                    }
+
+                    isRunningRebuildPass = false
+
+                    if let coalescedLibraries = consumeCoalescedRebuildLibraries() {
+                        latestLibraries = coalescedLibraries
+                        continue
+                    }
+                    break
+                }
+
+                // Phase 2: Drain any per-library syncs that arrived during the rebuild pass.
+                // `isRebuilding` stays true (so no second leader rebuild starts) while `isRunningRebuildPass`
+                // is false (so `drainLibrary` executes).
+                var drainedAnyLibrary = false
+                var drainUnavailableIDs = lastSummary.unavailableLibraryIDs
+                var needsCorruptionRetry = false
+
+                while !pendingWorkByLibrary.isEmpty && pendingRebuildRequests.isEmpty {
+                    let queuedLibraryIDs = Array(pendingWorkByLibrary.keys).sorted { $0.uuidString < $1.uuidString }
+                    for libID in queuedLibraryIDs {
+                        if !pendingRebuildRequests.isEmpty {
+                            break
+                        }
+                        if removedLibraryIDs.contains(libID) {
+                            pendingWorkByLibrary.removeValue(forKey: libID)
+                            continue
+                        }
+                        if activeLibraryWorkers.contains(libID) {
+                            await waitForActiveWorker(libID)
+                            if !pendingRebuildRequests.isEmpty {
+                                break
+                            }
+                            if removedLibraryIDs.contains(libID) {
+                                pendingWorkByLibrary.removeValue(forKey: libID)
+                                continue
+                            }
+                            if pendingWorkByLibrary[libID] == nil {
+                                continue
+                            }
+                        }
+
+                        do {
+                            try await drainLibrary(libID, allowDuringRebuildDrain: true)
+                            drainedAnyLibrary = true
+                        } catch let scanError as LibraryScanError {
+                            switch scanError {
+                            case .folderUnavailable, .notADirectory, .unreadable:
+                                pendingWorkByLibrary.removeValue(forKey: libID)
+                                drainUnavailableIDs.insert(libID)
+                                drainedAnyLibrary = true
+                            case .cancelled:
+                                throw scanError
+                            }
+                        } catch let dbError as SearchDatabaseError where dbError.isCorruption && drainCorruptionRecoveriesRemaining > 0 {
+                            drainCorruptionRecoveriesRemaining -= 1
+                            invalidateOpenIndex()
+                            try? SearchIndex.deleteDatabase(at: databaseURL)
+                            needsCorruptionRetry = true
+                            break
+                        }
+                    }
+                    if needsCorruptionRetry {
+                        break
+                    }
+                }
+
+                if needsCorruptionRetry {
+                    continue
+                }
+
+                if let coalescedLibraries = consumeCoalescedRebuildLibraries() {
+                    latestLibraries = coalescedLibraries
+                    continue
+                }
+
+                if drainedAnyLibrary, let activeIndex = self.index {
+                    let updatedTotal = (try? await activeIndex.documentCount()) ?? lastSummary.totalIndexedDocuments
+                    lastSummary = SearchRebuildSummary(
+                        librarySummaries: lastSummary.librarySummaries,
+                        unavailableLibraryIDs: drainUnavailableIDs.subtracting(removedLibraryIDs),
+                        totalIndexedDocuments: updatedTotal
+                    )
+                }
+
+                break
             }
 
-            let targetIndex = try prepareIndexForTransactionalRebuild()
-            do {
-                lastSummary = try await targetIndex.rebuild(libraries: latestLibraries)
-            } catch let dbError as SearchDatabaseError where dbError.isCorruption {
-                // Only unlink & recreate when SQLite actually reports corruption, releasing the live handle first.
-                self.index = nil
-                let recreated = try SearchIndex.recreate(databaseURL: databaseURL)
-                self.index = recreated
-                lastSummary = try await recreated.rebuild(libraries: latestLibraries)
-            }
-
-            if let coalescedLibraries = pendingRebuildLibraries {
-                latestLibraries = coalescedLibraries
-                continue
-            }
-            break
+            isRunningRebuildPass = false
+            isRebuilding = false
+            pendingRebuildRequests.removeAll()
+            lastRebuildResult = .success(lastSummary)
+            resumeRebuildWaiters(with: .success(lastSummary))
+            return lastSummary
+        } catch {
+            isRunningRebuildPass = false
+            isRebuilding = false
+            pendingRebuildRequests.removeAll()
+            pendingWorkByLibrary.removeAll()
+            lastRebuildResult = .failure(error)
+            resumeRebuildWaiters(with: .failure(error))
+            throw error
         }
-
-        // Drain any per-library syncs that arrived while the rebuild was executing!
-        let interruptedLibraryIDs = Array(pendingWorkByLibrary.keys).sorted { $0.uuidString < $1.uuidString }
-        for libID in interruptedLibraryIDs {
-            if !removedLibraryIDs.contains(libID) {
-                try await drainLibrary(libID)
-            } else {
-                pendingWorkByLibrary.removeValue(forKey: libID)
-            }
-        }
-
-        return lastSummary
     }
 
     public func searchWithSnippets(
@@ -639,13 +797,18 @@ public actor SearchIndexCoordinator {
         allowedLibraryIDs: Set<UUID>? = nil,
         limit: Int = 100
     ) async throws -> [SearchSnippetResult] {
-        let (activeIndex, _) = try openIndex()
-        return try await activeIndex.searchWithSnippets(
-            query,
-            in: libraries,
-            allowedLibraryIDs: allowedLibraryIDs,
-            limit: limit
-        )
+        do {
+            let (activeIndex, _) = try openIndex()
+            return try await activeIndex.searchWithSnippets(
+                query,
+                in: libraries,
+                allowedLibraryIDs: allowedLibraryIDs,
+                limit: limit
+            )
+        } catch let dbError as SearchDatabaseError where dbError.isCorruption {
+            invalidateOpenIndex()
+            throw dbError
+        }
     }
 
     public func backlinks(
@@ -654,59 +817,181 @@ public actor SearchIndexCoordinator {
         in libraries: [LibraryRecord],
         allowedLibraryIDs: Set<UUID>? = nil
     ) async throws -> [SearchResult] {
-        let (activeIndex, _) = try openIndex()
-        return try await activeIndex.backlinks(
-            libraryID: libraryID,
-            relativePath: relativePath,
-            in: libraries,
-            allowedLibraryIDs: allowedLibraryIDs
-        )
+        do {
+            let (activeIndex, _) = try openIndex()
+            return try await activeIndex.backlinks(
+                libraryID: libraryID,
+                relativePath: relativePath,
+                in: libraries,
+                allowedLibraryIDs: allowedLibraryIDs
+            )
+        } catch let dbError as SearchDatabaseError where dbError.isCorruption {
+            invalidateOpenIndex()
+            throw dbError
+        }
     }
 
     // MARK: - Private Helpers
 
+    private func invalidateOpenIndex() {
+        self.index = nil
+        self.openedDatabaseIdentity = nil
+    }
+
+    private func registerRebuildWaiter(
+        waiterID: UUID,
+        continuation: CheckedContinuation<SearchRebuildSummary, Error>
+    ) {
+        if Task.isCancelled {
+            pendingRebuildRequests.removeAll { $0.waiterID == waiterID }
+            continuation.resume(throwing: CancellationError())
+            return
+        }
+        if !isRebuilding {
+            pendingRebuildRequests.removeAll { $0.waiterID == waiterID }
+            if let lastRebuildResult {
+                continuation.resume(with: lastRebuildResult)
+            } else {
+                continuation.resume(throwing: CancellationError())
+            }
+            return
+        }
+        rebuildWaiters[waiterID] = continuation
+    }
+
+    private func cancelRebuildWaiter(_ waiterID: UUID) {
+        pendingRebuildRequests.removeAll { $0.waiterID == waiterID }
+        if let continuation = rebuildWaiters.removeValue(forKey: waiterID) {
+            continuation.resume(throwing: CancellationError())
+        }
+    }
+
+    private func consumeCoalescedRebuildLibraries() -> [LibraryRecord]? {
+        guard let latest = pendingRebuildRequests.last?.libraries else {
+            return nil
+        }
+        pendingRebuildRequests.removeAll()
+        return latest
+    }
+
+    private func resumeRebuildWaiters(with result: Result<SearchRebuildSummary, Error>) {
+        let waiters = rebuildWaiters
+        rebuildWaiters.removeAll()
+        for continuation in waiters.values {
+            continuation.resume(with: result)
+        }
+    }
+
+    private func waitForActiveWorker(_ libraryID: UUID) async {
+        guard activeLibraryWorkers.contains(libraryID) else { return }
+        await withCheckedContinuation { continuation in
+            if !activeLibraryWorkers.contains(libraryID) {
+                continuation.resume()
+                return
+            }
+            workerWaitersByLibrary[libraryID, default: []].append(continuation)
+        }
+    }
+
+    private func resumeWorkerWaiters(for libraryID: UUID) {
+        guard let waiters = workerWaitersByLibrary.removeValue(forKey: libraryID) else { return }
+        for continuation in waiters {
+            continuation.resume()
+        }
+    }
+
     private func prepareIndexForTransactionalRebuild() throws -> SearchIndex {
-        let dbExists = FileManager.default.fileExists(atPath: databaseURL.path)
-        if let existing = index, dbExists {
+        let currentIdentity = LibraryFileSystem.fileIdentity(of: databaseURL)
+        if let existing = index,
+           let currentIdentity,
+           currentIdentity == openedDatabaseIdentity {
             // Keep existing live connection and rebuild transactionally without unlinking!
             return existing
         }
-        // Database file was deleted externally or not yet opened: release any stale handle first, then open fresh.
-        self.index = nil
+        // Database file was deleted/replaced externally or not yet opened: release any stale handle first, then open fresh.
+        invalidateOpenIndex()
         let fresh = try SearchIndex(databaseURL: databaseURL)
         self.index = fresh
+        self.openedDatabaseIdentity = LibraryFileSystem.fileIdentity(of: databaseURL)
+        self.didReportInitialRecovery = true
         return fresh
     }
 
-    private func drainLibrary(_ libraryID: UUID) async throws {
+    private func drainLibrary(_ libraryID: UUID, allowDuringRebuildDrain: Bool) async throws {
         guard !activeLibraryWorkers.contains(libraryID) else { return }
         activeLibraryWorkers.insert(libraryID)
-        defer { activeLibraryWorkers.remove(libraryID) }
+        defer {
+            activeLibraryWorkers.remove(libraryID)
+            resumeWorkerWaiters(for: libraryID)
+        }
 
-        while !isRebuilding, let work = pendingWorkByLibrary.removeValue(forKey: libraryID) {
-            guard !removedLibraryIDs.contains(libraryID) else { break }
-            let (activeIndex, _) = try openIndex()
+        let startRebuildGeneration = rebuildGeneration
 
-            if work.requiresFullSync {
-                _ = try await activeIndex.syncLibrary(work.library)
-            } else {
-                for path in work.dirtyPaths.sorted() {
-                    if isRebuilding {
-                        // Put remaining work back so it runs right after rebuild completes.
-                        var remaining = pendingWorkByLibrary[libraryID] ?? PendingLibraryWork(
-                            library: work.library,
-                            requiresFullSync: true,
-                            dirtyPaths: []
-                        )
-                        remaining.requiresFullSync = true
-                        pendingWorkByLibrary[libraryID] = remaining
-                        return
-                    }
-                    guard !removedLibraryIDs.contains(libraryID) else { break }
-                    _ = try await activeIndex.syncDocument(relativePath: path, in: work.library)
-                }
+        func shouldContinueDraining() -> Bool {
+            if allowDuringRebuildDrain {
+                return !isRunningRebuildPass && pendingRebuildRequests.isEmpty
             }
-            onLibrarySyncCompleted?(libraryID)
+            return !isRebuilding && rebuildGeneration == startRebuildGeneration
+        }
+
+        do {
+            while shouldContinueDraining(), let work = pendingWorkByLibrary.removeValue(forKey: libraryID) {
+                guard !removedLibraryIDs.contains(libraryID) else {
+                    pendingWorkByLibrary.removeValue(forKey: libraryID)
+                    break
+                }
+                let (activeIndex, _) = try openIndex()
+
+                if work.requiresFullSync {
+                    _ = try await activeIndex.syncLibrary(work.library)
+                    if removedLibraryIDs.contains(libraryID) {
+                        pendingWorkByLibrary.removeValue(forKey: libraryID)
+                        try? await activeIndex.removeLibrary(libraryID)
+                        break
+                    }
+                } else {
+                    for path in work.dirtyPaths.sorted() {
+                        if !shouldContinueDraining() {
+                            if !removedLibraryIDs.contains(libraryID),
+                               (isRebuilding || isRunningRebuildPass || !pendingRebuildRequests.isEmpty) {
+                                // Put remaining work back so it runs right after rebuild completes.
+                                var remaining = pendingWorkByLibrary[libraryID] ?? PendingLibraryWork(
+                                    library: work.library,
+                                    requiresFullSync: true,
+                                    dirtyPaths: []
+                                )
+                                remaining.requiresFullSync = true
+                                remaining.dirtyPaths.removeAll()
+                                pendingWorkByLibrary[libraryID] = remaining
+                            }
+                            return
+                        }
+                        if removedLibraryIDs.contains(libraryID) {
+                            pendingWorkByLibrary.removeValue(forKey: libraryID)
+                            try? await activeIndex.removeLibrary(libraryID)
+                            return
+                        }
+                        _ = try await activeIndex.syncDocument(relativePath: path, in: work.library)
+                        if removedLibraryIDs.contains(libraryID) {
+                            pendingWorkByLibrary.removeValue(forKey: libraryID)
+                            try? await activeIndex.removeLibrary(libraryID)
+                            return
+                        }
+                    }
+                }
+                onLibrarySyncCompleted?(libraryID)
+            }
+        } catch let dbError as SearchDatabaseError where dbError.isCorruption {
+            invalidateOpenIndex()
+            if !allowDuringRebuildDrain && !isRebuilding {
+                pendingWorkByLibrary.removeValue(forKey: libraryID)
+            }
+            throw dbError
+        } catch {
+            if !allowDuringRebuildDrain && !isRebuilding {
+                pendingWorkByLibrary.removeValue(forKey: libraryID)
+            }
+            throw error
         }
     }
 }
