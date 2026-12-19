@@ -21,6 +21,8 @@ class ReleaseTests(unittest.TestCase):
             "NEONINK_NOTARY_PROFILE": "test",
         }))
         stack.enter_context(patch.object(release, "build_app"))
+        stack.enter_context(patch.object(release.appcast, "check_key"))
+        stack.enter_context(patch.object(release.appcast, "create", return_value=root / "appcast.xml"))
         self.commands = []
         self.responses = {"rev-parse": "a" * 40}
         stack.enter_context(patch.object(release, "read", lambda *args: self.responses.get(args[1], "")))

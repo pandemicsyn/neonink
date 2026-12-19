@@ -11,9 +11,10 @@ import shutil
 import subprocess
 import tempfile
 
+import appcast
+from appcast import BUNDLE_ID, REPO
+
 ROOT = Path(__file__).resolve().parents[1]
-REPO = "pandemicsyn/neonink"
-BUNDLE_ID = "app.neonink.NeonInk"
 
 
 def run(*args):
@@ -27,6 +28,8 @@ def read(*args):
 def check_source(commit, tag):
     if read("git", "status", "--porcelain") or read("git", "rev-parse", "HEAD") != commit:
         raise SystemExit("Drafts require a clean checkout of the commit being shipped.")
+    if read("git", "rev-parse", "--is-shallow-repository") == "true":
+        raise SystemExit("A full Git history is required for Sparkle build numbers.")
     run("gh", "api", "--silent", f"repos/{REPO}/commits/{commit}")
     if read("git", "ls-remote", "--tags", f"https://github.com/{REPO}.git", f"refs/tags/{tag}"):
         raise SystemExit(f"{tag} already exists. Increment the beta number.")
@@ -58,23 +61,41 @@ def build_app(stage, version, commit, identity):
                 CFBundleVersion=read("git", "rev-list", "--count", "HEAD"),
                 NeonInkVersion=version, NeonInkCommit=commit,
                 LSMinimumSystemVersion="26.0", NSHighResolutionCapable=True)
+    if identity != "-":
+        info.update(appcast.settings(platform.machine()))
+    shutil.copy2(appcast.TOOLS.parent / "LICENSE", licenses / "Sparkle-LICENSE")
+    framework = contents / "Frameworks/Sparkle.framework"
+    # Neon Ink is unsandboxed and uses Sparkle's in-process downloader and installer launcher.
+    shutil.copytree(binary_dir / "Sparkle.framework", framework, symlinks=True,
+                    ignore=shutil.ignore_patterns("Headers", "PrivateHeaders", "Modules", "XPCServices"))
+    executable = contents / "MacOS/NeonInk"
+    run("install_name_tool", "-add_rpath", "@executable_path/../Frameworks", executable)
     (contents / "Info.plist").write_bytes(plistlib.dumps(info))
-    timestamp = ["--timestamp"] if identity != "-" else []
-    run("codesign", "--force", "--sign", identity, "--options", "runtime", *timestamp, app)
+    options = ["--options", "runtime", "--timestamp"] if identity != "-" else []
+    helpers = framework / "Versions/Current"
+    for target in (helpers / "Autoupdate", helpers / "Updater.app", framework, app):
+        run("codesign", "--force", "--sign", identity, *options, target)
     run("codesign", "--verify", "--strict", "--deep", app)
     (stage / "Applications").symlink_to("/Applications")
+    return info["CFBundleVersion"]
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("version", help="e.g. 0.1.0-beta.1")
-    parser.add_argument("--draft", action="store_true", help="submit to Apple and upload a GitHub prerelease draft")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--stage-feed", action="store_true", help="copy a published beta feed into site/public")
+    mode.add_argument("--draft", action="store_true", help="submit to Apple and upload a GitHub prerelease draft")
     args = parser.parse_args()
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+-beta\.[1-9][0-9]*", args.version):
         parser.error("expected X.Y.Z-beta.N with N starting at 1")
     os.chdir(ROOT)
     commit = read("git", "rev-parse", "HEAD")
     tag = "v" + args.version
+    if args.stage_feed:
+        appcast.check_key()
+        appcast.stage(ROOT / ".build/releases" / tag, args.version, platform.machine())
+        return
     identity = "-"
     if args.draft:
         identity = os.getenv("NEONINK_SIGN_IDENTITY", "")
@@ -82,13 +103,14 @@ def main():
         if not identity.startswith("Developer ID Application: ") or not profile:
             parser.error("set NEONINK_SIGN_IDENTITY and NEONINK_NOTARY_PROFILE for drafts")
         check_source(commit, tag)
+        appcast.check_key()
     suffix = "" if args.draft else "-local"
     output = ROOT / ".build/releases" / (tag + suffix)
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output) as tmp:
         stage = Path(tmp) / "image"
         dmg = Path(tmp) / f"NeonInk-{args.version}-{platform.machine()}{suffix}.dmg"
-        build_app(stage, args.version, commit, identity)
+        build = build_app(stage, args.version, commit, identity)
         run("hdiutil", "create", "-quiet", "-volname", "Neon Ink", "-fs", "HFS+",
             "-format", "UDZO", "-srcfolder", stage, dmg)
         if args.draft:
@@ -105,7 +127,8 @@ def main():
     print(dmg, flush=True)
     if args.draft:
         check_source(commit, tag)
-        run("gh", "release", "create", tag, dmg, checksum, "--repo", REPO,
+        feed = appcast.create(dmg, args.version, build, platform.machine())
+        run("gh", "release", "create", tag, dmg, checksum, feed, "--repo", REPO,
             "--draft", "--prerelease", "--target", commit, "--title", f"Neon Ink {args.version}",
             "--notes", f"macOS 26 or later · {platform.machine()} · {commit}")
 

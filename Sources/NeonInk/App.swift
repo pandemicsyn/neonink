@@ -1,12 +1,25 @@
 import AppKit
+import Sparkle
 import SwiftUI
 import NeonInkCore
 
-final class NeonInkAppDelegate: NSObject, NSApplicationDelegate {
+@MainActor
+final class NeonInkAppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
+    private var updates: SPUStandardUpdaterController?
+
+    func allowedChannels(for updater: SPUUpdater) -> Set<String> { ["beta"] }
+
+    func checkForUpdates() {
+        updates?.checkForUpdates(nil)
+    }
+
     private var appearanceObservation: NSKeyValueObservation?
     var onSystemAppearanceChange: ((ThemeAppearance) -> Void)?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") != nil {
+            updates = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: self, userDriverDelegate: nil)
+        }
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         appearanceObservation = NSApp.observe(\.effectiveAppearance, options: [.new]) { [weak self] app, _ in
@@ -66,6 +79,12 @@ struct NeonInkApp: App {
         }
         .defaultSize(width: 1240, height: 800)
         .commands {
+            CommandGroup(after: .appInfo) {
+                if Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") != nil {
+                    Button("Check for Updates…") { appDelegate.checkForUpdates() }
+                }
+            }
+
             CommandGroup(replacing: .newItem) {
                 Button("Add Library…") {
                     store.presentAddLibraryPanel()
