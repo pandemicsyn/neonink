@@ -1,4 +1,5 @@
 import Foundation
+import Markdown
 
 /// Byte-accurate UTF-8 Markdown section parser, revision-bound section ID codec,
 /// and code-aware Markdown link extractor for `MCPReadService`.
@@ -289,108 +290,86 @@ enum MCPMarkdownSectionParser {
         guard !lines.isEmpty else { return [] }
 
         let startIndex = yamlFrontmatterEndIndex(in: lines).map { $0 + 1 } ?? 0
+        guard startIndex < lines.count else { return [] }
+
+        // Join normalized LF lines from after any YAML frontmatter so 1-based line numbers
+        // reported by cmark-gfm map 1-to-1 onto `lines[startIndex...]`, preserving exact
+        // original UTF-8 byte offsets across LF, CRLF, bare CR, and leading UTF-8 BOM.
+        let bodySource = lines[startIndex...].map(\.text).joined(separator: "\n")
+        let document = Document(parsing: bodySource, options: [.disableSmartOpts])
 
         var headings: [RawHeading] = []
-        var activeFenceChar: Character?
-        var activeFenceLength = 0
-        var inHTMLCommentBlock = false
-        var paragraphLines: [UTF8Line] = []
+        for child in document.children {
+            guard let heading = child as? Heading,
+                  let range = heading.range else {
+                continue
+            }
 
-        var idx = startIndex
-        while idx < lines.count {
-            let line = lines[idx]
-            idx += 1
+            let rawStartIndex = startIndex + range.lowerBound.line - 1
+            let endLineIndex = startIndex + range.upperBound.line - 1
+            guard lines.indices.contains(rawStartIndex),
+                  lines.indices.contains(endLineIndex),
+                  rawStartIndex <= endLineIndex else {
+                continue
+            }
 
-            // 1. Active fenced code block
-            if let fenceChar = activeFenceChar {
-                if isFenceClosing(line.text, activeChar: fenceChar, activeLength: activeFenceLength) {
-                    activeFenceChar = nil
-                    activeFenceLength = 0
+            var startLineIndex = rawStartIndex
+            if startLineIndex < endLineIndex {
+                // cmark-gfm retains a Setext heading's start_line on any immediately preceding
+                // link reference definition stripped from the same paragraph buffer.
+                while startLineIndex + 1 < endLineIndex,
+                      parseReferenceLinkDefinition(lines[startLineIndex].text) != nil {
+                    startLineIndex += 1
                 }
-                paragraphLines.removeAll(keepingCapacity: true)
-                continue
             }
 
-            // 2. Active multiline HTML comment block
-            if inHTMLCommentBlock {
-                if line.text.contains("-->") {
-                    inHTMLCommentBlock = false
-                }
-                paragraphLines.removeAll(keepingCapacity: true)
-                continue
-            }
-
-            // 3. Blank line resets paragraph accumulator
-            if line.text.trimmingCharacters(in: .whitespaces).isEmpty {
-                paragraphLines.removeAll(keepingCapacity: true)
-                continue
-            }
-
-            // 4. Fenced code block opening (0-3 leading spaces)
-            if let opening = parseFenceOpening(line.text) {
-                activeFenceChar = opening.char
-                activeFenceLength = opening.length
-                paragraphLines.removeAll(keepingCapacity: true)
-                continue
-            }
-
-            // 5. HTML comment block start (0-3 leading spaces + <!--)
-            if startsHTMLCommentBlock(line.text) {
-                if !closesHTMLCommentOnSameLine(line.text) {
-                    inHTMLCommentBlock = true
-                }
-                paragraphLines.removeAll(keepingCapacity: true)
-                continue
-            }
-
-            // 6. ATX heading (0-3 leading spaces, 1..6 '#', space/tab/EOL)
-            if let atx = parseATXHeading(line.text) {
-                headings.append(
-                    RawHeading(
-                        level: atx.level,
-                        title: atx.title,
-                        startByte: line.startByte,
-                        startLine: line.lineNumber,
-                        headingEndLine: line.lineNumber
-                    )
+            let startLine = lines[startLineIndex]
+            let endLine = lines[endLineIndex]
+            headings.append(
+                RawHeading(
+                    level: heading.level,
+                    title: extractHeadingTitle(from: heading),
+                    startByte: startLine.startByte,
+                    startLine: startLine.lineNumber,
+                    headingEndLine: endLine.lineNumber
                 )
-                paragraphLines.removeAll(keepingCapacity: true)
-                continue
-            }
-
-            // 7. Setext heading underline (0-3 leading spaces, only '=' or '-' run + optional spaces/tabs)
-            if !paragraphLines.isEmpty, let setextLevel = parseSetextUnderline(line.text) {
-                let firstParaLine = paragraphLines[0]
-                let combinedRaw = paragraphLines
-                    .map { $0.text.trimmingCharacters(in: .whitespaces) }
-                    .joined(separator: " ")
-                let title = cleanHeadingTitle(combinedRaw)
-                headings.append(
-                    RawHeading(
-                        level: setextLevel,
-                        title: title,
-                        startByte: firstParaLine.startByte,
-                        startLine: firstParaLine.lineNumber,
-                        headingEndLine: line.lineNumber
-                    )
-                )
-                paragraphLines.removeAll(keepingCapacity: true)
-                continue
-            }
-
-            // 8. Non-paragraph block starters reset paragraph accumulator so they never become Setext headings.
-            if isIndentedCodeLine(line.text)
-                || isThematicBreak(line.text)
-                || isBlockquoteOrListStarter(line.text)
-                || parseReferenceLinkDefinition(line.text) != nil {
-                paragraphLines.removeAll(keepingCapacity: true)
-                continue
-            }
-
-            paragraphLines.append(line)
+            )
         }
 
         return headings
+    }
+
+    private static func extractHeadingTitle(from heading: Heading) -> String {
+        var buffer = ""
+        for child in heading.children {
+            appendPlainText(from: child, into: &buffer)
+        }
+        let collapsed = buffer
+            .split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "\n" || $0 == "\r" })
+            .joined(separator: " ")
+        return collapsed.isEmpty ? "Untitled Heading" : collapsed
+    }
+
+    private static func appendPlainText(from markup: Markup, into buffer: inout String) {
+        if let text = markup as? Markdown.Text {
+            buffer.append(text.string)
+        } else if let inlineCode = markup as? InlineCode {
+            buffer.append(inlineCode.code)
+        } else if markup is SoftBreak || markup is LineBreak {
+            buffer.append(" ")
+        } else if let inlineHTML = markup as? InlineHTML {
+            buffer.append(inlineHTML.rawHTML)
+        } else if let customInline = markup as? CustomInline {
+            buffer.append(customInline.text)
+        } else if let symbolLink = markup as? SymbolLink {
+            if let destination = symbolLink.destination {
+                buffer.append(destination)
+            }
+        } else {
+            for child in markup.children {
+                appendPlainText(from: child, into: &buffer)
+            }
+        }
     }
 
     private static func buildOutlineSections(
@@ -539,21 +518,91 @@ enum MCPMarkdownSectionParser {
     }
 
     private static func isYAMLKeyLine(_ trimmed: String) -> Bool {
-        guard let colonIdx = trimmed.firstIndex(of: ":"), colonIdx > trimmed.startIndex else {
+        guard let firstChar = trimmed.first else { return false }
+
+        // Quoted YAML mapping keys (e.g. `"og:title": Plan`, `'author.name': Alice`).
+        if firstChar == "\"" || firstChar == "'" {
+            guard let afterQuote = scanQuotedYAMLKeyEnd(in: trimmed, quote: firstChar) else {
+                return false
+            }
+            var cursor = afterQuote
+            while cursor < trimmed.endIndex, trimmed[cursor] == " " || trimmed[cursor] == "\t" {
+                cursor = trimmed.index(after: cursor)
+            }
+            guard cursor < trimmed.endIndex, trimmed[cursor] == ":" else {
+                return false
+            }
+            let afterColon = trimmed.index(after: cursor)
+            return afterColon == trimmed.endIndex || trimmed[afterColon] == " " || trimmed[afterColon] == "\t"
+        }
+
+        // Unquoted YAML mapping keys (e.g. `author.name: Alice`, `k8s.io/app: core`, `created date: 2026-12-19`).
+        guard let colonIdx = findYAMLMappingColonIndex(in: trimmed), colonIdx > trimmed.startIndex else {
             return false
         }
-        let key = trimmed[..<colonIdx]
-        guard let first = key.unicodeScalars.first,
-              CharacterSet.letters.contains(first) || first == "_" else {
+        let key = trimmed[..<colonIdx].trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
+        guard let firstScalar = key.unicodeScalars.first,
+              CharacterSet.alphanumerics.contains(firstScalar) || firstScalar == "_" else {
             return false
         }
         for scalar in key.unicodeScalars {
-            if !(CharacterSet.alphanumerics.contains(scalar) || scalar == "_" || scalar == "-") {
+            let allowed = CharacterSet.alphanumerics.contains(scalar)
+                || scalar == "_"
+                || scalar == "-"
+                || scalar == "."
+                || scalar == "/"
+                || scalar == " "
+                || scalar == "+"
+                || scalar == ":"
+            if !allowed {
                 return false
             }
         }
-        let afterColon = trimmed.index(after: colonIdx)
-        return afterColon == trimmed.endIndex || trimmed[afterColon] == " " || trimmed[afterColon] == "\t"
+        return true
+    }
+
+    private static func scanQuotedYAMLKeyEnd(in text: String, quote: Character) -> String.Index? {
+        var idx = text.index(after: text.startIndex)
+        let contentStart = idx
+        while idx < text.endIndex {
+            let ch = text[idx]
+            if quote == "\"" {
+                if ch == "\\" {
+                    let next = text.index(after: idx)
+                    guard next < text.endIndex else { return nil }
+                    idx = text.index(after: next)
+                    continue
+                }
+                if ch == "\"" {
+                    return idx > contentStart ? text.index(after: idx) : nil
+                }
+            } else {
+                if ch == "'" {
+                    let next = text.index(after: idx)
+                    if next < text.endIndex && text[next] == "'" {
+                        idx = text.index(after: next)
+                        continue
+                    }
+                    return idx > contentStart ? text.index(after: idx) : nil
+                }
+            }
+            idx = text.index(after: idx)
+        }
+        return nil
+    }
+
+    private static func findYAMLMappingColonIndex(in text: String) -> String.Index? {
+        var idx = text.startIndex
+        while idx < text.endIndex {
+            if text[idx] == ":" {
+                let next = text.index(after: idx)
+                if next == text.endIndex || text[next] == " " || text[next] == "\t" {
+                    return idx
+                }
+            }
+            idx = text.index(after: idx)
+        }
+        return nil
     }
 
     private static func leadingASCIIPoolSpaces(_ text: String) -> (count: Int, remainder: Substring)? {
@@ -613,54 +662,6 @@ enum MCPMarkdownSectionParser {
         return text[openRange.upperBound...].contains("-->")
     }
 
-    private static func parseATXHeading(_ text: String) -> (level: Int, title: String)? {
-        guard let (_, remainder) = leadingASCIIPoolSpaces(text) else { return nil }
-        let hashCount = remainder.prefix(while: { $0 == "#" }).count
-        guard (1...6).contains(hashCount) else { return nil }
-
-        let afterHashes = remainder.dropFirst(hashCount)
-        if let firstAfter = afterHashes.first, firstAfter != " " && firstAfter != "\t" {
-            return nil
-        }
-
-        let trimmed = stripATXClosingHashes(String(afterHashes).trimmingCharacters(in: CharacterSet(charactersIn: " \t")))
-        return (hashCount, cleanHeadingTitle(trimmed))
-    }
-
-    private static func stripATXClosingHashes(_ text: String) -> String {
-        guard text.hasSuffix("#") else { return text }
-        var end = text.endIndex
-        while end > text.startIndex {
-            let prev = text.index(before: end)
-            if text[prev] == "#" {
-                end = prev
-            } else {
-                break
-            }
-        }
-        if end == text.startIndex {
-            return ""
-        }
-        let before = text[text.index(before: end)]
-        if before == " " || before == "\t" {
-            return String(text[..<end]).trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
-        }
-        return text
-    }
-
-    private static func parseSetextUnderline(_ text: String) -> Int? {
-        guard let (_, remainder) = leadingASCIIPoolSpaces(text),
-              let first = remainder.first,
-              first == "=" || first == "-" else {
-            return nil
-        }
-        let runLength = remainder.prefix(while: { $0 == first }).count
-        guard runLength >= 1 else { return nil }
-        let trailing = remainder.dropFirst(runLength)
-        guard trailing.allSatisfy({ $0 == " " || $0 == "\t" }) else { return nil }
-        return first == "=" ? 1 : 2
-    }
-
     private static func isThematicBreak(_ text: String) -> Bool {
         guard let (_, remainder) = leadingASCIIPoolSpaces(text),
               let first = remainder.first,
@@ -676,74 +677,6 @@ enum MCPMarkdownSectionParser {
             }
         }
         return markerCount >= 3
-    }
-
-    private static func isBlockquoteOrListStarter(_ text: String) -> Bool {
-        guard let (_, remainder) = leadingASCIIPoolSpaces(text),
-              let first = remainder.first else {
-            return false
-        }
-        if first == ">" {
-            return true
-        }
-        if first == "-" || first == "*" || first == "+" {
-            let after = remainder.dropFirst()
-            return after.isEmpty || after.first == " " || after.first == "\t"
-        }
-        if first.isASCII && first.isNumber {
-            let digits = remainder.prefix(while: { $0.isASCII && $0.isNumber })
-            guard digits.count <= 9 else { return false }
-            let afterDigits = remainder.dropFirst(digits.count)
-            if let delim = afterDigits.first, delim == "." || delim == ")" {
-                let afterDelim = afterDigits.dropFirst()
-                return afterDelim.isEmpty || afterDelim.first == " " || afterDelim.first == "\t"
-            }
-        }
-        return false
-    }
-
-    private static func cleanHeadingTitle(_ raw: String) -> String {
-        guard !raw.isEmpty else { return "Untitled Heading" }
-        var result = raw
-        // Replace inline links/images `[label](dest)` / `![alt](dest)` -> `label`/`alt`
-        result = stripInlineMarkdownLinks(result)
-        // Strip backticks and simple emphasis wrappers while keeping Unicode intact
-        result = result
-            .replacingOccurrences(of: "`", with: "")
-            .replacingOccurrences(of: "**", with: "")
-            .replacingOccurrences(of: "__", with: "")
-        // Unescape common backslash escapes like `\#`, `\*`, `\_`
-        result = unescapeMarkdownPunctuation(result)
-        // Collapse internal whitespace
-        let collapsed = result
-            .split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "\n" || $0 == "\r" })
-            .joined(separator: " ")
-        return collapsed.isEmpty ? "Untitled Heading" : collapsed
-    }
-
-    private static func stripInlineMarkdownLinks(_ text: String) -> String {
-        let chars = Array(text)
-        var out = ""
-        out.reserveCapacity(chars.count)
-        var i = 0
-        while i < chars.count {
-            let isImage = chars[i] == "!" && i + 1 < chars.count && chars[i + 1] == "["
-            let bracketStart = isImage ? i + 1 : i
-            if chars[bracketStart] == "[" {
-                if let closeBracket = findMatchingBracket(in: chars, from: bracketStart),
-                   closeBracket + 1 < chars.count,
-                   chars[closeBracket + 1] == "(",
-                   let closeParen = findMatchingParen(in: chars, from: closeBracket + 1) {
-                    let label = String(chars[(bracketStart + 1)..<closeBracket])
-                    out.append(label)
-                    i = closeParen + 1
-                    continue
-                }
-            }
-            out.append(chars[i])
-            i += 1
-        }
-        return out
     }
 
     private static func unescapeMarkdownPunctuation(_ text: String) -> String {

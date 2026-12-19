@@ -1114,4 +1114,285 @@ final class MCPWriteServiceTests: XCTestCase {
             XCTAssertFalse(desc.contains("PrivateSecret"))
         }
     }
+
+    // MARK: - Real Parser Lossless Section Update Round-Trips
+
+    func testUpdateSectionRoundTripWithGFMTableAndThematicBreak() throws {
+        let lib = library!
+        let original = """
+        # Benchmark Report
+
+        ## Metrics
+        | Metric | Value |
+        | --- | --- |
+        | p99 | 4.2ms |
+        ---
+        Summary below.
+
+        ## Notes
+        Keep verbatim.
+        """
+        let fileURL = try writeUTF8(original, relativePath: "reports/metrics.md")
+
+        let outline = try MCPReadService.outline(library: lib, path: "reports/metrics.md")
+        XCTAssertEqual(outline.sections.map(\.title), ["Benchmark Report", "Metrics", "Notes"])
+        let metricsSection = outline.sections[1]
+
+        let replacement = """
+        ## Metrics
+        | Metric | Value |
+        | --- | --- |
+        | p99 | 2.8ms |
+        ---
+        Updated summary below.
+
+
+        """
+        let writeResult = try MCPWriteService.apply(
+            library: lib,
+            path: "reports/metrics.md",
+            expectedRevision: outline.revision,
+            content: replacement,
+            sectionID: metricsSection.sectionID,
+            preview: false,
+            stateURL: stateURL,
+            resolveSection: MCPReadService.sectionRange(in:sectionID:),
+            reauthorize: { lib }
+        )
+
+        let expected = """
+        # Benchmark Report
+
+        ## Metrics
+        | Metric | Value |
+        | --- | --- |
+        | p99 | 2.8ms |
+        ---
+        Updated summary below.
+
+        ## Notes
+        Keep verbatim.
+        """
+        let written = try String(contentsOf: fileURL, encoding: .utf8)
+        XCTAssertEqual(written, expected)
+        XCTAssertEqual(writeResult.revision, sha256(Data(expected.utf8)))
+
+        let updatedOutline = try MCPReadService.outline(library: lib, path: "reports/metrics.md")
+        XCTAssertEqual(updatedOutline.sections.map(\.title), ["Benchmark Report", "Metrics", "Notes"])
+        let reread = try MCPReadService.readSection(
+            library: lib,
+            path: "reports/metrics.md",
+            sectionID: updatedOutline.sections[1].sectionID
+        )
+        XCTAssertEqual(reread.content, replacement)
+    }
+
+    func testUpdateSectionRoundTripWithWrappedListAndThematicBreak() throws {
+        let lib = library!
+        let original = """
+        # Rollout
+
+        ## Checklist
+        - Verify rollback
+          across all shards
+        ---
+        Post-check note.
+
+        ## Sign-off
+        Pending review.
+        """
+        let fileURL = try writeUTF8(original, relativePath: "plans/rollout.md")
+
+        let outline = try MCPReadService.outline(library: lib, path: "plans/rollout.md")
+        XCTAssertEqual(outline.sections.map(\.title), ["Rollout", "Checklist", "Sign-off"])
+        let checklistSection = outline.sections[1]
+
+        let replacement = """
+        ## Checklist
+        - Verify rollback
+          across all shards and replicas
+        - Confirm zero error budget burn
+        ---
+        Verified.
+
+
+        """
+        let writeResult = try MCPWriteService.apply(
+            library: lib,
+            path: "plans/rollout.md",
+            expectedRevision: outline.revision,
+            content: replacement,
+            sectionID: checklistSection.sectionID,
+            preview: false,
+            stateURL: stateURL,
+            resolveSection: MCPReadService.sectionRange(in:sectionID:),
+            reauthorize: { lib }
+        )
+
+        let expected = """
+        # Rollout
+
+        ## Checklist
+        - Verify rollback
+          across all shards and replicas
+        - Confirm zero error budget burn
+        ---
+        Verified.
+
+        ## Sign-off
+        Pending review.
+        """
+        let written = try String(contentsOf: fileURL, encoding: .utf8)
+        XCTAssertEqual(written, expected)
+        XCTAssertEqual(writeResult.revision, sha256(Data(expected.utf8)))
+
+        let updatedOutline = try MCPReadService.outline(library: lib, path: "plans/rollout.md")
+        XCTAssertEqual(updatedOutline.sections.map(\.title), ["Rollout", "Checklist", "Sign-off"])
+    }
+
+    func testUpdateSectionRoundTripWithHTMLRawBlocksContainingHashComments() throws {
+        let lib = library!
+        let original = """
+        # Diagnostics
+
+        ## Snippets
+        <pre>
+        # bash comment
+        echo "before"
+        </pre>
+        <style>
+        #panel { display: block; }
+        </style>
+        <script>
+        # pseudo comment in raw script block
+        console.log("before");
+        </script>
+        Trailing explanation.
+
+        ## Appendix
+        Untouched appendix.
+        """
+        let fileURL = try writeUTF8(original, relativePath: "ops/diagnostics.md")
+
+        let outline = try MCPReadService.outline(library: lib, path: "ops/diagnostics.md")
+        XCTAssertEqual(outline.sections.map(\.title), ["Diagnostics", "Snippets", "Appendix"])
+        let snippetsSection = outline.sections[1]
+
+        let replacement = """
+        ## Snippets
+        <pre>
+        # updated bash comment
+        echo "after"
+        </pre>
+        <style>
+        #panel { display: grid; }
+        </style>
+        <script>
+        # updated script block line
+        console.log("after");
+        </script>
+        Updated explanation.
+
+
+        """
+        let writeResult = try MCPWriteService.apply(
+            library: lib,
+            path: "ops/diagnostics.md",
+            expectedRevision: outline.revision,
+            content: replacement,
+            sectionID: snippetsSection.sectionID,
+            preview: false,
+            stateURL: stateURL,
+            resolveSection: MCPReadService.sectionRange(in:sectionID:),
+            reauthorize: { lib }
+        )
+
+        let expected = """
+        # Diagnostics
+
+        ## Snippets
+        <pre>
+        # updated bash comment
+        echo "after"
+        </pre>
+        <style>
+        #panel { display: grid; }
+        </style>
+        <script>
+        # updated script block line
+        console.log("after");
+        </script>
+        Updated explanation.
+
+        ## Appendix
+        Untouched appendix.
+        """
+        let written = try String(contentsOf: fileURL, encoding: .utf8)
+        XCTAssertEqual(written, expected)
+        XCTAssertEqual(writeResult.revision, sha256(Data(expected.utf8)))
+
+        let updatedOutline = try MCPReadService.outline(library: lib, path: "ops/diagnostics.md")
+        XCTAssertEqual(updatedOutline.sections.map(\.title), ["Diagnostics", "Snippets", "Appendix"])
+        let reread = try MCPReadService.readSection(
+            library: lib,
+            path: "ops/diagnostics.md",
+            sectionID: updatedOutline.sections[1].sectionID
+        )
+        XCTAssertEqual(reread.content, replacement)
+    }
+
+    func testUpdateSectionRoundTripPreservesBOMCRLFAndComplexYAMLFrontmatterVerbatim() throws {
+        let lib = library!
+        let bom = Data([0xEF, 0xBB, 0xBF])
+        let frontmatter = "---\r\n"
+            + "author.name: Alice\r\n"
+            + "\"og:title\": Migration Plan\r\n"
+            + "'meta:owner': Core\r\n"
+            + "created date: 2026-12-19\r\n"
+            + "k8s.io/component: parser\r\n"
+            + "---\r\n\r\n"
+        let section1 = "## Overview\r\nInitial overview.\r\n\r\n"
+        let section2 = "## Risks\r\nUntouched risks.\r\n"
+
+        var originalData = Data()
+        originalData.append(bom)
+        originalData.append(Data((frontmatter + section1 + section2).utf8))
+
+        let fileURL = try writeBytes(originalData, relativePath: "plans/frontmatter.md")
+
+        let outline = try MCPReadService.outline(library: lib, path: "plans/frontmatter.md")
+        XCTAssertEqual(outline.sections.map(\.title), ["Overview", "Risks"])
+        let overviewSection = outline.sections[0]
+        XCTAssertEqual(overviewSection.byteStart, bom.count + frontmatter.utf8.count)
+
+        // Supply LF replacement; MCPWriteService must normalize to CRLF and preserve BOM + frontmatter + suffix verbatim.
+        let writeResult = try MCPWriteService.apply(
+            library: lib,
+            path: "plans/frontmatter.md",
+            expectedRevision: outline.revision,
+            content: "## Overview\nRevised overview.\n\n",
+            sectionID: overviewSection.sectionID,
+            preview: false,
+            stateURL: stateURL,
+            resolveSection: MCPReadService.sectionRange(in:sectionID:),
+            reauthorize: { lib }
+        )
+
+        var expectedData = Data()
+        expectedData.append(bom)
+        expectedData.append(Data((frontmatter + "## Overview\r\nRevised overview.\r\n\r\n" + section2).utf8))
+
+        let writtenData = try Data(contentsOf: fileURL)
+        XCTAssertEqual(writtenData, expectedData)
+        XCTAssertEqual(writeResult.revision, sha256(expectedData))
+
+        let updatedOutline = try MCPReadService.outline(library: lib, path: "plans/frontmatter.md")
+        XCTAssertEqual(updatedOutline.sections.map(\.title), ["Overview", "Risks"])
+        let reread = try MCPReadService.readSection(
+            library: lib,
+            path: "plans/frontmatter.md",
+            sectionID: updatedOutline.sections[0].sectionID
+        )
+        XCTAssertEqual(reread.content, "## Overview\r\nRevised overview.\r\n\r\n")
+    }
 }

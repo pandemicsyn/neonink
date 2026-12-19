@@ -14,13 +14,15 @@ let package = Package(
         .package(
             url: "https://github.com/AnYuan/MarkdownKit",
             revision: "8f6d49f961d748b714085ccf014ef7955f88d040"
-        )
+        ),
+        .package(url: "https://github.com/swiftlang/swift-markdown.git", exact: "0.8.0")
     ],
     targets: [
         .target(
             name: "NeonInkCore",
             dependencies: [
-                .product(name: "MarkdownKit", package: "MarkdownKit")
+                .product(name: "MarkdownKit", package: "MarkdownKit"),
+                .product(name: "Markdown", package: "swift-markdown")
             ]
         ),
         .executableTarget(

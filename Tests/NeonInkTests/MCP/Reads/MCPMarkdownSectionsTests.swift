@@ -389,4 +389,269 @@ final class MCPMarkdownSectionsTests: XCTestCase {
             }
         }
     }
+
+    // MARK: - CommonMark / GFM & YAML Frontmatter Regression Tests
+
+    func testGFMTableFollowedByThematicBreakDoesNotFabricateSetextHeading() throws {
+        let source = """
+        # Release Notes
+
+        ## Metrics
+        | Metric | Value |
+        | --- | --- |
+        | p99 | 4.2ms |
+        ---
+        Summary below.
+
+        ## Pipe-less Table
+        Metric | Value
+        --- | ---
+        p50 | 1.1ms
+        ---
+        Still in pipe-less section.
+
+        ## Next
+        After tables.
+        """
+        let data = Data(source.utf8)
+        let outline = try MCPReadService.outline(in: data, libraryID: UUID(), path: "metrics.md")
+
+        XCTAssertEqual(
+            outline.sections.map { "\($0.level):\($0.title)" },
+            [
+                "1:Release Notes",
+                "2:Metrics",
+                "2:Pipe-less Table",
+                "2:Next"
+            ]
+        )
+
+        let metricsRange = try MCPReadService.sectionRange(in: data, sectionID: outline.sections[1].sectionID)
+        let metricsContent = String(decoding: data[metricsRange], as: UTF8.self)
+        XCTAssertEqual(
+            metricsContent,
+            """
+            ## Metrics
+            | Metric | Value |
+            | --- | --- |
+            | p99 | 4.2ms |
+            ---
+            Summary below.
+
+
+            """
+        )
+
+        let pipelessRange = try MCPReadService.sectionRange(in: data, sectionID: outline.sections[2].sectionID)
+        let pipelessContent = String(decoding: data[pipelessRange], as: UTF8.self)
+        XCTAssertEqual(
+            pipelessContent,
+            """
+            ## Pipe-less Table
+            Metric | Value
+            --- | ---
+            p50 | 1.1ms
+            ---
+            Still in pipe-less section.
+
+
+            """
+        )
+    }
+
+    func testWrappedListItemsFollowedByThematicBreakDoNotFabricateSetextHeading() throws {
+        let source = """
+        # Operations
+
+        ## Checklist
+        - Verify rollback
+          across all shards
+        ---
+        Trailing note after bullet break.
+
+        ## Ordered Checklist
+        1. Drain canary traffic
+           across every region
+        ---
+        Trailing note after ordered break.
+
+        ## Lazy Continuation
+        - First line
+        lazy continuation line
+        ---
+
+        ## Final
+        Done.
+        """
+        let data = Data(source.utf8)
+        let outline = try MCPReadService.outline(in: data, libraryID: UUID(), path: "ops.md")
+
+        XCTAssertEqual(
+            outline.sections.map { "\($0.level):\($0.title)" },
+            [
+                "1:Operations",
+                "2:Checklist",
+                "2:Ordered Checklist",
+                "2:Lazy Continuation",
+                "2:Final"
+            ]
+        )
+
+        let checklistRange = try MCPReadService.sectionRange(in: data, sectionID: outline.sections[1].sectionID)
+        let checklistContent = String(decoding: data[checklistRange], as: UTF8.self)
+        XCTAssertEqual(
+            checklistContent,
+            """
+            ## Checklist
+            - Verify rollback
+              across all shards
+            ---
+            Trailing note after bullet break.
+
+
+            """
+        )
+
+        let orderedRange = try MCPReadService.sectionRange(in: data, sectionID: outline.sections[2].sectionID)
+        let orderedContent = String(decoding: data[orderedRange], as: UTF8.self)
+        XCTAssertTrue(orderedContent.contains("1. Drain canary traffic\n   across every region\n---\nTrailing note after ordered break."))
+        XCTAssertFalse(orderedContent.contains("## Lazy Continuation"))
+    }
+
+    func testYAMLFrontmatterWithDottedQuotedSlashedAndSpacedKeysIsSkippedCleanly() throws {
+        let source = """
+        ---
+        author.name: Alice
+        "og:title": Migration Plan
+        'meta:owner': "Core Platform"
+        created date: 2026-12-19
+        k8s.io/component: neonink-mcp
+        "escaped \\"quote\\"": true
+        'it''s ok': yes
+        nested.tags:
+          - mcp
+          - parser
+        ---
+
+        # Rollout Plan
+        Intro body.
+
+        ## Verification
+        Check metrics.
+        """
+        let data = Data(source.utf8)
+        let outline = try MCPReadService.outline(in: data, libraryID: UUID(), path: "frontmatter.md")
+
+        XCTAssertEqual(outline.title, "Rollout Plan")
+        XCTAssertEqual(
+            outline.sections.map { "\($0.level):\($0.title)" },
+            [
+                "1:Rollout Plan",
+                "2:Verification"
+            ]
+        )
+
+        let rolloutSection = outline.sections[0]
+        XCTAssertEqual(rolloutSection.line, 14)
+        let prefix = String(decoding: data[0..<rolloutSection.byteStart], as: UTF8.self)
+        XCTAssertTrue(prefix.hasPrefix("---\nauthor.name: Alice\n"))
+        XCTAssertTrue(prefix.hasSuffix("---\n\n"))
+
+        let rolloutRange = try MCPReadService.sectionRange(in: data, sectionID: rolloutSection.sectionID)
+        let rolloutContent = String(decoding: data[rolloutRange], as: UTF8.self)
+        XCTAssertTrue(rolloutContent.hasPrefix("# Rollout Plan\nIntro body.\n"))
+        XCTAssertTrue(rolloutContent.contains("## Verification\nCheck metrics."))
+    }
+
+    func testHTMLRawBlocksPreScriptStyleDoNotFabricateHeadings() throws {
+        let source = """
+        # Runbook
+
+        ## Diagnostics
+        <pre>
+        # bash comment inside pre
+
+        ## second comment after blank line
+        echo "healthy"
+        </pre>
+
+        <style>
+        #banner { color: cyan; }
+        </style>
+
+        <script>
+        # not a markdown heading
+        const ok = true;
+        </script>
+
+        <PRE class="shell">
+        # uppercase pre tag comment
+        </PRE>
+
+        Still inside diagnostics.
+
+        ## Cleanup
+        Finish up.
+        """
+        let data = Data(source.utf8)
+        let outline = try MCPReadService.outline(in: data, libraryID: UUID(), path: "runbook.md")
+
+        XCTAssertEqual(
+            outline.sections.map { "\($0.level):\($0.title)" },
+            [
+                "1:Runbook",
+                "2:Diagnostics",
+                "2:Cleanup"
+            ]
+        )
+
+        let diagnosticsRange = try MCPReadService.sectionRange(in: data, sectionID: outline.sections[1].sectionID)
+        let diagnosticsContent = String(decoding: data[diagnosticsRange], as: UTF8.self)
+        XCTAssertTrue(diagnosticsContent.hasPrefix("## Diagnostics\n<pre>\n# bash comment inside pre"))
+        XCTAssertTrue(diagnosticsContent.contains("#banner { color: cyan; }"))
+        XCTAssertTrue(diagnosticsContent.contains("# not a markdown heading"))
+        XCTAssertTrue(diagnosticsContent.contains("# uppercase pre tag comment"))
+        XCTAssertTrue(diagnosticsContent.contains("Still inside diagnostics."))
+        XCTAssertFalse(diagnosticsContent.contains("## Cleanup"))
+    }
+
+    func testNestedContainerHeadingsInlineFormattingAndSetextAfterReferenceDefinition() throws {
+        let source = """
+        # Using `update_section` for "v1" -- [Guide](guide.md)
+
+        > ## Quoted Heading Ignored
+        > Quoted text.
+
+        - ## List Heading Ignored
+          List body.
+
+        [ref]: https://example.com
+        Setext After Ref
+        ----------------
+        Setext body.
+        """
+        let data = Data(source.utf8)
+        let outline = try MCPReadService.outline(in: data, libraryID: UUID(), path: "containers.md")
+
+        XCTAssertEqual(
+            outline.sections.map { "\($0.level):\($0.title)" },
+            [
+                "1:Using update_section for \"v1\" -- Guide",
+                "2:Setext After Ref"
+            ]
+        )
+
+        let setextSection = outline.sections[1]
+        XCTAssertEqual(setextSection.line, 10)
+        let setextRange = try MCPReadService.sectionRange(in: data, sectionID: setextSection.sectionID)
+        let setextContent = String(decoding: data[setextRange], as: UTF8.self)
+        XCTAssertEqual(
+            setextContent,
+            """
+            Setext After Ref
+            ----------------
+            Setext body.
+            """
+        )
+    }
 }
