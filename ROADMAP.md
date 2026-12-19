@@ -6,16 +6,16 @@ See the [feature catalog](docs/features.md) for the broader backlog and ideas st
 
 ## 1. Read across existing libraries
 
-- [ ] Build a SwiftUI Mac app with a folder sidebar, document list and selectable Markdown reader.
-- [ ] Add multiple directories as persistent libraries. Support a notes folder, a whole repository or just its docs subtree. Let people rename, reorder, reconnect and remove sidebar entries without modifying the directories.
-- [ ] Browse nested folders and use Quick Open by filename within one library or across All Libraries. Show the library and relative path for duplicate names.
-- [ ] Restore the last document and reading position independently for each library.
-- [ ] Ship [themes](docs/themes.md) with the first reader. Include separate light and dark picks, system switching, preview cards, an extended palette and live customization.
-- [ ] Create, duplicate, import and export custom themes. Keep typography and reading width independent of color.
-- [ ] Open an existing folder in place. Support headings, lists, code, tables, local images and relative links.
-- [ ] List standalone HTML reports alongside Markdown and open them in an isolated, script-free preview.
-- [ ] Add an outline, Find, keyboard navigation and reading position restoration.
-- [ ] Check input size before rendering and offer a source view when rich rendering cannot proceed.
+- [x] Build a SwiftUI Mac app with a folder sidebar, document list and selectable Markdown reader.
+- [x] Add multiple directories as persistent libraries. Support a notes folder, a whole repository or just its docs subtree. Let people rename, reorder, reconnect and remove sidebar entries without modifying the directories.
+- [x] Browse nested folders and use Quick Open by filename within one library or across All Libraries. Show the library and relative path for duplicate names.
+- [x] Restore the last document and reading position independently for each library.
+- [x] Ship [themes](docs/themes.md) with the first reader. Include separate light and dark picks, system switching, preview cards, an extended palette and live customization.
+- [x] Create, duplicate, import and export custom themes. Keep typography and reading width independent of color.
+- [x] Open an existing folder in place. Support headings, lists, code, tables, local images and relative links.
+- [x] List standalone HTML reports alongside Markdown and open them in an isolated, script-free preview.
+- [x] Add an outline, Find, keyboard navigation and reading position restoration.
+- [x] Check input size before rendering and offer a source view when rich rendering cannot proceed.
 
 **Ready when** someone can add two folders containing identically named notes, open the right one, copy text across blocks, switch libraries and relaunch at the same paragraph. Removing either library must leave both directories unchanged. This workflow requires no agent setup. Switch system appearance and confirm the chosen pair survives relaunch. Round-trip a custom theme without losing the current paragraph. Verify the final heading of a 2 MiB test document and measure trackpad scrolling on a real display.
 
