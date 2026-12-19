@@ -38,7 +38,10 @@ struct NeonInkMCPCommand {
             let logger = MCPDiagnosticLogger(fileDescriptor: channels.diagnosticFD)
             let stateURL = overrideStateURL ?? PersistenceStore().fileURL
             let configuration = MCPServerConfiguration()
-            let handler = MCPUnconfiguredToolHandler(stateURL: stateURL)
+            let handler = MCPLiveToolHandler(
+                stateURL: stateURL,
+                limits: configuration.limits
+            )
             let server = MCPServer(
                 handler: handler,
                 configuration: configuration,

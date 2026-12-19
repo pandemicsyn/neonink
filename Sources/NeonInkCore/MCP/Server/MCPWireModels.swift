@@ -236,7 +236,7 @@ public struct MCPListDocumentsRequest: Equatable, Sendable {
     }
 }
 
-public struct MCPDocumentSummary: Equatable, Hashable, Sendable {
+public struct MCPWireDocumentSummary: Equatable, Hashable, Sendable {
     public let libraryID: UUID
     public let path: String
     public let title: String
@@ -264,7 +264,7 @@ public struct MCPDocumentSummary: Equatable, Hashable, Sendable {
     }
 }
 
-extension MCPDocumentSummary: Codable {
+extension MCPWireDocumentSummary: Codable {
     private enum CodingKeys: String, CodingKey {
         case libraryID = "library_id"
         case path
@@ -300,13 +300,13 @@ extension MCPDocumentSummary: Codable {
 
 public struct MCPListDocumentsResponse: Equatable, Sendable {
     public let libraryID: UUID
-    public let documents: [MCPDocumentSummary]
+    public let documents: [MCPWireDocumentSummary]
     public let totalCount: Int
     public let truncated: Bool
 
     public init(
         libraryID: UUID,
-        documents: [MCPDocumentSummary],
+        documents: [MCPWireDocumentSummary],
         totalCount: Int,
         truncated: Bool
     ) {
@@ -328,7 +328,7 @@ extension MCPListDocumentsResponse: Codable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.libraryID = try decodeCanonicalUUID(from: container, forKey: .libraryID)
-        self.documents = try container.decode([MCPDocumentSummary].self, forKey: .documents)
+        self.documents = try container.decode([MCPWireDocumentSummary].self, forKey: .documents)
         self.totalCount = try container.decode(Int.self, forKey: .totalCount)
         self.truncated = try container.decode(Bool.self, forKey: .truncated)
     }
@@ -372,6 +372,9 @@ public struct MCPSearchMatch: Equatable, Hashable, Sendable {
     public let headingPath: [String]
     public let snippet: String
     public let score: Double?
+    public let revision: String?
+    public let sectionID: String?
+    public let line: Int?
 
     public init(
         libraryID: UUID,
@@ -381,7 +384,10 @@ public struct MCPSearchMatch: Equatable, Hashable, Sendable {
         format: DocumentFormat,
         headingPath: [String] = [],
         snippet: String,
-        score: Double? = nil
+        score: Double? = nil,
+        revision: String? = nil,
+        sectionID: String? = nil,
+        line: Int? = nil
     ) {
         self.libraryID = libraryID
         self.libraryName = libraryName
@@ -391,6 +397,9 @@ public struct MCPSearchMatch: Equatable, Hashable, Sendable {
         self.headingPath = headingPath
         self.snippet = snippet
         self.score = score
+        self.revision = revision
+        self.sectionID = sectionID
+        self.line = line
     }
 }
 
@@ -404,6 +413,9 @@ extension MCPSearchMatch: Codable {
         case headingPath = "heading_path"
         case snippet
         case score
+        case revision
+        case sectionID = "section_id"
+        case line
     }
 
     public init(from decoder: Decoder) throws {
@@ -416,6 +428,9 @@ extension MCPSearchMatch: Codable {
         self.headingPath = try container.decode([String].self, forKey: .headingPath)
         self.snippet = try container.decode(String.self, forKey: .snippet)
         self.score = try container.decodeIfPresent(Double.self, forKey: .score)
+        self.revision = try container.decodeIfPresent(String.self, forKey: .revision)
+        self.sectionID = try container.decodeIfPresent(String.self, forKey: .sectionID)
+        self.line = try container.decodeIfPresent(Int.self, forKey: .line)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -428,6 +443,9 @@ extension MCPSearchMatch: Codable {
         try container.encode(headingPath, forKey: .headingPath)
         try container.encode(snippet, forKey: .snippet)
         try container.encodeIfPresent(score, forKey: .score)
+        try container.encodeIfPresent(revision, forKey: .revision)
+        try container.encodeIfPresent(sectionID, forKey: .sectionID)
+        try container.encodeIfPresent(line, forKey: .line)
     }
 }
 
@@ -455,13 +473,16 @@ public struct MCPGetOutlineRequest: Equatable, Sendable {
     }
 }
 
-public struct MCPOutlineSection: Codable, Equatable, Hashable, Sendable {
+public struct MCPWireOutlineSection: Codable, Equatable, Hashable, Sendable {
     public let sectionID: String
     public let level: Int
     public let title: String
     public let headingPath: [String]
     public let occurrence: Int
     public let byteRange: MCPByteRange
+    public let line: Int?
+    public let endLine: Int?
+    public let preview: String?
 
     private enum CodingKeys: String, CodingKey {
         case sectionID = "section_id"
@@ -470,6 +491,9 @@ public struct MCPOutlineSection: Codable, Equatable, Hashable, Sendable {
         case headingPath = "heading_path"
         case occurrence
         case byteRange = "byte_range"
+        case line
+        case endLine = "end_line"
+        case preview
     }
 
     public init(
@@ -478,7 +502,10 @@ public struct MCPOutlineSection: Codable, Equatable, Hashable, Sendable {
         title: String,
         headingPath: [String],
         occurrence: Int = 1,
-        byteRange: MCPByteRange
+        byteRange: MCPByteRange,
+        line: Int? = nil,
+        endLine: Int? = nil,
+        preview: String? = nil
     ) {
         self.sectionID = sectionID
         self.level = level
@@ -486,6 +513,9 @@ public struct MCPOutlineSection: Codable, Equatable, Hashable, Sendable {
         self.headingPath = headingPath
         self.occurrence = occurrence
         self.byteRange = byteRange
+        self.line = line
+        self.endLine = endLine
+        self.preview = preview
     }
 }
 
@@ -494,14 +524,14 @@ public struct MCPGetOutlineResponse: Equatable, Sendable {
     public let path: String
     public let format: DocumentFormat
     public let revision: String
-    public let sections: [MCPOutlineSection]
+    public let sections: [MCPWireOutlineSection]
 
     public init(
         libraryID: UUID,
         path: String,
         format: DocumentFormat,
         revision: String,
-        sections: [MCPOutlineSection]
+        sections: [MCPWireOutlineSection]
     ) {
         self.libraryID = libraryID
         self.path = path
@@ -526,7 +556,7 @@ extension MCPGetOutlineResponse: Codable {
         self.path = try container.decode(String.self, forKey: .path)
         self.format = try container.decode(DocumentFormat.self, forKey: .format)
         self.revision = try container.decode(String.self, forKey: .revision)
-        self.sections = try container.decode([MCPOutlineSection].self, forKey: .sections)
+        self.sections = try container.decode([MCPWireOutlineSection].self, forKey: .sections)
     }
 
     public func encode(to encoder: Encoder) throws {

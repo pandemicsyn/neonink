@@ -69,7 +69,7 @@ final class FakeMCPToolHandler: MCPToolHandler, Sendable {
         return MCPListDocumentsResponse(
             libraryID: request.libraryID,
             documents: [
-                MCPDocumentSummary(
+                MCPWireDocumentSummary(
                     libraryID: request.libraryID,
                     path: "plans/migration.md",
                     title: "Migration Plan",
@@ -116,7 +116,7 @@ final class FakeMCPToolHandler: MCPToolHandler, Sendable {
             format: format,
             revision: Self.sampleRevisionA,
             sections: [
-                MCPOutlineSection(
+                MCPWireOutlineSection(
                     sectionID: "sec:\(Self.sampleRevisionA):0",
                     level: 1,
                     title: "Migration Plan",
@@ -124,7 +124,7 @@ final class FakeMCPToolHandler: MCPToolHandler, Sendable {
                     occurrence: 1,
                     byteRange: MCPByteRange(start: 0, end: 120)
                 ),
-                MCPOutlineSection(
+                MCPWireOutlineSection(
                     sectionID: "sec:\(Self.sampleRevisionA):1",
                     level: 2,
                     title: "Rollout",

@@ -2,10 +2,11 @@
 
 Neon Ink includes a standalone local Model Context Protocol (MCP) server over stdio so an AI agent can read and maintain Markdown documents and standalone HTML reports in libraries you explicitly share—without launching the Mac app.
 
-> **Milestone 3 status:** This document describes the M3 MCP server contract. Phase 1 ships the standalone `neonink-mcp` stdio executable, MCP protocol lifecycle, tool discovery, input bounds, stdout isolation, and macOS bundle packaging. Until the backend access, read, write, and review services are wired in Phase 2, tool calls fail closed with `service_unavailable` rather than returning placeholder results. Check the [roadmap](../ROADMAP.md) for current delivery status.
+> **Milestone 3 status:** `neonink-mcp` is wired to Neon Ink's per-library access store (`MCPAccessStore`), live filesystem reader (`MCPReadService`), atomic revision-checked writer (`MCPWriteService`), and durable review queue (`MCPReviewQueue`). Milestone 3 release verification is still in progress—check the [roadmap](../ROADMAP.md) for overall release status, and note that comments, private notes, and human revision approvals remain planned for Milestone 4.
 
 ## Security and library boundaries
 
+- **Per-call authorization and live revocation.** Every tool call reloads persisted grants from `<stateDir>/MCP/access.json`, verifies the library's live on-disk directory identity, and re-authorizes immediately before returning sensitive results or committing writes. Revoking or downgrading a library's grant takes effect immediately without restarting `neonink-mcp`.
 - **No grants by default.** Opening a folder in Neon Ink never shares it with MCP. Every library starts with MCP access off and requires an explicit `read_only` or `read_write` grant.
 - **No leakage of private libraries.** Unshared libraries, local root paths, and filesystem metadata are never returned in tool results or error messages. Requests targeting an unshared or unknown `library_id` receive the same sanitized `access_denied` error.
 - **Read/write required for mutations.** Creating documents, updating sections, replacing HTML reports, and submitting review requests all require a `read_write` grant.
@@ -38,7 +39,7 @@ swift build --product neonink-mcp
 | `-v`, `--version` | Print the server name and version and exit. |
 | `-h`, `--help` | Print usage information and exit. |
 
-### Example MCP client configuration (planned full M3 setup)
+### Example MCP client configuration
 
 ```json
 {
