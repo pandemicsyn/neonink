@@ -1,0 +1,894 @@
+import AppKit
+import SwiftUI
+import NeonInkCore
+
+struct ReaderContainerView: View {
+    @Bindable var store: AppStore
+    @FocusState private var isFindFieldFocused: Bool
+
+    private var currentLibrary: LibraryRecord? {
+        guard let docID = store.currentDocumentID else { return nil }
+        return store.library(for: docID.libraryID)
+    }
+
+    private var shouldShowOutlinePanel: Bool {
+        guard let loaded = store.loadedDocument else { return false }
+        return store.showOutline
+            && !store.isDistractionFree
+            && !loaded.outline.isEmpty
+            && !store.showSourceView
+    }
+
+    private var isViewingIsolatedHTML: Bool {
+        if let loaded = store.loadedDocument {
+            return loaded.format == .html && !store.showSourceView
+        }
+        if let docID = store.currentDocumentID {
+            return docID.format == .html && !store.showSourceView
+        }
+        return false
+    }
+
+    var body: some View {
+        let colors = store.activeColors
+
+        VStack(spacing: 0) {
+            toolbar(colors: colors)
+
+            Rectangle()
+                .fill(colors.border.swiftUIColor)
+                .frame(height: 1)
+
+            if let preview = store.livePreviewOverride {
+                livePreviewBanner(preview: preview, colors: colors)
+                Rectangle()
+                    .fill(colors.border.swiftUIColor)
+                    .frame(height: 1)
+            }
+
+            if let banner = store.statusBanner {
+                statusBannerView(banner: banner, colors: colors)
+                Rectangle()
+                    .fill(colors.border.swiftUIColor)
+                    .frame(height: 1)
+            }
+
+            if let loaded = store.loadedDocument, let fallbackReason = loaded.fallbackReason {
+                fallbackBanner(loaded: loaded, reason: fallbackReason, colors: colors)
+                Rectangle()
+                    .fill(colors.border.swiftUIColor)
+                    .frame(height: 1)
+            }
+
+            if store.isFindPresented {
+                findBar(colors: colors)
+                Rectangle()
+                    .fill(colors.border.swiftUIColor)
+                    .frame(height: 1)
+            }
+
+            HStack(spacing: 0) {
+                readerBody(colors: colors)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                if shouldShowOutlinePanel, let loaded = store.loadedDocument {
+                    Rectangle()
+                        .fill(colors.border.swiftUIColor)
+                        .frame(width: 1)
+
+                    outlinePanel(headings: loaded.outline, colors: colors)
+                        .frame(width: 230)
+                }
+            }
+        }
+        .background(colors.readerBackground.swiftUIColor)
+        .onChange(of: store.isFindPresented) { _, presented in
+            if presented {
+                DispatchQueue.main.async {
+                    isFindFieldFocused = true
+                }
+            }
+        }
+        .onChange(of: store.showSourceView) { _, _ in
+            if store.isFindPresented {
+                store.recomputeFindMatches()
+            }
+        }
+    }
+
+    // MARK: - Top Toolbar
+
+    private func toolbar(colors: ThemePaletteColors) -> some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 4) {
+                toolbarIconButton(
+                    systemImage: "chevron.left",
+                    isActive: false,
+                    isDisabled: !store.canGoBack,
+                    help: "Back (⌘[)",
+                    accessibilityLabel: "Back",
+                    accessibilityHint: "Return to the previous document in history",
+                    colors: colors
+                ) {
+                    store.goBack()
+                }
+
+                toolbarIconButton(
+                    systemImage: "chevron.right",
+                    isActive: false,
+                    isDisabled: !store.canGoForward,
+                    help: "Forward (⌘])",
+                    accessibilityLabel: "Forward",
+                    accessibilityHint: "Move forward in document history",
+                    colors: colors
+                ) {
+                    store.goForward()
+                }
+            }
+
+            breadcrumb(colors: colors)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            HStack(spacing: 5) {
+                toolbarIconButton(
+                    systemImage: "magnifyingglass",
+                    isActive: store.isFindPresented,
+                    isDisabled: store.loadedDocument == nil,
+                    help: "Find in Document (⌘F)",
+                    accessibilityLabel: "Find in Document",
+                    accessibilityHint: "Search text in the current document",
+                    colors: colors
+                ) {
+                    if store.isFindPresented {
+                        store.closeFind()
+                    } else {
+                        store.openFind()
+                    }
+                }
+
+                toolbarIconButton(
+                    systemImage: "chevron.left.forwardslash.chevron.right",
+                    isActive: store.showSourceView,
+                    isDisabled: store.loadedDocument == nil,
+                    help: store.showSourceView ? "Show Rendered Reader (⌘\\)" : "Show Source View (⌘\\)",
+                    accessibilityLabel: store.showSourceView ? "Rendered View" : "Source View",
+                    accessibilityHint: "Toggle between rendered document and raw source text",
+                    colors: colors
+                ) {
+                    store.showSourceView.toggle()
+                }
+
+                toolbarIconButton(
+                    systemImage: "list.bullet.indent",
+                    isActive: store.showOutline && !store.isDistractionFree,
+                    isDisabled: (store.loadedDocument?.outline.isEmpty ?? true) || store.showSourceView || store.isDistractionFree,
+                    help: store.showOutline ? "Hide Outline (⌥⌘O)" : "Show Outline (⌥⌘O)",
+                    accessibilityLabel: store.showOutline ? "Hide Outline" : "Show Outline",
+                    accessibilityHint: "Toggle the document heading outline sidebar",
+                    colors: colors
+                ) {
+                    store.showOutline.toggle()
+                }
+
+                toolbarIconButton(
+                    systemImage: store.isDistractionFree
+                        ? "arrow.down.right.and.arrow.up.left"
+                        : "arrow.up.left.and.arrow.down.right",
+                    isActive: store.isDistractionFree,
+                    isDisabled: false,
+                    help: store.isDistractionFree ? "Exit Distraction-Free Mode (⇧⌘F)" : "Distraction-Free Mode (⇧⌘F)",
+                    accessibilityLabel: store.isDistractionFree ? "Exit Distraction-Free Mode" : "Distraction-Free Mode",
+                    accessibilityHint: "Hide navigation panes for focused reading",
+                    colors: colors
+                ) {
+                    store.isDistractionFree.toggle()
+                }
+
+                toolbarIconButton(
+                    systemImage: "paintpalette",
+                    isActive: store.isSettingsPresented,
+                    isDisabled: false,
+                    help: "Appearance & Themes (⌘,)",
+                    accessibilityLabel: "Appearance and Themes",
+                    accessibilityHint: "Open theme and typography preferences",
+                    colors: colors
+                ) {
+                    store.isSettingsPresented = true
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(colors.windowBackground.swiftUIColor)
+    }
+
+    @ViewBuilder
+    private func breadcrumb(colors: ThemePaletteColors) -> some View {
+        if let docID = store.currentDocumentID {
+            let libraryName = currentLibrary?.displayName ?? "Library"
+
+            HStack(spacing: 6) {
+                Text(libraryName)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(colors.text.swiftUIColor)
+                    .lineLimit(1)
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(colors.mutedText.swiftUIColor)
+                    .accessibilityHidden(true)
+
+                Text(docID.relativePath)
+                    .font(.system(size: 12, weight: .regular))
+                    .foregroundStyle(colors.mutedText.swiftUIColor)
+                    .lineLimit(1)
+                    .truncationMode(.head)
+
+                if isViewingIsolatedHTML {
+                    HStack(spacing: 4) {
+                        Image(systemName: "lock.shield.fill")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text("Isolated Preview · Scripts & Network Blocked")
+                            .font(.system(size: 10, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(colors.accent.swiftUIColor)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(
+                        Capsule()
+                            .fill(colors.accent.swiftUIColor.opacity(0.14))
+                    )
+                    .overlay(
+                        Capsule()
+                            .stroke(colors.accent.swiftUIColor.opacity(0.35), lineWidth: 1)
+                    )
+                    .fixedSize()
+                    .accessibilityLabel("Isolated HTML Preview. Scripts and network access are blocked.")
+                }
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("Document path: \(libraryName), \(docID.relativePath)")
+        } else {
+            Text("Reader")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(colors.mutedText.swiftUIColor)
+        }
+    }
+
+    private func toolbarIconButton(
+        systemImage: String,
+        isActive: Bool,
+        isDisabled: Bool,
+        help: String,
+        accessibilityLabel: String,
+        accessibilityHint: String,
+        colors: ThemePaletteColors,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(
+                    isDisabled
+                        ? colors.mutedText.swiftUIColor.opacity(0.4)
+                        : (isActive ? colors.accent.swiftUIColor : colors.text.swiftUIColor)
+                )
+                .frame(width: 26, height: 24)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(isActive ? colors.selection.swiftUIColor : Color.clear)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .stroke(
+                            isActive ? colors.accent.swiftUIColor.opacity(0.45) : Color.clear,
+                            lineWidth: 1
+                        )
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(isDisabled)
+        .help(help)
+        .accessibilityLabel(accessibilityLabel)
+        .accessibilityHint(accessibilityHint)
+    }
+
+    // MARK: - Banners
+
+    private func livePreviewBanner(preview: ResolvedThemeSnapshot, colors: ThemePaletteColors) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "eye.fill")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(colors.accent.swiftUIColor)
+                .accessibilityHidden(true)
+
+            Text("Previewing “\(preview.theme.name)”")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(colors.text.swiftUIColor)
+
+            Spacer(minLength: 8)
+
+            Button {
+                store.endLivePreview()
+            } label: {
+                Text("Done Previewing")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(colors.windowBackground.swiftUIColor)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(colors.accent.swiftUIColor)
+                    )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Done Previewing")
+            .accessibilityHint("Return to your active theme")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(colors.accent.swiftUIColor.opacity(0.14))
+    }
+
+    private func statusBannerView(banner: StatusBanner, colors: ThemePaletteColors) -> some View {
+        let isWarning = (banner.kind == .warning)
+        let tint: Color = isWarning ? .orange : colors.accent.swiftUIColor
+
+        return HStack(spacing: 10) {
+            Image(systemName: isWarning ? "exclamationmark.triangle.fill" : "info.circle.fill")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(tint)
+                .accessibilityHidden(true)
+
+            Text(banner.message)
+                .font(.system(size: 12))
+                .foregroundStyle(colors.text.swiftUIColor)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Spacer(minLength: 8)
+
+            Button {
+                store.dismissBanner()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(colors.mutedText.swiftUIColor)
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss notification")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(tint.opacity(0.12))
+    }
+
+    private func fallbackBanner(
+        loaded: LoadedDocument,
+        reason: DocumentFallbackReason,
+        colors: ThemePaletteColors
+    ) -> some View {
+        HStack(alignment: .center, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.orange)
+                .accessibilityHidden(true)
+
+            Text(reason.title)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(colors.text.swiftUIColor)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Spacer(minLength: 8)
+
+            HStack(spacing: 6) {
+                Button {
+                    NSWorkspace.shared.activateFileViewerSelecting([loaded.fileURL])
+                } label: {
+                    Label("Reveal in Finder", systemImage: "finder")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(colors.text.swiftUIColor)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(colors.windowBackground.swiftUIColor)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .stroke(colors.border.swiftUIColor, lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Reveal in Finder")
+                .accessibilityHint("Show this file in Finder without modifying it")
+
+                Button {
+                    NSWorkspace.shared.open(loaded.fileURL)
+                } label: {
+                    Label("Open in Default App", systemImage: "arrow.up.forward.app")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(colors.text.swiftUIColor)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(colors.windowBackground.swiftUIColor)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .stroke(colors.border.swiftUIColor, lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Open in Default App")
+                .accessibilityHint("Open this file in its default macOS application")
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .background(Color.orange.opacity(0.12))
+    }
+
+    // MARK: - Inline Find Bar
+
+    private func findBar(colors: ThemePaletteColors) -> some View {
+        let queryBinding = Binding<String>(
+            get: { store.findQuery },
+            set: { store.updateFindQuery($0) }
+        )
+
+        let matchCounterText: String = {
+            if store.findQuery.isEmpty {
+                return ""
+            }
+            if store.findMatches.isEmpty {
+                return "No matches"
+            }
+            return "\(store.currentFindMatchIndex + 1) of \(store.findMatches.count)"
+        }()
+
+        return HStack(spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(colors.mutedText.swiftUIColor)
+                    .accessibilityHidden(true)
+
+                TextField("Find in document…", text: queryBinding)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12))
+                    .foregroundStyle(colors.text.swiftUIColor)
+                    .focused($isFindFieldFocused)
+                    .onSubmit {
+                        store.nextFindMatch()
+                    }
+                    .accessibilityLabel("Find query")
+
+                if !store.findQuery.isEmpty {
+                    Button {
+                        store.updateFindQuery("")
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(colors.mutedText.swiftUIColor)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Clear find text")
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .frame(maxWidth: 320)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(colors.readerBackground.swiftUIColor)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .stroke(colors.border.swiftUIColor, lineWidth: 1)
+            )
+
+            if !matchCounterText.isEmpty {
+                Text(matchCounterText)
+                    .font(.system(size: 11, weight: .medium, design: .rounded))
+                    .foregroundStyle(
+                        store.findMatches.isEmpty
+                            ? Color.orange
+                            : colors.mutedText.swiftUIColor
+                    )
+                    .frame(minWidth: 68, alignment: .leading)
+                    .accessibilityLabel(matchCounterText)
+            }
+
+            Button {
+                store.toggleFindCaseSensitive()
+            } label: {
+                Text("Aa")
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(
+                        store.findCaseSensitive
+                            ? colors.accent.swiftUIColor
+                            : colors.mutedText.swiftUIColor
+                    )
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 4)
+                    .background(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .fill(store.findCaseSensitive ? colors.selection.swiftUIColor : Color.clear)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .stroke(
+                                store.findCaseSensitive
+                                    ? colors.accent.swiftUIColor.opacity(0.45)
+                                    : colors.border.swiftUIColor,
+                                lineWidth: 1
+                            )
+                    )
+            }
+            .buttonStyle(.plain)
+            .help("Case Sensitive")
+            .accessibilityLabel("Case Sensitive")
+            .accessibilityValue(store.findCaseSensitive ? "On" : "Off")
+
+            HStack(spacing: 4) {
+                Button {
+                    store.previousFindMatch()
+                } label: {
+                    Image(systemName: "chevron.up")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(
+                            store.findMatches.isEmpty
+                                ? colors.mutedText.swiftUIColor.opacity(0.4)
+                                : colors.text.swiftUIColor
+                        )
+                        .frame(width: 24, height: 22)
+                        .background(
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .fill(colors.readerBackground.swiftUIColor)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .stroke(colors.border.swiftUIColor, lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+                .disabled(store.findMatches.isEmpty)
+                .help("Previous Match (⇧⏎)")
+                .accessibilityLabel("Previous Match")
+
+                Button {
+                    store.nextFindMatch()
+                } label: {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(
+                            store.findMatches.isEmpty
+                                ? colors.mutedText.swiftUIColor.opacity(0.4)
+                                : colors.text.swiftUIColor
+                        )
+                        .frame(width: 24, height: 22)
+                        .background(
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .fill(colors.readerBackground.swiftUIColor)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .stroke(colors.border.swiftUIColor, lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+                .disabled(store.findMatches.isEmpty)
+                .help("Next Match (⏎)")
+                .accessibilityLabel("Next Match")
+            }
+
+            Spacer(minLength: 8)
+
+            Button {
+                store.closeFind()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(colors.mutedText.swiftUIColor)
+                    .frame(width: 24, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Close Find (Esc)")
+            .accessibilityLabel("Close Find")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(colors.windowBackground.swiftUIColor)
+        .onAppear {
+            isFindFieldFocused = true
+        }
+        .onKeyPress(.escape) {
+            store.closeFind()
+            return .handled
+        }
+        .onKeyPress(keys: [.return]) { press in
+            if press.modifiers.contains(.shift) {
+                store.previousFindMatch()
+            } else {
+                store.nextFindMatch()
+            }
+            return .handled
+        }
+    }
+
+    // MARK: - Reader Body
+
+    @ViewBuilder
+    private func readerBody(colors: ThemePaletteColors) -> some View {
+        if store.currentDocumentID == nil {
+            emptyReaderState(colors: colors)
+        } else if let loaded = store.loadedDocument {
+            if loaded.format == .html && !store.showSourceView, let lib = store.library(for: loaded.id.libraryID) {
+                IsolatedHTMLPreviewView(
+                    documentURL: loaded.fileURL,
+                    libraryRootURL: lib.rootURL,
+                    onBlockedNavigation: { message in
+                        store.showBanner(message, kind: .warning)
+                    }
+                )
+            } else {
+                ZStack(alignment: .topTrailing) {
+                    SelectableReaderView(
+                        renderedDocument: store.renderedDocument,
+                        sourceText: loaded.sourceText,
+                        isSourceMode: store.showSourceView,
+                        themeSnapshot: store.activeThemeSnapshot,
+                        findMatches: store.findMatches,
+                        activeFindMatchIndex: store.currentFindMatchIndex,
+                        findRevision: store.findRevision,
+                        scrollTarget: store.pendingScrollTarget,
+                        scrollRequestRevision: store.scrollRequestRevision,
+                        onContentWidthChange: { width in
+                            store.reRenderPreservingAnchor(contentWidth: width)
+                        },
+                        onReadingPositionChange: { offset, fraction in
+                            store.reportReadingPosition(characterOffset: offset, scrollFraction: fraction)
+                        },
+                        onLinkTap: { rawHref in
+                            store.handleLinkTap(rawHref: rawHref)
+                        }
+                    )
+
+                    if store.isRenderingDocument && !store.showSourceView && store.renderedDocument == nil {
+                        ProgressView("Rendering…")
+                            .controlSize(.small)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(colors.windowBackground.swiftUIColor)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .stroke(colors.border.swiftUIColor, lineWidth: 1)
+                            )
+                            .padding(16)
+                    }
+                }
+            }
+        } else if store.isLoadingDocument {
+            VStack(spacing: 10) {
+                ProgressView()
+                    .controlSize(.regular)
+                Text("Loading document…")
+                    .font(.system(size: 13))
+                    .foregroundStyle(colors.mutedText.swiftUIColor)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            VStack(spacing: 10) {
+                Image(systemName: "doc.questionmark")
+                    .font(.system(size: 30, weight: .light))
+                    .foregroundStyle(colors.mutedText.swiftUIColor)
+                    .accessibilityHidden(true)
+
+                Text("Unable to load document")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(colors.text.swiftUIColor)
+
+                Text("The file may have been moved, deleted, or become unreadable.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(colors.mutedText.swiftUIColor)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(24)
+        }
+    }
+
+    private func emptyReaderState(colors: ThemePaletteColors) -> some View {
+        VStack(spacing: 20) {
+            Spacer()
+
+            VStack(spacing: 8) {
+                Image(systemName: "book.pages")
+                    .font(.system(size: 38, weight: .ultraLight))
+                    .foregroundStyle(colors.accent.swiftUIColor)
+                    .accessibilityHidden(true)
+
+                Text("Select a document to read")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(colors.text.swiftUIColor)
+
+                Text("Choose a note from the list, or jump straight to any file with Quick Open.")
+                    .font(.system(size: 13))
+                    .foregroundStyle(colors.mutedText.swiftUIColor)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 360)
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                shortcutRow(keys: "⌘K", label: "Quick Open across libraries", colors: colors)
+                shortcutRow(keys: "⌘F", label: "Find in current document", colors: colors)
+                shortcutRow(keys: "⌘,", label: "Appearance & Themes", colors: colors)
+                shortcutRow(keys: "⇧⌘F", label: "Toggle Distraction-Free Mode", colors: colors)
+                shortcutRow(keys: "⌘[  ⌘]", label: "Navigate Back & Forward", colors: colors)
+            }
+            .padding(16)
+            .frame(width: 310)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(colors.windowBackground.swiftUIColor)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(colors.border.swiftUIColor, lineWidth: 1)
+            )
+
+            HStack(spacing: 10) {
+                Button {
+                    store.isQuickOpenPresented = true
+                } label: {
+                    Label("Quick Open", systemImage: "magnifyingglass")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(colors.windowBackground.swiftUIColor)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(colors.accent.swiftUIColor)
+                        )
+                }
+                .buttonStyle(.plain)
+                .disabled(store.libraries.isEmpty)
+                .opacity(store.libraries.isEmpty ? 0.5 : 1)
+
+                Button {
+                    store.presentAddLibraryPanel()
+                } label: {
+                    Label("Add Library", systemImage: "folder.badge.plus")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(colors.text.swiftUIColor)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(colors.windowBackground.swiftUIColor)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .stroke(colors.border.swiftUIColor, lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+            }
+
+            Spacer()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(24)
+    }
+
+    private func shortcutRow(keys: String, label: String, colors: ThemePaletteColors) -> some View {
+        HStack(spacing: 12) {
+            Text(keys)
+                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                .foregroundStyle(colors.text.swiftUIColor)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .frame(minWidth: 56, alignment: .center)
+                .background(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(colors.codeBackground.swiftUIColor)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .stroke(colors.border.swiftUIColor, lineWidth: 1)
+                )
+
+            Text(label)
+                .font(.system(size: 12))
+                .foregroundStyle(colors.mutedText.swiftUIColor)
+
+            Spacer(minLength: 0)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(label), shortcut \(keys)")
+    }
+
+    // MARK: - Outline Panel
+
+    private func outlinePanel(headings: [OutlineHeading], colors: ThemePaletteColors) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("OUTLINE")
+                    .font(.system(size: 10, weight: .semibold))
+                    .tracking(0.6)
+                    .foregroundStyle(colors.mutedText.swiftUIColor)
+                    .accessibilityAddTraits(.isHeader)
+
+                Spacer()
+
+                Text("\(headings.count)")
+                    .font(.system(size: 10, weight: .medium, design: .rounded))
+                    .foregroundStyle(colors.mutedText.swiftUIColor)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+
+            Rectangle()
+                .fill(colors.border.swiftUIColor)
+                .frame(height: 1)
+
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    ForEach(headings) { heading in
+                        let isActive = (store.activeHeadingID == heading.id)
+                        let indent = CGFloat(max(0, min(heading.level - 1, 5))) * 11
+
+                        Button {
+                            store.jumpToHeading(heading)
+                        } label: {
+                            HStack(spacing: 6) {
+                                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                                    .fill(isActive ? colors.accent.swiftUIColor : Color.clear)
+                                    .frame(width: 3, height: 14)
+
+                                Text(heading.title)
+                                    .font(
+                                        .system(
+                                            size: heading.level <= 2 ? 12 : 11,
+                                            weight: isActive ? .semibold : (heading.level == 1 ? .medium : .regular)
+                                        )
+                                    )
+                                    .foregroundStyle(
+                                        isActive
+                                            ? colors.text.swiftUIColor
+                                            : colors.mutedText.swiftUIColor
+                                    )
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.leading)
+                                    .padding(.leading, indent)
+
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(isActive ? colors.selection.swiftUIColor : Color.clear)
+                            )
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Heading level \(heading.level): \(heading.title)")
+                        .accessibilityHint("Jump to section \(heading.title)")
+                    }
+                }
+                .padding(8)
+            }
+        }
+        .background(colors.sidebarBackground.swiftUIColor)
+    }
+}
