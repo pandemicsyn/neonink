@@ -793,58 +793,201 @@ enum MCPMarkdownSectionParser {
         guard firstTrimmed == "---" else { return nil }
 
         var hasMappingLine = false
+        var expectingIndentedValue = false
+        var flowStack: [Character] = []
+        var activeQuote: Character?
+        var blockScalarParentIndent: Int?
+
         for idx in 1..<lines.count {
-            let trimmed = lines[idx].text.trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
-            if trimmed == "---" || trimmed == "..." {
-                return hasMappingLine ? idx : nil
+            let raw = lines[idx].text
+            let trimmed = raw.trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
+
+            if let parentIndent = blockScalarParentIndent {
+                if trimmed.isEmpty {
+                    continue
+                }
+                if leadingIndentWidth(raw) > parentIndent {
+                    continue
+                }
+                blockScalarParentIndent = nil
             }
+
+            if trimmed == "---" || trimmed == "..." {
+                return (hasMappingLine && flowStack.isEmpty && activeQuote == nil) ? idx : nil
+            }
+
+            if !flowStack.isEmpty {
+                if activeQuote == nil && (trimmed.isEmpty || trimmed.hasPrefix("#")) {
+                    continue
+                }
+                guard scanFlowCollectionLine(
+                    trimmed[...],
+                    flowStack: &flowStack,
+                    activeQuote: &activeQuote
+                ) else {
+                    return nil
+                }
+                continue
+            }
+
             if trimmed.isEmpty || trimmed.hasPrefix("#") {
                 continue
             }
-            if lines[idx].text.hasPrefix(" ") || lines[idx].text.hasPrefix("\t") || trimmed.hasPrefix("- ") || trimmed == "-" {
+
+            let isIndented = raw.hasPrefix(" ") || raw.hasPrefix("\t")
+            let isSequenceItem = trimmed == "-" || trimmed.hasPrefix("- ")
+            if isIndented || isSequenceItem {
+                guard inspectIndentedOrSequenceYAMLLine(
+                    raw: raw,
+                    trimmed: trimmed,
+                    expectingIndentedValue: &expectingIndentedValue,
+                    flowStack: &flowStack,
+                    activeQuote: &activeQuote,
+                    blockScalarParentIndent: &blockScalarParentIndent
+                ) else {
+                    return nil
+                }
                 continue
             }
-            if isYAMLKeyLine(trimmed) {
+
+            if let valueStart = yamlMappingValueStartIndex(in: trimmed) {
                 hasMappingLine = true
+                expectingIndentedValue = false
+                let valueSlice = trimmed[valueStart...]
+                if isYAMLBlockScalarHeader(valueSlice) {
+                    blockScalarParentIndent = 0
+                } else if let flowStart = yamlFlowCollectionStartIndex(in: valueSlice) {
+                    guard scanFlowCollectionLine(
+                        valueSlice[flowStart...],
+                        flowStack: &flowStack,
+                        activeQuote: &activeQuote
+                    ) else {
+                        return nil
+                    }
+                } else if isEmptyYAMLValue(valueSlice) {
+                    expectingIndentedValue = true
+                }
                 continue
             }
+
             // Non-YAML line encountered before closing delimiter: treat initial `---` as a thematic break.
             return nil
         }
         return nil
     }
 
-    private static func isYAMLKeyLine(_ trimmed: String) -> Bool {
-        guard let firstChar = trimmed.first else { return false }
+    private static func inspectIndentedOrSequenceYAMLLine(
+        raw: String,
+        trimmed: String,
+        expectingIndentedValue: inout Bool,
+        flowStack: inout [Character],
+        activeQuote: inout Character?,
+        blockScalarParentIndent: inout Int?
+    ) -> Bool {
+        let wasExpectingIndentedValue = expectingIndentedValue
+        expectingIndentedValue = false
+
+        var cursor = trimmed.startIndex
+        var strippedSequenceMarker = false
+        while cursor < trimmed.endIndex, trimmed[cursor] == "-" {
+            let next = trimmed.index(after: cursor)
+            if next == trimmed.endIndex {
+                strippedSequenceMarker = true
+                cursor = next
+                break
+            }
+            if trimmed[next] == " " || trimmed[next] == "\t" {
+                strippedSequenceMarker = true
+                cursor = next
+                while cursor < trimmed.endIndex, trimmed[cursor] == " " || trimmed[cursor] == "\t" {
+                    cursor = trimmed.index(after: cursor)
+                }
+                continue
+            }
+            break
+        }
+
+        let itemBody = String(trimmed[cursor...])
+        if itemBody.isEmpty || itemBody.hasPrefix("#") {
+            if strippedSequenceMarker {
+                expectingIndentedValue = true
+            }
+            return true
+        }
+
+        if let valueStart = yamlMappingValueStartIndex(in: itemBody) {
+            let valueSlice = itemBody[valueStart...]
+            if isYAMLBlockScalarHeader(valueSlice) {
+                blockScalarParentIndent = leadingIndentWidth(raw)
+            } else if let flowStart = yamlFlowCollectionStartIndex(in: valueSlice) {
+                return scanFlowCollectionLine(
+                    valueSlice[flowStart...],
+                    flowStack: &flowStack,
+                    activeQuote: &activeQuote
+                )
+            } else if isEmptyYAMLValue(valueSlice) {
+                expectingIndentedValue = true
+            }
+            return true
+        }
+
+        if strippedSequenceMarker || wasExpectingIndentedValue {
+            let bodySlice = itemBody[...]
+            if isYAMLBlockScalarHeader(bodySlice) {
+                blockScalarParentIndent = leadingIndentWidth(raw)
+                return true
+            }
+            if let flowStart = yamlFlowCollectionStartIndex(in: bodySlice) {
+                return scanFlowCollectionLine(
+                    bodySlice[flowStart...],
+                    flowStack: &flowStack,
+                    activeQuote: &activeQuote
+                )
+            }
+        }
+
+        return true
+    }
+
+    private static func yamlMappingValueStartIndex(in trimmed: String) -> String.Index? {
+        guard let firstChar = trimmed.first else { return nil }
 
         // Quoted YAML mapping keys (e.g. `"og:title": Plan`, `'author.name': Alice`).
         if firstChar == "\"" || firstChar == "'" {
             guard let afterQuote = scanQuotedYAMLKeyEnd(in: trimmed, quote: firstChar) else {
-                return false
+                return nil
             }
             var cursor = afterQuote
             while cursor < trimmed.endIndex, trimmed[cursor] == " " || trimmed[cursor] == "\t" {
                 cursor = trimmed.index(after: cursor)
             }
             guard cursor < trimmed.endIndex, trimmed[cursor] == ":" else {
-                return false
+                return nil
             }
             let afterColon = trimmed.index(after: cursor)
-            return afterColon == trimmed.endIndex || trimmed[afterColon] == " " || trimmed[afterColon] == "\t"
+            guard afterColon == trimmed.endIndex || trimmed[afterColon] == " " || trimmed[afterColon] == "\t" else {
+                return nil
+            }
+            return afterColon
         }
 
-        // Unquoted YAML mapping keys (e.g. `author.name: Alice`, `k8s.io/app: core`, `created date: 2026-12-19`).
+        // Unquoted YAML mapping keys (e.g. `author.name: Alice`, `$schema: ...`, `@context: ...`, `k8s.io/app: core`).
         guard let colonIdx = findYAMLMappingColonIndex(in: trimmed), colonIdx > trimmed.startIndex else {
-            return false
+            return nil
         }
         let key = trimmed[..<colonIdx].trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
         guard let firstScalar = key.unicodeScalars.first,
-              CharacterSet.alphanumerics.contains(firstScalar) || firstScalar == "_" else {
-            return false
+              CharacterSet.alphanumerics.contains(firstScalar)
+              || firstScalar == "_"
+              || firstScalar == "$"
+              || firstScalar == "@" else {
+            return nil
         }
         for scalar in key.unicodeScalars {
             let allowed = CharacterSet.alphanumerics.contains(scalar)
                 || scalar == "_"
+                || scalar == "$"
+                || scalar == "@"
                 || scalar == "-"
                 || scalar == "."
                 || scalar == "/"
@@ -852,10 +995,180 @@ enum MCPMarkdownSectionParser {
                 || scalar == "+"
                 || scalar == ":"
             if !allowed {
-                return false
+                return nil
             }
         }
+        return trimmed.index(after: colonIdx)
+    }
+
+    private static func isEmptyYAMLValue(_ value: Substring) -> Bool {
+        let trimmed = value.trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
+        return trimmed.isEmpty || trimmed.hasPrefix("#")
+    }
+
+    private static func skipYAMLNodeProperties(in slice: Substring) -> Substring.Index {
+        var idx = slice.startIndex
+        while idx < slice.endIndex {
+            while idx < slice.endIndex, slice[idx] == " " || slice[idx] == "\t" {
+                idx = slice.index(after: idx)
+            }
+            guard idx < slice.endIndex, slice[idx] == "&" || slice[idx] == "!" else {
+                break
+            }
+            while idx < slice.endIndex, slice[idx] != " " && slice[idx] != "\t" {
+                idx = slice.index(after: idx)
+            }
+        }
+        return idx
+    }
+
+    private static func yamlFlowCollectionStartIndex(in value: Substring) -> Substring.Index? {
+        let idx = skipYAMLNodeProperties(in: value)
+        guard idx < value.endIndex, value[idx] == "[" || value[idx] == "{" else {
+            return nil
+        }
+        return idx
+    }
+
+    private static func isYAMLBlockScalarHeader(_ value: Substring) -> Bool {
+        var idx = skipYAMLNodeProperties(in: value)
+        guard idx < value.endIndex, value[idx] == "|" || value[idx] == ">" else {
+            return false
+        }
+        idx = value.index(after: idx)
+
+        var sawChomp = false
+        var sawIndent = false
+        while idx < value.endIndex {
+            let ch = value[idx]
+            if !sawChomp && (ch == "-" || ch == "+") {
+                sawChomp = true
+                idx = value.index(after: idx)
+            } else if !sawIndent && ch >= "1" && ch <= "9" {
+                sawIndent = true
+                idx = value.index(after: idx)
+            } else {
+                break
+            }
+        }
+
+        if idx == value.endIndex {
+            return true
+        }
+        guard value[idx] == " " || value[idx] == "\t" else {
+            return false
+        }
+        while idx < value.endIndex, value[idx] == " " || value[idx] == "\t" {
+            idx = value.index(after: idx)
+        }
+        return idx == value.endIndex || value[idx] == "#"
+    }
+
+    private static func scanFlowCollectionLine(
+        _ slice: Substring,
+        flowStack: inout [Character],
+        activeQuote: inout Character?
+    ) -> Bool {
+        var idx = slice.startIndex
+        var prevWasWhitespace = true
+        var canStartQuotedScalar = true
+        var didObserveFlow = !flowStack.isEmpty
+
+        while idx < slice.endIndex {
+            let ch = slice[idx]
+
+            if let quote = activeQuote {
+                if quote == "\"" {
+                    if ch == "\\" {
+                        let next = slice.index(after: idx)
+                        if next < slice.endIndex {
+                            idx = slice.index(after: next)
+                        } else {
+                            idx = slice.endIndex
+                        }
+                        continue
+                    }
+                    if ch == "\"" {
+                        activeQuote = nil
+                        prevWasWhitespace = false
+                        canStartQuotedScalar = false
+                    }
+                } else {
+                    if ch == "'" {
+                        let next = slice.index(after: idx)
+                        if next < slice.endIndex && slice[next] == "'" {
+                            idx = slice.index(after: next)
+                            continue
+                        }
+                        activeQuote = nil
+                        prevWasWhitespace = false
+                        canStartQuotedScalar = false
+                    }
+                }
+                idx = slice.index(after: idx)
+                continue
+            }
+
+            if ch == " " || ch == "\t" {
+                prevWasWhitespace = true
+                canStartQuotedScalar = true
+                idx = slice.index(after: idx)
+                continue
+            }
+
+            if ch == "#" && prevWasWhitespace {
+                break
+            }
+
+            if flowStack.isEmpty && didObserveFlow {
+                return false
+            }
+
+            if (ch == "\"" || ch == "'") && canStartQuotedScalar {
+                activeQuote = ch
+                prevWasWhitespace = false
+                canStartQuotedScalar = false
+                idx = slice.index(after: idx)
+                continue
+            }
+
+            if ch == "[" || ch == "{" {
+                flowStack.append(ch)
+                didObserveFlow = true
+                prevWasWhitespace = false
+                canStartQuotedScalar = true
+            } else if ch == "]" || ch == "}" {
+                let expectedOpener: Character = ch == "]" ? "[" : "{"
+                guard flowStack.last == expectedOpener else {
+                    return false
+                }
+                flowStack.removeLast()
+                prevWasWhitespace = false
+                canStartQuotedScalar = false
+            } else if ch == "," || ch == ":" || ch == "?" {
+                prevWasWhitespace = false
+                canStartQuotedScalar = true
+            } else {
+                prevWasWhitespace = false
+                canStartQuotedScalar = false
+            }
+
+            idx = slice.index(after: idx)
+        }
+
         return true
+    }
+
+    private static func leadingIndentWidth(_ text: String) -> Int {
+        var count = 0
+        for ch in text {
+            if ch == " " || ch == "\t" {
+                count += 1
+            } else {
+                break
+            }
+        }
+        return count
     }
 
     private static func scanQuotedYAMLKeyEnd(in text: String, quote: Character) -> String.Index? {

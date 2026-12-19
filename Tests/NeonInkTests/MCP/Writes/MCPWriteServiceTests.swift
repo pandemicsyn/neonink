@@ -1395,4 +1395,88 @@ final class MCPWriteServiceTests: XCTestCase {
         )
         XCTAssertEqual(reread.content, "## Overview\r\nRevised overview.\r\n\r\n")
     }
+
+    func testUpdateSectionPreservesFlowCollectionsAtColumn0AndDollarAtFrontmatterBytesVerbatim() throws {
+        let lib = library!
+
+        // Case 1: Multiline flow sequence & mapping closing at column 0
+        let flowFrontmatter = "---\n"
+            + "title: Plan\n"
+            + "tags: [\n"
+            + "  alpha,\n"
+            + "  beta\n"
+            + "]\n"
+            + "meta: {\n"
+            + "  owner: core,\n"
+            + "  tier: 1\n"
+            + "}\n"
+            + "---\n"
+        let flowBody = "# Real Heading\n\nBody.\n"
+        let flowOriginal = Data((flowFrontmatter + flowBody).utf8)
+        let flowURL = try writeBytes(flowOriginal, relativePath: "plans/flow-frontmatter.md")
+
+        let flowOutline = try MCPReadService.outline(library: lib, path: "plans/flow-frontmatter.md")
+        XCTAssertEqual(flowOutline.sections.map { "\($0.level):\($0.title)" }, ["1:Real Heading"])
+        XCTAssertEqual(flowOutline.sections[0].byteStart, flowFrontmatter.utf8.count)
+
+        let flowWrite = try MCPWriteService.apply(
+            library: lib,
+            path: "plans/flow-frontmatter.md",
+            expectedRevision: flowOutline.revision,
+            content: "# Real Heading\n\nUpdated body.\n",
+            sectionID: flowOutline.sections[0].sectionID,
+            preview: false,
+            stateURL: stateURL,
+            resolveSection: MCPReadService.sectionRange(in:sectionID:),
+            reauthorize: { lib }
+        )
+        XCTAssertTrue(flowWrite.applied)
+
+        let flowExpected = Data((flowFrontmatter + "# Real Heading\n\nUpdated body.\n").utf8)
+        let flowWritten = try Data(contentsOf: flowURL)
+        XCTAssertEqual(flowWritten, flowExpected)
+        XCTAssertEqual(flowWritten.prefix(flowFrontmatter.utf8.count), Data(flowFrontmatter.utf8))
+        XCTAssertEqual(flowWrite.revision, sha256(flowExpected))
+
+        // Case 2: `$schema` and `@context` keys in CRLF frontmatter with UTF-8 BOM
+        let bom = Data([0xEF, 0xBB, 0xBF])
+        let schemaFrontmatter = "---\r\n"
+            + "$schema: https://example.com/schema.json\r\n"
+            + "@context: https://schema.org\r\n"
+            + "title: Plan\r\n"
+            + "---\r\n"
+        let schemaBody = "# Real Heading\r\n\r\nBody.\r\n"
+        var schemaOriginal = Data()
+        schemaOriginal.append(bom)
+        schemaOriginal.append(Data((schemaFrontmatter + schemaBody).utf8))
+        let schemaURL = try writeBytes(schemaOriginal, relativePath: "plans/schema-frontmatter.md")
+
+        let schemaOutline = try MCPReadService.outline(library: lib, path: "plans/schema-frontmatter.md")
+        XCTAssertEqual(schemaOutline.sections.map { "\($0.level):\($0.title)" }, ["1:Real Heading"])
+        XCTAssertEqual(schemaOutline.sections[0].byteStart, bom.count + schemaFrontmatter.utf8.count)
+
+        let schemaWrite = try MCPWriteService.apply(
+            library: lib,
+            path: "plans/schema-frontmatter.md",
+            expectedRevision: schemaOutline.revision,
+            content: "# Real Heading\n\nRevised body.\n",
+            sectionID: schemaOutline.sections[0].sectionID,
+            preview: false,
+            stateURL: stateURL,
+            resolveSection: MCPReadService.sectionRange(in:sectionID:),
+            reauthorize: { lib }
+        )
+        XCTAssertTrue(schemaWrite.applied)
+
+        var schemaExpected = Data()
+        schemaExpected.append(bom)
+        schemaExpected.append(Data((schemaFrontmatter + "# Real Heading\r\n\r\nRevised body.\r\n").utf8))
+        let schemaWritten = try Data(contentsOf: schemaURL)
+        XCTAssertEqual(schemaWritten, schemaExpected)
+        XCTAssertEqual(
+            schemaWritten.prefix(bom.count + schemaFrontmatter.utf8.count),
+            bom + Data(schemaFrontmatter.utf8)
+        )
+        XCTAssertEqual(schemaWrite.revision, sha256(schemaExpected))
+    }
 }

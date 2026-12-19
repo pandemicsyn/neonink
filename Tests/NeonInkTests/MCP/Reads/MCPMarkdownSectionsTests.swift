@@ -563,6 +563,181 @@ final class MCPMarkdownSectionsTests: XCTestCase {
         XCTAssertTrue(rolloutContent.contains("## Verification\nCheck metrics."))
     }
 
+    func testYAMLFrontmatterFlowCollectionsClosingAtColumn0AndDollarAtKeysDoNotFabricateSetextHeadings() throws {
+        // Repro 1: multiline flow sequence closing at column 0
+        let flowSequenceSource = """
+        ---
+        title: Plan
+        tags: [
+          alpha,
+          beta
+        ]
+        ---
+        # Real Heading
+
+        Body.
+        """
+        let flowSeqData = Data(flowSequenceSource.utf8)
+        let flowSeqOutline = try MCPReadService.outline(in: flowSeqData, libraryID: UUID(), path: "flow-seq.md")
+        XCTAssertEqual(flowSeqOutline.title, "Real Heading")
+        XCTAssertEqual(flowSeqOutline.sections.map { "\($0.level):\($0.title)" }, ["1:Real Heading"])
+        XCTAssertEqual(flowSeqOutline.sections[0].line, 8)
+        let flowSeqPrefix = String(decoding: flowSeqData[0..<flowSeqOutline.sections[0].byteStart], as: UTF8.self)
+        XCTAssertEqual(flowSeqPrefix, "---\ntitle: Plan\ntags: [\n  alpha,\n  beta\n]\n---\n")
+
+        // Repro 2: `$schema` and `@context` keys
+        let schemaAtSource = """
+        ---
+        $schema: https://example.com/schema.json
+        @context: https://schema.org
+        @type: TechArticle
+        title: Plan
+        ---
+        # Real Heading
+
+        Body.
+        """
+        let schemaAtData = Data(schemaAtSource.utf8)
+        let schemaAtOutline = try MCPReadService.outline(in: schemaAtData, libraryID: UUID(), path: "schema-at.md")
+        XCTAssertEqual(schemaAtOutline.title, "Real Heading")
+        XCTAssertEqual(schemaAtOutline.sections.map { "\($0.level):\($0.title)" }, ["1:Real Heading"])
+        XCTAssertEqual(schemaAtOutline.sections[0].line, 7)
+        let schemaAtPrefix = String(decoding: schemaAtData[0..<schemaAtOutline.sections[0].byteStart], as: UTF8.self)
+        XCTAssertEqual(
+            schemaAtPrefix,
+            "---\n$schema: https://example.com/schema.json\n@context: https://schema.org\n@type: TechArticle\ntitle: Plan\n---\n"
+        )
+
+        // Nested flow mapping + sequence closing at column 0, quoted brackets, apostrophes, comments, and block scalar with `[` / `---`
+        let complexFlowSource = """
+        ---
+        $id: urn:example:plan
+        @owner: core@example.com
+        meta: {
+          owners: [
+            "alice]team",
+            'it''s } fine',
+            don't-split
+          ], # trailing comment
+          flags: {
+            canary: true
+          }
+        }
+        matrix:
+          - [
+              1,
+              2
+        ]
+        notes: |
+          [unclosed literal bracket inside block scalar
+          ---
+          still inside block scalar
+        ---
+
+        # Top Section
+
+        ## Details
+        Body.
+        """
+        let complexData = Data(complexFlowSource.utf8)
+        let complexOutline = try MCPReadService.outline(in: complexData, libraryID: UUID(), path: "complex-flow.md")
+        XCTAssertEqual(complexOutline.title, "Top Section")
+        XCTAssertEqual(
+            complexOutline.sections.map { "\($0.level):\($0.title)" },
+            ["1:Top Section", "2:Details"]
+        )
+        XCTAssertEqual(complexOutline.sections[0].line, 25)
+    }
+
+    func testMalformedFlowCollectionsAndThematicBreaksAreNotFalselySwallowedAsFrontmatter() throws {
+        // 1. Unclosed flow collection before `---` must not be accepted as YAML frontmatter.
+        let unclosedFlow = """
+        ---
+        title: Plan
+        tags: [
+          alpha,
+          beta
+        ---
+
+        # Visible Heading
+        """
+        let unclosedOutline = try MCPReadService.outline(
+            in: Data(unclosedFlow.utf8),
+            libraryID: UUID(),
+            path: "unclosed.md"
+        )
+        XCTAssertTrue(unclosedOutline.sections.contains(where: { $0.level == 1 && $0.title == "Visible Heading" }))
+        XCTAssertGreaterThan(unclosedOutline.sections.count, 1)
+
+        // 2. Mismatched closing bracket (`[` closed by `}`) must not be accepted as YAML frontmatter.
+        let mismatchedFlow = """
+        ---
+        title: Plan
+        tags: [
+          alpha
+        }
+        ---
+
+        # Visible Heading
+        """
+        let mismatchedOutline = try MCPReadService.outline(
+            in: Data(mismatchedFlow.utf8),
+            libraryID: UUID(),
+            path: "mismatched.md"
+        )
+        XCTAssertTrue(mismatchedOutline.sections.contains(where: { $0.level == 1 && $0.title == "Visible Heading" }))
+        XCTAssertGreaterThan(mismatchedOutline.sections.count, 1)
+
+        // 3. Stray closing bracket at column 0 without an open flow collection must not be accepted as YAML frontmatter.
+        let strayBracket = """
+        ---
+        title: Plan
+        ]
+        ---
+
+        # Visible Heading
+        """
+        let strayOutline = try MCPReadService.outline(
+            in: Data(strayBracket.utf8),
+            libraryID: UUID(),
+            path: "stray.md"
+        )
+        XCTAssertGreaterThan(strayOutline.sections.count, 1)
+
+        // 4. Trailing non-comment prose after closing bracket (Markdown link-like wrap) must not be swallowed.
+        let trailingProse = """
+        ---
+        Note: [link text
+        wrapped] is not YAML
+        ---
+
+        # Visible Heading
+        """
+        let trailingOutline = try MCPReadService.outline(
+            in: Data(trailingProse.utf8),
+            libraryID: UUID(),
+            path: "trailing.md"
+        )
+        XCTAssertGreaterThan(trailingOutline.sections.count, 1)
+
+        // 5. Thematic breaks enclosing a Markdown list (no YAML mapping lines) remain thematic breaks.
+        let listBetweenBreaks = """
+        ---
+        - first item
+        - second item
+        ---
+
+        # Visible Heading
+        """
+        let listOutline = try MCPReadService.outline(
+            in: Data(listBetweenBreaks.utf8),
+            libraryID: UUID(),
+            path: "list-breaks.md"
+        )
+        XCTAssertEqual(listOutline.sections.map { "\($0.level):\($0.title)" }, ["1:Visible Heading"])
+        XCTAssertEqual(listOutline.sections[0].line, 6)
+    }
+
     func testHTMLRawBlocksPreScriptStyleDoNotFabricateHeadings() throws {
         let source = """
         # Runbook
