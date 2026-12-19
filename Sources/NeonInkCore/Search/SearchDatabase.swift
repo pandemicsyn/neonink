@@ -1,0 +1,175 @@
+import Foundation
+import SQLite3
+
+public struct SearchDatabaseError: Error, Equatable, LocalizedError, Sendable {
+    public let code: Int32
+    public let message: String
+
+    public init(code: Int32, message: String) {
+        self.code = code
+        self.message = message
+    }
+
+    public var errorDescription: String? {
+        "SQLite error (\(code)): \(message)"
+    }
+
+    public var isCorruption: Bool {
+        let primaryCode = code & 0xFF
+        return primaryCode == SQLITE_CORRUPT
+            || primaryCode == SQLITE_NOTADB
+            || primaryCode == SQLITE_FORMAT
+    }
+}
+
+enum SQLiteBinding {
+    case text(String)
+    case int64(Int64)
+}
+
+/// Owned exclusively by `SearchIndex`. Statements never escape a synchronous operation.
+final class SearchDatabase {
+    private let handle: OpaquePointer
+
+    init(url: URL) throws {
+        let parentDirectory = url.deletingLastPathComponent()
+        if !parentDirectory.path.isEmpty {
+            try FileManager.default.createDirectory(
+                at: parentDirectory,
+                withIntermediateDirectories: true
+            )
+        }
+
+        var connection: OpaquePointer?
+        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
+        let code = sqlite3_open_v2(url.path(percentEncoded: false), &connection, flags, nil)
+        guard code == SQLITE_OK, let connection else {
+            let message: String
+            if let connection, let cMessage = sqlite3_errmsg(connection) {
+                message = String(cString: cMessage)
+            } else if let cErr = sqlite3_errstr(code) {
+                message = String(cString: cErr)
+            } else {
+                message = "Unable to open SQLite database."
+            }
+            if let connection {
+                sqlite3_close_v2(connection)
+            }
+            throw SearchDatabaseError(code: code, message: message)
+        }
+        handle = connection
+        sqlite3_busy_timeout(handle, 5000)
+    }
+
+    deinit {
+        sqlite3_close_v2(handle)
+    }
+
+    func transaction(_ operation: () throws -> Void) throws {
+        try run("BEGIN IMMEDIATE")
+        do {
+            try operation()
+            try run("COMMIT")
+        } catch {
+            try? run("ROLLBACK")
+            throw error
+        }
+    }
+
+    func run(_ sql: String, _ bindings: [String] = [], row: ((OpaquePointer) -> Void)? = nil) throws {
+        try run(sql, bindings: bindings.map(SQLiteBinding.text), row: row)
+    }
+
+    func run(_ sql: String, bindings: [SQLiteBinding], row: ((OpaquePointer) -> Void)? = nil) throws {
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &statement, nil) == SQLITE_OK,
+              let statement else {
+            throw failure()
+        }
+        defer { sqlite3_finalize(statement) }
+
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        for (offset, binding) in bindings.enumerated() {
+            let index = Int32(offset + 1)
+            let code: Int32
+            switch binding {
+            case .text(let value):
+                code = value.withCString { pointer in
+                    sqlite3_bind_text64(
+                        statement,
+                        index,
+                        pointer,
+                        UInt64(value.utf8.count),
+                        transient,
+                        UInt8(SQLITE_UTF8)
+                    )
+                }
+            case .int64(let value):
+                code = sqlite3_bind_int64(statement, index, value)
+            }
+            guard code == SQLITE_OK else {
+                throw failure()
+            }
+        }
+
+        while true {
+            switch sqlite3_step(statement) {
+            case SQLITE_ROW:
+                row?(statement)
+            case SQLITE_DONE:
+                return
+            default:
+                throw failure()
+            }
+        }
+    }
+
+    var lastID: Int64 {
+        sqlite3_last_insert_rowid(handle)
+    }
+
+    static func text(_ statement: OpaquePointer, _ column: Int32) -> String {
+        guard let pointer = sqlite3_column_text(statement, column) else {
+            return ""
+        }
+        let count = Int(sqlite3_column_bytes(statement, column))
+        guard count > 0 else { return "" }
+        return String(decoding: UnsafeBufferPointer(start: pointer, count: count), as: UTF8.self)
+    }
+
+    static func int64(_ statement: OpaquePointer, _ column: Int32) -> Int64 {
+        sqlite3_column_int64(statement, column)
+    }
+
+    static func isRegularFile(at url: URL) -> Bool {
+        var isDirectory: ObjCBool = false
+        let path = url.path(percentEncoded: false)
+        return FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) && !isDirectory.boolValue
+    }
+
+    static func removeDatabaseFiles(at url: URL) throws {
+        let basePath = url.path(percentEncoded: false)
+        let candidates = [
+            basePath,
+            basePath + "-wal",
+            basePath + "-shm",
+            basePath + "-journal"
+        ]
+        for path in candidates {
+            var isDirectory: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory),
+                  !isDirectory.boolValue else {
+                continue
+            }
+            try FileManager.default.removeItem(atPath: path)
+        }
+    }
+
+    private func failure() -> SearchDatabaseError {
+        let code = sqlite3_errcode(handle)
+        let message = sqlite3_errmsg(handle).map { String(cString: $0) }
+            ?? sqlite3_errstr(code).map { String(cString: $0) }
+            ?? "SQLite operation failed."
+        return SearchDatabaseError(code: code, message: message)
+    }
+}

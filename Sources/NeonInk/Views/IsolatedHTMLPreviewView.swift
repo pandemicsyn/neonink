@@ -6,13 +6,35 @@ import WebKit
 struct IsolatedHTMLPreviewView: View {
     let documentURL: URL
     let libraryRootURL: URL
+    let contentRevision: String?
     let colors: ThemePaletteColors
     let onBlockedNavigation: (String) -> Void
     let onViewSource: () -> Void
     let onStateChange: (IsolatedHTMLPreviewState) -> Void
+    let onDocumentNavigationDidFinish: ((URL, String?) -> Void)?
 
     @State private var previewState: IsolatedHTMLPreviewState = .preparing
     @State private var retryNonce: Int = 0
+
+    init(
+        documentURL: URL,
+        libraryRootURL: URL,
+        contentRevision: String? = nil,
+        colors: ThemePaletteColors,
+        onBlockedNavigation: @escaping (String) -> Void,
+        onViewSource: @escaping () -> Void,
+        onStateChange: @escaping (IsolatedHTMLPreviewState) -> Void,
+        onDocumentNavigationDidFinish: ((URL, String?) -> Void)? = nil
+    ) {
+        self.documentURL = documentURL
+        self.libraryRootURL = libraryRootURL
+        self.contentRevision = contentRevision
+        self.colors = colors
+        self.onBlockedNavigation = onBlockedNavigation
+        self.onViewSource = onViewSource
+        self.onStateChange = onStateChange
+        self.onDocumentNavigationDidFinish = onDocumentNavigationDidFinish
+    }
 
     private var isFailed: Bool {
         if case .failed = previewState {
@@ -26,11 +48,15 @@ struct IsolatedHTMLPreviewView: View {
             IsolatedHTMLWebViewRepresentable(
                 documentURL: documentURL,
                 libraryRootURL: libraryRootURL,
+                contentRevision: contentRevision,
                 retryNonce: retryNonce,
                 onBlockedNavigation: onBlockedNavigation,
                 onStateChange: { newState in
                     previewState = newState
                     onStateChange(newState)
+                },
+                onDocumentNavigationDidFinish: { url, revision in
+                    onDocumentNavigationDidFinish?(url, revision)
                 }
             )
             .opacity(isFailed ? 0 : 1)
@@ -173,9 +199,11 @@ struct IsolatedHTMLPreviewView: View {
 private struct IsolatedHTMLWebViewRepresentable: NSViewRepresentable {
     let documentURL: URL
     let libraryRootURL: URL
+    let contentRevision: String?
     let retryNonce: Int
     let onBlockedNavigation: (String) -> Void
     let onStateChange: (IsolatedHTMLPreviewState) -> Void
+    let onDocumentNavigationDidFinish: (URL, String?) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -188,13 +216,23 @@ private struct IsolatedHTMLWebViewRepresentable: NSViewRepresentable {
         webView.setAccessibilityLabel("Isolated HTML report preview")
 
         context.coordinator.attach(webView: webView)
-        context.coordinator.sync(documentURL: documentURL, libraryRootURL: libraryRootURL, retryNonce: retryNonce)
+        context.coordinator.sync(
+            documentURL: documentURL,
+            libraryRootURL: libraryRootURL,
+            contentRevision: contentRevision,
+            retryNonce: retryNonce
+        )
         return webView
     }
 
     func updateNSView(_ webView: WKWebView, context: Context) {
         context.coordinator.parent = self
-        context.coordinator.sync(documentURL: documentURL, libraryRootURL: libraryRootURL, retryNonce: retryNonce)
+        context.coordinator.sync(
+            documentURL: documentURL,
+            libraryRootURL: libraryRootURL,
+            contentRevision: contentRevision,
+            retryNonce: retryNonce
+        )
     }
 
     static func dismantleNSView(_ nsView: WKWebView, coordinator: Coordinator) {
@@ -219,14 +257,27 @@ private struct IsolatedHTMLWebViewRepresentable: NSViewRepresentable {
                 guard let self else { return }
                 let expectedDocURL = self.controller.activeDocumentURL
                 let expectedRootURL = self.controller.activeLibraryRootURL
+                let expectedRevision = self.controller.activeContentRevision
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
                     guard self.controller.state == newState,
                           self.controller.activeDocumentURL == expectedDocURL,
-                          self.controller.activeLibraryRootURL == expectedRootURL else {
+                          self.controller.activeLibraryRootURL == expectedRootURL,
+                          self.controller.activeContentRevision == expectedRevision else {
                         return
                     }
                     self.parent.onStateChange(newState)
+                }
+            }
+            self.controller.onDocumentNavigationDidFinish = { [weak self] finishedURL, finishedRevision in
+                guard let self else { return }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    guard self.controller.activeDocumentURL == finishedURL,
+                          self.controller.activeContentRevision == finishedRevision else {
+                        return
+                    }
+                    self.parent.onDocumentNavigationDidFinish(finishedURL, finishedRevision)
                 }
             }
         }
@@ -235,12 +286,21 @@ private struct IsolatedHTMLWebViewRepresentable: NSViewRepresentable {
             controller.attach(webView: webView)
         }
 
-        func sync(documentURL: URL, libraryRootURL: URL, retryNonce: Int) {
+        func sync(documentURL: URL, libraryRootURL: URL, contentRevision: String?, retryNonce: Int) {
             if retryNonce != lastRetryNonce {
                 lastRetryNonce = retryNonce
-                controller.load(documentURL: documentURL, libraryRootURL: libraryRootURL, forceReload: true)
+                controller.load(
+                    documentURL: documentURL,
+                    libraryRootURL: libraryRootURL,
+                    contentRevision: contentRevision,
+                    forceReload: true
+                )
             } else {
-                controller.load(documentURL: documentURL, libraryRootURL: libraryRootURL)
+                controller.load(
+                    documentURL: documentURL,
+                    libraryRootURL: libraryRootURL,
+                    contentRevision: contentRevision
+                )
             }
         }
     }

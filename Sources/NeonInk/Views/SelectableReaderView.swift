@@ -55,6 +55,8 @@ final class NeonInkTextView: NSTextView {
 struct SelectableReaderView: NSViewRepresentable {
     let renderedDocument: RenderedMarkdownDocument?
     let sourceText: String?
+    let sourceRevision: String?
+    let documentFormat: DocumentFormat
     let isSourceMode: Bool
     let themeSnapshot: ResolvedThemeSnapshot
     let findMatches: [NSRange]
@@ -97,6 +99,8 @@ struct SelectableReaderView: NSViewRepresentable {
         textView.usesFindBar = false
         textView.isAutomaticLinkDetectionEnabled = false
         textView.isHorizontallyResizable = false
+        textView.minSize = .zero
+        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         textView.isVerticallyResizable = true
         textView.autoresizingMask = [.width]
         textView.drawsBackground = true
@@ -146,7 +150,8 @@ struct SelectableReaderView: NSViewRepresentable {
 
         let contentSignature = ContentSignature(
             isSourceMode: isSourceMode,
-            sourceHash: isSourceMode ? (sourceText?.hashValue ?? 0) : 0,
+            sourceRevision: isSourceMode ? sourceRevision : nil,
+            sourceLength: isSourceMode ? (sourceText?.utf16.count ?? 0) : 0,
             renderedIdentity: isSourceMode ? nil : renderedDocument.map { ObjectIdentifier($0.attributedString) },
             themeSnapshot: isSourceMode ? themeSnapshot : nil
         )
@@ -177,6 +182,9 @@ struct SelectableReaderView: NSViewRepresentable {
                 layoutManager.blockquoteRanges = []
                 textView.textStorage?.setAttributedString(NSAttributedString())
             }
+            // For ordinary notes, lay out a continuous document so outline jumps
+            // aren't clamped to the first laid-out viewport. Keep large files lazy.
+            layoutManager.allowsNonContiguousLayout = (textView.textStorage?.length ?? 0) > 131_072
             textView.needsDisplay = true
         }
 
@@ -197,11 +205,13 @@ struct SelectableReaderView: NSViewRepresentable {
 
     struct ContentSignature: Equatable {
         let isSourceMode: Bool
-        let sourceHash: Int
+        let sourceRevision: String?
+        let sourceLength: Int
         let renderedIdentity: ObjectIdentifier?
         let themeSnapshot: ResolvedThemeSnapshot?
     }
 
+    @MainActor
     final class Coordinator: NSObject {
         var parent: SelectableReaderView
         weak var scrollView: NSScrollView?
@@ -222,7 +232,7 @@ struct SelectableReaderView: NSViewRepresentable {
             self.parent = parent
         }
 
-        deinit {
+        isolated deinit {
             if let boundsObserver {
                 NotificationCenter.default.removeObserver(boundsObserver)
             }
@@ -239,14 +249,18 @@ struct SelectableReaderView: NSViewRepresentable {
                 object: scrollView.contentView,
                 queue: .main
             ) { [weak self] _ in
-                self?.handleScrollBoundsChange()
+                MainActor.assumeIsolated {
+                    self?.handleScrollBoundsChange()
+                }
             }
             frameObserver = NotificationCenter.default.addObserver(
                 forName: NSView.frameDidChangeNotification,
                 object: scrollView,
                 queue: .main
             ) { [weak self] _ in
-                self?.updateColumnInsets()
+                MainActor.assumeIsolated {
+                    self?.updateColumnInsets()
+                }
             }
             scrollView.postsFrameChangedNotifications = true
         }
@@ -293,7 +307,7 @@ struct SelectableReaderView: NSViewRepresentable {
         }
 
         func applyScrollTarget(_ target: AppStore.ScrollTarget) {
-            guard let textView, let layoutManager, let textContainer = textView.textContainer,
+            guard let textView, layoutManager != nil, textView.textContainer != nil,
                   let scrollView else { return }
             let totalLength = textView.textStorage?.length ?? 0
             guard totalLength > 0 else {
@@ -309,6 +323,11 @@ struct SelectableReaderView: NSViewRepresentable {
             case .anchor(let anchor):
                 if !parent.isSourceMode, let rendered = parent.renderedDocument {
                     targetOffset = rendered.resolveCharacterOffset(for: anchor)
+                } else if parent.isSourceMode,
+                          let sourceText = parent.sourceText,
+                          !anchor.snippet.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !anchor.headingPath.isEmpty {
+                    let sourceSnapshot = AnchorDocumentSnapshot.source(text: sourceText, format: parent.documentFormat)
+                    targetOffset = ReadingAnchorRemapper.remap(anchor: anchor, to: sourceSnapshot).utf16Offset
                 } else {
                     targetOffset = min(max(0, anchor.characterOffset), max(0, totalLength - 1))
                 }
@@ -324,7 +343,11 @@ struct SelectableReaderView: NSViewRepresentable {
 
             isApplyingProgrammaticUpdate = true
             DispatchQueue.main.async { [weak self] in
-                guard let self, let textView = self.textView, let scrollView = self.scrollView else { return }
+                guard let self,
+                      let textView = self.textView,
+                      let layoutManager = self.layoutManager,
+                      let textContainer = textView.textContainer,
+                      let scrollView = self.scrollView else { return }
                 let clamped = min(max(0, targetOffset), max(0, (textView.textStorage?.length ?? 1) - 1))
                 let charRange = NSRange(location: clamped, length: min(1, max(0, (textView.textStorage?.length ?? 0) - clamped)))
                 let glyphRange = layoutManager.glyphRange(forCharacterRange: charRange, actualCharacterRange: nil)
@@ -338,6 +361,7 @@ struct SelectableReaderView: NSViewRepresentable {
 
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
                     self?.isApplyingProgrammaticUpdate = false
+                    self?.reportVisibleReadingPosition()
                 }
             }
         }
@@ -346,7 +370,9 @@ struct SelectableReaderView: NSViewRepresentable {
             guard !isApplyingProgrammaticUpdate else { return }
             scrollReportWorkItem?.cancel()
             let work = DispatchWorkItem { [weak self] in
-                self?.reportVisibleReadingPosition()
+                MainActor.assumeIsolated {
+                    self?.reportVisibleReadingPosition()
+                }
             }
             scrollReportWorkItem = work
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)

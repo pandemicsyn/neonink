@@ -1,0 +1,225 @@
+import Foundation
+import NeonInkCore
+import SQLite3
+import Testing
+
+struct SearchIndexTests {
+    let a = UUID()
+    let b = UUID()
+    let path = "notes/O'Brien [100%] 🖋.md"
+    let target = "docs/What's_new?.md"
+
+    private func record(_ library: UUID, revision: String = "1", title: String = "Café",
+                        links: [String]? = nil) -> SearchRecord {
+        SearchRecord(libraryID: library, relativePath: path, revision: revision, title: title,
+                     headings: ["Setup", "Migration"], body: "Use \"Swift\" OR SQLite: FTS5*",
+                     outboundLinks: links ?? [target, target])
+    }
+
+    private func withIndex(_ test: (SearchIndex, URL) async throws -> Void) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("search.sqlite")
+        try await test(SearchIndex(databaseURL: url), url)
+    }
+
+    @Test func `scopes duplicate paths and backlinks`() async throws {
+        try await withIndex { index, _ in
+            try await index.upsert(record(a))
+            try await index.upsert(record(b, title: "Private"))
+            let all = try await index.search("setup", allowedLibraryIDs: [a, b])
+            #expect(Set(all.map(\.libraryID)) == [a, b])
+            #expect(all.map(\.relativePath) == [path, path])
+            #expect(try await index.search("setup", allowedLibraryIDs: []).isEmpty)
+            #expect(try await index.search("private", allowedLibraryIDs: [a]).isEmpty)
+            let scoped = try await index.search("setup", allowedLibraryIDs: [a], limit: 1)
+            #expect(scoped.map(\.libraryID) == [a])
+            #expect(try await index.backlinks(libraryID: a, relativePath: target, allowedLibraryIDs: []) == [])
+            #expect(try await index.backlinks(libraryID: b, relativePath: target, allowedLibraryIDs: [a]) == [])
+            #expect(try await index.backlinks(libraryID: a, relativePath: target, allowedLibraryIDs: [a, b]) == scoped)
+            try await index.removeLibrary(b)
+            #expect(try await index.search("setup", allowedLibraryIDs: [a, b]) == scoped)
+            #expect(try await index.backlinks(libraryID: b, relativePath: target, allowedLibraryIDs: [b]) == [])
+        }
+    }
+
+    @Test func `literal queries and indexed fields`() async throws {
+        try await withIndex { index, _ in
+            try await index.upsert(record(a))
+            for query in ["cafe", "Migration", "\"Swift\" OR SQLite: FTS5*", "FTS5"] {
+                #expect(try await index.search(query, allowedLibraryIDs: [a]).count == 1)
+            }
+            for query in ["", "  ", "\"*():", "Swift OR missing", "title:Café", "Swift\0missing"] {
+                #expect(try await index.search(query, allowedLibraryIDs: [a]).isEmpty)
+            }
+        }
+    }
+
+    @Test func `replaces terms and links then deletes`() async throws {
+        try await withIndex { index, url in
+            try await index.upsert(record(a))
+            try await index.upsert(SearchRecord(libraryID: a, relativePath: path, revision: "2",
+                                                title: "Updated", headings: [], body: "", outboundLinks: ["new.md"]))
+            let reopened = try SearchIndex(databaseURL: url)
+            for old in ["Café", "Setup", "SQLite"] {
+                #expect(try await reopened.search(old, allowedLibraryIDs: [a]).isEmpty)
+            }
+            let hits = try await reopened.search("updated", allowedLibraryIDs: [a])
+            #expect(hits.map(\.revision) == ["2"])
+            #expect(try await reopened.backlinks(libraryID: a, relativePath: target, allowedLibraryIDs: [a]) == [])
+            #expect(try await reopened.backlinks(libraryID: a, relativePath: "new.md", allowedLibraryIDs: [a]) == hits)
+            try await reopened.delete(libraryID: a, relativePath: path)
+            #expect(try await index.search("updated", allowedLibraryIDs: [a]).isEmpty)
+            #expect(try await index.backlinks(libraryID: a, relativePath: "new.md", allowedLibraryIDs: [a]) == [])
+        }
+    }
+
+    @Test func `rebuild restores and replaces all libraries`() async throws {
+        try await withIndex { index, url in
+            let records = [record(a), record(b)]
+            try await index.rebuild(records)
+            let expected = try await index.search("setup", allowedLibraryIDs: [a, b])
+            let fresh = try SearchIndex(databaseURL: url.deletingLastPathComponent().appendingPathComponent("fresh.db"))
+            try await fresh.rebuild(records)
+            #expect(try await fresh.search("setup", allowedLibraryIDs: [a, b]) == expected)
+            #expect(try await fresh.backlinks(libraryID: a, relativePath: target, allowedLibraryIDs: [a]).count == 1)
+            try await fresh.rebuild([])
+            #expect(try await fresh.search("setup", allowedLibraryIDs: [a, b]).isEmpty)
+            #expect(try await fresh.backlinks(libraryID: a, relativePath: target, allowedLibraryIDs: [a]) == [])
+        }
+    }
+
+    @Test func `failed writes restore previous terms and links`() async throws {
+        try await withIndex { index, url in
+            try await index.upsert(record(a))
+            var connection: OpaquePointer?
+            try #require(sqlite3_open(url.path, &connection) == SQLITE_OK)
+            defer { sqlite3_close(connection) }
+            let trigger = """
+            CREATE TRIGGER fail_link BEFORE INSERT ON links WHEN new.target = 'fail'
+            BEGIN SELECT RAISE(ABORT, 'test failure'); END
+            """
+            try #require(sqlite3_exec(connection, trigger, nil, nil, nil) == SQLITE_OK)
+            let invalid = record(a, revision: "2", title: "Replacement", links: ["fail"])
+            await #expect(throws: SearchDatabaseError.self) { try await index.upsert(invalid) }
+            await #expect(throws: SearchDatabaseError.self) { try await index.rebuild([record(b), invalid]) }
+            let restored = try await index.search("setup", allowedLibraryIDs: [a, b])
+            #expect(restored.map(\.revision) == ["1"])
+            #expect(try await index.search("replacement", allowedLibraryIDs: [a]).isEmpty)
+            #expect(try await index.backlinks(libraryID: a, relativePath: target, allowedLibraryIDs: [a]) == restored)
+        }
+    }
+
+    @Test func `ranks title above heading above body`() async throws {
+        try await withIndex { index, _ in
+            let bodyMatch = SearchRecord(
+                libraryID: a,
+                relativePath: "c-body.md",
+                revision: "1",
+                title: "Operations",
+                headings: ["Checklist"],
+                body: "Detailed rollback procedure for database failover.",
+                outboundLinks: []
+            )
+            let headingMatch = SearchRecord(
+                libraryID: a,
+                relativePath: "b-heading.md",
+                revision: "1",
+                title: "Release Notes",
+                headings: ["Rollback"],
+                body: "General deployment instructions.",
+                outboundLinks: []
+            )
+            let titleMatch = SearchRecord(
+                libraryID: a,
+                relativePath: "a-title.md",
+                revision: "1",
+                title: "Rollback",
+                headings: ["Overview"],
+                body: "Summary of steps.",
+                outboundLinks: []
+            )
+
+            try await index.upsert([bodyMatch, headingMatch, titleMatch])
+            let results = try await index.search("rollback", allowedLibraryIDs: [a])
+            #expect(results.map(\.relativePath) == ["a-title.md", "b-heading.md", "c-body.md"])
+        }
+    }
+
+    @Test func `replace library and prune libraries maintain isolation`() async throws {
+        try await withIndex { index, _ in
+            let c = UUID()
+            try await index.upsert([
+                record(a, title: "Alpha"),
+                record(b, title: "Beta"),
+                record(c, title: "Gamma")
+            ])
+
+            let aReplacement = SearchRecord(
+                libraryID: a,
+                relativePath: "fresh.md",
+                revision: "3",
+                title: "Fresh Alpha",
+                headings: [],
+                body: "Replacement content",
+                outboundLinks: ["docs/new.md"]
+            )
+            try await index.replaceLibrary(a, records: [aReplacement])
+
+            #expect(try await index.documentCount(for: a) == 1)
+            #expect(try await index.documentCount(for: b) == 1)
+            #expect(try await index.documentCount(for: c) == 1)
+            #expect(try await index.indexedRevision(libraryID: a, relativePath: path) == nil)
+            #expect(try await index.indexedRevision(libraryID: a, relativePath: "fresh.md") == "3")
+            #expect(try await index.search("beta", allowedLibraryIDs: [a, b, c]).map(\.libraryID) == [b])
+
+            try await index.pruneLibraries(keeping: [a, c])
+            #expect(try await index.indexedLibraryIDs() == [a, c])
+            #expect(try await index.search("beta", allowedLibraryIDs: [a, b, c]).isEmpty)
+            #expect(try await index.integrityCheck())
+        }
+    }
+
+    @Test func `recovers from corrupt database file and creates missing parent directory`() async throws {
+        let workspace = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let nestedDBURL = workspace
+            .appendingPathComponent("cache", isDirectory: true)
+            .appendingPathComponent("nested", isDirectory: true)
+            .appendingPathComponent("search.sqlite", isDirectory: false)
+
+        // Creates missing parent directories cleanly on first open.
+        let initial = try SearchIndex(databaseURL: nestedDBURL)
+        #expect(initial.didRecoverFromCorruption == false)
+        try await initial.upsert(record(a))
+        #expect(try await initial.documentCount() == 1)
+
+        // Corrupt the database file with non-SQLite bytes.
+        try Data("this is not a valid sqlite database file at all!".utf8).write(to: nestedDBURL, options: .atomic)
+
+        let recovered = try SearchIndex(databaseURL: nestedDBURL)
+        #expect(recovered.didRecoverFromCorruption == true)
+        #expect(try await recovered.documentCount() == 0)
+        #expect(try await recovered.integrityCheck() == true)
+
+        try await recovered.rebuild([record(a)])
+        #expect(try await recovered.search("setup", allowedLibraryIDs: [a]).count == 1)
+        #expect(try await recovered.backlinks(libraryID: a, relativePath: target, allowedLibraryIDs: [a]).count == 1)
+
+        // Calling deleteDatabase on a nonexistent path is idempotent.
+        let nonexistent = workspace.appendingPathComponent("never-created.sqlite")
+        try SearchIndex.deleteDatabase(at: nonexistent)
+
+        // Opening a directory path as databaseURL must throw and never delete the directory.
+        let dirPath = workspace.appendingPathComponent("not-a-file", isDirectory: true)
+        try FileManager.default.createDirectory(at: dirPath, withIntermediateDirectories: true)
+        #expect(throws: SearchDatabaseError.self) {
+            _ = try SearchIndex(databaseURL: dirPath)
+        }
+        var isDir: ObjCBool = false
+        #expect(FileManager.default.fileExists(atPath: dirPath.path, isDirectory: &isDir) && isDir.boolValue)
+    }
+}

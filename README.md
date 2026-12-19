@@ -4,7 +4,7 @@
 
 A native Markdown workspace for your Mac. Beautiful to read, effortless to navigate, and built for working alongside AI agents.
 
-**Available today** — Build the native reader from source on macOS 26 or later with Swift 6.2 using `swift run NeonInk`. You can read Markdown and preview HTML reports with scripts disabled. Editing, the review inbox, annotations and MCP access are planned.
+**Available today** — Build the native reader from source on macOS 26 or later with Swift 6.2 using `swift run NeonInk`. You can read Markdown and preview HTML reports with scripts disabled. The review inbox tracks new and changed files. Editing, annotations and MCP access are planned.
 
 [neonink.app](https://neonink.app) · [Product vision](PRODUCT.md) · [Roadmap](ROADMAP.md)
 
@@ -20,7 +20,8 @@ The plan is to support agents through the Model Context Protocol (MCP). You’ll
 
 Choose **Add Library** and pick a folder. Add a personal notebook, an entire Git repository or just one project’s docs. Keep using Finder, Git and your favorite editor. Removing a library leaves every file in place.
 
-- **Find the right document.** Quick Open searches filenames across libraries and shows paths to distinguish copies of the same name.
+- **Find the right document.** Search the text of one library or all of them, use Quick Open for filenames or follow backlinks to related notes.
+- **Catch up on changes.** Your first scan establishes a baseline. After that, open the review inbox to see what’s new, compare changes since your last read and mark a revision reviewed when you’re finished.
 - **Settle in for a long read.** Jump between headings, follow relative links, select text across paragraphs and return to your place in each library.
 - **Make it yours.** Pair light and dark themes, customize a palette and keep your preferred type and reading width.
 

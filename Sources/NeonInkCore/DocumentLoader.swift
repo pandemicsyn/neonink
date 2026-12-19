@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import MarkdownKit
 
@@ -135,6 +136,8 @@ public struct LoadedDocument: Sendable {
     public let fileURL: URL
     public let format: DocumentFormat
     public let fileSizeBytes: Int64
+    /// SHA-256 hex digest bound directly to the exact file bytes read from the open file descriptor.
+    public let contentRevision: String
     public let sourceText: String
     public let isTruncatedExcerpt: Bool
     public let parsedDocument: DocumentNode?
@@ -163,6 +166,7 @@ public struct LoadedDocument: Sendable {
         fileURL: URL,
         format: DocumentFormat,
         fileSizeBytes: Int64,
+        contentRevision: String? = nil,
         sourceText: String,
         isTruncatedExcerpt: Bool,
         parsedDocument: DocumentNode?,
@@ -174,6 +178,7 @@ public struct LoadedDocument: Sendable {
         self.fileURL = fileURL
         self.format = format
         self.fileSizeBytes = fileSizeBytes
+        self.contentRevision = contentRevision ?? DocumentRevisionHasher.sha256Hex(data: Data(sourceText.utf8))
         self.sourceText = sourceText
         self.isTruncatedExcerpt = isTruncatedExcerpt
         self.parsedDocument = parsedDocument
@@ -253,12 +258,14 @@ public enum DocumentLoader {
         // 1. Check file size BEFORE allocating a full buffer
         if fileSize > UInt64(maxRenderBytes) {
             let excerptData = try handle.read(upToCount: fallbackExcerptBytes) ?? Data()
+            let contentRevision = try sha256Hex(initialChunk: excerptData, continuingFrom: handle)
             let excerptText = String(decoding: excerptData, as: UTF8.self)
             return LoadedDocument(
                 id: documentID,
                 fileURL: fileURL,
                 format: format,
                 fileSizeBytes: Int64(fileSize),
+                contentRevision: contentRevision,
                 sourceText: excerptText,
                 isTruncatedExcerpt: true,
                 parsedDocument: nil,
@@ -271,12 +278,14 @@ public enum DocumentLoader {
         // Read bounded up to maxRenderBytes + 1 to defend against concurrent file growth
         let data = try handle.read(upToCount: maxRenderBytes + 1) ?? Data()
         if data.count > maxRenderBytes {
+            let contentRevision = try sha256Hex(initialChunk: data, continuingFrom: handle)
             let excerptText = String(decoding: data.prefix(fallbackExcerptBytes), as: UTF8.self)
             return LoadedDocument(
                 id: documentID,
                 fileURL: fileURL,
                 format: format,
                 fileSizeBytes: Int64(data.count),
+                contentRevision: contentRevision,
                 sourceText: excerptText,
                 isTruncatedExcerpt: true,
                 parsedDocument: nil,
@@ -286,6 +295,8 @@ public enum DocumentLoader {
             )
         }
 
+        let contentRevision = DocumentRevisionHasher.sha256Hex(data: data)
+
         // 2. Decode UTF-8 and check decoded byte count before passing to MarkdownKit
         guard let decodedText = String(data: data, encoding: .utf8) else {
             let excerptText = String(decoding: data.prefix(fallbackExcerptBytes), as: UTF8.self)
@@ -294,6 +305,7 @@ public enum DocumentLoader {
                 fileURL: fileURL,
                 format: format,
                 fileSizeBytes: Int64(data.count),
+                contentRevision: contentRevision,
                 sourceText: excerptText,
                 isTruncatedExcerpt: data.count > fallbackExcerptBytes,
                 parsedDocument: nil,
@@ -311,6 +323,7 @@ public enum DocumentLoader {
                 fileURL: fileURL,
                 format: format,
                 fileSizeBytes: Int64(decodedUTF8Count),
+                contentRevision: contentRevision,
                 sourceText: excerptText,
                 isTruncatedExcerpt: true,
                 parsedDocument: nil,
@@ -327,6 +340,7 @@ public enum DocumentLoader {
                 fileURL: fileURL,
                 format: .html,
                 fileSizeBytes: Int64(data.count),
+                contentRevision: contentRevision,
                 sourceText: decodedText,
                 isTruncatedExcerpt: false,
                 parsedDocument: nil,
@@ -356,6 +370,7 @@ public enum DocumentLoader {
                     fileURL: fileURL,
                     format: .markdown,
                     fileSizeBytes: Int64(data.count),
+                    contentRevision: contentRevision,
                     sourceText: decodedText,
                     isTruncatedExcerpt: false,
                     parsedDocument: nil,
@@ -369,6 +384,7 @@ public enum DocumentLoader {
                     fileURL: fileURL,
                     format: .markdown,
                     fileSizeBytes: Int64(data.count),
+                    contentRevision: contentRevision,
                     sourceText: decodedText,
                     isTruncatedExcerpt: false,
                     parsedDocument: nil,
@@ -394,6 +410,7 @@ public enum DocumentLoader {
                     fileURL: fileURL,
                     format: .markdown,
                     fileSizeBytes: Int64(data.count),
+                    contentRevision: contentRevision,
                     sourceText: decodedText,
                     isTruncatedExcerpt: false,
                     parsedDocument: nil,
@@ -409,6 +426,7 @@ public enum DocumentLoader {
                 fileURL: fileURL,
                 format: .markdown,
                 fileSizeBytes: Int64(data.count),
+                contentRevision: contentRevision,
                 sourceText: decodedText,
                 isTruncatedExcerpt: false,
                 parsedDocument: documentNode,
@@ -417,6 +435,30 @@ public enum DocumentLoader {
                 parseDiagnostics: diagnosticMessages
             )
         }
+    }
+
+    private static func sha256Hex(
+        initialChunk: Data,
+        continuingFrom handle: FileHandle,
+        chunkSize: Int = DocumentRevisionHasher.defaultChunkSize
+    ) throws -> String {
+        var hasher = SHA256()
+        if !initialChunk.isEmpty {
+            hasher.update(data: initialChunk)
+        }
+        while true {
+            let finished: Bool = try autoreleasepool {
+                guard let chunk = try handle.read(upToCount: chunkSize), !chunk.isEmpty else {
+                    return true
+                }
+                hasher.update(data: chunk)
+                return false
+            }
+            if finished {
+                break
+            }
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
     public static func extractOutline(from document: DocumentNode) -> [OutlineHeading] {

@@ -1,0 +1,1003 @@
+import CryptoKit
+import Foundation
+import NeonInkCore
+import XCTest
+
+final class LibraryChangeMonitorTests: XCTestCase {
+    // MARK: - Helpers
+
+    private func makeTempDirectory(prefix: String = "NeonInkChangesMonitor") throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    @discardableResult
+    private func writeUTF8(
+        _ content: String,
+        to relativePath: String,
+        in root: URL,
+        atomic: Bool = true
+    ) throws -> URL {
+        let url = root.appendingPathComponent(relativePath, isDirectory: false)
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        let data = Data(content.utf8)
+        if atomic {
+            try data.write(to: url, options: .atomic)
+        } else {
+            try data.write(to: url)
+        }
+        return url
+    }
+
+    private func makeFastMonitor(debounceMs: Int = 80) -> LibraryChangeMonitor {
+        LibraryChangeMonitor(
+            configuration: LibraryChangeMonitorConfiguration(
+                debounceInterval: .milliseconds(debounceMs),
+                fsEventsLatency: 0.02,
+                hashChunkSize: 4096,
+                eventBufferLimit: 64
+            )
+        )
+    }
+
+    private actor EventRecorder {
+        private var buffer: [LibraryChangeEvent] = []
+        private var waiters: [(id: UUID, continuation: CheckedContinuation<LibraryChangeEvent?, Never>)] = []
+        private var isFinished = false
+        private var pumpTask: Task<Void, Never>?
+
+        static func start(stream: AsyncStream<LibraryChangeEvent>) async -> EventRecorder {
+            let recorder = EventRecorder()
+            await recorder.beginPumping(stream: stream)
+            return recorder
+        }
+
+        private func beginPumping(stream: AsyncStream<LibraryChangeEvent>) {
+            pumpTask = Task {
+                for await event in stream {
+                    self.enqueue(event)
+                }
+                self.finish()
+            }
+        }
+
+        private func enqueue(_ event: LibraryChangeEvent) {
+            if !waiters.isEmpty {
+                let waiter = waiters.removeFirst()
+                waiter.continuation.resume(returning: event)
+            } else {
+                buffer.append(event)
+            }
+        }
+
+        private func finish() {
+            isFinished = true
+            let pending = waiters
+            waiters.removeAll()
+            for waiter in pending {
+                waiter.continuation.resume(returning: nil)
+            }
+        }
+
+        private func cancelWaiter(id: UUID) {
+            if let index = waiters.firstIndex(where: { $0.id == id }) {
+                let waiter = waiters.remove(at: index)
+                waiter.continuation.resume(returning: nil)
+            }
+        }
+
+        func popNext() async -> LibraryChangeEvent? {
+            if !buffer.isEmpty {
+                return buffer.removeFirst()
+            }
+            if isFinished || Task.isCancelled {
+                return nil
+            }
+            let waiterID = UUID()
+            return await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    if !buffer.isEmpty {
+                        continuation.resume(returning: buffer.removeFirst())
+                    } else if isFinished || Task.isCancelled {
+                        continuation.resume(returning: nil)
+                    } else {
+                        waiters.append((id: waiterID, continuation: continuation))
+                    }
+                }
+            } onCancel: {
+                Task { await self.cancelWaiter(id: waiterID) }
+            }
+        }
+
+        func drainCurrent() -> [LibraryChangeEvent] {
+            let items = buffer
+            buffer.removeAll()
+            return items
+        }
+
+        func stop() {
+            pumpTask?.cancel()
+            pumpTask = nil
+            finish()
+        }
+    }
+
+    private func nextEvent(
+        from recorder: EventRecorder,
+        timeout: Duration = .seconds(5),
+        matching predicate: @escaping @Sendable (LibraryChangeEvent) -> Bool
+    ) async -> LibraryChangeEvent? {
+        let deadline = ContinuousClock.now + timeout
+        while ContinuousClock.now < deadline {
+            let remaining = deadline - ContinuousClock.now
+            guard remaining > .zero else { break }
+
+            let next: LibraryChangeEvent? = await withTaskGroup(of: LibraryChangeEvent?.self) { group in
+                group.addTask {
+                    await recorder.popNext()
+                }
+                group.addTask {
+                    try? await Task.sleep(for: remaining)
+                    return nil
+                }
+                let result = await group.next() ?? nil
+                group.cancelAll()
+                return result
+            }
+
+            guard let event = next else { return nil }
+            if predicate(event) {
+                return event
+            }
+        }
+        return nil
+    }
+
+    private func collectEvents(
+        from recorder: EventRecorder,
+        during window: Duration
+    ) async -> [LibraryChangeEvent] {
+        try? await Task.sleep(for: window)
+        return await recorder.drainCurrent()
+    }
+
+    private func snapshotRawDirectory(at root: URL) throws -> [String: String] {
+        let canonical = LibraryFileSystem.canonicalDirectoryURL(for: root)
+        let rootCount = canonical.pathComponents.count
+        var result: [String: String] = [:]
+        guard let enumerator = FileManager.default.enumerator(at: canonical, includingPropertiesForKeys: [.isDirectoryKey]) else {
+            return result
+        }
+        for case let url as URL in enumerator {
+            let rel = url.standardizedFileURL.pathComponents.dropFirst(rootCount).joined(separator: "/")
+            let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+            if isDir {
+                result[rel] = "dir"
+            } else {
+                let data = try Data(contentsOf: url)
+                result[rel] = DocumentRevisionHasher.sha256Hex(data: data)
+            }
+        }
+        return result
+    }
+
+    // MARK: - Initial Baseline, Exclusions, Zero Writes & Link Resolution
+
+    func testInitialBaselineSnapshotExclusionsZeroWritesAndLinkResolution() async throws {
+        let workspace = try makeTempDirectory(prefix: "Baseline")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let libRoot = workspace.appendingPathComponent("Notes", isDirectory: true)
+        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
+
+        try writeUTF8("# Index\n\nSee [Guide](docs/Guide.md).\n", to: "Index.md", in: libRoot)
+        try writeUTF8("# Guide\n", to: "docs/Guide.md", in: libRoot)
+        try writeUTF8("<html><body>Report</body></html>", to: "reports/Bench.html", in: libRoot)
+        try writeUTF8("# Skip node_modules\n", to: "node_modules/pkg/README.md", in: libRoot)
+        try writeUTF8("# Skip generated\n", to: "docs/generated/API.md", in: libRoot)
+        try writeUTF8("# Skip draft glob\n", to: "docs/notes.draft.md", in: libRoot)
+        try writeUTF8("# Skip hidden\n", to: ".hidden.md", in: libRoot)
+
+        let beforeInventory = try snapshotRawDirectory(at: libRoot)
+
+        let library = LibraryRecord(
+            displayName: "Notes",
+            rootPath: libRoot.path,
+            exclusions: LibraryRecord.defaultExclusions + ["docs/generated", "*.draft.md"]
+        )
+
+        let monitor = makeFastMonitor()
+        let recorder = await EventRecorder.start(stream: monitor.events(for: library.id))
+
+        let outcome = try await monitor.startMonitoring(library).get()
+        XCTAssertTrue(outcome.isBaseline)
+        XCTAssertNil(outcome.reconciliation)
+
+        let snapshot = outcome.snapshot
+        XCTAssertEqual(snapshot.sortedItems.map(\.relativePath), [
+            "docs/Guide.md",
+            "Index.md",
+            "reports/Bench.html"
+        ])
+
+        let indexID = DocumentID(libraryID: library.id, relativePath: "Index.md")
+        let guideID = DocumentID(libraryID: library.id, relativePath: "docs/Guide.md")
+
+        XCTAssertEqual(
+            snapshot.documents[indexID]?.revision,
+            DocumentRevisionHasher.sha256Hex(data: Data("# Index\n\nSee [Guide](docs/Guide.md).\n".utf8))
+        )
+        XCTAssertNotNil(snapshot.documents[indexID]?.filesystemIdentity)
+
+        // Reuse link resolution with discovered DocumentIDs.
+        XCTAssertEqual(
+            LibraryFileSystem.resolveLink(href: "docs/Guide.md", from: indexID, in: library),
+            .libraryDocument(guideID, fragment: nil)
+        )
+
+        // Event stream received `.baseline`.
+        let firstEvent = await nextEvent(from: recorder) { _ in true }
+        XCTAssertEqual(firstEvent, .baseline(snapshot))
+
+        await monitor.shutdown()
+        await recorder.stop()
+
+        // Confirm zero writes inside user library folder.
+        XCTAssertEqual(beforeInventory, try snapshotRawDirectory(at: libRoot))
+    }
+
+    // MARK: - Cold Start with Persisted Identity & Revision Metadata
+
+    func testColdStartWithSavedBaselineDetectsChangesWhileClosedIncludingRenames() async throws {
+        let workspace = try makeTempDirectory(prefix: "ColdStart")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let libRoot = workspace.appendingPathComponent("Project", isDirectory: true)
+        let metadataFile = workspace.appendingPathComponent("AppSupport/baseline.json", isDirectory: false)
+        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: metadataFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+
+        try writeUTF8("# Keep\n", to: "Keep.md", in: libRoot)
+        try writeUTF8("# Edit v1\n", to: "Edit.md", in: libRoot)
+        try writeUTF8("# Obsolete\n", to: "Obsolete.md", in: libRoot)
+        try writeUTF8("# Pure Rename Body\n", to: "OldName.md", in: libRoot)
+        try writeUTF8("# Rename And Edit v1\n", to: "Draft.md", in: libRoot)
+        try writeUTF8("# Copy Delete Rename Body\n", to: "CopyOld.md", in: libRoot)
+
+        let library = LibraryRecord(
+            displayName: "Project",
+            rootPath: libRoot.path,
+            exclusions: LibraryRecord.defaultExclusions + ["docs/generated"]
+        )
+
+        // Run 1: capture baseline and persist outside library.
+        let firstMonitor = makeFastMonitor()
+        _ = try await firstMonitor.startMonitoring(library).get()
+        let maybeSavedBaseline = await firstMonitor.baseline(for: library.id)
+        let savedBaseline = try XCTUnwrap(maybeSavedBaseline)
+        await firstMonitor.shutdown()
+
+        let encoded = try JSONEncoder().encode(savedBaseline)
+        try encoded.write(to: metadataFile, options: .atomic)
+
+        // Simulate app closed: perform filesystem mutations offline.
+        try writeUTF8("# Added Offline\n", to: "nested/Added.md", in: libRoot)
+        try writeUTF8("# Edit v2\n", to: "Edit.md", in: libRoot)
+        try FileManager.default.removeItem(at: libRoot.appendingPathComponent("Obsolete.md"))
+
+        // In-place rename (same inode).
+        try FileManager.default.createDirectory(at: libRoot.appendingPathComponent("moved"), withIntermediateDirectories: true)
+        try FileManager.default.moveItem(
+            at: libRoot.appendingPathComponent("OldName.md"),
+            to: libRoot.appendingPathComponent("moved/NewName.md")
+        )
+
+        // In-place rename + in-place edit (same inode, changed content).
+        let finalURL = libRoot.appendingPathComponent("moved/Final.md")
+        try FileManager.default.moveItem(at: libRoot.appendingPathComponent("Draft.md"), to: finalURL)
+        try writeUTF8("# Rename And Edit v2\n", to: "moved/Final.md", in: libRoot, atomic: false)
+
+        // Copy-delete rename (new inode, same content).
+        try writeUTF8("# Copy Delete Rename Body\n", to: "moved/CopyNew.md", in: libRoot)
+        try FileManager.default.removeItem(at: libRoot.appendingPathComponent("CopyOld.md"))
+
+        // Excluded additions must not show up.
+        try writeUTF8("# Ignored\n", to: "docs/generated/Ignored.md", in: libRoot)
+        try writeUTF8("# Ignored\n", to: "node_modules/x/Ignored.md", in: libRoot)
+
+        // Run 2: cold start from persisted JSON baseline.
+        let reloadedBaseline = try JSONDecoder().decode(LibraryBaseline.self, from: Data(contentsOf: metadataFile))
+        let secondMonitor = makeFastMonitor()
+        let recorder = await EventRecorder.start(stream: secondMonitor.events(for: library.id))
+        let coldOutcome = try await secondMonitor.startMonitoring(library, baseline: reloadedBaseline).get()
+
+        XCTAssertFalse(coldOutcome.isBaseline)
+        let rec = try XCTUnwrap(coldOutcome.reconciliation)
+
+        let id = { (rel: String) in DocumentID(libraryID: library.id, relativePath: rel) }
+        XCTAssertEqual(rec.added, [id("nested/Added.md")])
+        XCTAssertEqual(rec.removed, [id("Obsolete.md")])
+        XCTAssertEqual(rec.modified, [id("Edit.md"), id("moved/Final.md")])
+        XCTAssertEqual(rec.renamed, [
+            id("OldName.md"): id("moved/NewName.md"),
+            id("Draft.md"): id("moved/Final.md"),
+            id("CopyOld.md"): id("moved/CopyNew.md")
+        ])
+
+        let emitted = await nextEvent(from: recorder) { _ in true }
+        XCTAssertEqual(emitted, .coldStart(snapshot: coldOutcome.snapshot, reconciliation: rec))
+
+        await secondMonitor.shutdown()
+        await recorder.stop()
+    }
+
+    // MARK: - Live Recursive FSEvents: Debounce, Atomic Saves, Renames, Deletes, Exclusions
+
+    func testLiveRecursiveFSEventsDebounceAtomicSavesRenamesDeletesAndExclusions() async throws {
+        let workspace = try makeTempDirectory(prefix: "LiveFSEvents")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let libRoot = workspace.appendingPathComponent("LiveLib", isDirectory: true)
+        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
+
+        try writeUTF8("# Root Note\n", to: "Root.md", in: libRoot)
+        try writeUTF8("# Folder Doc\n", to: "docs/Sub.md", in: libRoot)
+
+        let library = LibraryRecord(
+            displayName: "LiveLib",
+            rootPath: libRoot.path,
+            exclusions: LibraryRecord.defaultExclusions + ["generated"]
+        )
+        let id: @Sendable (String) -> DocumentID = { rel in DocumentID(libraryID: library.id, relativePath: rel) }
+
+        let monitor = makeFastMonitor(debounceMs: 120)
+        let recorder = await EventRecorder.start(stream: monitor.events(for: library.id))
+        _ = try await monitor.startMonitoring(library).get()
+
+        // Drain initial baseline event.
+        let baselineEvent = await nextEvent(from: recorder) { _ in true }
+        if case .baseline = baselineEvent {
+            // ok
+        } else {
+            XCTFail("Expected initial .baseline event, got \(String(describing: baselineEvent))")
+        }
+
+        // Allow FSEvents stream startup to settle cleanly before mutating.
+        try await Task.sleep(for: .milliseconds(100))
+
+        // 1. Excluded & non-document writes should produce zero `.updated` events.
+        try writeUTF8("# Excluded\n", to: "generated/Skip.md", in: libRoot)
+        try writeUTF8("# Excluded\n", to: "node_modules/pkg/Skip.md", in: libRoot)
+        try writeUTF8("plain text", to: "notes.txt", in: libRoot)
+        let noiseEvents = await collectEvents(from: recorder, during: .milliseconds(350))
+        XCTAssertTrue(noiseEvents.isEmpty, "Excluded/non-document changes must not trigger events: \(noiseEvents)")
+
+        // 2. Burst of rapid recursive edits + atomic save should debounce cleanly and report final state.
+        try writeUTF8("# Burst 1\n", to: "Root.md", in: libRoot, atomic: true)
+        try writeUTF8("# Burst 2\n", to: "Root.md", in: libRoot, atomic: true)
+        try writeUTF8("# Burst Final\n", to: "Root.md", in: libRoot, atomic: true)
+        try writeUTF8("# Deep New\n", to: "a/b/c/Deep.md", in: libRoot, atomic: true)
+
+        let burstEvent = await nextEvent(from: recorder, timeout: .seconds(5)) { event in
+            if case .updated(_, let rec) = event {
+                return rec.modified.contains(id("Root.md")) && rec.added.contains(id("a/b/c/Deep.md"))
+            }
+            return false
+        }
+        guard case .updated(let burstSnapshot, let burstRec) = burstEvent else {
+            XCTFail("Expected debounced .updated event for atomic save + nested create")
+            await monitor.shutdown()
+            await recorder.stop()
+            return
+        }
+        XCTAssertEqual(burstRec.modified, [id("Root.md")])
+        XCTAssertEqual(burstRec.added, [id("a/b/c/Deep.md")])
+        XCTAssertEqual(
+            burstSnapshot.documents[id("Root.md")]?.revision,
+            DocumentRevisionHasher.sha256Hex(data: Data("# Burst Final\n".utf8))
+        )
+
+        // 3. Atomic rewrite with identical bytes should NOT emit a false modification.
+        try writeUTF8("# Burst Final\n", to: "Root.md", in: libRoot, atomic: true)
+        let identicalRewriteEvents = await collectEvents(from: recorder, during: .milliseconds(350))
+        XCTAssertTrue(identicalRewriteEvents.isEmpty, "Identical atomic rewrite must not emit spurious modification")
+
+        // 4. Live directory rename (`docs` -> `guides`) must report unambiguous rename.
+        try FileManager.default.moveItem(
+            at: libRoot.appendingPathComponent("docs"),
+            to: libRoot.appendingPathComponent("guides")
+        )
+        let renameEvent = await nextEvent(from: recorder, timeout: .seconds(5)) { event in
+            if case .updated(_, let rec) = event {
+                return rec.renamed[id("docs/Sub.md")] == id("guides/Sub.md")
+            }
+            return false
+        }
+        guard case .updated(_, let renameRec) = renameEvent else {
+            XCTFail("Expected .updated event with unambiguous folder rename docs/Sub.md -> guides/Sub.md")
+            await monitor.shutdown()
+            await recorder.stop()
+            return
+        }
+        XCTAssertTrue(renameRec.added.isEmpty)
+        XCTAssertTrue(renameRec.removed.isEmpty)
+
+        // 5. Live file deletion.
+        try FileManager.default.removeItem(at: libRoot.appendingPathComponent("a/b/c/Deep.md"))
+        let deleteEvent = await nextEvent(from: recorder, timeout: .seconds(5)) { event in
+            if case .updated(_, let rec) = event {
+                return rec.removed.contains(id("a/b/c/Deep.md"))
+            }
+            return false
+        }
+        XCTAssertNotNil(deleteEvent, "Expected .updated event with deleted a/b/c/Deep.md")
+
+        await monitor.shutdown()
+        await recorder.stop()
+    }
+
+    // MARK: - Unavailable Scans Never Delete & Reconnect Reconciles Cleanly
+
+    func testUnavailableRootNeverDeletesDocumentsAndReconnectResumesMonitoring() async throws {
+        let workspace = try makeTempDirectory(prefix: "Reconnect")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let originalRoot = workspace.appendingPathComponent("Original", isDirectory: true)
+        let movedRoot = workspace.appendingPathComponent("Moved", isDirectory: true)
+        try FileManager.default.createDirectory(at: originalRoot, withIntermediateDirectories: true)
+
+        try writeUTF8("# Alpha\n", to: "Alpha.md", in: originalRoot)
+        try writeUTF8("# Beta\n", to: "sub/Beta.md", in: originalRoot)
+
+        let library = LibraryRecord(displayName: "Portable", rootPath: originalRoot.path)
+        let id: @Sendable (String) -> DocumentID = { rel in DocumentID(libraryID: library.id, relativePath: rel) }
+
+        let monitor = makeFastMonitor(debounceMs: 80)
+        let recorder = await EventRecorder.start(stream: monitor.events(for: library.id))
+        let initialOutcome = try await monitor.startMonitoring(library).get()
+        XCTAssertEqual(initialOutcome.snapshot.documents.count, 2)
+        _ = await nextEvent(from: recorder) { _ in true } // drain `.baseline`
+
+        // Move the library folder away so the original path becomes unavailable.
+        try FileManager.default.moveItem(at: originalRoot, to: movedRoot)
+
+        // Explicit rescan must fail with `.folderUnavailable` and preserve prior snapshot (no deletions!).
+        let failedResult = await monitor.rescan(libraryID: library.id)
+        if case .failure(.folderUnavailable) = failedResult {
+            // expected
+        } else {
+            XCTFail("Expected .folderUnavailable, got \(failedResult)")
+        }
+
+        let preservedSnapshot = await monitor.snapshot(for: library.id)
+        XCTAssertEqual(preservedSnapshot?.documents.count, 2, "Unavailable scan must preserve last known snapshot")
+        let offlineError = await monitor.unavailableError(for: library.id)
+        XCTAssertNotNil(offlineError)
+
+        let unavailEvent = await nextEvent(from: recorder, timeout: .seconds(3)) { event in
+            if case .unavailable(let libID, .folderUnavailable) = event {
+                return libID == library.id
+            }
+            return false
+        }
+        XCTAssertNotNil(unavailEvent)
+
+        // Edit one file at the moved location while disconnected.
+        try writeUTF8("# Beta Revised While Disconnected\n", to: "sub/Beta.md", in: movedRoot)
+
+        // Reconnect library to the moved location.
+        var reconnectedLibrary = library
+        reconnectedLibrary.rootPath = movedRoot.path
+        let reconnectOutcome = try await monitor.reconnectLibrary(reconnectedLibrary).get()
+
+        let reconnectRec = try XCTUnwrap(reconnectOutcome.reconciliation)
+        XCTAssertTrue(reconnectRec.removed.isEmpty, "Reconnect must not report false deletions")
+        XCTAssertTrue(reconnectRec.added.isEmpty)
+        XCTAssertEqual(reconnectRec.modified, [id("sub/Beta.md")])
+        let postReconnectError = await monitor.unavailableError(for: library.id)
+        XCTAssertNil(postReconnectError)
+
+        // Confirm live FSEvents resumed at the reconnected folder.
+        try await Task.sleep(for: .milliseconds(100))
+        try writeUTF8("# Created After Reconnect\n", to: "Gamma.md", in: movedRoot)
+        let postReconnectEvent = await nextEvent(from: recorder, timeout: .seconds(5)) { event in
+            if case .updated(_, let rec) = event {
+                return rec.added.contains(id("Gamma.md"))
+            }
+            return false
+        }
+        XCTAssertNotNil(postReconnectEvent, "FSEvents must deliver live updates after reconnect")
+
+        await monitor.shutdown()
+        await recorder.stop()
+    }
+
+    func testColdStartUnavailableLibraryPreservesSavedBaselineUntilReconnect() async throws {
+        let workspace = try makeTempDirectory(prefix: "ColdStartOffline")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let missingRoot = workspace.appendingPathComponent("OfflineVolume", isDirectory: true)
+        let restoredRoot = workspace.appendingPathComponent("RestoredVolume", isDirectory: true)
+        try FileManager.default.createDirectory(at: restoredRoot, withIntermediateDirectories: true)
+        try writeUTF8("# Restored v2\n", to: "Doc.md", in: restoredRoot)
+
+        let libID = UUID()
+        let docID = DocumentID(libraryID: libID, relativePath: "Doc.md")
+        let savedBaseline = LibraryBaseline(
+            libraryID: libID,
+            metadata: [
+                DocumentRevisionMetadata(
+                    documentID: docID,
+                    revision: DocumentRevisionHasher.sha256Hex(data: Data("# Restored v1\n".utf8)),
+                    filesystemIdentity: nil,
+                    fileSize: 14,
+                    modifiedAt: nil
+                )
+            ]
+        )
+
+        let offlineLibrary = LibraryRecord(id: libID, displayName: "External", rootPath: missingRoot.path)
+        let monitor = makeFastMonitor()
+        let recorder = await EventRecorder.start(stream: monitor.events(for: libID))
+
+        let startResult = await monitor.startMonitoring(offlineLibrary, baseline: savedBaseline)
+        if case .failure(.folderUnavailable) = startResult {
+            // expected
+        } else {
+            XCTFail("Expected .folderUnavailable on offline cold start")
+        }
+
+        // Saved baseline must remain preserved while offline.
+        let preservedBaseline = await monitor.baseline(for: libID)
+        XCTAssertEqual(preservedBaseline, savedBaseline)
+
+        // Now reconnect to restored folder; should emit `.coldStart` reconciled against preserved baseline.
+        var onlineLibrary = offlineLibrary
+        onlineLibrary.rootPath = restoredRoot.path
+        let reconnectOutcome = try await monitor.reconnectLibrary(onlineLibrary).get()
+        XCTAssertEqual(reconnectOutcome.reconciliation?.modified, [docID])
+
+        let coldStartEvent = await nextEvent(from: recorder, timeout: .seconds(3)) { event in
+            if case .coldStart(_, let rec) = event {
+                return rec.modified == [docID]
+            }
+            return false
+        }
+        XCTAssertNotNil(coldStartEvent)
+
+        await monitor.shutdown()
+        await recorder.stop()
+    }
+
+    func testUnreadableDirectoryReportsErrorWithoutDeletingPreservedSnapshot() async throws {
+        // Skip permission-denial assertion only if running as root where chmod 000 is still readable.
+        if geteuid() == 0 {
+            throw XCTSkip("Skipping chmod 000 unreadability test when running as root.")
+        }
+
+        let workspace = try makeTempDirectory(prefix: "Unreadable")
+        let libRoot = workspace.appendingPathComponent("Locked", isDirectory: true)
+        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: libRoot.path)
+            try? FileManager.default.removeItem(at: workspace)
+        }
+
+        try writeUTF8("# Safe\n", to: "Safe.md", in: libRoot)
+        let library = LibraryRecord(displayName: "Locked", rootPath: libRoot.path)
+        let monitor = makeFastMonitor()
+
+        let initial = try await monitor.startMonitoring(library).get()
+        XCTAssertEqual(initial.snapshot.documents.count, 1)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: libRoot.path)
+        let failed = await monitor.rescan(libraryID: library.id)
+        if case .failure(.unreadable) = failed {
+            // expected
+        } else {
+            XCTFail("Expected .unreadable, got \(failed)")
+        }
+        let snapshotAfterUnreadable = await monitor.snapshot(for: library.id)
+        XCTAssertEqual(snapshotAfterUnreadable?.documents.count, 1)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: libRoot.path)
+        let recovered = try await monitor.rescan(libraryID: library.id).get()
+        XCTAssertEqual(recovered.snapshot.documents.count, 1)
+        XCTAssertEqual(recovered.reconciliation?.isEmpty, true)
+
+        await monitor.shutdown()
+    }
+
+    // MARK: - Exclusion Updates, Stop/Cancellation, Off-Main-Thread & Multi-Library Isolation
+
+    func testUpdateLibraryExclusionsReconcilesNewlyExcludedAndIncludedDocuments() async throws {
+        let workspace = try makeTempDirectory(prefix: "ExclusionUpdate")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let libRoot = workspace.appendingPathComponent("Repo", isDirectory: true)
+        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
+        try writeUTF8("# Keep\n", to: "Keep.md", in: libRoot)
+        try writeUTF8("# Archived\n", to: "archive/Old.md", in: libRoot)
+
+        var library = LibraryRecord(displayName: "Repo", rootPath: libRoot.path)
+        let oldID = DocumentID(libraryID: library.id, relativePath: "archive/Old.md")
+
+        let monitor = makeFastMonitor()
+        let recorder = await EventRecorder.start(stream: monitor.events(for: library.id))
+        let initial = try await monitor.startMonitoring(library).get()
+        XCTAssertEqual(initial.snapshot.documents.count, 2)
+        _ = await nextEvent(from: recorder) { _ in true } // baseline
+
+        library.exclusions.append("archive")
+        let afterExclude = try await monitor.updateLibrary(library).get()
+        XCTAssertEqual(afterExclude.reconciliation?.removed, [oldID])
+        XCTAssertEqual(afterExclude.snapshot.documents.count, 1)
+
+        library.exclusions.removeAll { $0 == "archive" }
+        let afterInclude = try await monitor.updateLibrary(library).get()
+        XCTAssertEqual(afterInclude.reconciliation?.added, [oldID])
+        XCTAssertEqual(afterInclude.snapshot.documents.count, 2)
+
+        // Confirm live FSEvents remain active after exclusion updates bump watcher generation.
+        try await Task.sleep(for: .milliseconds(100))
+        try writeUTF8("# Post Exclusion Edit\n", to: "archive/Old.md", in: libRoot)
+        let liveUpdate = await nextEvent(from: recorder, timeout: .seconds(5)) { event in
+            if case .updated(_, let rec) = event {
+                return rec.modified.contains(oldID)
+            }
+            return false
+        }
+        XCTAssertNotNil(liveUpdate, "Live FSEvents must stay active after updateLibrary changes exclusions")
+
+        await monitor.shutdown()
+        await recorder.stop()
+    }
+
+    func testStopMonitoringCancelsPendingEventsAndMultiLibraryStreamsStayIsolated() async throws {
+        let workspace = try makeTempDirectory(prefix: "StopAndMulti")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let rootA = workspace.appendingPathComponent("LibA", isDirectory: true)
+        let rootB = workspace.appendingPathComponent("LibB", isDirectory: true)
+        try FileManager.default.createDirectory(at: rootA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: rootB, withIntermediateDirectories: true)
+
+        try writeUTF8("# A\n", to: "A.md", in: rootA)
+        try writeUTF8("# B\n", to: "B.md", in: rootB)
+
+        let libA = LibraryRecord(displayName: "LibA", rootPath: rootA.path)
+        let libB = LibraryRecord(displayName: "LibB", rootPath: rootB.path)
+
+        let monitor = makeFastMonitor(debounceMs: 120)
+        let recorderA = await EventRecorder.start(stream: monitor.events(for: libA.id))
+        let recorderB = await EventRecorder.start(stream: monitor.events(for: libB.id))
+
+        let results = await monitor.startMonitoringLibraries([libA, libB])
+        XCTAssertEqual(try results[libA.id]?.get().snapshot.documents.count, 1)
+        XCTAssertEqual(try results[libB.id]?.get().snapshot.documents.count, 1)
+
+        _ = await nextEvent(from: recorderA) { _ in true } // baseline A
+        _ = await nextEvent(from: recorderB) { _ in true } // baseline B
+
+        // Trigger a change in A, then immediately stop monitoring A before debounce completes.
+        try writeUTF8("# A Changed\n", to: "A.md", in: rootA)
+        await monitor.stopMonitoring(libraryID: libA.id)
+
+        let stoppedA = await nextEvent(from: recorderA, timeout: .seconds(2)) { event in
+            event == .stopped(libraryID: libA.id)
+        }
+        XCTAssertEqual(stoppedA, .stopped(libraryID: libA.id))
+        let isMonitoringA = await monitor.isMonitoring(libraryID: libA.id)
+        XCTAssertFalse(isMonitoringA)
+
+        // Further writes to A must not produce updates, while B continues working cleanly.
+        try writeUTF8("# A After Stop\n", to: "A2.md", in: rootA)
+        let strayA = await collectEvents(from: recorderA, during: .milliseconds(300))
+        XCTAssertTrue(strayA.isEmpty)
+
+        try writeUTF8("# B Changed\n", to: "B.md", in: rootB)
+        let updateB = await nextEvent(from: recorderB, timeout: .seconds(5)) { event in
+            if case .updated(_, let rec) = event {
+                return rec.modified == [DocumentID(libraryID: libB.id, relativePath: "B.md")]
+            }
+            return false
+        }
+        XCTAssertNotNil(updateB)
+
+        await monitor.shutdown()
+        await recorderA.stop()
+        await recorderB.stop()
+    }
+
+    func testScannerCancellationAndMainActorInvocationStayOffMainThread() async throws {
+        let workspace = try makeTempDirectory(prefix: "MainActorAndCancel")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let libRoot = workspace.appendingPathComponent("MainTest", isDirectory: true)
+        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
+        for index in 0..<25 {
+            try writeUTF8("# Note \(index)\n\nBody text \(index)\n", to: "notes/note-\(index).md", in: libRoot)
+        }
+
+        let library = LibraryRecord(displayName: "MainTest", rootPath: libRoot.path)
+        let scanner = LibrarySnapshotScanner()
+
+        // Invoke from @MainActor to confirm async scanning works seamlessly without blocking or crashing.
+        let snapshot: LibrarySnapshot = try await MainActor.run {
+            XCTAssertTrue(Thread.isMainThread)
+            return Task {
+                try await scanner.scanSnapshot(for: library).get()
+            }
+        }.value
+        XCTAssertEqual(snapshot.documents.count, 25)
+
+        // Pre-cancelled task must return `.failure(.cancelled)` immediately.
+        let cancelledResult = await Task<Result<LibrarySnapshot, LibraryScanError>, Never> {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await scanner.scanSnapshot(for: library)
+        }.value
+        XCTAssertEqual(cancelledResult, .failure(.cancelled))
+    }
+
+    func testRapidBurstDebouncesIntoSingleCoalescedUpdateAndSupportsOneShotReconcile() async throws {
+        let workspace = try makeTempDirectory(prefix: "DebounceBurst")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let libRoot = workspace.appendingPathComponent("BurstLib", isDirectory: true)
+        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
+        try writeUTF8("# Initial\n", to: "Doc.md", in: libRoot)
+
+        let library = LibraryRecord(displayName: "BurstLib", rootPath: libRoot.path)
+        let docID = DocumentID(libraryID: library.id, relativePath: "Doc.md")
+
+        // Verify one-shot LibrarySnapshotScanner.scanAndReconcile cold-start API directly.
+        let scanner = LibrarySnapshotScanner()
+        let firstSnapshot = try await scanner.scanSnapshot(for: library).get()
+        let baseline = firstSnapshot.baseline
+        try writeUTF8("# OneShot v2\n", to: "Doc.md", in: libRoot)
+        let oneShotOutcome = try await scanner.scanAndReconcile(library, against: baseline).get()
+        XCTAssertFalse(oneShotOutcome.isBaseline)
+        XCTAssertEqual(oneShotOutcome.reconciliation?.modified, [docID])
+
+        // Verify live FSEvents debounce coalesces 8 rapid writes into a single `.updated` event.
+        let monitor = makeFastMonitor(debounceMs: 200)
+        let recorder = await EventRecorder.start(stream: monitor.events(for: library.id))
+        _ = try await monitor.startMonitoring(library).get()
+        _ = await nextEvent(from: recorder) { _ in true } // drain `.baseline`
+
+        try await Task.sleep(for: .milliseconds(100))
+
+        for step in 1...8 {
+            try writeUTF8("# Step \(step)\n", to: "Doc.md", in: libRoot, atomic: true)
+        }
+
+        let firstUpdate = await nextEvent(from: recorder, timeout: .seconds(5)) { event in
+            if case .updated(let snap, _) = event {
+                return snap.documents[docID]?.revision
+                    == DocumentRevisionHasher.sha256Hex(data: Data("# Step 8\n".utf8))
+            }
+            return false
+        }
+        XCTAssertNotNil(firstUpdate, "Expected coalesced update containing final Step 8 revision")
+
+        // Confirm no trailing duplicate storm arrives after the coalesced event.
+        let trailing = await collectEvents(from: recorder, during: .milliseconds(350))
+        XCTAssertTrue(trailing.isEmpty, "Rapid burst should coalesce without trailing redundant events: \(trailing)")
+
+        await monitor.shutdown()
+        await recorder.stop()
+    }
+
+    func testLiveRootRemovalEmitsUnavailableViaFSEventsWithoutDeletingSnapshot() async throws {
+        let workspace = try makeTempDirectory(prefix: "LiveRootRemoved")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let libRoot = workspace.appendingPathComponent("WatchRoot", isDirectory: true)
+        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
+        try writeUTF8("# Important Note\n", to: "Note.md", in: libRoot)
+
+        let library = LibraryRecord(displayName: "WatchRoot", rootPath: libRoot.path)
+        let monitor = makeFastMonitor(debounceMs: 80)
+        let recorder = await EventRecorder.start(stream: monitor.events(for: library.id))
+
+        let baselineOutcome = try await monitor.startMonitoring(library).get()
+        XCTAssertEqual(baselineOutcome.snapshot.documents.count, 1)
+        _ = await nextEvent(from: recorder) { _ in true } // drain `.baseline`
+
+        try await Task.sleep(for: .milliseconds(100))
+
+        // Delete the root directory itself while FSEvents is actively watching (no manual rescan call).
+        try FileManager.default.removeItem(at: libRoot)
+
+        let unavailableEvent = await nextEvent(from: recorder, timeout: .seconds(5)) { event in
+            if case .unavailable(let libID, .folderUnavailable) = event {
+                return libID == library.id
+            }
+            return false
+        }
+        XCTAssertNotNil(unavailableEvent, "Removing watched root must automatically emit .unavailable")
+
+        // Snapshot must remain preserved and never replaced with an empty/deleted snapshot.
+        let preserved = await monitor.snapshot(for: library.id)
+        XCTAssertEqual(preserved?.documents.count, 1)
+
+        await monitor.shutdown()
+        await recorder.stop()
+    }
+
+    func testUnreadableNestedDirectoryAndMetadataErrorNeverDeleteTrackedChildAndRecover() async throws {
+        if geteuid() == 0 {
+            throw XCTSkip("Skipping chmod permission regression test when running as root.")
+        }
+
+        let workspace = try makeTempDirectory(prefix: "UnreadableNested")
+        let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
+        let nestedDir = libRoot.appendingPathComponent("nested", isDirectory: true)
+        let excludedLockedDir = libRoot.appendingPathComponent("node_modules/locked", isDirectory: true)
+        try FileManager.default.createDirectory(at: nestedDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: excludedLockedDir, withIntermediateDirectories: true)
+
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: nestedDir.path)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: excludedLockedDir.path)
+            try? FileManager.default.removeItem(at: workspace)
+        }
+
+        try writeUTF8("# Root\n", to: "Root.md", in: libRoot)
+        try writeUTF8("# Tracked Child\n", to: "nested/Child.md", in: libRoot)
+        try writeUTF8("# Excluded Locked\n", to: "node_modules/locked/Ignore.md", in: libRoot)
+
+        // Broken symlink inside library must still be skipped safely without failing scans.
+        let brokenLink = libRoot.appendingPathComponent("broken-link.md")
+        try FileManager.default.createSymbolicLink(
+            at: brokenLink,
+            withDestinationURL: libRoot.appendingPathComponent("does-not-exist.md")
+        )
+
+        // An unreadable excluded directory must not break normal library scans.
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: excludedLockedDir.path)
+
+        let library = LibraryRecord(displayName: "NestedPerms", rootPath: libRoot.path)
+        let rootID = DocumentID(libraryID: library.id, relativePath: "Root.md")
+        let childID = DocumentID(libraryID: library.id, relativePath: "nested/Child.md")
+
+        let monitor = makeFastMonitor(debounceMs: 80)
+        let recorder = await EventRecorder.start(stream: monitor.events(for: library.id))
+
+        let baselineOutcome = try await monitor.startMonitoring(library).get()
+        XCTAssertEqual(Set(baselineOutcome.snapshot.documents.keys), [rootID, childID])
+        _ = await nextEvent(from: recorder) { _ in true } // drain `.baseline`
+
+        try await Task.sleep(for: .milliseconds(100))
+
+        // 1. Make nested directory unreadable (0o000 -> enumerator errorHandler EACCES).
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: nestedDir.path)
+
+        if case .failure(.unreadable) = LibraryFileSystem.scanLibrary(library) {
+            // expected
+        } else {
+            XCTFail("Expected LibraryFileSystem.scanLibrary to fail with .unreadable for chmod 000 nested directory")
+        }
+
+        let lockedRescan = await monitor.rescan(libraryID: library.id)
+        if case .failure(.unreadable) = lockedRescan {
+            // expected
+        } else {
+            XCTFail("Expected monitor.rescan to fail with .unreadable, got \(lockedRescan)")
+        }
+
+        let unavailEvent = await nextEvent(from: recorder, timeout: .seconds(3)) { event in
+            if case .unavailable(let libID, .unreadable) = event {
+                return libID == library.id
+            }
+            return false
+        }
+        XCTAssertNotNil(unavailEvent, "Expected .unavailable(.unreadable) when nested directory is unreadable")
+
+        // Previous successful snapshot must be preserved intact (neither child nor root deleted).
+        let preservedAfter000 = await monitor.snapshot(for: library.id)
+        XCTAssertEqual(preservedAfter000.map { Set($0.documents.keys) }, [rootID, childID])
+
+        // 2. Make nested directory readable but non-searchable (0o444 -> resourceValues EACCES on child).
+        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: nestedDir.path)
+
+        if case .failure(.unreadable) = LibraryFileSystem.scanLibrary(library) {
+            // expected
+        } else {
+            XCTFail("Expected LibraryFileSystem.scanLibrary to fail with .unreadable for chmod 444 nested directory")
+        }
+
+        let noSearchRescan = await monitor.rescan(libraryID: library.id)
+        if case .failure(.unreadable) = noSearchRescan {
+            // expected
+        } else {
+            XCTFail("Expected monitor.rescan to fail with .unreadable for chmod 444 nested directory, got \(noSearchRescan)")
+        }
+
+        let preservedAfter444 = await monitor.snapshot(for: library.id)
+        XCTAssertEqual(preservedAfter444.map { Set($0.documents.keys) }, [rootID, childID])
+
+        // Drain any buffered events and confirm no deletion was ever emitted while unreadable.
+        let eventsWhileLocked = await collectEvents(from: recorder, during: .milliseconds(250))
+        for event in eventsWhileLocked {
+            if let rec = event.reconciliation {
+                XCTAssertTrue(rec.removed.isEmpty, "Unreadable nested folder must never emit deletion: \(event)")
+            }
+        }
+
+        // 3. Restore permissions (0o755) -> monitor recovers with zero false deletions.
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: nestedDir.path)
+
+        let recoveryEvent = await nextEvent(from: recorder, timeout: .seconds(5)) { event in
+            if case .updated(let snap, let rec) = event {
+                return Set(snap.documents.keys) == [rootID, childID] && rec.removed.isEmpty
+            }
+            return false
+        }
+        XCTAssertNotNil(recoveryEvent, "Expected automatic recovery .updated event once nested permissions return")
+
+        let recoveredError = await monitor.unavailableError(for: library.id)
+        XCTAssertNil(recoveredError)
+
+        // Confirm live edits to the previously inaccessible child work again after recovery.
+        try writeUTF8("# Tracked Child Revised\n", to: "nested/Child.md", in: libRoot, atomic: true)
+        let postRecoveryEdit = await nextEvent(from: recorder, timeout: .seconds(5)) { event in
+            if case .updated(_, let rec) = event {
+                return rec.modified == [childID] && rec.removed.isEmpty
+            }
+            return false
+        }
+        XCTAssertNotNil(postRecoveryEdit, "Expected live update for child after permission recovery")
+
+        await monitor.shutdown()
+        await recorder.stop()
+    }
+
+    func testUnreadableNestedFileNeverDeletesOnLiveOrColdStartAndRecovers() async throws {
+        if geteuid() == 0 {
+            throw XCTSkip("Skipping chmod permission regression test when running as root.")
+        }
+
+        let workspace = try makeTempDirectory(prefix: "UnreadableNestedFile")
+        let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
+        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
+
+        let childURL = try writeUTF8("# Child v1\n", to: "nested/Child.md", in: libRoot)
+        try writeUTF8("# Root\n", to: "Root.md", in: libRoot)
+
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: childURL.path)
+            try? FileManager.default.removeItem(at: workspace)
+        }
+
+        let library = LibraryRecord(displayName: "FilePerms", rootPath: libRoot.path)
+        let rootID = DocumentID(libraryID: library.id, relativePath: "Root.md")
+        let childID = DocumentID(libraryID: library.id, relativePath: "nested/Child.md")
+
+        let scanner = LibrarySnapshotScanner()
+        let initialSnapshot = try await scanner.scanSnapshot(for: library).get()
+        let savedBaseline = initialSnapshot.baseline
+
+        // Lock child file permissions (0o000).
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: childURL.path)
+
+        // Cold-start scan against saved baseline must fail with .unreadable rather than deleting Child.md.
+        let coldResult = await scanner.scanAndReconcile(library, against: savedBaseline)
+        if case .failure(.unreadable) = coldResult {
+            // expected
+        } else {
+            XCTFail("Expected cold-start scanAndReconcile to fail with .unreadable, got \(coldResult)")
+        }
+
+        // Restore permissions and confirm full recovery with zero deletions.
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: childURL.path)
+        let recovered = try await scanner.scanAndReconcile(library, against: savedBaseline).get()
+        XCTAssertEqual(Set(recovered.snapshot.documents.keys), [rootID, childID])
+        XCTAssertEqual(recovered.reconciliation?.isEmpty, true)
+    }
+}

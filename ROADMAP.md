@@ -21,12 +21,12 @@ Read the [product vision](PRODUCT.md) for the review workflow and the [feature c
 
 ## 2. Follow changes and find things
 
-- [ ] Share file discovery, document identity, revision checks and link resolution in a Swift package.
-- [ ] Index titles, headings, text and backlinks in a rebuildable local SQLite database.
-- [ ] Support library-specific exclusions and full-text search within one library or across all connected libraries.
-- [ ] Handle external saves, renames, deletions and changes made while the app was closed.
-- [ ] Build a review inbox for new and changed Markdown and HTML files. Treat the initial scan as a baseline so existing notes do not flood the inbox. Track unread and reviewed revisions separately.
-- [ ] Preserve the reading anchor during reloads and show changes since the last read.
+- [x] Share file discovery, document identity, revision checks and link resolution in a Swift package.
+- [x] Index titles, headings, text and backlinks in a rebuildable local SQLite database.
+- [x] Support library-specific exclusions and full-text search within one library or across all connected libraries.
+- [x] Handle external saves, renames, deletions and changes made while the app was closed.
+- [x] Build a review inbox for new and changed Markdown and HTML files. Treat the initial scan as a baseline so existing notes do not flood the inbox. Track unread and reviewed revisions separately.
+- [x] Preserve the reading anchor during reloads and show changes since the last read.
 
 **Ready when** an external editor can insert a section above the current paragraph without losing the reader’s place. Removing the index and rebuilding it recovers search and backlinks without touching source files or reading history.
 
