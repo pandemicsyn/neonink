@@ -314,13 +314,15 @@ enum MCPMarkdownSectionParser {
             }
 
             var startLineIndex = rawStartIndex
-            if startLineIndex < endLineIndex {
+            if startLineIndex + 1 < endLineIndex {
                 // cmark-gfm retains a Setext heading's start_line on any immediately preceding
-                // link reference definition stripped from the same paragraph buffer.
-                while startLineIndex + 1 < endLineIndex,
-                      parseReferenceLinkDefinition(lines[startLineIndex].text) != nil {
-                    startLineIndex += 1
-                }
+                // link reference definitions (including multi-line labels, next-line destinations,
+                // and next-line/multi-line titles) stripped from the same paragraph buffer.
+                startLineIndex = advancePastSetextLeadingReferenceDefinitions(
+                    in: lines,
+                    from: rawStartIndex,
+                    beforeUnderlineIndex: endLineIndex
+                )
             }
 
             let startLine = lines[startLineIndex]
@@ -337,6 +339,301 @@ enum MCPMarkdownSectionParser {
         }
 
         return headings
+    }
+
+    /// Mirrors cmark-gfm's `resolve_reference_link_definitions` over the paragraph lines
+    /// preceding a Setext underline (`lines[rawStartIndex..<endLineIndex]`) so the heading's
+    /// start line advances past single-line and multi-line link reference definitions without
+    /// altering real multiline Setext headings.
+    private static func advancePastSetextLeadingReferenceDefinitions(
+        in lines: [UTF8Line],
+        from rawStartIndex: Int,
+        beforeUnderlineIndex endLineIndex: Int
+    ) -> Int {
+        guard rawStartIndex + 1 < endLineIndex else { return rawStartIndex }
+
+        let firstUTF8 = lines[rawStartIndex].text.utf8
+        var firstNonSpace = firstUTF8.startIndex
+        while firstNonSpace < firstUTF8.endIndex,
+              firstUTF8[firstNonSpace] == 0x20 || firstUTF8[firstNonSpace] == 0x09 {
+            firstNonSpace = firstUTF8.index(after: firstNonSpace)
+        }
+        guard firstNonSpace < firstUTF8.endIndex else { return rawStartIndex }
+
+        let firstByte = firstUTF8[firstNonSpace]
+        let startsWithLinkDef = firstByte == 0x5B // '['
+        let startsWithAttrDef: Bool
+        if firstByte == 0x5E { // '^'
+            let nextIdx = firstUTF8.index(after: firstNonSpace)
+            startsWithAttrDef = nextIdx < firstUTF8.endIndex && firstUTF8[nextIdx] == 0x5B
+        } else {
+            startsWithAttrDef = false
+        }
+        guard startsWithLinkDef || startsWithAttrDef else { return rawStartIndex }
+
+        // Build the exact leading-whitespace-stripped LF paragraph buffer cmark-gfm inspects.
+        var buffer: [UInt8] = []
+        var estimatedBytes = 0
+        for idx in rawStartIndex..<endLineIndex {
+            estimatedBytes += lines[idx].text.utf8.count + 1
+        }
+        buffer.reserveCapacity(estimatedBytes)
+
+        for idx in rawStartIndex..<endLineIndex {
+            let utf8 = lines[idx].text.utf8
+            var start = utf8.startIndex
+            while start < utf8.endIndex, utf8[start] == 0x20 || utf8[start] == 0x09 {
+                start = utf8.index(after: start)
+            }
+            buffer.append(contentsOf: utf8[start...])
+            buffer.append(0x0A)
+        }
+
+        var pos = 0
+        while pos < buffer.count {
+            if buffer[pos] == 0x5B, // '['
+               let nextPos = consumeReferenceLinkDefinition(in: buffer, from: pos) {
+                pos = nextPos
+                continue
+            }
+            if buffer[pos] == 0x5E, // '^'
+               pos + 1 < buffer.count,
+               buffer[pos + 1] == 0x5B, // '['
+               let nextPos = consumeReferenceAttributeDefinition(in: buffer, from: pos) {
+                pos = nextPos
+                continue
+            }
+            break
+        }
+
+        guard pos > 0 else { return rawStartIndex }
+        var consumedLines = 0
+        for idx in 0..<pos where buffer[idx] == 0x0A {
+            consumedLines += 1
+        }
+
+        guard consumedLines > 0, rawStartIndex + consumedLines < endLineIndex else {
+            return rawStartIndex
+        }
+        return rawStartIndex + consumedLines
+    }
+
+    private static func consumeReferenceLinkDefinition(in bytes: [UInt8], from start: Int) -> Int? {
+        guard var cursor = scanReferenceLabel(in: bytes, from: start, isAttributeLabel: false),
+              cursor < bytes.count,
+              bytes[cursor] == 0x3A else { // ':'
+            return nil
+        }
+        cursor += 1
+
+        skipReferenceSPNL(&cursor, in: bytes)
+        guard let afterDestination = scanReferenceDestination(in: bytes, from: cursor) else {
+            return nil
+        }
+        cursor = afterDestination
+
+        let beforeTitle = cursor
+        skipReferenceSPNL(&cursor, in: bytes)
+        var matchedTitle = false
+        if cursor != beforeTitle,
+           let afterTitle = scanReferenceTitle(in: bytes, from: cursor) {
+            cursor = afterTitle
+            matchedTitle = true
+        } else {
+            cursor = beforeTitle
+        }
+
+        skipReferenceInlineSpaces(&cursor, in: bytes)
+        if cursor < bytes.count && bytes[cursor] == 0x0A {
+            return cursor + 1
+        }
+
+        if matchedTitle {
+            cursor = beforeTitle
+            skipReferenceInlineSpaces(&cursor, in: bytes)
+            if cursor < bytes.count && bytes[cursor] == 0x0A {
+                return cursor + 1
+            }
+        }
+        return nil
+    }
+
+    private static func consumeReferenceAttributeDefinition(in bytes: [UInt8], from start: Int) -> Int? {
+        guard var cursor = scanReferenceLabel(in: bytes, from: start, isAttributeLabel: true),
+              cursor < bytes.count,
+              bytes[cursor] == 0x3A else { // ':'
+            return nil
+        }
+        cursor += 1
+
+        skipReferenceSPNL(&cursor, in: bytes)
+        let attrStart = cursor
+        while cursor < bytes.count && bytes[cursor] != 0x0A && bytes[cursor] != 0x0D {
+            cursor += 1
+        }
+        guard cursor > attrStart else { return nil }
+        if cursor < bytes.count && bytes[cursor] == 0x0A {
+            return cursor + 1
+        }
+        return nil
+    }
+
+    private static func scanReferenceLabel(
+        in bytes: [UInt8],
+        from start: Int,
+        isAttributeLabel: Bool
+    ) -> Int? {
+        var cursor = start
+        if isAttributeLabel {
+            guard cursor < bytes.count && bytes[cursor] == 0x5E else { return nil } // '^'
+            cursor += 1
+        }
+        guard cursor < bytes.count && bytes[cursor] == 0x5B else { return nil } // '['
+        cursor += 1
+
+        let contentStart = cursor
+        var length = 0
+        while cursor < bytes.count {
+            let b = bytes[cursor]
+            if b == 0x5B || b == 0x5D { // '[' or ']'
+                break
+            }
+            if b == 0x5C { // '\\'
+                cursor += 1
+                length += 1
+                if cursor < bytes.count && isASCIIPunctuationByte(bytes[cursor]) {
+                    cursor += 1
+                    length += 1
+                }
+            } else {
+                cursor += 1
+                length += 1
+            }
+            if length > 1000 { // MAX_LINK_LABEL_LENGTH in swift-cmark
+                return nil
+            }
+        }
+
+        guard cursor < bytes.count && bytes[cursor] == 0x5D else { return nil } // ']'
+        let hasNonSpace = bytes[contentStart..<cursor].contains { !isCMarkSpaceByte($0) }
+        guard hasNonSpace else { return nil }
+        return cursor + 1
+    }
+
+    private static func scanReferenceDestination(in bytes: [UInt8], from start: Int) -> Int? {
+        var cursor = start
+        guard cursor < bytes.count else { return nil }
+
+        if bytes[cursor] == 0x3C { // '<'
+            cursor += 1
+            var closed = false
+            while cursor < bytes.count {
+                let b = bytes[cursor]
+                if b == 0x3E { // '>'
+                    cursor += 1
+                    closed = true
+                    break
+                } else if b == 0x5C { // '\\'
+                    cursor += 2
+                } else if b == 0x0A || b == 0x3C { // '\n' or '<'
+                    return nil
+                } else {
+                    cursor += 1
+                }
+            }
+            guard closed && cursor < bytes.count else { return nil }
+            return cursor
+        }
+
+        var parenDepth = 0
+        while cursor < bytes.count {
+            let b = bytes[cursor]
+            if b == 0x5C && cursor + 1 < bytes.count && isASCIIPunctuationByte(bytes[cursor + 1]) {
+                cursor += 2
+            } else if b == 0x28 { // '('
+                parenDepth += 1
+                cursor += 1
+                if parenDepth > 32 {
+                    return nil
+                }
+            } else if b == 0x29 { // ')'
+                if parenDepth == 0 {
+                    break
+                }
+                parenDepth -= 1
+                cursor += 1
+            } else if isCMarkSpaceByte(b) {
+                if cursor == start {
+                    return nil
+                }
+                break
+            } else {
+                cursor += 1
+            }
+        }
+
+        guard cursor < bytes.count && cursor > start else { return nil }
+        return cursor
+    }
+
+    private static func scanReferenceTitle(in bytes: [UInt8], from start: Int) -> Int? {
+        guard start < bytes.count else { return nil }
+        let opener = bytes[start]
+        let closer: UInt8
+        let disallowOpener: Bool
+        switch opener {
+        case 0x22: // '"'
+            closer = 0x22
+            disallowOpener = false
+        case 0x27: // '\''
+            closer = 0x27
+            disallowOpener = false
+        case 0x28: // '('
+            closer = 0x29 // ')'
+            disallowOpener = true
+        default:
+            return nil
+        }
+
+        var cursor = start + 1
+        while cursor < bytes.count {
+            let b = bytes[cursor]
+            if b == 0x5C && cursor + 1 < bytes.count && isASCIIPunctuationByte(bytes[cursor + 1]) {
+                cursor += 2
+            } else if b == closer {
+                return cursor + 1
+            } else if disallowOpener && b == opener {
+                return nil
+            } else {
+                cursor += 1
+            }
+        }
+        return nil
+    }
+
+    private static func skipReferenceInlineSpaces(_ cursor: inout Int, in bytes: [UInt8]) {
+        while cursor < bytes.count && (bytes[cursor] == 0x20 || bytes[cursor] == 0x09) {
+            cursor += 1
+        }
+    }
+
+    private static func skipReferenceSPNL(_ cursor: inout Int, in bytes: [UInt8]) {
+        skipReferenceInlineSpaces(&cursor, in: bytes)
+        if cursor < bytes.count && bytes[cursor] == 0x0A {
+            cursor += 1
+            skipReferenceInlineSpaces(&cursor, in: bytes)
+        }
+    }
+
+    private static func isCMarkSpaceByte(_ byte: UInt8) -> Bool {
+        byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D
+    }
+
+    private static func isASCIIPunctuationByte(_ byte: UInt8) -> Bool {
+        (byte >= 0x21 && byte <= 0x2F)
+            || (byte >= 0x3A && byte <= 0x40)
+            || (byte >= 0x5B && byte <= 0x60)
+            || (byte >= 0x7B && byte <= 0x7E)
     }
 
     private static func extractHeadingTitle(from heading: Heading) -> String {

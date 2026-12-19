@@ -654,4 +654,343 @@ final class MCPMarkdownSectionsTests: XCTestCase {
             """
         )
     }
+
+    func testMultilineLinkReferenceDefinitionsBeforeSetextHeadingExcludeReferenceBytes() throws {
+        let source = """
+        # Overview
+        Read [guide][dest-next], [spec][title-next], [notes][both-next], and [deep][multi-all].
+
+        ## Previous
+        Previous body.
+
+        [dest-next]:
+        https://example.com/guide
+        Setext After Next-Line Destination
+        ----------------------------------
+        Destination body.
+
+        [title-next]: https://example.com/spec
+        "Spec Title"
+        Setext After Next-Line Title
+        ----------------------------
+        Title body.
+
+        [both-next]:
+          <https://example.com/notes>
+            'Notes Title'
+        [chained]: https://example.com/chained
+        (Parenthesized Title)
+        Setext After Chained Definitions
+        ================================
+        Chained body.
+
+        [multi
+        label]:
+        https://example.com/deep
+        "Title Line 1
+        Title Line 2"
+        Setext After Multi-Line Label And Title
+        ---------------------------------------
+        Deep body.
+        """
+        let data = Data(source.utf8)
+        let outline = try MCPReadService.outline(in: data, libraryID: UUID(), path: "multiline-refs.md")
+
+        XCTAssertEqual(
+            outline.sections.map { "\($0.level):\($0.title)" },
+            [
+                "1:Overview",
+                "2:Previous",
+                "2:Setext After Next-Line Destination",
+                "2:Setext After Next-Line Title",
+                "1:Setext After Chained Definitions",
+                "2:Setext After Multi-Line Label And Title"
+            ]
+        )
+
+        // Previous section owns the reference definition that sits before the next sibling Setext heading.
+        let previousSection = outline.sections[1]
+        let previousSlice = String(
+            decoding: data[try MCPReadService.sectionRange(in: data, sectionID: previousSection.sectionID)],
+            as: UTF8.self
+        )
+        XCTAssertTrue(previousSlice.hasPrefix("## Previous\nPrevious body.\n\n[dest-next]:\nhttps://example.com/guide\n"))
+        XCTAssertFalse(previousSlice.contains("Setext After Next-Line Destination"))
+
+        let destNextSection = outline.sections[2]
+        XCTAssertEqual(destNextSection.line, 9)
+        let destNextSlice = String(
+            decoding: data[try MCPReadService.sectionRange(in: data, sectionID: destNextSection.sectionID)],
+            as: UTF8.self
+        )
+        XCTAssertTrue(destNextSlice.hasPrefix("Setext After Next-Line Destination\n----------------------------------\nDestination body."))
+        XCTAssertTrue(destNextSlice.hasSuffix("[title-next]: https://example.com/spec\n\"Spec Title\"\n"))
+
+        let titleNextSection = outline.sections[3]
+        XCTAssertEqual(titleNextSection.line, 15)
+        let titleNextSlice = String(
+            decoding: data[try MCPReadService.sectionRange(in: data, sectionID: titleNextSection.sectionID)],
+            as: UTF8.self
+        )
+        XCTAssertTrue(titleNextSlice.hasPrefix("Setext After Next-Line Title\n----------------------------\nTitle body."))
+        XCTAssertFalse(titleNextSlice.contains("\"Spec Title\""))
+
+        let chainedSection = outline.sections[4]
+        XCTAssertEqual(chainedSection.line, 24)
+        let chainedSlice = String(
+            decoding: data[try MCPReadService.sectionRange(in: data, sectionID: chainedSection.sectionID)],
+            as: UTF8.self
+        )
+        XCTAssertTrue(chainedSlice.hasPrefix("Setext After Chained Definitions\n================================\nChained body."))
+        XCTAssertFalse(chainedSlice.contains("[both-next]:"))
+        XCTAssertFalse(chainedSlice.contains("(Parenthesized Title)"))
+
+        let multiAllSection = outline.sections[5]
+        XCTAssertEqual(multiAllSection.line, 33)
+        let multiAllSlice = String(
+            decoding: data[try MCPReadService.sectionRange(in: data, sectionID: multiAllSection.sectionID)],
+            as: UTF8.self
+        )
+        XCTAssertEqual(
+            multiAllSlice,
+            """
+            Setext After Multi-Line Label And Title
+            ---------------------------------------
+            Deep body.
+            """
+        )
+    }
+
+    func testRealMultilineSetextHeadingsAndInvalidReferenceLinesArePreserved() throws {
+        let source = """
+        First Line Of Heading
+        Second Line Of Heading
+        ======================
+        Standalone multiline body.
+
+        [valid]:
+        https://example.com/valid
+        "Valid Title"
+        Multiline Heading Line 1
+        Multiline Heading Line 2
+        ------------------------
+        Body after valid ref.
+
+        [rewind]: https://example.com/rewind
+        "Not A Valid Title" trailing text
+        ---------------------------------
+        Rewound title becomes heading.
+
+        [not-a-ref]: https://example.com/invalid trailing garbage
+        Continuation Of Real Heading
+        ----------------------------
+        Invalid ref line stays in heading.
+        """
+        let data = Data(source.utf8)
+        let outline = try MCPReadService.outline(in: data, libraryID: UUID(), path: "multiline-headings.md")
+
+        XCTAssertEqual(
+            outline.sections.map { "\($0.level):\($0.title)" },
+            [
+                "1:First Line Of Heading Second Line Of Heading",
+                "2:Multiline Heading Line 1 Multiline Heading Line 2",
+                "2:\"Not A Valid Title\" trailing text",
+                "2:[not-a-ref]: https://example.com/invalid trailing garbage Continuation Of Real Heading"
+            ]
+        )
+
+        // 1. Standalone multiline Setext heading starts at line 1.
+        XCTAssertEqual(outline.sections[0].line, 1)
+        let standaloneSlice = String(
+            decoding: data[try MCPReadService.sectionRange(in: data, sectionID: outline.sections[0].sectionID)],
+            as: UTF8.self
+        )
+        XCTAssertTrue(standaloneSlice.hasPrefix("First Line Of Heading\nSecond Line Of Heading\n======================\nStandalone multiline body."))
+
+        // 2. Multiline Setext heading after valid multi-line link ref definition starts at line 9 and keeps both heading lines.
+        XCTAssertEqual(outline.sections[1].line, 9)
+        let afterValidSlice = String(
+            decoding: data[try MCPReadService.sectionRange(in: data, sectionID: outline.sections[1].sectionID)],
+            as: UTF8.self
+        )
+        XCTAssertTrue(afterValidSlice.hasPrefix("Multiline Heading Line 1\nMultiline Heading Line 2\n------------------------\nBody after valid ref."))
+        XCTAssertFalse(afterValidSlice.contains("\"Valid Title\""))
+
+        // 3. Rewound invalid title line stays as the Setext heading text while [rewind] is excluded.
+        XCTAssertEqual(outline.sections[2].line, 15)
+        let rewoundSlice = String(
+            decoding: data[try MCPReadService.sectionRange(in: data, sectionID: outline.sections[2].sectionID)],
+            as: UTF8.self
+        )
+        XCTAssertTrue(rewoundSlice.hasPrefix("\"Not A Valid Title\" trailing text\n---------------------------------\nRewound title becomes heading."))
+        XCTAssertFalse(rewoundSlice.contains("[rewind]:"))
+
+        // 4. Malformed reference line with trailing garbage is part of the Setext heading and must not be stripped.
+        XCTAssertEqual(outline.sections[3].line, 19)
+        let invalidRefSlice = String(
+            decoding: data[try MCPReadService.sectionRange(in: data, sectionID: outline.sections[3].sectionID)],
+            as: UTF8.self
+        )
+        XCTAssertEqual(
+            invalidRefSlice,
+            """
+            [not-a-ref]: https://example.com/invalid trailing garbage
+            Continuation Of Real Heading
+            ----------------------------
+            Invalid ref line stays in heading.
+            """
+        )
+    }
+
+    func testRevisionCheckedSectionReplacementPreservesMultilineReferenceBytesBeforeSetextHeading() throws {
+        let workspace = try makeTempDirectory(prefix: "MCPSetextMultilineRefWrite")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let libraryRoot = workspace.appendingPathComponent("Library", isDirectory: true)
+        let stateDir = workspace.appendingPathComponent("AppState", isDirectory: true)
+        try FileManager.default.createDirectory(at: libraryRoot, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: stateDir, withIntermediateDirectories: true)
+        let stateURL = stateDir.appendingPathComponent("state.json", isDirectory: false)
+
+        let original = "# Plan\r\n"
+            + "See [runbook][rb] and [metrics][m].\r\n\r\n"
+            + "[rb]:\r\n"
+            + "https://example.com/runbook\r\n"
+            + "\"Runbook Title\"\r\n"
+            + "Rollout Steps\r\n"
+            + "-------------\r\n"
+            + "Old rollout instructions.\r\n\r\n"
+            + "[m]: https://example.com/metrics\r\n"
+            + "'Metrics Title'\r\n"
+            + "Verification\r\n"
+            + "------------\r\n"
+            + "Old verification.\r\n"
+
+        let fileURL = try writeBytes(Data(original.utf8), to: "plan.md", in: libraryRoot)
+        let library = LibraryRecord(displayName: "Synthetic", rootPath: libraryRoot.path)
+
+        let outline = try MCPReadService.outline(library: library, path: "plan.md")
+        XCTAssertEqual(
+            outline.sections.map { "\($0.level):\($0.title)" },
+            ["1:Plan", "2:Rollout Steps", "2:Verification"]
+        )
+
+        let rolloutSection = outline.sections[1]
+        XCTAssertEqual(rolloutSection.line, 7)
+
+        let readBefore = try MCPReadService.readSection(
+            library: library,
+            path: "plan.md",
+            sectionID: rolloutSection.sectionID
+        )
+        XCTAssertEqual(
+            readBefore.content,
+            "Rollout Steps\r\n-------------\r\nOld rollout instructions.\r\n\r\n[m]: https://example.com/metrics\r\n'Metrics Title'\r\n"
+        )
+
+        // Replace "Verification" (immediately preceded by multi-line [m] definition with title on next line).
+        let verificationSection = outline.sections[2]
+        XCTAssertEqual(verificationSection.line, 13)
+        let verificationRead = try MCPReadService.readSection(
+            library: library,
+            path: "plan.md",
+            sectionID: verificationSection.sectionID
+        )
+        XCTAssertEqual(
+            verificationRead.content,
+            "Verification\r\n------------\r\nOld verification.\r\n"
+        )
+
+        let writeResult = try MCPWriteService.apply(
+            library: library,
+            path: "plan.md",
+            expectedRevision: outline.revision,
+            content: "Verification\n------------\nUpdated verification checks.\n",
+            sectionID: verificationSection.sectionID,
+            preview: false,
+            stateURL: stateURL,
+            resolveSection: { data, sectionID in
+                try MCPReadService.sectionRange(in: data, sectionID: sectionID)
+            },
+            reauthorize: { library }
+        )
+        XCTAssertTrue(writeResult.applied)
+        XCTAssertEqual(writeResult.previousRevision, outline.revision)
+        XCTAssertNotEqual(writeResult.revision, outline.revision)
+
+        let updatedAfterFirstWrite = try Data(contentsOf: fileURL)
+        let expectedAfterFirstWrite = "# Plan\r\n"
+            + "See [runbook][rb] and [metrics][m].\r\n\r\n"
+            + "[rb]:\r\n"
+            + "https://example.com/runbook\r\n"
+            + "\"Runbook Title\"\r\n"
+            + "Rollout Steps\r\n"
+            + "-------------\r\n"
+            + "Old rollout instructions.\r\n\r\n"
+            + "[m]: https://example.com/metrics\r\n"
+            + "'Metrics Title'\r\n"
+            + "Verification\r\n"
+            + "------------\r\n"
+            + "Updated verification checks.\r\n"
+        XCTAssertEqual(updatedAfterFirstWrite, Data(expectedAfterFirstWrite.utf8))
+
+        // Reusing stale revision/sectionID fails cleanly without clobbering.
+        XCTAssertThrowsError(
+            try MCPWriteService.apply(
+                library: library,
+                path: "plan.md",
+                expectedRevision: outline.revision,
+                content: "Verification\n------------\nStale write.\n",
+                sectionID: verificationSection.sectionID,
+                preview: false,
+                stateURL: stateURL,
+                resolveSection: { data, sectionID in
+                    try MCPReadService.sectionRange(in: data, sectionID: sectionID)
+                },
+                reauthorize: { library }
+            )
+        ) { error in
+            guard case let MCPWriteError.conflict(conflict) = error else {
+                return XCTFail("Expected conflict error for stale revision, got \(error)")
+            }
+            XCTAssertEqual(conflict.reason, .revisionMismatch)
+            XCTAssertEqual(conflict.expectedRevision, outline.revision)
+            XCTAssertEqual(conflict.currentRevision, writeResult.revision)
+        }
+
+        // Now re-outline and replace "Rollout Steps" (immediately preceded by [rb] with next-line destination & title),
+        // keeping its trailing [m] definition untouched by writing only the Rollout Steps body + [m] preservation.
+        let outlineV2 = try MCPReadService.outline(library: library, path: "plan.md")
+        let rolloutV2 = outlineV2.sections[1]
+        let rolloutWrite = try MCPWriteService.apply(
+            library: library,
+            path: "plan.md",
+            expectedRevision: outlineV2.revision,
+            content: "Rollout Steps\n-------------\nNew rollout instructions.\n\n[m]: https://example.com/metrics\n'Metrics Title'\n",
+            sectionID: rolloutV2.sectionID,
+            preview: false,
+            stateURL: stateURL,
+            resolveSection: { data, sectionID in
+                try MCPReadService.sectionRange(in: data, sectionID: sectionID)
+            },
+            reauthorize: { library }
+        )
+        XCTAssertTrue(rolloutWrite.applied)
+
+        let finalData = try Data(contentsOf: fileURL)
+        let expectedFinal = "# Plan\r\n"
+            + "See [runbook][rb] and [metrics][m].\r\n\r\n"
+            + "[rb]:\r\n"
+            + "https://example.com/runbook\r\n"
+            + "\"Runbook Title\"\r\n"
+            + "Rollout Steps\r\n"
+            + "-------------\r\n"
+            + "New rollout instructions.\r\n\r\n"
+            + "[m]: https://example.com/metrics\r\n"
+            + "'Metrics Title'\r\n"
+            + "Verification\r\n"
+            + "------------\r\n"
+            + "Updated verification checks.\r\n"
+        XCTAssertEqual(finalData, Data(expectedFinal.utf8))
+    }
 }
