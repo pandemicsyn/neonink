@@ -688,17 +688,35 @@ public final class AppStore {
         }
     }
 
-    public func saveImmediately() {
+    func persistStateSnapshot(
+        libraries: [LibraryRecord],
+        selectedSidebar: SidebarSelection,
+        currentDocument: DocumentID?,
+        libraryBaselines: [UUID: LibraryBaseline]
+    ) throws {
         persistTask?.cancel()
         let snapshot = AppStateSnapshot(
             libraries: libraries,
             selectedSidebar: selectedSidebar,
-            currentDocument: currentDocumentID,
+            currentDocument: currentDocument,
             appearance: appearance,
             libraryBaselines: libraryBaselines
         )
+        try persistence.save(snapshot)
+    }
+
+    func persistCurrentState() throws {
+        try persistStateSnapshot(
+            libraries: libraries,
+            selectedSidebar: selectedSidebar,
+            currentDocument: currentDocumentID,
+            libraryBaselines: libraryBaselines
+        )
+    }
+
+    public func saveImmediately() {
         do {
-            try persistence.save(snapshot)
+            try persistCurrentState()
         } catch {
             showBanner("Could not save app state: \(error.localizedDescription)", kind: .warning)
         }
@@ -1146,11 +1164,23 @@ public final class AppStore {
             return
         }
 
+        let previousExclusions = libraries[index].exclusions
         libraries[index].exclusions = cleaned
+        do {
+            try persistCurrentState()
+        } catch {
+            libraries[index].exclusions = previousExclusions
+            refreshMCPAccessState()
+            showBanner(
+                "Could not save exclusions for “\(libraries[index].displayName)”: \(error.localizedDescription)",
+                kind: .warning
+            )
+            return
+        }
+
         let updatedLibrary = libraries[index]
         exclusionsEditorLibrary = nil
         pendingFullSearchResyncLibraryIDs.insert(id)
-        saveImmediately()
         refreshMCPAccessState()
 
         let monitoringReady = ensureMonitoringEventLoopStarted()
@@ -1274,26 +1304,62 @@ public final class AppStore {
             return
         }
 
-        let revokedMCPAccess = revokeMCPAccessOnLibraryReconnect(id: id)
+        let revocationOutcome = prepareRevokeMCPAccess(for: id)
+        if case .failed(let error) = revocationOutcome {
+            refreshMCPAccessState()
+            showBanner(
+                "Could not reconnect “\(libraries[index].displayName)” because agent access could not be turned off: \(error.localizedDescription)",
+                kind: .warning
+            )
+            return
+        }
+
         let bookmark = try? canonical.bookmarkData(
             options: [],
             includingResourceValuesForKeys: nil,
             relativeTo: nil
         )
+        let previousRootPath = libraries[index].rootPath
+        let previousBookmark = libraries[index].bookmarkData
         libraries[index].rootPath = canonical.path
         libraries[index].bookmarkData = bookmark
+        do {
+            try persistCurrentState()
+        } catch {
+            libraries[index].rootPath = previousRootPath
+            libraries[index].bookmarkData = previousBookmark
+            refreshMCPAccessState()
+            let suffix: String
+            switch revocationOutcome {
+            case .revoked(hadConfiguredGrant: true):
+                suffix = " Agent access was turned off."
+            case .revoked(hadConfiguredGrant: false), .grantStoreInvalidFailClosed, .failed:
+                suffix = ""
+            }
+            showBanner(
+                "Could not save reconnected folder for “\(libraries[index].displayName)”: \(error.localizedDescription)\(suffix)",
+                kind: .warning
+            )
+            return
+        }
+
         offlineLibraryIDs.remove(id)
         let updatedLibrary = libraries[index]
         let savedBaseline = libraryBaselines[id]
         pendingFullSearchResyncLibraryIDs.insert(id)
-        saveImmediately()
         refreshMCPAccessState()
-        if revokedMCPAccess {
+        switch revocationOutcome {
+        case .revoked(hadConfiguredGrant: true):
             showBanner(
                 "Reconnected “\(updatedLibrary.displayName)”. Agent access was turned off.",
                 kind: .info
             )
-        } else {
+        case .grantStoreInvalidFailClosed:
+            showBanner(
+                "Reconnected “\(updatedLibrary.displayName)”. Agent sharing settings are invalid and all libraries remain private until reset.",
+                kind: .warning
+            )
+        case .revoked(hadConfiguredGrant: false), .failed:
             showBanner("Reconnected “\(updatedLibrary.displayName)”.", kind: .info)
         }
 
@@ -1346,11 +1412,51 @@ public final class AppStore {
 
     public func removeLibrary(id: UUID) {
         guard let lib = library(for: id) else { return }
-        libraries.removeAll { $0.id == id }
+
+        let revocationOutcome = prepareRevokeMCPAccess(for: id)
+        if case .failed(let error) = revocationOutcome {
+            refreshMCPAccessState()
+            showBanner(
+                "Could not remove “\(lib.displayName)” because agent access could not be turned off: \(error.localizedDescription)",
+                kind: .warning
+            )
+            return
+        }
+
+        let candidateLibraries = libraries.filter { $0.id != id }
+        var candidateBaselines = libraryBaselines
+        candidateBaselines[id] = nil
+        let candidateSidebar: SidebarSelection = (selectedSidebar.libraryID == id) ? .allLibraries : selectedSidebar
+        let candidateDocument: DocumentID? = (currentDocumentID?.libraryID == id) ? nil : currentDocumentID
+
+        do {
+            try persistStateSnapshot(
+                libraries: candidateLibraries,
+                selectedSidebar: candidateSidebar,
+                currentDocument: candidateDocument,
+                libraryBaselines: candidateBaselines
+            )
+        } catch {
+            refreshMCPAccessState()
+            let suffix: String
+            switch revocationOutcome {
+            case .revoked(hadConfiguredGrant: true):
+                suffix = " Agent access was turned off."
+            case .revoked(hadConfiguredGrant: false), .grantStoreInvalidFailClosed, .failed:
+                suffix = ""
+            }
+            showBanner(
+                "Could not remove “\(lib.displayName)” because app state could not be saved: \(error.localizedDescription)\(suffix)",
+                kind: .warning
+            )
+            return
+        }
+
+        libraries = candidateLibraries
         documentsByLibrary[id] = nil
         folderTreesByLibrary[id] = nil
         latestSnapshotsByLibrary[id] = nil
-        libraryBaselines[id] = nil
+        libraryBaselines = candidateBaselines
         offlineLibraryIDs.remove(id)
         scanningLibraryIDs.remove(id)
         pendingFullSearchResyncLibraryIDs.remove(id)
@@ -1360,9 +1466,10 @@ public final class AppStore {
         if exclusionsEditorLibrary?.id == id {
             exclusionsEditorLibrary = nil
         }
-        if selectedSidebar.libraryID == id {
-            selectedSidebar = .allLibraries
+        if sharingEditorLibrary?.id == id {
+            sharingEditorLibrary = nil
         }
+        selectedSidebar = candidateSidebar
         if searchScope == .library(id) {
             searchScope = .allLibraries
         }
@@ -1371,9 +1478,9 @@ public final class AppStore {
         }
         if currentDocumentID?.libraryID == id {
             clearActiveDocument()
+            persistTask?.cancel()
         }
-        saveImmediately()
-        revokeMCPAccessOnLibraryRemoval(id: id)
+        refreshMCPAccessState()
 
         lastRemoveLibraryTask = Task { [weak self] in
             guard let self else { return }
@@ -1394,7 +1501,14 @@ public final class AppStore {
             self.refreshBacklinksForCurrentDocument()
         }
 
-        showBanner("Removed “\(lib.displayName)” from Neon Ink. Folder on disk was left untouched.", kind: .info)
+        if case .grantStoreInvalidFailClosed = revocationOutcome {
+            showBanner(
+                "Removed “\(lib.displayName)” from Neon Ink. Folder on disk was left untouched. Agent sharing settings still need reset.",
+                kind: .warning
+            )
+        } else {
+            showBanner("Removed “\(lib.displayName)” from Neon Ink. Folder on disk was left untouched.", kind: .info)
+        }
     }
 
     public func refreshAllLibraries() {

@@ -294,4 +294,276 @@ final class AppStoreMCPAccessTests: XCTestCase {
         XCTAssertEqual(store.mcpAccessLevel(for: lib.id), .off)
         XCTAssertTrue(try serverView.sharedLibraries().isEmpty)
     }
+
+    // MARK: - 6. Failure Paths: Reconnect Revocation Failure, State Save Failure, Remove Failure, Corrupt Store
+
+    func testReconnectAbortsOnRevocationFailureKeepsTruthfulUIAndRecovers() async throws {
+        try XCTSkipIf(geteuid() == 0, "POSIX permission failure simulation requires non-root user.")
+
+        let workspace = try makeTempDirectory(prefix: "AppStoreMCPReconnectFail")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let rootA = workspace.appendingPathComponent("Alpha", isDirectory: true)
+        let rootA2 = workspace.appendingPathComponent("AlphaMoved", isDirectory: true)
+        let rootB = workspace.appendingPathComponent("Beta", isDirectory: true)
+        let rootB2 = workspace.appendingPathComponent("BetaMoved", isDirectory: true)
+        let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
+        for dir in [rootA, rootA2, rootB, rootB2] {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            _ = try writeUTF8("# Doc\n", to: "doc.md", in: dir)
+        }
+
+        let (store, persistence) = try makeStore(appSupportDir: appSupport)
+        defer { store.shutdownMonitoring() }
+
+        let libA = try XCTUnwrap(store.addLibrary(url: rootA))
+        let libB = try XCTUnwrap(store.addLibrary(url: rootB))
+        await store.lastMonitoringTask?.value
+
+        XCTAssertTrue(store.setMCPAccessLevel(.readWrite, for: libA.id))
+        let serverView = MCPAccessStore(stateURL: persistence.fileURL)
+        let mcpDir = serverView.accessFileURL.deletingLastPathComponent()
+
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: mcpDir.path)
+        }
+
+        // Lock MCP directory so revoking libA's grant fails while access.json remains readable and live.
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: mcpDir.path)
+
+        let canonicalA = LibraryFileSystem.canonicalDirectoryURL(for: rootA).path
+        // Reconnect to the SAME root must abort instead of leaving the root authorized while claiming Off.
+        store.reconnectLibrary(id: libA.id, to: rootA)
+        XCTAssertEqual(store.library(for: libA.id)?.rootPath, canonicalA)
+        XCTAssertEqual(store.mcpAccessLevel(for: libA.id), .readWrite)
+        XCTAssertEqual(store.mcpGrantStatus(for: libA.id), .active(.readWrite))
+        XCTAssertEqual(store.statusBanner?.kind, .warning)
+        XCTAssertFalse(store.statusBanner?.message.contains("Agent access was turned off") == true)
+        XCTAssertNoThrow(try serverView.authorize(libraryID: libA.id, write: true))
+
+        // Reconnect to a DIFFERENT root also aborts cleanly while revocation fails.
+        store.reconnectLibrary(id: libA.id, to: rootA2)
+        XCTAssertEqual(store.library(for: libA.id)?.rootPath, canonicalA)
+        XCTAssertEqual(store.mcpAccessLevel(for: libA.id), .readWrite)
+        XCTAssertEqual(store.statusBanner?.kind, .warning)
+
+        // Unshared libB remains usable and reconnects cleanly without writing to MCP/.
+        store.reconnectLibrary(id: libB.id, to: rootB2)
+        await store.lastMonitoringTask?.value
+        XCTAssertEqual(
+            store.library(for: libB.id)?.rootPath,
+            LibraryFileSystem.canonicalDirectoryURL(for: rootB2).path
+        )
+
+        // Restore permissions -> recovery succeeds and reconnect revokes libA's grant cleanly.
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: mcpDir.path)
+        store.reconnectLibrary(id: libA.id, to: rootA2)
+        await store.lastMonitoringTask?.value
+        XCTAssertEqual(
+            store.library(for: libA.id)?.rootPath,
+            LibraryFileSystem.canonicalDirectoryURL(for: rootA2).path
+        )
+        XCTAssertEqual(store.mcpAccessLevel(for: libA.id), .off)
+        XCTAssertThrowsError(try serverView.authorize(libraryID: libA.id, write: false)) {
+            XCTAssertEqual($0 as? MCPAccessError, .accessDenied)
+        }
+    }
+
+    func testSetMCPAccessLevelFailsClosedWhenStateSaveFails() async throws {
+        try XCTSkipIf(geteuid() == 0, "POSIX permission failure simulation requires non-root user.")
+
+        let workspace = try makeTempDirectory(prefix: "AppStoreMCPStateSaveFail")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let root = workspace.appendingPathComponent("Repo", isDirectory: true)
+        let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        _ = try writeUTF8("# Repo\n", to: "README.md", in: root)
+
+        let (store, persistence) = try makeStore(appSupportDir: appSupport)
+        defer { store.shutdownMonitoring() }
+
+        let lib = try XCTUnwrap(store.addLibrary(url: root))
+        await store.lastMonitoringTask?.value
+
+        // Pre-create writable MCP directory while locking AppSupport so state.json cannot be replaced.
+        let serverView = MCPAccessStore(stateURL: persistence.fileURL)
+        let mcpDir = serverView.accessFileURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: mcpDir, withIntermediateDirectories: true)
+
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: appSupport.path)
+        }
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: appSupport.path)
+
+        // Exclusions update must roll back when state.json cannot be saved.
+        let originalExclusions = try XCTUnwrap(store.library(for: lib.id)).exclusions
+        store.updateLibraryExclusions(id: lib.id, exclusions: ["secrets"])
+        XCTAssertEqual(store.library(for: lib.id)?.exclusions, originalExclusions)
+        XCTAssertEqual(store.statusBanner?.kind, .warning)
+
+        // Even if in-memory exclusions diverge from state.json, non-off grant must fail closed.
+        store.libraries[0].exclusions = ["secrets"]
+        XCTAssertFalse(store.setMCPAccessLevel(.readWrite, for: lib.id))
+        XCTAssertEqual(store.mcpAccessLevel(for: lib.id), .off)
+        XCTAssertEqual(store.statusBanner?.kind, .warning)
+        XCTAssertTrue(try serverView.sharedLibraries().isEmpty)
+        XCTAssertThrowsError(try serverView.authorize(libraryID: lib.id, write: false)) {
+            XCTAssertEqual($0 as? MCPAccessError, .accessDenied)
+        }
+
+        // Restore AppSupport permissions -> saving state.json + granting now succeeds with intended exclusions.
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: appSupport.path)
+        XCTAssertTrue(store.setMCPAccessLevel(.readWrite, for: lib.id))
+        let authorized = try serverView.authorize(libraryID: lib.id, write: true)
+        XCTAssertEqual(authorized.exclusions, ["secrets"])
+    }
+
+    func testRemoveLibraryAbortsWhenStateAndRevokeFailWithoutHidingActiveGrant() async throws {
+        try XCTSkipIf(geteuid() == 0, "POSIX permission failure simulation requires non-root user.")
+
+        let workspace = try makeTempDirectory(prefix: "AppStoreMCPRemoveFail")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let rootA = workspace.appendingPathComponent("SharedA", isDirectory: true)
+        let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
+        try FileManager.default.createDirectory(at: rootA, withIntermediateDirectories: true)
+        _ = try writeUTF8("# Doc\n", to: "doc.md", in: rootA)
+
+        let (store, persistence) = try makeStore(appSupportDir: appSupport)
+        defer { store.shutdownMonitoring() }
+
+        let libA = try XCTUnwrap(store.addLibrary(url: rootA))
+        await store.lastMonitoringTask?.value
+        XCTAssertTrue(store.setMCPAccessLevel(.readWrite, for: libA.id))
+
+        let serverView = MCPAccessStore(stateURL: persistence.fileURL)
+        let mcpDir = serverView.accessFileURL.deletingLastPathComponent()
+
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: appSupport.path)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: mcpDir.path)
+        }
+
+        // Case 1: Both AppSupport (state.json) and MCP (access.json) are unwritable.
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: mcpDir.path)
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: appSupport.path)
+
+        store.removeLibrary(id: libA.id)
+
+        // Must NOT hide the library or its active grant, and must NOT report removal success.
+        XCTAssertNotNil(store.library(for: libA.id))
+        XCTAssertEqual(store.mcpAccessLevel(for: libA.id), .readWrite)
+        XCTAssertEqual(store.mcpGrantStatus(for: libA.id), .active(.readWrite))
+        XCTAssertEqual(store.statusBanner?.kind, .warning)
+        XCTAssertFalse(store.statusBanner?.message.hasPrefix("Removed") == true)
+        XCTAssertNoThrow(try serverView.authorize(libraryID: libA.id, write: true))
+
+        // Case 2: MCP is writable (revocation succeeds) while AppSupport stays unwritable (state save fails).
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: mcpDir.path)
+        store.removeLibrary(id: libA.id)
+
+        // Library stays visible matching state.json on disk, grant is truthfully Off, and banner reports failure.
+        XCTAssertNotNil(store.library(for: libA.id))
+        XCTAssertEqual(store.mcpAccessLevel(for: libA.id), .off)
+        XCTAssertEqual(store.statusBanner?.kind, .warning)
+        XCTAssertFalse(store.statusBanner?.message.hasPrefix("Removed") == true)
+        XCTAssertThrowsError(try serverView.authorize(libraryID: libA.id, write: false)) {
+            XCTAssertEqual($0 as? MCPAccessError, .accessDenied)
+        }
+
+        // Case 3: Restore AppSupport permissions -> removal succeeds cleanly.
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: appSupport.path)
+        store.removeLibrary(id: libA.id)
+        await store.lastRemoveLibraryTask?.value
+        XCTAssertNil(store.library(for: libA.id))
+        XCTAssertEqual(store.statusBanner?.kind, .info)
+    }
+
+    func testCorruptGrantStoreKeepsUnsharedLibrariesUsableAndUnreadableGrantAbortsUntilReset() async throws {
+        try XCTSkipIf(geteuid() == 0, "POSIX permission failure simulation requires non-root user.")
+
+        let workspace = try makeTempDirectory(prefix: "AppStoreMCPCorruptUsability")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let rootA = workspace.appendingPathComponent("Alpha", isDirectory: true)
+        let rootAMoved = workspace.appendingPathComponent("AlphaMoved", isDirectory: true)
+        let rootB = workspace.appendingPathComponent("Beta", isDirectory: true)
+        let rootC = workspace.appendingPathComponent("Gamma", isDirectory: true)
+        let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
+        for dir in [rootA, rootAMoved, rootB, rootC] {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            _ = try writeUTF8("# Doc\n", to: "doc.md", in: dir)
+        }
+
+        let (store, persistence) = try makeStore(appSupportDir: appSupport)
+        defer { store.shutdownMonitoring() }
+
+        let libA = try XCTUnwrap(store.addLibrary(url: rootA))
+        let libB = try XCTUnwrap(store.addLibrary(url: rootB))
+        await store.lastMonitoringTask?.value
+
+        let serverView = MCPAccessStore(stateURL: persistence.fileURL)
+        try FileManager.default.createDirectory(
+            at: serverView.accessFileURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+
+        // Subcase A: Structurally corrupt access.json -> already fail-closed; unshared libraries remain usable.
+        try Data("{not valid json".utf8).write(to: serverView.accessFileURL, options: .atomic)
+        store.refreshMCPAccessState()
+        XCTAssertNotNil(store.mcpAccessStoreErrorMessage)
+        XCTAssertFalse(store.setMCPAccessLevel(.readOnly, for: libA.id))
+
+        store.reconnectLibrary(id: libA.id, to: rootAMoved)
+        await store.lastMonitoringTask?.value
+        XCTAssertEqual(
+            store.library(for: libA.id)?.rootPath,
+            LibraryFileSystem.canonicalDirectoryURL(for: rootAMoved).path
+        )
+        XCTAssertFalse(store.statusBanner?.message.contains("Agent access was turned off") == true)
+        XCTAssertNotNil(store.mcpAccessStoreErrorMessage)
+
+        store.removeLibrary(id: libB.id)
+        await store.lastRemoveLibraryTask?.value
+        XCTAssertNil(store.library(for: libB.id))
+        XCTAssertNotNil(store.mcpAccessStoreErrorMessage)
+
+        let libC = try XCTUnwrap(store.addLibrary(url: rootC))
+        await store.lastMonitoringTask?.value
+        XCTAssertEqual(store.mcpAccessLevel(for: libC.id), .off)
+
+        // Reset recovers cleanly and allows explicit grants again.
+        XCTAssertTrue(store.resetAllMCPAccessGrants())
+        XCTAssertNil(store.mcpAccessStoreErrorMessage)
+        XCTAssertTrue(store.setMCPAccessLevel(.readWrite, for: libA.id))
+        XCTAssertNoThrow(try serverView.authorize(libraryID: libA.id, write: true))
+
+        // Subcase B: Unreadable access.json (0o000) -> aborts reconnect/remove until recovered via reset.
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: serverView.accessFileURL.path)
+        }
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: serverView.accessFileURL.path)
+
+        let movedPath = LibraryFileSystem.canonicalDirectoryURL(for: rootAMoved).path
+        store.reconnectLibrary(id: libA.id, to: rootA)
+        XCTAssertEqual(store.library(for: libA.id)?.rootPath, movedPath)
+        XCTAssertEqual(store.statusBanner?.kind, .warning)
+        XCTAssertNotNil(store.mcpAccessStoreErrorMessage)
+
+        store.removeLibrary(id: libA.id)
+        XCTAssertNotNil(store.library(for: libA.id))
+        XCTAssertEqual(store.statusBanner?.kind, .warning)
+
+        // Explicit reset replaces the unreadable file atomically, restoring full usability.
+        XCTAssertTrue(store.resetAllMCPAccessGrants())
+        XCTAssertNil(store.mcpAccessStoreErrorMessage)
+        store.reconnectLibrary(id: libA.id, to: rootA)
+        await store.lastMonitoringTask?.value
+        XCTAssertEqual(
+            store.library(for: libA.id)?.rootPath,
+            LibraryFileSystem.canonicalDirectoryURL(for: rootA).path
+        )
+    }
 }

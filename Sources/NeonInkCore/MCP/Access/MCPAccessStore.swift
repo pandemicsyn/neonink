@@ -133,8 +133,14 @@ public struct MCPAccessStore: Sendable {
     ///
     /// Setting `.off` revokes any persisted grant for `libraryID`.
     /// Setting `.readOnly` or `.readWrite` binds the grant to the real persisted registered
-    /// library in `stateURL` and its verified on-disk directory identity.
-    public func setAccessLevel(_ level: MCPAccessLevel, for libraryID: UUID) throws {
+    /// library in `stateURL` and its verified on-disk directory identity. When `expectedLibrary`
+    /// is provided, the persisted registration in `stateURL` must match its `id`, `displayName`,
+    /// normalized `rootPath`, and normalized `exclusions` or the grant fails closed.
+    public func setAccessLevel(
+        _ level: MCPAccessLevel,
+        for libraryID: UUID,
+        matching expectedLibrary: LibraryRecord? = nil
+    ) throws {
         if level == .off {
             try revokeAccess(for: libraryID)
             return
@@ -143,6 +149,12 @@ public struct MCPAccessStore: Sendable {
         let registeredLibraries = try loadRegisteredLibraries()
         guard let library = registeredLibraries.first(where: { $0.id == libraryID }) else {
             throw MCPAccessError.accessDenied
+        }
+
+        if let expectedLibrary {
+            guard Self.persistedRegistrationMatches(library, expected: expectedLibrary) else {
+                throw MCPAccessError.invalidState
+            }
         }
 
         guard let verifiedRoot = verifyLiveDirectoryRoot(for: library.rootPath) else {
@@ -164,16 +176,18 @@ public struct MCPAccessStore: Sendable {
 
     /// Revokes any persisted MCP grant for `libraryID`.
     ///
-    /// Succeeds even if the library has already been removed from `stateURL` or is offline on disk.
-    public func revokeAccess(for libraryID: UUID) throws {
-        guard try Self.regularFileExistsOrThrow(at: accessFileURL, invalidError: .invalidGrantState) else {
-            return
-        }
-        var grants = try loadGrants()
+    /// Returns `true` if a non-`.off` grant was present and removed, or `false` if no grant
+    /// existed for `libraryID`. Throws `.persistenceFailed` on OS read/write errors (where a
+    /// grant may still remain active on disk) and `.invalidGrantState` when `access.json` is
+    /// structurally corrupt/invalid (already fail-closed for all libraries).
+    @discardableResult
+    public func revokeAccess(for libraryID: UUID) throws -> Bool {
+        var grants = try loadGrants(failIOAsPersistenceError: true)
         guard grants.removeValue(forKey: libraryID) != nil else {
-            return
+            return false
         }
         try saveGrants(grants)
+        return true
     }
 
     /// Resets the persisted MCP grant file to an empty fail-closed state (all libraries Off).
@@ -289,8 +303,12 @@ public struct MCPAccessStore: Sendable {
         return snapshot.libraries
     }
 
-    private func loadGrants() throws -> [UUID: PersistedMCPAccessGrant] {
-        guard try Self.regularFileExistsOrThrow(at: accessFileURL, invalidError: .invalidGrantState) else {
+    private func loadGrants(failIOAsPersistenceError: Bool = false) throws -> [UUID: PersistedMCPAccessGrant] {
+        guard try Self.regularFileExistsOrThrow(
+            at: accessFileURL,
+            invalidError: .invalidGrantState,
+            ioError: failIOAsPersistenceError ? .persistenceFailed : .invalidGrantState
+        ) else {
             return [:]
         }
 
@@ -298,7 +316,7 @@ public struct MCPAccessStore: Sendable {
         do {
             data = try Data(contentsOf: accessFileURL)
         } catch {
-            throw MCPAccessError.invalidGrantState
+            throw failIOAsPersistenceError ? MCPAccessError.persistenceFailed : MCPAccessError.invalidGrantState
         }
 
         guard let rawObject = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -498,6 +516,21 @@ public struct MCPAccessStore: Sendable {
         )
     }
 
+    private static func persistedRegistrationMatches(
+        _ persisted: LibraryRecord,
+        expected: LibraryRecord
+    ) -> Bool {
+        guard persisted.id == expected.id,
+              persisted.displayName == expected.displayName,
+              let persistedRoot = normalizedAbsolutePath(persisted.rootPath),
+              let expectedRoot = normalizedAbsolutePath(expected.rootPath),
+              persistedRoot == expectedRoot else {
+            return false
+        }
+        return LibraryFileSystem.normalizedExclusions(persisted.exclusions)
+            == LibraryFileSystem.normalizedExclusions(expected.exclusions)
+    }
+
     private static func normalizedAbsolutePath(_ rawPath: String) -> String? {
         let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.hasPrefix("/") else {
@@ -507,14 +540,19 @@ public struct MCPAccessStore: Sendable {
     }
 
     /// Returns `true` if `url` is an existing regular non-symlink file, `false` if absent (`ENOENT`),
-    /// and throws `invalidError` if it is a symlink, directory, special file, or inaccessible.
-    private static func regularFileExistsOrThrow(at url: URL, invalidError: MCPAccessError) throws -> Bool {
+    /// throws `ioError` on non-`ENOENT` `lstat` failures, and throws `invalidError` if it is a
+    /// symlink, directory, or special file.
+    private static func regularFileExistsOrThrow(
+        at url: URL,
+        invalidError: MCPAccessError,
+        ioError: MCPAccessError? = nil
+    ) throws -> Bool {
         var st = stat()
         if lstat(url.path, &st) != 0 {
             if errno == ENOENT {
                 return false
             }
-            throw invalidError
+            throw ioError ?? invalidError
         }
         guard (st.st_mode & S_IFMT) == S_IFREG else {
             throw invalidError

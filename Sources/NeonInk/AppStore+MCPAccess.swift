@@ -1,6 +1,12 @@
 import Foundation
 import NeonInkCore
 
+enum MCPRevocationOutcome {
+    case revoked(hadConfiguredGrant: Bool)
+    case grantStoreInvalidFailClosed(MCPAccessError)
+    case failed(Error)
+}
+
 public extension AppStore {
     func mcpAccessLevel(for libraryID: UUID) -> MCPAccessLevel {
         mcpAccessLevelsByLibrary[libraryID] ?? .off
@@ -17,8 +23,9 @@ public extension AppStore {
 
     /// Explicitly updates a library's MCP access level (`.off`, `.readOnly`, or `.readWrite`).
     ///
-    /// Persists `state.json` first so grants always bind to the real persisted registered library,
-    /// then updates `<stateDir>/MCP/access.json` atomically.
+    /// Non-`.off` grants require `state.json` persistence to succeed first and verify that the
+    /// persisted library registration matches the intended in-memory `LibraryRecord` (root path,
+    /// display name, and exclusions) before writing `<stateDir>/MCP/access.json`.
     @discardableResult
     func setMCPAccessLevel(_ level: MCPAccessLevel, for libraryID: UUID) -> Bool {
         guard let targetLibrary = library(for: libraryID) else {
@@ -26,11 +33,24 @@ public extension AppStore {
         }
 
         if level != .off {
-            saveImmediately()
+            do {
+                try persistCurrentState()
+            } catch {
+                refreshMCPAccessState()
+                showBanner(
+                    "Could not update agent access for “\(targetLibrary.displayName)” because library state could not be saved: \(error.localizedDescription)",
+                    kind: .warning
+                )
+                return false
+            }
         }
 
         do {
-            try mcpAccessStore.setAccessLevel(level, for: libraryID)
+            try mcpAccessStore.setAccessLevel(
+                level,
+                for: libraryID,
+                matching: level == .off ? nil : targetLibrary
+            )
             refreshMCPAccessState()
             if level == .off {
                 showBanner("Turned off agent access for “\(targetLibrary.displayName)”.", kind: .info)
@@ -78,34 +98,17 @@ public extension AppStore {
         mcpAccessLevelsByLibrary = diagnostics.statusByLibraryID.mapValues(\.effectiveLevel)
         mcpAccessStoreErrorMessage = diagnostics.error?.localizedDescription
     }
+}
 
-    internal func revokeMCPAccessOnLibraryRemoval(id: UUID) {
-        if sharingEditorLibrary?.id == id {
-            sharingEditorLibrary = nil
-        }
-        mcpAccessLevelsByLibrary[id] = nil
-        mcpGrantStatusesByLibrary[id] = nil
+extension AppStore {
+    func prepareRevokeMCPAccess(for id: UUID) -> MCPRevocationOutcome {
         do {
-            try mcpAccessStore.revokeAccess(for: id)
+            let hadGrant = try mcpAccessStore.revokeAccess(for: id)
+            return .revoked(hadConfiguredGrant: hadGrant)
+        } catch let accessError as MCPAccessError where accessError == .invalidGrantState {
+            return .grantStoreInvalidFailClosed(accessError)
         } catch {
-            mcpAccessStoreErrorMessage = error.localizedDescription
-            showBanner("Could not clear agent access for removed library: \(error.localizedDescription)", kind: .warning)
+            return .failed(error)
         }
-        refreshMCPAccessState()
-    }
-
-    @discardableResult
-    internal func revokeMCPAccessOnLibraryReconnect(id: UUID) -> Bool {
-        let liveConfigured = mcpAccessStore.diagnostics(for: libraries).statusByLibraryID[id]?.configuredLevel ?? .off
-        let hadConfiguredGrant = (liveConfigured != .off) || (mcpGrantStatus(for: id).configuredLevel != .off)
-        mcpAccessLevelsByLibrary[id] = .off
-        mcpGrantStatusesByLibrary[id] = .off
-        do {
-            try mcpAccessStore.revokeAccess(for: id)
-        } catch {
-            mcpAccessStoreErrorMessage = error.localizedDescription
-            showBanner("Could not clear agent access during reconnect: \(error.localizedDescription)", kind: .warning)
-        }
-        return hadConfiguredGrant
     }
 }

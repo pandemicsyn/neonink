@@ -502,16 +502,24 @@ struct SidebarView: View {
                         Button {
                             store.setMCPAccessLevel(level, for: library.id)
                         } label: {
-                            if grantStatus.effectiveLevel == level && !grantStatus.isBlocked {
+                            if grantStatus.effectiveLevel == level && !grantStatus.isBlocked && store.mcpAccessStoreErrorMessage == nil {
                                 Label(level.displayName, systemImage: "checkmark")
                             } else {
                                 Text(level.displayName)
                             }
                         }
-                        .disabled(isOffline && level != .off)
+                        .disabled(store.mcpAccessStoreErrorMessage != nil || (isOffline && level != .off))
                     }
 
                     Divider()
+
+                    if store.mcpAccessStoreErrorMessage != nil {
+                        Button {
+                            _ = store.resetAllMCPAccessGrants()
+                        } label: {
+                            Label("Reset Sharing Settings", systemImage: "arrow.counterclockwise")
+                        }
+                    }
 
                     Button {
                         store.openSharingSettings(for: library.id)

@@ -620,4 +620,113 @@ final class MCPAccessStoreTests: XCTestCase {
         }
         XCTAssertTrue(try store.sharedLibraries().isEmpty)
     }
+
+    // MARK: - 8. Registration Matching & Revocation Failure Distinctions
+
+    func testSetAccessLevelMatchingRejectsStalePersistedRegistration() throws {
+        let workspace = try makeTempDirectory(prefix: "MCPMatchingRegistration")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let rootA = workspace.appendingPathComponent("LibA", isDirectory: true)
+        let rootB = workspace.appendingPathComponent("LibB", isDirectory: true)
+        let stateURL = workspace.appendingPathComponent("AppSupport/state.json", isDirectory: false)
+        try FileManager.default.createDirectory(at: rootA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: rootB, withIntermediateDirectories: true)
+
+        let canonicalA = LibraryFileSystem.canonicalDirectoryURL(for: rootA)
+        let canonicalB = LibraryFileSystem.canonicalDirectoryURL(for: rootB)
+        let persisted = LibraryRecord(
+            displayName: "Original",
+            rootPath: canonicalA.path,
+            exclusions: ["build"]
+        )
+        try saveLibraries([persisted], to: stateURL)
+
+        let store = MCPAccessStore(stateURL: stateURL)
+
+        // Stale exclusions mismatch -> fail closed without writing grant.
+        var differentExclusions = persisted
+        differentExclusions.exclusions = ["build", "secrets"]
+        XCTAssertThrowsError(
+            try store.setAccessLevel(.readWrite, for: persisted.id, matching: differentExclusions)
+        ) { XCTAssertEqual($0 as? MCPAccessError, .invalidState) }
+
+        // Stale rootPath mismatch -> fail closed without writing grant.
+        var differentRoot = persisted
+        differentRoot.rootPath = canonicalB.path
+        XCTAssertThrowsError(
+            try store.setAccessLevel(.readOnly, for: persisted.id, matching: differentRoot)
+        ) { XCTAssertEqual($0 as? MCPAccessError, .invalidState) }
+
+        // Stale displayName mismatch -> fail closed without writing grant.
+        var differentName = persisted
+        differentName.displayName = "Renamed"
+        XCTAssertThrowsError(
+            try store.setAccessLevel(.readOnly, for: persisted.id, matching: differentName)
+        ) { XCTAssertEqual($0 as? MCPAccessError, .invalidState) }
+
+        XCTAssertTrue(try store.sharedLibraries().isEmpty)
+
+        // Equivalent normalized exclusions and matching root/name succeed.
+        var equivalent = persisted
+        equivalent.exclusions = ["./build/", "build"]
+        XCTAssertNoThrow(try store.setAccessLevel(.readOnly, for: persisted.id, matching: equivalent))
+        XCTAssertEqual(try store.accessLevel(for: persisted.id), .readOnly)
+    }
+
+    func testRevokeAccessDistinguishesPersistenceFailureFromCorruptGrantStore() throws {
+        try XCTSkipIf(geteuid() == 0, "POSIX permission failure simulation requires non-root user.")
+
+        let workspace = try makeTempDirectory(prefix: "MCPRevokeFailure")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let rootA = workspace.appendingPathComponent("SharedA", isDirectory: true)
+        let rootB = workspace.appendingPathComponent("PrivateB", isDirectory: true)
+        let stateURL = workspace.appendingPathComponent("AppSupport/state.json", isDirectory: false)
+        try FileManager.default.createDirectory(at: rootA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: rootB, withIntermediateDirectories: true)
+
+        let libA = LibraryRecord(
+            displayName: "SharedA",
+            rootPath: LibraryFileSystem.canonicalDirectoryURL(for: rootA).path
+        )
+        let libB = LibraryRecord(
+            displayName: "PrivateB",
+            rootPath: LibraryFileSystem.canonicalDirectoryURL(for: rootB).path
+        )
+        try saveLibraries([libA, libB], to: stateURL)
+
+        let store = MCPAccessStore(stateURL: stateURL)
+        try store.setAccessLevel(.readWrite, for: libA.id)
+
+        let mcpDir = store.accessFileURL.deletingLastPathComponent()
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: mcpDir.path)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: store.accessFileURL.path)
+        }
+
+        // Read-only MCP directory: revoking unshared libB is a no-op; revoking shared libA throws .persistenceFailed.
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: mcpDir.path)
+        XCTAssertEqual(try store.revokeAccess(for: libB.id), false)
+        XCTAssertThrowsError(try store.revokeAccess(for: libA.id)) {
+            XCTAssertEqual($0 as? MCPAccessError, .persistenceFailed)
+        }
+        // Grant for libA is still live on disk.
+        XCTAssertNoThrow(try store.authorize(libraryID: libA.id, write: true))
+
+        // Unreadable access.json (0o000): authorize fails closed with .invalidGrantState,
+        // while revokeAccess throws .persistenceFailed (permission error may hide a live grant).
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: mcpDir.path)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: store.accessFileURL.path)
+        XCTAssertThrowsError(try store.authorize(libraryID: libA.id, write: false)) {
+            XCTAssertEqual($0 as? MCPAccessError, .invalidGrantState)
+        }
+        XCTAssertThrowsError(try store.revokeAccess(for: libA.id)) {
+            XCTAssertEqual($0 as? MCPAccessError, .persistenceFailed)
+        }
+
+        // Explicit resetAllGrants atomically replaces the unreadable file.
+        try store.resetAllGrants()
+        XCTAssertTrue(try store.sharedLibraries().isEmpty)
+    }
 }
