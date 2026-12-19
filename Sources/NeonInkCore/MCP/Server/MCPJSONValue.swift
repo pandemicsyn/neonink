@@ -152,7 +152,7 @@ public enum MCPJSONCodec {
         }
     }
 
-    /// Encodes a value into compact, single-line, deterministic UTF-8 JSON suitable for stdio framing.
+    /// Encodes a value into compact, single-line, deterministic UTF-8 JSON.
     public static func encodeCompact(_ value: some Encodable) throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
