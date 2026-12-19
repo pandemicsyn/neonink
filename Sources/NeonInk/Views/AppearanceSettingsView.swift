@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 
 struct AppearanceSettingsView: View {
     let store: AppStore
+    var showsDoneButton: Bool = true
 
     @Environment(\.dismiss) private var dismiss
 
@@ -136,13 +137,15 @@ struct AppearanceSettingsView: View {
                 Label("Import Theme…", systemImage: "square.and.arrow.down")
             }
 
-            Button("Done") {
-                store.endLivePreview()
-                store.isSettingsPresented = false
-                dismiss()
+            if showsDoneButton {
+                Button("Done") {
+                    store.endLivePreview()
+                    store.isSettingsPresented = false
+                    dismiss()
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
             }
-            .buttonStyle(.borderedProminent)
-            .keyboardShortcut(.defaultAction)
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 14)

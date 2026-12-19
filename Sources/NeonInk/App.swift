@@ -5,6 +5,8 @@ import SwiftUI
 
 @MainActor
 final class NeonInkAppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
+    static var pendingBootstrap: ((NeonInkAppDelegate) -> Void)?
+
     private var updates: SPUStandardUpdaterController?
 
     func allowedChannels(for updater: SPUUpdater) -> Set<String> { ["beta"] }
@@ -17,6 +19,8 @@ final class NeonInkAppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDeleg
     var onSystemAppearanceChange: ((ThemeAppearance) -> Void)?
     var onShouldTerminate: (() -> NSApplication.TerminateReply)?
     var onWillTerminate: (() -> Void)?
+    var shouldTerminateAfterLastWindowClosed: (() -> Bool)?
+    var onReopen: ((Bool) -> Bool)?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") != nil {
@@ -32,6 +36,10 @@ final class NeonInkAppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDeleg
                 self?.onSystemAppearanceChange?(detected)
             }
         }
+
+        let bootstrap = Self.pendingBootstrap
+        Self.pendingBootstrap = nil
+        bootstrap?(self)
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -43,7 +51,11 @@ final class NeonInkAppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDeleg
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        true
+        shouldTerminateAfterLastWindowClosed?() ?? true
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        onReopen?(flag) ?? true
     }
 }
 
@@ -51,6 +63,8 @@ final class NeonInkAppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDeleg
 struct NeonInkApp: App {
     @NSApplicationDelegateAdaptor(NeonInkAppDelegate.self) private var appDelegate
     @State private var store: AppStore
+    @State private var coordinator: AppSceneCoordinator
+    private let initialSettingsTab: NeonInkSettingsTab?
 
     init() {
         let args = ProcessInfo.processInfo.arguments
@@ -74,178 +88,308 @@ struct NeonInkApp: App {
             }
         }
 
+        let parsedInitialSettingsTab = AppLifecyclePolicy.parseInitialSettingsTab(arguments: args)
+        let createdCoordinator = AppSceneCoordinator(
+            selectedSettingsTab: parsedInitialSettingsTab ?? .appearance
+        )
+
         _store = State(initialValue: createdStore)
+        _coordinator = State(initialValue: createdCoordinator)
+        initialSettingsTab = parsedInitialSettingsTab
+
+        NeonInkAppDelegate.pendingBootstrap = { delegate in
+            Self.configureDelegate(delegate, store: createdStore, coordinator: createdCoordinator)
+        }
     }
 
     var body: some Scene {
-        WindowGroup("Neon Ink") {
-            MainContentView(store: store)
-                .preferredColorScheme(store.preferredSwiftUIColorScheme)
-                .onAppear {
-                    appDelegate.onSystemAppearanceChange = { detected in
-                        store.updateSystemColorScheme(detected)
-                    }
-                    appDelegate.onShouldTerminate = {
-                        guard store.hasPendingLibraryRemovalCleanup else {
-                            return .terminateNow
-                        }
-                        Task { @MainActor in
-                            await withTaskGroup(of: Void.self) { group in
-                                group.addTask {
-                                    await store.flushPendingLibraryRemovalCleanup()
-                                }
-                                group.addTask {
-                                    try? await Task.sleep(for: .seconds(2))
-                                }
-                                _ = await group.next()
-                                group.cancelAll()
-                            }
-                            NSApp.reply(toApplicationShouldTerminate: true)
-                        }
-                        return .terminateLater
-                    }
-                    appDelegate.onWillTerminate = {
-                        store.saveImmediately()
-                        store.shutdownMonitoring()
-                    }
-                    store.updateSystemColorScheme(AppStore.detectSystemAppearance())
+        Window("Neon Ink", id: NeonInkSceneID.mainWindow) {
+            MainContentView(
+                store: store,
+                coordinator: coordinator,
+                initialSettingsTab: initialSettingsTab,
+                onEnsureDelegateConfigured: {
+                    Self.configureDelegate(appDelegate, store: store, coordinator: coordinator)
                 }
+            )
+            .preferredColorScheme(store.preferredSwiftUIColorScheme)
         }
         .defaultSize(width: 1240, height: 800)
         .commands {
-            CommandGroup(after: .appInfo) {
-                if Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") != nil {
-                    Button("Check for Updates…") { appDelegate.checkForUpdates() }
-                }
+            NeonInkCommands(
+                store: store,
+                coordinator: coordinator,
+                checkForUpdates: { appDelegate.checkForUpdates() }
+            )
+        }
+
+        Settings {
+            NeonInkSettingsView(
+                store: store,
+                coordinator: coordinator
+            )
+        }
+
+        MenuBarExtra(
+            isInserted: Binding(
+                get: { store.agentServer.enabled },
+                set: { _ in }
+            )
+        ) {
+            AgentMenuBarContent(
+                store: store,
+                coordinator: coordinator
+            )
+        } label: {
+            AgentMenuBarLabel(
+                store: store,
+                coordinator: coordinator
+            )
+        }
+        .menuBarExtraStyle(.menu)
+    }
+
+    @MainActor
+    private static func configureDelegate(
+        _ delegate: NeonInkAppDelegate,
+        store: AppStore,
+        coordinator: AppSceneCoordinator
+    ) {
+        delegate.onSystemAppearanceChange = { detected in
+            store.updateSystemColorScheme(detected)
+        }
+        delegate.shouldTerminateAfterLastWindowClosed = {
+            AppLifecyclePolicy.shouldTerminateAfterLastWindowClosed(
+                agentServerEnabled: store.agentServer.enabled
+            )
+        }
+        delegate.onReopen = { hasVisibleWindows in
+            guard AppLifecyclePolicy.shouldReopenMainWindow(hasVisibleWindows: hasVisibleWindows) else {
+                return true
             }
+            NSApp.activate(ignoringOtherApps: true)
+            return !coordinator.openMainWindow()
+        }
+        delegate.onShouldTerminate = {
+            store.agentServer.prepareToQuit()
 
-            CommandGroup(replacing: .newItem) {
-                Button("Add Library…") {
-                    store.presentAddLibraryPanel()
-                }
-                .keyboardShortcut("o", modifiers: [.command, .shift])
-
-                Button("Quick Open…") {
-                    store.isQuickOpenPresented = true
-                }
-                .keyboardShortcut("k", modifiers: .command)
-
-                Button("Search Libraries…") {
-                    store.selectSearch()
-                }
-                .keyboardShortcut("f", modifiers: [.command, .option])
-
-                Divider()
-
-                Button("Refresh Libraries") {
-                    store.refreshAllLibraries()
-                }
-                .keyboardShortcut("r", modifiers: .command)
-
-                Button("Rebuild Search Index") {
-                    store.rebuildSearchIndex()
-                }
-                .disabled(store.libraries.isEmpty || store.isRebuildingSearchIndex)
+            let needsLibraryCleanup = store.hasPendingLibraryRemovalCleanup
+            let needsAgentShutdown = store.agentServer.isRunning || store.agentServer.isBusy
+            guard AppLifecyclePolicy.shouldDeferTermination(
+                hasPendingLibraryRemovalCleanup: needsLibraryCleanup,
+                agentServerIsRunning: store.agentServer.isRunning,
+                agentServerIsBusy: store.agentServer.isBusy
+            ) else {
+                return .terminateNow
             }
-
-            CommandGroup(replacing: .appSettings) {
-                Button("Appearance & Themes…") {
-                    store.isSettingsPresented = true
+            coordinator.beginBoundedTermination(
+                timeout: .seconds(3),
+                cleanup: {
+                    let shutdownTask: Task<Void, Never>? = needsAgentShutdown
+                        ? Task { @MainActor in await store.agentServer.shutdown() }
+                        : nil
+                    let libraryTask: Task<Void, Never>? = needsLibraryCleanup
+                        ? Task { @MainActor in await store.flushPendingLibraryRemovalCleanup() }
+                        : nil
+                    await shutdownTask?.value
+                    await libraryTask?.value
+                },
+                reply: {
+                    NSApp.reply(toApplicationShouldTerminate: true)
                 }
-                .keyboardShortcut(",", modifiers: .command)
-            }
+            )
+            return .terminateLater
+        }
+        delegate.onWillTerminate = {
+            store.saveImmediately()
+            store.shutdownMonitoring()
+        }
+        store.updateSystemColorScheme(AppStore.detectSystemAppearance())
+        coordinator.startAgentServiceOnce {
+            await store.agentServer.startIfEnabled()
+        }
+    }
+}
 
-            CommandGroup(after: .textEditing) {
-                Divider()
-                Button("Find in Document…") {
-                    store.openFind()
-                }
-                .keyboardShortcut("f", modifiers: .command)
+struct NeonInkCommands: Commands {
+    let store: AppStore
+    let coordinator: AppSceneCoordinator
+    let checkForUpdates: () -> Void
 
-                Button("Find Next") {
-                    store.nextFindMatch()
-                }
-                .keyboardShortcut("g", modifiers: .command)
-                .disabled(store.findMatches.isEmpty)
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
 
-                Button("Find Previous") {
-                    store.previousFindMatch()
-                }
-                .keyboardShortcut("g", modifiers: [.command, .shift])
-                .disabled(store.findMatches.isEmpty)
-            }
-
-            CommandMenu("Navigate") {
-                Button("Back") {
-                    store.goBack()
-                }
-                .keyboardShortcut("[", modifiers: .command)
-                .disabled(!store.canGoBack)
-
-                Button("Forward") {
-                    store.goForward()
-                }
-                .keyboardShortcut("]", modifiers: .command)
-                .disabled(!store.canGoForward)
-
-                Divider()
-
-                Button("Previous Document") {
-                    store.selectAdjacentDocument(offset: -1)
-                }
-                .keyboardShortcut(.upArrow, modifiers: [.command, .option])
-
-                Button("Next Document") {
-                    store.selectAdjacentDocument(offset: 1)
-                }
-                .keyboardShortcut(.downArrow, modifiers: [.command, .option])
-
-                Divider()
-
-                Button("Review Inbox") {
-                    store.selectReviewInbox()
-                }
-                .keyboardShortcut("i", modifiers: [.command, .shift])
-
-                Button("Compare Changes Since Last Read") {
-                    store.isDocumentChangesPresented = true
-                }
-                .keyboardShortcut("d", modifiers: [.command, .shift])
-                .disabled(!store.canCompareCurrentDocumentChanges)
-
-                Divider()
-
-                Button(store.showOutline ? "Hide Inspector" : "Show Inspector") {
-                    store.showOutline.toggle()
-                }
-                .keyboardShortcut("o", modifiers: [.command, .option])
-
-                Button("Show Backlinks") {
-                    store.showOutline = true
-                    store.selectedInspectorTab = .backlinks
-                    store.refreshBacklinksForCurrentDocument()
-                }
-                .keyboardShortcut("b", modifiers: [.command, .option])
-                .disabled(store.currentDocumentID == nil)
-
-                Button(store.showSourceView ? "Show Rendered Reader" : "Show Source View") {
-                    store.toggleSourceView()
-                }
-                .keyboardShortcut("u", modifiers: [.command, .option])
-                .disabled(!store.canToggleSourceView)
-
-                Button(store.isDistractionFree ? "Exit Distraction-Free Mode" : "Distraction-Free Mode") {
-                    store.isDistractionFree.toggle()
-                }
-                .keyboardShortcut("f", modifiers: [.command, .shift])
+    var body: some Commands {
+        CommandGroup(after: .appInfo) {
+            if Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") != nil {
+                Button("Check for Updates…") { checkForUpdates() }
             }
         }
+
+        CommandGroup(after: .appSettings) {
+            Button("Agent Settings…") {
+                openSettingsTab(.agents)
+            }
+        }
+
+        CommandGroup(replacing: .newItem) {
+            Button("Add Library…") {
+                openMainReaderWindow()
+                store.presentAddLibraryPanel()
+            }
+            .keyboardShortcut("o", modifiers: [.command, .shift])
+
+            Button("Quick Open…") {
+                openMainReaderWindow()
+                store.isQuickOpenPresented = true
+            }
+            .keyboardShortcut("k", modifiers: .command)
+
+            Button("Search Libraries…") {
+                store.selectSearch()
+                openMainReaderWindow()
+            }
+            .keyboardShortcut("f", modifiers: [.command, .option])
+
+            Divider()
+
+            Button("Refresh Libraries") {
+                store.refreshAllLibraries()
+            }
+            .keyboardShortcut("r", modifiers: .command)
+
+            Button("Rebuild Search Index") {
+                store.rebuildSearchIndex()
+            }
+            .disabled(store.libraries.isEmpty || store.isRebuildingSearchIndex)
+        }
+
+        CommandGroup(after: .textEditing) {
+            Divider()
+            Button("Find in Document…") {
+                openMainReaderWindow()
+                store.openFind()
+            }
+            .keyboardShortcut("f", modifiers: .command)
+
+            Button("Find Next") {
+                store.nextFindMatch()
+            }
+            .keyboardShortcut("g", modifiers: .command)
+            .disabled(store.findMatches.isEmpty)
+
+            Button("Find Previous") {
+                store.previousFindMatch()
+            }
+            .keyboardShortcut("g", modifiers: [.command, .shift])
+            .disabled(store.findMatches.isEmpty)
+        }
+
+        CommandMenu("Navigate") {
+            Button("Back") {
+                openMainReaderWindow()
+                store.goBack()
+            }
+            .keyboardShortcut("[", modifiers: .command)
+            .disabled(!store.canGoBack)
+
+            Button("Forward") {
+                openMainReaderWindow()
+                store.goForward()
+            }
+            .keyboardShortcut("]", modifiers: .command)
+            .disabled(!store.canGoForward)
+
+            Divider()
+
+            Button("Previous Document") {
+                openMainReaderWindow()
+                store.selectAdjacentDocument(offset: -1)
+            }
+            .keyboardShortcut(.upArrow, modifiers: [.command, .option])
+
+            Button("Next Document") {
+                openMainReaderWindow()
+                store.selectAdjacentDocument(offset: 1)
+            }
+            .keyboardShortcut(.downArrow, modifiers: [.command, .option])
+
+            Divider()
+
+            Button("Review Inbox") {
+                store.selectReviewInbox()
+                openMainReaderWindow()
+            }
+            .keyboardShortcut("i", modifiers: [.command, .shift])
+
+            Button("Compare Changes Since Last Read") {
+                openMainReaderWindow()
+                store.isDocumentChangesPresented = true
+            }
+            .keyboardShortcut("d", modifiers: [.command, .shift])
+            .disabled(!store.canCompareCurrentDocumentChanges)
+
+            Divider()
+
+            Button(store.showOutline ? "Hide Inspector" : "Show Inspector") {
+                openMainReaderWindow()
+                store.showOutline.toggle()
+            }
+            .keyboardShortcut("o", modifiers: [.command, .option])
+
+            Button("Show Backlinks") {
+                openMainReaderWindow()
+                store.showOutline = true
+                store.selectedInspectorTab = .backlinks
+                store.refreshBacklinksForCurrentDocument()
+            }
+            .keyboardShortcut("b", modifiers: [.command, .option])
+            .disabled(store.currentDocumentID == nil)
+
+            Button(store.showSourceView ? "Show Rendered Reader" : "Show Source View") {
+                openMainReaderWindow()
+                store.toggleSourceView()
+            }
+            .keyboardShortcut("u", modifiers: [.command, .option])
+            .disabled(!store.canToggleSourceView)
+
+            Button(store.isDistractionFree ? "Exit Distraction-Free Mode" : "Distraction-Free Mode") {
+                openMainReaderWindow()
+                store.isDistractionFree.toggle()
+            }
+            .keyboardShortcut("f", modifiers: [.command, .shift])
+        }
+    }
+
+    private func openMainReaderWindow() {
+        coordinator.registerSceneActions(
+            openMainWindow: { openWindow(id: NeonInkSceneID.mainWindow) },
+            openSettings: { openSettings() }
+        )
+        NSApp.activate(ignoringOtherApps: true)
+        openWindow(id: NeonInkSceneID.mainWindow)
+    }
+
+    private func openSettingsTab(_ tab: NeonInkSettingsTab) {
+        coordinator.registerSceneActions(
+            openMainWindow: { openWindow(id: NeonInkSceneID.mainWindow) },
+            openSettings: { openSettings() }
+        )
+        coordinator.selectedSettingsTab = tab
+        NSApp.activate(ignoringOtherApps: true)
+        openSettings()
     }
 }
 
 struct MainContentView: View {
     @Bindable var store: AppStore
+    let coordinator: AppSceneCoordinator
+    let initialSettingsTab: NeonInkSettingsTab?
+    let onEnsureDelegateConfigured: () -> Void
+
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
 
     var body: some View {
         let colors = store.activeColors
@@ -330,6 +474,27 @@ struct MainContentView: View {
             }
         }
         .background(colors.windowBackground.swiftUIColor)
+        .onAppear {
+            onEnsureDelegateConfigured()
+            coordinator.registerSceneActions(
+                openMainWindow: { openWindow(id: NeonInkSceneID.mainWindow) },
+                openSettings: { openSettings() }
+            )
+            if store.isSettingsPresented {
+                presentSettings(tab: .appearance)
+                store.isSettingsPresented = false
+            }
+            if let tab = coordinator.consumeInitialSettingsTabIfNeeded(initialSettingsTab) {
+                Task { @MainActor in
+                    presentSettings(tab: tab)
+                }
+            }
+        }
+        .onChange(of: store.isSettingsPresented) { _, isPresented in
+            guard isPresented else { return }
+            presentSettings(tab: .appearance)
+            store.isSettingsPresented = false
+        }
         .onChange(of: colorScheme) { _, newValue in
             if store.appearance.mode == .system && store.livePreviewOverride == nil {
                 store.updateSystemColorScheme(newValue == .dark ? .dark : .light)
@@ -337,12 +502,6 @@ struct MainContentView: View {
         }
         .sheet(isPresented: $store.isQuickOpenPresented) {
             QuickOpenSheet(store: store)
-        }
-        .sheet(isPresented: $store.isSettingsPresented) {
-            AppearanceSettingsView(store: store)
-                .onDisappear {
-                    store.endLivePreview()
-                }
         }
         .sheet(item: $store.exclusionsEditorLibrary) { library in
             LibraryExclusionsEditorView(
@@ -413,5 +572,11 @@ struct MainContentView: View {
             }
         }
         .frame(minWidth: 920, minHeight: 600)
+    }
+
+    private func presentSettings(tab: NeonInkSettingsTab) {
+        coordinator.selectedSettingsTab = tab
+        NSApp.activate(ignoringOtherApps: true)
+        openSettings()
     }
 }
