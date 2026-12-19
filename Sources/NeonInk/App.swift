@@ -21,6 +21,7 @@ final class NeonInkAppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDeleg
             updates = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: self, userDriverDelegate: nil)
         }
         NSApp.setActivationPolicy(.regular)
+        AppIcon.current.apply()
         NSApp.activate(ignoringOtherApps: true)
         appearanceObservation = NSApp.observe(\.effectiveAppearance, options: [.new]) { [weak self] app, _ in
             let match = app.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua])

@@ -22,6 +22,7 @@ struct AppearanceSettingsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     appearanceModeSection
+                    AppIconPicker()
 
                     if let preview = store.livePreviewOverride {
                         livePreviewBanner(preview: preview)

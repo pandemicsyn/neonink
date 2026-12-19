@@ -28,7 +28,8 @@ let package = Package(
                 "NeonInkCore",
                 .product(name: "Sparkle", package: "Sparkle"),
                 .product(name: "MarkdownKit", package: "MarkdownKit")
-            ]
+            ],
+            resources: [.copy("AppIcons")]
         ),
         .testTarget(
             name: "NeonInkTests",
