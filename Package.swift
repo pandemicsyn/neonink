@@ -9,6 +9,7 @@ let package = Package(
         .executable(name: "NeonInk", targets: ["NeonInk"])
     ],
     dependencies: [
+        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.11.0"),
         .package(
             url: "https://github.com/AnYuan/MarkdownKit",
             revision: "8f6d49f961d748b714085ccf014ef7955f88d040"
@@ -25,6 +26,7 @@ let package = Package(
             name: "NeonInk",
             dependencies: [
                 "NeonInkCore",
+                .product(name: "Sparkle", package: "Sparkle"),
                 .product(name: "MarkdownKit", package: "MarkdownKit")
             ]
         ),
