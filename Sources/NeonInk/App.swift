@@ -15,6 +15,7 @@ final class NeonInkAppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDeleg
 
     private var appearanceObservation: NSKeyValueObservation?
     var onSystemAppearanceChange: ((ThemeAppearance) -> Void)?
+    var onWillTerminate: (() -> Void)?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") != nil {
@@ -29,6 +30,10 @@ final class NeonInkAppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDeleg
                 self?.onSystemAppearanceChange?(detected)
             }
         }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        onWillTerminate?()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -73,6 +78,10 @@ struct NeonInkApp: App {
                 .onAppear {
                     appDelegate.onSystemAppearanceChange = { detected in
                         store.updateSystemColorScheme(detected)
+                    }
+                    appDelegate.onWillTerminate = {
+                        store.saveImmediately()
+                        store.shutdownMonitoring()
                     }
                     store.updateSystemColorScheme(AppStore.detectSystemAppearance())
                 }
@@ -158,6 +167,19 @@ struct NeonInkApp: App {
 
                 Divider()
 
+                Button("Review Inbox") {
+                    store.selectReviewInbox()
+                }
+                .keyboardShortcut("i", modifiers: [.command, .shift])
+
+                Button("Compare Changes Since Last Read") {
+                    store.isDocumentChangesPresented = true
+                }
+                .keyboardShortcut("d", modifiers: [.command, .shift])
+                .disabled(!store.canCompareCurrentDocumentChanges)
+
+                Divider()
+
                 Button(store.showOutline ? "Hide Outline" : "Show Outline") {
                     store.showOutline.toggle()
                 }
@@ -193,8 +215,42 @@ struct MainContentView: View {
                     SidebarView(store: store)
                         .navigationSplitViewColumnWidth(min: 200, ideal: 240, max: 320)
                 } content: {
-                    DocumentListView(store: store)
-                        .navigationSplitViewColumnWidth(min: 230, ideal: 280, max: 380)
+                    if store.isReviewInboxSelected {
+                        ReviewInboxView(
+                            entries: store.reviewInboxEntries,
+                            filter: $store.reviewInboxFilter,
+                            libraries: store.searchLibraryOptions,
+                            scope: $store.reviewInboxScope,
+                            selectedDocumentID: store.currentDocumentID,
+                            hasConnectedLibraries: !store.libraries.isEmpty,
+                            baselineEstablished: store.reviewBaselineEstablished,
+                            isRefreshing: store.isRefreshingReviewInbox,
+                            colors: colors,
+                            onOpenDocument: { entry in
+                                store.openDocument(
+                                    entry.documentID,
+                                    recordHistory: true,
+                                    keepReviewInboxOpen: true
+                                )
+                            },
+                            onMarkReviewed: { entry in
+                                store.markInboxEntryReviewed(entry)
+                            },
+                            onReopenReview: { entry in
+                                store.reopenInboxEntryReview(entry)
+                            },
+                            onMarkEntriesReviewed: { entries in
+                                store.markInboxEntriesReviewed(entries)
+                            },
+                            onRefresh: {
+                                store.refreshReviewInbox()
+                            }
+                        )
+                        .navigationSplitViewColumnWidth(min: 260, ideal: 310, max: 420)
+                    } else {
+                        DocumentListView(store: store)
+                            .navigationSplitViewColumnWidth(min: 230, ideal: 280, max: 380)
+                    }
                 } detail: {
                     ReaderContainerView(store: store)
                 }
@@ -215,6 +271,44 @@ struct MainContentView: View {
                 .onDisappear {
                     store.endLivePreview()
                 }
+        }
+        .sheet(item: $store.exclusionsEditorLibrary) { library in
+            LibraryExclusionsEditorView(
+                libraryID: library.id,
+                libraryName: library.displayName,
+                libraryRootPath: library.rootPath,
+                initialExclusions: library.exclusions,
+                suggestedFolderPaths: store.suggestedExclusionFolders(for: library.id),
+                colors: store.activeColors,
+                onSave: { libraryID, updatedExclusions in
+                    store.updateLibraryExclusions(id: libraryID, exclusions: updatedExclusions)
+                },
+                onCancel: {
+                    store.exclusionsEditorLibrary = nil
+                }
+            )
+        }
+        .sheet(isPresented: $store.isDocumentChangesPresented) {
+            if let comparison = store.currentDocumentComparison,
+               let priorText = comparison.priorText {
+                DocumentChangesView(
+                    title: comparison.title,
+                    relativePath: comparison.relativePath,
+                    format: comparison.format,
+                    priorText: priorText,
+                    currentText: comparison.currentText,
+                    priorLabel: "Last Read (\(comparison.priorRevisionShortLabel))",
+                    currentLabel: "Current (\(comparison.currentRevisionShortLabel))",
+                    themeSnapshot: store.activeThemeSnapshot,
+                    onJumpToCurrentLine: { line, utf16Offset in
+                        store.jumpFromChangesView(lineNumber: line, utf16Offset: utf16Offset)
+                    },
+                    onClose: {
+                        store.isDocumentChangesPresented = false
+                    }
+                )
+                .frame(minWidth: 760, idealWidth: 920, minHeight: 540, idealHeight: 680)
+            }
         }
         .frame(minWidth: 920, minHeight: 600)
     }

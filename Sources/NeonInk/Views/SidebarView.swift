@@ -32,6 +32,8 @@ struct SidebarView: View {
                     allLibrariesRow(colors: colors)
                         .padding(.top, 8)
 
+                    reviewInboxRow(colors: colors)
+
                     sectionHeader("LIBRARIES", colors: colors)
                         .padding(.top, 12)
                         .padding(.bottom, 2)
@@ -202,7 +204,7 @@ struct SidebarView: View {
     // MARK: - Rows
 
     private func allLibrariesRow(colors: ThemePaletteColors) -> some View {
-        let isSelected = store.selectedSidebar == .allLibraries
+        let isSelected = !store.isReviewInboxSelected && store.selectedSidebar == .allLibraries
 
         return SidebarSelectableRow(
             isSelected: isSelected,
@@ -230,6 +232,45 @@ struct SidebarView: View {
         }
         .accessibilityLabel("All Libraries, \(totalDocumentCount) documents")
         .accessibilityHint("Show documents across every library")
+    }
+
+    private func reviewInboxRow(colors: ThemePaletteColors) -> some View {
+        let isSelected = store.isReviewInboxSelected
+        let counts = store.reviewInboxCounts
+        let pendingCount = counts.needsReview
+
+        return SidebarSelectableRow(
+            isSelected: isSelected,
+            colors: colors,
+            action: { store.selectReviewInbox() }
+        ) {
+            HStack(spacing: 7) {
+                Image(systemName: "tray.full")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(
+                        isSelected || pendingCount > 0
+                            ? colors.accent.swiftUIColor
+                            : colors.mutedText.swiftUIColor
+                    )
+                    .frame(width: 16)
+                    .accessibilityHidden(true)
+
+                Text("Review Inbox")
+                    .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(colors.text.swiftUIColor)
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                countBadge(pendingCount, isSelected: isSelected || pendingCount > 0, colors: colors)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+        }
+        .accessibilityLabel(
+            "Review Inbox, \(pendingCount) pending review, \(counts.unreadNeedsReview) unread, \(counts.readNeedsReview) read pending"
+        )
+        .accessibilityHint("Open the review inbox for new and changed documents")
     }
 
     private func sectionHeader(_ title: String, colors: ThemePaletteColors) -> some View {
@@ -262,7 +303,7 @@ struct SidebarView: View {
         totalCount: Int,
         colors: ThemePaletteColors
     ) -> some View {
-        let isSelected = store.selectedSidebar == .library(library.id)
+        let isSelected = !store.isReviewInboxSelected && store.selectedSidebar == .library(library.id)
         let isOffline = store.offlineLibraryIDs.contains(library.id)
         let isScanning = store.scanningLibraryIDs.contains(library.id)
         let folders = store.folderTreesByLibrary[library.id] ?? []
@@ -400,6 +441,12 @@ struct SidebarView: View {
                 Divider()
 
                 Button {
+                    store.openExclusionsEditor(for: library.id)
+                } label: {
+                    Label("Exclusions…", systemImage: "folder.badge.minus")
+                }
+
+                Button {
                     store.presentReconnectPanel(for: library.id)
                 } label: {
                     Label("Reconnect Folder…", systemImage: "folder.badge.gearshape")
@@ -473,7 +520,7 @@ private struct FolderTreeNodeView: View {
     let colors: ThemePaletteColors
 
     var body: some View {
-        let isSelected = store.selectedSidebar == .folder(libraryID: node.libraryID, relativePath: node.relativePath)
+        let isSelected = !store.isReviewInboxSelected && store.selectedSidebar == .folder(libraryID: node.libraryID, relativePath: node.relativePath)
         let hasChildren = !node.children.isEmpty
         let isExpanded = expandedFolderIDs.contains(node.id)
         let leadingIndent = CGFloat(depth) * 14

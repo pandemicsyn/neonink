@@ -79,6 +79,13 @@ struct ReaderContainerView: View {
                     .frame(height: 1)
             }
 
+            if let comparison = store.currentDocumentComparison {
+                changesSinceLastReadBanner(comparison: comparison, colors: colors)
+                Rectangle()
+                    .fill(colors.border.swiftUIColor)
+                    .frame(height: 1)
+            }
+
             if store.isFindPresented {
                 findBar(colors: colors)
                 Rectangle()
@@ -157,6 +164,18 @@ struct ReaderContainerView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
 
             HStack(spacing: 5) {
+                toolbarIconButton(
+                    systemImage: "doc.text.magnifyingglass",
+                    isActive: store.isDocumentChangesPresented,
+                    isDisabled: !store.canCompareCurrentDocumentChanges,
+                    help: "Compare Changes Since Last Read (⇧⌘D)",
+                    accessibilityLabel: "Compare Changes Since Last Read",
+                    accessibilityHint: "Inspect differences between your last-read revision and the current revision",
+                    colors: colors
+                ) {
+                    store.isDocumentChangesPresented = true
+                }
+
                 toolbarIconButton(
                     systemImage: "magnifyingglass",
                     isActive: store.isFindPresented,
@@ -460,6 +479,125 @@ struct ReaderContainerView: View {
         .background(Color.orange.opacity(0.12))
     }
 
+    private func changesSinceLastReadBanner(
+        comparison: DocumentChangeComparisonContext,
+        colors: ThemePaletteColors
+    ) -> some View {
+        let isUnreadCurrent = (store.currentDocumentReviewState?.isCurrentRevisionRead == false)
+        let isPendingReview = (store.currentDocumentReviewState?.isPendingInInbox == true)
+
+        let message: String = {
+            let lead = comparison.detectedWhileOpen
+                ? "Updated on disk since your last read (\(comparison.priorRevisionShortLabel) → \(comparison.currentRevisionShortLabel))."
+                : "Changed since your last read (\(comparison.priorRevisionShortLabel) → \(comparison.currentRevisionShortLabel))."
+            if let unavailable = comparison.unavailableDescription {
+                return "\(lead) \(unavailable)"
+            }
+            return lead
+        }()
+
+        return HStack(alignment: .center, spacing: 10) {
+            Image(systemName: "clock.arrow.2.circlepath")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(colors.accent.swiftUIColor)
+                .accessibilityHidden(true)
+
+            Text(message)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(colors.text.swiftUIColor)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Spacer(minLength: 8)
+
+            HStack(spacing: 6) {
+                if comparison.canDisplayDiff {
+                    Button {
+                        store.isDocumentChangesPresented = true
+                    } label: {
+                        Label("Compare Changes", systemImage: "doc.text.magnifyingglass")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(colors.accent.swiftUIColor)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(colors.accent.swiftUIColor.opacity(0.14))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .stroke(colors.accent.swiftUIColor.opacity(0.4), lineWidth: 1)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .help("View bounded source diff since your last read (⇧⌘D)")
+                    .accessibilityLabel("Compare Changes Since Last Read")
+                }
+
+                if isUnreadCurrent {
+                    Button {
+                        store.markCurrentDocumentRead()
+                    } label: {
+                        Text("Mark Read")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(colors.text.swiftUIColor)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(colors.windowBackground.swiftUIColor)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .stroke(colors.border.swiftUIColor, lineWidth: 1)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .help("Mark the reloaded revision as read without marking it reviewed")
+                    .accessibilityLabel("Mark current revision as read")
+                }
+
+                if isPendingReview {
+                    Button {
+                        store.markCurrentDocumentReviewed()
+                    } label: {
+                        Label("Mark Reviewed", systemImage: "checkmark.circle")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(colors.text.swiftUIColor)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(colors.windowBackground.swiftUIColor)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .stroke(colors.border.swiftUIColor, lineWidth: 1)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .help("Mark this revision reviewed in your inbox (does not approve the document)")
+                    .accessibilityLabel("Mark current revision reviewed in inbox")
+                }
+
+                Button {
+                    store.currentDocumentComparison = nil
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(colors.mutedText.swiftUIColor)
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Dismiss changes banner")
+                .accessibilityLabel("Dismiss changes banner")
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(colors.accent.swiftUIColor.opacity(0.10))
+    }
+
     // MARK: - Inline Find Bar
 
     private func findBar(colors: ThemePaletteColors) -> some View {
@@ -672,6 +810,7 @@ struct ReaderContainerView: View {
                         },
                         onStateChange: { newState in
                             isolatedHTMLState = newState
+                            store.handleIsolatedHTMLPreviewStateChange(newState, for: loaded.id)
                         }
                     )
                 } else {
