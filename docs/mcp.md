@@ -2,7 +2,20 @@
 
 Neon Ink includes a standalone local Model Context Protocol (MCP) server over stdio so an AI agent can read and maintain Markdown documents and standalone HTML reports in libraries you explicitly share—without launching the Mac app.
 
-> **Milestone 3 status:** `neonink-mcp` is wired to Neon Ink's per-library access store (`MCPAccessStore`), live filesystem reader (`MCPReadService`), atomic revision-checked writer (`MCPWriteService`), and durable review queue (`MCPReviewQueue`). Milestone 3 release verification is still in progress—check the [roadmap](../ROADMAP.md) for overall release status, and note that comments, private notes, and human revision approvals remain planned for Milestone 4.
+## Share a library
+
+1. In the Neon Ink sidebar, right-click a library and choose **Agent Access → Agent Access Settings…**.
+2. Choose **Read Only** for research or **Read & Write** for edits and review requests. Check the folder and exclusions, then choose **Save Access**.
+3. Point your MCP client at the executable using the [configuration below](#example-mcp-client-configuration). For a development build, use the absolute path to `.build/debug/neonink-mcp`.
+4. Ask the agent to list shared libraries. Confirm that it sees only the folders you intended to share.
+
+To revoke access, choose **Agent Access → Off**. These settings apply to clients using this server. They do not restrict other tools that can access files directly.
+
+## Try a review with the app closed
+
+Use a scratch library with a Markdown plan. Ask the agent to find a heading with `get_outline`, read the section, and preview a change with `update_section`. The replacement includes the heading. After you check the diff, have the agent repeat the call with `preview: false` and the same expected revision. If the file has changed, read it again and prepare a fresh preview.
+
+Ask the agent to call `request_review` with the saved revision. Open Neon Ink and look in **Review Inbox**. The same workflow works for a standalone HTML report, using `replace_report` to update the whole file. Comments, private notes and revision approvals are planned for [Milestone 4](../ROADMAP.md).
 
 ## Security and library boundaries
 
@@ -119,4 +132,4 @@ Write tools return:
 
 Defined error codes: `invalid_arguments`, `access_denied`, `write_access_required`, `not_found`, `conflict`, `unsupported_format`, `invalid_path`, `payload_too_large`, `service_unavailable`, and `internal_error`. Unexpected internal exceptions are logged only to `stderr` and returned as a sanitized `internal_error`.
 
-See the [architecture](architecture.md) for how reads, atomic writes, and durable review requests fit alongside the Mac reader, and the [roadmap](../ROADMAP.md) for Milestone 3 and Milestone 4 milestones.
+See the [architecture](architecture.md) for how reads, atomic writes, and durable review requests fit alongside the Mac reader, and the [roadmap](../ROADMAP.md) for upcoming review features.
