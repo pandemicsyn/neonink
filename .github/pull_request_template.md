@@ -12,6 +12,7 @@ For non-UI/backend-only changes, state "N/A — no UI or visual changes." -->
 
 ## Testing
 
+- [ ] `script/format.sh --lint`
 - [ ] `swift build` / `swift build -c release`
 - [ ] `swift test`
 - [ ] Verified library directories are never modified unexpectedly

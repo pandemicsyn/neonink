@@ -1,0 +1,5 @@
+# Formatting-only commits, skipped by `git blame`.
+# Enable locally with: git config blame.ignoreRevsFile .git-blame-ignore-revs
+
+# Apply SwiftFormat: sort imports and fix one continuation indent
+5425c3fb6cf3129e1f8a45c476beb0deab5b2f2f

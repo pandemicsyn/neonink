@@ -32,5 +32,6 @@ Do not commit temporary screenshots, `.cap` projects, `.mp4` videos, or syntheti
 ## General Repository Conventions
 
 - Treat user library directories as read-only unless a feature explicitly writes documents by design (never store app metadata, caches, or state inside user library folders).
-- Keep commits focused and verify with `swift build` and `swift test` before opening or updating a PR.
+- Keep commits focused and verify with `script/format.sh --lint`, `swift build` and `swift test` before opening or updating a PR. Run `script/format.sh` to fix formatting; it downloads the pinned SwiftFormat release into `.build/tools`. CI runs the same checks on every pull request, plus `python3 -B -m unittest discover -s script` for the release scripts.
+- Change formatting rules in `.swiftformat` in their own commit, apply them in a separate formatting-only commit and add that commit to `.git-blame-ignore-revs`.
 - Only mark items complete in [ROADMAP.md](ROADMAP.md) with verified build/test evidence.
