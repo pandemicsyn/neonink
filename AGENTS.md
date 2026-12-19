@@ -1,20 +1,29 @@
 # Neon Ink — Agent Guidelines
 
-## Pull Requests & Visual Evidence
+## Pull Requests, Visual Demos & Progress Blurbs
 
-All pull requests with UI, rendering, theme, layout, or user-interaction changes **must** include screenshots and/or screen recordings demonstrating the change.
+All pull requests with UI, rendering, theme, layout, or user-interaction changes **must** include screenshots and/or a short, high-quality screen recording suitable for sharing directly on **X / LinkedIn**.
 
-`cap` (Cap CLI, `/Users/pandemicsyn/.cap/bin/cap`) is installed and ready on this machine for capturing, editing, and sharing visual evidence. Pass `--json` to any `cap` command for machine-readable output:
+Every delivered PR and milestone handoff **must** also include a short **"Tweet This Progress"** blurb ready to post to X / LinkedIn (linking the Cap demo when applicable).
+
+### Producing Social-Ready Demos with Cap
+
+`cap` (Cap CLI, `/Users/pandemicsyn/.cap/bin/cap`) is installed and authenticated on this machine. Pass `--json` to any `cap` command for machine-readable output:
 
 - **Discover capture targets:** `cap targets windows --json` (or `cap targets screens --json`)
-- **Capture a window screenshot:** `cap screenshot --window <WINDOW_ID> --path /tmp/neonink-demo.png --json`
-- **Record a window demo:**
-  - Start: `cap record start --window <WINDOW_ID> --window-only --detach --path /tmp/neonink-demo.cap --json`
-  - Stop: `cap record stop --json`
-- **Inspect / edit / export a `.cap` project:** `cap project --help` and `cap export --help`
-- **Upload a shareable link for a PR:** `cap upload --export /tmp/neonink-demo.cap --name "<PR title>" --json`
+- **Capture a clean screenshot:** `cap screenshot --window <WINDOW_ID> --no-automations --path /tmp/neonink-demo.png --json` (or `--screen <ID> --area X,Y,W,H` to include attached SwiftUI sheets)
+- **Record a Studio demo:**
+  - Start: `cap record start --screen <ID> --area X,Y,W,H --detach --no-keyboard --no-automations --fps 60 --path /tmp/neonink-demo.cap --json` (or `--window <ID> --window-only` when no sheets are shown)
+  - Drive UI actions via direct menu item clicks rather than global hotkeys so third-party macOS shortcuts (e.g. 1Password `⌘\`) are never triggered.
+  - Stop: `cap record stop --id <RECORDING_ID> --json` and validate with `cap project validate <path.cap> --json`.
+- **Edit for X / LinkedIn polish (`cap project edit`):**
+  - Use `aspectRatio: "wide"` (16:9), a clean gradient or brand-matched Studio background, padding, squircle rounding, soft shadow, cursor hidden when scripted, trimmed dead lead-in/lead-out, and tasteful zooms (`zoomSegments`).
+  - Always inspect exported frames before uploading to verify zero UI glitches or stray OS overlays.
+- **Export & upload:**
+  - Export: `cap export <path.cap> --output /tmp/neonink-demo.mp4 --format mp4 --resolution 1920x1080 --fps 60 --quality maximum --enhance-screen --json`
+  - Upload for shareable link: `cap upload /tmp/neonink-demo.mp4 --name "<Title>" --json`
 
-Do not commit temporary screenshots, `.cap` recordings, or synthetic benchmark fixtures into the repository unless explicitly requested; attach images or include `cap upload` shareable links in the PR description instead.
+Do not commit temporary screenshots, `.cap` projects, `.mp4` videos, or synthetic benchmark fixtures into `main` or feature branches; link Cap videos and/or host PR images cleanly outside feature history.
 
 ## General Repository Conventions
 
