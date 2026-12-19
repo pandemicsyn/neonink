@@ -189,9 +189,6 @@ public extension AppStore {
                   !mcpRescanScheduledLibraryIDs.contains(libID) else {
                 continue
             }
-            for requestID in requestIDs {
-                mcpCatchUpRescanAttemptsByLibrary[libID, default: [:]][requestID, default: 0] += 1
-            }
             mcpRescanScheduledLibraryIDs.insert(libID)
             let rescanTask = Task { [weak self] in
                 guard let self else { return }
@@ -206,6 +203,10 @@ public extension AppStore {
                       isMonitored,
                       self.library(for: libID) != nil else {
                     return
+                }
+                // A drain during launch can precede monitoring. Preserve the retry in that case.
+                for requestID in requestIDs {
+                    self.mcpCatchUpRescanAttemptsByLibrary[libID, default: [:]][requestID, default: 0] += 1
                 }
                 _ = await self.changeMonitor.rescan(libraryID: libID, forceFullHash: true)
             }

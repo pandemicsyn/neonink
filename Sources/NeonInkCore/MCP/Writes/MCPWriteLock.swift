@@ -44,9 +44,9 @@ enum MCPWriteLockDirectory {
         relativePath: String,
         in lockDirectory: URL
     ) -> URL {
-        // Lowercase the relative path in the lock key so concurrent writers using different casing
+        // Normalize the lock key so writers using different casing or Unicode composition
         // on case-insensitive APFS volumes still serialize on the same lock file.
-        let keyMaterial = "\(rootIdentity.systemNumber):\(rootIdentity.fileNumber)\0\(relativePath.lowercased())"
+        let keyMaterial = "\(rootIdentity.systemNumber):\(rootIdentity.fileNumber)\0\(relativePath.lowercased().precomposedStringWithCanonicalMapping)"
         let digest = DocumentRevisionHasher.sha256Hex(data: Data(keyMaterial.utf8))
         return lockDirectory.appendingPathComponent("\(digest).lock", isDirectory: false)
     }

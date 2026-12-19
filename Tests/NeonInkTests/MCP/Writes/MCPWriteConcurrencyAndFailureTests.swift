@@ -1256,6 +1256,16 @@ final class MCPWriteConcurrencyAndFailureTests: XCTestCase {
         XCTAssertEqual(try allEntries(in: libraryRoot), ["spec.md"])
     }
 
+    func testEquivalentUnicodePathsUseTheSameWriteLock() throws {
+        let root = try XCTUnwrap(LibraryFileSystem.filesystemIdentity(of: libraryRoot))
+        let directory = try MCPWriteLockDirectory.ensureLockDirectory(stateURL: stateURL)
+        func lockURL(_ path: String) -> URL {
+            MCPWriteLockDirectory.lockFileURL(rootIdentity: root, relativePath: path, in: directory)
+        }
+        XCTAssertEqual(lockURL("Plans/Café.md"), lockURL("plans/cafe\u{301}.md"))
+        XCTAssertNotEqual(lockURL("Plans/Café.md"), lockURL("plans/cafe.md"))
+    }
+
     func testCrossProcessFlockSerializesAndRespectsLockTimeout() throws {
         let lib = library!
         let initial = "<html><body>v1</body></html>\n"
