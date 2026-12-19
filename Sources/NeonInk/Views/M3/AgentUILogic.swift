@@ -293,8 +293,7 @@ enum AppLifecyclePolicy {
 final class AppSceneCoordinator {
     var selectedSettingsTab: NeonInkSettingsTab
 
-    private var openMainWindowAction: (() -> Void)?
-    private var openSettingsAction: (() -> Void)?
+    @ObservationIgnored private var openMainWindowAction: (() -> Void)?
     private(set) var hasStartedAgentService = false
     private(set) var hasHandledInitialSettingsLaunch = false
     private(set) var isTerminating = false
@@ -306,29 +305,13 @@ final class AppSceneCoordinator {
         self.selectedSettingsTab = selectedSettingsTab
     }
 
-    func registerSceneActions(
-        openMainWindow: @escaping () -> Void,
-        openSettings: @escaping () -> Void
-    ) {
-        openMainWindowAction = openMainWindow
-        openSettingsAction = openSettings
+    func registerMainWindow(_ action: @escaping () -> Void) {
+        openMainWindowAction = action
     }
 
     @discardableResult
     func openMainWindow() -> Bool {
         guard let action = openMainWindowAction else {
-            return false
-        }
-        action()
-        return true
-    }
-
-    @discardableResult
-    func openSettings(tab: NeonInkSettingsTab? = nil) -> Bool {
-        if let tab {
-            selectedSettingsTab = tab
-        }
-        guard let action = openSettingsAction else {
             return false
         }
         action()

@@ -159,7 +159,8 @@ public final class AppStore {
     }
 
     public var isQuickOpenPresented: Bool = false
-    public var isSettingsPresented: Bool = false
+    var isAppearanceSettingsVisible = false
+    var requestsAppearanceSettings = false
 
     public var isFindPresented: Bool = false
     public var findQuery: String = ""

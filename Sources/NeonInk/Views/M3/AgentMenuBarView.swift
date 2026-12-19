@@ -7,7 +7,6 @@ struct AgentMenuBarLabel: View {
     let coordinator: AppSceneCoordinator
 
     @Environment(\.openWindow) private var openWindow
-    @Environment(\.openSettings) private var openSettings
 
     private var symbolName: String {
         let server = store.agentServer
@@ -23,10 +22,9 @@ struct AgentMenuBarLabel: View {
     var body: some View {
         Label("Neon Ink Agents", systemImage: symbolName)
             .onAppear {
-                coordinator.registerSceneActions(
-                    openMainWindow: { openWindow(id: NeonInkSceneID.mainWindow) },
-                    openSettings: { openSettings() }
-                )
+                coordinator.registerMainWindow { [openWindow] in
+                    openWindow(id: NeonInkSceneID.mainWindow)
+                }
             }
     }
 }
@@ -100,19 +98,11 @@ struct AgentMenuBarContent: View {
     }
 
     private func openReaderWindow() {
-        coordinator.registerSceneActions(
-            openMainWindow: { openWindow(id: NeonInkSceneID.mainWindow) },
-            openSettings: { openSettings() }
-        )
         NSApp.activate(ignoringOtherApps: true)
         openWindow(id: NeonInkSceneID.mainWindow)
     }
 
     private func openAgentSettings() {
-        coordinator.registerSceneActions(
-            openMainWindow: { openWindow(id: NeonInkSceneID.mainWindow) },
-            openSettings: { openSettings() }
-        )
         coordinator.selectedSettingsTab = .agents
         NSApp.activate(ignoringOtherApps: true)
         openSettings()

@@ -362,19 +362,11 @@ struct NeonInkCommands: Commands {
     }
 
     private func openMainReaderWindow() {
-        coordinator.registerSceneActions(
-            openMainWindow: { openWindow(id: NeonInkSceneID.mainWindow) },
-            openSettings: { openSettings() }
-        )
         NSApp.activate(ignoringOtherApps: true)
         openWindow(id: NeonInkSceneID.mainWindow)
     }
 
     private func openSettingsTab(_ tab: NeonInkSettingsTab) {
-        coordinator.registerSceneActions(
-            openMainWindow: { openWindow(id: NeonInkSceneID.mainWindow) },
-            openSettings: { openSettings() }
-        )
         coordinator.selectedSettingsTab = tab
         NSApp.activate(ignoringOtherApps: true)
         openSettings()
@@ -476,13 +468,12 @@ struct MainContentView: View {
         .background(colors.windowBackground.swiftUIColor)
         .onAppear {
             onEnsureDelegateConfigured()
-            coordinator.registerSceneActions(
-                openMainWindow: { openWindow(id: NeonInkSceneID.mainWindow) },
-                openSettings: { openSettings() }
-            )
-            if store.isSettingsPresented {
+            coordinator.registerMainWindow { [openWindow] in
+                openWindow(id: NeonInkSceneID.mainWindow)
+            }
+            if store.requestsAppearanceSettings {
                 presentSettings(tab: .appearance)
-                store.isSettingsPresented = false
+                store.requestsAppearanceSettings = false
             }
             if let tab = coordinator.consumeInitialSettingsTabIfNeeded(initialSettingsTab) {
                 Task { @MainActor in
@@ -490,10 +481,10 @@ struct MainContentView: View {
                 }
             }
         }
-        .onChange(of: store.isSettingsPresented) { _, isPresented in
+        .onChange(of: store.requestsAppearanceSettings) { _, isPresented in
             guard isPresented else { return }
             presentSettings(tab: .appearance)
-            store.isSettingsPresented = false
+            store.requestsAppearanceSettings = false
         }
         .onChange(of: colorScheme) { _, newValue in
             if store.appearance.mode == .system && store.livePreviewOverride == nil {

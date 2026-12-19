@@ -252,14 +252,14 @@ struct ReaderContainerView: View {
 
                 toolbarIconButton(
                     systemImage: "paintpalette",
-                    isActive: store.isSettingsPresented,
+                    isActive: store.isAppearanceSettingsVisible,
                     isDisabled: false,
                     help: "Appearance & Themes (⌘,)",
                     accessibilityLabel: "Appearance and Themes",
                     accessibilityHint: "Open theme and typography preferences",
                     colors: colors
                 ) {
-                    store.isSettingsPresented = true
+                    store.requestsAppearanceSettings = true
                 }
             }
         }

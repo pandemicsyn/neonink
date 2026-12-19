@@ -328,20 +328,11 @@ final class AgentUILogicTests: XCTestCase {
         let coordinator = AppSceneCoordinator()
         XCTAssertEqual(coordinator.selectedSettingsTab, .appearance)
         XCTAssertFalse(coordinator.openMainWindow())
-        XCTAssertFalse(coordinator.openSettings())
 
         var openedMainCount = 0
-        var openedSettingsCount = 0
-        coordinator.registerSceneActions(
-            openMainWindow: { openedMainCount += 1 },
-            openSettings: { openedSettingsCount += 1 }
-        )
-
+        coordinator.registerMainWindow { openedMainCount += 1 }
         XCTAssertTrue(coordinator.openMainWindow())
-        XCTAssertTrue(coordinator.openSettings(tab: .agents))
-        XCTAssertEqual(coordinator.selectedSettingsTab, .agents)
         XCTAssertEqual(openedMainCount, 1)
-        XCTAssertEqual(openedSettingsCount, 1)
 
         var startCount = 0
         coordinator.startAgentServiceOnce {

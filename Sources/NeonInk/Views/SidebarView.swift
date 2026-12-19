@@ -155,7 +155,7 @@ struct SidebarView: View {
     private func footer(colors: ThemePaletteColors) -> some View {
         HStack(spacing: 8) {
             Button {
-                store.isSettingsPresented = true
+                store.requestsAppearanceSettings = true
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "paintpalette")
