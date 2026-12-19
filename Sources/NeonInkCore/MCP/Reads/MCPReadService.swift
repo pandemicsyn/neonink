@@ -124,12 +124,20 @@ public enum MCPReadService {
             }
             defer { pinnedRoot.close() }
 
-            let files = MCPFileAccess.discoverDocuments(
-                under: pinnedRoot,
-                exclusions: library.exclusions,
-                pathPrefix: validatedPrefix,
-                formatFilter: format
-            )
+            let files: [MCPFileAccess.DiscoveredFile]
+            do {
+                files = try MCPFileAccess.discoverDocuments(
+                    under: pinnedRoot,
+                    exclusions: library.exclusions,
+                    pathPrefix: validatedPrefix,
+                    formatFilter: format
+                )
+            } catch {
+                if libraryID != nil {
+                    throw error
+                }
+                continue
+            }
             for file in files {
                 allPending.append(PendingItem(library: library, file: file))
             }
@@ -363,12 +371,20 @@ public enum MCPReadService {
             }
             defer { pinnedRoot.close() }
 
-            let files = MCPFileAccess.discoverDocuments(
-                under: pinnedRoot,
-                exclusions: library.exclusions,
-                pathPrefix: validatedPrefix,
-                formatFilter: format
-            )
+            let files: [MCPFileAccess.DiscoveredFile]
+            do {
+                files = try MCPFileAccess.discoverDocuments(
+                    under: pinnedRoot,
+                    exclusions: library.exclusions,
+                    pathPrefix: validatedPrefix,
+                    formatFilter: format
+                )
+            } catch {
+                if libraryID != nil {
+                    throw error
+                }
+                continue
+            }
 
             for file in files {
                 let components = file.relativePath.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
@@ -444,7 +460,7 @@ public enum MCPReadService {
             maxBytes: maxFileBytes
         )
 
-        let discoveredFiles = MCPFileAccess.discoverDocuments(
+        let discoveredFiles = try MCPFileAccess.discoverDocuments(
             under: pinnedRoot,
             exclusions: library.exclusions
         )

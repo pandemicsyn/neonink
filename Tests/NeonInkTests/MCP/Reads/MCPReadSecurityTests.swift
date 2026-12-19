@@ -1,6 +1,6 @@
 import Darwin
 import Foundation
-import NeonInkCore
+@testable import NeonInkCore
 import XCTest
 
 final class MCPReadSecurityTests: XCTestCase {
@@ -359,6 +359,398 @@ final class MCPReadSecurityTests: XCTestCase {
                 error as? MCPReadError,
                 .fileTooLarge(path: "sized.md", actualBytes: 512, maxBytes: 128)
             )
+        }
+    }
+
+    // MARK: - Root Swap After Authorization & Legitimate /var and /tmp Aliases
+
+    func testLegitimateMacOSVarAndTmpAliasesWorkWhileSwappedLeafOrAncestorFailsClosed() throws {
+        // 1. Verify legitimate /tmp alias and /private/tmp canonical path both work
+        let tmpDirName = "MCPTmpAlias-\(UUID().uuidString)"
+        let tmpAliasURL = URL(fileURLWithPath: "/tmp/\(tmpDirName)", isDirectory: true)
+        let privateTmpURL = URL(fileURLWithPath: "/private/tmp/\(tmpDirName)", isDirectory: true)
+        try FileManager.default.createDirectory(at: privateTmpURL, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: privateTmpURL) }
+
+        try writeUTF8("# Tmp Doc\nTmpNeedle\n", to: "doc.md", in: privateTmpURL)
+
+        let tmpAliasLib = LibraryRecord(displayName: "TmpAlias", rootPath: tmpAliasURL.path)
+        let privateTmpLib = LibraryRecord(displayName: "PrivateTmp", rootPath: privateTmpURL.path)
+
+        XCTAssertEqual(
+            String(decoding: try MCPReadService.read(library: tmpAliasLib, path: "doc.md"), as: UTF8.self),
+            "# Tmp Doc\nTmpNeedle\n"
+        )
+        XCTAssertEqual(try MCPReadService.listDocuments(in: tmpAliasLib).documents.map(\.path), ["doc.md"])
+        XCTAssertEqual(try MCPReadService.search(query: "TmpNeedle", in: [tmpAliasLib]).hits.map(\.path), ["doc.md"])
+        XCTAssertEqual(
+            String(decoding: try MCPReadService.read(library: privateTmpLib, path: "doc.md"), as: UTF8.self),
+            "# Tmp Doc\nTmpNeedle\n"
+        )
+
+        // 2. Verify legitimate /var/folders temp alias works, then swap LEAF root for symlink to private vault
+        let workspace = try makeTempDirectory(prefix: "MCPRootSwap")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let parentDir = workspace.appendingPathComponent("Parent", isDirectory: true)
+        let sharedRoot = parentDir.appendingPathComponent("SharedLib", isDirectory: true)
+        let vaultRoot = workspace.appendingPathComponent("PrivateVault", isDirectory: true)
+        try FileManager.default.createDirectory(at: sharedRoot, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: vaultRoot, withIntermediateDirectories: true)
+
+        try writeUTF8("# Shared\nSharedContent\n", to: "note.md", in: sharedRoot)
+        try writeUTF8("# Vault Secret\nVaultOnlySecret\n", to: "note.md", in: vaultRoot)
+
+        // Authorize library before any swap (using /var/... alias path from temporaryDirectory)
+        let authorizedLib = LibraryRecord(displayName: "Shared", rootPath: sharedRoot.path)
+        XCTAssertTrue(
+            String(decoding: try MCPReadService.read(library: authorizedLib, path: "note.md"), as: UTF8.self)
+                .contains("SharedContent")
+        )
+
+        // Swap the authorized leaf directory with a symlink pointing to PrivateVault
+        try FileManager.default.removeItem(at: sharedRoot)
+        try FileManager.default.createSymbolicLink(at: sharedRoot, withDestinationURL: vaultRoot)
+
+        XCTAssertThrowsError(try MCPReadService.read(library: authorizedLib, path: "note.md")) { error in
+            XCTAssertEqual(error as? MCPReadError, .libraryUnavailable(libraryID: authorizedLib.id))
+            assertNoHostPathLeak(error, forbiddenSubstrings: [workspace.path, vaultRoot.path, "PrivateVault"])
+        }
+        XCTAssertThrowsError(try MCPReadService.listDocuments(in: authorizedLib)) { error in
+            XCTAssertEqual(error as? MCPReadError, .libraryUnavailable(libraryID: authorizedLib.id))
+        }
+        XCTAssertThrowsError(
+            try MCPReadService.search(query: "VaultOnlySecret", in: [authorizedLib], libraryID: authorizedLib.id)
+        ) { error in
+            XCTAssertEqual(error as? MCPReadError, .libraryUnavailable(libraryID: authorizedLib.id))
+        }
+        // Multi-library search without libraryID skips the swapped root and leaks nothing
+        XCTAssertTrue(try MCPReadService.search(query: "VaultOnlySecret", in: [authorizedLib]).hits.isEmpty)
+        XCTAssertThrowsError(try MCPReadService.outline(library: authorizedLib, path: "note.md")) { error in
+            XCTAssertEqual(error as? MCPReadError, .libraryUnavailable(libraryID: authorizedLib.id))
+        }
+        XCTAssertThrowsError(try MCPReadService.backlinks(library: authorizedLib, path: "note.md")) { error in
+            XCTAssertEqual(error as? MCPReadError, .libraryUnavailable(libraryID: authorizedLib.id))
+        }
+
+        // 3. Swap an ANCESTOR directory (`Parent`) with a symlink to `AltParent` containing a real `SharedLib`
+        let altParent = workspace.appendingPathComponent("AltParent", isDirectory: true)
+        let altShared = altParent.appendingPathComponent("SharedLib", isDirectory: true)
+        try FileManager.default.createDirectory(at: altShared, withIntermediateDirectories: true)
+        try writeUTF8("# Swapped Ancestor Secret\nAncestorSecret\n", to: "note.md", in: altShared)
+
+        try FileManager.default.removeItem(at: parentDir)
+        try FileManager.default.createSymbolicLink(at: parentDir, withDestinationURL: altParent)
+
+        XCTAssertThrowsError(try MCPReadService.read(library: authorizedLib, path: "note.md")) { error in
+            XCTAssertEqual(error as? MCPReadError, .libraryUnavailable(libraryID: authorizedLib.id))
+            assertNoHostPathLeak(error, forbiddenSubstrings: [workspace.path, altParent.path, "AltParent"])
+        }
+        XCTAssertThrowsError(try MCPReadService.listDocuments(in: authorizedLib)) { error in
+            XCTAssertEqual(error as? MCPReadError, .libraryUnavailable(libraryID: authorizedLib.id))
+        }
+        XCTAssertTrue(try MCPReadService.search(query: "AncestorSecret", in: [authorizedLib]).hits.isEmpty)
+
+        // 4. Root path containing `..` segments is rejected
+        let traversalLib = LibraryRecord(
+            displayName: "BadRoot",
+            rootPath: workspace.path + "/AltParent/../PrivateVault"
+        )
+        XCTAssertThrowsError(try MCPReadService.read(library: traversalLib, path: "note.md")) { error in
+            XCTAssertEqual(error as? MCPReadError, .libraryUnavailable(libraryID: traversalLib.id))
+        }
+    }
+
+    // MARK: - Excluded Aliases (Case-Insensitive APFS & Symlink Aliases)
+
+    func testExcludedCaseAndSymlinkAliasesBlockedAcrossReadsDiscoverySearchAndBacklinks() throws {
+        let workspace = try makeTempDirectory(prefix: "MCPExcludedAliases")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let root = workspace.appendingPathComponent("Lib", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+
+        try writeUTF8("# Public\nVisibleToken\n", to: "public.md", in: root)
+        let secretFile = try writeUTF8("# Secret\nExcludedAliasToken\n", to: "SecretDir/plan.md", in: root)
+        try writeUTF8("<html><title>Build</title><body>ExcludedAliasToken</body></html>", to: "BUILD/report.html", in: root)
+
+        // Symlink alias to excluded file and excluded directory
+        try FileManager.default.createSymbolicLink(
+            at: root.appendingPathComponent("public-alias.md"),
+            withDestinationURL: secretFile
+        )
+        try FileManager.default.createSymbolicLink(
+            at: root.appendingPathComponent("public-dir-alias"),
+            withDestinationURL: root.appendingPathComponent("SecretDir")
+        )
+
+        // Library uses lowercase `secretdir` and default `build` exclusions while on-disk uses `SecretDir` and `BUILD`
+        let library = LibraryRecord(
+            displayName: "Lib",
+            rootPath: root.path,
+            exclusions: LibraryRecord.defaultExclusions + ["secretdir"]
+        )
+
+        let pinnedRoot = try MCPFileAccess.openPinnedRoot(for: library)
+        let isCaseSensitive = pinnedRoot.isCaseSensitiveVolume
+        pinnedRoot.close()
+
+        // Symlink aliases always rejected regardless of volume case sensitivity
+        XCTAssertThrowsError(try MCPReadService.read(library: library, path: "public-alias.md")) { error in
+            XCTAssertEqual(error as? MCPReadError, .symlinkNotAllowed(path: "public-alias.md"))
+        }
+        XCTAssertThrowsError(try MCPReadService.read(library: library, path: "public-dir-alias/plan.md")) { error in
+            XCTAssertEqual(error as? MCPReadError, .symlinkNotAllowed(path: "public-dir-alias/plan.md"))
+        }
+
+        // Case-aliased exclusions blocked on case-insensitive volumes (default macOS APFS)
+        if !isCaseSensitive {
+            for aliasPath in ["SecretDir/plan.md", "secretdir/plan.md", "SECRETDIR/PLAN.MD", "BUILD/report.html", "build/report.html"] {
+                XCTAssertThrowsError(try MCPReadService.read(library: library, path: aliasPath)) { error in
+                    XCTAssertEqual(error as? MCPReadError, .excludedPath(path: aliasPath))
+                }
+            }
+
+            let listed = try MCPReadService.listDocuments(in: library)
+            XCTAssertEqual(listed.documents.map(\.path), ["public.md"])
+
+            let searched = try MCPReadService.search(query: "ExcludedAliasToken", in: [library])
+            XCTAssertTrue(searched.hits.isEmpty)
+        }
+    }
+
+    // MARK: - Fail-Closed When Descriptor Moves Beyond Root or F_GETPATH Fails
+
+    func testReadAndHashFailClosedWhenFileDescriptorMovesBeyondRootOrFGetPathFails() throws {
+        let workspace = try makeTempDirectory(prefix: "MCPFileEscape")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let root = workspace.appendingPathComponent("Lib", isDirectory: true)
+        let outside = workspace.appendingPathComponent("Outside", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+
+        let moveTargetRead = try writeUTF8("# Read Me\nSecret\n", to: "docs/note.md", in: root)
+        let moveTargetHash = try writeUTF8("# Hash Me\nSecret\n", to: "docs/hashme.md", in: root)
+        let moveIntoExcluded = try writeUTF8("# Moving\nSecret\n", to: "docs/moving.md", in: root)
+        try writeUTF8("# Stable\nOK\n", to: "docs/stable.md", in: root)
+        try FileManager.default.createDirectory(
+            at: root.appendingPathComponent("SecretDir", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+
+        let library = LibraryRecord(
+            displayName: "Lib",
+            rootPath: root.path,
+            exclusions: LibraryRecord.defaultExclusions + ["SecretDir"]
+        )
+
+        // 1. File descriptor moves outside root right after openat -> readRawUnderPinnedRoot fails closed
+        do {
+            let pinnedRoot = try MCPFileAccess.openPinnedRoot(for: library)
+            defer { pinnedRoot.close() }
+            let movedOutsideDest = outside.appendingPathComponent("escaped-read.md")
+            let hooks = MCPFileAccess.TestHooks(
+                afterOpenFile: { _ in
+                    try? FileManager.default.moveItem(at: moveTargetRead, to: movedOutsideDest)
+                }
+            )
+            XCTAssertThrowsError(
+                try MCPFileAccess.readRawUnderPinnedRoot(
+                    pinnedRoot: pinnedRoot,
+                    library: library,
+                    path: "docs/note.md",
+                    components: ["docs", "note.md"],
+                    format: .markdown,
+                    maxBytes: MCPReadService.defaultMaxFileBytes,
+                    hooks: hooks
+                )
+            ) { error in
+                XCTAssertEqual(error as? MCPReadError, .unreadableDocument(path: "docs/note.md"))
+                assertNoHostPathLeak(error, forbiddenSubstrings: [workspace.path, outside.path, root.path])
+            }
+        }
+
+        // 2. File descriptor moves outside root right after openat -> hashFileUnderPinnedRoot fails closed
+        do {
+            let pinnedRoot = try MCPFileAccess.openPinnedRoot(for: library)
+            defer { pinnedRoot.close() }
+            let movedOutsideDest = outside.appendingPathComponent("escaped-hash.md")
+            let hooks = MCPFileAccess.TestHooks(
+                afterOpenFile: { _ in
+                    try? FileManager.default.moveItem(at: moveTargetHash, to: movedOutsideDest)
+                }
+            )
+            XCTAssertThrowsError(
+                try MCPFileAccess.hashFileUnderPinnedRoot(
+                    pinnedRoot: pinnedRoot,
+                    library: library,
+                    path: "docs/hashme.md",
+                    hooks: hooks
+                )
+            ) { error in
+                XCTAssertEqual(error as? MCPReadError, .unreadableDocument(path: "docs/hashme.md"))
+            }
+        }
+
+        // 3. File descriptor moves into an excluded directory right after openat -> rejected as excludedPath
+        do {
+            let pinnedRoot = try MCPFileAccess.openPinnedRoot(for: library)
+            defer { pinnedRoot.close() }
+            let excludedDest = root.appendingPathComponent("SecretDir/moving.md")
+            let hooks = MCPFileAccess.TestHooks(
+                afterOpenFile: { _ in
+                    try? FileManager.default.moveItem(at: moveIntoExcluded, to: excludedDest)
+                }
+            )
+            XCTAssertThrowsError(
+                try MCPFileAccess.readRawUnderPinnedRoot(
+                    pinnedRoot: pinnedRoot,
+                    library: library,
+                    path: "docs/moving.md",
+                    components: ["docs", "moving.md"],
+                    format: .markdown,
+                    maxBytes: MCPReadService.defaultMaxFileBytes,
+                    hooks: hooks
+                )
+            ) { error in
+                XCTAssertEqual(error as? MCPReadError, .excludedPath(path: "docs/moving.md"))
+            }
+        }
+
+        // 4. F_GETPATH failure on opened file fd fails closed in BOTH read and hash (never skips checks)
+        do {
+            let pinnedRoot = try MCPFileAccess.openPinnedRoot(for: library)
+            defer { pinnedRoot.close() }
+            let rootFD = pinnedRoot.fd
+            let failFilePathHooks = MCPFileAccess.TestHooks(
+                realPathForFD: { fd in
+                    fd == rootFD ? MCPFileAccess.realPathForFD(fd) : nil
+                }
+            )
+            XCTAssertThrowsError(
+                try MCPFileAccess.readRawUnderPinnedRoot(
+                    pinnedRoot: pinnedRoot,
+                    library: library,
+                    path: "docs/stable.md",
+                    components: ["docs", "stable.md"],
+                    format: .markdown,
+                    maxBytes: MCPReadService.defaultMaxFileBytes,
+                    hooks: failFilePathHooks
+                )
+            ) { error in
+                XCTAssertEqual(error as? MCPReadError, .unreadableDocument(path: "docs/stable.md"))
+            }
+            XCTAssertThrowsError(
+                try MCPFileAccess.hashFileUnderPinnedRoot(
+                    pinnedRoot: pinnedRoot,
+                    library: library,
+                    path: "docs/stable.md",
+                    hooks: failFilePathHooks
+                )
+            ) { error in
+                XCTAssertEqual(error as? MCPReadError, .unreadableDocument(path: "docs/stable.md"))
+            }
+        }
+
+        // 5. F_GETPATH failure on openPinnedRoot itself fails closed
+        let failRootHooks = MCPFileAccess.TestHooks(realPathForFD: { _ in nil })
+        XCTAssertThrowsError(try MCPFileAccess.openPinnedRoot(for: library, hooks: failRootHooks)) { error in
+            XCTAssertEqual(error as? MCPReadError, .libraryUnavailable(libraryID: library.id))
+        }
+    }
+
+    func testDirectoryDiscoveryFailsClosedWhenSubdirectoryOrRootMovesBeyondRoot() throws {
+        let workspace = try makeTempDirectory(prefix: "MCPDirEscape")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let root = workspace.appendingPathComponent("Lib", isDirectory: true)
+        let outside = workspace.appendingPathComponent("Outside", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+
+        try writeUTF8("# Top\n", to: "top.md", in: root)
+        try writeUTF8("# Sub Escaping\n", to: "sub/secret.md", in: root)
+        try writeUTF8("# Sub Excluded\n", to: "sub2/hidden.md", in: root)
+        try FileManager.default.createDirectory(
+            at: root.appendingPathComponent("SecretDir", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+
+        let library = LibraryRecord(
+            displayName: "Lib",
+            rootPath: root.path,
+            exclusions: LibraryRecord.defaultExclusions + ["SecretDir"]
+        )
+
+        // 1. Subdirectory moved outside root AND another subdirectory moved into excluded dir mid-discovery
+        do {
+            let pinnedRoot = try MCPFileAccess.openPinnedRoot(for: library)
+            defer { pinnedRoot.close() }
+            let subURL = root.appendingPathComponent("sub", isDirectory: true)
+            let sub2URL = root.appendingPathComponent("sub2", isDirectory: true)
+            let escapedSubDest = outside.appendingPathComponent("escaped-sub", isDirectory: true)
+            let excludedSubDest = root.appendingPathComponent("SecretDir/sub2", isDirectory: true)
+
+            let hooks = MCPFileAccess.TestHooks(
+                afterOpenDirectory: { relDir in
+                    if relDir == "sub" {
+                        try? FileManager.default.moveItem(at: subURL, to: escapedSubDest)
+                    } else if relDir == "sub2" {
+                        try? FileManager.default.moveItem(at: sub2URL, to: excludedSubDest)
+                    }
+                }
+            )
+
+            let discovered = try MCPFileAccess.discoverDocuments(
+                under: pinnedRoot,
+                exclusions: library.exclusions,
+                hooks: hooks
+            )
+            XCTAssertEqual(discovered.map(\.relativePath), ["top.md"])
+        }
+
+        // 2. Child directory F_GETPATH returns nil -> skipped (fail closed)
+        try writeUTF8("# Good Child\n", to: "child/doc.md", in: root)
+        do {
+            let pinnedRoot = try MCPFileAccess.openPinnedRoot(for: library)
+            defer { pinnedRoot.close() }
+            let rootFD = pinnedRoot.fd
+            let hooks = MCPFileAccess.TestHooks(
+                realPathForFD: { fd in
+                    fd == rootFD ? MCPFileAccess.realPathForFD(fd) : nil
+                }
+            )
+            let discovered = try MCPFileAccess.discoverDocuments(
+                under: pinnedRoot,
+                exclusions: library.exclusions,
+                hooks: hooks
+            )
+            XCTAssertEqual(discovered.map(\.relativePath), ["top.md"])
+        }
+
+        // 3. Pinned root itself moves beyond its authorized path mid-discovery -> throws libraryUnavailable
+        do {
+            let pinnedRoot = try MCPFileAccess.openPinnedRoot(for: library)
+            defer { pinnedRoot.close() }
+            let movedRootDest = outside.appendingPathComponent("moved-root", isDirectory: true)
+            let hooks = MCPFileAccess.TestHooks(
+                afterOpenDirectory: { relDir in
+                    if relDir == "child" {
+                        try? FileManager.default.moveItem(at: root, to: movedRootDest)
+                    }
+                }
+            )
+            XCTAssertThrowsError(
+                try MCPFileAccess.discoverDocuments(
+                    under: pinnedRoot,
+                    exclusions: library.exclusions,
+                    hooks: hooks
+                )
+            ) { error in
+                XCTAssertEqual(error as? MCPReadError, .libraryUnavailable(libraryID: library.id))
+                assertNoHostPathLeak(error, forbiddenSubstrings: [workspace.path, outside.path, movedRootDest.path])
+            }
         }
     }
 }
