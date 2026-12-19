@@ -58,6 +58,28 @@ public struct SearchResult: Sendable, Equatable, Hashable {
     }
 }
 
+public struct SearchSnippetResult: Sendable, Equatable, Hashable {
+    public let result: SearchResult
+    public let matchedHeading: String?
+    public let matchedHeadingSlug: String?
+    public let snippet: String
+    public let highlights: [SearchSnippetHighlight]
+
+    public init(
+        result: SearchResult,
+        matchedHeading: String?,
+        matchedHeadingSlug: String?,
+        snippet: String,
+        highlights: [SearchSnippetHighlight]
+    ) {
+        self.result = result
+        self.matchedHeading = matchedHeading
+        self.matchedHeadingSlug = matchedHeadingSlug
+        self.snippet = snippet
+        self.highlights = highlights
+    }
+}
+
 /// A disposable, dedicated SQLite file. Callers own discovery, exclusions,
 /// revision ordering and the set of libraries accessible for each request.
 public actor SearchIndex {
@@ -223,6 +245,185 @@ public actor SearchIndex {
     ) throws -> [SearchResult] {
         let scoped = Self.connectedLibraryIDs(from: libraries, allowedLibraryIDs: allowedLibraryIDs)
         return try search(query, allowedLibraryIDs: scoped, limit: limit)
+    }
+
+    /// Searches with FTS5 contextual snippets, UTF-16 match highlight ranges, and matched section headings.
+    public func searchWithSnippets(
+        _ query: String,
+        allowedLibraryIDs: Set<UUID>,
+        limit: Int = 100
+    ) throws -> [SearchSnippetResult] {
+        let input = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !allowedLibraryIDs.isEmpty, limit > 0, !input.isEmpty, !input.utf8.contains(0) else {
+            return []
+        }
+
+        let startMarker = "\u{1E}"
+        let endMarker = "\u{1F}"
+        let phrase = "\"" + input.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+        let sortedAllowed = allowedLibraryIDs.map(\.uuidString).sorted()
+        let placeholders = Array(repeating: "?", count: sortedAllowed.count).joined(separator: ",")
+        let bindings: [SQLiteBinding] = [
+            .text(startMarker),
+            .text(endMarker),
+            .text(startMarker),
+            .text(endMarker),
+            .text(phrase)
+        ] + sortedAllowed.map(SQLiteBinding.text) + [.int64(Int64(limit))]
+
+        var matches: [SearchSnippetResult] = []
+        try database.run(
+            """
+            SELECT d.library, d.path, d.revision, d.title,
+                   snippet(content_fts, 1, ?, ?, '…', 12),
+                   snippet(content_fts, 2, ?, ?, '…', 24)
+            FROM content_fts JOIN documents d ON d.id = content_fts.rowid
+            WHERE content_fts MATCH ? AND d.library IN (\(placeholders))
+            ORDER BY bm25(content_fts, 8, 4, 1), d.library, d.path LIMIT ?
+            """,
+            bindings: bindings
+        ) { statement in
+            guard let library = UUID(uuidString: SearchDatabase.text(statement, 0)) else { return }
+            let searchResult = SearchResult(
+                libraryID: library,
+                relativePath: SearchDatabase.text(statement, 1),
+                revision: SearchDatabase.text(statement, 2),
+                title: SearchDatabase.text(statement, 3)
+            )
+            let rawHeadingSnippet = SearchDatabase.text(statement, 4)
+            let rawBodySnippet = SearchDatabase.text(statement, 5)
+
+            let matchedHeading: String? = Self.extractMatchedHeading(
+                from: rawHeadingSnippet,
+                startMarker: startMarker,
+                endMarker: endMarker
+            )
+            let matchedHeadingSlug = matchedHeading.map(OutlineHeading.makeSlug(from:))
+
+            let bodyParsed = Self.parseMarkedSnippet(
+                rawBodySnippet,
+                startMarker: startMarker,
+                endMarker: endMarker
+            )
+            let finalSnippet: String
+            let finalHighlights: [SearchSnippetHighlight]
+            if !bodyParsed.highlights.isEmpty {
+                finalSnippet = bodyParsed.text
+                finalHighlights = bodyParsed.highlights
+            } else if !bodyParsed.text.isEmpty {
+                finalSnippet = bodyParsed.text
+                finalHighlights = []
+            } else {
+                let headingParsed = Self.parseMarkedSnippet(
+                    rawHeadingSnippet,
+                    startMarker: startMarker,
+                    endMarker: endMarker
+                )
+                finalSnippet = headingParsed.text
+                finalHighlights = headingParsed.highlights
+            }
+
+            matches.append(
+                SearchSnippetResult(
+                    result: searchResult,
+                    matchedHeading: matchedHeading,
+                    matchedHeadingSlug: matchedHeadingSlug,
+                    snippet: finalSnippet,
+                    highlights: finalHighlights
+                )
+            )
+        }
+        return matches
+    }
+
+    /// Searches with snippets only within currently connected libraries (optionally restricted to `allowedLibraryIDs`).
+    public func searchWithSnippets(
+        _ query: String,
+        in libraries: [LibraryRecord],
+        allowedLibraryIDs: Set<UUID>? = nil,
+        limit: Int = 100
+    ) throws -> [SearchSnippetResult] {
+        let scoped = Self.connectedLibraryIDs(from: libraries, allowedLibraryIDs: allowedLibraryIDs)
+        return try searchWithSnippets(query, allowedLibraryIDs: scoped, limit: limit)
+    }
+
+    private static func extractMatchedHeading(
+        from raw: String,
+        startMarker: String,
+        endMarker: String
+    ) -> String? {
+        guard raw.contains(startMarker) else { return nil }
+        for line in raw.components(separatedBy: .newlines) where line.contains(startMarker) {
+            let cleaned = line
+                .replacingOccurrences(of: startMarker, with: "")
+                .replacingOccurrences(of: endMarker, with: "")
+                .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "…")))
+            if !cleaned.isEmpty {
+                return cleaned
+            }
+        }
+        return nil
+    }
+
+    private static func parseMarkedSnippet(
+        _ raw: String,
+        startMarker: String,
+        endMarker: String
+    ) -> (text: String, highlights: [SearchSnippetHighlight]) {
+        guard !raw.isEmpty else { return ("", []) }
+        let collapsed = raw
+            .replacingOccurrences(of: "\r\n", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "\t", with: " ")
+
+        var output = ""
+        var highlights: [SearchSnippetHighlight] = []
+        var currentUTF16Offset = 0
+        var highlightStartUTF16: Int?
+
+        let startChar = startMarker.first
+        let endChar = endMarker.first
+
+        for ch in collapsed {
+            if ch == startChar {
+                highlightStartUTF16 = currentUTF16Offset
+            } else if ch == endChar {
+                if let start = highlightStartUTF16, currentUTF16Offset > start {
+                    highlights.append(
+                        SearchSnippetHighlight(location: start, length: currentUTF16Offset - start)
+                    )
+                }
+                highlightStartUTF16 = nil
+            } else {
+                output.append(ch)
+                currentUTF16Offset += ch.utf16.count
+            }
+        }
+
+        let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            return ("", [])
+        }
+        // Adjust highlight offsets if leading whitespace was trimmed
+        let leadingTrimmedUTF16: Int = {
+            var count = 0
+            for ch in output {
+                if ch.isWhitespace || ch.isNewline {
+                    count += ch.utf16.count
+                } else {
+                    break
+                }
+            }
+            return count
+        }()
+        let trimmedUTF16Count = trimmed.utf16.count
+        let adjustedHighlights = highlights.compactMap { span -> SearchSnippetHighlight? in
+            let loc = max(0, span.location - leadingTrimmedUTF16)
+            let end = min(trimmedUTF16Count, (span.location + span.length) - leadingTrimmedUTF16)
+            guard end > loc else { return nil }
+            return SearchSnippetHighlight(location: loc, length: end - loc)
+        }
+        return (trimmed, adjustedHighlights)
     }
 
     /// Returns distinct source documents even if the target itself is missing.

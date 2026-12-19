@@ -61,15 +61,17 @@ public enum LibraryFileSystem {
         )
     }
 
-    /// Normalizes library exclusion patterns (trimming whitespace and leading/trailing slashes).
+    /// Normalizes library exclusion patterns (trimming whitespace, leading `./`, and leading/trailing slashes).
     public static func normalizedExclusions(_ exclusions: [String]) -> [String] {
         var seen: Set<String> = []
         var result: [String] = []
         for raw in exclusions {
-            let trimmed = raw
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { continue }
+            var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            while trimmed.hasPrefix("./") {
+                trimmed.removeFirst(2)
+            }
+            trimmed = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            guard !trimmed.isEmpty, trimmed != ".", seen.insert(trimmed).inserted else { continue }
             result.append(trimmed)
         }
         return result
@@ -109,6 +111,12 @@ public enum LibraryFileSystem {
             let hasWildcard = pattern.contains("*") || pattern.contains("?") || pattern.contains("[")
             if pattern.contains("/") {
                 if hasWildcard {
+                    if pattern.hasSuffix("/**") {
+                        let prefix = String(pattern.dropLast(3))
+                        if !prefix.isEmpty && (cleaned == prefix || cleaned.hasPrefix(prefix + "/")) {
+                            return true
+                        }
+                    }
                     if fnmatch(pattern, cleaned, FNM_PATHNAME) == 0 {
                         return true
                     }

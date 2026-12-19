@@ -4,41 +4,14 @@ import MarkdownKit
 
 public enum SearchExclusions {
     /// Checks whether a library-relative path should be excluded from indexing and backlinks.
-    /// Hidden files/folders (any path component starting with `.`) are always excluded,
-    /// matching `LibraryFileSystem.scanLibrary`.
+    /// Delegates to shared `LibraryFileSystem.isPathExcluded` so UI, watcher, search, and review
+    /// enforce identical exclusion rules.
     public static func isExcluded(relativePath: String, exclusions: [String]) -> Bool {
-        let components = relativePath
-            .split(separator: "/")
-            .map(String.init)
-            .filter { !$0.isEmpty }
-        guard !components.isEmpty else { return false }
-
-        if components.contains(where: { $0.hasPrefix(".") }) {
-            return true
-        }
-
-        let normalizedPath = components.joined(separator: "/")
-        for rawPattern in exclusions {
-            let trimmed = rawPattern
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            guard !trimmed.isEmpty else { continue }
-
-            if trimmed.contains("/") {
-                if normalizedPath == trimmed || normalizedPath.hasPrefix(trimmed + "/") {
-                    return true
-                }
-            } else {
-                if components.contains(trimmed) {
-                    return true
-                }
-            }
-        }
-        return false
+        LibraryFileSystem.isPathExcluded(relativePath: relativePath, exclusions: exclusions)
     }
 
     public static func isExcluded(relativePath: String, in library: LibraryRecord) -> Bool {
-        isExcluded(relativePath: relativePath, exclusions: library.exclusions)
+        LibraryFileSystem.isPathExcluded(relativePath: relativePath, exclusions: library.exclusions)
     }
 }
 

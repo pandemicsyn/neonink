@@ -340,3 +340,81 @@ public enum LibraryFolderSuggestionAdapter {
         return paths
     }
 }
+
+// MARK: - Search & Backlinks Presentation Adapters
+
+/// Bridges SQLite `SearchIndex` query results into themed M2 presentation rows
+/// (`SearchResultRowItem` and `BacklinkRowItem`) with accurate filename disambiguation.
+public enum SearchPresentationAdapter {
+    public static func makeSearchResultRowItems(
+        from matches: [SearchSnippetResult],
+        libraryNamesByID: [UUID: String],
+        modifiedDatesByDocumentID: [DocumentID: Date] = [:]
+    ) -> [SearchResultRowItem] {
+        var fileNameCounts: [String: Int] = [:]
+        for match in matches {
+            let fileName = match.result.documentID.fileName.lowercased()
+            fileNameCounts[fileName, default: 0] += 1
+        }
+
+        return matches.map { match in
+            let docID = match.result.documentID
+            let fileName = docID.fileName
+            let isDuplicate = (fileNameCounts[fileName.lowercased()] ?? 0) > 1
+            let title = match.result.title.trimmingCharacters(in: .whitespacesAndNewlines)
+
+            return SearchResultRowItem(
+                id: "\(docID.libraryID.uuidString)::\(docID.relativePath)::\(match.matchedHeadingSlug ?? "")",
+                documentID: docID,
+                title: title.isEmpty ? fileName : title,
+                fileName: fileName,
+                relativePath: docID.relativePath,
+                libraryName: libraryNamesByID[docID.libraryID] ?? "Library",
+                format: docID.format,
+                matchedHeading: match.matchedHeading,
+                matchedHeadingSlug: match.matchedHeadingSlug,
+                snippet: match.snippet,
+                highlights: match.highlights,
+                matchCount: max(1, match.highlights.count),
+                isDuplicateFileName: isDuplicate,
+                modifiedAt: modifiedDatesByDocumentID[docID]
+            )
+        }
+    }
+
+    public static func makeBacklinkRowItems(
+        from results: [SearchResult],
+        libraryNamesByID: [UUID: String],
+        targetLibraryID: UUID
+    ) -> [BacklinkRowItem] {
+        var fileNameCounts: [String: Int] = [:]
+        for result in results {
+            let fileName = result.documentID.fileName.lowercased()
+            fileNameCounts[fileName, default: 0] += 1
+        }
+
+        return results.map { result in
+            let docID = result.documentID
+            let fileName = docID.fileName
+            let isDuplicate = (fileNameCounts[fileName.lowercased()] ?? 0) > 1
+            let title = result.title.trimmingCharacters(in: .whitespacesAndNewlines)
+
+            return BacklinkRowItem(
+                id: "\(docID.libraryID.uuidString)::\(docID.relativePath)",
+                sourceDocumentID: docID,
+                sourceTitle: title.isEmpty ? fileName : title,
+                sourceFileName: fileName,
+                sourceRelativePath: docID.relativePath,
+                libraryName: libraryNamesByID[docID.libraryID] ?? "Library",
+                sourceFormat: docID.format,
+                linkText: nil,
+                contextSnippet: nil,
+                sourceHeading: nil,
+                sourceHeadingSlug: nil,
+                occurrenceCount: 1,
+                isCrossLibrary: docID.libraryID != targetLibraryID,
+                isDuplicateFileName: isDuplicate
+            )
+        }
+    }
+}

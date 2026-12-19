@@ -525,6 +525,12 @@ public struct LibraryExclusionsDraft: Equatable, Sendable {
         return patterns != normalizedOriginal
     }
 
+    /// Evaluates whether a library-relative path would be excluded by the draft patterns
+    /// using the shared `LibraryFileSystem.isPathExcluded` rules.
+    public func excludes(relativePath: String) -> Bool {
+        LibraryFileSystem.isPathExcluded(relativePath: relativePath, exclusions: patterns)
+    }
+
     public static func normalizePattern(_ raw: String) -> String {
         var value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         while value.hasPrefix("./") {

@@ -103,6 +103,15 @@ public final class PersistenceStore: Sendable {
             .standardizedFileURL
     }
 
+    /// Disposable, rebuildable SQLite FTS5 search & backlinks database co-located beside `state.json`,
+    /// strictly outside any user library folder and independent of `Review/` and `state.json`.
+    public var searchDatabaseURL: URL {
+        fileURL
+            .deletingLastPathComponent()
+            .appendingPathComponent("search.sqlite", isDirectory: false)
+            .standardizedFileURL
+    }
+
     public func load() -> AppStateSnapshot {
         guard FileManager.default.fileExists(atPath: fileURL.path),
               let data = try? Data(contentsOf: fileURL),
