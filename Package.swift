@@ -1,4 +1,4 @@
-// swift-tools-version: 6.2
+// swift-tools-version: 6.2.3
 import PackageDescription
 
 let package = Package(
@@ -6,10 +6,11 @@ let package = Package(
     platforms: [.macOS(.v26)],
     products: [
         .library(name: "NeonInkCore", targets: ["NeonInkCore"]),
-        .executable(name: "NeonInk", targets: ["NeonInk"]),
-        .executable(name: "neonink-mcp", targets: ["neonink-mcp"])
+        .executable(name: "NeonInk", targets: ["NeonInk"])
     ],
     dependencies: [
+        .package(url: "https://github.com/modelcontextprotocol/swift-sdk.git", exact: "1.0.0"),
+        .package(url: "https://github.com/apple/swift-nio.git", exact: "2.106.1"),
         .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.11.0"),
         .package(
             url: "https://github.com/AnYuan/MarkdownKit",
@@ -21,6 +22,10 @@ let package = Package(
         .target(
             name: "NeonInkCore",
             dependencies: [
+                .product(name: "MCP", package: "swift-sdk"),
+                .product(name: "NIOCore", package: "swift-nio"),
+                .product(name: "NIOHTTP1", package: "swift-nio"),
+                .product(name: "NIOPosix", package: "swift-nio"),
                 .product(name: "MarkdownKit", package: "MarkdownKit"),
                 .product(name: "Markdown", package: "swift-markdown")
             ]
@@ -34,15 +39,10 @@ let package = Package(
             ],
             resources: [.copy("AppIcons")]
         ),
-        .executableTarget(
-            name: "neonink-mcp",
-            dependencies: [
-                "NeonInkCore"
-            ]
-        ),
         .testTarget(
             name: "NeonInkTests",
             dependencies: [
+                .product(name: "MCP", package: "swift-sdk"),
                 "NeonInkCore",
                 .product(name: "MarkdownKit", package: "MarkdownKit")
             ]
