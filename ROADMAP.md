@@ -32,13 +32,15 @@ Read the [product vision](PRODUCT.md) for the review workflow and the [feature c
 
 ## 3. Let an agent maintain the library
 
-- [ ] Ship a standalone local MCP server over stdio with per-library access. Start with no libraries shared. Allow explicit read-only or read/write grants.
-- [ ] Start with search, outlines, section reads and backlinks. Return a revision with each read.
-- [ ] Add opt-in creation and section updates with previewable diffs, revision checks and atomic file replacement.
-- [ ] Allow agents to create or replace complete HTML reports with revision checks on replacement. Accept review requests for either format, including files written directly to disk.
-- [ ] Test stale reads, ambiguous headings, path traversal, symlink escapes and interrupted writes.
+- [x] Ship a standalone local MCP server over stdio with per-library access. Start with no libraries shared. Allow explicit read-only or read/write grants.
+- [x] Start with search, outlines, section reads and backlinks. Return a revision with each read.
+- [x] Add opt-in creation and section updates with previewable diffs, revision checks and atomic file replacement.
+- [x] Allow agents to create or replace complete HTML reports with revision checks on replacement. Accept review requests for either format, including files written directly to disk.
+- [x] Test stale reads, ambiguous headings, path traversal, symlink escapes and interrupted writes.
 
 **Ready when** an agent cannot discover a private library through search, backlinks or direct paths. In a shared library, an agent can find and revise one section while Neon Ink is closed. A stale update returns a conflict and preserves the newer file. The reader shows the change on the next open. An agent can also submit a standalone HTML report for review, and updating it makes the new revision pending again.
+
+**Verified locally** with a warnings-as-errors build, the full Swift suite including the reader corpus, MCP client interoperability checks and release-script tests. The [closed-app tests](Tests/NeonInkAppTests/MCPClosedAppJourneyTests.swift) run the server as a separate process and verify the inbox and reader state after relaunch. See the [MCP setup guide](docs/mcp.md) to try it.
 
 ## 4. Write, annotate and review revisions
 
