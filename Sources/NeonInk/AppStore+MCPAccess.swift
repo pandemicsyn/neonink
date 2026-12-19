@@ -109,6 +109,23 @@ public extension AppStore {
         mcpAccessLevelsByLibrary = diagnostics.statusByLibraryID.mapValues(\.effectiveLevel)
         mcpAccessStoreError = diagnostics.error
         mcpAccessStoreErrorMessage = diagnostics.error?.localizedDescription
+        publishSharedCatalogIfChanged(libraries)
+    }
+
+    /// A private library change or a reading position save must never produce
+    /// an observable event on the shared catalog subscription.
+    internal func publishSharedCatalogIfChanged(_ records: [LibraryRecord]) {
+        let visible = records.compactMap { library -> MCPSharedLibrarySummary? in
+            guard let level = MCPWireAccessLevel(rawValue: mcpAccessLevel(for: library.id).wireValue) else {
+                return nil
+            }
+            return MCPSharedLibrarySummary(
+                libraryID: library.id, displayName: library.displayName, accessLevel: level
+            )
+        }
+        guard visible != lastSharedCatalog else { return }
+        lastSharedCatalog = visible
+        agentServer.librariesChanged()
     }
 }
 

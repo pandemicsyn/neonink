@@ -100,6 +100,9 @@ public final class AppStore {
 
     // MARK: - M3 MCP Access & Library Sharing UI State
 
+    @ObservationIgnored lazy var agentServer = AgentServerModel(store: self)
+    @ObservationIgnored var lastSharedCatalog: [MCPSharedLibrarySummary] = []
+
     public var mcpAccessLevelsByLibrary: [UUID: MCPAccessLevel] = [:]
     public var mcpGrantStatusesByLibrary: [UUID: MCPGrantStatus] = [:]
     public var mcpAccessStoreError: MCPAccessError?
@@ -800,6 +803,7 @@ public final class AppStore {
             libraryBaselines: libraryBaselines
         )
         try persistence.save(snapshot)
+        publishSharedCatalogIfChanged(libraries)
     }
 
     func persistCurrentState() throws {
