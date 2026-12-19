@@ -522,10 +522,12 @@ struct ReaderContainerView: View {
                 .foregroundStyle(colors.accent.swiftUIColor)
                 .accessibilityHidden(true)
 
-            Text(message)
+            Text(comparison.detectedWhileOpen ? "Updated on disk" : "Changed since last read")
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(colors.text.swiftUIColor)
-                .fixedSize(horizontal: false, vertical: true)
+                .lineLimit(1)
+                .help(message)
+                .accessibilityLabel(message)
 
             Spacer(minLength: 8)
 
@@ -612,6 +614,7 @@ struct ReaderContainerView: View {
                 .help("Dismiss changes banner")
                 .accessibilityLabel("Dismiss changes banner")
             }
+            .fixedSize()
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)

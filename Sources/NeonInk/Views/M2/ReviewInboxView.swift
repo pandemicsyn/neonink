@@ -194,28 +194,10 @@ public struct ReviewInboxView: View {
                         .foregroundStyle(colors.accent.swiftUIColor)
                         .accessibilityHidden(true)
 
-                    Text("Review Inbox")
+                    Text("Review Inbox").lineLimit(1)
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(colors.text.swiftUIColor)
                         .accessibilityAddTraits(.isHeader)
-
-                    if counts.needsReview > 0 {
-                        Text("\(counts.needsReview) to review")
-                            .font(.system(size: 10, weight: .semibold, design: .rounded))
-                            .foregroundStyle(colors.accent.swiftUIColor)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(
-                                Capsule()
-                                    .fill(colors.accent.swiftUIColor.opacity(0.14))
-                            )
-                            .overlay(
-                                Capsule()
-                                    .stroke(colors.accent.swiftUIColor.opacity(0.35), lineWidth: 1)
-                            )
-                            .fixedSize()
-                            .accessibilityLabel("\(counts.needsReview) revisions need review")
-                    }
                 }
 
                 Spacer(minLength: 4)
@@ -227,18 +209,17 @@ public struct ReviewInboxView: View {
                 }
 
                 if let onMarkEntriesReviewed, let bulkAction = scopedBulkReviewAction {
-                    Button {
-                        onMarkEntriesReviewed(bulkAction.targets)
+                    Menu {
+                        Button(bulkAction.buttonTitle) { onMarkEntriesReviewed(bulkAction.targets) }
+                            .accessibilityLabel(bulkAction.accessibilityLabel)
                     } label: {
-                        M2SecondaryButtonLabel(
-                            bulkAction.buttonTitle,
-                            systemImage: "checkmark.circle",
-                            colors: colors
-                        )
+                        Image(systemName: "ellipsis.circle")
                     }
-                    .buttonStyle(.plain)
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
                     .help(bulkAction.helpText)
-                    .accessibilityLabel(bulkAction.accessibilityLabel)
+                    .accessibilityLabel("Inbox actions")
                 }
 
                 if let onRefresh {
@@ -280,98 +261,32 @@ public struct ReviewInboxView: View {
     }
 
     private func filterBar(counts: ReviewInboxPresentationCounts) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                M2ScopePillButton(
-                    title: ReviewInboxPresentationFilter.needsReview.displayName,
-                    count: counts.needsReview,
-                    isSelected: filter == .needsReview,
-                    colors: colors,
-                    accessibilityPrefix: "Inbox filter"
-                ) {
-                    filter = .needsReview
-                }
-
-                M2ScopePillButton(
-                    title: ReviewInboxPresentationFilter.unread.displayName,
-                    count: counts.unread,
-                    isSelected: filter == .unread,
-                    colors: colors,
-                    accessibilityPrefix: "Inbox filter"
-                ) {
-                    filter = .unread
-                }
-
-                M2ScopePillButton(
-                    title: ReviewInboxPresentationFilter.readPending.displayName,
-                    count: counts.readNeedsReview,
-                    isSelected: filter == .readPending,
-                    colors: colors,
-                    accessibilityPrefix: "Inbox filter"
-                ) {
-                    filter = .readPending
-                }
-
-                M2ScopePillButton(
-                    title: ReviewInboxPresentationFilter.reviewed.displayName,
-                    count: counts.reviewed,
-                    isSelected: filter == .reviewed,
-                    colors: colors,
-                    accessibilityPrefix: "Inbox filter"
-                ) {
-                    filter = .reviewed
-                }
-
-                M2ScopePillButton(
-                    title: ReviewInboxPresentationFilter.all.displayName,
-                    count: counts.total,
-                    isSelected: filter == .all,
-                    colors: colors,
-                    accessibilityPrefix: "Inbox filter"
-                ) {
-                    filter = .all
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
+        Picker("Inbox filter", selection: $filter) {
+            Text("Needs Review (\(counts.needsReview))").tag(ReviewInboxPresentationFilter.needsReview)
+            Text("Unread (\(counts.unread))").tag(ReviewInboxPresentationFilter.unread)
+            Text("Read Pending (\(counts.readNeedsReview))").tag(ReviewInboxPresentationFilter.readPending)
+            Text("Reviewed (\(counts.reviewed))").tag(ReviewInboxPresentationFilter.reviewed)
+            Text("All (\(counts.total))").tag(ReviewInboxPresentationFilter.all)
         }
+        .labelsHidden()
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
         .background(colors.sidebarBackground.swiftUIColor)
     }
 
     private func libraryScopeBar(scopeBinding: Binding<FullTextSearchScope>) -> some View {
-        let allPending = ReviewInboxPresentation.counts(for: entries).needsReview
-        return ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                M2ScopePillButton(
-                    title: "All Libraries",
-                    count: allPending > 0 ? allPending : nil,
-                    isSelected: effectiveScope == .allLibraries,
-                    colors: colors,
-                    accessibilityPrefix: "Inbox library"
-                ) {
-                    scopeBinding.wrappedValue = .allLibraries
-                }
-
-                ForEach(libraries) { library in
-                    let libCounts = ReviewInboxPresentation.counts(for: entries, scopeLibraryID: library.id)
-                    M2ScopePillButton(
-                        title: library.displayName,
-                        count: libCounts.needsReview > 0 ? libCounts.needsReview : nil,
-                        isSelected: effectiveScope == .library(library.id),
-                        colors: colors,
-                        accessibilityPrefix: "Inbox library"
-                    ) {
-                        scopeBinding.wrappedValue = .library(library.id)
-                    }
-                    .accessibilityLabel(
-                        "Inbox library: \(library.displayName), \(libCounts.needsReview) pending review, \(libCounts.unreadNeedsReview) unread, \(libCounts.readNeedsReview) read pending"
-                    )
-                }
+        Picker("Inbox library", selection: scopeBinding) {
+            Text("All Libraries").tag(FullTextSearchScope.allLibraries)
+            ForEach(libraries) { library in
+                Text(library.displayName).tag(FullTextSearchScope.library(library.id))
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
         }
-        .background(colors.sidebarBackground.swiftUIColor.opacity(0.85))
+        .labelsHidden()
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(colors.sidebarBackground.swiftUIColor)
     }
 
     private func errorBanner(message: String) -> some View {
@@ -616,11 +531,6 @@ public struct ReviewInboxView: View {
             M2KeyHint(key: "↑↓", label: "Navigate", colors: colors)
             M2KeyHint(key: "⏎", label: "Open", colors: colors)
             Spacer(minLength: 4)
-            Text("Opening marks read · Mark Reviewed clears inbox (not approval)")
-                .font(.system(size: 10.5))
-                .foregroundStyle(colors.mutedText.swiftUIColor)
-                .lineLimit(1)
-                .truncationMode(.tail)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
@@ -760,18 +670,10 @@ private struct ReviewInboxRow: View {
             // Independent read + review state badges and explicit action
             HStack(spacing: 6) {
                 readStateBadge
-                reviewStateBadge
-
-                if let timestamp = displayTimestamp {
-                    Text(timestamp, style: .relative)
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(colors.mutedText.swiftUIColor)
-                        .lineLimit(1)
-                }
 
                 Spacer(minLength: 4)
 
-                explicitActionButton
+                explicitActionButton.fixedSize()
             }
             .padding(.leading, 29)
         }
@@ -890,25 +792,6 @@ private struct ReviewInboxRow: View {
             .accessibilityHidden(true)
     }
 
-    private var reviewStateBadge: some View {
-        let needsReview = entry.needsReview
-        let label: String = {
-            if needsReview {
-                if entry.revisionState.hasUpdatedSinceLastReview {
-                    return "Needs review · New rev"
-                }
-                return "Needs review"
-            }
-            return "Reviewed"
-        }()
-
-        return Text(label)
-            .font(.system(size: 10, weight: needsReview ? .medium : .regular))
-            .foregroundStyle(needsReview ? colors.text.swiftUIColor.opacity(0.86) : colors.mutedText.swiftUIColor)
-            .lineLimit(1)
-            .accessibilityHidden(true)
-    }
-
     @ViewBuilder
     private var explicitActionButton: some View {
         switch entry.reviewState {
@@ -972,13 +855,6 @@ private struct ReviewInboxRow: View {
             return "Renamed from \(previousPath)"
         }
         return nil
-    }
-
-    private var displayTimestamp: Date? {
-        switch entry.reviewState {
-        case .needsReview: return entry.detectedAt
-        case .reviewed: return entry.reviewedAt ?? entry.detectedAt
-        }
     }
 
     private var rowBackground: Color {

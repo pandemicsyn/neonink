@@ -97,6 +97,8 @@ struct SelectableReaderView: NSViewRepresentable {
         textView.usesFindBar = false
         textView.isAutomaticLinkDetectionEnabled = false
         textView.isHorizontallyResizable = false
+        textView.minSize = .zero
+        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         textView.isVerticallyResizable = true
         textView.autoresizingMask = [.width]
         textView.drawsBackground = true
@@ -177,6 +179,9 @@ struct SelectableReaderView: NSViewRepresentable {
                 layoutManager.blockquoteRanges = []
                 textView.textStorage?.setAttributedString(NSAttributedString())
             }
+            // For ordinary notes, lay out a continuous document so outline jumps
+            // aren't clamped to the first laid-out viewport. Keep large files lazy.
+            layoutManager.allowsNonContiguousLayout = (textView.textStorage?.length ?? 0) > 131_072
             textView.needsDisplay = true
         }
 
@@ -338,6 +343,7 @@ struct SelectableReaderView: NSViewRepresentable {
 
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
                     self?.isApplyingProgrammaticUpdate = false
+                    self?.reportVisibleReadingPosition()
                 }
             }
         }

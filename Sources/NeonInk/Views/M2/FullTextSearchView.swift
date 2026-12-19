@@ -247,32 +247,14 @@ public struct FullTextSearchView: View {
 
     private func scopeBar(resultCount: Int) -> some View {
         HStack(spacing: 8) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    M2ScopePillButton(
-                        title: "All Libraries",
-                        isSelected: effectiveScope == .allLibraries,
-                        colors: colors,
-                        accessibilityPrefix: "Search scope"
-                    ) {
-                        scope = .allLibraries
-                    }
-
-                    ForEach(libraries) { library in
-                        let isSelected = (effectiveScope == .library(library.id))
-                        let pillTitle = library.isOffline ? "\(library.displayName) (Offline)" : library.displayName
-
-                        M2ScopePillButton(
-                            title: pillTitle,
-                            isSelected: isSelected,
-                            colors: colors,
-                            accessibilityPrefix: "Search scope"
-                        ) {
-                            scope = .library(library.id)
-                        }
-                    }
+            Picker("Search scope", selection: $scope) {
+                Text("All Libraries").tag(FullTextSearchScope.allLibraries)
+                ForEach(libraries) { library in
+                    Text(library.isOffline ? "\(library.displayName) (Offline)" : library.displayName)
+                        .tag(FullTextSearchScope.library(library.id))
                 }
             }
+            .labelsHidden()
 
             Spacer(minLength: 4)
 

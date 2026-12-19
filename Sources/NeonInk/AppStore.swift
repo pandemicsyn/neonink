@@ -318,10 +318,10 @@ public final class AppStore {
 
         if let currentDocumentID,
            library(for: currentDocumentID.libraryID) != nil {
-            openDocument(currentDocumentID, recordHistory: false)
+            openDocument(currentDocumentID, recordHistory: false, userInitiated: false)
         } else if let libID = selectedSidebar.libraryID,
                   let lastDoc = library(for: libID)?.lastDocumentID {
-            openDocument(lastDoc, recordHistory: false)
+            openDocument(lastDoc, recordHistory: false, userInitiated: false)
         }
     }
 
@@ -360,6 +360,8 @@ public final class AppStore {
             )
 
         case .coldStart(let snapshot, let reconciliation):
+            // The SQLite cache may have been deleted while the durable baseline survived.
+            pendingFullSearchResyncLibraryIDs.insert(snapshot.libraryID)
             await applySuccessfulSnapshot(
                 snapshot,
                 reconciliation: reconciliation,
@@ -504,11 +506,13 @@ public final class AppStore {
         }
 
         // Synchronize the disposable SQLite FTS5 search & backlinks index off the main thread.
+        // The review-store await above can interleave with removal or reordering.
+        guard let currentLibrary = library(for: libraryID) else { return }
         let forceFullSync = isInitialBaseline
             || reconciliation == nil
             || pendingFullSearchResyncLibraryIDs.remove(libraryID) != nil
         scheduleSearchSync(
-            for: libraries[libIndex],
+            for: currentLibrary,
             reconciliation: reconciliation,
             forceFullSync: forceFullSync
         )
@@ -1228,7 +1232,7 @@ public final class AppStore {
                let current = self.currentDocumentID,
                current.libraryID == id,
                self.loadedDocument == nil {
-                self.openDocument(current, recordHistory: false)
+                self.openDocument(current, recordHistory: false, userInitiated: false)
             }
         }
     }
@@ -1325,7 +1329,7 @@ public final class AppStore {
                openRestoredDocumentIfCurrent,
                let current = self.currentDocumentID,
                current.libraryID == id {
-                self.openDocument(current, recordHistory: false)
+                self.openDocument(current, recordHistory: false, userInitiated: false)
             }
         }
     }
@@ -1405,7 +1409,8 @@ public final class AppStore {
         recordHistory: Bool = true,
         targetAnchor: ReadingAnchor? = nil,
         targetSlug: String? = nil,
-        keepMiddlePane: Bool = false
+        keepMiddlePane: Bool = false,
+        userInitiated: Bool = true
     ) {
         guard let libIndex = libraries.firstIndex(where: { $0.id == docID.libraryID }) else { return }
 
@@ -1531,7 +1536,7 @@ public final class AppStore {
                     documentID: docID,
                     revision: loadedRevision,
                     sourceText: loaded.isTruncatedExcerpt ? nil : loaded.sourceText,
-                    shouldMarkReadOnSuccess: true
+                    shouldMarkReadOnSuccess: userInitiated
                 )
 
                 if loaded.canRenderRichMarkdown, let ast = loaded.parsedDocument {
@@ -1550,7 +1555,7 @@ public final class AppStore {
                         self.recomputeFindMatches()
                     }
                     // For source mode (forced fallback or non-HTML), viewing succeeded immediately.
-                    // For isolated HTML preview, defer marking read until `IsolatedHTMLPreviewView` reports `.loaded`.
+                    // For isolated HTML preview, defer marking read until the matching navigation finishes.
                     if !self.presentationMode.isIsolatedHTML {
                         self.completeSuccessfulUserViewIfPending(for: docID, token: loadToken)
                     }
