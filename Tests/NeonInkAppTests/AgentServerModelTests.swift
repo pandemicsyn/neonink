@@ -52,6 +52,25 @@ final class AgentServerModelTests: XCTestCase {
         var isRunning: Bool { port.withLock { $0 != nil } }
     }
 
+    /// Exercise the production listener without claiming any configured port.
+    private actor LocalEndpoint: AgentEndpoint {
+        let service: MCPHTTPService
+        private(set) var boundPort: Int?
+
+        init(_ service: MCPHTTPService) {
+            self.service = service
+        }
+
+        func start(port: Int) async throws -> Int {
+            let actual = try await service.start(port: 0)
+            boundPort = actual
+            return actual
+        }
+
+        func stop() async { await service.stop() }
+        func notifyLibrariesChanged() async { await service.notifyLibrariesChanged() }
+    }
+
     private func fixture() throws -> (AppStore, UserDefaults, MemoryTokens) {
         let id = "NeonInkTests-\(UUID().uuidString)"
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(id, isDirectory: true)
@@ -183,5 +202,76 @@ final class AgentServerModelTests: XCTestCase {
         XCTAssertEqual(model.recentClients, ["Test"])
         model.clearActivity()
         XCTAssertTrue(model.recentClients.isEmpty)
+    }
+
+    func testChangingSharingPushesAnUpdateAndPausingDisconnectsTheStream() async throws {
+        let (store, defaults, tokens) = try fixture()
+        let directory = store.persistence.fileURL.deletingLastPathComponent().appendingPathComponent("Notes")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let library = try XCTUnwrap(store.addLibrary(url: directory))
+
+        var endpoint: LocalEndpoint?
+        let model = AgentServerModel(store: store, defaults: defaults, tokens: tokens) { handler, token, observer in
+            let local = LocalEndpoint(MCPHTTPService(handler: handler, token: token, onEvent: observer))
+            endpoint = local
+            return local
+        }
+        store.agentServer = model
+        await model.setEnabled(true)
+        let boundPort = await endpoint?.boundPort
+        let port = try XCTUnwrap(boundPort)
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/mcp"))
+        let token = try XCTUnwrap(tokens.load())
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.allHTTPHeaderFields = [
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+            "Mcp-Method": "subscriptions/listen",
+            "MCP-Protocol-Version": "2026-07-28",
+            "Authorization": "Bearer \(token)"
+        ]
+        request.httpBody = Data("""
+        {"jsonrpc":"2.0","id":"live","method":"subscriptions/listen","params":{
+          "_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}},
+          "notifications":{"resourceSubscriptions":["neonink://libraries"]}}}
+        """.utf8)
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 5
+        configuration.timeoutIntervalForResource = 10
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let (stream, response) = try await session.bytes(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        XCTAssertEqual(response.mimeType, "text/event-stream")
+        var methods: [String] = []
+        do {
+            for try await line in stream.lines where line.hasPrefix("data:") {
+                let message = try JSONSerialization.jsonObject(with: Data(line.dropFirst(5).utf8))
+                let event = try XCTUnwrap(message as? [String: Any])
+                let method = try XCTUnwrap(event["method"] as? String)
+                let params = try XCTUnwrap(event["params"] as? [String: Any])
+                let meta = try XCTUnwrap(params["_meta"] as? [String: Any])
+                XCTAssertEqual(meta["io.modelcontextprotocol/subscriptionId"] as? String, "live")
+                methods.append(method)
+                switch method {
+                case "notifications/subscriptions/acknowledged":
+                    XCTAssertTrue(store.setMCPAccessLevel(.readOnly, for: library.id))
+                case "notifications/resources/updated":
+                    XCTAssertEqual(params["uri"] as? String, "neonink://libraries")
+                    XCTAssertFalse(line.contains(directory.path))
+                    XCTAssertFalse(line.contains(library.displayName))
+                    XCTAssertEqual(model.activeSubscriptions, 1)
+                    await model.setPaused(true)
+                default:
+                    return XCTFail("Unexpected subscription message")
+                }
+            }
+        } catch let error as URLError where error.code == .networkConnectionLost && model.isPaused {
+            // Stopping the listener may close the socket before the last chunk.
+        }
+        XCTAssertEqual(methods, ["notifications/subscriptions/acknowledged", "notifications/resources/updated"])
+        XCTAssertFalse(model.isRunning)
+        XCTAssertEqual(model.activeSubscriptions, 0)
     }
 }
