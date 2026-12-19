@@ -362,13 +362,30 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
     public func requestReview(_ request: MCPRequestReviewRequest) async throws -> MCPRequestReviewResponse {
         try execute(libraryIDForConflictCheck: request.libraryID, requireWriteForConflictCheck: true) {
             let library = try accessStore.authorize(libraryID: request.libraryID, write: true)
-            let rawBytes = try MCPReadService.read(library: library, path: request.path)
-            let currentRevision = DocumentRevisionHasher.sha256Hex(data: rawBytes)
+            let rawDocument = try MCPReadService.readRaw(
+                library: library,
+                path: request.path
+            )
+            let canonicalPath = rawDocument.path
+            let currentRevision = rawDocument.revision
 
             // Re-authorize immediately before checking conflict or submitting to the durable queue.
             let verifiedLibrary = try accessStore.authorize(libraryID: request.libraryID, write: true)
             guard verifiedLibrary.rootPath == library.rootPath else {
                 throw MCPAccessError.accessDenied
+            }
+
+            if verifiedLibrary.exclusions != library.exclusions {
+                let pinnedRoot = try MCPFileAccess.openPinnedRoot(for: verifiedLibrary)
+                defer { pinnedRoot.close() }
+                if MCPFileAccess.isPathExcluded(
+                    relativePath: canonicalPath,
+                    exclusions: verifiedLibrary.exclusions,
+                    isCaseSensitiveVolume: pinnedRoot.isCaseSensitiveVolume,
+                    isDirectory: false
+                ) {
+                    throw MCPReadError.excludedPath(path: canonicalPath)
+                }
             }
 
             guard currentRevision == request.expectedRevision else {
@@ -381,19 +398,14 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
 
             let created = try reviewQueue.submit(
                 library: verifiedLibrary,
-                path: request.path,
+                path: canonicalPath,
                 revision: currentRevision
             )
 
-            let ext = (request.path as NSString).pathExtension
-            guard let format = DocumentFormat.from(fileExtension: ext) else {
-                throw MCPReviewQueueError.unsupportedDocumentFormat
-            }
-
             return MCPRequestReviewResponse(
                 libraryID: verifiedLibrary.id,
-                path: request.path,
-                format: format,
+                path: canonicalPath,
+                format: rawDocument.format,
                 revision: currentRevision,
                 created: created,
                 status: "pending"

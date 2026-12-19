@@ -34,7 +34,8 @@ public struct MCPReviewRequest: Codable, Equatable, Hashable, Identifiable, Send
 
     /// Deterministic deduplication identifier bound to `(libraryID, path, revision)`.
     public static func makeRequestID(libraryID: UUID, path: String, revision: String) -> String {
-        let payload = "\(libraryID.uuidString.lowercased())\0\(path)\0\(revision)"
+        let normalizedPath = path.precomposedStringWithCanonicalMapping
+        let payload = "\(libraryID.uuidString.lowercased())\0\(normalizedPath)\0\(revision)"
         return DocumentRevisionHasher.sha256Hex(data: Data(payload.utf8))
     }
 

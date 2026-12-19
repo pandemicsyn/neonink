@@ -132,7 +132,8 @@ enum MCPWritePathGuard {
         exclusions: [String],
         caseInsensitive: Bool = false
     ) throws {
-        if components.contains(where: { $0.hasPrefix(".") }) {
+        if components.contains(where: { $0.hasPrefix(".") })
+            || MCPFileAccess.hasPackageAncestorComponent(components, includeLeaf: false) {
             throw MCPWriteError.excludedPath(path: relativePath)
         }
 
@@ -310,6 +311,17 @@ enum MCPWritePathGuard {
                     cleanupOnFailure()
                     throw MCPWriteError.invalidFileType(path: target.relativePath)
                 }
+                guard let nextRealPath = MCPFileAccess.realPathForFD(nextFD) else {
+                    let err = errno
+                    _ = Darwin.close(nextFD)
+                    cleanupOnFailure()
+                    throw MCPWriteError.ioFailure(operation: "fcntl(F_GETPATH)", errno: err)
+                }
+                if MCPFileAccess.isPackageDirectory(atRealPath: nextRealPath) {
+                    _ = Darwin.close(nextFD)
+                    cleanupOnFailure()
+                    throw MCPWriteError.excludedPath(path: target.relativePath)
+                }
                 if ownsCurrentFD {
                     _ = Darwin.close(currentFD)
                 }
@@ -394,6 +406,18 @@ enum MCPWritePathGuard {
                             createdIdentity: createdIdentity
                         )
                     )
+                }
+
+                guard let createdRealPath = MCPFileAccess.realPathForFD(openedCreatedFD) else {
+                    let err = errno
+                    _ = Darwin.close(openedCreatedFD)
+                    cleanupOnFailure()
+                    throw MCPWriteError.ioFailure(operation: "fcntl(F_GETPATH)", errno: err)
+                }
+                if MCPFileAccess.isPackageDirectory(atRealPath: createdRealPath) {
+                    _ = Darwin.close(openedCreatedFD)
+                    cleanupOnFailure()
+                    throw MCPWriteError.excludedPath(path: target.relativePath)
                 }
 
                 if ownsCurrentFD {

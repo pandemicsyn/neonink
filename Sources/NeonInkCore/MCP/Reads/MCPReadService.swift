@@ -32,14 +32,23 @@ public enum MCPReadService {
 
     // MARK: - Raw & Full Document Reads
 
-    /// Reads raw bytes together with computed lowercase SHA-256 revision and format from one
-    /// pinned file descriptor read.
+    /// Reads raw bytes together with computed lowercase SHA-256 revision, canonical on-disk
+    /// relative path, and format from one pinned file descriptor read.
     public static func readRaw(
         library: LibraryRecord,
         path: String,
         maxBytes: Int = defaultMaxFileBytes
     ) throws -> MCPRawDocument {
         try MCPFileAccess.readRaw(library: library, path: path, maxBytes: maxBytes)
+    }
+
+    /// Resolves the canonical on-disk relative path (exact on-disk casing and NFC normalization)
+    /// for a valid, non-excluded, non-package regular Markdown or HTML document inside `library`.
+    public static func canonicalPath(
+        library: LibraryRecord,
+        path: String
+    ) throws -> String {
+        try MCPFileAccess.canonicalRelativePath(library: library, path: path)
     }
 
     /// Reads a UTF-8 Markdown or HTML document along with its live SHA-256 revision.
@@ -58,11 +67,11 @@ public enum MCPReadService {
             )
         }
         guard let content = String(data: raw.data, encoding: .utf8) else {
-            throw MCPReadError.invalidUTF8(path: path)
+            throw MCPReadError.invalidUTF8(path: raw.path)
         }
         return MCPDocumentReadResult(
             libraryID: library.id,
-            path: path,
+            path: raw.path,
             revision: raw.revision,
             format: raw.format,
             byteCount: raw.byteCount,
@@ -241,7 +250,7 @@ public enum MCPReadService {
         return try outline(
             in: raw.data,
             libraryID: library.id,
-            path: path,
+            path: raw.path,
             format: raw.format
         )
     }
@@ -313,16 +322,16 @@ public enum MCPReadService {
         let resolved = try MCPMarkdownSectionParser.resolveSection(
             in: raw.data,
             sectionID: sectionID,
-            pathForError: path
+            pathForError: raw.path
         )
         let slice = raw.data[resolved.section.byteRange]
         guard let content = String(data: slice, encoding: .utf8) else {
-            throw MCPReadError.invalidUTF8(path: path)
+            throw MCPReadError.invalidUTF8(path: raw.path)
         }
 
         return MCPSectionReadResult(
             libraryID: library.id,
-            path: path,
+            path: raw.path,
             revision: resolved.revision,
             section: resolved.section,
             content: content
@@ -460,16 +469,18 @@ public enum MCPReadService {
             maxBytes: maxFileBytes
         )
 
+        let canonicalTargetPath = targetRaw.path
+
         let discoveredFiles = try MCPFileAccess.discoverDocuments(
             under: pinnedRoot,
             exclusions: library.exclusions
         )
         var validPaths = Set<String>(discoveredFiles.map(\.relativePath))
-        validPaths.insert(path)
+        validPaths.insert(canonicalTargetPath)
 
         var entries: [MCPBacklinkEntry] = []
 
-        for file in discoveredFiles where file.relativePath != path {
+        for file in discoveredFiles where file.relativePath != canonicalTargetPath {
             let sourceComponents = file.relativePath
                 .split(separator: "/", omittingEmptySubsequences: false)
                 .map(String.init)
@@ -521,7 +532,7 @@ public enum MCPReadService {
                 ) else {
                     continue
                 }
-                guard resolved.targetPath == path else { continue }
+                guard resolved.targetPath == canonicalTargetPath else { continue }
 
                 let dedupeKey = "\(link.line)|\(link.rawHref)"
                 if seenRefKeys.insert(dedupeKey).inserted {
@@ -559,7 +570,7 @@ public enum MCPReadService {
 
         return MCPBacklinksResult(
             libraryID: library.id,
-            path: path,
+            path: canonicalTargetPath,
             revision: targetRaw.revision,
             backlinks: returned,
             totalCount: totalCount,

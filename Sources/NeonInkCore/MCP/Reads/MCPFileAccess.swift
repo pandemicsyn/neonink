@@ -1,5 +1,8 @@
 import Darwin
 import Foundation
+#if canImport(UniformTypeIdentifiers)
+    import UniformTypeIdentifiers
+#endif
 
 /// Pinned, symlink-proof, exclusion-enforcing file access and directory enumeration for MCP reads.
 /// Never reads app state or caches, and never exposes host filesystem paths in errors.
@@ -47,7 +50,8 @@ enum MCPFileAccess {
     ) throws -> (components: [String], format: DocumentFormat) {
         let components = try validateRelativeComponents(path, allowTrailingSlash: false)
 
-        if LibraryFileSystem.isPathExcluded(relativePath: path, exclusions: exclusions) {
+        if LibraryFileSystem.isPathExcluded(relativePath: path, exclusions: exclusions)
+            || hasPackageAncestorComponent(components, includeLeaf: false) {
             throw MCPReadError.excludedPath(path: path)
         }
 
@@ -282,7 +286,104 @@ enum MCPFileAccess {
         return values?.volumeSupportsCaseSensitiveNames ?? false
     }
 
+    // MARK: - Package Descendant Policy
+
+    /// Returns `true` when `component` uses a macOS package directory extension (such as `.bundle`,
+    /// `.app`, `.rtfd`, `.xcodeproj`, `.xcworkspace`, `.pages`), matching `FileManager`'s
+    /// `.skipsPackageDescendants` behavior even before the directory exists on disk.
+    static func isPackageDirectoryName(_ component: String) -> Bool {
+        let ext = (component as NSString).pathExtension
+        guard !ext.isEmpty else { return false }
+        #if canImport(UniformTypeIdentifiers)
+            if let type = UTType(filenameExtension: ext, conformingTo: .package), !type.isDynamic {
+                return true
+            }
+        #endif
+        return false
+    }
+
+    static func hasPackageAncestorComponent(_ components: [String], includeLeaf: Bool = false) -> Bool {
+        let dirs = includeLeaf ? components[...] : components.dropLast()
+        return dirs.contains(where: isPackageDirectoryName)
+    }
+
+    /// Returns `true` when the directory at `path` is treated as a macOS package by `FileManager`
+    /// (either via a registered package UTI extension or the Finder bundle bit `isPackageKey`).
+    static func isPackageDirectory(atRealPath path: String) -> Bool {
+        let url = URL(fileURLWithPath: path, isDirectory: true)
+        if let values = try? url.resourceValues(forKeys: [.isPackageKey]),
+           values.isPackage == true {
+            return true
+        }
+        return isPackageDirectoryName(url.lastPathComponent)
+    }
+
+    static func hasPackageAncestorOnDisk(
+        realRelativePath: String,
+        pinnedRootRealPath: String,
+        includeLeaf: Bool = false
+    ) -> Bool {
+        let components = realRelativePath.split(separator: "/").map(String.init)
+        let dirs = includeLeaf ? components[...] : components.dropLast()
+        guard !dirs.isEmpty else { return false }
+
+        let baseRoot = pinnedRootRealPath == "/"
+            ? ""
+            : (pinnedRootRealPath.hasSuffix("/") ? String(pinnedRootRealPath.dropLast()) : pinnedRootRealPath)
+
+        var currentPath = baseRoot
+        for component in dirs {
+            if isPackageDirectoryName(component) {
+                return true
+            }
+            currentPath = "\(currentPath)/\(component)"
+            if isPackageDirectory(atRealPath: currentPath) {
+                return true
+            }
+        }
+        return false
+    }
+
     // MARK: - Safe File Reads & Hashing
+
+    /// Resolves the canonical, kernel-verified on-disk relative path (exact on-disk casing and
+    /// NFC normalization) for an existing, non-excluded, non-package regular Markdown or HTML file.
+    static func canonicalRelativePath(
+        library: LibraryRecord,
+        path: String,
+        hooks: TestHooks = TestHooks()
+    ) throws -> String {
+        let (components, _) = try validateDocumentPath(path, exclusions: library.exclusions)
+        let pinnedRoot = try openPinnedRoot(for: library, hooks: hooks)
+        defer { pinnedRoot.close() }
+
+        if isPathExcluded(
+            relativePath: path,
+            exclusions: library.exclusions,
+            isCaseSensitiveVolume: pinnedRoot.isCaseSensitiveVolume,
+            isDirectory: false
+        ) {
+            throw MCPReadError.excludedPath(path: path)
+        }
+
+        let opened = try openRegularFile(
+            components: components,
+            relativePath: path,
+            underRootFD: pinnedRoot.fd,
+            hooks: hooks
+        )
+        defer { _ = Darwin.close(opened.fd) }
+
+        hooks.afterOpenFile?(path)
+
+        return try verifyOpenedFileWithinRoot(
+            fd: opened.fd,
+            requestedPath: path,
+            pinnedRoot: pinnedRoot,
+            exclusions: library.exclusions,
+            hooks: hooks
+        )
+    }
 
     static func readRaw(
         library: LibraryRecord,
@@ -319,22 +420,23 @@ enum MCPFileAccess {
             exclusions: library.exclusions,
             isCaseSensitiveVolume: pinnedRoot.isCaseSensitiveVolume,
             isDirectory: false
-        ) {
+        ) || hasPackageAncestorComponent(components, includeLeaf: false) {
             throw MCPReadError.excludedPath(path: path)
         }
 
         let opened = try openRegularFile(
             components: components,
             relativePath: path,
-            underRootFD: pinnedRoot.fd
+            underRootFD: pinnedRoot.fd,
+            hooks: hooks
         )
         defer { _ = Darwin.close(opened.fd) }
 
         hooks.afterOpenFile?(path)
 
         // Fail closed before reading if the root moved, F_GETPATH fails, the descriptor escaped
-        // the root, or its real path is excluded / aliased / unsupported.
-        try verifyOpenedFileWithinRoot(
+        // the root, or its real path is excluded / inside a package / aliased / unsupported.
+        _ = try verifyOpenedFileWithinRoot(
             fd: opened.fd,
             requestedPath: path,
             pinnedRoot: pinnedRoot,
@@ -353,7 +455,7 @@ enum MCPFileAccess {
         let data = try readAllBytes(from: opened.fd, path: path, maxBytes: maxBytes)
 
         // Re-verify descriptor containment after reading before returning bytes.
-        try verifyOpenedFileWithinRoot(
+        let canonicalPath = try verifyOpenedFileWithinRoot(
             fd: opened.fd,
             requestedPath: path,
             pinnedRoot: pinnedRoot,
@@ -365,7 +467,7 @@ enum MCPFileAccess {
 
         return MCPRawDocument(
             libraryID: library.id,
-            path: path,
+            path: canonicalPath,
             revision: revision,
             format: format,
             data: data,
@@ -392,13 +494,14 @@ enum MCPFileAccess {
         let opened = try openRegularFile(
             components: components,
             relativePath: path,
-            underRootFD: pinnedRoot.fd
+            underRootFD: pinnedRoot.fd,
+            hooks: hooks
         )
         defer { _ = Darwin.close(opened.fd) }
 
         hooks.afterOpenFile?(path)
 
-        try verifyOpenedFileWithinRoot(
+        _ = try verifyOpenedFileWithinRoot(
             fd: opened.fd,
             requestedPath: path,
             pinnedRoot: pinnedRoot,
@@ -413,7 +516,7 @@ enum MCPFileAccess {
             throw MCPReadError.unreadableDocument(path: path)
         }
 
-        try verifyOpenedFileWithinRoot(
+        _ = try verifyOpenedFileWithinRoot(
             fd: opened.fd,
             requestedPath: path,
             pinnedRoot: pinnedRoot,
@@ -442,7 +545,7 @@ enum MCPFileAccess {
         pinnedRoot: PinnedRoot,
         exclusions: [String],
         hooks: TestHooks
-    ) throws {
+    ) throws -> String {
         try verifyPinnedRootUnchanged(pinnedRoot, hooks: hooks)
 
         guard let realFilePath = resolveRealPath(forFD: fd, hooks: hooks) else {
@@ -462,6 +565,10 @@ enum MCPFileAccess {
             exclusions: exclusions,
             isCaseSensitiveVolume: pinnedRoot.isCaseSensitiveVolume,
             isDirectory: false
+        ) || hasPackageAncestorOnDisk(
+            realRelativePath: realRelPath,
+            pinnedRootRealPath: pinnedRoot.realPath,
+            includeLeaf: false
         ) {
             throw MCPReadError.excludedPath(path: requestedPath)
         }
@@ -474,6 +581,8 @@ enum MCPFileAccess {
         guard pathsMatch(realRelPath, requestedPath, isCaseSensitive: pinnedRoot.isCaseSensitiveVolume) else {
             throw MCPReadError.unreadableDocument(path: requestedPath)
         }
+
+        return realRelPath
     }
 
     private static func verifyDirectoryDescriptorWithinRoot(
@@ -509,7 +618,12 @@ enum MCPFileAccess {
             normalizedExclusions: normalizedExclusions,
             isCaseSensitiveVolume: pinnedRoot.isCaseSensitiveVolume,
             isDirectory: true
-        ) {
+        ) || isPackageDirectory(atRealPath: realDirPath)
+            || hasPackageAncestorOnDisk(
+                realRelativePath: realRelDir,
+                pinnedRootRealPath: pinnedRoot.realPath,
+                includeLeaf: true
+            ) {
             return false
         }
 
@@ -590,7 +704,7 @@ enum MCPFileAccess {
                         normalizedExclusions: normalizedExclusions,
                         isCaseSensitiveVolume: pinnedRoot.isCaseSensitiveVolume,
                         isDirectory: true
-                    ) {
+                    ) || isPackageDirectoryName(name) {
                         continue
                     }
 
@@ -673,7 +787,7 @@ enum MCPFileAccess {
                 let mtime = modificationDate(from: st)
                 discovered.append(
                     DiscoveredFile(
-                        relativePath: relPath,
+                        relativePath: relPath.precomposedStringWithCanonicalMapping,
                         format: format,
                         fileSize: Int64(st.st_size),
                         modifiedAt: mtime
@@ -699,7 +813,8 @@ enum MCPFileAccess {
     private static func openRegularFile(
         components: [String],
         relativePath: String,
-        underRootFD rootFD: Int32
+        underRootFD rootFD: Int32,
+        hooks: TestHooks = TestHooks()
     ) throws -> OpenedFile {
         var currentDirFD = rootFD
         var ownsCurrentDirFD = false
@@ -726,6 +841,14 @@ enum MCPFileAccess {
                     throw MCPReadError.documentNotFound(path: relativePath)
                 }
                 throw MCPReadError.unreadableDocument(path: relativePath)
+            }
+            if let dirRealPath = resolveRealPath(forFD: nextDirFD, hooks: hooks),
+               isPackageDirectory(atRealPath: dirRealPath) {
+                _ = Darwin.close(nextDirFD)
+                if ownsCurrentDirFD {
+                    _ = Darwin.close(currentDirFD)
+                }
+                throw MCPReadError.excludedPath(path: relativePath)
             }
             if ownsCurrentDirFD {
                 _ = Darwin.close(currentDirFD)
@@ -852,23 +975,34 @@ enum MCPFileAccess {
         toFileRealPath file: String,
         isCaseSensitive: Bool = true
     ) -> String? {
-        let normalizedRoot = root == "/" ? "/" : (root.hasSuffix("/") ? String(root.dropLast()) : root)
-        let prefix = normalizedRoot == "/" ? "/" : normalizedRoot + "/"
-
-        if isCaseSensitive {
-            guard file.hasPrefix(prefix) else { return nil }
-            let rel = String(file.dropFirst(prefix.count))
-            return rel.isEmpty ? nil : rel
-        }
-
-        let foldedFile = file.precomposedStringWithCanonicalMapping
-        let foldedPrefix = prefix.precomposedStringWithCanonicalMapping
-        guard foldedFile.count > foldedPrefix.count else { return nil }
-        let splitIdx = foldedFile.index(foldedFile.startIndex, offsetBy: foldedPrefix.count)
-        guard foldedFile[..<splitIdx].caseInsensitiveCompare(foldedPrefix) == .orderedSame else {
+        let normRoot = root.precomposedStringWithCanonicalMapping
+        let normFile = file.precomposedStringWithCanonicalMapping
+        guard normRoot.hasPrefix("/"), normFile.hasPrefix("/") else {
             return nil
         }
-        let rel = String(foldedFile[splitIdx...])
+
+        let rootComponents = normRoot.unicodeScalars
+            .split(separator: "/", omittingEmptySubsequences: true)
+            .map { String(String.UnicodeScalarView($0)) }
+        let fileComponents = normFile.unicodeScalars
+            .split(separator: "/", omittingEmptySubsequences: true)
+            .map { String(String.UnicodeScalarView($0)) }
+
+        guard fileComponents.count > rootComponents.count else {
+            return nil
+        }
+
+        for index in 0..<rootComponents.count {
+            let rootPart = rootComponents[index]
+            let filePart = fileComponents[index]
+            if isCaseSensitive {
+                guard filePart == rootPart else { return nil }
+            } else {
+                guard filePart.caseInsensitiveCompare(rootPart) == .orderedSame else { return nil }
+            }
+        }
+
+        let rel = fileComponents.dropFirst(rootComponents.count).joined(separator: "/")
         return rel.isEmpty ? nil : rel
     }
 
