@@ -1278,6 +1278,47 @@ final class MCPHTTPRouterTests: XCTestCase {
         await router.stop()
     }
 
+    func testRequestsDuringShutdownDoNotStartNewExchanges() async throws {
+        let recorder = EventRecorder()
+        let entered = Mutex(false)
+        let cancelled = Mutex(false)
+        let gate = AsyncStream<Void>.makeStream()
+        defer { gate.continuation.finish() }
+        // Hold the factory even when its task is cancelled so stop is suspended.
+        let release = Task { for await _ in gate.stream { break } }
+        let router = MCPHTTPRouter(token: Self.validToken, onEvent: recorder.observer) {
+            await withTaskCancellationHandler {
+                entered.withLock { $0 = true }
+                await release.value
+                return await Self.makeTestServer()
+            } onCancel: {
+                cancelled.withLock { $0 = true }
+            }
+        }
+        let request = try makeDiscoverRequest(id: 40)
+        let listen = try makeListenRequest(id: 41)
+        let first = Task { await router.handle(request, port: Self.testPort) }
+        let wasStarting = await waitUntil { entered.withLock { $0 } }
+        XCTAssertTrue(wasStarting)
+        let stop = Task { await router.stop() }
+        let wasCancelled = await waitUntil { cancelled.withLock { $0 } }
+        XCTAssertTrue(wasCancelled)
+        let otherStop = Task { await router.stop() }
+        let duringStop = Task { await router.handle(listen, port: Self.testPort) }
+        let unauthorized = await router.handle(
+            try makeDiscoverRequest(id: 42, authorization: nil), port: Self.testPort
+        )
+        XCTAssertEqual(unauthorized.statusCode, 401)
+        gate.continuation.finish()
+        await stop.value
+        await otherStop.value
+        let initialResponse = await first.value
+        let lateResponse = await duringStop.value
+        XCTAssertEqual(initialResponse.statusCode, 404)
+        XCTAssertEqual(lateResponse.statusCode, 404)
+        XCTAssertTrue(recorder.subscriptionCounts().isEmpty)
+    }
+
     func testStopClosesStreamsIsIdempotentAndRejectsSubsequentAuthenticatedRequests() async throws {
         let recorder = EventRecorder()
         let router = MCPHTTPRouter(

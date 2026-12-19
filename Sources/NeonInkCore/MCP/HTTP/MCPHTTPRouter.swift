@@ -48,7 +48,8 @@ actor MCPHTTPRouter {
 
     private var statelessServer: MCP.Server?
     private var statelessStartup: Task<MCP.Server, any Error>?
-    private var isStopped = false
+    private var shutdown: Task<Void, Never>?
+    private var isStopped: Bool { shutdown != nil }
 
     private var nextSubscriptionToken: UInt64 = 0
     private var activeSubscriptions: Set<UInt64> = []
@@ -105,7 +106,7 @@ actor MCPHTTPRouter {
         }
 
         guard httpMethod == "POST" else {
-            let response = await statelessTransport.handleRequest(request)
+            let response = await dispatch(request)
             onEvent(.request(method: httpMethod, tool: nil, client: nil, status: response.statusCode))
             return response
         }
@@ -132,7 +133,7 @@ actor MCPHTTPRouter {
         }
 
         if isStopped {
-            let response = await statelessTransport.handleRequest(request)
+            let response = await dispatch(request)
             onEvent(.request(method: eventMethod, tool: metadata.toolName, client: metadata.clientName, status: response.statusCode))
             return response
         }
@@ -162,7 +163,7 @@ actor MCPHTTPRouter {
         } catch {
             let response: MCP.HTTPResponse
             if isStopped {
-                response = await statelessTransport.handleRequest(request)
+                response = await dispatch(request)
             } else {
                 response = MCP.HTTPResponse.error(
                     statusCode: 500,
@@ -174,7 +175,7 @@ actor MCPHTTPRouter {
             return response
         }
 
-        let response = await statelessTransport.handleRequest(request)
+        let response = await dispatch(request)
 
         if metadata.isSubscriptionListen, response.statusCode == 200, case .stream(let events) = response.body {
             if isStopped {
@@ -213,26 +214,37 @@ actor MCPHTTPRouter {
         return response
     }
 
+    private func dispatch(_ request: MCP.HTTPRequest) async -> MCP.HTTPResponse {
+        // During teardown the transport can still accept exchanges. Wait for
+        // disconnect so SDK validators still run but no new request is served.
+        if let shutdown { await shutdown.value }
+        return await statelessTransport.handleRequest(request)
+    }
+
     func stop() async {
-        isStopped = true
+        if let shutdown {
+            await shutdown.value
+            return
+        }
+
+        let pendingStartup = statelessStartup
+        let server = statelessServer
+        statelessStartup = nil
+        statelessServer = nil
+        pendingStartup?.cancel()
+        let task = Task { [statelessTransport] in
+            if let pendingStartup, let startedServer = try? await pendingStartup.value {
+                await startedServer.stop()
+            }
+            await server?.stop()
+            await statelessTransport.disconnect()
+        }
+        shutdown = task
         if !activeSubscriptions.isEmpty {
             activeSubscriptions.removeAll()
             onEvent(.subscriptions(0))
         }
-
-        let pendingStartup = statelessStartup
-        statelessStartup = nil
-        pendingStartup?.cancel()
-        if let pendingStartup, let startedServer = try? await pendingStartup.value {
-            await startedServer.stop()
-        }
-
-        if let server = statelessServer {
-            statelessServer = nil
-            await server.stop()
-        }
-
-        await statelessTransport.disconnect()
+        await task.value
     }
 
     func notifyLibrariesChanged() async {
@@ -261,6 +273,7 @@ actor MCPHTTPRouter {
         let startup = Task<MCP.Server, any Error> {
             let server = try await factory()
             do {
+                try Task.checkCancellation()
                 try await server.start(transport: transport)
             } catch {
                 await server.stop()
@@ -272,13 +285,8 @@ actor MCPHTTPRouter {
 
         do {
             let server = try await startup.value
-            if isStopped {
-                await server.stop()
-                if statelessStartup == startup {
-                    statelessStartup = nil
-                }
-                throw MCPError.connectionClosed
-            }
+            // Shutdown takes ownership of any server created during startup.
+            guard !isStopped else { throw MCPError.connectionClosed }
             statelessServer = server
             if statelessStartup == startup {
                 statelessStartup = nil

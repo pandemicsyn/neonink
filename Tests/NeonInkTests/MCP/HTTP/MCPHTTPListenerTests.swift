@@ -629,6 +629,49 @@ final class MCPHTTPListenerTests: XCTestCase {
         await listener.stop()
     }
 
+    func testRestartWhileStopIsWaitingForAConnectionToDrain() async throws {
+        let listener = MCPHTTPListener()
+        let gate = AsyncStream<Void>.makeStream()
+        defer { gate.continuation.finish() }
+        let release = Task { for await _ in gate.stream { break } }
+        let entered = Mutex(false)
+        let cancelled = Mutex(false)
+        let port = try await listener.start(port: 0) { _, _ in
+            await withTaskCancellationHandler {
+                entered.withLock { $0 = true }
+                await release.value
+            } onCancel: {
+                cancelled.withLock { $0 = true }
+            }
+            return .ok()
+        }
+
+        let socket = try RawLoopbackSocket(port: port)
+        defer { socket.close() }
+        try socket.sendAll(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nContent-Length: 0\r\n\r\n"
+        )
+        let wasServing = await waitUntil { entered.withLock { $0 } }
+        XCTAssertTrue(wasServing)
+        let stopping = Task(priority: .low) { await listener.stop() }
+        let wasDraining = await waitUntil { cancelled.withLock { $0 } }
+        XCTAssertTrue(wasDraining)
+        let restarting = Task(priority: .high) {
+            try await listener.start(port: port) { _, _ in .ok() }
+        }
+        // Let the restart reach the shared stop task before teardown completes.
+        try await Task.sleep(for: .milliseconds(15))
+        gate.continuation.finish()
+        let restarted = try await restarting.value
+        await stopping.value
+        XCTAssertEqual(restarted, port)
+        let session = makeEphemeralSession()
+        defer { session.invalidateAndCancel() }
+        let (_, response) = try await session.data(from: mcpURL(port: port))
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        await listener.stop()
+    }
+
     // MARK: - Port In Use, Invalid Port, Already Running, Loopback Only
 
     func testPortInUseAndLifecycleErrors() async throws {

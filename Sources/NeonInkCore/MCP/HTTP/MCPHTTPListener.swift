@@ -246,31 +246,28 @@ actor MCPHTTPListener {
     }
 
     func stop() async {
-        while true {
-            switch state {
-            case .stopped:
-                return
-            case .starting(let gen, let requestedPort, _):
-                state = .starting(generation: gen, requestedPort: requestedPort, stopRequested: true)
-                await withCheckedContinuation { continuation in
-                    startSettlementWaiters.append(continuation)
-                }
-                // Re-evaluate state after start settles.
-                continue
-            case .stopping(let stopTask):
-                await stopTask.value
-                return
-            case .running(let running):
-                let stopTask = Task {
-                    await Self.tearDown(running)
-                }
-                state = .stopping(stopTask)
-                await stopTask.value
-                if case .stopping = state {
-                    state = .stopped
-                }
-                return
+        switch state {
+        case .stopped:
+            return
+        case .starting(let gen, let requestedPort, _):
+            state = .starting(generation: gen, requestedPort: requestedPort, stopRequested: true)
+            // The bind path tears down this generation before waking us.
+            // Another start may already own the listener when we resume.
+            await withCheckedContinuation { continuation in
+                startSettlementWaiters.append(continuation)
             }
+        case .stopping(let stopTask):
+            await stopTask.value
+        case .running(let running):
+            let stopTask = Task {
+                await Self.tearDown(running)
+                // No waiter may see a completed stop task still in .stopping.
+                // Only this task can leave the state, so a restart cannot be
+                // overwritten by either this caller or a concurrent stop.
+                state = .stopped
+            }
+            state = .stopping(stopTask)
+            await stopTask.value
         }
     }
 
