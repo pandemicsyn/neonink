@@ -164,6 +164,7 @@ final class AgentServerModel {
         savePreferences()
         await stopListening()
         if action == .rotate || action == .revoke { clearTokenCopy() }
+        guard !terminating else { return }
 
         let token: String?
         do {

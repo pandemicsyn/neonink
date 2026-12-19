@@ -35,12 +35,17 @@ final class AgentServerModelTests: XCTestCase {
         let token: String
         let fail: Bool
         let startupGate: AsyncStream<Void>?
+        let shutdownGate: AsyncStream<Void>?
 
-        init(token: String, observer: @escaping MCPHTTPObserver, fail: Bool, startupGate: AsyncStream<Void>? = nil) {
+        init(
+            token: String, observer: @escaping MCPHTTPObserver, fail: Bool,
+            startupGate: AsyncStream<Void>? = nil, shutdownGate: AsyncStream<Void>? = nil
+        ) {
             self.token = token
             self.observer = observer
             self.fail = fail
             self.startupGate = startupGate
+            self.shutdownGate = shutdownGate
         }
 
         func start(port: Int) async throws -> Int {
@@ -52,7 +57,13 @@ final class AgentServerModelTests: XCTestCase {
             return port
         }
 
-        func stop() async { port.withLock { $0 = nil } }
+        func stop() async {
+            port.withLock { $0 = nil }
+            if let shutdownGate {
+                for await _ in shutdownGate { break }
+            }
+        }
+
         func notifyLibrariesChanged() async { updates.withLock { $0 += 1 } }
         var isRunning: Bool { port.withLock { $0 != nil } }
     }
@@ -235,6 +246,30 @@ final class AgentServerModelTests: XCTestCase {
         XCTAssertFalse(model.enabled)
         XCTAssertFalse(model.hasToken)
         XCTAssertNil(try tokens.load())
+    }
+
+    func testQuitDuringStopDoesNotStartAKeychainRotation() async throws {
+        let (store, defaults, tokens) = try fixture()
+        let gate = AsyncStream<Void>.makeStream()
+        defer { gate.continuation.finish() }
+        let model = AgentServerModel(store: store, defaults: defaults, tokens: tokens) { _, token, observer in
+            Endpoint(token: token, observer: observer, fail: false, shutdownGate: gate.stream)
+        }
+        store.agentServer = model
+        await model.setEnabled(true)
+        let original = try XCTUnwrap(tokens.load())
+        let rotation = Task { await model.rotateToken() }
+        for _ in 0..<100 where !model.isStopping {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(model.isStopping)
+        model.prepareToQuit()
+        gate.continuation.finish()
+        await model.shutdown()
+        await rotation.value
+        XCTAssertFalse(model.isRunning)
+        XCTAssertFalse(model.isBusy)
+        XCTAssertEqual(try tokens.load(), original)
     }
 
     func testKeychainCopyFailureDoesNotResumePausedServerOrHideMissingToken() async throws {
