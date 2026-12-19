@@ -1,10 +1,12 @@
 import SwiftUI
 import NeonInkCore
 
-/// Themed review inbox presentation component tracking unread vs reviewed revisions separately.
+/// Themed review inbox presentation component tracking per-revision reading and inbox review independently.
 ///
-/// Opening a document lets the reader inspect it without automatically marking it reviewed;
-/// marking reviewed or returning to unread requires an explicit user action.
+/// Defaults to `ReviewInboxFilter.needsReview` (all pending revisions, including opened ones).
+/// Opening a document marks the current revision read without marking it reviewed.
+/// Marking reviewed clears an entry from Needs Review without implying formal human approval
+/// and without changing reading history. Reopening review preserves reading history.
 public struct ReviewInboxView: View {
     private let entries: [ReviewInboxRowItem]
     @Binding private var filter: ReviewInboxFilter
@@ -17,8 +19,8 @@ public struct ReviewInboxView: View {
     private let colors: ThemePaletteColors
     private let onOpenDocument: (ReviewInboxRowItem) -> Void
     private let onMarkReviewed: (ReviewInboxRowItem) -> Void
-    private let onMarkUnread: (ReviewInboxRowItem) -> Void
-    private let onMarkAllReviewed: (([ReviewInboxRowItem]) -> Void)?
+    private let onReopenReview: (ReviewInboxRowItem) -> Void
+    private let onMarkEntriesReviewed: (([ReviewInboxRowItem]) -> Void)?
     private let onRefresh: (() -> Void)?
 
     @State private var keyboardSelectedIndex: Int = 0
@@ -35,8 +37,8 @@ public struct ReviewInboxView: View {
         colors: ThemePaletteColors,
         onOpenDocument: @escaping (ReviewInboxRowItem) -> Void,
         onMarkReviewed: @escaping (ReviewInboxRowItem) -> Void,
-        onMarkUnread: @escaping (ReviewInboxRowItem) -> Void,
-        onMarkAllReviewed: (([ReviewInboxRowItem]) -> Void)? = nil,
+        onReopenReview: @escaping (ReviewInboxRowItem) -> Void,
+        onMarkEntriesReviewed: (([ReviewInboxRowItem]) -> Void)? = nil,
         onRefresh: (() -> Void)? = nil
     ) {
         self.entries = entries
@@ -50,8 +52,8 @@ public struct ReviewInboxView: View {
         self.colors = colors
         self.onOpenDocument = onOpenDocument
         self.onMarkReviewed = onMarkReviewed
-        self.onMarkUnread = onMarkUnread
-        self.onMarkAllReviewed = onMarkAllReviewed
+        self.onReopenReview = onReopenReview
+        self.onMarkEntriesReviewed = onMarkEntriesReviewed
         self.onRefresh = onRefresh
     }
 
@@ -64,6 +66,11 @@ public struct ReviewInboxView: View {
         effectiveScope.libraryID
     }
 
+    private var scopedLibraryName: String? {
+        guard let scopeLibraryID else { return nil }
+        return libraries.first { $0.id == scopeLibraryID }?.displayName
+    }
+
     private var counts: ReviewInboxCounts {
         ReviewInboxPresentation.counts(for: entries, scopeLibraryID: scopeLibraryID)
     }
@@ -72,8 +79,13 @@ public struct ReviewInboxView: View {
         ReviewInboxPresentation.filteredEntries(entries, filter: filter, scopeLibraryID: scopeLibraryID)
     }
 
-    private var unreadEntriesInScope: [ReviewInboxRowItem] {
-        ReviewInboxPresentation.filteredEntries(entries, filter: .unread, scopeLibraryID: scopeLibraryID)
+    private var scopedBulkReviewAction: ReviewInboxBulkReviewAction? {
+        ReviewInboxPresentation.bulkReviewAction(
+            entries: entries,
+            filter: filter,
+            scopeLibraryID: scopeLibraryID,
+            scopeLibraryName: scopedLibraryName
+        )
     }
 
     public var body: some View {
@@ -126,6 +138,9 @@ public struct ReviewInboxView: View {
         .onChange(of: filter) { _, _ in
             keyboardSelectedIndex = 0
         }
+        .onChange(of: scopeLibraryID) { _, _ in
+            keyboardSelectedIndex = 0
+        }
         .onChange(of: currentVisible.count) { _, newCount in
             keyboardSelectedIndex = M2KeyboardNavigation.clampedIndex(keyboardSelectedIndex, count: newCount) ?? 0
         }
@@ -161,76 +176,92 @@ public struct ReviewInboxView: View {
     // MARK: - Header & Filter Bars
 
     private func header(counts: ReviewInboxCounts) -> some View {
-        HStack(alignment: .center, spacing: 8) {
-            HStack(spacing: 6) {
-                Image(systemName: "tray.full")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(colors.accent.swiftUIColor)
-                    .accessibilityHidden(true)
-
-                Text("Review Inbox")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(colors.text.swiftUIColor)
-                    .accessibilityAddTraits(.isHeader)
-
-                if counts.unread > 0 {
-                    Text("\(counts.unread) unread")
-                        .font(.system(size: 10, weight: .semibold, design: .rounded))
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .center, spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: "tray.full")
+                        .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(colors.accent.swiftUIColor)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(
-                            Capsule()
-                                .fill(colors.accent.swiftUIColor.opacity(0.14))
+                        .accessibilityHidden(true)
+
+                    Text("Review Inbox")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(colors.text.swiftUIColor)
+                        .accessibilityAddTraits(.isHeader)
+
+                    if counts.needsReview > 0 {
+                        Text("\(counts.needsReview) to review")
+                            .font(.system(size: 10, weight: .semibold, design: .rounded))
+                            .foregroundStyle(colors.accent.swiftUIColor)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(
+                                Capsule()
+                                    .fill(colors.accent.swiftUIColor.opacity(0.14))
+                            )
+                            .overlay(
+                                Capsule()
+                                    .stroke(colors.accent.swiftUIColor.opacity(0.35), lineWidth: 1)
+                            )
+                            .fixedSize()
+                            .accessibilityLabel("\(counts.needsReview) revisions need review")
+                    }
+                }
+
+                Spacer(minLength: 4)
+
+                if isRefreshing {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .accessibilityLabel("Checking for document changes")
+                }
+
+                if let onMarkEntriesReviewed, let bulkAction = scopedBulkReviewAction {
+                    Button {
+                        onMarkEntriesReviewed(bulkAction.targets)
+                    } label: {
+                        M2SecondaryButtonLabel(
+                            bulkAction.buttonTitle,
+                            systemImage: "checkmark.circle",
+                            colors: colors
                         )
-                        .overlay(
-                            Capsule()
-                                .stroke(colors.accent.swiftUIColor.opacity(0.35), lineWidth: 1)
-                        )
-                        .fixedSize()
+                    }
+                    .buttonStyle(.plain)
+                    .help(bulkAction.helpText)
+                    .accessibilityLabel(bulkAction.accessibilityLabel)
+                }
+
+                if let onRefresh {
+                    Button {
+                        onRefresh()
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(colors.mutedText.swiftUIColor)
+                            .frame(width: 24, height: 24)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(colors.listBackground.swiftUIColor)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .stroke(colors.border.swiftUIColor, lineWidth: 1)
+                            )
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Check for Changes")
+                    .accessibilityLabel("Refresh Review Inbox")
                 }
             }
 
-            Spacer(minLength: 4)
-
-            if isRefreshing {
-                ProgressView()
-                    .controlSize(.mini)
-                    .accessibilityLabel("Checking for document changes")
-            }
-
-            if let onMarkAllReviewed, !unreadEntriesInScope.isEmpty, filter != .reviewed {
-                Button {
-                    onMarkAllReviewed(unreadEntriesInScope)
-                } label: {
-                    M2SecondaryButtonLabel("Mark All Reviewed", systemImage: "checkmark.circle", colors: colors)
-                }
-                .buttonStyle(.plain)
-                .help("Explicitly mark all unread revisions in this view as reviewed")
-                .accessibilityLabel("Mark all \(unreadEntriesInScope.count) unread revisions as reviewed")
-            }
-
-            if let onRefresh {
-                Button {
-                    onRefresh()
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(colors.mutedText.swiftUIColor)
-                        .frame(width: 24, height: 24)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(colors.listBackground.swiftUIColor)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .stroke(colors.border.swiftUIColor, lineWidth: 1)
-                        )
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("Check for Changes")
-                .accessibilityLabel("Refresh Review Inbox")
+            if counts.needsReview > 0 {
+                Text("\(counts.unreadNeedsReview) unread · \(counts.readNeedsReview) read pending")
+                    .font(.system(size: 11))
+                    .foregroundStyle(colors.mutedText.swiftUIColor)
+                    .accessibilityLabel(
+                        "\(counts.unreadNeedsReview) unopened pending review, \(counts.readNeedsReview) read and still pending review"
+                    )
             }
         }
         .padding(.horizontal, 12)
@@ -239,49 +270,71 @@ public struct ReviewInboxView: View {
     }
 
     private func filterBar(counts: ReviewInboxCounts) -> some View {
-        HStack(spacing: 6) {
-            M2ScopePillButton(
-                title: ReviewInboxFilter.unread.displayName,
-                count: counts.unread,
-                isSelected: filter == .unread,
-                colors: colors,
-                accessibilityPrefix: "Inbox filter"
-            ) {
-                filter = .unread
-            }
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                M2ScopePillButton(
+                    title: ReviewInboxFilter.needsReview.displayName,
+                    count: counts.needsReview,
+                    isSelected: filter == .needsReview,
+                    colors: colors,
+                    accessibilityPrefix: "Inbox filter"
+                ) {
+                    filter = .needsReview
+                }
 
-            M2ScopePillButton(
-                title: ReviewInboxFilter.reviewed.displayName,
-                count: counts.reviewed,
-                isSelected: filter == .reviewed,
-                colors: colors,
-                accessibilityPrefix: "Inbox filter"
-            ) {
-                filter = .reviewed
-            }
+                M2ScopePillButton(
+                    title: ReviewInboxFilter.unread.displayName,
+                    count: counts.unread,
+                    isSelected: filter == .unread,
+                    colors: colors,
+                    accessibilityPrefix: "Inbox filter"
+                ) {
+                    filter = .unread
+                }
 
-            M2ScopePillButton(
-                title: ReviewInboxFilter.all.displayName,
-                count: counts.total,
-                isSelected: filter == .all,
-                colors: colors,
-                accessibilityPrefix: "Inbox filter"
-            ) {
-                filter = .all
-            }
+                M2ScopePillButton(
+                    title: ReviewInboxFilter.readPending.displayName,
+                    count: counts.readNeedsReview,
+                    isSelected: filter == .readPending,
+                    colors: colors,
+                    accessibilityPrefix: "Inbox filter"
+                ) {
+                    filter = .readPending
+                }
 
-            Spacer(minLength: 0)
+                M2ScopePillButton(
+                    title: ReviewInboxFilter.reviewed.displayName,
+                    count: counts.reviewed,
+                    isSelected: filter == .reviewed,
+                    colors: colors,
+                    accessibilityPrefix: "Inbox filter"
+                ) {
+                    filter = .reviewed
+                }
+
+                M2ScopePillButton(
+                    title: ReviewInboxFilter.all.displayName,
+                    count: counts.total,
+                    isSelected: filter == .all,
+                    colors: colors,
+                    accessibilityPrefix: "Inbox filter"
+                ) {
+                    filter = .all
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
         .background(colors.sidebarBackground.swiftUIColor)
     }
 
     private func libraryScopeBar(scopeBinding: Binding<FullTextSearchScope>) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        let allPending = ReviewInboxPresentation.counts(for: entries).needsReview
+        return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
                 M2ScopePillButton(
                     title: "All Libraries",
+                    count: allPending > 0 ? allPending : nil,
                     isSelected: effectiveScope == .allLibraries,
                     colors: colors,
                     accessibilityPrefix: "Inbox library"
@@ -290,16 +343,19 @@ public struct ReviewInboxView: View {
                 }
 
                 ForEach(libraries) { library in
-                    let libUnread = ReviewInboxPresentation.counts(for: entries, scopeLibraryID: library.id).unread
+                    let libCounts = ReviewInboxPresentation.counts(for: entries, scopeLibraryID: library.id)
                     M2ScopePillButton(
                         title: library.displayName,
-                        count: libUnread > 0 ? libUnread : nil,
+                        count: libCounts.needsReview > 0 ? libCounts.needsReview : nil,
                         isSelected: effectiveScope == .library(library.id),
                         colors: colors,
                         accessibilityPrefix: "Inbox library"
                     ) {
                         scopeBinding.wrappedValue = .library(library.id)
                     }
+                    .accessibilityLabel(
+                        "Inbox library: \(library.displayName), \(libCounts.needsReview) pending review, \(libCounts.unreadNeedsReview) unread, \(libCounts.readNeedsReview) read pending"
+                    )
                 }
             }
             .padding(.horizontal, 12)
@@ -342,8 +398,8 @@ public struct ReviewInboxView: View {
                                 onMarkReviewed: {
                                     onMarkReviewed(entry)
                                 },
-                                onMarkUnread: {
-                                    onMarkUnread(entry)
+                                onReopenReview: {
+                                    onReopenReview(entry)
                                 }
                             )
                             .id(entry.id)
@@ -383,10 +439,10 @@ public struct ReviewInboxView: View {
 
         case .allCaughtUp(let reviewedCount):
             M2EmptyStateView(
-                systemImage: "checkmark.seal",
+                systemImage: "checkmark.circle",
                 tint: colors.accent.swiftUIColor,
-                title: "All caught up",
-                message: "No unread revisions waiting for review. New or changed Markdown and HTML files will appear here.",
+                title: "Nothing waiting for review",
+                message: "All revisions in this scope have been marked reviewed in your inbox. New or updated Markdown and HTML files will reappear here automatically.",
                 colors: colors
             ) {
                 if reviewedCount > 0 {
@@ -403,19 +459,90 @@ public struct ReviewInboxView: View {
                 }
             }
 
-        case .noReviewedItems(let unreadCount):
+        case .noUnreadItems(let readPendingCount, let reviewedCount):
+            M2EmptyStateView(
+                systemImage: "envelope.open",
+                tint: colors.accent.swiftUIColor,
+                title: "No unread revisions",
+                message: readPendingCount > 0
+                    ? "Every current revision has been opened. \(readPendingCount == 1 ? "1 read revision still needs review." : "\(readPendingCount) read revisions still need review.")"
+                    : "You have opened every revision in this scope.",
+                colors: colors
+            ) {
+                HStack(spacing: 8) {
+                    if readPendingCount > 0 {
+                        Button {
+                            filter = .needsReview
+                        } label: {
+                            M2PrimaryButtonLabel(
+                                readPendingCount == 1 ? "Show 1 Needs Review" : "Show \(readPendingCount) Needs Review",
+                                systemImage: "tray.full",
+                                colors: colors
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    } else if reviewedCount > 0 {
+                        Button {
+                            filter = .reviewed
+                        } label: {
+                            M2SecondaryButtonLabel(
+                                reviewedCount == 1 ? "View 1 Reviewed" : "View \(reviewedCount) Reviewed",
+                                systemImage: "checkmark.circle",
+                                colors: colors
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+        case .noReadPendingItems(let unreadPendingCount, let reviewedCount):
+            M2EmptyStateView(
+                systemImage: "doc.text.magnifyingglass",
+                title: "No read revisions awaiting review",
+                message: unreadPendingCount > 0
+                    ? "\(unreadPendingCount == 1 ? "1 unopened revision is" : "\(unreadPendingCount) unopened revisions are") waiting to be opened and reviewed."
+                    : "Opened revisions that still need an explicit review action will appear here.",
+                colors: colors
+            ) {
+                if unreadPendingCount > 0 {
+                    Button {
+                        filter = .needsReview
+                    } label: {
+                        M2PrimaryButtonLabel(
+                            unreadPendingCount == 1 ? "Show 1 Needs Review" : "Show \(unreadPendingCount) Needs Review",
+                            systemImage: "tray.full",
+                            colors: colors
+                        )
+                    }
+                    .buttonStyle(.plain)
+                } else if reviewedCount > 0 {
+                    Button {
+                        filter = .reviewed
+                    } label: {
+                        M2SecondaryButtonLabel(
+                            reviewedCount == 1 ? "View 1 Reviewed" : "View \(reviewedCount) Reviewed",
+                            systemImage: "checkmark.circle",
+                            colors: colors
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+        case .noReviewedItems(let needsReviewCount):
             M2EmptyStateView(
                 systemImage: "checkmark.circle",
                 title: "No reviewed revisions yet",
-                message: "Opening a file lets you read it first. Use Mark Reviewed when you are done reviewing a revision.",
+                message: "Opening a file marks it read. Use Mark Reviewed when you finish reviewing a revision in your inbox — separate from formal document approval.",
                 colors: colors
             ) {
-                if unreadCount > 0 {
+                if needsReviewCount > 0 {
                     Button {
-                        filter = .unread
+                        filter = .needsReview
                     } label: {
                         M2PrimaryButtonLabel(
-                            unreadCount == 1 ? "Review 1 Unread" : "Review \(unreadCount) Unread",
+                            needsReviewCount == 1 ? "Show 1 Needs Review" : "Show \(needsReviewCount) Needs Review",
                             systemImage: "tray.full",
                             colors: colors
                         )
@@ -441,10 +568,11 @@ public struct ReviewInboxView: View {
             M2KeyHint(key: "↑↓", label: "Navigate", colors: colors)
             M2KeyHint(key: "⏎", label: "Open", colors: colors)
             Spacer(minLength: 4)
-            Text("Opening reads · Mark Reviewed confirms")
+            Text("Opening marks read · Mark Reviewed clears inbox (not approval)")
                 .font(.system(size: 10.5))
                 .foregroundStyle(colors.mutedText.swiftUIColor)
                 .lineLimit(1)
+                .truncationMode(.tail)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
@@ -463,7 +591,7 @@ private struct ReviewInboxRow: View {
     let colors: ThemePaletteColors
     let onOpen: () -> Void
     let onMarkReviewed: () -> Void
-    let onMarkUnread: () -> Void
+    let onReopenReview: () -> Void
 
     @State private var isHovered: Bool = false
 
@@ -472,10 +600,13 @@ private struct ReviewInboxRow: View {
             entry.title,
             M2FormatIcons.accessibleDescription(for: entry.format),
             entry.changeKind.badgeLabel,
-            entry.status.displayName
+            entry.readState.displayName,
+            entry.reviewState == .reviewed ? "Reviewed in inbox" : "Needs review"
         ]
-        if entry.status == .unread && entry.hasOpenedCurrentRevision {
-            parts.append("opened, awaiting review")
+        if entry.revisionState.hasUpdatedSinceLastReview {
+            parts.append("updated since last review")
+        } else if entry.revisionState.hasUpdatedSinceLastRead {
+            parts.append("updated since last read")
         }
         parts.append("in \(entry.libraryName)")
         parts.append("path \(entry.relativePath)")
@@ -487,7 +618,7 @@ private struct ReviewInboxRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            // Primary clickable area opens the document for reading (never implicitly marks reviewed)
+            // Primary clickable area opens the document to read (marks current revision read, never reviewed)
             Button(action: onOpen) {
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(alignment: .center, spacing: 6) {
@@ -504,7 +635,7 @@ private struct ReviewInboxRow: View {
                             .accessibilityHidden(true)
 
                         Text(entry.title)
-                            .font(.system(size: 13, weight: entry.status == .unread ? .semibold : .medium))
+                            .font(.system(size: 13, weight: entry.isUnread ? .semibold : .medium))
                             .foregroundStyle(
                                 entry.changeKind == .deleted
                                     ? colors.mutedText.swiftUIColor
@@ -573,14 +704,15 @@ private struct ReviewInboxRow: View {
             .accessibilityLabel(accessibilitySummary)
             .accessibilityHint(
                 entry.canOpenDocument
-                    ? "Open document to read without marking it reviewed"
+                    ? "Open document to read this revision without marking it reviewed"
                     : "This file was removed from disk"
             )
             .accessibilityAddTraits(isKeyboardSelected ? .isSelected : [])
 
-            // Explicit review state bar & action
-            HStack(spacing: 8) {
-                reviewStatePill
+            // Independent read + review state badges and explicit action
+            HStack(spacing: 6) {
+                readStateBadge
+                reviewStateBadge
 
                 if let timestamp = displayTimestamp {
                     Text(timestamp, style: .relative)
@@ -609,11 +741,11 @@ private struct ReviewInboxRow: View {
         .onHover { hovering in
             isHovered = hovering
         }
-        .accessibilityAction(named: entry.status == .unread ? "Mark Reviewed" : "Mark Unread") {
-            if entry.status == .unread {
+        .accessibilityAction(named: entry.needsReview ? "Mark Reviewed" : "Reopen Review") {
+            if entry.needsReview {
                 onMarkReviewed()
             } else {
-                onMarkUnread()
+                onReopenReview()
             }
         }
     }
@@ -622,21 +754,32 @@ private struct ReviewInboxRow: View {
 
     @ViewBuilder
     private var statusIndicator: some View {
-        switch entry.status {
-        case .unread:
-            if entry.hasOpenedCurrentRevision {
-                Circle()
-                    .strokeBorder(colors.accent.swiftUIColor, lineWidth: 1.75)
-                    .frame(width: 8, height: 8)
-                    .accessibilityHidden(true)
-            } else {
-                Circle()
-                    .fill(colors.accent.swiftUIColor)
-                    .frame(width: 8, height: 8)
-                    .accessibilityHidden(true)
-            }
-        case .reviewed:
+        switch (entry.readState, entry.reviewState) {
+        case (.unread, .needsReview):
+            // Filled accent dot: unopened and waiting for review
+            Circle()
+                .fill(colors.accent.swiftUIColor)
+                .frame(width: 8, height: 8)
+                .accessibilityHidden(true)
+
+        case (.read, .needsReview):
+            // Hollow accent ring: read, still waiting for explicit review
+            Circle()
+                .strokeBorder(colors.accent.swiftUIColor, lineWidth: 1.75)
+                .frame(width: 8, height: 8)
+                .accessibilityHidden(true)
+
+        case (.read, .reviewed):
+            // Filled muted check: read and explicitly reviewed in inbox
             Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(colors.mutedText.swiftUIColor.opacity(0.85))
+                .frame(width: 10, height: 10)
+                .accessibilityHidden(true)
+
+        case (.unread, .reviewed):
+            // Outlined muted check: explicitly reviewed in inbox without opening this revision
+            Image(systemName: "checkmark.circle")
                 .font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(colors.mutedText.swiftUIColor.opacity(0.85))
                 .frame(width: 10, height: 10)
@@ -671,30 +814,57 @@ private struct ReviewInboxRow: View {
             .accessibilityHidden(true)
     }
 
-    @ViewBuilder
-    private var reviewStatePill: some View {
-        switch entry.status {
-        case .unread:
-            if entry.hasOpenedCurrentRevision {
-                Text("Opened · Needs review")
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(colors.accent.swiftUIColor)
-            } else {
-                Text("Unread revision")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(colors.accent.swiftUIColor)
+    private var readStateBadge: some View {
+        let isUnread = entry.isUnread
+        return Text(isUnread ? "Unread" : "Read")
+            .font(.system(size: 10, weight: isUnread ? .semibold : .medium))
+            .foregroundStyle(isUnread ? colors.accent.swiftUIColor : colors.mutedText.swiftUIColor)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(
+                Capsule()
+                    .fill(
+                        isUnread
+                            ? colors.accent.swiftUIColor.opacity(0.13)
+                            : colors.windowBackground.swiftUIColor
+                    )
+            )
+            .overlay(
+                Capsule()
+                    .stroke(
+                        isUnread
+                            ? colors.accent.swiftUIColor.opacity(0.35)
+                            : colors.border.swiftUIColor,
+                        lineWidth: 1
+                    )
+            )
+            .fixedSize()
+            .accessibilityHidden(true)
+    }
+
+    private var reviewStateBadge: some View {
+        let needsReview = entry.needsReview
+        let label: String = {
+            if needsReview {
+                if entry.revisionState.hasUpdatedSinceLastReview {
+                    return "Needs review · New rev"
+                }
+                return "Needs review"
             }
-        case .reviewed:
-            Text("Reviewed")
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(colors.mutedText.swiftUIColor)
-        }
+            return "Reviewed"
+        }()
+
+        return Text(label)
+            .font(.system(size: 10, weight: needsReview ? .medium : .regular))
+            .foregroundStyle(needsReview ? colors.text.swiftUIColor.opacity(0.86) : colors.mutedText.swiftUIColor)
+            .lineLimit(1)
+            .accessibilityHidden(true)
     }
 
     @ViewBuilder
     private var explicitActionButton: some View {
-        switch entry.status {
-        case .unread:
+        switch entry.reviewState {
+        case .needsReview:
             Button(action: onMarkReviewed) {
                 HStack(spacing: 4) {
                     Image(systemName: "checkmark.circle")
@@ -715,15 +885,16 @@ private struct ReviewInboxRow: View {
                 )
             }
             .buttonStyle(.plain)
-            .help("Explicitly mark this revision as reviewed")
-            .accessibilityLabel("Mark \(entry.title) as reviewed")
+            .help("Mark this revision as reviewed in your inbox (does not approve the document)")
+            .accessibilityLabel("Mark \(entry.title) as reviewed in inbox")
+            .accessibilityHint("Clears this revision from Needs Review without approving the document or changing read status")
 
         case .reviewed:
-            Button(action: onMarkUnread) {
+            Button(action: onReopenReview) {
                 HStack(spacing: 4) {
                     Image(systemName: "arrow.uturn.backward.circle")
                         .font(.system(size: 10.5, weight: .medium))
-                    Text("Mark Unread")
+                    Text("Reopen Review")
                         .font(.system(size: 11, weight: .medium))
                 }
                 .foregroundStyle(colors.mutedText.swiftUIColor)
@@ -739,8 +910,9 @@ private struct ReviewInboxRow: View {
                 )
             }
             .buttonStyle(.plain)
-            .help("Move this revision back to Unread")
-            .accessibilityLabel("Mark \(entry.title) as unread")
+            .help("Return this revision to Needs Review without erasing reading history")
+            .accessibilityLabel("Reopen review for \(entry.title)")
+            .accessibilityHint("Returns this revision to Needs Review while preserving whether it was read")
         }
     }
 
@@ -755,8 +927,8 @@ private struct ReviewInboxRow: View {
     }
 
     private var displayTimestamp: Date? {
-        switch entry.status {
-        case .unread: return entry.detectedAt
+        switch entry.reviewState {
+        case .needsReview: return entry.detectedAt
         case .reviewed: return entry.reviewedAt ?? entry.detectedAt
         }
     }

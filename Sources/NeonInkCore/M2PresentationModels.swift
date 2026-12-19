@@ -634,15 +634,167 @@ public struct LibraryExclusionsDraft: Equatable, Sendable {
 
 // MARK: - Review Inbox Presentation
 
-public enum ReviewInboxStatus: String, Codable, Hashable, Sendable {
+public enum ReviewInboxReadState: String, Codable, Hashable, Sendable {
     case unread
-    case reviewed
+    case read
 
     public var displayName: String {
         switch self {
         case .unread: return "Unread"
+        case .read: return "Read"
+        }
+    }
+}
+
+public enum ReviewInboxReviewState: String, Codable, Hashable, Sendable {
+    case needsReview
+    case reviewed
+
+    public var displayName: String {
+        switch self {
+        case .needsReview: return "Needs Review"
         case .reviewed: return "Reviewed"
         }
+    }
+}
+
+/// Independent per-revision reading and inbox-review state.
+///
+/// Opening a document marks the current revision read without marking it reviewed.
+/// Explicitly marking a revision reviewed clears it from Needs Review without implying
+/// formal human approval and without altering reading history. Reopening review keeps
+/// reading history intact. A later revision becomes both unread and needs review while
+/// preserving prior revision history.
+public struct ReviewInboxRevisionState: Codable, Equatable, Hashable, Sendable {
+    public let currentRevisionID: String
+    public let lastReadRevisionID: String?
+    public let lastReviewedRevisionID: String?
+    public let lastReadAt: Date?
+    public let lastReviewedAt: Date?
+
+    public init(
+        currentRevisionID: String,
+        lastReadRevisionID: String? = nil,
+        lastReviewedRevisionID: String? = nil,
+        lastReadAt: Date? = nil,
+        lastReviewedAt: Date? = nil
+    ) {
+        self.currentRevisionID = currentRevisionID
+        self.lastReadRevisionID = lastReadRevisionID
+        self.lastReviewedRevisionID = lastReviewedRevisionID
+        self.lastReadAt = lastReadAt
+        self.lastReviewedAt = lastReviewedAt
+    }
+
+    public init(
+        currentRevisionID: String,
+        readState: ReviewInboxReadState,
+        reviewState: ReviewInboxReviewState,
+        lastReadAt: Date? = nil,
+        lastReviewedAt: Date? = nil
+    ) {
+        self.init(
+            currentRevisionID: currentRevisionID,
+            lastReadRevisionID: readState == .read ? currentRevisionID : nil,
+            lastReviewedRevisionID: reviewState == .reviewed ? currentRevisionID : nil,
+            lastReadAt: lastReadAt,
+            lastReviewedAt: lastReviewedAt
+        )
+    }
+
+    public var readState: ReviewInboxReadState {
+        lastReadRevisionID == currentRevisionID ? .read : .unread
+    }
+
+    public var reviewState: ReviewInboxReviewState {
+        lastReviewedRevisionID == currentRevisionID ? .reviewed : .needsReview
+    }
+
+    public var isUnread: Bool {
+        readState == .unread
+    }
+
+    public var isRead: Bool {
+        readState == .read
+    }
+
+    public var needsReview: Bool {
+        reviewState == .needsReview
+    }
+
+    public var isReviewed: Bool {
+        reviewState == .reviewed
+    }
+
+    /// True when the user opened/read this revision, and it still awaits an explicit review action.
+    public var isReadPendingReview: Bool {
+        readState == .read && reviewState == .needsReview
+    }
+
+    /// True when this revision has never been opened and still awaits an explicit review action.
+    public var isUnreadPendingReview: Bool {
+        readState == .unread && reviewState == .needsReview
+    }
+
+    /// True when an earlier revision was reviewed and a newer revision has arrived since.
+    public var hasUpdatedSinceLastReview: Bool {
+        guard let lastReviewedRevisionID else { return false }
+        return lastReviewedRevisionID != currentRevisionID
+    }
+
+    /// True when an earlier revision was read and a newer revision has arrived since.
+    public var hasUpdatedSinceLastRead: Bool {
+        guard let lastReadRevisionID else { return false }
+        return lastReadRevisionID != currentRevisionID
+    }
+
+    /// Marks the current revision as read without changing review state.
+    public func markingCurrentRevisionRead(at date: Date? = nil) -> ReviewInboxRevisionState {
+        ReviewInboxRevisionState(
+            currentRevisionID: currentRevisionID,
+            lastReadRevisionID: currentRevisionID,
+            lastReviewedRevisionID: lastReviewedRevisionID,
+            lastReadAt: date ?? lastReadAt,
+            lastReviewedAt: lastReviewedAt
+        )
+    }
+
+    /// Explicitly marks the current revision as reviewed in the inbox without altering
+    /// reading history and without implying formal human approval.
+    public func markingCurrentRevisionReviewed(at date: Date? = nil) -> ReviewInboxRevisionState {
+        ReviewInboxRevisionState(
+            currentRevisionID: currentRevisionID,
+            lastReadRevisionID: lastReadRevisionID,
+            lastReviewedRevisionID: currentRevisionID,
+            lastReadAt: lastReadAt,
+            lastReviewedAt: date ?? lastReviewedAt
+        )
+    }
+
+    /// Reopens review for the current revision while preserving reading history (`lastReadRevisionID` and `lastReadAt`).
+    public func reopeningCurrentRevisionReview() -> ReviewInboxRevisionState {
+        let updatedReviewedRevisionID = (lastReviewedRevisionID == currentRevisionID) ? nil : lastReviewedRevisionID
+        let updatedReviewedAt = (lastReviewedRevisionID == currentRevisionID) ? nil : lastReviewedAt
+        return ReviewInboxRevisionState(
+            currentRevisionID: currentRevisionID,
+            lastReadRevisionID: lastReadRevisionID,
+            lastReviewedRevisionID: updatedReviewedRevisionID,
+            lastReadAt: lastReadAt,
+            lastReviewedAt: updatedReviewedAt
+        )
+    }
+
+    /// Advances to a later revision while retaining prior read/review history.
+    /// If `newRevisionID` differs from prior read/reviewed revisions, the new revision
+    /// is automatically `.unread` and `.needsReview`.
+    public func advancing(toRevision newRevisionID: String) -> ReviewInboxRevisionState {
+        ReviewInboxRevisionState(
+            currentRevisionID: newRevisionID,
+            lastReadRevisionID: lastReadRevisionID,
+            lastReviewedRevisionID: lastReviewedRevisionID,
+            lastReadAt: lastReadAt,
+            lastReviewedAt: lastReviewedAt
+        )
     }
 }
 
@@ -672,15 +824,21 @@ public enum ReviewInboxChangeKind: Hashable, Codable, Sendable {
 }
 
 public enum ReviewInboxFilter: String, CaseIterable, Identifiable, Hashable, Sendable {
+    case needsReview
     case unread
+    case readPending
     case reviewed
     case all
+
+    public static let defaultFilter: ReviewInboxFilter = .needsReview
 
     public var id: String { rawValue }
 
     public var displayName: String {
         switch self {
+        case .needsReview: return "Needs Review"
         case .unread: return "Unread"
+        case .readPending: return "Read · Pending"
         case .reviewed: return "Reviewed"
         case .all: return "All"
         }
@@ -695,15 +853,11 @@ public struct ReviewInboxRowItem: Identifiable, Hashable, Sendable {
     public let relativePath: String
     public let libraryName: String
     public let format: DocumentFormat
-    public let status: ReviewInboxStatus
-    /// Tracks whether the current revision has been opened in the reader,
-    /// kept strictly separate from explicit `status == .reviewed`.
-    public let hasOpenedCurrentRevision: Bool
+    public let revisionState: ReviewInboxRevisionState
     public let changeKind: ReviewInboxChangeKind
     public let revisionLabel: String?
     public let changeSummary: String?
     public let detectedAt: Date?
-    public let reviewedAt: Date?
     public let isDuplicateFileName: Bool
 
     public init(
@@ -714,49 +868,152 @@ public struct ReviewInboxRowItem: Identifiable, Hashable, Sendable {
         relativePath: String? = nil,
         libraryName: String,
         format: DocumentFormat? = nil,
-        status: ReviewInboxStatus,
-        hasOpenedCurrentRevision: Bool = false,
+        revisionState: ReviewInboxRevisionState,
         changeKind: ReviewInboxChangeKind = .modified,
         revisionLabel: String? = nil,
         changeSummary: String? = nil,
         detectedAt: Date? = nil,
-        reviewedAt: Date? = nil,
         isDuplicateFileName: Bool = false
     ) {
         let resolvedRelativePath = relativePath ?? documentID.relativePath
         let resolvedFileName = fileName ?? documentID.fileName
         let resolvedFormat = format ?? documentID.format
 
-        self.id = id ?? "\(documentID.libraryID.uuidString)::\(resolvedRelativePath)::\(revisionLabel ?? "current")"
+        self.id = id ?? "\(documentID.libraryID.uuidString)::\(resolvedRelativePath)::\(revisionState.currentRevisionID)"
         self.documentID = documentID
         self.title = title
         self.fileName = resolvedFileName
         self.relativePath = resolvedRelativePath
         self.libraryName = libraryName
         self.format = resolvedFormat
-        self.status = status
-        self.hasOpenedCurrentRevision = hasOpenedCurrentRevision
+        self.revisionState = revisionState
         self.changeKind = changeKind
         self.revisionLabel = revisionLabel
         self.changeSummary = changeSummary
         self.detectedAt = detectedAt
-        self.reviewedAt = reviewedAt
         self.isDuplicateFileName = isDuplicateFileName
     }
+
+    public init(
+        id: String? = nil,
+        documentID: DocumentID,
+        title: String,
+        fileName: String? = nil,
+        relativePath: String? = nil,
+        libraryName: String,
+        format: DocumentFormat? = nil,
+        revisionID: String = "current",
+        readState: ReviewInboxReadState,
+        reviewState: ReviewInboxReviewState,
+        changeKind: ReviewInboxChangeKind = .modified,
+        revisionLabel: String? = nil,
+        changeSummary: String? = nil,
+        detectedAt: Date? = nil,
+        readAt: Date? = nil,
+        reviewedAt: Date? = nil,
+        isDuplicateFileName: Bool = false
+    ) {
+        self.init(
+            id: id,
+            documentID: documentID,
+            title: title,
+            fileName: fileName,
+            relativePath: relativePath,
+            libraryName: libraryName,
+            format: format,
+            revisionState: ReviewInboxRevisionState(
+                currentRevisionID: revisionID,
+                readState: readState,
+                reviewState: reviewState,
+                lastReadAt: readAt,
+                lastReviewedAt: reviewedAt
+            ),
+            changeKind: changeKind,
+            revisionLabel: revisionLabel,
+            changeSummary: changeSummary,
+            detectedAt: detectedAt,
+            isDuplicateFileName: isDuplicateFileName
+        )
+    }
+
+    public var readState: ReviewInboxReadState { revisionState.readState }
+    public var reviewState: ReviewInboxReviewState { revisionState.reviewState }
+    public var isUnread: Bool { revisionState.isUnread }
+    public var isRead: Bool { revisionState.isRead }
+    public var needsReview: Bool { revisionState.needsReview }
+    public var isReviewed: Bool { revisionState.isReviewed }
+    public var isReadPendingReview: Bool { revisionState.isReadPendingReview }
+    public var isUnreadPendingReview: Bool { revisionState.isUnreadPendingReview }
+    public var readAt: Date? { revisionState.lastReadAt }
+    public var reviewedAt: Date? { revisionState.lastReviewedAt }
 
     public var canOpenDocument: Bool {
         changeKind != .deleted
     }
+
+    public func updatingRevisionState(_ next: ReviewInboxRevisionState, revisionLabel: String? = nil) -> ReviewInboxRowItem {
+        ReviewInboxRowItem(
+            documentID: documentID,
+            title: title,
+            fileName: fileName,
+            relativePath: relativePath,
+            libraryName: libraryName,
+            format: format,
+            revisionState: next,
+            changeKind: changeKind,
+            revisionLabel: revisionLabel ?? self.revisionLabel,
+            changeSummary: changeSummary,
+            detectedAt: detectedAt,
+            isDuplicateFileName: isDuplicateFileName
+        )
+    }
 }
 
 public struct ReviewInboxCounts: Equatable, Sendable {
+    /// Total entries awaiting explicit review (`unreadNeedsReview + readNeedsReview`).
+    public let needsReview: Int
+    /// Total entries whose current revision has not yet been opened/read (independent of review state).
     public let unread: Int
+    /// Entries whose current revision is unopened and still awaiting explicit review.
+    public let unreadNeedsReview: Int
+    /// Entries whose current revision has been opened/read and still awaits explicit review.
+    public let readNeedsReview: Int
+    /// Total entries explicitly marked reviewed in the inbox at their current revision.
     public let reviewed: Int
-    public var total: Int { unread + reviewed }
+    /// Total entries in scope (`needsReview + reviewed`).
+    public var total: Int { needsReview + reviewed }
 
-    public init(unread: Int, reviewed: Int) {
+    public init(
+        needsReview: Int,
+        unread: Int,
+        unreadNeedsReview: Int,
+        readNeedsReview: Int,
+        reviewed: Int
+    ) {
+        self.needsReview = max(0, needsReview)
         self.unread = max(0, unread)
+        self.unreadNeedsReview = max(0, unreadNeedsReview)
+        self.readNeedsReview = max(0, readNeedsReview)
         self.reviewed = max(0, reviewed)
+    }
+}
+
+public struct ReviewInboxBulkReviewAction: Equatable, Sendable {
+    public let targets: [ReviewInboxRowItem]
+    public let buttonTitle: String
+    public let accessibilityLabel: String
+    public let helpText: String
+
+    public init(
+        targets: [ReviewInboxRowItem],
+        buttonTitle: String,
+        accessibilityLabel: String,
+        helpText: String
+    ) {
+        self.targets = targets
+        self.buttonTitle = buttonTitle
+        self.accessibilityLabel = accessibilityLabel
+        self.helpText = helpText
     }
 }
 
@@ -764,7 +1021,9 @@ public enum ReviewInboxEmptyStateKind: Equatable, Sendable {
     case noLibraries
     case awaitingBaseline
     case allCaughtUp(reviewedCount: Int)
-    case noReviewedItems(unreadCount: Int)
+    case noUnreadItems(readPendingCount: Int, reviewedCount: Int)
+    case noReadPendingItems(unreadPendingCount: Int, reviewedCount: Int)
+    case noReviewedItems(needsReviewCount: Int)
     case emptyInbox
 }
 
@@ -777,15 +1036,35 @@ public enum ReviewInboxPresentation {
             entries.filter { $0.documentID.libraryID == libID }
         } ?? entries
 
+        var needsReviewCount = 0
         var unreadCount = 0
+        var unreadPendingCount = 0
+        var readPendingCount = 0
         var reviewedCount = 0
+
         for entry in scoped {
-            switch entry.status {
-            case .unread: unreadCount += 1
-            case .reviewed: reviewedCount += 1
+            if entry.isUnread {
+                unreadCount += 1
+            }
+            if entry.needsReview {
+                needsReviewCount += 1
+                if entry.isUnread {
+                    unreadPendingCount += 1
+                } else {
+                    readPendingCount += 1
+                }
+            } else {
+                reviewedCount += 1
             }
         }
-        return ReviewInboxCounts(unread: unreadCount, reviewed: reviewedCount)
+
+        return ReviewInboxCounts(
+            needsReview: needsReviewCount,
+            unread: unreadCount,
+            unreadNeedsReview: unreadPendingCount,
+            readNeedsReview: readPendingCount,
+            reviewed: reviewedCount
+        )
     }
 
     public static func filteredEntries(
@@ -798,14 +1077,59 @@ public enum ReviewInboxPresentation {
                 return false
             }
             switch filter {
+            case .needsReview:
+                return entry.needsReview
             case .unread:
-                return entry.status == .unread
+                return entry.isUnread
+            case .readPending:
+                return entry.isReadPendingReview
             case .reviewed:
-                return entry.status == .reviewed
+                return entry.isReviewed
             case .all:
                 return true
             }
         }
+    }
+
+    /// Computes the strictly scoped bulk-review action for the currently visible pending entries.
+    /// Returns `nil` when there are no pending entries visible under the active filter and library scope.
+    public static func bulkReviewAction(
+        entries: [ReviewInboxRowItem],
+        filter: ReviewInboxFilter,
+        scopeLibraryID: UUID? = nil,
+        scopeLibraryName: String? = nil
+    ) -> ReviewInboxBulkReviewAction? {
+        guard filter != .reviewed else { return nil }
+        let targets = filteredEntries(entries, filter: filter, scopeLibraryID: scopeLibraryID)
+            .filter(\.needsReview)
+        guard !targets.isEmpty else { return nil }
+
+        let count = targets.count
+        let scopePhrase = scopeLibraryName.map { "in “\($0)”" } ?? "across all libraries"
+        let itemWord = count == 1 ? "revision" : "revisions"
+
+        let buttonTitle: String
+        let subsetDescription: String
+        switch filter {
+        case .needsReview, .all:
+            buttonTitle = scopeLibraryName == nil ? "Mark All Reviewed" : "Mark Library Reviewed"
+            subsetDescription = "pending \(itemWord)"
+        case .unread:
+            buttonTitle = "Mark Unread Reviewed"
+            subsetDescription = "unread pending \(itemWord)"
+        case .readPending:
+            buttonTitle = "Mark Read Reviewed"
+            subsetDescription = "read pending \(itemWord)"
+        case .reviewed:
+            return nil
+        }
+
+        return ReviewInboxBulkReviewAction(
+            targets: targets,
+            buttonTitle: buttonTitle,
+            accessibilityLabel: "Mark \(count) \(subsetDescription) \(scopePhrase) as reviewed in inbox",
+            helpText: "Explicitly mark \(count) \(subsetDescription) \(scopePhrase) as reviewed in your inbox. Does not change read history or approve documents."
+        )
     }
 
     public static func duplicateFileNames(in entries: [ReviewInboxRowItem]) -> Set<String> {
@@ -836,11 +1160,25 @@ public enum ReviewInboxPresentation {
             return .awaitingBaseline
         }
 
+        if summary.total == 0 {
+            return .emptyInbox
+        }
+
         switch filter {
+        case .needsReview:
+            return .allCaughtUp(reviewedCount: summary.reviewed)
         case .unread:
-            return summary.total == 0 ? .emptyInbox : .allCaughtUp(reviewedCount: summary.reviewed)
+            return .noUnreadItems(
+                readPendingCount: summary.readNeedsReview,
+                reviewedCount: summary.reviewed
+            )
+        case .readPending:
+            return .noReadPendingItems(
+                unreadPendingCount: summary.unreadNeedsReview,
+                reviewedCount: summary.reviewed
+            )
         case .reviewed:
-            return summary.unread > 0 ? .noReviewedItems(unreadCount: summary.unread) : .emptyInbox
+            return .noReviewedItems(needsReviewCount: summary.needsReview)
         case .all:
             return .emptyInbox
         }
