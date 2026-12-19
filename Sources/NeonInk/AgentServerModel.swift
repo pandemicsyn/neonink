@@ -32,6 +32,7 @@ final class AgentServerModel {
     private let tokens: any MCPTokenStore
     private let makeService: Factory
     private var service: (any AgentEndpoint)?
+    private var stopping: Task<Void, Never>?
     private var generation = 0
     private var didStart = false
     private var terminating = false
@@ -198,14 +199,25 @@ final class AgentServerModel {
         generation += 1
         isRunning = false
         activeSubscriptions = 0
-        let previous = service
+        if let stopping {
+            await stopping.value
+            return
+        }
+        guard let previous = service else { return }
         service = nil
-        await previous?.stop()
+        let task = Task { await previous.stop() }
+        stopping = task
+        await task.value
+        stopping = nil
+    }
+
+    func prepareToQuit() {
+        terminating = true
+        clearTokenCopy()
     }
 
     func shutdown() async {
-        terminating = true
-        clearTokenCopy()
+        prepareToQuit()
         await stopListening()
     }
 
