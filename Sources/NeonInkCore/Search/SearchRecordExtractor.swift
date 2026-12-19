@@ -66,6 +66,20 @@ extension SearchRecord {
         revision: String,
         source: String
     ) -> SearchRecord {
+        makeWithLinkCandidates(
+            item: item,
+            library: library,
+            revision: revision,
+            source: source
+        ).record
+    }
+
+    static func makeWithLinkCandidates(
+        item: DocumentItem,
+        library: LibraryRecord,
+        revision: String,
+        source: String
+    ) -> (record: SearchRecord, linkCandidates: [SearchLinkCandidate]) {
         let documentID = DocumentID(libraryID: library.id, relativePath: item.relativePath)
         let extracted: ExtractedDocumentContent
 
@@ -86,7 +100,7 @@ extension SearchRecord {
             )
         }
 
-        return SearchRecord(
+        let record = SearchRecord(
             libraryID: library.id,
             relativePath: item.relativePath,
             revision: revision,
@@ -95,19 +109,26 @@ extension SearchRecord {
             body: extracted.body,
             outboundLinks: extracted.outboundLinks
         )
+        return (record, extracted.linkCandidates)
     }
 }
 
 // MARK: - Shared Extraction Types & Helpers
+
+struct SearchLinkCandidate: Hashable, Sendable {
+    let candidateTarget: String
+    let rawHref: String
+}
 
 private struct ExtractedDocumentContent {
     let title: String
     let headings: [String]
     let body: String
     let outboundLinks: [String]
+    let linkCandidates: [SearchLinkCandidate]
 }
 
-private enum SearchLinkResolver {
+enum SearchLinkResolver {
     static func resolveLocalLink(
         href: String,
         from documentID: DocumentID,
@@ -123,6 +144,78 @@ private enum SearchLinkResolver {
             return nil
         }
         return targetID.relativePath
+    }
+
+    /// Computes candidate canonical library-relative target paths that `href` could resolve to
+    /// inside `library`, without requiring the target file to currently exist on disk.
+    /// Rejects anchors, external/unsupported schemes, self-links, and paths escaping `library.rootURL`.
+    static func candidateTargets(
+        forHref href: String,
+        from documentID: DocumentID,
+        in library: LibraryRecord
+    ) -> [String] {
+        let trimmed = href.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.hasPrefix("#") else {
+            return []
+        }
+
+        let strippedControl = String(trimmed.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) })
+        if let url = URL(string: strippedControl), let scheme = url.scheme?.lowercased(), !scheme.isEmpty {
+            return []
+        }
+
+        let parts = trimmed.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
+        let rawPath = String(parts[0])
+        let decodedPath = rawPath.removingPercentEncoding ?? rawPath
+        guard !decodedPath.isEmpty else {
+            return []
+        }
+
+        let canonicalRoot = LibraryFileSystem.canonicalDirectoryURL(for: library.rootURL)
+        let sourceURL = canonicalRoot.appendingPathComponent(documentID.relativePath).standardizedFileURL
+        guard LibraryFileSystem.pathComponentsContain(root: canonicalRoot, candidate: sourceURL) else {
+            return []
+        }
+
+        let baseDir = sourceURL.deletingLastPathComponent().standardizedFileURL
+        let candidate: URL
+        if decodedPath.hasPrefix("/") {
+            candidate = canonicalRoot.appendingPathComponent(String(decodedPath.dropFirst())).standardizedFileURL
+        } else {
+            candidate = baseDir.appendingPathComponent(decodedPath).standardizedFileURL
+        }
+
+        guard LibraryFileSystem.pathComponentsContain(root: canonicalRoot, candidate: candidate) else {
+            return []
+        }
+
+        let options: [URL]
+        if candidate.pathExtension.isEmpty {
+            options = [
+                candidate,
+                candidate.appendingPathExtension("md"),
+                candidate.appendingPathExtension("markdown")
+            ]
+        } else if DocumentFormat.from(fileExtension: candidate.pathExtension) != nil {
+            options = [candidate]
+        } else {
+            return []
+        }
+
+        var targets: [String] = []
+        var seen = Set<String>()
+        for option in options {
+            guard LibraryFileSystem.pathComponentsContain(root: canonicalRoot, candidate: option),
+                  let relPath = LibraryFileSystem.relativePath(from: canonicalRoot, to: option),
+                  !relPath.isEmpty,
+                  relPath != documentID.relativePath else {
+                continue
+            }
+            if seen.insert(relPath).inserted {
+                targets.append(relPath)
+            }
+        }
+        return targets
     }
 }
 
@@ -205,15 +298,35 @@ private enum MarkdownRecordExtractor {
         var bodySegments: [String] = []
         var outboundLinks: [String] = []
         var seenLinks = Set<String>()
+        var linkCandidates: [SearchLinkCandidate] = []
+        var seenCandidates = Set<SearchLinkCandidate>()
 
         func recordLink(_ destination: String?) {
             guard let destination, !destination.isEmpty else { return }
+            let trimmed = destination.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+
+            for candidateTarget in SearchLinkResolver.candidateTargets(
+                forHref: trimmed,
+                from: documentID,
+                in: library
+            ) {
+                let candidate = SearchLinkCandidate(candidateTarget: candidateTarget, rawHref: trimmed)
+                if seenCandidates.insert(candidate).inserted {
+                    linkCandidates.append(candidate)
+                }
+            }
+
             guard let targetPath = SearchLinkResolver.resolveLocalLink(
-                href: destination,
+                href: trimmed,
                 from: documentID,
                 in: library
             ) else {
                 return
+            }
+            let resolvedCandidate = SearchLinkCandidate(candidateTarget: targetPath, rawHref: trimmed)
+            if seenCandidates.insert(resolvedCandidate).inserted {
+                linkCandidates.append(resolvedCandidate)
             }
             if seenLinks.insert(targetPath).inserted {
                 outboundLinks.append(targetPath)
@@ -353,7 +466,8 @@ private enum MarkdownRecordExtractor {
             title: title,
             headings: headings,
             body: body,
-            outboundLinks: outboundLinks
+            outboundLinks: outboundLinks,
+            linkCandidates: linkCandidates
         )
     }
 
@@ -400,7 +514,8 @@ private enum MarkdownRecordExtractor {
             title: firstH1 ?? fallbackTitle,
             headings: headings,
             body: bodyLines.joined(separator: "\n"),
-            outboundLinks: []
+            outboundLinks: [],
+            linkCandidates: []
         )
     }
 }
@@ -437,6 +552,8 @@ private enum HTMLRecordExtractor {
         var bodyBuffer = ""
         var outboundLinks: [String] = []
         var seenLinks = Set<String>()
+        var linkCandidates: [SearchLinkCandidate] = []
+        var seenCandidates = Set<SearchLinkCandidate>()
 
         var headDepth = 0
         var templateDepth = 0
@@ -481,12 +598,30 @@ private enum HTMLRecordExtractor {
 
         func recordLink(_ rawHref: String) {
             let decodedHref = HTMLEntityDecoder.decode(rawHref)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !decodedHref.isEmpty else { return }
+
+            for candidateTarget in SearchLinkResolver.candidateTargets(
+                forHref: decodedHref,
+                from: documentID,
+                in: library
+            ) {
+                let candidate = SearchLinkCandidate(candidateTarget: candidateTarget, rawHref: decodedHref)
+                if seenCandidates.insert(candidate).inserted {
+                    linkCandidates.append(candidate)
+                }
+            }
+
             guard let targetPath = SearchLinkResolver.resolveLocalLink(
                 href: decodedHref,
                 from: documentID,
                 in: library
             ) else {
                 return
+            }
+            let resolvedCandidate = SearchLinkCandidate(candidateTarget: targetPath, rawHref: decodedHref)
+            if seenCandidates.insert(resolvedCandidate).inserted {
+                linkCandidates.append(resolvedCandidate)
             }
             if seenLinks.insert(targetPath).inserted {
                 outboundLinks.append(targetPath)
@@ -657,7 +792,8 @@ private enum HTMLRecordExtractor {
             title: title,
             headings: headings,
             body: body,
-            outboundLinks: outboundLinks
+            outboundLinks: outboundLinks,
+            linkCandidates: linkCandidates
         )
     }
 

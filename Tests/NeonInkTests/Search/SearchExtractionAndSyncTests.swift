@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import SQLite3
 import Testing
 import NeonInkCore
 
@@ -595,5 +596,336 @@ struct SearchExtractionAndSyncTests {
             #expect(syncedDeleted == false)
             #expect(try await index.documentCount(for: library.id) == 0)
         }
+    }
+
+    // MARK: - Incremental Backlink Convergence Without Editing Referring Documents
+
+    private func assertConvergesWithCleanRebuild(
+        incrementalIndex: SearchIndex,
+        library: LibraryRecord,
+        workspace: URL,
+        targetPaths: [String]
+    ) async throws {
+        let cleanDBURL = workspace.appendingPathComponent("clean-\(UUID().uuidString).sqlite", isDirectory: false)
+        let cleanIndex = try SearchIndex(databaseURL: cleanDBURL)
+        _ = try await cleanIndex.rebuild(libraries: [library])
+
+        #expect(try await incrementalIndex.documentCount(for: library.id) == cleanIndex.documentCount(for: library.id))
+        #expect(try await incrementalIndex.indexedRevisions(for: library.id) == cleanIndex.indexedRevisions(for: library.id))
+        for target in targetPaths {
+            let incBacklinks = try await incrementalIndex.backlinks(
+                libraryID: library.id,
+                relativePath: target,
+                allowedLibraryIDs: [library.id]
+            )
+            let cleanBacklinks = try await cleanIndex.backlinks(
+                libraryID: library.id,
+                relativePath: target,
+                allowedLibraryIDs: [library.id]
+            )
+            #expect(incBacklinks == cleanBacklinks, "Backlinks mismatch for target \(target)")
+        }
+    }
+
+    @Test func incrementalBacklinksConvergeAcrossAppearDisappearMoveExcludeReincludeWithoutSourceEdit() async throws {
+        try await withTempWorkspace { workspace in
+            let libRoot = workspace.appendingPathComponent("Vault", isDirectory: true)
+            let outsideRoot = workspace.appendingPathComponent("Outside", isDirectory: true)
+            let dbURL = workspace.appendingPathComponent("cache/search.sqlite", isDirectory: false)
+            try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: outsideRoot, withIntermediateDirectories: true)
+
+            _ = try writeUTF8("# Outside Secret\n", to: "secret.md", in: outsideRoot)
+
+            // Referring Markdown & HTML docs link to targets that do NOT exist yet (or are excluded).
+            let refMDURL = try writeUTF8(
+                """
+                # Referring Markdown
+
+                Links to [Later](../later.md#overview), [Implicit](./topic),
+                [Moved](../moved/dest.md), [Spaced](My%20Guide.md),
+                [Draft](../drafts/spec.md), and [Escape](../../Outside/secret.md).
+                """,
+                to: "notes/ref-md.md",
+                in: libRoot
+            )
+            _ = try writeUTF8(
+                """
+                <!DOCTYPE html>
+                <html><head><title>Referring HTML</title></head><body>
+                  <p><a href="../later.md#top">Later</a>
+                     <a href="../moved/dest.md">Moved</a>
+                     <a href="../drafts/spec.md">Draft</a>
+                     <a href="../../Outside/secret.md">Escape</a></p>
+                </body></html>
+                """,
+                to: "reports/ref-html.html",
+                in: libRoot
+            )
+            _ = try writeUTF8("# Unrelated\n\nNo links here.\n", to: "notes/unrelated.md", in: libRoot)
+            _ = try writeUTF8("# Draft Spec\n\nStarts excluded.\n", to: "drafts/spec.md", in: libRoot)
+
+            var library = LibraryRecord(
+                displayName: "Vault",
+                rootPath: libRoot.path,
+                exclusions: LibraryRecord.defaultExclusions + ["drafts"]
+            )
+            let monitoredTargets = [
+                "later.md",
+                "notes/topic.md",
+                "notes/topic.markdown",
+                "moved/dest.md",
+                "notes/My Guide.md",
+                "drafts/spec.md",
+                "secret.md"
+            ]
+
+            let index = try SearchIndex(databaseURL: dbURL)
+
+            // 1. Initial sync: targets missing or excluded -> zero backlinks.
+            let initial = try await index.syncLibrary(library)
+            #expect(initial.indexedCount == 3)
+            try await assertConvergesWithCleanRebuild(
+                incrementalIndex: index,
+                library: library,
+                workspace: workspace,
+                targetPaths: monitoredTargets
+            )
+
+            // 2. Targets appear later WITHOUT editing referring Markdown or HTML documents.
+            _ = try writeUTF8("# Later Target\n", to: "later.md", in: libRoot)
+            _ = try writeUTF8("# Topic Markdown\n", to: "notes/topic.markdown", in: libRoot)
+            _ = try writeUTF8("# My Guide\n", to: "notes/My Guide.md", in: libRoot)
+
+            let afterAppear = try await index.syncLibrary(library)
+            #expect(afterAppear.indexedCount == 3)
+            #expect(afterAppear.unchangedCount == 3)
+            #expect(try await index.backlinks(libraryID: library.id, relativePath: "later.md", allowedLibraryIDs: [library.id]).map(\.relativePath) == ["notes/ref-md.md", "reports/ref-html.html"])
+            #expect(try await index.backlinks(libraryID: library.id, relativePath: "notes/topic.markdown", allowedLibraryIDs: [library.id]).map(\.relativePath) == ["notes/ref-md.md"])
+            #expect(try await index.backlinks(libraryID: library.id, relativePath: "notes/My Guide.md", allowedLibraryIDs: [library.id]).map(\.relativePath) == ["notes/ref-md.md"])
+            try await assertConvergesWithCleanRebuild(
+                incrementalIndex: index,
+                library: library,
+                workspace: workspace,
+                targetPaths: monitoredTargets
+            )
+
+            // 3. Implicit extension precedence: creating `topic.md` overrides `topic.markdown`,
+            //    and deleting `topic.md` falls back to `topic.markdown` via single-file syncDocument.
+            _ = try writeUTF8("# Topic MD\n", to: "notes/topic.md", in: libRoot)
+            #expect(try await index.syncDocument(relativePath: "notes/topic.md", in: library) == true)
+            #expect(try await index.backlinks(libraryID: library.id, relativePath: "notes/topic.md", allowedLibraryIDs: [library.id]).map(\.relativePath) == ["notes/ref-md.md"])
+            #expect(try await index.backlinks(libraryID: library.id, relativePath: "notes/topic.markdown", allowedLibraryIDs: [library.id]).isEmpty)
+            try await assertConvergesWithCleanRebuild(
+                incrementalIndex: index,
+                library: library,
+                workspace: workspace,
+                targetPaths: monitoredTargets
+            )
+
+            try FileManager.default.removeItem(at: libRoot.appendingPathComponent("notes/topic.md"))
+            #expect(try await index.syncDocument(relativePath: "notes/topic.md", in: library) == false)
+            #expect(try await index.backlinks(libraryID: library.id, relativePath: "notes/topic.md", allowedLibraryIDs: [library.id]).isEmpty)
+            #expect(try await index.backlinks(libraryID: library.id, relativePath: "notes/topic.markdown", allowedLibraryIDs: [library.id]).map(\.relativePath) == ["notes/ref-md.md"])
+            try await assertConvergesWithCleanRebuild(
+                incrementalIndex: index,
+                library: library,
+                workspace: workspace,
+                targetPaths: monitoredTargets
+            )
+
+            // 4. Target moves from `later.md` to `moved/dest.md` WITHOUT editing referring docs.
+            let movedDir = libRoot.appendingPathComponent("moved", isDirectory: true)
+            try FileManager.default.createDirectory(at: movedDir, withIntermediateDirectories: true)
+            try FileManager.default.moveItem(
+                at: libRoot.appendingPathComponent("later.md"),
+                to: movedDir.appendingPathComponent("dest.md")
+            )
+            let afterMove = try await index.syncLibrary(library)
+            #expect(afterMove.deletedCount == 1)
+            #expect(afterMove.indexedCount == 1)
+            #expect(afterMove.unchangedCount == 5)
+            #expect(try await index.backlinks(libraryID: library.id, relativePath: "later.md", allowedLibraryIDs: [library.id]).isEmpty)
+            #expect(try await index.backlinks(libraryID: library.id, relativePath: "moved/dest.md", allowedLibraryIDs: [library.id]).map(\.relativePath) == ["notes/ref-md.md", "reports/ref-html.html"])
+            try await assertConvergesWithCleanRebuild(
+                incrementalIndex: index,
+                library: library,
+                workspace: workspace,
+                targetPaths: monitoredTargets
+            )
+
+            // 5. Reinclude `drafts` and sync ONLY `drafts/spec.md` while `notes/ref-md.md` is chmod 000,
+            //    proving referring documents are neither read nor reparsed during target membership sync.
+            library.exclusions.removeAll { $0 == "drafts" }
+            try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: refMDURL.path)
+            defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: refMDURL.path) }
+
+            let revisionCallCount = LockedCounter()
+            let updatedDraft = try await index.syncDocument(
+                relativePath: "drafts/spec.md",
+                in: library,
+                revisionProvider: { _, data in
+                    revisionCallCount.increment()
+                    return SearchRecord.contentRevision(for: data)
+                }
+            )
+            #expect(updatedDraft == true)
+            #expect(revisionCallCount.value == 1)
+            #expect(try await index.backlinks(libraryID: library.id, relativePath: "drafts/spec.md", allowedLibraryIDs: [library.id]).map(\.relativePath) == ["notes/ref-md.md", "reports/ref-html.html"])
+
+            // Restore permissions before clean rebuild comparison.
+            try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: refMDURL.path)
+            try await assertConvergesWithCleanRebuild(
+                incrementalIndex: index,
+                library: library,
+                workspace: workspace,
+                targetPaths: monitoredTargets
+            )
+
+            // 6. Exclude `drafts` again -> backlinks disappear without editing referring docs.
+            library.exclusions.append("drafts")
+            let afterReExclude = try await index.syncLibrary(library)
+            #expect(afterReExclude.deletedCount == 1)
+            #expect(afterReExclude.indexedCount == 0)
+            #expect(afterReExclude.unchangedCount == 6)
+            #expect(try await index.backlinks(libraryID: library.id, relativePath: "drafts/spec.md", allowedLibraryIDs: [library.id]).isEmpty)
+            try await assertConvergesWithCleanRebuild(
+                incrementalIndex: index,
+                library: library,
+                workspace: workspace,
+                targetPaths: monitoredTargets
+            )
+
+            // 7. Target disappears completely -> backlinks removed without editing referring docs.
+            try FileManager.default.removeItem(at: movedDir.appendingPathComponent("dest.md"))
+            let afterDelete = try await index.syncLibrary(library)
+            #expect(afterDelete.deletedCount == 1)
+            #expect(afterDelete.indexedCount == 0)
+            #expect(try await index.backlinks(libraryID: library.id, relativePath: "moved/dest.md", allowedLibraryIDs: [library.id]).isEmpty)
+            try await assertConvergesWithCleanRebuild(
+                incrementalIndex: index,
+                library: library,
+                workspace: workspace,
+                targetPaths: monitoredTargets
+            )
+        }
+    }
+
+    @Test func incrementalBacklinksStayIsolatedAcrossLibrariesWithIdenticalPaths() async throws {
+        try await withTempWorkspace { workspace in
+            let libARoot = workspace.appendingPathComponent("LibA", isDirectory: true)
+            let libBRoot = workspace.appendingPathComponent("LibB", isDirectory: true)
+            let dbURL = workspace.appendingPathComponent("cache/search.sqlite", isDirectory: false)
+            try FileManager.default.createDirectory(at: libARoot, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: libBRoot, withIntermediateDirectories: true)
+
+            _ = try writeUTF8("# Source A\n\nSee [Shared](../shared.md).\n", to: "notes/source.md", in: libARoot)
+            _ = try writeUTF8("# Source B\n\nSee [Shared](../shared.md).\n", to: "notes/source.md", in: libBRoot)
+
+            let libA = LibraryRecord(displayName: "LibA", rootPath: libARoot.path)
+            let libB = LibraryRecord(displayName: "LibB", rootPath: libBRoot.path)
+            let index = try SearchIndex(databaseURL: dbURL)
+
+            _ = try await index.syncLibrary(libA)
+            _ = try await index.syncLibrary(libB)
+            #expect(try await index.backlinks(libraryID: libA.id, relativePath: "shared.md", allowedLibraryIDs: [libA.id, libB.id]).isEmpty)
+            #expect(try await index.backlinks(libraryID: libB.id, relativePath: "shared.md", allowedLibraryIDs: [libA.id, libB.id]).isEmpty)
+
+            // Target appears ONLY in LibA.
+            _ = try writeUTF8("# Shared A\n", to: "shared.md", in: libARoot)
+            _ = try await index.syncDocument(relativePath: "shared.md", in: libA)
+            #expect(try await index.backlinks(libraryID: libA.id, relativePath: "shared.md", allowedLibraryIDs: [libA.id, libB.id]).map(\.libraryID) == [libA.id])
+            #expect(try await index.backlinks(libraryID: libB.id, relativePath: "shared.md", allowedLibraryIDs: [libA.id, libB.id]).isEmpty)
+
+            // Target appears in LibB, then disappears in LibA.
+            _ = try writeUTF8("# Shared B\n", to: "shared.md", in: libBRoot)
+            _ = try await index.syncLibrary(libB)
+            try FileManager.default.removeItem(at: libARoot.appendingPathComponent("shared.md"))
+            _ = try await index.syncLibrary(libA)
+
+            #expect(try await index.backlinks(libraryID: libA.id, relativePath: "shared.md", allowedLibraryIDs: [libA.id, libB.id]).isEmpty)
+            #expect(try await index.backlinks(libraryID: libB.id, relativePath: "shared.md", allowedLibraryIDs: [libA.id, libB.id]).map(\.libraryID) == [libB.id])
+        }
+    }
+
+    // MARK: - Streaming Disk Rebuild Atomicity
+
+    @Test func streamingDiskRebuildReplacesAtomicallyAndRollsBackOnMidRebuildFailure() async throws {
+        try await withTempWorkspace { workspace in
+            let libARoot = workspace.appendingPathComponent("Alpha", isDirectory: true)
+            let libBRoot = workspace.appendingPathComponent("Beta", isDirectory: true)
+            let dbURL = workspace.appendingPathComponent("cache/search.sqlite", isDirectory: false)
+            try FileManager.default.createDirectory(at: libARoot, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: libBRoot, withIntermediateDirectories: true)
+
+            _ = try writeUTF8("# Alpha Anchor\n\nSee [Target](alpha-target.md) and [Later](future.md).\n", to: "alpha.md", in: libARoot)
+            _ = try writeUTF8("# Alpha Target\n\nOriginal baseline content.\n", to: "alpha-target.md", in: libARoot)
+
+            let libA = LibraryRecord(displayName: "Alpha", rootPath: libARoot.path)
+            let libB = LibraryRecord(displayName: "Beta", rootPath: libBRoot.path)
+
+            let index = try SearchIndex(databaseURL: dbURL)
+            let initialRebuild = try await index.rebuild(libraries: [libA])
+            #expect(initialRebuild.totalIndexedDocuments == 2)
+
+            // Create a larger multi-document second library where a later document triggers a SQLite abort.
+            _ = try writeUTF8("# Fail Target\n", to: "fail-target.md", in: libBRoot)
+            for i in 0..<30 {
+                let name = String(format: "doc-%02d.md", i)
+                _ = try writeUTF8("# Beta Doc \(i)\n\nStreaming body payload \(i).\n", to: name, in: libBRoot)
+            }
+            _ = try writeUTF8("# Trigger Doc\n\nLinks to [Fail](fail-target.md).\n", to: "zz-trigger.md", in: libBRoot)
+
+            // Inject a trigger that aborts mid-rebuild when inserting the link to `fail-target.md`.
+            var connection: OpaquePointer?
+            try #require(sqlite3_open(dbURL.path, &connection) == SQLITE_OK)
+            defer { sqlite3_close(connection) }
+            let createTrigger = """
+                CREATE TRIGGER fail_mid_rebuild BEFORE INSERT ON links WHEN new.target = 'fail-target.md'
+                BEGIN SELECT RAISE(ABORT, 'simulated mid-rebuild failure'); END
+                """
+            try #require(sqlite3_exec(connection, createTrigger, nil, nil, nil) == SQLITE_OK)
+
+            await #expect(throws: SearchDatabaseError.self) {
+                _ = try await index.rebuild(libraries: [libA, libB])
+            }
+
+            // Entire previous index (documents, FTS terms, backlinks, and candidate links) must be intact.
+            #expect(try await index.documentCount() == 2)
+            #expect(try await index.search("Original baseline content", allowedLibraryIDs: [libA.id, libB.id]).map(\.relativePath) == ["alpha-target.md"])
+            #expect(try await index.search("Streaming body payload", allowedLibraryIDs: [libA.id, libB.id]).isEmpty)
+            #expect(try await index.backlinks(libraryID: libA.id, relativePath: "alpha-target.md", allowedLibraryIDs: [libA.id]).map(\.relativePath) == ["alpha.md"])
+
+            // Candidate links preserved across rollback also still converge when `future.md` appears!
+            _ = try writeUTF8("# Future Target\n", to: "future.md", in: libARoot)
+            _ = try await index.syncDocument(relativePath: "future.md", in: libA)
+            #expect(try await index.backlinks(libraryID: libA.id, relativePath: "future.md", allowedLibraryIDs: [libA.id]).map(\.relativePath) == ["alpha.md"])
+
+            // Dropping the trigger lets streaming rebuild complete cleanly across all libraries.
+            try #require(sqlite3_exec(connection, "DROP TRIGGER fail_mid_rebuild", nil, nil, nil) == SQLITE_OK)
+            let fullRebuild = try await index.rebuild(libraries: [libA, libB])
+            #expect(fullRebuild.totalIndexedDocuments == 35)
+            #expect(try await index.documentCount(for: libA.id) == 3)
+            #expect(try await index.documentCount(for: libB.id) == 32)
+            #expect(try await index.backlinks(libraryID: libB.id, relativePath: "fail-target.md", allowedLibraryIDs: [libB.id]).map(\.relativePath) == ["zz-trigger.md"])
+            #expect(try await index.integrityCheck() == true)
+        }
+    }
+}
+
+private final class LockedCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage = 0
+
+    var value: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage
+    }
+
+    func increment() {
+        lock.lock()
+        storage += 1
+        lock.unlock()
     }
 }

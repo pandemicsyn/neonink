@@ -326,18 +326,120 @@ public actor SearchIndex {
 
     // MARK: - Internal Helpers for Synchronizer
 
-    func applyIncrementalBatch(
-        libraryID: UUID,
-        deletions: [String],
-        upserts: [SearchRecord]
+    func performTransaction(_ operation: () throws -> Void) throws {
+        try database.transaction(operation)
+    }
+
+    func clearAllDocumentsInTransaction() throws {
+        try database.run("DELETE FROM documents")
+    }
+
+    func eraseInTransaction(libraryID: UUID, relativePath: String) throws {
+        try erase(libraryID, relativePath)
+    }
+
+    func replaceInTransaction(
+        _ record: SearchRecord,
+        linkCandidates: [SearchLinkCandidate]
     ) throws {
-        guard !deletions.isEmpty || !upserts.isEmpty else { return }
-        try database.transaction {
-            for relativePath in deletions {
-                try erase(libraryID, relativePath)
+        try replace(record, linkCandidates: linkCandidates)
+    }
+
+    /// Re-evaluates stored outbound link candidates for unchanged referring documents in `library`
+    /// whose candidate or resolved targets intersect `changedTargetPaths`, without reading or
+    /// reparsing referring documents from disk.
+    func refreshBacklinksInTransaction(
+        in library: LibraryRecord,
+        changedTargetPaths: Set<String>,
+        excludingSourcePaths: Set<String>
+    ) throws {
+        guard !changedTargetPaths.isEmpty else { return }
+
+        let sortedTargets = changedTargetPaths.sorted()
+        let chunkSize = 500
+        var affectedSources: [Int64: String] = [:]
+
+        var startIndex = 0
+        while startIndex < sortedTargets.count {
+            let endIndex = min(startIndex + chunkSize, sortedTargets.count)
+            let chunk = Array(sortedTargets[startIndex..<endIndex])
+            let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ",")
+            let bindings: [SQLiteBinding] = [.text(library.id.uuidString)]
+                + chunk.map(SQLiteBinding.text)
+                + chunk.map(SQLiteBinding.text)
+
+            try database.run(
+                """
+                SELECT DISTINCT d.id, d.path
+                FROM documents d
+                WHERE d.library = ?
+                  AND (
+                      d.id IN (SELECT source FROM link_candidates WHERE candidate_target IN (\(placeholders)))
+                      OR d.id IN (SELECT source FROM links WHERE target IN (\(placeholders)))
+                  )
+                """,
+                bindings: bindings
+            ) { statement in
+                let rowID = SearchDatabase.int64(statement, 0)
+                let path = SearchDatabase.text(statement, 1)
+                if !excludingSourcePaths.contains(path) {
+                    affectedSources[rowID] = path
+                }
             }
-            for record in upserts {
-                try replace(record)
+
+            startIndex = endIndex
+        }
+
+        for rowID in affectedSources.keys.sorted() {
+            guard let sourcePath = affectedSources[rowID] else { continue }
+            var rawHrefs: [String] = []
+            try database.run(
+                "SELECT DISTINCT raw_href FROM link_candidates WHERE source = ? ORDER BY raw_href",
+                bindings: [.int64(rowID)]
+            ) { statement in
+                rawHrefs.append(SearchDatabase.text(statement, 0))
+            }
+
+            let sourceDocID = DocumentID(libraryID: library.id, relativePath: sourcePath)
+            var resolvedTargets: [String] = []
+            var seenTargets = Set<String>()
+
+            if !rawHrefs.isEmpty {
+                for rawHref in rawHrefs {
+                    if let target = SearchLinkResolver.resolveLocalLink(
+                        href: rawHref,
+                        from: sourceDocID,
+                        in: library
+                    ), seenTargets.insert(target).inserted {
+                        resolvedTargets.append(target)
+                    }
+                }
+            } else {
+                // Fallback for documents inserted via direct record-level `upsert(record)`
+                // that have no stored `link_candidates`.
+                var existingTargets: [String] = []
+                try database.run(
+                    "SELECT target FROM links WHERE source = ?",
+                    bindings: [.int64(rowID)]
+                ) { statement in
+                    existingTargets.append(SearchDatabase.text(statement, 0))
+                }
+                for target in existingTargets {
+                    if !SearchExclusions.isExcluded(relativePath: target, in: library),
+                       LibraryFileSystem.resolveDocumentURL(relativePath: target, in: library.rootURL) != nil,
+                       target != sourcePath,
+                       seenTargets.insert(target).inserted {
+                        resolvedTargets.append(target)
+                    }
+                }
+            }
+
+            try database.run("DELETE FROM links WHERE source = ?", bindings: [.int64(rowID)])
+            for target in resolvedTargets {
+                try database.run(
+                    "INSERT INTO links(source, target) VALUES (?, ?) ON CONFLICT DO NOTHING",
+                    bindings: [.int64(rowID), .text(target)]
+                )
             }
         }
     }
@@ -351,7 +453,10 @@ public actor SearchIndex {
         )
     }
 
-    private func replace(_ record: SearchRecord) throws {
+    private func replace(
+        _ record: SearchRecord,
+        linkCandidates: [SearchLinkCandidate] = []
+    ) throws {
         try erase(record.libraryID, record.relativePath)
         try database.run(
             "INSERT INTO documents(library, path, revision, title) VALUES (?, ?, ?, ?)",
@@ -371,6 +476,15 @@ public actor SearchIndex {
             try database.run(
                 "INSERT INTO links(source, target) VALUES (?, ?) ON CONFLICT DO NOTHING",
                 bindings: [.int64(rowID), .text(target)]
+            )
+        }
+        for candidate in linkCandidates {
+            try database.run(
+                """
+                INSERT INTO link_candidates(source, candidate_target, raw_href)
+                VALUES (?, ?, ?) ON CONFLICT DO NOTHING
+                """,
+                bindings: [.int64(rowID), .text(candidate.candidateTarget), .text(candidate.rawHref)]
             )
         }
     }
@@ -450,6 +564,17 @@ public actor SearchIndex {
                 """
             )
             try db.run("CREATE INDEX IF NOT EXISTS links_by_target ON links(target)")
+            try db.run(
+                """
+                CREATE TABLE IF NOT EXISTS link_candidates (
+                    source INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+                    candidate_target TEXT NOT NULL,
+                    raw_href TEXT NOT NULL,
+                    PRIMARY KEY(source, candidate_target, raw_href)
+                ) WITHOUT ROWID
+                """
+            )
+            try db.run("CREATE INDEX IF NOT EXISTS link_candidates_by_target ON link_candidates(candidate_target)")
         }
         return db
     }
