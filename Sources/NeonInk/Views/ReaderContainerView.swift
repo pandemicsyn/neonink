@@ -150,7 +150,7 @@ struct ReaderContainerView: View {
                     systemImage: "chevron.left.forwardslash.chevron.right",
                     isActive: store.showSourceView,
                     isDisabled: store.loadedDocument == nil,
-                    help: store.showSourceView ? "Show Rendered Reader (⌘\\)" : "Show Source View (⌘\\)",
+                    help: store.showSourceView ? "Show Rendered Reader (⌥⌘U)" : "Show Source View (⌥⌘U)",
                     accessibilityLabel: store.showSourceView ? "Rendered View" : "Source View",
                     accessibilityHint: "Toggle between rendered document and raw source text",
                     colors: colors
@@ -460,6 +460,7 @@ struct ReaderContainerView: View {
 
                 TextField("Find in document…", text: queryBinding)
                     .textFieldStyle(.plain)
+                    .autocorrectionDisabled(true)
                     .font(.system(size: 12))
                     .foregroundStyle(colors.text.swiftUIColor)
                     .focused($isFindFieldFocused)

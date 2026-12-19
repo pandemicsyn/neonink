@@ -113,6 +113,7 @@ struct DocumentListView: View {
 
                 TextField("Filter documents…", text: $store.listFilterQuery)
                     .textFieldStyle(.plain)
+                    .autocorrectionDisabled(true)
                     .font(.system(size: 12))
                     .foregroundStyle(colors.text.swiftUIColor)
                     .accessibilityLabel("Filter documents")

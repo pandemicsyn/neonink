@@ -97,6 +97,7 @@ struct QuickOpenSheet: View {
 
             TextField("Quick Open by filename, path, or library…", text: $query)
                 .textFieldStyle(.plain)
+                .autocorrectionDisabled(true)
                 .font(.system(size: 15))
                 .foregroundStyle(colors.text.swiftUIColor)
                 .focused($isSearchFocused)
