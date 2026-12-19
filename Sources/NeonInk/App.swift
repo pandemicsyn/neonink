@@ -336,6 +336,31 @@ struct MainContentView: View {
                 }
             )
         }
+        .sheet(item: $store.sharingEditorLibrary) { library in
+            let liveLibrary = store.library(for: library.id) ?? library
+            LibrarySharingSettingsView(
+                library: liveLibrary,
+                grantStatus: store.mcpGrantStatus(for: liveLibrary.id),
+                isOffline: store.offlineLibraryIDs.contains(liveLibrary.id),
+                storeErrorMessage: store.mcpAccessStoreErrorMessage,
+                colors: store.activeColors,
+                onSave: { libraryID, level in
+                    if store.setMCPAccessLevel(level, for: libraryID) {
+                        store.sharingEditorLibrary = nil
+                    }
+                },
+                onOpenExclusions: { libraryID in
+                    store.sharingEditorLibrary = nil
+                    store.openExclusionsEditor(for: libraryID)
+                },
+                onResetAllGrants: {
+                    _ = store.resetAllMCPAccessGrants()
+                },
+                onCancel: {
+                    store.sharingEditorLibrary = nil
+                }
+            )
+        }
         .sheet(isPresented: $store.isDocumentChangesPresented) {
             if let comparison = store.currentDocumentComparison,
                let priorText = comparison.priorText {

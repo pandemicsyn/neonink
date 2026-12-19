@@ -53,6 +53,7 @@ public final class AppStore {
     public let changeMonitor: LibraryChangeMonitor
     public let reviewInboxStore: ReviewInboxStore?
     public let searchCoordinator: SearchIndexCoordinator
+    public let mcpAccessStore: MCPAccessStore
 
     public var reviewStoreErrorMessage: String?
 
@@ -95,6 +96,13 @@ public final class AppStore {
     public var reviewBaselineEstablished: Bool = false
     public var isRefreshingReviewInbox: Bool = false
     public var exclusionsEditorLibrary: LibraryRecord?
+
+    // MARK: - M3 MCP Access & Library Sharing UI State
+
+    public var mcpAccessLevelsByLibrary: [UUID: MCPAccessLevel] = [:]
+    public var mcpGrantStatusesByLibrary: [UUID: MCPGrantStatus] = [:]
+    public var mcpAccessStoreErrorMessage: String?
+    public var sharingEditorLibrary: LibraryRecord?
 
     public var reviewInboxCounts: ReviewInboxPresentationCounts {
         ReviewInboxPresentation.counts(for: reviewInboxEntries)
@@ -231,10 +239,12 @@ public final class AppStore {
         changeMonitor: LibraryChangeMonitor = LibraryChangeMonitor(),
         reviewInboxStore: ReviewInboxStore? = nil,
         searchIndex: SearchIndex? = nil,
+        mcpAccessStore: MCPAccessStore? = nil,
         autoLaunchRestore: Bool = true
     ) {
         self.persistence = persistence
         self.changeMonitor = changeMonitor
+        self.mcpAccessStore = mcpAccessStore ?? MCPAccessStore(stateURL: persistence.fileURL)
         let coordinator = SearchIndexCoordinator(
             databaseURL: persistence.searchDatabaseURL,
             initialIndex: searchIndex
@@ -264,6 +274,7 @@ public final class AppStore {
         self.libraryBaselines = snapshot.libraryBaselines
         self.systemColorScheme = Self.detectSystemAppearance()
         configureSearchSessionCallbacks()
+        refreshMCPAccessState()
 
         if autoLaunchRestore {
             restoreOnLaunch()
@@ -453,6 +464,7 @@ public final class AppStore {
             if currentDocumentID?.libraryID == libraryID {
                 refreshBacklinksForCurrentDocument()
             }
+            refreshMCPAccessState()
 
         case .stopped(let libraryID):
             scanningLibraryIDs.remove(libraryID)
@@ -546,6 +558,7 @@ public final class AppStore {
         }
 
         scheduleSave()
+        refreshMCPAccessState()
 
         // Reconcile the successful watcher snapshot into the durable ReviewInboxStore.
         if let reviewInboxStore {
@@ -1126,6 +1139,7 @@ public final class AppStore {
         exclusionsEditorLibrary = nil
         pendingFullSearchResyncLibraryIDs.insert(id)
         saveImmediately()
+        refreshMCPAccessState()
 
         let monitoringReady = ensureMonitoringEventLoopStarted()
         scanningLibraryIDs.insert(id)
@@ -1216,6 +1230,7 @@ public final class AppStore {
         middlePane = .documents
         selectedSidebar = .library(record.id)
         saveImmediately()
+        refreshMCPAccessState()
 
         let monitoringReady = ensureMonitoringEventLoopStarted()
         scanningLibraryIDs.insert(record.id)
@@ -1247,6 +1262,7 @@ public final class AppStore {
             return
         }
 
+        let revokedMCPAccess = revokeMCPAccessOnLibraryReconnect(id: id)
         let bookmark = try? canonical.bookmarkData(
             options: [],
             includingResourceValuesForKeys: nil,
@@ -1259,7 +1275,15 @@ public final class AppStore {
         let savedBaseline = libraryBaselines[id]
         pendingFullSearchResyncLibraryIDs.insert(id)
         saveImmediately()
-        showBanner("Reconnected “\(updatedLibrary.displayName)”.", kind: .info)
+        refreshMCPAccessState()
+        if revokedMCPAccess {
+            showBanner(
+                "Reconnected “\(updatedLibrary.displayName)”. Agent access was turned off.",
+                kind: .info
+            )
+        } else {
+            showBanner("Reconnected “\(updatedLibrary.displayName)”.", kind: .info)
+        }
 
         let monitoringReady = ensureMonitoringEventLoopStarted()
         scanningLibraryIDs.insert(id)
@@ -1337,6 +1361,7 @@ public final class AppStore {
             clearActiveDocument()
         }
         saveImmediately()
+        revokeMCPAccessOnLibraryRemoval(id: id)
 
         lastRemoveLibraryTask = Task { [weak self] in
             guard let self else { return }

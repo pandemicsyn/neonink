@@ -1,0 +1,544 @@
+import Darwin
+import Foundation
+
+// MARK: - Persisted Grant Schema
+
+private struct PersistedMCPAccessGrant: Codable, Equatable, Sendable {
+    var libraryID: UUID
+    var level: MCPAccessLevel
+    var boundRootPath: String
+    var boundCanonicalRootPath: String
+    var boundSystemNumber: UInt64
+    var boundFileNumber: UInt64
+    var updatedAt: Date
+}
+
+private struct PersistedMCPAccessFile: Codable, Equatable, Sendable {
+    static let currentSchemaVersion = 1
+
+    var schemaVersion: Int
+    var grants: [String: PersistedMCPAccessGrant]
+
+    init(
+        schemaVersion: Int = PersistedMCPAccessFile.currentSchemaVersion,
+        grants: [String: PersistedMCPAccessGrant] = [:]
+    ) {
+        self.schemaVersion = schemaVersion
+        self.grants = grants
+    }
+}
+
+private struct VerifiedDirectoryRoot: Equatable, Sendable {
+    let normalizedRootPath: String
+    let canonicalRootPath: String
+    let identity: FilesystemIdentity
+}
+
+// MARK: - MCPAccessStore
+
+/// Fail-closed per-library access store for the local MCP server and Mac app.
+///
+/// Every read/authorization check reloads persisted registered libraries from `stateURL` and
+/// persisted grants from `<stateDir>/MCP/access.json`, validates root path and filesystem
+/// identity bindings against disk, and strips app-only state before returning `LibraryRecord`s.
+public struct MCPAccessStore: Sendable {
+    public let stateURL: URL
+    public let accessFileURL: URL
+
+    public init(stateURL: URL) {
+        let standardizedStateURL = stateURL.standardizedFileURL
+        self.stateURL = standardizedStateURL
+        self.accessFileURL = standardizedStateURL
+            .deletingLastPathComponent()
+            .appendingPathComponent("MCP", isDirectory: true)
+            .appendingPathComponent("access.json", isDirectory: false)
+            .standardizedFileURL
+    }
+
+    // MARK: - MCP Server Authorization APIs
+
+    /// Returns all currently authorized shared libraries in persisted library order,
+    /// with app-only state stripped (`bookmarkData`, `lastDocumentPath`, `readingPositions`).
+    public func sharedLibraries() throws -> [LibraryRecord] {
+        try sharedLibraryGrants().map(\.library)
+    }
+
+    /// Returns all currently authorized shared libraries alongside their granted `MCPAccessLevel`.
+    public func sharedLibraryGrants() throws -> [MCPSharedLibrary] {
+        let registeredLibraries = try loadRegisteredLibraries()
+        let grants = try loadGrants()
+        guard !grants.isEmpty, !registeredLibraries.isEmpty else {
+            return []
+        }
+
+        var shared: [MCPSharedLibrary] = []
+        shared.reserveCapacity(grants.count)
+        for library in registeredLibraries {
+            guard let grant = grants[library.id],
+                  grant.level.allowsRead,
+                  let verified = verifyBoundRoot(for: library, against: grant) else {
+                continue
+            }
+            shared.append(
+                MCPSharedLibrary(
+                    library: Self.sanitizedLibraryRecord(from: library, canonicalRootPath: verified.canonicalRootPath),
+                    accessLevel: grant.level
+                )
+            )
+        }
+        return shared
+    }
+
+    /// Authorizes access to `libraryID`, rechecking persisted registration, grant level,
+    /// root path binding, and live directory identity on disk.
+    ///
+    /// Fails closed on unknown libraries, private libraries, revoked grants, root swaps,
+    /// offline directories, or corrupted state files without leaking private root metadata.
+    public func authorize(libraryID: UUID, write: Bool) throws -> LibraryRecord {
+        let registeredLibraries = try loadRegisteredLibraries()
+        let grants = try loadGrants()
+
+        guard let library = registeredLibraries.first(where: { $0.id == libraryID }),
+              let grant = grants[libraryID],
+              grant.level.allowsRead,
+              let verified = verifyBoundRoot(for: library, against: grant) else {
+            throw MCPAccessError.accessDenied
+        }
+
+        if write && !grant.level.allowsWrite {
+            throw MCPAccessError.writeAccessRequired
+        }
+
+        return Self.sanitizedLibraryRecord(from: library, canonicalRootPath: verified.canonicalRootPath)
+    }
+
+    /// Returns the effective verified `MCPAccessLevel` for `libraryID` (`.off` if unshared,
+    /// unknown, offline, or root-mismatched). Throws if persisted state or grant files are invalid.
+    public func accessLevel(for libraryID: UUID) throws -> MCPAccessLevel {
+        let registeredLibraries = try loadRegisteredLibraries()
+        let grants = try loadGrants()
+
+        guard let library = registeredLibraries.first(where: { $0.id == libraryID }),
+              let grant = grants[libraryID],
+              grant.level.allowsRead,
+              verifyBoundRoot(for: library, against: grant) != nil else {
+            return .off
+        }
+        return grant.level
+    }
+
+    // MARK: - App Grant Management APIs
+
+    /// Explicitly sets a library's MCP access level to `.off`, `.readOnly`, or `.readWrite`.
+    ///
+    /// Setting `.off` revokes any persisted grant for `libraryID`.
+    /// Setting `.readOnly` or `.readWrite` binds the grant to the real persisted registered
+    /// library in `stateURL` and its verified on-disk directory identity.
+    public func setAccessLevel(_ level: MCPAccessLevel, for libraryID: UUID) throws {
+        if level == .off {
+            try revokeAccess(for: libraryID)
+            return
+        }
+
+        let registeredLibraries = try loadRegisteredLibraries()
+        guard let library = registeredLibraries.first(where: { $0.id == libraryID }) else {
+            throw MCPAccessError.accessDenied
+        }
+
+        guard let verifiedRoot = verifyLiveDirectoryRoot(for: library.rootPath) else {
+            throw MCPAccessError.accessDenied
+        }
+
+        var grants = try loadGrants()
+        grants[libraryID] = PersistedMCPAccessGrant(
+            libraryID: libraryID,
+            level: level,
+            boundRootPath: verifiedRoot.normalizedRootPath,
+            boundCanonicalRootPath: verifiedRoot.canonicalRootPath,
+            boundSystemNumber: verifiedRoot.identity.systemNumber,
+            boundFileNumber: verifiedRoot.identity.fileNumber,
+            updatedAt: Date()
+        )
+        try saveGrants(grants)
+    }
+
+    /// Revokes any persisted MCP grant for `libraryID`.
+    ///
+    /// Succeeds even if the library has already been removed from `stateURL` or is offline on disk.
+    public func revokeAccess(for libraryID: UUID) throws {
+        guard try Self.regularFileExistsOrThrow(at: accessFileURL, invalidError: .invalidGrantState) else {
+            return
+        }
+        var grants = try loadGrants()
+        guard grants.removeValue(forKey: libraryID) != nil else {
+            return
+        }
+        try saveGrants(grants)
+    }
+
+    /// Resets the persisted MCP grant file to an empty fail-closed state (all libraries Off).
+    /// Useful for explicit user recovery if `access.json` was corrupted externally.
+    public func resetAllGrants() throws {
+        try saveGrants([:])
+    }
+
+    /// App-facing diagnostic snapshot for rendering per-library sharing controls in SwiftUI.
+    public func diagnostics(for libraries: [LibraryRecord]) -> MCPAccessDiagnostics {
+        let grants: [UUID: PersistedMCPAccessGrant]
+        do {
+            grants = try loadGrants()
+        } catch let error as MCPAccessError {
+            let offStatuses = Dictionary(uniqueKeysWithValues: libraries.map { ($0.id, MCPGrantStatus.off) })
+            return MCPAccessDiagnostics(statusByLibraryID: offStatuses, error: error)
+        } catch {
+            let offStatuses = Dictionary(uniqueKeysWithValues: libraries.map { ($0.id, MCPGrantStatus.off) })
+            return MCPAccessDiagnostics(statusByLibraryID: offStatuses, error: .invalidGrantState)
+        }
+
+        let persistedByID: [UUID: LibraryRecord]
+        do {
+            let persisted = try loadRegisteredLibraries()
+            persistedByID = Dictionary(uniqueKeysWithValues: persisted.map { ($0.id, $0) })
+        } catch let error as MCPAccessError {
+            let offStatuses = Dictionary(uniqueKeysWithValues: libraries.map { ($0.id, MCPGrantStatus.off) })
+            return MCPAccessDiagnostics(statusByLibraryID: offStatuses, error: error)
+        } catch {
+            let offStatuses = Dictionary(uniqueKeysWithValues: libraries.map { ($0.id, MCPGrantStatus.off) })
+            return MCPAccessDiagnostics(statusByLibraryID: offStatuses, error: .invalidState)
+        }
+
+        var result: [UUID: MCPGrantStatus] = [:]
+        result.reserveCapacity(libraries.count)
+        for library in libraries {
+            guard let grant = grants[library.id], grant.level.allowsRead else {
+                result[library.id] = .off
+                continue
+            }
+
+            guard let persistedLibrary = persistedByID[library.id] else {
+                result[library.id] = .invalidatedRootMismatch(configuredLevel: grant.level)
+                continue
+            }
+
+            if verifyBoundRoot(for: persistedLibrary, against: grant) != nil {
+                result[library.id] = .active(grant.level)
+            } else if verifyLiveDirectoryRoot(for: persistedLibrary.rootPath) == nil {
+                // Distinguish a missing/unreadable folder from a live swapped directory.
+                if let normalized = Self.normalizedAbsolutePath(persistedLibrary.rootPath),
+                   Self.isLeafSymbolicLink(atPath: normalized) {
+                    result[library.id] = .invalidatedRootMismatch(configuredLevel: grant.level)
+                } else {
+                    result[library.id] = .inactiveRootUnavailable(configuredLevel: grant.level)
+                }
+            } else {
+                result[library.id] = .invalidatedRootMismatch(configuredLevel: grant.level)
+            }
+        }
+
+        return MCPAccessDiagnostics(statusByLibraryID: result, error: nil)
+    }
+
+    // MARK: - Strict State & Grant Loading
+
+    private func loadRegisteredLibraries() throws -> [LibraryRecord] {
+        guard try Self.regularFileExistsOrThrow(at: stateURL, invalidError: .invalidState) else {
+            return []
+        }
+
+        let data: Data
+        do {
+            data = try Data(contentsOf: stateURL)
+        } catch {
+            throw MCPAccessError.invalidState
+        }
+
+        guard let rawObject = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              rawObject["libraries"] is [Any] else {
+            throw MCPAccessError.invalidState
+        }
+
+        if let rawVersion = rawObject["schemaVersion"] {
+            guard let versionNumber = rawVersion as? NSNumber,
+                  CFGetTypeID(versionNumber) != CFBooleanGetTypeID(),
+                  versionNumber.intValue >= 1,
+                  versionNumber.intValue <= AppStateSnapshot.currentSchemaVersion else {
+                throw MCPAccessError.invalidState
+            }
+        }
+
+        let snapshot: AppStateSnapshot
+        do {
+            snapshot = try JSONDecoder().decode(AppStateSnapshot.self, from: data)
+        } catch {
+            throw MCPAccessError.invalidState
+        }
+
+        guard snapshot.schemaVersion >= 1,
+              snapshot.schemaVersion <= AppStateSnapshot.currentSchemaVersion else {
+            throw MCPAccessError.invalidState
+        }
+
+        var seenIDs = Set<UUID>()
+        seenIDs.reserveCapacity(snapshot.libraries.count)
+        for library in snapshot.libraries {
+            guard seenIDs.insert(library.id).inserted else {
+                throw MCPAccessError.invalidState
+            }
+        }
+
+        return snapshot.libraries
+    }
+
+    private func loadGrants() throws -> [UUID: PersistedMCPAccessGrant] {
+        guard try Self.regularFileExistsOrThrow(at: accessFileURL, invalidError: .invalidGrantState) else {
+            return [:]
+        }
+
+        let data: Data
+        do {
+            data = try Data(contentsOf: accessFileURL)
+        } catch {
+            throw MCPAccessError.invalidGrantState
+        }
+
+        guard let rawObject = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let rawVersion = rawObject["schemaVersion"] as? NSNumber,
+              CFGetTypeID(rawVersion) != CFBooleanGetTypeID(),
+              rawVersion.intValue >= 1,
+              rawVersion.intValue <= PersistedMCPAccessFile.currentSchemaVersion,
+              rawObject["grants"] is [String: Any] else {
+            throw MCPAccessError.invalidGrantState
+        }
+
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+
+        let decoded: PersistedMCPAccessFile
+        do {
+            decoded = try decoder.decode(PersistedMCPAccessFile.self, from: data)
+        } catch {
+            throw MCPAccessError.invalidGrantState
+        }
+
+        guard decoded.schemaVersion >= 1,
+              decoded.schemaVersion <= PersistedMCPAccessFile.currentSchemaVersion else {
+            throw MCPAccessError.invalidGrantState
+        }
+
+        var result: [UUID: PersistedMCPAccessGrant] = [:]
+        result.reserveCapacity(decoded.grants.count)
+        for (rawKey, grant) in decoded.grants {
+            guard let keyUUID = UUID(uuidString: rawKey),
+                  keyUUID == grant.libraryID else {
+                throw MCPAccessError.invalidGrantState
+            }
+            guard let normalizedBoundRoot = Self.normalizedAbsolutePath(grant.boundRootPath),
+                  let normalizedBoundCanonical = Self.normalizedAbsolutePath(grant.boundCanonicalRootPath),
+                  normalizedBoundRoot == grant.boundRootPath,
+                  normalizedBoundCanonical == grant.boundCanonicalRootPath else {
+                throw MCPAccessError.invalidGrantState
+            }
+            guard grant.level.allowsRead else {
+                continue
+            }
+            result[keyUUID] = grant
+        }
+
+        return result
+    }
+
+    private func saveGrants(_ grants: [UUID: PersistedMCPAccessGrant]) throws {
+        var activeGrants: [String: PersistedMCPAccessGrant] = [:]
+        activeGrants.reserveCapacity(grants.count)
+        for (id, grant) in grants where grant.level.allowsRead {
+            activeGrants[id.uuidString] = grant
+        }
+
+        let payload = PersistedMCPAccessFile(
+            schemaVersion: PersistedMCPAccessFile.currentSchemaVersion,
+            grants: activeGrants
+        )
+
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+
+        let data: Data
+        do {
+            data = try encoder.encode(payload)
+        } catch {
+            throw MCPAccessError.persistenceFailed
+        }
+
+        let directoryURL = accessFileURL.deletingLastPathComponent()
+        do {
+            try FileManager.default.createDirectory(
+                at: directoryURL,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+        } catch {
+            throw MCPAccessError.persistenceFailed
+        }
+
+        guard Self.nonSymlinkDirectoryIdentity(atPath: directoryURL.path) != nil else {
+            throw MCPAccessError.persistenceFailed
+        }
+
+        let tempURL = directoryURL.appendingPathComponent(
+            ".access.json.\(UUID().uuidString).tmp",
+            isDirectory: false
+        )
+
+        let fd = open(tempURL.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode_t(0o600))
+        guard fd >= 0 else {
+            throw MCPAccessError.persistenceFailed
+        }
+
+        var writeSucceeded = false
+        defer {
+            close(fd)
+            if !writeSucceeded {
+                _ = unlink(tempURL.path)
+            }
+        }
+
+        let bytesWrittenAll: Bool = data.withUnsafeBytes { rawBuffer in
+            guard let baseAddress = rawBuffer.baseAddress else { return true }
+            var offset = 0
+            while offset < rawBuffer.count {
+                let written = Darwin.write(fd, baseAddress.advanced(by: offset), rawBuffer.count - offset)
+                if written < 0 {
+                    if errno == EINTR {
+                        continue
+                    }
+                    return false
+                }
+                if written == 0 {
+                    return false
+                }
+                offset += written
+            }
+            return true
+        }
+
+        guard bytesWrittenAll, fsync(fd) == 0 else {
+            throw MCPAccessError.persistenceFailed
+        }
+
+        guard rename(tempURL.path, accessFileURL.path) == 0 else {
+            throw MCPAccessError.persistenceFailed
+        }
+
+        writeSucceeded = true
+    }
+
+    // MARK: - Root Binding & Identity Verification
+
+    private func verifyBoundRoot(
+        for library: LibraryRecord,
+        against grant: PersistedMCPAccessGrant
+    ) -> VerifiedDirectoryRoot? {
+        guard let liveRoot = verifyLiveDirectoryRoot(for: library.rootPath) else {
+            return nil
+        }
+
+        guard liveRoot.normalizedRootPath == grant.boundRootPath,
+              liveRoot.canonicalRootPath == grant.boundCanonicalRootPath,
+              liveRoot.identity.systemNumber == grant.boundSystemNumber,
+              liveRoot.identity.fileNumber == grant.boundFileNumber else {
+            return nil
+        }
+
+        return liveRoot
+    }
+
+    /// Validates that `rawRootPath` is an absolute path pointing directly to a readable non-symlink
+    /// directory and returns both its normalized and canonical paths along with its `lstat` identity.
+    private func verifyLiveDirectoryRoot(for rawRootPath: String) -> VerifiedDirectoryRoot? {
+        guard let normalizedRootPath = Self.normalizedAbsolutePath(rawRootPath) else {
+            return nil
+        }
+
+        // Leaf of the configured root path must be a real directory, never a symlink.
+        guard let leafIdentity = Self.nonSymlinkDirectoryIdentity(atPath: normalizedRootPath) else {
+            return nil
+        }
+
+        let canonicalURL = LibraryFileSystem.canonicalDirectoryURL(
+            for: URL(fileURLWithPath: normalizedRootPath, isDirectory: true)
+        )
+        let canonicalRootPath = canonicalURL.path
+
+        guard let canonicalIdentity = Self.nonSymlinkDirectoryIdentity(atPath: canonicalRootPath),
+              canonicalIdentity == leafIdentity,
+              FileManager.default.isReadableFile(atPath: canonicalRootPath) else {
+            return nil
+        }
+
+        return VerifiedDirectoryRoot(
+            normalizedRootPath: normalizedRootPath,
+            canonicalRootPath: canonicalRootPath,
+            identity: canonicalIdentity
+        )
+    }
+
+    private static func sanitizedLibraryRecord(
+        from persisted: LibraryRecord,
+        canonicalRootPath: String
+    ) -> LibraryRecord {
+        LibraryRecord(
+            id: persisted.id,
+            displayName: persisted.displayName,
+            rootPath: canonicalRootPath,
+            bookmarkData: nil,
+            exclusions: LibraryFileSystem.normalizedExclusions(persisted.exclusions),
+            lastDocumentPath: nil,
+            readingPositions: [:]
+        )
+    }
+
+    private static func normalizedAbsolutePath(_ rawPath: String) -> String? {
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.hasPrefix("/") else {
+            return nil
+        }
+        return URL(fileURLWithPath: trimmed, isDirectory: true).standardizedFileURL.path
+    }
+
+    /// Returns `true` if `url` is an existing regular non-symlink file, `false` if absent (`ENOENT`),
+    /// and throws `invalidError` if it is a symlink, directory, special file, or inaccessible.
+    private static func regularFileExistsOrThrow(at url: URL, invalidError: MCPAccessError) throws -> Bool {
+        var st = stat()
+        if lstat(url.path, &st) != 0 {
+            if errno == ENOENT {
+                return false
+            }
+            throw invalidError
+        }
+        guard (st.st_mode & S_IFMT) == S_IFREG else {
+            throw invalidError
+        }
+        return true
+    }
+
+    private static func isLeafSymbolicLink(atPath path: String) -> Bool {
+        var st = stat()
+        guard lstat(path, &st) == 0 else {
+            return false
+        }
+        return (st.st_mode & S_IFMT) == S_IFLNK
+    }
+
+    private static func nonSymlinkDirectoryIdentity(atPath path: String) -> FilesystemIdentity? {
+        var st = stat()
+        guard lstat(path, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFDIR else {
+            return nil
+        }
+        return FilesystemIdentity(
+            systemNumber: UInt64(bitPattern: Int64(st.st_dev)),
+            fileNumber: UInt64(st.st_ino)
+        )
+    }
+}
