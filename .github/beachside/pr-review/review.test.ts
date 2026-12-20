@@ -1,13 +1,13 @@
 // Adapted from Beachside with a static review tool check.
-import { expect, test } from "bun:test";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { expect, test } from "bun:test";
 import { createCredentialBroker, githubActionsOidc } from "@beachside/credential-client";
 import type { ExecOutput, SandboxHandle } from "beachside";
 import { run } from "./main";
 import { reviewer, targetFor, UnknownPublication } from "./review";
-import { configure, draft, piCommand } from "./sandbox";
+import { draft, fxSettings, reviewPrompt, runFx } from "./sandbox";
 
 const url = "https://broker.example.invalid";
 const repo = { full_name: "acme/web", default_branch: "trunk" };
@@ -26,6 +26,8 @@ const env = {
 
 const pr = {
   number: 27,
+  additions: 9000,
+  deletions: 1001,
   draft: false,
   state: "open",
   author_association: "MEMBER",
@@ -306,33 +308,17 @@ test("a retry keeps the normal effort unless the workflow selected this attempt"
   );
 });
 
-test("only the pinned DeepSeek model gets a larger output budget and reasoning override in the guest configuration", async () => {
-  const cwd = await mkdtemp(join(tmpdir(), "portable-review-"));
-
-  try {
-    for (const [model, effort, recover, maxTokens] of [
-      ["deepseek/deepseek-v4.1-flash-1214", "low", "false", 16_384],
-      ["deepseek/deepseek-v4.1-flash-1214", "none", "true", 16_384],
-      ["other/model", undefined, "true", 8_192],
-    ] as const) {
-      const child = Bun.spawnSync(["node", "-e", configure], {
-        cwd,
-        env: {
-          PATH: process.env.PATH,
-          REVIEW_MODEL: model,
-          OPENROUTER_BASE_URL: url,
-          REVIEW_OUTPUT_LIMIT_RETRY: recover,
-        },
-      });
-
-      expect(child.exitCode).toBe(0);
-      const config = JSON.parse(await readFile(join(cwd, ".pi/agent/models.json"), "utf8"));
-      const [configured] = config.providers.review.models;
-      expect(configured).toMatchObject({ id: model, maxTokens });
-      expect(configured.samplingParams?.reasoning?.effort).toBe(effort);
-    }
-  } finally {
-    await rm(cwd, { recursive: true, force: true });
+test("fx uses the broker and preserves DeepSeek limits and recovery settings", () => {
+  for (const [model, effort, recoverOutputLimit, maxTokens] of [
+    ["deepseek/deepseek-v4.1-flash-1214", "low", false, 16_384],
+    ["deepseek/deepseek-v4.1-flash-1214", "none", true, 16_384],
+    ["other/model", undefined, true, 8_192],
+  ] as const) {
+    const { review } = fxSettings({ ...target, model, recoverOutputLimit }, url, 1).providers;
+    expect(review.base_url).toBe(url);
+    expect(review.auth).toEqual({ type: "bearer", env: "OPENROUTER_API_KEY" });
+    expect(review.model_metadata[model].max_output_tokens).toBe(maxTokens);
+    expect(review.model_metadata[model].request?.reasoning.effort).toBe(effort);
   }
 });
 
@@ -361,15 +347,14 @@ test("separate checkout, model and runner grants and revoke all three in order",
 
       if (input.env?.OPENROUTER_API_KEY) {
         expect(input.env.OPENROUTER_API_KEY).toBe(tokens[2]);
-        expect(args).toContain("read,grep,find,ls");
-        events.push("pi");
+        expect(args).toContain(runFx);
+        expect(args.at(-1)).toBe(reviewPrompt(10_001));
+        const settings = JSON.parse(input.env.FX_SETTINGS);
+        expect(settings.providers.review.base_url).toBe(`${url}/gateway/reviews-router/v1`);
+        expect(settings.permission.subagent).toBe("allow");
+        events.push("fx");
 
         return result(output);
-      }
-
-      if (input.env?.OPENROUTER_BASE_URL) {
-        expect(input.env.OPENROUTER_BASE_URL).toBe(`${url}/gateway/reviews-router/v1`);
-        expect(input.env.REVIEW_OUTPUT_LIMIT_RETRY).toBe("true");
       }
 
       return result("");
@@ -409,7 +394,7 @@ test("separate checkout, model and runner grants and revoke all three in order",
     "checkout",
     "revoke",
     "grant reviews-router",
-    "pi",
+    "fx",
     "revoke",
     "publish",
     "revoke",
@@ -574,9 +559,42 @@ test("a new head cancels work immediately, two consecutive poll failures stop it
   }
 });
 
-test("Pi can inspect source without shell or editing tools", () => {
-  const args = piCommand(target.model);
-  expect(args[args.indexOf("--tools") + 1]).toBe("read,grep,find,ls");
-  for (const flag of ["--no-extensions", "--no-mcp", "--no-skills", "--no-context-files"])
-    expect(args).toContain(flag);
+test("fx only offers delegation above 10,000 changed lines and keeps tools read-only", () => {
+  for (const lines of [0, 10_000, 10_001]) {
+    const settings = fxSettings(target, url, lines);
+    expect(settings.permission).toEqual({
+      "*": "deny",
+      read_file: "allow",
+      grep_files: "allow",
+      glob_files: "allow",
+      subagent: lines > 10_000 ? "allow" : "deny",
+    });
+    expect(reviewPrompt(lines)).toContain(
+      lines > 10_000 ? "up to four subagents total" : "without delegation",
+    );
+  }
+});
+
+test("oversized PRs skip before provider access and explain why", async () => {
+  const cwd = await mkdtemp(join(tmpdir(), "review-size-"));
+  try {
+    const file = join(cwd, "event.json");
+    const summary = join(cwd, "summary");
+    for (const deletions of [1000, 1001]) {
+      await writeFile(file, payload("opened", { ...pr, additions: 49_000, deletions }));
+      const child = Bun.spawnSync([process.execPath, "--no-env-file", "main.ts"], {
+        cwd: import.meta.dir,
+        env: { ...env, GITHUB_EVENT_PATH: file, GITHUB_STEP_SUMMARY: summary },
+      });
+      if (deletions === 1000) {
+        expect(child.stderr.toString()).toContain("FREESTYLE_API_KEY is missing");
+      } else {
+        expect(child.exitCode).toBe(0);
+        expect(JSON.parse(child.stdout.toString()).status).toBe("skipped");
+        expect(await readFile(summary, "utf8")).toContain("50,000");
+      }
+    }
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
 });

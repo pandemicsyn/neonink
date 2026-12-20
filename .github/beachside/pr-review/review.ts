@@ -22,7 +22,10 @@ const pull = z.object({
 const event = z.object({
   action: z.enum(["opened", "ready_for_review", "synchronize"]),
   repository: z.object({ full_name: name, default_branch: z.string().min(1) }),
-  pull_request: pull,
+  pull_request: pull.extend({
+    additions: z.int().nonnegative(),
+    deletions: z.int().nonnegative(),
+  }),
 });
 
 const settings = z.object({
@@ -53,6 +56,7 @@ export function targetFor(payload: string, env: NodeJS.ProcessEnv) {
   const target = {
     repository: config.GITHUB_REPOSITORY,
     number: pr.number,
+    lines: pr.additions + pr.deletions,
     base: pr.base.sha,
     branch: input.repository.default_branch,
     head: pr.head.sha,
@@ -66,6 +70,8 @@ export function targetFor(payload: string, env: NodeJS.ProcessEnv) {
 
   return eligible(target, pr) ? target : null;
 }
+
+export const reviewLimit = 50_000;
 
 export type Target = NonNullable<ReturnType<typeof targetFor>>;
 
