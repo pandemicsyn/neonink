@@ -1195,7 +1195,7 @@ final class RevisionReviewStoreTests: XCTestCase {
         )
 
         // Plant an orphan snapshot file to verify cleanup on relaunch.
-        let orphanURL = store.snapshotsDirectoryURL.appendingPathComponent("orphan.utf8")
+        let orphanURL = store.snapshotsDirectoryURL.appendingPathComponent("\(UUID().uuidString).utf8")
         try Data("orphan".utf8).write(to: orphanURL)
 
         // Delete missingDoc's snapshot, tamper corruptDoc's bytes, and replace symlinkDoc's snapshot with a symlink.
