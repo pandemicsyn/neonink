@@ -16,7 +16,11 @@ The server and every library start **Off**. Turning on the server alone shares n
 
 Use a scratch library with a Markdown plan. Ask your agent to find the rollout heading, read its section and preview a change. Review the diff before asking the agent to save it. A section replacement includes the heading. If the file changes in the meantime, read the new revision and prepare a fresh preview.
 
-Ask the agent to call `request_review` with the saved revision. Open **Review Inbox** from the menu bar. The same workflow works for a standalone HTML report. Change it with `replace_report`, then request review of the new revision. The preview keeps scripts disabled. Comments, private notes and approval are planned for [Milestone 4](../ROADMAP.md).
+When an agent saves a new or revised document through Neon Ink (with `preview` set to `false`), it appears in your **Inbox** automatically. Previews, unchanged or failed writes, and your own edits stay out of your **Inbox**. Use **Recently Changed** to browse edits from any source across your libraries by modification time.
+
+If an agent writes a Markdown file or standalone HTML report directly to disk inside a library with a `read_write` grant, it can call `request_review` with the current `expected_revision` to submit that revision. Neon Ink keeps one pending entry per document in your **Inbox**. Calling `request_review` after saving can add optional `meta` details to that entry without creating a duplicate item. If you later edit a pending submission yourself, the entry stays in your **Inbox** marked **Modified since submission**.
+
+Open your **Inbox** from the sidebar or menu bar. The same workflow works for a standalone HTML report saved with `create_document` or `replace_report`, and its preview keeps scripts disabled. Opening a submission marks it read, marking a revision reviewed is a separate action, and comments, private notes and revision approval are planned for [Milestone 4](../ROADMAP.md).
 
 ## Control or stop access
 
@@ -86,12 +90,71 @@ All wire names and fields use `snake_case`. `library_id` is a UUID string, `path
 
 | Tool | Required arguments | Optional arguments | Format scope |
 | --- | --- | --- | --- |
-| `create_document` | `library_id`, `path`, `content` | `preview` (default `true`) | Markdown or HTML (create only; conflicts if file exists). |
-| `update_section` | `library_id`, `path`, `expected_revision`, `section_id`, `content` | `preview` (default `true`) | Markdown only. Replaces the section including its heading line. |
-| `replace_report` | `library_id`, `path`, `expected_revision`, `content` | `preview` (default `true`) | HTML only (`.html`, `.htm`). Replaces the complete file atomically. |
-| `request_review` | `library_id`, `path`, `expected_revision` | — | Markdown or HTML. Verifies current bytes and enqueues a deduplicated pending review request (`created: true` or `false`). |
+| `create_document` | `library_id`, `path`, `content` | `preview` (default `true`), `meta` | Markdown or HTML (create only, conflicts if file exists). Saving with `preview` set to `false` adds the document to your **Inbox** automatically. |
+| `update_section` | `library_id`, `path`, `expected_revision`, `section_id`, `content` | `preview` (default `true`), `meta` | Markdown only. Replaces the section including its heading line. Saving a changed section adds the document to your **Inbox** automatically. |
+| `replace_report` | `library_id`, `path`, `expected_revision`, `content` | `preview` (default `true`), `meta` | HTML only (`.html`, `.htm`). Replaces the complete file atomically. Saving a changed report adds the document to your **Inbox** automatically. |
+| `request_review` | `library_id`, `path`, `expected_revision` | `meta` | Markdown or HTML. Verifies current bytes for direct disk writes or follow-up submissions, creating or updating the document’s single pending **Inbox** entry without duplicates (`created: true` or `false`). |
+
+Write responses report Inbox delivery with optional `review_queued` and `review_warning` fields. Previews omit both fields. Committed saves that leave file bytes unchanged return `review_queued` set to `false` and omit `review_warning`. Committed creates and byte-changing saves that queue for your Inbox return `review_queued` set to `true` and omit `review_warning`. When a save succeeds on disk and automatic Inbox delivery fails, the write succeeds with `applied` set to `true`, `review_queued` set to `false`, and a `review_warning` message. In that case, or whenever a follow-up `request_review` call is needed, pass the returned `path` and `resulting_revision` as `expected_revision` without repeating the successful write.
 
 Tool annotations set `destructiveHint: true` on `update_section` and `replace_report` because committing with `preview: false` overwrites existing file content, and `destructiveHint: false` on additive `create_document`, `request_review`, and all read-only tools.
+
+### Submission metadata (`meta`)
+
+`create_document`, `update_section`, `replace_report`, and `request_review` accept an optional `meta` tool argument inside `params.arguments`. This is separate from the JSON-RPC protocol `params._meta` object.
+
+| Field | Type | UTF-8 byte limit | Purpose |
+| --- | --- | --- | --- |
+| `meta.title` | string (optional) | 160 | Short summary shown on the Inbox submission. |
+| `meta.message` | string (optional) | 1,000 | Note explaining what changed or what to review. |
+| `meta.agent` | string (optional) | 80 | Self-reported agent name. |
+| `meta.session` | object (optional) | — | Originating agent chat reference (all subfields optional). |
+| `meta.session.provider` | string (optional) | 64 | Provider identifier (for example `codex` or `claude-code`). |
+| `meta.session.id` | string (optional) | 256 | Originating chat identifier or UUID from the agent app or CLI. |
+| `meta.session.url` | string (optional) | 512 | Canonical session link when applicable. |
+
+Every field in `meta` is optional and self-reported. Supply `meta.session` only when you know the originating agent chat details. A `session.id` identifies that originating conversation in your agent app or CLI, independent of the stateless MCP HTTP transport. Leave out `session` or any unknown subfield whenever that information is unavailable, and keep transcripts and secrets out of `meta`.
+
+Neon Ink stores `meta` in local app storage outside your library folders and treats every field as self-reported context. It never automatically launches external applications or executes shell commands from `meta`. If an agent already saved a document through Neon Ink, a follow-up `request_review` call for that revision can add `meta` fields to the existing pending entry without creating a duplicate item.
+
+- **`codex`** — supply a thread UUID in `session.id` or a canonical `codex://threads/<uuid>` link in `session.url` ([Codex app commands](https://developers.openai.com/codex/app/commands/)).
+- **`claude-code`** — a UUID in `session.id` enables a copy-only `claude --resume <uuid>` command ([Claude Code CLI reference](https://code.claude.com/docs/en/cli-reference)).
+- **Other providers** — Neon Ink offers copying `session.id` only.
+
+`meta.session.id` accepts up to 256 UTF-8 bytes as a UUID or an ASCII identifier starting with a letter or digit and using only letters, digits, `-`, `.`, and `_`. `meta.session.provider` uses the same ASCII identifier shape up to 64 UTF-8 bytes. `meta.session.url` accepts up to 512 UTF-8 bytes on the wire, and Neon Ink keeps only canonical `codex://threads/<uuid>` links. Unknown keys, wrong types, NUL bytes, and values over the byte limits return `invalid_arguments` or `payload_too_large`. Unsupported `meta.session` values are dropped during normalization, and a mismatched `codex://threads/<uuid>` link or an invalid `session.url` for `codex` drops the `session` reference.
+
+The following `request_review` arguments use synthetic IDs to show a Codex submission with a title, note and thread link.
+
+```json
+{
+  "library_id": "11111111-1111-4111-8111-111111111111",
+  "path": "plans/migration.md",
+  "expected_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "meta": {
+    "title": "Add rollback steps to migration plan",
+    "message": "Added staged rollback steps and verification checks after the rollout section.",
+    "agent": "Codex",
+    "session": {
+      "provider": "codex",
+      "id": "22222222-2222-4222-8222-222222222222",
+      "url": "codex://threads/22222222-2222-4222-8222-222222222222"
+    }
+  }
+}
+```
+
+When only a Claude Code session UUID is known, omit the remaining fields.
+
+```json
+{
+  "meta": {
+    "session": {
+      "provider": "claude-code",
+      "id": "33333333-3333-4333-8333-333333333333"
+    }
+  }
+}
+```
 
 A preview includes a diff and both revisions.
 

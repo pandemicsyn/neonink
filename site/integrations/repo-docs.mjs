@@ -35,7 +35,7 @@ const PAGES = [
 		source: 'ROADMAP.md',
 		route: 'roadmap',
 		title: 'Roadmap',
-		description: 'The proposed path from a reader prototype to a usable first release.',
+		description: 'The proposed path to a usable first release.',
 		order: 2,
 	},
 	{

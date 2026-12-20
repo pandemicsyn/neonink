@@ -47,7 +47,7 @@ notes. Keep the prerelease flag enabled. Increment the beta number for each cut.
 
 Neon Ink sends crashes, review-store failures, document render traces and slow-render
 logs to Sentry. Reporting is on by default and people can turn it off under
-**Settings… → Send Crash Reports**. Events carry no document text. Handled errors
+**Settings → Appearance → Send Crash Reports**. Events carry no document text. Handled errors
 send only their domain and code, `NSError` user info is dropped, file I/O tracing is
 off, and the home directory is redacted from messages, breadcrumbs, logs, stack frames
 and image paths.
