@@ -1,0 +1,478 @@
+import AppKit
+import NeonInkCore
+import SwiftUI
+
+// MARK: - Inline Diagram Overlay Card
+
+struct MermaidDiagramCardView: View {
+    weak var controller: MermaidReaderController?
+    let diagramID: String
+    let state: MermaidDiagramRenderState
+    let showsSourceOverride: Bool
+    let theme: ResolvedThemeSnapshot
+
+    @State private var copied = false
+
+    private var showingDiagram: Bool { state.renderedImage != nil && !showsSourceOverride }
+
+    private var statusText: String? {
+        switch state {
+        case .pending: "Queued"
+        case .loading: "Rendering…"
+        case .rendered where showsSourceOverride: "Source"
+        case .rendered: nil
+        case .failed(.sourceTooLarge): "Too large — showing source"
+        case .failed: "Showing source"
+        }
+    }
+
+    private var canRetry: Bool {
+        if case .failed(let reason) = state { reason != .emptySource } else { false }
+    }
+
+    var body: some View {
+        let colors = theme.colors
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Text("MERMAID")
+                    .font(.system(size: max(10, CGFloat(theme.typography.fontSize) * 0.72), weight: .semibold, design: .monospaced))
+                    .foregroundStyle(colors.mutedText.swiftUIColor)
+                if case .pending = state { ProgressView().controlSize(.mini) }
+                if case .loading = state { ProgressView().controlSize(.mini) }
+                if let statusText { Text(statusText).font(.caption2).foregroundStyle(colors.mutedText.swiftUIColor) }
+                Spacer(minLength: 4)
+                Group {
+                    if state.renderedImage != nil {
+                        Button(showsSourceOverride ? "Diagram" : "Source", systemImage: "chevron.left.forwardslash.chevron.right") {
+                            controller?.toggleSourceVisibility(for: diagramID)
+                        }
+                        .help(showsSourceOverride ? "Show rendered diagram" : "Show Mermaid source")
+                    }
+                    if canRetry {
+                        Button("Retry", systemImage: "arrow.clockwise") { controller?.retryDiagram(for: diagramID) }.help("Retry rendering")
+                    }
+                    Button(copied ? "Copied" : "Copy", systemImage: "doc.on.doc") { controller?.copySource(for: diagramID); copied = true }
+                        .help("Copy Mermaid source")
+                    if state.renderedImage != nil {
+                        Button("Zoom", systemImage: "arrow.up.left.and.arrow.down.right") { controller?.openZoomViewer(for: diagramID) }
+                            .help("Open zoom and pan view")
+                    }
+                }
+                .buttonStyle(.bordered).controlSize(.mini)
+            }
+            .padding(.horizontal, 12)
+            .frame(height: showingDiagram ? MermaidReaderController.headerBarHeight : MermaidReaderController.sourceHeaderOverlayHeight)
+
+            if showingDiagram, let image = state.renderedImage {
+                Rectangle().fill(colors.border.swiftUIColor.opacity(0.35)).frame(height: 1)
+                Button { controller?.openZoomViewer(for: diagramID) } label: {
+                    Image(nsImage: image).resizable().aspectRatio(contentMode: .fit)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity).padding(10).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).help("Click to zoom and pan diagram").accessibilityLabel("Zoom Mermaid diagram")
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(colors.codeBackground.swiftUIColor)
+        .clipShape(
+            UnevenRoundedRectangle(
+                topLeadingRadius: showingDiagram ? 8 : 7,
+                bottomLeadingRadius: showingDiagram ? 8 : 0,
+                bottomTrailingRadius: showingDiagram ? 8 : 0,
+                topTrailingRadius: showingDiagram ? 8 : 7
+            )
+        )
+        .overlay { if showingDiagram { RoundedRectangle(cornerRadius: 8).stroke(colors.border.swiftUIColor.opacity(0.6), lineWidth: 1) } }
+        .environment(\.colorScheme, theme.theme.appearance == .dark ? .dark : .light)
+        .task(id: copied) {
+            guard copied else { return }
+            try? await Task.sleep(for: .seconds(1.2))
+            copied = false
+        }
+    }
+}
+
+// MARK: - Native Zoom / Pan / Source / Fullscreen Window
+
+@MainActor
+final class MermaidDiagramZoomWindowController: NSWindowController {
+    struct ZoomState {
+        var diagramID: String?
+        var source = ""
+        var image: NSImage?
+        var theme = AppearancePreferences.default.snapshot(for: .light)
+        var isShowingSource = false
+        var zoomPercent = 100
+    }
+
+    private(set) var state = ZoomState()
+    var activeDiagramID: String? { state.diagramID }
+    var isShowingSource: Bool { state.isShowingSource }
+    var currentMagnification: CGFloat { imageScrollView.magnification }
+
+    private let imageScrollView: NSScrollView
+    private let canvasView = MermaidPannableImageView()
+    private let contentHost: NSHostingView<MermaidZoomWindowBody>
+    private var magnificationObserver: NSObjectProtocol?
+
+    init() {
+        let scrollView = NSScrollView()
+        self.imageScrollView = scrollView
+        self.contentHost = NSHostingView(rootView: MermaidZoomWindowBody(state: ZoomState(), scrollView: scrollView))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 920, height: 660),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.minSize = NSSize(width: 480, height: 340)
+        window.collectionBehavior = [.fullScreenPrimary]
+        window.isReleasedWhenClosed = false
+        super.init(window: window)
+
+        imageScrollView.contentView = CenteredDiagramClipView()
+        imageScrollView.hasVerticalScroller = true
+        imageScrollView.hasHorizontalScroller = true
+        imageScrollView.autohidesScrollers = true
+        imageScrollView.allowsMagnification = true
+        imageScrollView.minMagnification = 0.25
+        imageScrollView.maxMagnification = 6.0
+        imageScrollView.drawsBackground = true
+        imageScrollView.documentView = canvasView
+        imageScrollView.setAccessibilityLabel("Mermaid diagram zoom canvas")
+        canvasView.onKeyCommand = { [weak self] event in self?.handleKeyEvent(event) ?? false }
+        window.contentView = contentHost
+
+        magnificationObserver = NotificationCenter.default.addObserver(
+            forName: NSScrollView.didEndLiveMagnifyNotification,
+            object: imageScrollView,
+            queue: .main
+        ) { [weak self] _ in MainActor.assumeIsolated { self?.refreshContent() } }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    isolated deinit { if let magnificationObserver { NotificationCenter.default.removeObserver(magnificationObserver) } }
+
+    func configure(
+        diagramID: String,
+        title: String,
+        source: String,
+        image: NSImage?,
+        themeSnapshot: ResolvedThemeSnapshot,
+        initiallyShowSource: Bool
+    ) {
+        state = ZoomState(
+            diagramID: diagramID,
+            source: source,
+            image: image,
+            theme: themeSnapshot,
+            isShowingSource: initiallyShowSource || image == nil
+        )
+        window?.title = title
+        updateCanvasImage(image)
+        applyTheme(themeSnapshot)
+        if !state.isShowingSource {
+            fitDiagramToWindow()
+        } else if window?.firstResponder === canvasView {
+            window?.makeFirstResponder(nil)
+        }
+    }
+
+    func updateDiagram(image: NSImage?, themeSnapshot: ResolvedThemeSnapshot) {
+        state.image = image
+        updateCanvasImage(image)
+        if image == nil {
+            state.isShowingSource = true
+            if window?.firstResponder === canvasView {
+                window?.makeFirstResponder(nil)
+            }
+        }
+        applyTheme(themeSnapshot)
+    }
+
+    func present(relativeTo parentWindow: NSWindow?) {
+        guard let window else { return }
+        if !window.isVisible {
+            if let p = parentWindow {
+                window.setFrameOrigin(NSPoint(x: p.frame.midX - window.frame.width / 2, y: p.frame.midY - window.frame.height / 2))
+            } else {
+                window.center()
+            }
+        }
+        window.makeKeyAndOrderFront(nil)
+        contentHost.layoutSubtreeIfNeeded()
+        if !state.isShowingSource {
+            fitDiagramToWindow()
+            window.makeFirstResponder(canvasView)
+        }
+    }
+
+    func applyTheme(_ snapshot: ResolvedThemeSnapshot) {
+        state.theme = snapshot
+        let appearance = NSAppearance(named: snapshot.theme.appearance == .dark ? .darkAqua : .aqua)
+        window?.appearance = appearance
+        contentHost.appearance = appearance
+        window?.backgroundColor = snapshot.colors.readerBackground.nsColor
+        imageScrollView.backgroundColor = snapshot.colors.readerBackground.nsColor
+        refreshContent()
+    }
+
+    func zoomIn() { setMagnification(imageScrollView.magnification * 1.25) }
+    func zoomOut() { setMagnification(imageScrollView.magnification / 1.25) }
+    func resetActualSize() { setMagnification(1.0) }
+
+    func fitDiagramToWindow() {
+        imageScrollView.layoutSubtreeIfNeeded()
+        guard let image = state.image, image.size.width > 0, image.size.height > 0,
+              imageScrollView.contentSize.width > 40, imageScrollView.contentSize.height > 40 else { setMagnification(1.0); return }
+        let vp = imageScrollView.contentSize
+        let scale = min((vp.width - 48) / image.size.width, (vp.height - 48) / image.size.height)
+        setMagnification(min(max(scale, imageScrollView.minMagnification), 2.0))
+        let clip = imageScrollView.contentView.bounds
+        imageScrollView.contentView.scroll(
+            to: NSPoint(x: max(0, (canvasView.frame.width - clip.width) / 2), y: max(0, (canvasView.frame.height - clip.height) / 2))
+        )
+        imageScrollView.reflectScrolledClipView(imageScrollView.contentView)
+    }
+
+    func setMagnification(_ value: CGFloat) {
+        guard value.isFinite, value > 0 else { return }
+        imageScrollView.magnification = min(max(value, imageScrollView.minMagnification), imageScrollView.maxMagnification)
+        refreshContent()
+    }
+
+    func panBy(dx: CGFloat, dy: CGFloat) {
+        guard dx.isFinite, dy.isFinite else { return }
+        let clip = imageScrollView.contentView
+        clip.scroll(to: NSPoint(
+            x: min(max(0, clip.bounds.origin.x + dx), max(0, canvasView.frame.width - clip.bounds.width)),
+            y: min(max(0, clip.bounds.origin.y - dy), max(0, canvasView.frame.height - clip.bounds.height))
+        ))
+        imageScrollView.reflectScrolledClipView(clip)
+    }
+
+    func toggleSourceView() {
+        guard state.image != nil else { return }
+        state.isShowingSource.toggle()
+        if state.isShowingSource {
+            if window?.firstResponder === canvasView { window?.makeFirstResponder(nil) }
+        } else {
+            window?.makeFirstResponder(canvasView)
+        }
+        refreshContent()
+    }
+
+    func copySource() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(state.source, forType: .string)
+    }
+
+    func toggleFullScreen() { window?.toggleFullScreen(nil) }
+
+    func dismissOrExitFullScreen() {
+        guard let window else { return }
+        if window.styleMask.contains(.fullScreen) { window.toggleFullScreen(nil) } else { window.close() }
+    }
+
+    func handleKeyEvent(_ event: NSEvent) -> Bool {
+        guard !state.isShowingSource, state.image != nil else { return false }
+        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if mods.isEmpty {
+            switch event.keyCode {
+            case 123: panBy(dx: -48, dy: 0); return true
+            case 124: panBy(dx: 48, dy: 0); return true
+            case 125: panBy(dx: 0, dy: 48); return true
+            case 126: panBy(dx: 0, dy: -48); return true
+            default: break
+            }
+        }
+        guard let key = event.charactersIgnoringModifiers?.lowercased() else { return false }
+        if key == "=" || key == "+", mods.isEmpty || mods == .shift || mods == .command || mods == [.command, .shift] {
+            zoomIn()
+            return true
+        }
+        if key == "-", mods.isEmpty || mods == .command {
+            zoomOut()
+            return true
+        }
+        if key == "0", mods.isEmpty || mods == .command {
+            fitDiagramToWindow()
+            return true
+        }
+        if key == "1", mods.isEmpty || mods == .command {
+            resetActualSize()
+            return true
+        }
+        if key == "c", mods == .command {
+            copySource()
+            return true
+        }
+        return false
+    }
+
+    private func updateCanvasImage(_ image: NSImage?) {
+        canvasView.image = image
+        canvasView.frame = NSRect(
+            origin: .zero,
+            size: image.map { NSSize(width: ceil($0.size.width), height: ceil($0.size.height)) }
+                ?? NSSize(width: 320, height: 240)
+        )
+    }
+
+    private func refreshContent() {
+        state.zoomPercent = Int((imageScrollView.magnification * 100).rounded())
+        contentHost.rootView = MermaidZoomWindowBody(controller: self, state: state, scrollView: imageScrollView)
+    }
+}
+
+private struct MermaidZoomWindowBody: View {
+    weak var controller: MermaidDiagramZoomWindowController?
+    let state: MermaidDiagramZoomWindowController.ZoomState
+    let scrollView: NSScrollView
+
+    var body: some View {
+        let showSource = state.isShowingSource || state.image == nil
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Group {
+                    Button { controller?.zoomOut() } label: { Image(systemName: "minus.magnifyingglass") }
+                        .accessibilityLabel("Zoom out").help("Zoom out (-)").keyboardShortcut("-", modifiers: [])
+                    Text("\(state.zoomPercent)%").font(.system(size: 12, weight: .medium).monospacedDigit())
+                        .foregroundStyle(state.theme.colors.mutedText.swiftUIColor).frame(minWidth: 44)
+                    Button { controller?.zoomIn() } label: { Image(systemName: "plus.magnifyingglass") }
+                        .accessibilityLabel("Zoom in").help("Zoom in (+)").keyboardShortcut("+", modifiers: [])
+                    Button("Fit") { controller?.fitDiagramToWindow() }.help("Fit to window (0)").keyboardShortcut("0", modifiers: [])
+                    Button("100%") { controller?.resetActualSize() }.help("Actual size (1)").keyboardShortcut("1", modifiers: [])
+                }
+                .disabled(showSource)
+                Spacer(minLength: 8)
+                Button(showSource ? "Diagram" : "Source", systemImage: "chevron.left.forwardslash.chevron.right") { controller?.toggleSourceView() }
+                    .disabled(state.image == nil).help("Toggle source view (S)").keyboardShortcut("s", modifiers: [])
+                Button("Copy Source", systemImage: "doc.on.doc") { controller?.copySource() }.help("Copy Mermaid source")
+                Button("Full Screen", systemImage: "arrow.up.left.and.arrow.down.right") { controller?.toggleFullScreen() }
+                    .help("Toggle full screen (F)").keyboardShortcut("f", modifiers: [])
+            }
+            .buttonStyle(.bordered).controlSize(.small).padding(.horizontal, 12).frame(height: 42)
+            .background(state.theme.colors.sidebarBackground.swiftUIColor)
+
+            Rectangle().fill(state.theme.colors.border.swiftUIColor.opacity(0.6)).frame(height: 1)
+
+            ZStack {
+                MermaidAppKitViewHost(view: scrollView, isHidden: showSource)
+                    .opacity(showSource ? 0 : 1)
+                    .allowsHitTesting(!showSource)
+                if showSource {
+                    ScrollView {
+                        Text(state.source)
+                            .font(.system(size: max(11, CGFloat(state.theme.typography.fontSize) * 0.9), design: .monospaced))
+                            .foregroundStyle(state.theme.colors.text.swiftUIColor).textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(20)
+                    }
+                    .background(state.theme.colors.codeBackground.swiftUIColor)
+                }
+            }
+        }
+        .environment(\.colorScheme, state.theme.theme.appearance == .dark ? .dark : .light)
+        .onExitCommand { controller?.dismissOrExitFullScreen() }
+    }
+}
+
+private struct MermaidAppKitViewHost: NSViewRepresentable {
+    let view: NSView
+    let isHidden: Bool
+
+    func makeNSView(context: Context) -> NSView {
+        view.isHidden = isHidden
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        if nsView.isHidden != isHidden {
+            nsView.isHidden = isHidden
+        }
+    }
+}
+
+@MainActor
+private final class MermaidPannableImageView: NSImageView {
+    var onKeyCommand: ((NSEvent) -> Bool)?
+    private var dragStart: (point: NSPoint, origin: NSPoint)?
+    private var hasPushedClosedHandCursor = false
+
+    override var acceptsFirstResponder: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        imageScaling = .scaleNone
+        imageAlignment = .alignCenter
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func resetCursorRects() { super.resetCursorRects(); addCursorRect(bounds, cursor: .openHand) }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil {
+            endDragIfNeeded()
+        }
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if !isHiddenOrHasHiddenAncestor, onKeyCommand?(event) == true { return }
+        super.keyDown(with: event)
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if !isHiddenOrHasHiddenAncestor, window?.firstResponder === self, onKeyCommand?(event) == true {
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let origin = enclosingScrollView?.contentView.bounds.origin else { return }
+        endDragIfNeeded()
+        dragStart = (event.locationInWindow, origin)
+        NSCursor.closedHand.push()
+        hasPushedClosedHandCursor = true
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let scrollView = enclosingScrollView, let start = dragStart else { return }
+        let mag = max(0.25, scrollView.magnification)
+        let current = event.locationInWindow
+        let clip = scrollView.contentView.bounds
+        scrollView.contentView.scroll(to: NSPoint(
+            x: min(max(0, start.origin.x + (start.point.x - current.x) / mag), max(0, frame.width - clip.width)),
+            y: min(max(0, start.origin.y + (start.point.y - current.y) / mag), max(0, frame.height - clip.height))
+        ))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        endDragIfNeeded()
+    }
+
+    private func endDragIfNeeded() {
+        dragStart = nil
+        if hasPushedClosedHandCursor {
+            hasPushedClosedHandCursor = false
+            NSCursor.pop()
+        }
+    }
+}
+
+/// Keep both margins equal whenever the diagram fits along an axis.
+private final class CenteredDiagramClipView: NSClipView {
+    override func constrainBoundsRect(_ proposedBounds: NSRect) -> NSRect {
+        var constrained = super.constrainBoundsRect(proposedBounds)
+        guard let frame = documentView?.frame else { return constrained }
+        if constrained.width > frame.width { constrained.origin.x = frame.midX - constrained.width / 2 }
+        if constrained.height > frame.height { constrained.origin.y = frame.midY - constrained.height / 2 }
+        return constrained
+    }
+}
