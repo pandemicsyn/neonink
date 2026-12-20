@@ -18,6 +18,7 @@ final class NeonInkAppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDeleg
     var onWillTerminate: (() -> Void)?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        CrashReporting.startIfEnabled()
         if Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") != nil {
             updates = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: self, userDriverDelegate: nil)
         }
@@ -125,7 +126,7 @@ struct NeonInkApp: App {
             }
 
             CommandGroup(replacing: .appSettings) {
-                Button("Appearance & Themes…") {
+                Button("Settings…") {
                     store.isSettingsPresented = true
                 }
                 .keyboardShortcut(",", modifiers: .command)

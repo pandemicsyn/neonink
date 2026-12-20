@@ -1,5 +1,5 @@
 {
-  "originHash" : "a624788c695dec5bc24cae59f00915bbbafec8ab383f2b60efc2519436e07d8d",
+  "originHash" : "cc362079db536c48b9444d4a1351e603914c581e052104d377f39b17422d6281",
   "pins" : [
     {
       "identity" : "markdownkit",
@@ -16,6 +16,15 @@
       "state" : {
         "revision" : "00e9c3df6b1c82031c7fe3785028f3d21c0d73ba",
         "version" : "3.5.0"
+      }
+    },
+    {
+      "identity" : "sentry-cocoa",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/getsentry/sentry-cocoa",
+      "state" : {
+        "revision" : "a7327a15685df1013bca6ed516bdb9ee44dcb186",
+        "version" : "9.37.1"
       }
     },
     {
