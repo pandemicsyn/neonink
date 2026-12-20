@@ -113,6 +113,13 @@ public enum HumanMarkdownReadService {
             throw MCPWriteError.libraryUnavailable(libraryID: library.id)
         }
 
+        try PinnedRootIdentityGuard.verifyBoundRootIdentity(
+            callerLibrary: library,
+            authorizedLibrary: authorizedLibrary,
+            pinnedRootFD: pinnedLive.fd,
+            expectedLibraryID: library.id
+        )
+
         let caseInsensitive = MCPWritePathGuard.isRootCaseInsensitive(rootFD: pinnedLive.fd)
         try verifyRootMatchesPinned(
             library: library,
@@ -196,6 +203,12 @@ public enum HumanMarkdownReadService {
         guard postReadLibrary.id == library.id else {
             throw MCPWriteError.rootIdentityChanged(libraryID: library.id)
         }
+        try PinnedRootIdentityGuard.verifyBoundRootIdentity(
+            callerLibrary: library,
+            authorizedLibrary: postReadLibrary,
+            pinnedRootFD: pinnedLive.fd,
+            expectedLibraryID: library.id
+        )
         try verifyRootMatchesPinned(
             library: postReadLibrary,
             expectedLibraryID: library.id,
@@ -253,6 +266,12 @@ public enum HumanMarkdownReadService {
         let caseInsensitive = MCPWritePathGuard.isRootCaseInsensitive(rootFD: pinnedLive.fd)
 
         do {
+            try PinnedRootIdentityGuard.verifyBoundRootIdentity(
+                callerLibrary: library,
+                authorizedLibrary: liveLibrary,
+                pinnedRootFD: pinnedLive.fd,
+                expectedLibraryID: library.id
+            )
             try verifyRootMatchesPinned(
                 library: library,
                 expectedLibraryID: library.id,

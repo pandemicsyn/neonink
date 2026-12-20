@@ -240,6 +240,7 @@ public enum MCPWriteService {
         resolveSection: @Sendable (Data, String) throws -> Range<Int> = { _, _ in
             throw MCPWriteError.invalidOperation(reason: "Section resolver is required for Markdown section edits.")
         },
+        validatePinnedRoot: (@Sendable (LibraryRecord, LibraryRecord, Int32) throws -> Void)? = nil,
         reauthorize: @Sendable () throws -> LibraryRecord
     ) throws -> MCPWriteResult {
         let inputByteCount = plan.inputByteCount
@@ -276,6 +277,8 @@ public enum MCPWriteService {
             expectedIdentity: initialRoot.identity
         )
         callerRoot.close()
+
+        try validatePinnedRoot?(library, initialAuthorizedLibrary, initialRoot.fd)
 
         let rootCaseInsensitive = MCPWritePathGuard.isRootCaseInsensitive(rootFD: initialRoot.fd)
         try MCPWritePathGuard.enforceExclusions(
@@ -329,6 +332,12 @@ public enum MCPWriteService {
             expectedCanonicalRoot: initialRoot.canonicalRootURL,
             expectedIdentity: initialRoot.identity
         )
+        do {
+            try validatePinnedRoot?(library, lockedAuthorizedLibrary, lockedRoot.fd)
+        } catch {
+            lockedRoot.close()
+            throw error
+        }
         let lockedCaseInsensitive = MCPWritePathGuard.isRootCaseInsensitive(rootFD: lockedRoot.fd)
         lockedRoot.close()
 
@@ -423,6 +432,13 @@ public enum MCPWriteService {
             throw error
         }
         defer { commitRoot.close() }
+
+        do {
+            try validatePinnedRoot?(library, commitAuthorizedLibrary, commitRoot.fd)
+        } catch {
+            directorySwapDetected = true
+            throw error
+        }
 
         let commitCaseInsensitive = MCPWritePathGuard.isRootCaseInsensitive(rootFD: commitRoot.fd)
         try MCPWritePathGuard.enforceExclusions(

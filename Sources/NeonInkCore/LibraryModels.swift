@@ -139,6 +139,7 @@ public struct LibraryRecord: Codable, Identifiable, Equatable, Hashable, Sendabl
     public var displayName: String
     public var rootPath: String
     public var bookmarkData: Data?
+    public var rootIdentity: LibraryRootIdentity?
     public var exclusions: [String]
     public var lastDocumentPath: String?
     public var readingPositions: [String: ReadingAnchor]
@@ -150,12 +151,14 @@ public struct LibraryRecord: Codable, Identifiable, Equatable, Hashable, Sendabl
         bookmarkData: Data? = nil,
         exclusions: [String] = LibraryRecord.defaultExclusions,
         lastDocumentPath: String? = nil,
-        readingPositions: [String: ReadingAnchor] = [:]
+        readingPositions: [String: ReadingAnchor] = [:],
+        rootIdentity: LibraryRootIdentity? = nil
     ) {
         self.id = id
         self.displayName = displayName
         self.rootPath = rootPath
         self.bookmarkData = bookmarkData
+        self.rootIdentity = rootIdentity
         self.exclusions = exclusions
         self.lastDocumentPath = lastDocumentPath
         self.readingPositions = readingPositions

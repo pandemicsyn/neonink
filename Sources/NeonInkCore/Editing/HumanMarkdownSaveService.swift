@@ -101,6 +101,14 @@ public enum HumanMarkdownSaveService {
             stateURL: stateURL,
             limits: limits,
             hooks: hooks,
+            validatePinnedRoot: { callerLibrary, authorizedLibrary, rootFD in
+                try PinnedRootIdentityGuard.verifyBoundRootIdentity(
+                    callerLibrary: callerLibrary,
+                    authorizedLibrary: authorizedLibrary,
+                    pinnedRootFD: rootFD,
+                    expectedLibraryID: callerLibrary.id
+                )
+            },
             reauthorize: reauthorize
         )
     }
