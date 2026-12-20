@@ -232,24 +232,24 @@ struct PersistedMCPReviewMetadataHashes: Codable, Equatable, Sendable {
             return nil
         }
 
-        let novelTitle = incoming.title.flatMap { value -> String? in
-            if preserveExisting {
-                return existing?.title == nil ? value : nil
-            }
-            return hashTitle(value) != existing?.title ? value : nil
-        }
-        let novelMessage = incoming.message.flatMap { value -> String? in
-            if preserveExisting {
-                return existing?.message == nil ? value : nil
-            }
-            return hashMessage(value) != existing?.message ? value : nil
-        }
-        let novelAgent = incoming.agent.flatMap { value -> String? in
-            if preserveExisting {
-                return existing?.agent == nil ? value : nil
-            }
-            return hashAgent(value) != existing?.agent ? value : nil
-        }
+        let novelTitle = filterNovelText(
+            existingHash: existing?.title,
+            incoming: incoming.title,
+            hash: hashTitle,
+            preserveExisting: preserveExisting
+        )
+        let novelMessage = filterNovelText(
+            existingHash: existing?.message,
+            incoming: incoming.message,
+            hash: hashMessage,
+            preserveExisting: preserveExisting
+        )
+        let novelAgent = filterNovelText(
+            existingHash: existing?.agent,
+            incoming: incoming.agent,
+            hash: hashAgent,
+            preserveExisting: preserveExisting
+        )
         let novelSession = incoming.session.flatMap { session in
             filterNovelSession(existing: existing, incoming: session, preserveExisting: preserveExisting)
         }
@@ -285,7 +285,14 @@ struct PersistedMCPReviewMetadataHashes: Codable, Equatable, Sendable {
            existing.sessionID == nil {
             let incomingHasIdentity = incomingIDHash != nil
             if preserveExisting {
-                return (existing.legacySessionHasIdentity != true && incomingHasIdentity) ? session : nil
+                guard existing.legacySessionHasIdentity != true, incomingHasIdentity else {
+                    return nil
+                }
+                if let provider = session.provider {
+                    let providerOnly = ReviewSessionReference(provider: provider)
+                    return hashLegacySession(providerOnly) == legacySession ? session : nil
+                }
+                return session
             }
             if existing.legacySessionHasIdentity == true && !incomingHasIdentity {
                 return nil
@@ -293,34 +300,16 @@ struct PersistedMCPReviewMetadataHashes: Codable, Equatable, Sendable {
             return hashLegacySession(session) != legacySession ? session : nil
         }
 
-        if preserveExisting {
-            if existing.sessionID != nil {
-                return nil
-            }
-            if incomingIDHash != nil,
-               incomingProviderHash == nil || incomingProviderHash == existing.sessionProvider {
-                return session
-            }
-            return nil
-        }
-
-        if let incomingIDHash {
-            if incomingIDHash != existing.sessionID {
-                return session
-            }
-            if let incomingProviderHash, incomingProviderHash != existing.sessionProvider {
-                return session
-            }
-            return nil
-        }
-
-        // Provider-only incoming session (`incomingIDHash == nil`, `incomingProviderHash != nil`).
-        if existing.sessionID != nil {
-            // Allow provider-only follow-up to enrich an acknowledged provider-less session ID,
-            // while blocking weaker provider-only stubs once a provider is already recorded.
-            return existing.sessionProvider == nil ? session : nil
-        }
-        return incomingProviderHash != existing.sessionProvider ? session : nil
+        let merged = mergeModernSessionHashes(
+            existingProvider: existing.sessionProvider,
+            existingID: existing.sessionID,
+            incomingProvider: incomingProviderHash,
+            incomingID: incomingIDHash,
+            preserveExisting: preserveExisting
+        )
+        let changed = merged.provider != existing.sessionProvider
+            || merged.id != existing.sessionID
+        return changed ? session : nil
     }
 
     static func merge(
@@ -346,49 +335,42 @@ struct PersistedMCPReviewMetadataHashes: Codable, Equatable, Sendable {
         var mergedLegacySession = existing.legacySession
         var mergedLegacyHasIdentity = existing.legacySessionHasIdentity
 
-        let incomingHasSession = incoming.sessionProvider != nil || incoming.sessionID != nil
-        if incomingHasSession {
-            if preserveExisting {
-                let existingHasSession = existing.sessionProvider != nil
-                    || existing.sessionID != nil
-                    || existing.legacySession != nil
-                if !existingHasSession {
+        let incomingHasModernSession = incoming.sessionProvider != nil || incoming.sessionID != nil
+        if incomingHasModernSession {
+            if existing.legacySession != nil,
+               existing.sessionProvider == nil,
+               existing.sessionID == nil {
+                let shouldUpgradeLegacy: Bool
+                if preserveExisting {
+                    shouldUpgradeLegacy = existing.legacySessionHasIdentity != true && incoming.sessionID != nil
+                } else {
+                    shouldUpgradeLegacy = incoming.sessionID != nil || existing.legacySessionHasIdentity != true
+                }
+                if shouldUpgradeLegacy {
                     mergedSessionProvider = incoming.sessionProvider
                     mergedSessionID = incoming.sessionID
                     mergedLegacySession = nil
                     mergedLegacyHasIdentity = nil
-                } else if existing.sessionID == nil,
-                          existing.legacySessionHasIdentity != true,
-                          let incomingID = incoming.sessionID,
-                          incoming.sessionProvider == nil || incoming.sessionProvider == existing.sessionProvider {
-                    mergedSessionProvider = existing.sessionProvider ?? incoming.sessionProvider
-                    mergedSessionID = incomingID
-                    mergedLegacySession = nil
-                    mergedLegacyHasIdentity = nil
                 }
-            } else if let incomingID = incoming.sessionID {
-                if incomingID == existing.sessionID {
-                    mergedSessionProvider = incoming.sessionProvider ?? existing.sessionProvider
-                    mergedSessionID = existing.sessionID
-                } else {
-                    mergedSessionProvider = incoming.sessionProvider
-                    mergedSessionID = incomingID
-                }
+            } else {
+                let mergedSession = mergeModernSessionHashes(
+                    existingProvider: existing.sessionProvider,
+                    existingID: existing.sessionID,
+                    incomingProvider: incoming.sessionProvider,
+                    incomingID: incoming.sessionID,
+                    preserveExisting: preserveExisting
+                )
+                mergedSessionProvider = mergedSession.provider
+                mergedSessionID = mergedSession.id
                 mergedLegacySession = nil
                 mergedLegacyHasIdentity = nil
-            } else if let incomingProvider = incoming.sessionProvider {
-                if existing.sessionID != nil {
-                    mergedSessionProvider = existing.sessionProvider ?? incomingProvider
-                    mergedSessionID = existing.sessionID
-                    mergedLegacySession = nil
-                    mergedLegacyHasIdentity = nil
-                } else if existing.legacySessionHasIdentity != true {
-                    mergedSessionProvider = incomingProvider
-                    mergedSessionID = nil
-                    mergedLegacySession = nil
-                    mergedLegacyHasIdentity = nil
-                }
             }
+        } else if existing.sessionProvider == nil,
+                  existing.sessionID == nil,
+                  existing.legacySession == nil,
+                  incoming.legacySession != nil {
+            mergedLegacySession = incoming.legacySession
+            mergedLegacyHasIdentity = incoming.legacySessionHasIdentity
         }
 
         let merged = PersistedMCPReviewMetadataHashes(
@@ -401,6 +383,74 @@ struct PersistedMCPReviewMetadataHashes: Codable, Equatable, Sendable {
             legacySessionHasIdentity: mergedLegacyHasIdentity
         )
         return merged.isEmpty ? nil : merged
+    }
+
+    private static func filterNovelText(
+        existingHash: String?,
+        incoming: String?,
+        hash: (String) -> String,
+        preserveExisting: Bool
+    ) -> String? {
+        guard let incoming else {
+            return nil
+        }
+        if preserveExisting {
+            return existingHash == nil ? incoming : nil
+        }
+        return hash(incoming) != existingHash ? incoming : nil
+    }
+
+    /// Mirrors `ReviewSessionReference.merge(existing:incoming:preserveExisting:)` over hashed
+    /// `(provider, id)` components so receipt novelty checks and receipt merges stay identical to
+    /// canonical session merging without storing cleartext.
+    private static func mergeModernSessionHashes(
+        existingProvider: String?,
+        existingID: String?,
+        incomingProvider: String?,
+        incomingID: String?,
+        preserveExisting: Bool
+    ) -> (provider: String?, id: String?) {
+        guard incomingProvider != nil || incomingID != nil else {
+            return (existingProvider, existingID)
+        }
+        guard existingProvider != nil || existingID != nil else {
+            return (incomingProvider, incomingID)
+        }
+
+        if preserveExisting {
+            if let existingID {
+                if existingProvider == nil,
+                   let incomingProvider,
+                   incomingID == nil || incomingID == existingID {
+                    return (incomingProvider, existingID)
+                }
+                return (existingProvider, existingID)
+            }
+
+            if let incomingID,
+               incomingProvider == nil || incomingProvider == existingProvider {
+                return (existingProvider, incomingID)
+            }
+            return (existingProvider, nil)
+        }
+
+        if let incomingID {
+            if incomingProvider == nil,
+               let existingProvider,
+               existingID == nil || existingID == incomingID {
+                return (existingProvider, incomingID)
+            }
+            return (incomingProvider, incomingID)
+        }
+
+        if let existingID {
+            if existingProvider == nil, let incomingProvider {
+                return (incomingProvider, existingID)
+            }
+            return (existingProvider, existingID)
+        }
+
+        return (incomingProvider, nil)
     }
 
     static func hashTitle(_ value: String) -> String {

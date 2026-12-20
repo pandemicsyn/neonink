@@ -17,6 +17,7 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
     private let feedbackLimits: MCPFeedbackLimits
     private let onFeedbackChange: (@Sendable (DocumentID) -> Void)?
     var lifetime: MCPServiceLifetime?
+    var beforeAutoReviewSubmitForTesting: (@Sendable () -> Void)?
 
     public init(
         accessStore: MCPAccessStore,
@@ -417,17 +418,12 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
 
             do {
                 try lifetime?.check()
-                let canonicalPath = try MCPReadService.canonicalPath(
-                    library: verifiedLibrary,
-                    path: result.path
-                )
-                responsePath = canonicalPath
-
+                beforeAutoReviewSubmitForTesting?()
                 let normalizedMetadata = metadata.flatMap { $0.isEmpty ? nil : $0 }
-                _ = try reviewQueue.submit(
+                let verified = try reviewQueue.submitVerified(
                     library: verifiedLibrary,
-                    path: canonicalPath,
-                    revision: result.revision,
+                    path: result.path,
+                    expectedRevision: result.revision,
                     requestedAt: Date(),
                     metadata: normalizedMetadata,
                     isAutomatic: true
@@ -438,7 +434,9 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
                           active.exclusions == verifiedLibrary.exclusions else {
                         throw MCPAccessError.accessDenied
                     }
+                    return active
                 }
+                responsePath = verified.canonicalPath
                 reviewQueued = true
             } catch let cancellation as CancellationError {
                 throw cancellation
@@ -472,63 +470,30 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
     public func requestReview(_ request: MCPRequestReviewRequest) async throws -> MCPRequestReviewResponse {
         try execute(libraryIDForConflictCheck: request.libraryID, requireWriteForConflictCheck: true) {
             let library = try accessStore.authorize(libraryID: request.libraryID, write: true)
-            let rawDocument = try MCPReadService.readRaw(
-                library: library,
-                path: request.path
-            )
-            let canonicalPath = rawDocument.path
-            let currentRevision = rawDocument.revision
-
-            // Re-authorize immediately before checking conflict or submitting to the durable queue.
-            let verifiedLibrary = try accessStore.authorize(libraryID: request.libraryID, write: true)
-            guard verifiedLibrary.rootPath == library.rootPath else {
-                throw MCPAccessError.accessDenied
-            }
-
-            if verifiedLibrary.exclusions != library.exclusions {
-                let pinnedRoot = try MCPFileAccess.openPinnedRoot(for: verifiedLibrary)
-                defer { pinnedRoot.close() }
-                if MCPFileAccess.isPathExcluded(
-                    relativePath: canonicalPath,
-                    exclusions: verifiedLibrary.exclusions,
-                    isCaseSensitiveVolume: pinnedRoot.isCaseSensitiveVolume,
-                    isDirectory: false
-                ) {
-                    throw MCPReadError.excludedPath(path: canonicalPath)
-                }
-            }
-
-            guard currentRevision == request.expectedRevision else {
-                throw MCPToolExecutionError(
-                    code: .conflict,
-                    message: "Document revision does not match expected_revision. Reread the current revision before requesting review.",
-                    currentRevision: currentRevision
-                )
-            }
-
             let normalizedMetadata = request.meta.flatMap { $0.isEmpty ? nil : $0 }
-            let created = try reviewQueue.submit(
-                library: verifiedLibrary,
-                path: canonicalPath,
-                revision: currentRevision,
+
+            let verified = try reviewQueue.submitVerified(
+                library: library,
+                path: request.path,
+                expectedRevision: request.expectedRevision,
                 requestedAt: Date(),
                 metadata: normalizedMetadata,
                 isAutomatic: false
             ) {
                 try lifetime?.check()
                 let active = try accessStore.authorize(libraryID: request.libraryID, write: true)
-                guard active.rootPath == verifiedLibrary.rootPath,
-                      active.exclusions == verifiedLibrary.exclusions else {
+                guard active.rootPath == library.rootPath else {
                     throw MCPAccessError.accessDenied
                 }
+                return active
             }
 
             return MCPRequestReviewResponse(
-                libraryID: verifiedLibrary.id,
-                path: canonicalPath,
-                format: rawDocument.format,
-                revision: currentRevision,
-                created: created,
+                libraryID: library.id,
+                path: verified.canonicalPath,
+                format: verified.format,
+                revision: verified.revision,
+                created: verified.created,
                 status: "pending"
             )
         }

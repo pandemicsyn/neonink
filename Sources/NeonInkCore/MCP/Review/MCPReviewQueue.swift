@@ -96,7 +96,89 @@ public struct MCPReviewQueue: Sendable {
         wakeStreams.count
     }
 
+    struct VerifiedSubmissionResult: Equatable, Sendable {
+        let created: Bool
+        let canonicalPath: String
+        let format: DocumentFormat
+        let revision: String
+    }
+
     // MARK: - Submission (MCP Server -> Durable Queue)
+
+    /// Verifies on a single pinned file descriptor under the exclusive queue lock that the live
+    /// document at `path` matches `expectedRevision`, captures its canonical path and data-only
+    /// file generation from that same descriptor, and durably enqueues or enriches the request.
+    ///
+    /// Throws `MCPReadError.staleRevision` if the on-disk bytes no longer match `expectedRevision`,
+    /// never writing a mismatched generation or replacing a pending request for another revision.
+    @discardableResult
+    func submitVerified(
+        library: LibraryRecord,
+        path: String,
+        expectedRevision: String,
+        requestedAt: Date = Date(),
+        metadata: ReviewSubmissionMetadata? = nil,
+        isAutomatic: Bool = false,
+        hooks: MCPFileAccess.TestHooks = MCPFileAccess.TestHooks(),
+        reauthorize: () throws -> LibraryRecord
+    ) throws -> VerifiedSubmissionResult {
+        _ = try MCPFileAccess.validateDocumentPath(path, exclusions: library.exclusions)
+        let validatedRevision = try Self.validateRevision(expectedRevision)
+        let normalizedMetadata = metadata.flatMap { $0.isEmpty ? nil : $0 }
+
+        let result = try withExclusiveLock { () throws -> VerifiedSubmissionResult in
+            let activeLibrary = try reauthorize()
+            let pinnedRoot = try MCPFileAccess.openPinnedRoot(for: activeLibrary, hooks: hooks)
+            defer { pinnedRoot.close() }
+
+            let inspected = try MCPFileAccess.inspectFileUnderPinnedRoot(
+                pinnedRoot: pinnedRoot,
+                library: activeLibrary,
+                path: path,
+                hooks: hooks
+            )
+
+            // Re-verify authorization after hashing so revoked grants or tightened exclusions
+            // never leak a current revision in conflicts or persist a queued submission.
+            let confirmedLibrary = try reauthorize()
+            guard confirmedLibrary.rootPath == activeLibrary.rootPath,
+                  confirmedLibrary.exclusions == activeLibrary.exclusions else {
+                throw MCPAccessError.accessDenied
+            }
+
+            guard inspected.revision == validatedRevision else {
+                throw MCPReadError.staleRevision(
+                    expectedRevision: validatedRevision,
+                    actualRevision: inspected.revision
+                )
+            }
+
+            let validatedCanonicalPath = try Self.validateRelativePath(
+                inspected.canonicalPath,
+                exclusions: confirmedLibrary.exclusions
+            )
+            let inserted = try enqueueLocked(
+                libraryID: confirmedLibrary.id,
+                validatedPath: validatedCanonicalPath,
+                validatedRevision: validatedRevision,
+                requestedAt: requestedAt,
+                normalizedMetadata: normalizedMetadata,
+                isAutomatic: isAutomatic,
+                fileGeneration: inspected.fileGeneration
+            )
+            return VerifiedSubmissionResult(
+                created: inserted,
+                canonicalPath: validatedCanonicalPath,
+                format: inspected.format,
+                revision: validatedRevision
+            )
+        }
+
+        if result.created {
+            wakeStreams.yieldAll()
+        }
+        return result
+    }
 
     /// Durably records a review request for `(library.id, path, revision)`.
     ///
@@ -123,154 +205,178 @@ public struct MCPReviewQueue: Sendable {
         let validatedPath = try Self.validateRelativePath(path, exclusions: library.exclusions)
         let validatedRevision = try Self.validateRevision(revision)
         let normalizedMetadata = metadata.flatMap { $0.isEmpty ? nil : $0 }
-        let requestID = MCPReviewRequest.makeRequestID(
-            libraryID: library.id,
-            path: validatedPath,
-            revision: validatedRevision
-        )
 
         let inserted = try withExclusiveLock {
             try reauthorize()
-            let fileGeneration = Self.readFileGenerationIdentity(for: validatedPath, in: library)
-            let pendingURL = requestFileURL(in: pendingDirectoryURL, requestID: requestID)
-            let acknowledgedURL = requestFileURL(in: acknowledgedDirectoryURL, requestID: requestID)
-            let fm = FileManager.default
-            let decoder = makeDecoder()
-
-            func makeAttempt(
-                requestedAt attemptRequestedAt: Date = requestedAt,
-                metadata attemptMetadata: ReviewSubmissionMetadata? = normalizedMetadata,
-                isAutomatic attemptIsAutomatic: Bool = isAutomatic,
-                fileGeneration attemptFileGeneration: String? = fileGeneration
-            ) -> MCPReviewRequest {
-                MCPReviewRequest(
-                    id: requestID,
-                    libraryID: library.id,
-                    path: validatedPath,
-                    revision: validatedRevision,
-                    requestedAt: attemptRequestedAt,
-                    metadata: attemptMetadata,
-                    isAutomatic: attemptIsAutomatic,
-                    attemptID: UUID().uuidString.lowercased(),
-                    fileGeneration: attemptFileGeneration
-                )
-            }
-
-            let existingReceipt: PersistedMCPReviewReceipt?
-            if fm.fileExists(atPath: acknowledgedURL.path),
-               let receiptData = try? Data(contentsOf: acknowledgedURL) {
-                existingReceipt = try? decoder.decode(PersistedMCPReviewReceipt.self, from: receiptData)
-            } else {
-                existingReceipt = nil
-            }
-
-            if fm.fileExists(atPath: pendingURL.path) {
-                guard let pendingData = try? Data(contentsOf: pendingURL),
-                      let existingPending = try? decoder.decode(MCPReviewRequest.self, from: pendingData) else {
-                    try writeJSONAtomically(makeAttempt(), to: pendingURL)
-                    return true
-                }
-
-                if Self.isDifferentPendingGeneration(
-                    existing: existingPending.fileGeneration,
-                    incoming: fileGeneration
-                ) {
-                    // A proven new on-disk file generation replaces the stale pending entry cleanly
-                    // without mixing metadata or automatic/explicit state across generations.
-                    try writeJSONAtomically(makeAttempt(), to: pendingURL)
-                    return true
-                }
-
-                let effectiveFileGeneration = fileGeneration ?? existingPending.fileGeneration
-                let sameGenReceipt: PersistedMCPReviewReceipt? = existingReceipt.flatMap { receipt in
-                    Self.isDifferentReceiptGeneration(
-                        existing: receipt.fileGeneration,
-                        incoming: effectiveFileGeneration
-                    ) ? nil : receipt
-                }
-
-                let mergedIsAutomatic = existingPending.isAutomatic && isAutomatic
-                let mergedMetadata = Self.mergePendingMetadata(
-                    existingPending: existingPending,
-                    existingReceipt: sameGenReceipt,
-                    incoming: normalizedMetadata,
-                    incomingIsAutomatic: isAutomatic
-                )
-
-                let didEnrich = mergedIsAutomatic != existingPending.isAutomatic
-                    || mergedMetadata != existingPending.metadata
-                guard didEnrich else {
-                    return false
-                }
-
-                let updatedRequest = makeAttempt(
-                    requestedAt: max(existingPending.requestedAt, requestedAt),
-                    metadata: mergedMetadata,
-                    isAutomatic: mergedIsAutomatic,
-                    fileGeneration: effectiveFileGeneration
-                )
-                try writeJSONAtomically(updatedRequest, to: pendingURL)
-                return true
-            }
-
-            if let existingReceipt {
-                if Self.isDifferentReceiptGeneration(
-                    existing: existingReceipt.fileGeneration,
-                    incoming: fileGeneration
-                ) {
-                    // Fresh on-disk generation (e.g. A -> B -> A revert, deletion + recreation, or
-                    // path reuse with identical bytes): let the review store decide without mixing
-                    // prior-generation metadata or deleting the prior receipt before completion.
-                    try writeJSONAtomically(makeAttempt(), to: pendingURL)
-                    return true
-                }
-
-                if isAutomatic {
-                    if !existingReceipt.isAutomatic {
-                        // Explicit request was already acknowledged for this same generation. Never
-                        // delete or downgrade the explicit receipt; only forward missing context.
-                        guard let missingMetadata = existingReceipt.missingFields(from: normalizedMetadata) else {
-                            return false
-                        }
-                        try writeJSONAtomically(
-                            makeAttempt(metadata: missingMetadata, isAutomatic: true),
-                            to: pendingURL
-                        )
-                        return true
-                    }
-
-                    guard let novelMetadata = PersistedMCPReviewMetadataHashes.filterNovelFields(
-                        existing: existingReceipt.metadataHashes,
-                        incoming: normalizedMetadata,
-                        preserveExisting: false
-                    ) else {
-                        return false
-                    }
-                    try writeJSONAtomically(
-                        makeAttempt(metadata: novelMetadata, isAutomatic: true),
-                        to: pendingURL
-                    )
-                    return true
-                }
-
-                let shouldEnrich = existingReceipt.isAutomatic
-                    || existingReceipt.isEnrichedBy(normalizedMetadata)
-                guard shouldEnrich else {
-                    return false
-                }
-
-                try writeJSONAtomically(makeAttempt(), to: pendingURL)
-                return true
-            }
-
-            try writeJSONAtomically(makeAttempt(), to: pendingURL)
-            return true
+            let fileGeneration = Self.readVerifiedFileGenerationIfMatching(
+                for: validatedPath,
+                expectedRevision: validatedRevision,
+                in: library
+            )
+            return try enqueueLocked(
+                libraryID: library.id,
+                validatedPath: validatedPath,
+                validatedRevision: validatedRevision,
+                requestedAt: requestedAt,
+                normalizedMetadata: normalizedMetadata,
+                isAutomatic: isAutomatic,
+                fileGeneration: fileGeneration
+            )
         }
 
         if inserted {
             wakeStreams.yieldAll()
         }
         return inserted
+    }
+
+    private func enqueueLocked(
+        libraryID: UUID,
+        validatedPath: String,
+        validatedRevision: String,
+        requestedAt: Date,
+        normalizedMetadata: ReviewSubmissionMetadata?,
+        isAutomatic: Bool,
+        fileGeneration: String?
+    ) throws -> Bool {
+        let requestID = MCPReviewRequest.makeRequestID(
+            libraryID: libraryID,
+            path: validatedPath,
+            revision: validatedRevision
+        )
+        let pendingURL = requestFileURL(in: pendingDirectoryURL, requestID: requestID)
+        let acknowledgedURL = requestFileURL(in: acknowledgedDirectoryURL, requestID: requestID)
+        let fm = FileManager.default
+        let decoder = makeDecoder()
+
+        func makeAttempt(
+            requestedAt attemptRequestedAt: Date = requestedAt,
+            metadata attemptMetadata: ReviewSubmissionMetadata? = normalizedMetadata,
+            isAutomatic attemptIsAutomatic: Bool = isAutomatic,
+            fileGeneration attemptFileGeneration: String? = fileGeneration
+        ) -> MCPReviewRequest {
+            MCPReviewRequest(
+                id: requestID,
+                libraryID: libraryID,
+                path: validatedPath,
+                revision: validatedRevision,
+                requestedAt: attemptRequestedAt,
+                metadata: attemptMetadata,
+                isAutomatic: attemptIsAutomatic,
+                attemptID: UUID().uuidString.lowercased(),
+                fileGeneration: attemptFileGeneration
+            )
+        }
+
+        let existingReceipt: PersistedMCPReviewReceipt?
+        if fm.fileExists(atPath: acknowledgedURL.path),
+           let receiptData = try? Data(contentsOf: acknowledgedURL) {
+            existingReceipt = try? decoder.decode(PersistedMCPReviewReceipt.self, from: receiptData)
+        } else {
+            existingReceipt = nil
+        }
+
+        if fm.fileExists(atPath: pendingURL.path) {
+            guard let pendingData = try? Data(contentsOf: pendingURL),
+                  let existingPending = try? decoder.decode(MCPReviewRequest.self, from: pendingData) else {
+                try writeJSONAtomically(makeAttempt(), to: pendingURL)
+                return true
+            }
+
+            if Self.isDifferentPendingGeneration(
+                existing: existingPending.fileGeneration,
+                incoming: fileGeneration
+            ) {
+                // A proven new on-disk file generation replaces the stale pending entry cleanly
+                // without mixing metadata or automatic/explicit state across generations.
+                try writeJSONAtomically(makeAttempt(), to: pendingURL)
+                return true
+            }
+
+            let effectiveFileGeneration = fileGeneration ?? existingPending.fileGeneration
+            let sameGenReceipt: PersistedMCPReviewReceipt? = existingReceipt.flatMap { receipt in
+                Self.isDifferentReceiptGeneration(
+                    existing: receipt.fileGeneration,
+                    incoming: effectiveFileGeneration
+                ) ? nil : receipt
+            }
+
+            let mergedIsAutomatic = existingPending.isAutomatic && isAutomatic
+            let mergedMetadata = Self.mergePendingMetadata(
+                existingPending: existingPending,
+                existingReceipt: sameGenReceipt,
+                incoming: normalizedMetadata,
+                incomingIsAutomatic: isAutomatic
+            )
+
+            let didEnrich = mergedIsAutomatic != existingPending.isAutomatic
+                || mergedMetadata != existingPending.metadata
+            guard didEnrich else {
+                return false
+            }
+
+            let updatedRequest = makeAttempt(
+                requestedAt: max(existingPending.requestedAt, requestedAt),
+                metadata: mergedMetadata,
+                isAutomatic: mergedIsAutomatic,
+                fileGeneration: effectiveFileGeneration
+            )
+            try writeJSONAtomically(updatedRequest, to: pendingURL)
+            return true
+        }
+
+        if let existingReceipt {
+            if Self.isDifferentReceiptGeneration(
+                existing: existingReceipt.fileGeneration,
+                incoming: fileGeneration
+            ) {
+                // Fresh on-disk generation (e.g. A -> B -> A revert, deletion + recreation, or
+                // path reuse with identical bytes): let the review store decide without mixing
+                // prior-generation metadata or deleting the prior receipt before completion.
+                try writeJSONAtomically(makeAttempt(), to: pendingURL)
+                return true
+            }
+
+            if isAutomatic {
+                if !existingReceipt.isAutomatic {
+                    // Explicit request was already acknowledged for this same generation. Never
+                    // delete or downgrade the explicit receipt; only forward missing context.
+                    guard let missingMetadata = existingReceipt.missingFields(from: normalizedMetadata) else {
+                        return false
+                    }
+                    try writeJSONAtomically(
+                        makeAttempt(metadata: missingMetadata, isAutomatic: true),
+                        to: pendingURL
+                    )
+                    return true
+                }
+
+                guard let novelMetadata = PersistedMCPReviewMetadataHashes.filterNovelFields(
+                    existing: existingReceipt.metadataHashes,
+                    incoming: normalizedMetadata,
+                    preserveExisting: false
+                ) else {
+                    return false
+                }
+                try writeJSONAtomically(
+                    makeAttempt(metadata: novelMetadata, isAutomatic: true),
+                    to: pendingURL
+                )
+                return true
+            }
+
+            let shouldEnrich = existingReceipt.isAutomatic
+                || existingReceipt.isEnrichedBy(normalizedMetadata)
+            guard shouldEnrich else {
+                return false
+            }
+
+            try writeJSONAtomically(makeAttempt(), to: pendingURL)
+            return true
+        }
+
+        try writeJSONAtomically(makeAttempt(), to: pendingURL)
+        return true
     }
 
     // MARK: - Consumption & Lifecycle (Mac App)
@@ -539,18 +645,22 @@ public struct MCPReviewQueue: Sendable {
         }
 
         do {
-            let (actualRevision, canonicalPath) = try MCPFileAccess.hashFileWithCanonicalPathUnderPinnedRoot(
+            let inspected = try MCPFileAccess.inspectFileUnderPinnedRoot(
                 pinnedRoot: pinnedRoot,
                 library: library,
                 path: request.path
             )
-            guard canonicalPath == request.path.precomposedStringWithCanonicalMapping else {
-                return .stale(currentDiskRevision: actualRevision)
+            guard inspected.canonicalPath == request.path.precomposedStringWithCanonicalMapping else {
+                return .stale(currentDiskRevision: inspected.revision)
             }
-            if actualRevision == request.revision {
-                return .matchesCurrentDisk
+            guard inspected.revision == request.revision else {
+                return .stale(currentDiskRevision: inspected.revision)
             }
-            return .stale(currentDiskRevision: actualRevision)
+            if let expectedGeneration = request.fileGeneration,
+               inspected.fileGeneration != expectedGeneration {
+                return .stale(currentDiskRevision: inspected.revision)
+            }
+            return .matchesCurrentDisk
         } catch let readError as MCPReadError {
             if case .libraryUnavailable = readError {
                 return .libraryUnavailable
@@ -732,17 +842,11 @@ public struct MCPReviewQueue: Sendable {
         }
     }
 
-    private static func readFileGenerationIdentity(
+    private static func readVerifiedFileGenerationIfMatching(
         for validatedPath: String,
+        expectedRevision: String,
         in library: LibraryRecord
     ) -> String? {
-        guard let (components, _) = try? MCPFileAccess.validateDocumentPath(
-            validatedPath,
-            exclusions: library.exclusions
-        ) else {
-            return nil
-        }
-
         let pinnedRoot: MCPFileAccess.PinnedRoot
         do {
             pinnedRoot = try MCPFileAccess.openPinnedRoot(for: library)
@@ -751,98 +855,16 @@ public struct MCPReviewQueue: Sendable {
         }
         defer { pinnedRoot.close() }
 
-        guard !MCPFileAccess.isPathExcluded(
-            relativePath: validatedPath,
-            exclusions: library.exclusions,
-            isCaseSensitiveVolume: pinnedRoot.isCaseSensitiveVolume,
-            isDirectory: false
-        ) else {
-            return nil
-        }
-
-        var currentDirFD = pinnedRoot.fd
-        var ownsCurrentDirFD = false
-        defer {
-            if ownsCurrentDirFD {
-                _ = Darwin.close(currentDirFD)
-            }
-        }
-
-        for dirComponent in components.dropLast() {
-            let nextDirFD = Darwin.openat(
-                currentDirFD,
-                dirComponent,
-                O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
-            )
-            guard nextDirFD >= 0 else {
-                return nil
-            }
-            if let dirRealPath = MCPFileAccess.realPathForFD(nextDirFD),
-               MCPFileAccess.isPackageDirectory(atRealPath: dirRealPath) {
-                _ = Darwin.close(nextDirFD)
-                return nil
-            }
-            if ownsCurrentDirFD {
-                _ = Darwin.close(currentDirFD)
-            }
-            currentDirFD = nextDirFD
-            ownsCurrentDirFD = true
-        }
-
-        let fileName = components[components.count - 1]
-        let fileFD = Darwin.openat(
-            currentDirFD,
-            fileName,
-            O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC
-        )
-        guard fileFD >= 0 else {
-            return nil
-        }
-        defer { _ = Darwin.close(fileFD) }
-
-        var st = stat()
-        guard Darwin.fstat(fileFD, &st) == 0,
-              (st.st_mode & S_IFMT) == S_IFREG else {
-            return nil
-        }
-
-        guard (try? MCPFileAccess.verifyPinnedRootUnchanged(pinnedRoot)) != nil,
-              let realFilePath = MCPFileAccess.realPathForFD(fileFD),
-              let canonicalPath = MCPFileAccess.relativePath(
-                  fromRootRealPath: pinnedRoot.realPath,
-                  toFileRealPath: realFilePath,
-                  isCaseSensitive: pinnedRoot.isCaseSensitiveVolume
+        guard let inspected = try? MCPFileAccess.inspectFileUnderPinnedRoot(
+                  pinnedRoot: pinnedRoot,
+                  library: library,
+                  path: validatedPath
               ),
-              canonicalPath == validatedPath.precomposedStringWithCanonicalMapping,
-              !MCPFileAccess.isPathExcluded(
-                  relativePath: canonicalPath,
-                  exclusions: library.exclusions,
-                  isCaseSensitiveVolume: pinnedRoot.isCaseSensitiveVolume,
-                  isDirectory: false
-              ),
-              !MCPFileAccess.hasPackageAncestorOnDisk(
-                  realRelativePath: canonicalPath,
-                  pinnedRootRealPath: pinnedRoot.realPath,
-                  includeLeaf: false
-              ) else {
+              inspected.canonicalPath == validatedPath.precomposedStringWithCanonicalMapping,
+              inspected.revision == expectedRevision else {
             return nil
         }
-
-        let payload = [
-            String(st.st_dev),
-            String(st.st_ino),
-            String(st.st_size),
-            String(st.st_gen),
-            String(st.st_birthtimespec.tv_sec),
-            String(st.st_birthtimespec.tv_nsec),
-            String(st.st_mtimespec.tv_sec),
-            String(st.st_mtimespec.tv_nsec),
-            String(st.st_ctimespec.tv_sec),
-            String(st.st_ctimespec.tv_nsec)
-        ].joined(separator: ":")
-
-        let digest = DocumentRevisionHasher.sha256Hex(data: Data("file_gen\0\(payload)".utf8))
-        return String(digest.prefix(16))
+        return inspected.fileGeneration
     }
 
     private static func isDifferentPendingGeneration(existing: String?, incoming: String?) -> Bool {
@@ -869,138 +891,25 @@ public struct MCPReviewQueue: Sendable {
             return existingPending.metadata
         }
 
-        let pendingMeta = existingPending.metadata
-        let receiptHashes = existingReceipt?.metadataHashes
         let preservePendingExplicit = !existingPending.isAutomatic && incomingIsAutomatic
         let preserveReceiptExplicit = incomingIsAutomatic && existingReceipt?.isAutomatic == false
 
-        let nextTitle = mergeTextField(
-            pending: pendingMeta?.title,
-            receiptHash: receiptHashes?.title,
-            incoming: incoming.title,
-            hash: PersistedMCPReviewMetadataHashes.hashTitle,
-            preservePending: preservePendingExplicit,
-            preserveReceipt: preserveReceiptExplicit
-        )
-        let nextMessage = mergeTextField(
-            pending: pendingMeta?.message,
-            receiptHash: receiptHashes?.message,
-            incoming: incoming.message,
-            hash: PersistedMCPReviewMetadataHashes.hashMessage,
-            preservePending: preservePendingExplicit,
-            preserveReceipt: preserveReceiptExplicit
-        )
-        let nextAgent = mergeTextField(
-            pending: pendingMeta?.agent,
-            receiptHash: receiptHashes?.agent,
-            incoming: incoming.agent,
-            hash: PersistedMCPReviewMetadataHashes.hashAgent,
-            preservePending: preservePendingExplicit,
-            preserveReceipt: preserveReceiptExplicit
-        )
-        let nextSession = mergeSessionField(
-            pending: pendingMeta?.session,
-            receiptHashes: receiptHashes,
-            incoming: incoming.session,
-            preservePending: preservePendingExplicit,
-            preserveReceipt: preserveReceiptExplicit
-        )
-
-        let merged = ReviewSubmissionMetadata(
-            title: nextTitle,
-            message: nextMessage,
-            agent: nextAgent,
-            session: nextSession
-        )
-        return merged.isEmpty ? nil : merged
-    }
-
-    private static func mergeTextField(
-        pending: String?,
-        receiptHash: String?,
-        incoming: String?,
-        hash: (String) -> String,
-        preservePending: Bool,
-        preserveReceipt: Bool
-    ) -> String? {
-        guard let incoming else {
-            return pending
-        }
-        if let pending {
-            return preservePending ? pending : incoming
-        }
-        if preserveReceipt {
-            return receiptHash == nil ? incoming : nil
-        }
-        return hash(incoming) != receiptHash ? incoming : nil
-    }
-
-    private static func mergeSessionField(
-        pending: ReviewSessionReference?,
-        receiptHashes: PersistedMCPReviewMetadataHashes?,
-        incoming: ReviewSessionReference?,
-        preservePending: Bool,
-        preserveReceipt: Bool
-    ) -> ReviewSessionReference? {
-        guard let incoming, !incoming.isEmpty else {
-            return pending
-        }
-
-        guard let pending, !pending.isEmpty else {
-            return PersistedMCPReviewMetadataHashes.filterNovelSession(
+        let novelIncoming: ReviewSubmissionMetadata?
+        if let receiptHashes = existingReceipt?.metadataHashes {
+            novelIncoming = PersistedMCPReviewMetadataHashes.filterNovelFields(
                 existing: receiptHashes,
                 incoming: incoming,
-                preserveExisting: preserveReceipt
+                preserveExisting: preserveReceiptExplicit
             )
+        } else {
+            novelIncoming = incoming
         }
 
-        if preservePending {
-            if pending.id != nil {
-                if pending.provider == nil,
-                   let incomingProvider = incoming.provider,
-                   incoming.id == nil || incoming.id == pending.id {
-                    let enriched = ReviewSessionReference(
-                        provider: incomingProvider,
-                        id: pending.id,
-                        url: pending.url
-                    )
-                    return enriched.isEmpty ? pending : enriched
-                }
-                return pending
-            }
-            if let incomingID = incoming.id,
-               incoming.provider == nil || incoming.provider == pending.provider {
-                let enriched = ReviewSessionReference(
-                    provider: pending.provider ?? incoming.provider,
-                    id: incomingID,
-                    url: incoming.url
-                )
-                return enriched.isEmpty ? pending : enriched
-            }
-            return pending
-        }
-
-        // If `pending` holds a provider-only follow-up for an already-acknowledged session ID,
-        // retrying the already-acknowledged provider-less session ID must remain a no-op.
-        if pending.id == nil,
-           incoming.provider == nil,
-           incoming.id != nil,
-           PersistedMCPReviewMetadataHashes.filterNovelSession(
-               existing: receiptHashes,
-               incoming: incoming,
-               preserveExisting: false
-           ) == nil {
-            return pending
-        }
-
-        // Avoid stripping an existing provider when retrying the same session ID without a provider.
-        if pending.id != nil,
-           pending.id == incoming.id,
-           incoming.provider == nil {
-            return pending
-        }
-
-        return ReviewSessionReference.merge(existing: pending, incoming: incoming)
+        return ReviewSubmissionMetadata.merge(
+            existing: existingPending.metadata,
+            incoming: novelIncoming,
+            preserveExisting: preservePendingExplicit
+        )
     }
 
     private static func hasPendingChangedSinceCapture(
