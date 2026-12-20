@@ -82,7 +82,7 @@ def build_app(stage, version, commit, identity):
                 CFBundleShortVersionString=version.split("-")[0],
                 CFBundleVersion=read("git", "rev-list", "--count", "HEAD"),
                 NeonInkVersion=version, NeonInkCommit=commit,
-                LSMinimumSystemVersion="26.0", NSHighResolutionCapable=True)
+                LSMinimumSystemVersion=appcast.MINIMUM_MACOS, NSHighResolutionCapable=True)
     if identity != "-":
         info.update(appcast.settings(platform.machine()))
     shutil.copy2(appcast.TOOLS.parent / "LICENSE", licenses / "Sparkle-LICENSE")
@@ -152,7 +152,7 @@ def main():
         feed = appcast.create(dmg, args.version, build, platform.machine())
         run("gh", "release", "create", tag, dmg, checksum, feed, "--repo", REPO,
             "--draft", "--prerelease", "--target", commit, "--title", f"Neon Ink {args.version}",
-            "--notes", f"macOS 26 or later · {platform.machine()} · {commit}")
+            "--notes", f"macOS {appcast.MINIMUM_MACOS} or later · {platform.machine()} · {commit}")
 
 
 if __name__ == "__main__":

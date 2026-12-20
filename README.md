@@ -4,7 +4,7 @@
 
 A native Markdown workspace for your Mac. Beautiful to read, effortless to navigate, and built for working alongside AI agents.
 
-**Available today** — Build the native reader from source on macOS 26 or later with Swift 6.2.3 or later using `swift run NeonInk`. You can read Markdown and preview HTML reports with scripts disabled. The review inbox tracks new and changed files. You can share individual libraries with an agent through the [local MCP server](docs/mcp.md). In-app editing, annotations and revision approval are planned.
+**Available today** — Build the native reader from source on macOS 27 or later with Xcode 27 or later using `swift run NeonInk`. You can read Markdown and preview HTML reports with scripts disabled. The review inbox tracks new and changed files. You can share individual libraries with an agent through the [local MCP server](docs/mcp.md). In-app editing, annotations and revision approval are planned.
 
 [neonink.app](https://neonink.app) · [Product vision](PRODUCT.md) · [Roadmap](ROADMAP.md)
 

@@ -8,6 +8,7 @@ import xml.etree.ElementTree as ET
 
 REPO = "pandemicsyn/neonink"
 BUNDLE_ID = "app.neonink.NeonInk"
+MINIMUM_MACOS = "27.0"
 PUBLIC_KEY = "pco/mnZxkySu14PdSCnXMXCUnRIsZojG+vF8R4cBl9U="
 TOOLS = Path(".build/artifacts/sparkle/Sparkle/bin")
 NS = "http://www.andymatuschak.org/xml-namespaces/sparkle"
@@ -50,7 +51,7 @@ def create(dmg, version, build, arch):
     ET.SubElement(item, SU + "version").text = str(build)
     ET.SubElement(item, SU + "shortVersionString").text = version
     ET.SubElement(item, SU + "channel").text = "beta"
-    ET.SubElement(item, SU + "minimumSystemVersion").text = "26.0"
+    ET.SubElement(item, SU + "minimumSystemVersion").text = MINIMUM_MACOS
     ET.SubElement(item, SU + "fullReleaseNotesLink").text = f"https://github.com/{REPO}/releases/tag/v{version}"
     signature = sign("-p", dmg)
     sign("--verify", dmg, signature)
@@ -72,6 +73,8 @@ def stage(output, version, arch):
     sign("--verify", feed)
     channel = ET.parse(feed).find("channel")
     item = channel.find("item")
+    if item.findtext(SU + "minimumSystemVersion") != MINIMUM_MACOS:
+        raise SystemExit("The feed minimum macOS version does not match this release.")
     enclosure = item.find("enclosure")
     name = f"NeonInk-{version}-{arch}.dmg"
     url = f"https://github.com/{REPO}/releases/download/v{version}/{name}"

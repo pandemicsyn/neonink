@@ -1,6 +1,7 @@
 """Offline release checks. No signing credentials, uploads or real git changes."""
 from contextlib import ExitStack
 import os
+import plistlib
 from pathlib import Path
 import tempfile
 import unittest
@@ -47,6 +48,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(upload[:3], ("gh", "release", "create"))
         self.assertIn("--draft", upload)
         self.assertIn("--prerelease", upload)
+        self.assertIn(f"macOS {release.appcast.MINIMUM_MACOS} or later", upload[upload.index("--notes") + 1])
         self.assertEqual(upload[upload.index("--target") + 1], "a" * 40)
         self.assertIn(("xcrun", "stapler", "validate"), [cmd[:3] for cmd in self.commands[:-1]])
 
@@ -123,6 +125,9 @@ class BuildAppPackagingTests(unittest.TestCase):
         number = release.build_app(self.stage, "0.1.0-beta.1", "a" * 40, "Developer ID Application: Test")
         self.assertEqual(number, "42")
         app = self.stage / "Neon Ink.app"
+        info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
+        self.assertEqual(info["LSMinimumSystemVersion"], release.appcast.MINIMUM_MACOS)
+        self.assertIn("SUFeedURL", info)
         executables = app / "Contents/MacOS"
         self.assertEqual(list(executables.iterdir()), [executables / "NeonInk"])
         self.assertEqual([cmd[-1] for cmd in self.commands if cmd[:2] == ("swift", "build")], ["NeonInk"])
@@ -139,5 +144,8 @@ class BuildAppPackagingTests(unittest.TestCase):
 
     def test_build_app_adhoc_signs_without_runtime_flags(self):
         release.build_app(self.stage, "0.1.0-beta.1", "a" * 40, "-")
+        info = plistlib.loads((self.stage / "Neon Ink.app/Contents/Info.plist").read_bytes())
+        self.assertEqual(info["LSMinimumSystemVersion"], release.appcast.MINIMUM_MACOS)
+        self.assertNotIn("SUFeedURL", info)
         signs = [cmd for cmd in self.commands if cmd[:2] == ("codesign", "--force")]
         self.assertEqual(signs[-1], ("codesign", "--force", "--sign", "-", self.stage / "Neon Ink.app"))

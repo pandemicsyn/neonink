@@ -14,6 +14,12 @@ import appcast
 
 
 class FeedTests(unittest.TestCase):
+    def test_minimum_macos_matches_package(self):
+        root = Path(__file__).resolve().parents[1]
+        manifest = json.loads(subprocess.check_output(["swift", "package", "dump-package"], cwd=root))
+        versions = [p["version"] for p in manifest["platforms"] if p["platformName"] == "macos"]
+        self.assertEqual(versions, [appcast.MINIMUM_MACOS])
+
     def test_roundtrip_and_publication_guards(self):
         signer = (appcast.TOOLS / "sign_update").resolve()
         key = base64.b64encode(os.urandom(32)) + b"\n"
@@ -33,6 +39,7 @@ class FeedTests(unittest.TestCase):
             feed = appcast.create(dmg, "0.1.0-beta.1", "42", "arm64")
             item = ET.parse(feed).find("channel/item")
             self.assertEqual(item.findtext(appcast.SU + "channel"), "beta")
+            self.assertEqual(item.findtext(appcast.SU + "minimumSystemVersion"), appcast.MINIMUM_MACOS)
             asset = dict(browser_download_url=item.find("enclosure").get("url"),
                          size=dmg.stat().st_size, digest="sha256:wrong")
             metadata = dict(draft=False, prerelease=True, assets=[asset])
@@ -48,6 +55,9 @@ class FeedTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 stage()
             metadata["draft"] = False
+            with patch.object(appcast, "MINIMUM_MACOS", "99.0"):
+                with self.assertRaisesRegex(SystemExit, "minimum macOS version"):
+                    stage()
             stage()
             self.assertEqual((public / "updates" / feed.name).read_bytes(), feed.read_bytes())
             with self.assertRaises(SystemExit):

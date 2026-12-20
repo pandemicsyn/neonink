@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "NeonInk",
-    platforms: [.macOS(.v26)],
+    platforms: [.macOS("27.0")],
     products: [
         .library(name: "NeonInkCore", targets: ["NeonInkCore"]),
         .executable(name: "NeonInk", targets: ["NeonInk"])
