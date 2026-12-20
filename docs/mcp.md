@@ -196,6 +196,8 @@ A preview includes a diff and both revisions.
 
 Shared comment threads live in local app storage outside your library folders, separated from private notes. Private notes, unshared highlights, local editor drafts, revision approval state, thread resolution timestamps, surrounding anchor context (`prefix`, `suffix`, UTF-16 ranges and anchor surface kind), host paths, excluded paths and unshared libraries stay local and never appear in MCP responses, even with a `read_write` grant.
 
+When Neon Ink observes a deletion, it archives the document’s shared threads. An agent cannot read or reply to them, even if the original file returns to the same path. A reviewer can restore them from **Review** after Neon Ink verifies the restored revision.
+
 Starting a comment thread, choosing which quotes and notes to share, resolving or reopening a thread, reattaching a **Missing** or **Ambiguous** anchor and granting or revoking exact-version approval stay human-only actions in Neon Ink. Every reply posted through `reply_to_comment` records `author` as `agent` and preserves the thread’s current `is_resolved` state.
 
 #### Reading threads and pagination (`get_comments`)
@@ -255,7 +257,7 @@ A `get_comments` response returns the live file revision, bounded thread context
 
 #### Replying and conflicts (`reply_to_comment`)
 
-`reply_to_comment` requires `library_id`, `path`, `expected_revision`, `thread_id` and a non-blank `body` without NUL bytes up to 16 KiB (16,384 UTF-8 bytes). Leading and trailing whitespace is trimmed on save.
+`reply_to_comment` requires `library_id`, `path`, `expected_revision`, `thread_id` and a non-blank `body` without NUL bytes up to 16 KiB (16,384 UTF-8 bytes). Leading and trailing whitespace is trimmed on save. Each thread holds up to 200 messages, including the original comment. Once the thread is full, a reply returns `payload_too_large` and leaves the thread unchanged.
 
 Neon Ink checks `expected_revision` against the live file and rechecks server state, write access, root identity, exclusions, canonical path and live file bytes inside the store lock right before saving. If the document changed on disk, the call returns `conflict` with `current_revision` so the agent can reread the document and threads before retrying. A missing `thread_id`, or one belonging to another document or library, returns `not_found` without disclosing whether that thread exists elsewhere.
 
