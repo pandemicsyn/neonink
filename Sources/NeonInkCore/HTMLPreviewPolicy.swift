@@ -70,7 +70,12 @@ extension HTMLIsolation {
         let localRules = localPrefixes.sorted().map { "^" + NSRegularExpression.escapedPattern(for: $0) }
         let allowed = localRules + ["^data:", "^blob:", "^about:blank$"]
         let deny = ["trigger": ["url-filter": ".*"], "action": ["type": "block"]]
-        let rules = [deny] + allowed.map { ["trigger": ["url-filter": $0], "action": ["type": "ignore-previous-rules"]] }
+        let encodedTraversalBlocks = ["^file:///.*%2f", "^file:///.*%2e%2e"].map {
+            ["trigger": ["url-filter": $0], "action": ["type": "block"]]
+        }
+        let rules = [deny]
+            + allowed.map { ["trigger": ["url-filter": $0], "action": ["type": "ignore-previous-rules"]] }
+            + encodedTraversalBlocks
         guard let data = try? JSONSerialization.data(withJSONObject: rules, options: [.sortedKeys, .withoutEscapingSlashes]) else {
             return #"[{"trigger":{"url-filter":".*"},"action":{"type":"block"}}]"#
         }
