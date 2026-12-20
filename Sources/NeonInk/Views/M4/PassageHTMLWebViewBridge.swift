@@ -8,8 +8,7 @@ import WebKit
 /// scroll/jump navigation for `IsolatedHTMLPreviewView`.
 ///
 /// Security invariants:
-/// - Never alters page JavaScript settings (`allowsContentJavaScript` is owned by the
-///   isolated preview controller/settings); works identically with page JS on or off.
+/// - Leaves page JavaScript settings to the isolated preview controller.
 /// - Never alters `WKContentRuleList` remote-blocking or navigation policies.
 /// - Never mutates source files or DOM text nodes.
 /// - Never evaluates user text or arbitrary strings as JavaScript; all scripts
@@ -17,8 +16,8 @@ import WebKit
 ///   `WKWebView.callAsyncJavaScript(_:arguments:in:contentWorld:)`.
 /// - Scopes its `WKUserScript` and `WKScriptMessageHandler` strictly to a private
 ///   named `WKContentWorld` (`app.neonink.m4.passage-bridge`), inaccessible to page JS.
-/// - Maps highlight roles to opaque, non-semantic bucket keys so annotation role names
-///   stay out of shared DOM styles and `CSS.highlights`.
+/// - DOM highlights are visible to scripts, including their ranges and colors.
+///   Keep this rendering path restricted to the app’s script-free previews.
 @MainActor
 final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
     static let contentWorldName = "app.neonink.m4.passage-bridge"
