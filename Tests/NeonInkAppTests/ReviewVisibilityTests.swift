@@ -443,6 +443,44 @@ final class ReviewVisibilityTests: XCTestCase {
         XCTAssertEqual(countAfterStaleReveal, 2)
     }
 
+    func testRecentlyChangedOpensTheNewlyHighlightedRowFromTheReader() async throws {
+        let fixture = try await makeHostedMainContentFixture(
+            extraFiles: ["other.md": "# Another document\n"],
+            selectedTab: .review, showOutline: false, isDistractionFree: false
+        )
+        defer { fixture.tearDown() }
+        await fixture.settleUI()
+        let window = fixture.window
+        let store = fixture.store
+        let coordinator = fixture.rootView.coordinator
+        let reader = try XCTUnwrap(fixture.findFirstTextView(in: fixture.hostingView))
+        XCTAssertTrue(window.makeFirstResponder(reader))
+        coordinator.showPane(.recentlyChanged, in: store)
+        let ready = await fixture.waitUntil {
+            coordinator.requestedPaneFocus == nil && store.visibleRecentlyChangedItems.count == 2
+        }
+        XCTAssertTrue(ready)
+        await fixture.settleUI()
+
+        // With two rows, Down always moves away from the currently open document.
+        try window.sendPaneKey("\u{f701}", 125, modifiers: [.numericPad, .function])
+        await fixture.settleUI()
+        XCTAssertEqual(store.currentDocumentID, fixture.documentID)
+
+        // A rename can replace the highlighted row without changing the list count.
+        try FileManager.default.moveItem(
+            at: fixture.libraryDir.appendingPathComponent("other.md"),
+            to: fixture.libraryDir.appendingPathComponent("other-renamed.md")
+        )
+        _ = try await reconcileLibrary(fixture.library, into: store, previousSnapshot: fixture.initialSnapshot)
+        await store.recentlyChangedRefreshTask?.value
+        await fixture.settleUI()
+        XCTAssertTrue(store.visibleRecentlyChangedItems.contains { $0.relativePath == "other-renamed.md" })
+        try window.sendPaneKey("\r", 36)
+        await store.loadTask?.value
+        XCTAssertEqual(store.currentDocumentID?.relativePath, "other-renamed.md")
+    }
+
     func testExitingDistractionFreeInMainContentViewRefreshesAndPinsWithoutHiddenPinning() async throws {
         let fixture = try await makeHostedMainContentFixture(
             selectedTab: .review,

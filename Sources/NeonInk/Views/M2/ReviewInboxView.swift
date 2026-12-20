@@ -38,8 +38,7 @@ public struct ReviewInboxView: View {
     private let onCopyToPasteboard: (String) -> Void
     private let referenceDate: Date?
 
-    @State private var keyboardSelectedIndex: Int = 0
-    @FocusState private var isListFocused: Bool
+    @State private var keyboardSelection = DocumentListSelection<ReviewInboxRowItem>()
     @State private var isRefreshHovered: Bool = false
 
     public init(
@@ -257,47 +256,26 @@ public struct ReviewInboxView: View {
         }
         .background(colors.listBackground.swiftUIColor)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(currentVisible.indices.contains(keyboardSelectedIndex)
-            ? "Inbox, \(currentVisible[keyboardSelectedIndex].relativePath), \(keyboardSelectedIndex + 1) of \(currentVisible.count)"
+        .accessibilityLabel(currentVisible.indices.contains(keyboardSelection.index)
+            ? "Inbox, \(currentVisible[keyboardSelection.index].relativePath), \(keyboardSelection.index + 1) of \(currentVisible.count)"
             : "Inbox, no visible submissions")
-        .focusable()
-        .paneFocus(.reviewInbox, $isListFocused)
+        .modifier(DocumentListKeyHandler(
+            pane: .reviewInbox,
+            rows: currentOfflineState == nil && emptyKind == nil ? currentVisible : [],
+            selection: keyboardSelection
+        ) { entry in
+            guard entry.canOpenDocument else { return false }
+            onOpenDocument(entry)
+            return true
+        })
         .onChange(of: filter) { _, _ in
-            keyboardSelectedIndex = 0
+            keyboardSelection.index = 0
         }
         .onChange(of: scopeLibraryID) { _, _ in
-            keyboardSelectedIndex = 0
+            keyboardSelection.index = 0
         }
         .onChange(of: currentVisible.count) { _, newCount in
-            keyboardSelectedIndex = M2KeyboardNavigation.clampedIndex(keyboardSelectedIndex, count: newCount) ?? 0
-        }
-        .onKeyPress(.upArrow) {
-            guard isListFocused, currentOfflineState == nil, !currentVisible.isEmpty else { return .ignored }
-            keyboardSelectedIndex = M2KeyboardNavigation.movedIndex(
-                current: keyboardSelectedIndex,
-                delta: -1,
-                count: currentVisible.count
-            )
-            return .handled
-        }
-        .onKeyPress(.downArrow) {
-            guard isListFocused, currentOfflineState == nil, !currentVisible.isEmpty else { return .ignored }
-            keyboardSelectedIndex = M2KeyboardNavigation.movedIndex(
-                current: keyboardSelectedIndex,
-                delta: 1,
-                count: currentVisible.count
-            )
-            return .handled
-        }
-        .onKeyPress(.return) {
-            guard isListFocused, currentOfflineState == nil,
-                  let idx = M2KeyboardNavigation.clampedIndex(keyboardSelectedIndex, count: currentVisible.count) else {
-                return .ignored
-            }
-            let entry = currentVisible[idx]
-            guard entry.canOpenDocument else { return .ignored }
-            onOpenDocument(entry)
-            return .handled
+            keyboardSelection.index = M2KeyboardNavigation.clampedIndex(keyboardSelection.index, count: newCount) ?? 0
         }
     }
 
@@ -599,7 +577,7 @@ public struct ReviewInboxView: View {
         duplicates: Set<String>,
         now: Date
     ) -> some View {
-        let safeIndex = M2KeyboardNavigation.clampedIndex(keyboardSelectedIndex, count: visible.count) ?? 0
+        let safeIndex = M2KeyboardNavigation.clampedIndex(keyboardSelection.index, count: visible.count) ?? 0
         let showLibraryDisambiguation = (scopeLibraryID == nil)
 
         return ScrollViewReader { proxy in
@@ -620,7 +598,7 @@ public struct ReviewInboxView: View {
                             onOpenExternalURL: onOpenExternalURL,
                             onCopyToPasteboard: onCopyToPasteboard,
                             onOpen: {
-                                keyboardSelectedIndex = index
+                                keyboardSelection.index = index
                                 onOpenDocument(entry)
                             },
                             onMarkReviewed: {
@@ -635,7 +613,7 @@ public struct ReviewInboxView: View {
                 }
                 .padding(10)
             }
-            .onChange(of: keyboardSelectedIndex) { _, newIndex in
+            .onChange(of: keyboardSelection.index) { _, newIndex in
                 if visible.indices.contains(newIndex) {
                     proxy.scrollTo(visible[newIndex].id, anchor: .center)
                 }

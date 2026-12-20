@@ -546,6 +546,51 @@ extension View {
     }
 }
 
+/// SwiftUI can retain a key handler across view updates. Keep the selection
+/// and its current rows together so a refresh cannot open an old filename.
+@MainActor @Observable
+final class DocumentListSelection<Row> {
+    var index = 0
+    @ObservationIgnored var rows: [Row] = []
+}
+
+/// Return and the arrow keys belong to the list only when it has focus itself.
+/// SwiftUI also reports a focusable parent as focused for buttons inside it.
+struct DocumentListKeyHandler<Row: Equatable>: ViewModifier {
+    let pane: WorkspaceMiddlePane
+    let rows: [Row]
+    let selection: DocumentListSelection<Row>
+    let open: (Row) -> Bool
+    @FocusState private var isListFocused: Bool
+    @FocusState private var isControlFocused: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .focused($isControlFocused)
+            .focusable()
+            .paneFocus(pane, $isListFocused)
+            .onChange(of: rows, initial: true) { _, currentRows in
+                selection.rows = currentRows
+            }
+            .onKeyPress(keys: [.upArrow, .downArrow, .return]) { press in
+                // SwiftUI routes these events down the focused path. While AppKit
+                // hands off the first responder, the list binding can still be false.
+                guard !isControlFocused,
+                      press.modifiers.intersection([.command, .control, .option, .shift]).isEmpty,
+                      let index = M2KeyboardNavigation.clampedIndex(selection.index, count: selection.rows.count) else {
+                    return .ignored
+                }
+                if press.key == .return {
+                    return press.phase == .down && open(selection.rows[index]) ? .handled : .ignored
+                }
+                selection.index = M2KeyboardNavigation.movedIndex(
+                    current: index, delta: press.key == .upArrow ? -1 : 1, count: selection.rows.count
+                )
+                return .handled
+            }
+    }
+}
+
 /// Make space for the inspector without losing a manually hidden sidebar.
 struct WorkspaceColumns {
     var visibility: NavigationSplitViewVisibility = .automatic

@@ -17,8 +17,7 @@ struct RecentlyChangedView: View {
     private let onReconnectLibrary: (UUID) -> Void
     private let onRefresh: () -> Void
 
-    @State private var keyboardSelectedIndex: Int = 0
-    @FocusState private var isListFocused: Bool
+    @State private var keyboardSelection = DocumentListSelection<RecentlyChangedRowItem>()
 
     init(
         items: [RecentlyChangedRowItem],
@@ -104,56 +103,37 @@ struct RecentlyChangedView: View {
         }
         .background(colors.listBackground.swiftUIColor)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(currentItems.indices.contains(keyboardSelectedIndex)
-            ? "Recently Changed, \(currentItems[keyboardSelectedIndex].relativePath), \(keyboardSelectedIndex + 1) of \(currentItems.count)"
+        .accessibilityLabel(currentItems.indices.contains(keyboardSelection.index)
+            ? "Recently Changed, \(currentItems[keyboardSelection.index].relativePath), \(keyboardSelection.index + 1) of \(currentItems.count)"
             : "Recently Changed, no visible documents")
-        .focusable()
-        .paneFocus(.recentlyChanged, $isListFocused)
+        .modifier(DocumentListKeyHandler(
+            pane: .recentlyChanged,
+            rows: currentEmptyKind == nil ? currentItems : [],
+            selection: keyboardSelection
+        ) { item in
+            onOpenDocument(item)
+            return true
+        })
         .onAppear {
             syncKeyboardSelection(with: currentItems)
         }
         .onChange(of: scope) { _, _ in
-            keyboardSelectedIndex = 0
+            keyboardSelection.index = 0
         }
         .onChange(of: selectedDocumentID) { _, _ in
             syncKeyboardSelection(with: currentItems)
         }
         .onChange(of: currentItems.count) { _, newCount in
-            keyboardSelectedIndex = M2KeyboardNavigation.clampedIndex(keyboardSelectedIndex, count: newCount) ?? 0
-        }
-        .onKeyPress(.upArrow) {
-            guard isListFocused, !currentItems.isEmpty else { return .ignored }
-            keyboardSelectedIndex = M2KeyboardNavigation.movedIndex(
-                current: keyboardSelectedIndex,
-                delta: -1,
-                count: currentItems.count
-            )
-            return .handled
-        }
-        .onKeyPress(.downArrow) {
-            guard isListFocused, !currentItems.isEmpty else { return .ignored }
-            keyboardSelectedIndex = M2KeyboardNavigation.movedIndex(
-                current: keyboardSelectedIndex,
-                delta: 1,
-                count: currentItems.count
-            )
-            return .handled
-        }
-        .onKeyPress(.return) {
-            guard isListFocused, let idx = M2KeyboardNavigation.clampedIndex(keyboardSelectedIndex, count: currentItems.count) else {
-                return .ignored
-            }
-            onOpenDocument(currentItems[idx])
-            return .handled
+            keyboardSelection.index = M2KeyboardNavigation.clampedIndex(keyboardSelection.index, count: newCount) ?? 0
         }
     }
 
     private func syncKeyboardSelection(with currentItems: [RecentlyChangedRowItem]) {
         if let selectedDocumentID,
            let matchIndex = currentItems.firstIndex(where: { $0.documentID == selectedDocumentID }) {
-            keyboardSelectedIndex = matchIndex
+            keyboardSelection.index = matchIndex
         } else {
-            keyboardSelectedIndex = M2KeyboardNavigation.clampedIndex(keyboardSelectedIndex, count: currentItems.count) ?? 0
+            keyboardSelection.index = M2KeyboardNavigation.clampedIndex(keyboardSelection.index, count: currentItems.count) ?? 0
         }
     }
 
@@ -173,6 +153,7 @@ struct RecentlyChangedView: View {
                     .lineLimit(1)
                     .accessibilityAddTraits(.isHeader)
             }
+            .layoutPriority(1)
 
             Spacer(minLength: 4)
 
@@ -181,10 +162,15 @@ struct RecentlyChangedView: View {
                     .controlSize(.mini)
                     .accessibilityLabel(isScanningInScope ? "Scanning libraries" : "Updating recently changed")
             } else if showCount {
-                Text(documentCount == 1 ? "1 document" : "\(documentCount) documents")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(colors.mutedText.swiftUIColor)
-                    .fixedSize()
+                let countLabel = documentCount == 1 ? "1 document" : "\(documentCount) documents"
+                ViewThatFits(in: .horizontal) {
+                    Text(countLabel).fixedSize()
+                    Text(documentCount, format: .number).monospacedDigit()
+                }
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(colors.mutedText.swiftUIColor)
+                .lineLimit(1)
+                .accessibilityLabel(countLabel)
             }
 
             if !libraries.isEmpty {
@@ -251,7 +237,7 @@ struct RecentlyChangedView: View {
         items: [RecentlyChangedRowItem],
         now: Date
     ) -> some View {
-        let safeIndex = M2KeyboardNavigation.clampedIndex(keyboardSelectedIndex, count: items.count) ?? 0
+        let safeIndex = M2KeyboardNavigation.clampedIndex(keyboardSelection.index, count: items.count) ?? 0
         let keyboardSelectedID: DocumentID? = items.indices.contains(safeIndex) ? items[safeIndex].id : nil
         let isAllLibrariesScope = (effectiveScope == .allLibraries)
 
@@ -271,7 +257,7 @@ struct RecentlyChangedView: View {
                             colors: colors
                         ) {
                             if let clickedIndex = items.firstIndex(where: { $0.id == item.id }) {
-                                keyboardSelectedIndex = clickedIndex
+                                keyboardSelection.index = clickedIndex
                             }
                             onOpenDocument(item)
                         }
@@ -280,7 +266,7 @@ struct RecentlyChangedView: View {
                 }
                 .padding(10)
             }
-            .onChange(of: keyboardSelectedIndex) { _, newIndex in
+            .onChange(of: keyboardSelection.index) { _, newIndex in
                 if items.indices.contains(newIndex) {
                     proxy.scrollTo(items[newIndex].id, anchor: .center)
                 }

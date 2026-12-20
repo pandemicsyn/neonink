@@ -24,6 +24,8 @@ Press **⌘K** to find a document by name or path. Use the arrow keys to select 
 
 In Documents, type part of a name or path. Use **↑** and **↓** to move the highlight and **Return** to open that row. Escape clears the filter. The pane shortcuts bring the lists back when you’re reading in distraction-free mode.
 
+In Inbox and Recently Changed, use **↑** and **↓** to select a row and **Return** to open it. When a button or menu has focus, press **⇧⌘I** or **⇧⌘R** again to return to the list.
+
 To annotate a passage, select text and press **⌥⌘N**. Check the quoted passage before submitting. A private note stays on this Mac. Choose **Share** explicitly to start a shared discussion. Escape dismisses an open confirmation or an unchanged editor. It preserves a draft with unsent text. Reading a document, reviewing an Inbox entry and approving a revision are separate actions.
 
 ## Check a release build

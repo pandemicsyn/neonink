@@ -149,7 +149,7 @@ struct MermaidDiagramCardView: View {
 // MARK: - Native Zoom / Pan / Source / Fullscreen Window
 
 @MainActor
-final class MermaidDiagramZoomWindowController: NSWindowController {
+final class MermaidDiagramZoomWindowController: NSWindowController, NSWindowDelegate {
     struct ZoomState {
         var diagramID: String?
         var source = ""
@@ -183,6 +183,7 @@ final class MermaidDiagramZoomWindowController: NSWindowController {
         window.collectionBehavior = [.fullScreenPrimary]
         window.isReleasedWhenClosed = false
         super.init(window: window)
+        window.delegate = self
 
         imageScrollView.contentView = CenteredDiagramClipView()
         imageScrollView.hasVerticalScroller = true
@@ -225,11 +226,24 @@ final class MermaidDiagramZoomWindowController: NSWindowController {
 
     isolated deinit { if let magnificationObserver { NotificationCenter.default.removeObserver(magnificationObserver) } }
 
+    /// The close button and Command-W can bypass NSWindowController.close().
+    func windowWillClose(_ notification: Notification) {
+        invalidateDiagram()
+    }
+
     override func close() {
+        // A configured but already hidden window may send no close notification.
+        invalidateDiagram()
+        super.close()
+    }
+
+    private func invalidateDiagram() {
+        guard state.diagramID != nil else { return }
         configurationGeneration &+= 1
         canvasView.actionGeneration = configurationGeneration
-        state.diagramID = nil
-        super.close()
+        state = ZoomState()
+        canvasView.image = nil
+        refreshContent()
     }
 
     func configure(
@@ -405,6 +419,7 @@ final class MermaidDiagramZoomWindowController: NSWindowController {
     }
 
     func copySource() {
+        guard state.diagramID != nil else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(state.source, forType: .string)
     }
@@ -413,7 +428,7 @@ final class MermaidDiagramZoomWindowController: NSWindowController {
 
     func dismissOrExitFullScreen() {
         guard let window else { return }
-        if window.styleMask.contains(.fullScreen) { window.toggleFullScreen(nil) } else { window.close() }
+        if window.styleMask.contains(.fullScreen) { window.toggleFullScreen(nil) } else { close() }
     }
 
     func handleKeyEvent(_ event: NSEvent) -> Bool {

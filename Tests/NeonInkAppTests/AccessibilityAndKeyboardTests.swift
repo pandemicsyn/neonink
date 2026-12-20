@@ -551,8 +551,22 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
 
         let secondActions = canvas.accessibilityCustomActions() ?? []
         let secondZoomIn = try XCTUnwrap(secondActions.first { $0.name == "Zoom in" })
-        zoom.close()
+        window.close()
+        XCTAssertNil(zoom.activeDiagramID)
+        XCTAssertFalse(canvas.accessibilityPerformIncrement())
         XCTAssertEqual(secondZoomIn.handler?(), false)
+
+        // Reusing the window must never reactivate actions for the old diagram.
+        zoom.configure(
+            diagramID: "mermaid-2", title: "Diagram 3", source: "flowchart TD\n    E --> F",
+            image: image, themeSnapshot: light, initiallyShowSource: false
+        )
+        XCTAssertTrue(canvas.accessibilityPerformIncrement())
+        XCTAssertEqual(secondZoomIn.handler?(), false)
+        let thirdZoomIn = try XCTUnwrap(canvas.accessibilityCustomActions()?.first { $0.name == "Zoom in" })
+        zoom.dismissOrExitFullScreen()
+        XCTAssertNil(zoom.activeDiagramID)
+        XCTAssertEqual(thirdZoomIn.handler?(), false)
     }
 
     // MARK: - 4. Isolated HTML Preview Appearance, AX Container & Highlight Overlay Transparency
@@ -693,6 +707,85 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
         XCTAssertEqual(DocumentListView.selection(in: [documents[1], documents[0]], preferred: highlighted), highlighted)
         XCTAssertEqual(DocumentListView.selection(in: [documents[0]], preferred: highlighted), documents[0].id)
         XCTAssertNil(DocumentListView.selection(in: [], preferred: highlighted))
+    }
+
+    /// Focus a real child button so that a bubbling Return cannot open the selected row.
+    private struct PaneKeyFixture: View {
+        let pane: WorkspaceMiddlePane
+        let focusButton: Bool
+        let onButtonFocus: (Bool) -> Void
+        let onOpen: (Int) -> Void
+        @State private var selection = DocumentListSelection<Int>()
+        @FocusState private var buttonFocused: Bool
+
+        var body: some View {
+            VStack {
+                Button("Mark reviewed") {}
+                    .buttonStyle(.plain)
+                    .focusable()
+                    .focused($buttonFocused)
+            }
+            .modifier(DocumentListKeyHandler(pane: pane, rows: [0, 1, 2], selection: selection) { index in
+                onOpen(index)
+                return true
+            })
+            .onChange(of: focusButton) { _, requested in
+                if requested { buttonFocused = true }
+            }
+            .onChange(of: buttonFocused) { _, focused in onButtonFocus(focused) }
+        }
+    }
+
+    func testPaneKeysRespectChildControlsAndRepeatedFocusRequests() async throws {
+        for pane in [WorkspaceMiddlePane.reviewInbox, .recentlyChanged] {
+            let coordinator = AppSceneCoordinator()
+            var opened: [Int] = []
+            var buttonFocused = false
+            func fixture(_ focusButton: Bool) -> some View {
+                PaneKeyFixture(
+                    pane: pane, focusButton: focusButton,
+                    onButtonFocus: { buttonFocused = $0 }, onOpen: { opened.append($0) }
+                ).environment(coordinator)
+            }
+            let host = NSHostingView(rootView: fixture(false))
+            let window = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 300, height: 220),
+                styleMask: [.titled], backing: .buffered, defer: false
+            )
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            defer { window.close() }
+            host.layoutSubtreeIfNeeded()
+            XCTAssertTrue(window.makeFirstResponder(host))
+            func focusList() async {
+                coordinator.requestedPaneFocus = pane
+                let focused = await waitUntil {
+                    host.layoutSubtreeIfNeeded()
+                    return coordinator.requestedPaneFocus == nil && !buttonFocused
+                }
+                XCTAssertTrue(focused)
+            }
+            await focusList()
+            try window.sendPaneKey("\u{f701}", 125, modifiers: [.numericPad, .function])
+            try window.sendPaneKey("\r", 36)
+            XCTAssertEqual(opened, [1])
+
+            host.rootView = fixture(true)
+            let childHasFocus = await waitUntil {
+                host.layoutSubtreeIfNeeded()
+                return buttonFocused
+            }
+            XCTAssertTrue(childHasFocus)
+            try window.sendPaneKey("\u{f701}", 125)
+            try window.sendPaneKey("\r", 36)
+            XCTAssertEqual(opened, [1])
+
+            await focusList()
+            try window.sendPaneKey("\u{f700}", 126, modifiers: .option)
+            try window.sendPaneKey("\r", 36, modifiers: .shift)
+            try window.sendPaneKey("\r", 36)
+            XCTAssertEqual(opened, [1, 1])
+        }
     }
 
     func testNavigateCommandsExitDistractionFreeAndDoNotClashWithEditorShortcuts() throws {
@@ -997,5 +1090,19 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
         }
         XCTAssertTrue(switchedDark)
         XCTAssertEqual(textView.appearance?.name, .darkAqua)
+    }
+}
+
+extension NSWindow {
+    func sendPaneKey(_ character: String, _ keyCode: UInt16, modifiers: NSEvent.ModifierFlags = []) throws {
+        for type in [NSEvent.EventType.keyDown, .keyUp] {
+            let event = try XCTUnwrap(NSEvent.keyEvent(
+                with: type, location: .zero, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: windowNumber, context: nil,
+                characters: character, charactersIgnoringModifiers: character, isARepeat: false, keyCode: keyCode
+            ))
+            sendEvent(event)
+        }
+        contentView?.layoutSubtreeIfNeeded()
     }
 }
