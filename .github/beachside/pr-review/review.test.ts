@@ -306,14 +306,14 @@ test("a retry keeps the normal effort unless the workflow selected this attempt"
   );
 });
 
-test("only the pinned DeepSeek model gets a reasoning override in the guest configuration", async () => {
+test("only the pinned DeepSeek model gets a larger output budget and reasoning override in the guest configuration", async () => {
   const cwd = await mkdtemp(join(tmpdir(), "portable-review-"));
 
   try {
-    for (const [model, effort, recover] of [
-      ["deepseek/deepseek-v4.1-flash-1214", "low", "false"],
-      ["deepseek/deepseek-v4.1-flash-1214", "none", "true"],
-      ["other/model", undefined, "true"],
+    for (const [model, effort, recover, maxTokens] of [
+      ["deepseek/deepseek-v4.1-flash-1214", "low", "false", 16_384],
+      ["deepseek/deepseek-v4.1-flash-1214", "none", "true", 16_384],
+      ["other/model", undefined, "true", 8_192],
     ] as const) {
       const child = Bun.spawnSync(["node", "-e", configure], {
         cwd,
@@ -328,7 +328,7 @@ test("only the pinned DeepSeek model gets a reasoning override in the guest conf
       expect(child.exitCode).toBe(0);
       const config = JSON.parse(await readFile(join(cwd, ".pi/agent/models.json"), "utf8"));
       const [configured] = config.providers.review.models;
-      expect(configured).toMatchObject({ id: model, maxTokens: 8_192 });
+      expect(configured).toMatchObject({ id: model, maxTokens });
       expect(configured.samplingParams?.reasoning?.effort).toBe(effort);
     }
   } finally {
