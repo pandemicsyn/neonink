@@ -105,385 +105,409 @@ final class ReviewVisibilityTests: XCTestCase {
         return counter
     }
 
-    private func makeHostedWindow<V: View>(
-        rootView: V,
-        size: NSSize = NSSize(width: 1200, height: 760)
-    ) -> (window: NSWindow, hostingView: NSHostingView<V>) {
-        let window = NSWindow(
-            contentRect: NSRect(origin: .zero, size: size),
-            styleMask: [.titled, .resizable],
-            backing: .buffered,
-            defer: false
-        )
-        window.isReleasedWhenClosed = false
-        let hostingView = NSHostingView(rootView: rootView)
-        hostingView.frame = NSRect(origin: .zero, size: size)
-        window.contentView = hostingView
-        hostingView.layoutSubtreeIfNeeded()
-        return (window, hostingView)
-    }
+    @MainActor
+    private struct HostedFixture<V: View> {
+        let tempRoot: URL
+        let libraryDir: URL
+        let appSupportDir: URL
+        let library: LibraryRecord
+        let documentID: DocumentID
+        let initialSnapshot: LibrarySnapshot
+        let store: AppStore
+        let revisionReviewStore: RevisionReviewStore
+        let diskCounter: DiskVerifyCounter
+        let draftSession: ReviewInspectorDraftSession
+        let rootView: V
+        let window: NSWindow
+        let hostingView: NSHostingView<V>
 
-    private func pumpUI(hostingView: NSView, cycles: Int = 4) async {
-        for _ in 0..<cycles {
-            hostingView.layoutSubtreeIfNeeded()
-            await Task.yield()
-            try? await Task.sleep(nanoseconds: 15_000_000)
+        func tearDown() {
+            window.contentView = nil
+            window.close()
+            try? FileManager.default.removeItem(at: tempRoot)
         }
-        hostingView.layoutSubtreeIfNeeded()
-    }
 
-    private func waitUntil(
-        hostingView: NSView,
-        timeout: TimeInterval = 5.0,
-        condition: @MainActor () async -> Bool
-    ) async -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            hostingView.layoutSubtreeIfNeeded()
-            if await condition() {
-                return true
-            }
-            await Task.yield()
-            try? await Task.sleep(nanoseconds: 15_000_000)
-        }
-        hostingView.layoutSubtreeIfNeeded()
-        return await condition()
-    }
-
-    private func findFirstTextView(in root: NSView) -> NSTextView? {
-        if let textView = root as? NSTextView {
-            return textView
-        }
-        for subview in root.subviews {
-            if let found = findFirstTextView(in: subview) {
-                return found
+        func awaitMainQueueTurn() async {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                DispatchQueue.main.async {
+                    continuation.resume()
+                }
             }
         }
-        return nil
-    }
 
-    private func selectPassage(
-        _ phrase: String,
-        in hostingView: NSView,
-        store: AppStore
-    ) async throws {
-        let foundReady = await waitUntil(hostingView: hostingView) {
-            self.findFirstTextView(in: hostingView) != nil && store.passageSelection.isReady
+        func waitUntil(
+            timeout: TimeInterval = 5.0,
+            condition: @MainActor () async -> Bool
+        ) async -> Bool {
+            let deadline = Date().addingTimeInterval(timeout)
+            var fastTurns = 0
+            while Date() < deadline {
+                hostingView.layoutSubtreeIfNeeded()
+                if await condition() {
+                    return true
+                }
+                await Task.yield()
+                await awaitMainQueueTurn()
+                if fastTurns < 16 {
+                    fastTurns += 1
+                } else {
+                    try? await Task.sleep(nanoseconds: 2_000_000)
+                }
+            }
+            hostingView.layoutSubtreeIfNeeded()
+            return await condition()
         }
-        XCTAssertTrue(foundReady, "Expected hosted SelectableReaderView text view and passage controller to become ready.")
 
-        let textView = try XCTUnwrap(findFirstTextView(in: hostingView))
-        let visibleText = textView.string as NSString
-        let range = visibleText.range(of: phrase)
-        XCTAssertNotEqual(range.location, NSNotFound, "Expected phrase '\(phrase)' in rendered reader text.")
+        func settleUI(turns: Int = 2) async {
+            for _ in 0..<turns {
+                hostingView.layoutSubtreeIfNeeded()
+                await Task.yield()
+                await awaitMainQueueTurn()
+                await store.documentReview.waitForPendingTasks()
+            }
+            if store.documentReview.state.isLoading {
+                _ = await waitUntil {
+                    await store.documentReview.waitForPendingTasks()
+                    return !store.documentReview.state.isLoading
+                }
+            }
+            hostingView.layoutSubtreeIfNeeded()
+        }
 
-        textView.setSelectedRange(range)
-        await pumpUI(hostingView: hostingView)
-        XCTAssertTrue(store.passageSelection.hasActionableSelection)
+        func waitForBaselinePin() async -> Bool {
+            await waitUntil {
+                await store.documentReview.waitForPendingTasks()
+                return store.documentReview.state.document?.version.baseline != nil
+                    && !store.documentReview.state.isLoading
+            }
+        }
+
+        func findFirstTextView(in root: NSView) -> NSTextView? {
+            if let textView = root as? NSTextView {
+                return textView
+            }
+            for subview in root.subviews {
+                if let found = findFirstTextView(in: subview) {
+                    return found
+                }
+            }
+            return nil
+        }
+
+        func selectPassage(_ phrase: String) async throws {
+            let foundReady = await waitUntil {
+                findFirstTextView(in: hostingView) != nil && store.passageSelection.isReady
+            }
+            XCTAssertTrue(foundReady, "Expected hosted SelectableReaderView text view and passage controller to become ready.")
+
+            let textView = try XCTUnwrap(findFirstTextView(in: hostingView))
+            let range = (textView.string as NSString).range(of: phrase)
+            XCTAssertNotEqual(range.location, NSNotFound, "Expected phrase '\(phrase)' in rendered reader text.")
+
+            textView.setSelectedRange(range)
+            let selectionSynced = await waitUntil {
+                store.passageSelection.hasActionableSelection
+                    && store.documentReview.state.activeSelectionForCurrentDocument != nil
+            }
+            XCTAssertTrue(selectionSynced)
+        }
     }
 
-    private func openPassivePersonalDocument(
+    private func makeHostedFixture<V: View>(
+        text: String = "# Rollout Plan\n\nVerify rollback steps before cutover.\n",
+        relativePath: String = "plan.md",
+        extraFiles: [String: String] = [:],
+        selectedTab: ReaderInspectorTab,
+        showOutline: Bool,
+        isDistractionFree: Bool,
+        size: NSSize = NSSize(width: 1200, height: 760),
+        buildRootView: @MainActor (AppStore, ReviewInspectorDraftSession) -> V
+    ) async throws -> HostedFixture<V> {
+        let tempRoot = try makeTempDirectory(prefix: "ReviewVisibility")
+        do {
+            let libraryDir = tempRoot.appendingPathComponent("Notes", isDirectory: true)
+            let appSupportDir = tempRoot.appendingPathComponent("AppSupport", isDirectory: true)
+            try FileManager.default.createDirectory(at: libraryDir, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: appSupportDir, withIntermediateDirectories: true)
+
+            _ = try writeUTF8(text, to: relativePath, in: libraryDir)
+            for (path, content) in extraFiles {
+                _ = try writeUTF8(content, to: path, in: libraryDir)
+            }
+
+            let library = LibraryRecord(displayName: "Notes", rootPath: libraryDir.path)
+            let documentID = DocumentID(libraryID: library.id, relativePath: relativePath)
+            let (store, _) = try makeStore(appSupportDir: appSupportDir, libraries: [library])
+            let initialSnapshot = try await reconcileLibrary(library, into: store)
+            let revisionReviewStore = try XCTUnwrap(store.revisionReviewStore)
+            let diskCounter = installDiskVerifyCounter(on: store.documentReview)
+
+            store.selectedInspectorTab = selectedTab
+            store.showOutline = showOutline
+            store.isDistractionFree = isDistractionFree
+            store.openDocument(documentID, recordHistory: false, userInitiated: true)
+            await flushDocumentWork(store)
+            await store.documentReview.waitForPendingTasks()
+
+            let draftSession = ReviewInspectorDraftSession()
+            let rootView = buildRootView(store, draftSession)
+            let window = NSWindow(
+                contentRect: NSRect(origin: .zero, size: size),
+                styleMask: [.titled, .resizable],
+                backing: .buffered,
+                defer: false
+            )
+            window.isReleasedWhenClosed = false
+            let hostingView = NSHostingView(rootView: rootView)
+            hostingView.frame = NSRect(origin: .zero, size: size)
+            window.contentView = hostingView
+            hostingView.layoutSubtreeIfNeeded()
+
+            return HostedFixture(
+                tempRoot: tempRoot,
+                libraryDir: libraryDir,
+                appSupportDir: appSupportDir,
+                library: library,
+                documentID: documentID,
+                initialSnapshot: initialSnapshot,
+                store: store,
+                revisionReviewStore: revisionReviewStore,
+                diskCounter: diskCounter,
+                draftSession: draftSession,
+                rootView: rootView,
+                window: window,
+                hostingView: hostingView
+            )
+        } catch {
+            try? FileManager.default.removeItem(at: tempRoot)
+            throw error
+        }
+    }
+
+    private func makeHostedReaderFixture(
         text: String = "# Rollout Plan\n\nVerify rollback steps before cutover.\n",
         relativePath: String = "plan.md",
         selectedTab: ReaderInspectorTab,
         showOutline: Bool,
         isDistractionFree: Bool
-    ) async throws -> (
-        tempRoot: URL,
-        libraryDir: URL,
-        appSupportDir: URL,
-        library: LibraryRecord,
-        documentID: DocumentID,
-        initialSnapshot: LibrarySnapshot,
-        store: AppStore,
-        revisionReviewStore: RevisionReviewStore,
-        diskCounter: DiskVerifyCounter
-    ) {
-        let tempRoot = try makeTempDirectory(prefix: "ReviewVisibility")
-        let libraryDir = tempRoot.appendingPathComponent("Notes", isDirectory: true)
-        let appSupportDir = tempRoot.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libraryDir, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: appSupportDir, withIntermediateDirectories: true)
+    ) async throws -> HostedFixture<ReaderContainerView> {
+        try await makeHostedFixture(
+            text: text,
+            relativePath: relativePath,
+            selectedTab: selectedTab,
+            showOutline: showOutline,
+            isDistractionFree: isDistractionFree
+        ) { store, draftSession in
+            ReaderContainerView(store: store, reviewDraftSession: draftSession)
+        }
+    }
 
-        _ = try writeUTF8(text, to: relativePath, in: libraryDir)
-        let library = LibraryRecord(displayName: "Notes", rootPath: libraryDir.path)
-        let documentID = DocumentID(libraryID: library.id, relativePath: relativePath)
-        let (store, _) = try makeStore(appSupportDir: appSupportDir, libraries: [library])
-        let initialSnapshot = try await reconcileLibrary(library, into: store)
-        let revisionReviewStore = try XCTUnwrap(store.revisionReviewStore)
-        let diskCounter = installDiskVerifyCounter(on: store.documentReview)
-
-        store.selectedInspectorTab = selectedTab
-        store.showOutline = showOutline
-        store.isDistractionFree = isDistractionFree
-        store.openDocument(documentID, recordHistory: false, userInitiated: true)
-        await flushDocumentWork(store)
-        await store.documentReview.waitForPendingTasks()
-
-        return (
-            tempRoot,
-            libraryDir,
-            appSupportDir,
-            library,
-            documentID,
-            initialSnapshot,
-            store,
-            revisionReviewStore,
-            diskCounter
-        )
+    private func makeHostedMainContentFixture(
+        text: String = "# Rollout Plan\n\nVerify rollback steps before cutover.\n",
+        relativePath: String = "plan.md",
+        extraFiles: [String: String] = [:],
+        selectedTab: ReaderInspectorTab,
+        showOutline: Bool,
+        isDistractionFree: Bool
+    ) async throws -> HostedFixture<MainContentView> {
+        try await makeHostedFixture(
+            text: text,
+            relativePath: relativePath,
+            extraFiles: extraFiles,
+            selectedTab: selectedTab,
+            showOutline: showOutline,
+            isDistractionFree: isDistractionFree
+        ) { store, draftSession in
+            MainContentView(
+                store: store,
+                coordinator: AppSceneCoordinator(),
+                initialSettingsTab: nil,
+                reviewDraftSession: draftSession,
+                onEnsureDelegateConfigured: {}
+            )
+        }
     }
 
     // MARK: - 1. Centralized Visible Review Transition Refresh
 
     func testPassiveReadThenAnnotateButtonVerifiesDiskAndPinsCurrentBaseline() async throws {
-        let env = try await openPassivePersonalDocument(
+        let fixture = try await makeHostedReaderFixture(
             selectedTab: .outline,
             showOutline: true,
             isDistractionFree: false
         )
-        defer { try? FileManager.default.removeItem(at: env.tempRoot) }
+        defer { fixture.tearDown() }
 
-        let readerView = ReaderContainerView(store: env.store)
-        let (window, hostingView) = makeHostedWindow(rootView: readerView)
-        defer {
-            window.contentView = nil
-            window.close()
-        }
-
-        await pumpUI(hostingView: hostingView)
-        await env.store.documentReview.waitForPendingTasks()
+        await fixture.settleUI()
 
         // Passive read populates state.document without disk verification or baseline pinning.
-        XCTAssertNotNil(env.store.documentReview.state.document)
-        XCTAssertNil(env.store.documentReview.state.document?.version.baseline)
-        let passiveDiskChecks = await env.diskCounter.count
-        let passiveTracked = await env.revisionReviewStore.hasTrackedRecord(for: env.documentID)
+        XCTAssertNotNil(fixture.store.documentReview.state.document)
+        XCTAssertNil(fixture.store.documentReview.state.document?.version.baseline)
+        let passiveDiskChecks = await fixture.diskCounter.count
+        let passiveTracked = await fixture.revisionReviewStore.hasTrackedRecord(for: fixture.documentID)
         XCTAssertEqual(passiveDiskChecks, 0)
         XCTAssertFalse(passiveTracked)
 
-        try await selectPassage("Verify rollback steps", in: hostingView, store: env.store)
+        try await fixture.selectPassage("Verify rollback steps")
 
         // Annotate button reveals Review even though state.document is already non-nil.
-        readerView.captureCurrentPassageForReview()
+        fixture.rootView.captureCurrentPassageForReview()
 
-        let pinned = await waitUntil(hostingView: hostingView) {
-            await env.store.documentReview.waitForPendingTasks()
-            return env.store.documentReview.state.document?.version.baseline != nil
-        }
+        let pinned = await fixture.waitForBaselinePin()
         XCTAssertTrue(pinned, "Revealing Review via Annotate button must verify disk and pin baseline.")
 
-        let loadedRevision = try XCTUnwrap(env.store.loadedDocument?.contentRevision)
-        XCTAssertEqual(env.store.documentReview.state.document?.version.baseline?.revision.revision, loadedRevision)
-        let baseline = await env.revisionReviewStore.baseline(for: env.documentID)
+        let loadedRevision = try XCTUnwrap(fixture.store.loadedDocument?.contentRevision)
+        XCTAssertEqual(fixture.store.documentReview.state.document?.version.baseline?.revision.revision, loadedRevision)
+        let baseline = await fixture.revisionReviewStore.baseline(for: fixture.documentID)
         XCTAssertEqual(baseline?.authority.revision, loadedRevision)
 
-        let verifyCountAfterReveal = await env.diskCounter.count
+        let verifyCountAfterReveal = await fixture.diskCounter.count
         XCTAssertEqual(verifyCountAfterReveal, 1, "Visible Review transition should trigger a single disk verification.")
 
         // No refresh loop after baseline pin updates ReviewInspectorState.
-        await pumpUI(hostingView: hostingView, cycles: 6)
-        await env.store.documentReview.waitForPendingTasks()
-        let verifyCountAfterSettle = await env.diskCounter.count
+        await fixture.settleUI(turns: 4)
+        let verifyCountAfterSettle = await fixture.diskCounter.count
         XCTAssertEqual(verifyCountAfterSettle, 1)
     }
 
     func testPassiveReadThenAnnotateShortcutCommandVerifiesDiskAndPinsCurrentBaseline() async throws {
-        let env = try await openPassivePersonalDocument(
+        let fixture = try await makeHostedReaderFixture(
             selectedTab: .outline,
             showOutline: true,
             isDistractionFree: false
         )
-        defer { try? FileManager.default.removeItem(at: env.tempRoot) }
+        defer { fixture.tearDown() }
 
-        let readerView = ReaderContainerView(store: env.store)
-        let (window, hostingView) = makeHostedWindow(rootView: readerView)
-        defer {
-            window.contentView = nil
-            window.close()
-        }
+        await fixture.settleUI()
 
-        await pumpUI(hostingView: hostingView)
-        await env.store.documentReview.waitForPendingTasks()
-
-        XCTAssertNotNil(env.store.documentReview.state.document)
-        XCTAssertNil(env.store.documentReview.state.document?.version.baseline)
-        let passiveChecks = await env.diskCounter.count
+        XCTAssertNotNil(fixture.store.documentReview.state.document)
+        XCTAssertNil(fixture.store.documentReview.state.document?.version.baseline)
+        let passiveChecks = await fixture.diskCounter.count
         XCTAssertEqual(passiveChecks, 0)
 
-        try await selectPassage("Verify rollback steps", in: hostingView, store: env.store)
+        try await fixture.selectPassage("Verify rollback steps")
 
         // ⌥⌘N ("Annotate Selection in Review") command handler.
-        NeonInkCommands.performAnnotateSelectionInReviewCommand(on: env.store)
+        NeonInkCommands.performAnnotateSelectionInReviewCommand(on: fixture.store)
 
-        let pinned = await waitUntil(hostingView: hostingView) {
-            await env.store.documentReview.waitForPendingTasks()
-            return env.store.documentReview.state.document?.version.baseline != nil
-        }
+        let pinned = await fixture.waitForBaselinePin()
         XCTAssertTrue(pinned, "Revealing Review via ⌥⌘N must verify disk and pin baseline.")
 
-        let loadedRevision = try XCTUnwrap(env.store.loadedDocument?.contentRevision)
-        XCTAssertEqual(env.store.documentReview.state.document?.version.baseline?.revision.revision, loadedRevision)
-        let verifyCount = await env.diskCounter.count
+        let loadedRevision = try XCTUnwrap(fixture.store.loadedDocument?.contentRevision)
+        XCTAssertEqual(fixture.store.documentReview.state.document?.version.baseline?.revision.revision, loadedRevision)
+        let verifyCount = await fixture.diskCounter.count
         XCTAssertEqual(verifyCount, 1)
     }
 
     func testPassiveReadThenShowInspectorVerifiesDiskAndPinsAndCatchesStaleDiskEdits() async throws {
-        let env = try await openPassivePersonalDocument(
+        let fixture = try await makeHostedReaderFixture(
             selectedTab: .review,
             showOutline: false,
             isDistractionFree: false
         )
-        defer { try? FileManager.default.removeItem(at: env.tempRoot) }
+        defer { fixture.tearDown() }
 
-        let readerView = ReaderContainerView(store: env.store)
-        let (window, hostingView) = makeHostedWindow(rootView: readerView)
-        defer {
-            window.contentView = nil
-            window.close()
-        }
-
-        await pumpUI(hostingView: hostingView)
-        await env.store.documentReview.waitForPendingTasks()
+        await fixture.settleUI()
 
         // Hidden Review inspector must not verify disk or pin baseline.
-        XCTAssertNotNil(env.store.documentReview.state.document)
-        XCTAssertNil(env.store.documentReview.state.document?.version.baseline)
-        let hiddenChecks = await env.diskCounter.count
-        let hiddenTracked = await env.revisionReviewStore.hasTrackedRecord(for: env.documentID)
+        XCTAssertNotNil(fixture.store.documentReview.state.document)
+        XCTAssertNil(fixture.store.documentReview.state.document?.version.baseline)
+        let hiddenChecks = await fixture.diskCounter.count
+        let hiddenTracked = await fixture.revisionReviewStore.hasTrackedRecord(for: fixture.documentID)
         XCTAssertEqual(hiddenChecks, 0)
         XCTAssertFalse(hiddenTracked)
 
         // Show Inspector (⌥⌘O toggle) reveals Review directly.
-        env.store.showOutline.toggle()
+        fixture.store.showOutline.toggle()
 
-        let pinned = await waitUntil(hostingView: hostingView) {
-            await env.store.documentReview.waitForPendingTasks()
-            return env.store.documentReview.state.document?.version.baseline != nil
-        }
+        let pinned = await fixture.waitForBaselinePin()
         XCTAssertTrue(pinned, "Revealing Review via Show Inspector must verify disk and pin baseline.")
-        let countAfterFirstReveal = await env.diskCounter.count
+        let countAfterFirstReveal = await fixture.diskCounter.count
         XCTAssertEqual(countAfterFirstReveal, 1)
 
         // Hide Review, mutate file externally on disk without rescan, then reveal again via Show Inspector.
-        env.store.showOutline = false
-        await pumpUI(hostingView: hostingView)
-        _ = try writeUTF8("# Rollout Plan\n\nExternally edited while Review was hidden.\n", to: "plan.md", in: env.libraryDir)
+        fixture.store.showOutline = false
+        await fixture.settleUI()
+        _ = try writeUTF8("# Rollout Plan\n\nExternally edited while Review was hidden.\n", to: "plan.md", in: fixture.libraryDir)
 
-        env.store.showOutline = true
-        let detectedStale = await waitUntil(hostingView: hostingView) {
-            await env.store.documentReview.waitForPendingTasks()
-            if case .staleOnDisk = env.store.documentReview.state.document?.availability {
-                return true
+        fixture.store.showOutline = true
+        let detectedStale = await fixture.waitUntil {
+            await fixture.store.documentReview.waitForPendingTasks()
+            if case .staleOnDisk = fixture.store.documentReview.state.document?.availability {
+                return !fixture.store.documentReview.state.isLoading
             }
             return false
         }
         XCTAssertTrue(detectedStale, "Re-revealing Review via Show Inspector must re-verify live disk bytes.")
-        let countAfterStaleReveal = await env.diskCounter.count
+        let countAfterStaleReveal = await fixture.diskCounter.count
         XCTAssertEqual(countAfterStaleReveal, 2)
     }
 
     func testExitingDistractionFreeInMainContentViewRefreshesAndPinsWithoutHiddenPinning() async throws {
-        let env = try await openPassivePersonalDocument(
+        let fixture = try await makeHostedMainContentFixture(
             selectedTab: .review,
             showOutline: true,
             isDistractionFree: true
         )
-        defer { try? FileManager.default.removeItem(at: env.tempRoot) }
+        defer { fixture.tearDown() }
 
-        let coordinator = AppSceneCoordinator()
-        let draftSession = ReviewInspectorDraftSession()
-        let mainView = MainContentView(
-            store: env.store,
-            coordinator: coordinator,
-            initialSettingsTab: nil,
-            reviewDraftSession: draftSession,
-            onEnsureDelegateConfigured: {}
-        )
-        let (window, hostingView) = makeHostedWindow(rootView: mainView)
-        defer {
-            window.contentView = nil
-            window.close()
-        }
-
-        await pumpUI(hostingView: hostingView)
-        await env.store.documentReview.waitForPendingTasks()
+        await fixture.settleUI()
 
         // While distraction-free, toggling showOutline must NOT pin or hash disk.
-        env.store.showOutline = false
-        await pumpUI(hostingView: hostingView)
-        env.store.showOutline = true
-        await pumpUI(hostingView: hostingView)
-        await env.store.documentReview.waitForPendingTasks()
+        fixture.store.showOutline = false
+        await fixture.settleUI()
+        fixture.store.showOutline = true
+        await fixture.settleUI()
 
-        let distractionFreeChecks = await env.diskCounter.count
-        let distractionFreeTracked = await env.revisionReviewStore.hasTrackedRecord(for: env.documentID)
+        let distractionFreeChecks = await fixture.diskCounter.count
+        let distractionFreeTracked = await fixture.revisionReviewStore.hasTrackedRecord(for: fixture.documentID)
         XCTAssertEqual(distractionFreeChecks, 0)
         XCTAssertFalse(distractionFreeTracked)
-        XCTAssertNil(env.store.documentReview.state.document?.version.baseline)
+        XCTAssertNil(fixture.store.documentReview.state.document?.version.baseline)
 
         // Exiting distraction-free swaps MainContentView to NavigationSplitView with initial visible Review.
-        env.store.isDistractionFree = false
+        fixture.store.isDistractionFree = false
 
-        let pinned = await waitUntil(hostingView: hostingView) {
-            await env.store.documentReview.waitForPendingTasks()
-            return env.store.documentReview.state.document?.version.baseline != nil
-        }
+        let pinned = await fixture.waitForBaselinePin()
         XCTAssertTrue(pinned, "Exiting distraction-free with Review tab active must refresh, verify disk, and pin baseline.")
 
-        let loadedRevision = try XCTUnwrap(env.store.loadedDocument?.contentRevision)
-        XCTAssertEqual(env.store.documentReview.state.document?.version.baseline?.revision.revision, loadedRevision)
-        let verifyCountAfterExit = await env.diskCounter.count
+        let loadedRevision = try XCTUnwrap(fixture.store.loadedDocument?.contentRevision)
+        XCTAssertEqual(fixture.store.documentReview.state.document?.version.baseline?.revision.revision, loadedRevision)
+        let verifyCountAfterExit = await fixture.diskCounter.count
         XCTAssertEqual(verifyCountAfterExit, 1)
 
         // Show Review command while already visible must not loop or trigger extra disk hashing.
-        NeonInkCommands.performShowReviewCommand(on: env.store)
-        await pumpUI(hostingView: hostingView, cycles: 5)
-        await env.store.documentReview.waitForPendingTasks()
-        let verifyCountAfterSettle = await env.diskCounter.count
+        NeonInkCommands.performShowReviewCommand(on: fixture.store)
+        await fixture.settleUI(turns: 4)
+        let verifyCountAfterSettle = await fixture.diskCounter.count
         XCTAssertEqual(verifyCountAfterSettle, 1)
     }
 
     // MARK: - 2. Per-Document Unsent Draft Preservation & Safety
 
     func testUnsentReviewDraftsSurviveTabSwitchesHidingAndDistractionFreeInSameWindow() async throws {
-        let env = try await openPassivePersonalDocument(
+        let fixture = try await makeHostedMainContentFixture(
             text: "# Plan A\n\nAlpha rollout step.\n",
             relativePath: "plan-a.md",
+            extraFiles: ["plan-b.md": "# Plan B\n\nBeta rollout step.\n"],
             selectedTab: .review,
             showOutline: true,
             isDistractionFree: false
         )
-        defer { try? FileManager.default.removeItem(at: env.tempRoot) }
+        defer { fixture.tearDown() }
 
-        _ = try writeUTF8("# Plan B\n\nBeta rollout step.\n", to: "plan-b.md", in: env.libraryDir)
-        _ = try await reconcileLibrary(env.library, into: env.store, previousSnapshot: env.initialSnapshot)
-
-        let docB = DocumentID(libraryID: env.library.id, relativePath: "plan-b.md")
-        let docAKey = DocumentReviewFormatting.documentKey(for: env.documentID)
+        let docB = DocumentID(libraryID: fixture.library.id, relativePath: "plan-b.md")
+        let docAKey = DocumentReviewFormatting.documentKey(for: fixture.documentID)
         let docBKey = DocumentReviewFormatting.documentKey(for: docB)
 
-        let coordinator = AppSceneCoordinator()
-        let draftSession = ReviewInspectorDraftSession()
-        let mainView = MainContentView(
-            store: env.store,
-            coordinator: coordinator,
-            initialSettingsTab: nil,
-            reviewDraftSession: draftSession,
-            onEnsureDelegateConfigured: {}
-        )
-        let (window, hostingView) = makeHostedWindow(rootView: mainView)
-        defer {
-            window.contentView = nil
-            window.close()
-        }
-
-        let ready = await waitUntil(hostingView: hostingView) {
-            await env.store.documentReview.waitForPendingTasks()
-            return env.store.documentReview.state.document?.documentID == docAKey
+        let ready = await fixture.waitUntil {
+            await fixture.store.documentReview.waitForPendingTasks()
+            return fixture.store.documentReview.state.document?.documentID == docAKey
+                && !fixture.store.documentReview.state.isLoading
         }
         XCTAssertTrue(ready)
 
-        let docAContext = try XCTUnwrap(env.store.documentReview.state.document)
+        let docAContext = try XCTUnwrap(fixture.store.documentReview.state.document)
         let selA = ReviewSelectionContext(
             selectionID: "sel-a",
             documentID: docAKey,
@@ -508,54 +532,54 @@ final class ReviewVisibilityTests: XCTestCase {
 
         // Populate unsent private note composer, private note edit, and shared thread reply on doc A,
         // plus a separate shared comment draft on doc B.
-        draftSession.draftStore.openComposer(for: docAKey, selection: selA)
-        draftSession.draftStore.updateComposerBody("Unsent private note on Plan A", for: docAKey)
-        draftSession.draftStore.beginEditingNote(existingNote, documentID: docAKey)
-        draftSession.draftStore.updateNoteEditBody("Edited private note draft", noteID: noteID, documentID: docAKey)
-        draftSession.draftStore.openReply(for: threadID, documentID: docAKey)
-        draftSession.draftStore.updateReplyBody("Unsent reply on Plan A", threadID: threadID, documentID: docAKey)
+        fixture.draftSession.draftStore.openComposer(for: docAKey, selection: selA)
+        fixture.draftSession.draftStore.updateComposerBody("Unsent private note on Plan A", for: docAKey)
+        fixture.draftSession.draftStore.beginEditingNote(existingNote, documentID: docAKey)
+        fixture.draftSession.draftStore.updateNoteEditBody("Edited private note draft", noteID: noteID, documentID: docAKey)
+        fixture.draftSession.draftStore.openReply(for: threadID, documentID: docAKey)
+        fixture.draftSession.draftStore.updateReplyBody("Unsent reply on Plan A", threadID: threadID, documentID: docAKey)
 
-        draftSession.draftStore.openComposer(for: docBKey, selection: selB, audience: .sharedComment)
-        draftSession.draftStore.updateComposerBody("Unsent shared comment on Plan B", for: docBKey)
+        fixture.draftSession.draftStore.openComposer(for: docBKey, selection: selB, audience: .sharedComment)
+        fixture.draftSession.draftStore.updateComposerBody("Unsent shared comment on Plan B", for: docBKey)
 
         // Re-opening composer with .sharedComment over unsent private text must never silently switch audience.
-        draftSession.draftStore.openComposer(for: docAKey, selection: selA, audience: .sharedComment)
-        XCTAssertEqual(draftSession.draftStore.bucket(for: docAKey).composer.audience, .privateNote)
+        fixture.draftSession.draftStore.openComposer(for: docAKey, selection: selA, audience: .sharedComment)
+        XCTAssertEqual(fixture.draftSession.draftStore.bucket(for: docAKey).composer.audience, .privateNote)
 
         // Switch tabs (Outline -> Backlinks), hide inspector, enter & exit distraction-free, then return to Review.
-        env.store.selectedInspectorTab = .outline
-        await pumpUI(hostingView: hostingView)
+        fixture.store.selectedInspectorTab = .outline
+        await fixture.settleUI()
 
-        env.store.selectedInspectorTab = .backlinks
-        await pumpUI(hostingView: hostingView)
+        fixture.store.selectedInspectorTab = .backlinks
+        await fixture.settleUI()
 
-        env.store.showOutline = false
-        await pumpUI(hostingView: hostingView)
+        fixture.store.showOutline = false
+        await fixture.settleUI()
 
-        env.store.isDistractionFree = true
-        await pumpUI(hostingView: hostingView)
+        fixture.store.isDistractionFree = true
+        await fixture.settleUI()
 
-        env.store.isDistractionFree = false
-        env.store.showOutline = true
-        env.store.selectedInspectorTab = .review
-        await pumpUI(hostingView: hostingView)
+        fixture.store.isDistractionFree = false
+        fixture.store.showOutline = true
+        fixture.store.selectedInspectorTab = .review
+        await fixture.settleUI()
 
-        let bucketA = draftSession.draftStore.bucket(for: docAKey)
+        let bucketA = fixture.draftSession.draftStore.bucket(for: docAKey)
         XCTAssertTrue(bucketA.composer.isExpanded)
         XCTAssertEqual(bucketA.composer.audience, .privateNote)
         XCTAssertEqual(bucketA.composer.body, "Unsent private note on Plan A")
         XCTAssertEqual(bucketA.noteEdits[noteID]?.body, "Edited private note draft")
         XCTAssertEqual(bucketA.replies[threadID]?.body, "Unsent reply on Plan A")
 
-        let bucketB = draftSession.draftStore.bucket(for: docBKey)
+        let bucketB = fixture.draftSession.draftStore.bucket(for: docBKey)
         XCTAssertTrue(bucketB.composer.isExpanded)
         XCTAssertEqual(bucketB.composer.audience, .sharedComment)
         XCTAssertEqual(bucketB.composer.body, "Unsent shared comment on Plan B")
 
         // Review drafts stay strictly in memory (never written into library or appSupport).
-        let libraryContents = try FileManager.default.contentsOfDirectory(atPath: env.libraryDir.path)
+        let libraryContents = try FileManager.default.contentsOfDirectory(atPath: fixture.libraryDir.path)
         XCTAssertEqual(Set(libraryContents), Set(["plan-a.md", "plan-b.md"]))
-        let appSupportEnumerator = FileManager.default.enumerator(atPath: env.appSupportDir.path)
+        let appSupportEnumerator = FileManager.default.enumerator(atPath: fixture.appSupportDir.path)
         var draftFilesOnDisk: [String] = []
         while let path = appSupportEnumerator?.nextObject() as? String {
             if path.localizedCaseInsensitiveContains("reviewdraft") {
@@ -566,91 +590,87 @@ final class ReviewVisibilityTests: XCTestCase {
     }
 
     func testParentReconcilesCompletedAndFailedOperationsWhileReviewHiddenAndEnforcesRevisionSafety() async throws {
-        let env = try await openPassivePersonalDocument(
+        let fixture = try await makeHostedReaderFixture(
             text: "# Safety Plan\n\nPreserve private note across revision changes.\n",
             relativePath: "safety.md",
             selectedTab: .review,
             showOutline: true,
             isDistractionFree: false
         )
-        defer { try? FileManager.default.removeItem(at: env.tempRoot) }
+        defer { fixture.tearDown() }
 
-        let docKey = DocumentReviewFormatting.documentKey(for: env.documentID)
-        let draftSession = ReviewInspectorDraftSession()
-        let readerView = ReaderContainerView(store: env.store, reviewDraftSession: draftSession)
-        let (window, hostingView) = makeHostedWindow(rootView: readerView)
-        defer {
-            window.contentView = nil
-            window.close()
-        }
-
-        let ready = await waitUntil(hostingView: hostingView) {
-            await env.store.documentReview.waitForPendingTasks()
-            return env.store.documentReview.state.document?.version.baseline != nil
-        }
+        let docKey = DocumentReviewFormatting.documentKey(for: fixture.documentID)
+        let ready = await fixture.waitForBaselinePin()
         XCTAssertTrue(ready)
 
-        try await selectPassage("Preserve private note", in: hostingView, store: env.store)
+        try await fixture.selectPassage("Preserve private note")
 
-        let selV1 = try XCTUnwrap(env.store.documentReview.state.activeSelectionForCurrentDocument)
-        draftSession.draftStore.openComposer(for: docKey, selection: selV1)
-        draftSession.draftStore.updateComposerBody("Private note submitted before hiding Review", for: docKey)
+        let selV1 = try XCTUnwrap(fixture.store.documentReview.state.activeSelectionForCurrentDocument)
+        fixture.draftSession.draftStore.openComposer(for: docKey, selection: selV1)
+        fixture.draftSession.draftStore.updateComposerBody("Private note submitted before hiding Review", for: docKey)
 
         let submitOp = UUID()
         let createAction = try XCTUnwrap(
-            draftSession.draftStore.prepareCreateAnnotationAction(
-                state: env.store.documentReview.state,
+            fixture.draftSession.draftStore.prepareCreateAnnotationAction(
+                state: fixture.store.documentReview.state,
                 operationID: submitOp
             )
         )
-        env.store.documentReview.send(createAction)
+        fixture.store.documentReview.send(createAction)
 
         // Hide Review immediately before operation settles; parent reconciliation must clear on completion.
-        env.store.selectedInspectorTab = .outline
-        env.store.showOutline = false
-        await pumpUI(hostingView: hostingView)
+        fixture.store.selectedInspectorTab = .outline
+        fixture.store.showOutline = false
+        fixture.hostingView.layoutSubtreeIfNeeded()
+        await fixture.store.documentReview.waitForPendingTasks()
 
-        let clearedWhileHidden = await waitUntil(hostingView: hostingView) {
-            await env.store.documentReview.waitForPendingTasks()
-            return !draftSession.draftStore.bucket(for: docKey).composer.isExpanded
-                && draftSession.draftStore.bucket(for: docKey).composer.body.isEmpty
+        let clearedWhileHidden = await fixture.waitUntil {
+            await fixture.store.documentReview.waitForPendingTasks()
+            return !fixture.draftSession.draftStore.bucket(for: docKey).composer.isExpanded
+                && fixture.draftSession.draftStore.bucket(for: docKey).composer.body.isEmpty
         }
         XCTAssertTrue(
             clearedWhileHidden,
             "Completed review operation must clear the composer draft via parent reconciliation even when Review is hidden."
         )
-        XCTAssertEqual(draftSession.draftStore.bucket(for: docKey).composer.audience, .privateNote)
+        XCTAssertEqual(fixture.draftSession.draftStore.bucket(for: docKey).composer.audience, .privateNote)
 
         // Start a fresh unsent private draft, hide Review, then simulate an external revision update on disk.
-        try await selectPassage("Preserve private note", in: hostingView, store: env.store)
-        let freshSelV1 = try XCTUnwrap(env.store.documentReview.state.activeSelectionForCurrentDocument)
-        draftSession.draftStore.openComposer(for: docKey, selection: freshSelV1)
-        draftSession.draftStore.updateComposerBody("Keep this private note safe across rev2", for: docKey)
+        try await fixture.selectPassage("Preserve private note")
+        let freshSelV1 = try XCTUnwrap(fixture.store.documentReview.state.activeSelectionForCurrentDocument)
+        fixture.draftSession.draftStore.openComposer(for: docKey, selection: freshSelV1)
+        fixture.draftSession.draftStore.updateComposerBody("Keep this private note safe across rev2", for: docKey)
 
-        env.store.selectedInspectorTab = .backlinks
-        await pumpUI(hostingView: hostingView)
+        fixture.store.selectedInspectorTab = .backlinks
+        await fixture.settleUI()
 
         let updatedText = "# Safety Plan\n\nPreserve private note across revision changes (v2).\n"
-        _ = try writeUTF8(updatedText, to: "safety.md", in: env.libraryDir)
-        _ = try await reconcileLibrary(env.library, into: env.store, previousSnapshot: env.initialSnapshot)
-        await flushDocumentWork(env.store)
-        await env.store.documentReview.waitForPendingTasks()
+        _ = try writeUTF8(updatedText, to: "safety.md", in: fixture.libraryDir)
+        _ = try await reconcileLibrary(fixture.library, into: fixture.store, previousSnapshot: fixture.initialSnapshot)
+        await flushDocumentWork(fixture.store)
+        await fixture.store.documentReview.waitForPendingTasks()
 
-        env.store.showOutline = true
-        env.store.selectedInspectorTab = .review
-        await pumpUI(hostingView: hostingView)
-        await env.store.documentReview.waitForPendingTasks()
+        let updatedRevision = try XCTUnwrap(fixture.store.loadedDocument?.contentRevision)
+        fixture.store.showOutline = true
+        fixture.store.selectedInspectorTab = .review
+        let refreshedV2 = await fixture.waitUntil {
+            await fixture.store.documentReview.waitForPendingTasks()
+            return fixture.store.documentReview.state.document?.version.currentRevision.revision == updatedRevision
+                && !fixture.store.documentReview.state.isLoading
+        }
+        XCTAssertTrue(refreshedV2)
+        await fixture.settleUI()
 
         // Unsent text and private-by-default audience are preserved, while old rev1 selection cannot submit.
-        let preserved = draftSession.draftStore.bucket(for: docKey).composer
+        let preserved = fixture.draftSession.draftStore.bucket(for: docKey).composer
         XCTAssertTrue(preserved.isExpanded)
         XCTAssertEqual(preserved.audience, .privateNote)
         XCTAssertEqual(preserved.body, "Keep this private note safe across rev2")
-        XCTAssertNil(env.store.documentReview.state.activeSelectionForCurrentDocument)
-        XCTAssertFalse(draftSession.draftStore.canSubmitComposer(state: env.store.documentReview.state))
+        XCTAssertNil(fixture.store.documentReview.state.activeSelectionForCurrentDocument)
+        XCTAssertFalse(fixture.draftSession.draftStore.canSubmitComposer(state: fixture.store.documentReview.state))
 
         // Explicit check: stale failure clears only pendingOperationID while keeping draft text & audience.
-        let docV2 = try XCTUnwrap(env.store.documentReview.state.document)
+        let docV2 = try XCTUnwrap(fixture.store.documentReview.state.document)
         let failedOp = UUID()
         let v2Selection = ReviewSelectionContext(
             selectionID: "sel-v2",
@@ -660,7 +680,7 @@ final class ReviewVisibilityTests: XCTestCase {
         )
         let readyV2State = ReviewInspectorState(document: docV2, currentSelection: v2Selection)
         XCTAssertNotNil(
-            draftSession.draftStore.prepareCreateAnnotationAction(state: readyV2State, operationID: failedOp)
+            fixture.draftSession.draftStore.prepareCreateAnnotationAction(state: readyV2State, operationID: failedOp)
         )
         let failedState = ReviewInspectorState(
             document: docV2,
@@ -674,8 +694,8 @@ final class ReviewVisibilityTests: XCTestCase {
                 )
             )
         )
-        draftSession.reconcile(with: failedState)
-        let afterFailure = draftSession.draftStore.bucket(for: docKey).composer
+        fixture.draftSession.reconcile(with: failedState)
+        let afterFailure = fixture.draftSession.draftStore.bucket(for: docKey).composer
         XCTAssertEqual(afterFailure.audience, .privateNote)
         XCTAssertEqual(afterFailure.body, "Keep this private note safe across rev2")
         XCTAssertNil(afterFailure.pendingOperationID)

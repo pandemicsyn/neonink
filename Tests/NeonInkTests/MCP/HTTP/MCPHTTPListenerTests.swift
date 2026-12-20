@@ -155,14 +155,103 @@ final class MCPHTTPListenerTests: XCTestCase {
             return collected
         }
 
+        func shutdown() {
+            isClosed.withLock { closed in
+                guard !closed else { return }
+                _ = Darwin.shutdown(fd, SHUT_RDWR)
+            }
+        }
+
         func close() {
-            let shouldClose = isClosed.withLock { closed -> Bool in
-                if closed { return false }
+            isClosed.withLock { closed in
+                guard !closed else { return }
                 closed = true
+                Darwin.close(fd)
+            }
+        }
+    }
+
+    private final class BlockingSocketGate: Sendable {
+        private enum State: Sendable {
+            case idle
+            case open(RawLoopbackSocket)
+            case cancelled
+        }
+
+        private let state = Mutex<State>(.idle)
+
+        var isCancelled: Bool {
+            state.withLock { current in
+                if case .cancelled = current {
+                    return true
+                }
+                return false
+            }
+        }
+
+        func register(_ socket: RawLoopbackSocket) -> Bool {
+            state.withLock { current in
+                if case .cancelled = current {
+                    return false
+                }
+                current = .open(socket)
                 return true
             }
-            guard shouldClose else { return }
-            Darwin.close(fd)
+        }
+
+        func clear() {
+            state.withLock { current in
+                if case .open = current {
+                    current = .idle
+                }
+            }
+        }
+
+        func cancelAndTakeSocket() -> RawLoopbackSocket? {
+            state.withLock { current in
+                let existing: RawLoopbackSocket?
+                if case .open(let socket) = current {
+                    existing = socket
+                } else {
+                    existing = nil
+                }
+                current = .cancelled
+                return existing
+            }
+        }
+    }
+
+    private static func withBlockingSocket<T: Sendable>(
+        port: Int,
+        timeoutSeconds: Int = 3,
+        operation: @escaping @Sendable (RawLoopbackSocket) throws -> T
+    ) async throws -> T {
+        let gate = BlockingSocketGate()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let outcome: Result<T, any Error>
+                    do {
+                        if gate.isCancelled {
+                            throw CancellationError()
+                        }
+                        let socket = try RawLoopbackSocket(port: port, timeoutSeconds: timeoutSeconds)
+                        defer {
+                            gate.clear()
+                            socket.close()
+                        }
+                        guard gate.register(socket) else {
+                            throw CancellationError()
+                        }
+                        outcome = .success(try operation(socket))
+                    } catch {
+                        outcome = .failure(error)
+                    }
+                    continuation.resume(with: outcome)
+                }
+            }
+        } onCancel: {
+            gate.cancelAndTakeSocket()?.shutdown()
         }
     }
 
@@ -962,46 +1051,48 @@ final class MCPHTTPListenerTests: XCTestCase {
             .data(Data("ok".utf8), statusCode: 200)
         }
 
-        // 1. Slowloris head timeout: incomplete headers -> server closes connection.
-        let headTimedOut = try await Task.detached { () throws -> Bool in
-            let socket = try RawLoopbackSocket(port: port, timeoutSeconds: 3)
-            defer { socket.close() }
-            try socket.sendAll("POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\n")
-            let data = try socket.readAllUntilEOF()
-            return data.isEmpty
-        }.value
-        XCTAssertTrue(headTimedOut, "Incomplete request head should close after head timeout.")
+        do {
+            // 1. Slowloris head timeout: incomplete headers -> server closes connection.
+            async let headTimedOut: Bool = Self.withBlockingSocket(port: port, timeoutSeconds: 3) { socket in
+                try socket.sendAll("POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\n")
+                let data = try socket.readAllUntilEOF()
+                return data.isEmpty
+            }
 
-        // 2. Stalled body timeout: headers complete, body never finishes -> 408 Request Timeout.
-        let bodyTimeoutResp = try await Task.detached { () throws -> String in
-            let socket = try RawLoopbackSocket(port: port, timeoutSeconds: 3)
-            defer { socket.close() }
-            try socket.sendAll(
-                "POST /mcp HTTP/1.1\r\n" +
-                    "Host: 127.0.0.1:\(port)\r\n" +
-                    "Content-Length: 100\r\n\r\n" +
-                    "partial"
-            )
-            let data = try socket.readAllUntilEOF()
-            return String(decoding: data, as: UTF8.self)
-        }.value
-        XCTAssertTrue(bodyTimeoutResp.hasPrefix("HTTP/1.1 408"), "Expected 408, got: \(bodyTimeoutResp)")
-        XCTAssertTrue(bodyTimeoutResp.lowercased().contains("connection: close"))
+            // 2. Stalled body timeout: headers complete, body never finishes -> 408 Request Timeout.
+            async let bodyTimeoutResp: String = Self.withBlockingSocket(port: port, timeoutSeconds: 3) { socket in
+                try socket.sendAll(
+                    "POST /mcp HTTP/1.1\r\n" +
+                        "Host: 127.0.0.1:\(port)\r\n" +
+                        "Content-Length: 100\r\n\r\n" +
+                        "partial"
+                )
+                let data = try socket.readAllUntilEOF()
+                return String(decoding: data, as: UTF8.self)
+            }
 
-        // 3. Keep-alive idle timeout: complete one request, remain idle -> server closes cleanly.
-        let idleClosed = try await Task.detached { () throws -> Bool in
-            let socket = try RawLoopbackSocket(port: port, timeoutSeconds: 3)
-            defer { socket.close() }
-            try socket.sendAll(
-                "POST /mcp HTTP/1.1\r\n" +
-                    "Host: 127.0.0.1:\(port)\r\n" +
-                    "Content-Length: 0\r\n\r\n"
-            )
-            _ = try socket.readUntilMarker(Data("ok".utf8))
-            let remainder = try socket.readAllUntilEOF()
-            return remainder.isEmpty
-        }.value
-        XCTAssertTrue(idleClosed, "Idle keep-alive connection should close cleanly after idle timeout.")
+            // 3. Keep-alive idle timeout: complete one request, remain idle -> server closes cleanly.
+            async let idleClosed: Bool = Self.withBlockingSocket(port: port, timeoutSeconds: 3) { socket in
+                try socket.sendAll(
+                    "POST /mcp HTTP/1.1\r\n" +
+                        "Host: 127.0.0.1:\(port)\r\n" +
+                        "Content-Length: 0\r\n\r\n"
+                )
+                let initialResponse = try socket.readUntilMarker(Data("ok".utf8))
+                let remainder = try socket.readAllUntilEOF()
+                return initialResponse.range(of: Data("ok".utf8)) != nil && remainder.isEmpty
+            }
+
+            let (headResult, bodyResult, idleResult) = try await (headTimedOut, bodyTimeoutResp, idleClosed)
+
+            XCTAssertTrue(headResult, "Incomplete request head should close after head timeout.")
+            XCTAssertTrue(bodyResult.hasPrefix("HTTP/1.1 408"), "Expected 408, got: \(bodyResult)")
+            XCTAssertTrue(bodyResult.lowercased().contains("connection: close"))
+            XCTAssertTrue(idleResult, "Idle keep-alive connection should close cleanly after idle timeout.")
+        } catch {
+            await listener.stop()
+            throw error
+        }
 
         await listener.stop()
     }

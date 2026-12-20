@@ -290,7 +290,7 @@ final class ReaderWorkspaceTests: XCTestCase {
             shutdownTimeout: .seconds(2),
             flushDraft: {
                 events.append("flush-start")
-                try? await Task.sleep(for: .milliseconds(20))
+                await Task.yield()
                 events.append("flush-done")
                 return true
             },
@@ -303,7 +303,7 @@ final class ReaderWorkspaceTests: XCTestCase {
             },
             runShutdownCleanup: {
                 events.append("server-shutdown")
-                try? await Task.sleep(for: .milliseconds(15))
+                await Task.yield()
             },
             reply: { shouldTerminate in
                 replies.append(shouldTerminate)
@@ -330,7 +330,7 @@ final class ReaderWorkspaceTests: XCTestCase {
         XCTAssertEqual(reentrantReply, .terminateLater)
 
         await fulfillment(of: [replied], timeout: 1.0)
-        try? await Task.sleep(for: .milliseconds(40))
+        await Task.yield()
 
         XCTAssertEqual(events, ["flush-start", "flush-done", "prepare-shutdown", "server-shutdown"])
         XCTAssertEqual(replies, [true])
@@ -403,19 +403,29 @@ final class ReaderWorkspaceTests: XCTestCase {
         let quitCoordinator = ReaderWorkspaceQuitCoordinator()
         var failureCallbacks = 0
         var replies: [Bool] = []
+        var lateFlushContinuation: CheckedContinuation<Bool, Never>?
+        let flushEntered = expectation(description: "flush entered non-cooperative wait")
         let timedOutReply = expectation(description: "timeout cancels quit once")
+        let lateFlushCompleted = expectation(description: "late non-cooperative flush completed")
+        defer {
+            if let pending = lateFlushContinuation {
+                lateFlushContinuation = nil
+                pending.resume(returning: false)
+            }
+        }
 
         let result = quitCoordinator.handleApplicationShouldTerminate(
             sceneCoordinator: sceneCoordinator,
             needsDraftFlush: true,
-            draftFlushTimeout: .milliseconds(50),
+            draftFlushTimeout: .milliseconds(25),
             flushDraft: {
-                // Non-cooperative hang that resolves after the timeout fires.
-                await withCheckedContinuation { continuation in
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
-                        continuation.resume(returning: true)
-                    }
+                // Non-cooperative hang that ignores cancellation and resolves only after the timeout fires.
+                let succeeded = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                    lateFlushContinuation = continuation
+                    flushEntered.fulfill()
                 }
+                lateFlushCompleted.fulfill()
+                return succeeded
             },
             onDraftFlushFailed: { failureCallbacks += 1 },
             prepareShutdown: {
@@ -430,14 +440,24 @@ final class ReaderWorkspaceTests: XCTestCase {
         )
 
         XCTAssertEqual(result, .terminateLater)
-        await fulfillment(of: [timedOutReply], timeout: 1.0)
+        await fulfillment(of: [flushEntered, timedOutReply], timeout: 1.0)
         XCTAssertEqual(replies, [false])
         XCTAssertEqual(failureCallbacks, 1)
         XCTAssertEqual(quitCoordinator.phase, .idle)
 
-        // Wait past the late non-cooperative completion to verify no duplicate reply is emitted.
-        try? await Task.sleep(for: .milliseconds(250))
+        // Deterministically deliver the late non-cooperative completion and verify it produces no second reply.
+        guard let continuation = lateFlushContinuation else {
+            XCTFail("Expected non-cooperative flush continuation to be waiting")
+            return
+        }
+        lateFlushContinuation = nil
+        continuation.resume(returning: true)
+        await fulfillment(of: [lateFlushCompleted], timeout: 1.0)
+        await Task.yield()
+
         XCTAssertEqual(replies, [false])
+        XCTAssertEqual(failureCallbacks, 1)
+        XCTAssertEqual(quitCoordinator.phase, .idle)
     }
 
     func testWindowCloseBestEffortFlushTracksFailureForSubsequentQuit() async {

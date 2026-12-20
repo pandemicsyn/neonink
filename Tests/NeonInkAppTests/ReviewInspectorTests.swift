@@ -1,6 +1,8 @@
+import AppKit
 import Foundation
 @testable import NeonInk
 @testable import NeonInkCore
+import SwiftUI
 import XCTest
 
 @MainActor
@@ -563,7 +565,7 @@ final class ReviewInspectorTests: XCTestCase {
         )
     }
 
-    // MARK: - Partitioning, Filtering, Quote Bounding & View Init
+    // MARK: - Partitioning, Filtering, Quote Bounding & Hosted Layout
 
     func testPartitionSeparatesPrivateSharedResolvedAndAttentionItems() {
         let privateNote = ReviewPrivateNoteItem(
@@ -631,11 +633,20 @@ final class ReviewInspectorTests: XCTestCase {
         )
     }
 
-    func testReviewInspectorViewInitializesWithThemePaletteColors() {
+    func testReviewInspectorViewHostsHTMLReportWithBoundedRailLayout() {
         let colors = AppearancePreferences.default.resolvedColors(for: .light)
-        let state = ReviewInspectorState(document: makeDocument(format: .html))
-        let view = ReviewInspectorView(colors: colors, state: state) { _ in }
-        let erased: Any = view
-        XCTAssertTrue(erased is ReviewInspectorView)
+        let state = ReviewInspectorState(
+            document: makeDocument(format: .html),
+            currentSelection: makeSelection()
+        )
+        let host = NSHostingView(rootView: ReviewInspectorView(colors: colors, state: state) { _ in })
+        XCTAssertTrue(host.sizingOptions.contains(.minSize))
+        host.frame = NSRect(x: 0, y: 0, width: 320, height: 640)
+        host.layoutSubtreeIfNeeded()
+
+        let fitting = host.fittingSize
+        XCTAssertGreaterThan(fitting.width, 0)
+        XCTAssertGreaterThan(fitting.height, 0)
+        XCTAssertLessThan(fitting.height, 640)
     }
 }

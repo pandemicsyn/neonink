@@ -820,11 +820,12 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
         }
     }
 
-    // MARK: - Composable EditorPane & Conflict View Smoke Check
+    // MARK: - Composable EditorPane & Conflict View Hosted Bridges
 
-    func testEditorPaneAndConflictViewConstructCleanlyInLightAndDarkThemes() {
+    func testEditorPaneAndConflictViewHostTextKit2BridgesInLightAndDarkThemes() throws {
         var draft = "# Plan\n\nYour draft edit.\n"
         var selection = EditorSelection(location: 8, length: 4)
+        let diskText = "# Plan\n\nAgent revision on disk.\n"
         let actions = EditorPaneActions(
             onSave: {},
             onReturnToReader: { _ in },
@@ -854,6 +855,18 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
         editingHost.frame = NSRect(x: 0, y: 0, width: 900, height: 600)
         editingHost.layoutSubtreeIfNeeded()
 
+        let editingTextViews = findSourceTextViews(in: editingHost)
+        XCTAssertEqual(editingTextViews.count, 1)
+        let editorView = try XCTUnwrap(editingTextViews.first)
+        XCTAssertNotNil(editorView.textLayoutManager)
+        XCTAssertTrue(editorView.isEditable)
+        XCTAssertTrue(editorView.allowsUndo)
+        XCTAssertEqual(editorView.string, draft)
+        XCTAssertEqual(editorView.selectedRange(), selection.nsRange)
+        XCTAssertEqual(editorView.backgroundColor, lightTheme.colors.readerBackground.nsColor)
+        XCTAssertGreaterThan(editingHost.fittingSize.height, 0)
+        XCTAssertLessThan(editingHost.fittingSize.height, 450)
+
         let conflictState = EditorPaneState(
             documentID: "plan.md",
             documentTitle: "Plan.md",
@@ -861,7 +874,7 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
             saveState: .conflict,
             canSave: true,
             conflict: EditorConflictState(
-                diskText: "# Plan\n\nAgent revision on disk.\n",
+                diskText: diskText,
                 diskRevisionLabel: "rev-42"
             )
         )
@@ -875,9 +888,40 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
         let conflictHost = NSHostingView(rootView: conflictPane)
         conflictHost.frame = NSRect(x: 0, y: 0, width: 1000, height: 640)
         conflictHost.layoutSubtreeIfNeeded()
+
+        let conflictTextViews = findSourceTextViews(in: conflictHost)
+        XCTAssertEqual(conflictTextViews.count, 2)
+        let draftViews = conflictTextViews.filter { $0.isEditable }
+        let diskViews = conflictTextViews.filter { !$0.isEditable }
+        XCTAssertEqual(draftViews.count, 1)
+        XCTAssertEqual(diskViews.count, 1)
+
+        let draftView = try XCTUnwrap(draftViews.first)
+        let diskView = try XCTUnwrap(diskViews.first)
+        XCTAssertNotNil(draftView.textLayoutManager)
+        XCTAssertNotNil(diskView.textLayoutManager)
+        XCTAssertTrue(draftView.allowsUndo)
+        XCTAssertFalse(diskView.allowsUndo)
+        XCTAssertEqual(draftView.string, draft)
+        XCTAssertEqual(diskView.string, diskText)
+        XCTAssertEqual(draftView.backgroundColor, darkTheme.colors.readerBackground.nsColor)
+        XCTAssertEqual(diskView.backgroundColor, darkTheme.colors.readerBackground.nsColor)
+        XCTAssertGreaterThan(conflictHost.fittingSize.height, 0)
+        XCTAssertLessThan(conflictHost.fittingSize.height, 500)
     }
 
     // MARK: - Helpers
+
+    private func findSourceTextViews(in root: NSView) -> [MarkdownSourceTextView] {
+        var found: [MarkdownSourceTextView] = []
+        if let textView = root as? MarkdownSourceTextView {
+            found.append(textView)
+        }
+        for subview in root.subviews {
+            found.append(contentsOf: findSourceTextViews(in: subview))
+        }
+        return found
+    }
 
     /// Models a real AppKit event boundary by completing one pass of the default run-loop mode so
     /// `UndoManager`'s `groupsByEvent` observer closes the active implicit event group cleanly.

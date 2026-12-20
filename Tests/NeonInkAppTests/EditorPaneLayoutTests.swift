@@ -55,7 +55,7 @@ final class EditorPaneLayoutTests: XCTestCase {
         XCTAssertTrue(EditorPaneLayout.shouldKeepTitleAndPillInline(availableWidth: 0, pillWidth: 110))
     }
 
-    func testEditorPaneLaysOutCleanlyAcrossResponsiveBreakpoints() {
+    func testEditorPaneLaysOutCleanlyAcrossResponsiveBreakpoints() throws {
         var draft = "# Migration Rollout Plan\n\nVerify **Rollback** instructions.\n"
         var selection = EditorSelection(location: 35, length: 8)
         let actions = EditorPaneActions(
@@ -86,11 +86,46 @@ final class EditorPaneLayoutTests: XCTestCase {
         )
 
         let host = NSHostingView(rootView: pane)
+        XCTAssertTrue(host.sizingOptions.contains(.minSize))
+
+        var viewportHeights: [CGFloat] = []
         for width in [CGFloat(960), 690, 460, 360, 260, 960] {
             host.frame = NSRect(x: 0, y: 0, width: width, height: 700)
             host.layoutSubtreeIfNeeded()
-            XCTAssertEqual(host.bounds.width, width, accuracy: 0.5)
-            XCTAssertGreaterThan(host.bounds.height, 0)
+
+            let fitting = host.fittingSize
+            XCTAssertGreaterThan(fitting.height, 0)
+            XCTAssertLessThan(
+                fitting.height,
+                450,
+                "EditorPane minimum fitting height exceeded practical bounds at width \(width)"
+            )
+
+            let textView = try XCTUnwrap(firstSourceTextView(in: host))
+            let scrollView = try XCTUnwrap(textView.enclosingScrollView)
+            XCTAssertNotNil(textView.textLayoutManager)
+            XCTAssertEqual(textView.string, draft)
+            XCTAssertEqual(scrollView.frame.width, width, accuracy: 1.0)
+            XCTAssertGreaterThan(scrollView.frame.height, 200)
+            XCTAssertLessThan(scrollView.frame.height, 700)
+            viewportHeights.append(scrollView.frame.height)
         }
+
+        // Ultra-compact stacked chrome (260pt) takes more height than wide chrome (960pt),
+        // and resizing back to 960pt restores the original viewport height without feedback drift.
+        XCTAssertLessThan(viewportHeights[4], viewportHeights[0])
+        XCTAssertEqual(viewportHeights[5], viewportHeights[0], accuracy: 1.0)
+    }
+
+    private func firstSourceTextView(in root: NSView) -> MarkdownSourceTextView? {
+        if let textView = root as? MarkdownSourceTextView {
+            return textView
+        }
+        for subview in root.subviews {
+            if let found = firstSourceTextView(in: subview) {
+                return found
+            }
+        }
+        return nil
     }
 }

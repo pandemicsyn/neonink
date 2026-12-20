@@ -75,12 +75,16 @@ final class AppEditorControllerTests: XCTestCase {
         timeout: TimeInterval = 5.0,
         condition: @MainActor () -> Bool
     ) async -> Bool {
+        if condition() {
+            return true
+        }
+        await Task.yield()
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if condition() {
                 return true
             }
-            try? await Task.sleep(nanoseconds: 20_000_000)
+            try? await Task.sleep(nanoseconds: 5_000_000)
         }
         return condition()
     }
@@ -136,7 +140,6 @@ final class AppEditorControllerTests: XCTestCase {
         await openAndLoad(htmlID, in: store)
         XCTAssertFalse(editor.canBeginEditing)
         editor.beginEditing()
-        try? await Task.sleep(nanoseconds: 50_000_000)
         XCTAssertFalse(editor.isEditing)
         XCTAssertNil(editor.paneState)
 
@@ -146,7 +149,6 @@ final class AppEditorControllerTests: XCTestCase {
         await openAndLoad(invalidID, in: store)
         XCTAssertFalse(editor.canBeginEditing)
         editor.beginEditing()
-        try? await Task.sleep(nanoseconds: 50_000_000)
         XCTAssertFalse(editor.isEditing)
 
         // Oversized / truncated Markdown -> never editable.
@@ -155,7 +157,6 @@ final class AppEditorControllerTests: XCTestCase {
         await openAndLoad(hugeID, in: store)
         XCTAssertFalse(editor.canBeginEditing)
         editor.beginEditing()
-        try? await Task.sleep(nanoseconds: 50_000_000)
         XCTAssertFalse(editor.isEditing)
 
         // Excluded Markdown path -> never editable.
@@ -202,10 +203,9 @@ final class AppEditorControllerTests: XCTestCase {
         XCTAssertEqual(editor.paneState?.lineEndingDisplayLabel, "BOM · CRLF")
 
         editor.returnToReader()
-        let returned = await waitUntil { !editor.isEditing }
-        XCTAssertTrue(returned)
         let flushed = await editor.flushPendingDraft()
         XCTAssertTrue(flushed)
+        XCTAssertFalse(editor.isEditing)
 
         XCTAssertEqual(try Data(contentsOf: fileURL), exactBytes)
         let savedDraft = await store.editorDraftStore.loadDraft(for: docID)
@@ -243,13 +243,11 @@ final class AppEditorControllerTests: XCTestCase {
         XCTAssertEqual(editor.paneState?.isStandardSaveEnabled, true)
 
         editor.save()
-        let saved = await waitUntil {
-            if case .saved = editor.paneState?.saveState {
-                return true
-            }
-            return false
+        let flushed = await editor.flushPendingDraft()
+        XCTAssertTrue(flushed)
+        guard case .saved = editor.paneState?.saveState else {
+            return XCTFail("Expected saved state after human save")
         }
-        XCTAssertTrue(saved)
 
         // Exact BOM + CRLF + no trailing newline preserved on disk.
         var expectedBytes = Data([0xEF, 0xBB, 0xBF])
@@ -257,10 +255,9 @@ final class AppEditorControllerTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: fileURL), expectedBytes)
 
         // Reader reloaded after human save, editor remained open without reentrancy.
-        let reloaded = await waitUntil {
-            store.currentDocumentRevision != nil && store.currentDocumentRevision != originalRevision
-        }
-        XCTAssertTrue(reloaded)
+        await flushDocumentWork(store)
+        XCTAssertNotNil(store.currentDocumentRevision)
+        XCTAssertNotEqual(store.currentDocumentRevision, originalRevision)
         XCTAssertTrue(editor.isEditing)
         XCTAssertEqual(editor.text, "# Rollout\n\nStep one updated.\nStep two.")
 
@@ -307,12 +304,11 @@ final class AppEditorControllerTests: XCTestCase {
         )
 
         editor.save()
-        let failed = await waitUntil { editor.paneState?.saveState.failureMessage != nil }
-        XCTAssertTrue(failed)
+        let flushed = await editor.flushPendingDraft()
+        XCTAssertNotNil(editor.paneState?.saveState.failureMessage)
 
         // Disk remains untouched and draft stays safely recoverable.
         XCTAssertEqual(try String(contentsOf: fileURL, encoding: .utf8), originalText)
-        let flushed = await editor.flushPendingDraft()
         XCTAssertTrue(flushed)
         let persistedDraft = await store.editorDraftStore.loadDraft(for: docID)
         XCTAssertEqual(persistedDraft?.editedText, "# Spec\n\nEdited after library removed from persisted state.\n")
@@ -459,12 +455,11 @@ final class AppEditorControllerTests: XCTestCase {
         editor.text = unsavedText
         editor.returnToReader()
 
-        let settled = await waitUntil { editor.paneState?.statusMessage != nil }
-        XCTAssertTrue(settled)
+        let flushResult = await editor.flushPendingDraft()
+        XCTAssertNotNil(editor.paneState?.statusMessage)
         // Editor must remain open with edits preserved in memory when draft flush fails.
         XCTAssertTrue(editor.isEditing)
         XCTAssertEqual(editor.text, unsavedText)
-        let flushResult = await editor.flushPendingDraft()
         XCTAssertFalse(flushResult)
         XCTAssertTrue(editor.needsDraftFlush)
     }
@@ -507,20 +502,18 @@ final class AppEditorControllerTests: XCTestCase {
 
         // Standard save must refuse to overwrite an active conflict.
         editor.save()
-        try? await Task.sleep(nanoseconds: 80_000_000)
         XCTAssertEqual(try String(contentsOf: fileURL, encoding: .utf8), "# Plan\n\nAgent revision on disk.\n")
         XCTAssertNotNil(editor.paneState?.conflict)
 
         // Choice 1: Explicit Save Reviewed Draft commits merged content against the compared disk revision.
         editor.text = "# Plan\n\nMerged human + agent revision.\n"
         editor.paneActions.onSaveAfterConflictReview?()
-        let savedMerged = await waitUntil {
-            if case .saved = editor.paneState?.saveState {
-                return editor.paneState?.conflict == nil
-            }
-            return false
+        let savedMergedFlushed = await editor.flushPendingDraft()
+        XCTAssertTrue(savedMergedFlushed)
+        guard case .saved = editor.paneState?.saveState else {
+            return XCTFail("Expected saved state after conflict review save")
         }
-        XCTAssertTrue(savedMerged)
+        XCTAssertNil(editor.paneState?.conflict)
         XCTAssertEqual(
             try String(contentsOf: fileURL, encoding: .utf8),
             "# Plan\n\nMerged human + agent revision.\n"
@@ -642,13 +635,11 @@ final class AppEditorControllerTests: XCTestCase {
         """
         editor.text = editedMarkdown
         editor.save()
-        let saved = await waitUntil {
-            if case .saved = editor.paneState?.saveState {
-                return true
-            }
-            return false
+        let savedFlushed = await editor.flushPendingDraft()
+        XCTAssertTrue(savedFlushed)
+        guard case .saved = editor.paneState?.saveState else {
+            return XCTFail("Expected saved state after editor save")
         }
-        XCTAssertTrue(saved)
 
         // Attach a rendered reader with the STALE pre-save revision before returning to reader:
         // the scheduled jump must NOT fire on the stale revision.
@@ -681,9 +672,11 @@ final class AppEditorControllerTests: XCTestCase {
         XCTAssertNotEqual(utf16Offset, NSNotFound)
 
         editor.paneActions.onReturnToReader(utf16Offset)
-        let returned = await waitUntil { !editor.isEditing }
-        XCTAssertTrue(returned)
-        try? await Task.sleep(nanoseconds: 50_000_000)
+        let returnedFlushed = await editor.flushPendingDraft()
+        XCTAssertTrue(returnedFlushed)
+        XCTAssertFalse(editor.isEditing)
+        await Task.yield()
+        await Task.yield()
         XCTAssertNil(store.passageSelection.lastNavigationResult)
 
         // Now apply the matching post-save rendered document & revision: scheduled jump fires accurately.
@@ -752,9 +745,9 @@ final class AppEditorControllerTests: XCTestCase {
         editor.documentWillChange()
         await openAndLoad(docB, in: store)
 
+        await editor.settlePendingWork(forLibraryID: library.id)
         let flushed = await editor.flushPendingDraft()
         XCTAssertTrue(flushed)
-        try? await Task.sleep(nanoseconds: 60_000_000)
 
         XCTAssertFalse(editor.isEditing)
         XCTAssertNil(editor.paneState)

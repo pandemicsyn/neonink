@@ -87,12 +87,16 @@ final class ReaderRenderFreshnessTests: XCTestCase {
         timeout: TimeInterval = 5.0,
         condition: @MainActor () -> Bool
     ) async -> Bool {
+        if condition() {
+            return true
+        }
+        await Task.yield()
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if condition() {
                 return true
             }
-            try? await Task.sleep(nanoseconds: 20_000_000)
+            try? await Task.sleep(nanoseconds: 5_000_000)
         }
         return condition()
     }
@@ -366,7 +370,8 @@ final class ReaderRenderFreshnessTests: XCTestCase {
         let midRenderView = makeReaderView(for: store, loaded: loadedV2, useRawStoreRender: true)
         coordinator.applyViewUpdate(midRenderView)
 
-        try? await Task.sleep(nanoseconds: 50_000_000)
+        await Task.yield()
+        await Task.yield()
         XCTAssertFalse(store.passageSelection.isReady)
         XCTAssertNil(
             store.passageSelection.lastNavigationResult,
