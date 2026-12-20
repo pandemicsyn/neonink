@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a local Neon Ink beta or explicitly stage a notarized GitHub draft."""
+"""Build a local Neon Ink beta, notarize a test installer or stage a GitHub draft."""
 import argparse
 from contextlib import ExitStack
 import hashlib
@@ -71,11 +71,13 @@ def check_sentry_cli():
         raise SystemExit("Check `sentry auth status` before staging a draft.") from None
 
 
-def check_source(commit, tag):
+def check_source(commit, tag=None):
     if read("git", "status", "--porcelain") or read("git", "rev-parse", "HEAD") != commit:
-        raise SystemExit("Drafts require a clean checkout of the commit being shipped.")
+        raise SystemExit("Developer ID builds require a clean checkout of the commit being shipped.")
     if read("git", "rev-parse", "--is-shallow-repository") == "true":
         raise SystemExit("A full Git history is required for Sparkle build numbers.")
+    if tag is None:
+        return
     run("gh", "api", "--silent", f"repos/{REPO}/commits/{commit}")
     if read("git", "ls-remote", "--tags", f"https://github.com/{REPO}.git", f"refs/tags/{tag}"):
         raise SystemExit(f"{tag} already exists. Increment the beta number.")
@@ -224,7 +226,7 @@ def verify_installer(dmg, dsym, version, build, commit, identity="-"):
             forbidden = []
             if identity != "-":
                 if not sentry:
-                    raise SystemExit("Draft verification requires SENTRY_DSN.")
+                    raise SystemExit("Developer ID verification requires SENTRY_DSN.")
                 expected.update(sparkle)
                 expected.update(sentry)
             else:
@@ -282,6 +284,7 @@ def main():
     parser.add_argument("version", help="e.g. 0.1.0-beta.1")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--stage-feed", action="store_true", help="copy a published beta feed into site/public")
+    mode.add_argument("--notarize", action="store_true", help="submit to Apple and keep the verified installer locally")
     mode.add_argument("--draft", action="store_true", help="submit to Apple and upload a GitHub prerelease draft")
     args = parser.parse_args()
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+-beta\.[1-9][0-9]*", args.version):
@@ -295,18 +298,20 @@ def main():
         appcast.stage(ROOT / ".build/releases" / tag, args.version, platform.machine())
         return
     identity = "-"
-    if args.draft:
+    signed = args.notarize or args.draft
+    if signed:
         identity = os.getenv("NEONINK_SIGN_IDENTITY", "")
         profile = os.getenv("NEONINK_NOTARY_PROFILE")
         if not identity.startswith("Developer ID Application: ") or not profile:
-            parser.error("set NEONINK_SIGN_IDENTITY and NEONINK_NOTARY_PROFILE for drafts")
+            parser.error("set NEONINK_SIGN_IDENTITY and NEONINK_NOTARY_PROFILE for Developer ID builds")
         if not os.getenv("SENTRY_DSN", "").strip():
-            parser.error("set SENTRY_DSN for drafts so crash reports reach Sentry")
+            parser.error("set SENTRY_DSN for Developer ID builds so crash reports reach Sentry")
         check_sparkle_tools()
-        check_sentry_cli()
-        check_source(commit, tag)
+        if args.draft:
+            check_sentry_cli()
+        check_source(commit, tag if args.draft else None)
         appcast.check_key()
-    suffix = "" if args.draft else "-local"
+    suffix = "" if args.draft else "-notarized" if args.notarize else "-local"
     output = ROOT / ".build/releases" / (tag + suffix)
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output) as tmp:
@@ -316,7 +321,8 @@ def main():
         dsym = write_dsym(Path(tmp))
         run("hdiutil", "create", "-quiet", "-volname", "Neon Ink", "-fs", "HFS+",
             "-format", "UDZO", "-srcfolder", stage, dmg)
-        if args.draft:
+        if signed:
+            check_source(commit)
             run("codesign", "--sign", identity, "--timestamp", "--identifier", BUNDLE_ID + ".dmg", dmg)
             run("codesign", "--verify", "--strict", dmg)
             run("xcrun", "notarytool", "submit", dmg, "--keychain-profile", profile, "--wait")

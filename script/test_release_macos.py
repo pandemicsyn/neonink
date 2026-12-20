@@ -58,6 +58,35 @@ class ReleaseTests(unittest.TestCase):
         self.verify_installer.assert_called_once()
         self.assertEqual([cmd[0] for cmd in self.commands], ["dsymutil", "hdiutil"])
 
+    def test_notarize_submits_only_to_apple_and_keeps_the_verified_image_separate(self):
+        self.build("--notarize")
+        self.sentry_status.assert_not_called()
+        release.appcast.create.assert_not_called()
+        self.verify_installer.assert_called_once()
+        dmg, _, _, _, _, identity = self.verify_installer.call_args.args
+        self.assertEqual(identity, "Developer ID Application: Test")
+        self.assertEqual([cmd for cmd in self.commands if cmd[0] == "xcrun"], [
+            ("xcrun", "notarytool", "submit", dmg, "--keychain-profile", "test", "--wait"),
+            ("xcrun", "stapler", "staple", dmg),
+            ("xcrun", "stapler", "validate", dmg),
+        ])
+        self.assertFalse(any(cmd[0] in ("gh", "sentry") for cmd in self.commands))
+        output = self.root / ".build/releases/v0.1.0-beta.1-notarized"
+        self.assertTrue((output / dmg.name).is_file())
+        self.assertTrue((output / dmg.with_suffix(".dmg.sha256").name).is_file())
+        self.assertTrue((output / "NeonInk.dSYM").is_dir())
+
+    def test_signing_aborts_before_apple_submission_if_checkout_changes_during_build(self):
+        def build_and_edit(*args):
+            self.responses["status"] = "edited"
+            return "42"
+
+        release.build_app.side_effect = build_and_edit
+        with self.assertRaisesRegex(SystemExit, "clean checkout"):
+            self.build("--notarize")
+        self.assertFalse(any(cmd[:2] == ("xcrun", "notarytool") for cmd in self.commands))
+        self.verify_installer.assert_not_called()
+
     def test_invalid_final_image_stops_before_uploads(self):
         self.verify_installer.side_effect = SystemExit("invalid image")
         with self.assertRaisesRegex(SystemExit, "invalid image"):
@@ -105,8 +134,8 @@ class ReleaseTests(unittest.TestCase):
 
     def test_failed_verification_preserves_previous_release_artifacts(self):
         arch = release.platform.machine()
-        for draft, suffix in ((False, "-local"), (True, "")):
-            with self.subTest(draft=draft):
+        for args, suffix in (([], "-local"), (["--notarize"], "-notarized"), (["--draft"], "")):
+            with self.subTest(args=args):
                 output = self.root / ".build/releases" / f"v0.1.0-beta.1{suffix}"
                 output.mkdir(parents=True, exist_ok=True)
                 old_dmg = output / f"NeonInk-0.1.0-beta.1-{arch}{suffix}.dmg"
@@ -119,7 +148,7 @@ class ReleaseTests(unittest.TestCase):
 
                 self.verify_installer.side_effect = SystemExit("invalid image")
                 with self.assertRaisesRegex(SystemExit, "invalid image"):
-                    self.build(*(["--draft"] if draft else []))
+                    self.build(*args)
 
                 self.assertEqual(old_dmg.read_bytes(), b"previous-dmg")
                 self.assertEqual(old_sha.read_text(), "previous-sha\n")

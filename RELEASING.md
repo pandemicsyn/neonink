@@ -16,7 +16,7 @@ The default uses the current working tree and ad hoc signing. Repeating a versio
 replaces its local artifacts. Use this for local testing only. Drag **Neon Ink**
 to **Applications**, eject the image and open the installed app.
 
-Both builds verify the finished disk image and mount it read-only. The script checks
+All builds verify the finished disk image and mount it read-only. The script checks
 the Applications shortcut, app signature, version, commit, update and crash
 reporting settings, resource bundles, icons, licenses and Sparkle framework.
 The installed executable’s architecture and UUID must match the build Mac and
@@ -43,12 +43,13 @@ The **test Mac** needs macOS 27 or later, a fresh account and an MCP client.
 3. Open **Iceland → Shoot-Plan.md**. Check the diagram and follow the link to
    **Night-Watch.html**. Try a different time. **Large.html** should show the
    start of the source and a size warning, with no end marker. Switch to
-   **Journal**, quit and reopen. Check both libraries and run the
-   [keyboard and VoiceOver checks](docs/accessibility.md#check-a-release-build).
+   **Journal**, quit and reopen. Check that both libraries return.
 4. In the shooting plan, select a sentence under **Scout the shore**. In
    **Review**, choose **Share…**, ask “Where should I stand for the midnight
    shot?” and choose **Share Comment**. Select another sentence, choose
    **Private Note**, type a unique reminder and choose **Save Private Note**.
+   Run the [keyboard and VoiceOver checks](docs/accessibility.md#keyboard-and-voiceover)
+   using that shared thread. Discard test drafts without sending them.
 5. [Connect a test client](docs/mcp.md#set-up-access). Grant **Read & Write**
    only to **Field Notes**. Close the reader window and give the client this task.
 
@@ -63,8 +64,9 @@ The **test Mac** needs macOS 27 or later, a fresh account and an MCP client.
    `update_section` and `preview: false`. Open **Inbox** from the menu bar.
    Expect one submission. In **Review**, choose **Compare**, check the added
    sentence and **Resolve** the thread. Confirm approval is still separate.
-   Choose **Approve**, then edit and save the plan again. Check that approval
-   clears and the thread stays resolved.
+   Choose **Approve**, then edit and save the plan outside Neon Ink. Check that
+   approval clears and the thread stays resolved. Use this edit for the
+   [appearance, resizing and motion checks](docs/accessibility.md#appearance-resizing-and-motion).
 
 ### Check removal
 
@@ -86,30 +88,45 @@ find 'Field Notes' Journal -type f ! -name .DS_Store -exec shasum -a 256 {} + | 
 diff -u final.sha256 removed.sha256
 ```
 
-## Stage a beta for testers
+## Notarize a test installer
 
-1. Use a clean, full Git checkout of the pushed commit and a fresh beta number.
+1. Use a clean, full Git checkout and a fresh beta number.
    Run `script/verify` in that checkout. If you verified elsewhere, run
    `swift build` here first to install the pinned Sparkle tools.
 2. Confirm the Developer ID Application certificate with
    `security find-identity -v -p codesigning`. Keep the existing Sparkle signing
-   key for `app.neonink.NeonInk` in the login keychain. Configure the Apple
-   notary profile once with `xcrun notarytool store-credentials neonink-notary`.
-3. Authenticate the GitHub CLI with release access to `pandemicsyn/neonink`.
-   Install the [Sentry CLI](https://cli.sentry.dev/commands/auth/) and use
-   `sentry auth login` or `SENTRY_AUTH_TOKEN`. Check `sentry auth status` and
-   confirm the account can upload debug files to the project named by `SENTRY_DSN`.
+   key for `app.neonink.NeonInk` in the login Keychain. The Developer ID certificate
+   needs its own matching private key on this Mac.
+3. Configure the Apple notary profile once with
+   `xcrun notarytool store-credentials neonink-notary`. Enter the Apple Account,
+   Team ID and app-specific password at the prompts. Use the production Sentry DSN.
 
 ```sh
 export NEONINK_SIGN_IDENTITY='Developer ID Application: Your Name (TEAMID)'
 export NEONINK_NOTARY_PROFILE='neonink-notary'
 export SENTRY_DSN='https://<key>@o<org>.ingest.us.sentry.io/<project>'
-./script/release_macos.py 0.1.0-beta.1 --draft
+./script/release_macos.py 0.1.0-beta.1 --notarize
 ```
 
 The script signs the app with hardened runtime, submits the DMG to Apple, staples
-and validates the ticket, then verifies the mounted app. It signs the update feed
-and uploads matching debug symbols to Sentry. The GitHub **draft prerelease**
+and validates the ticket, then verifies the mounted app. The DMG, checksum and
+symbols stay in `.build/releases/v0.1.0-beta.1-notarized/`. This build has production
+updates and crash reporting enabled. The command skips GitHub and symbol uploads.
+
+## Stage a beta for testers
+
+Use the [signing setup](#notarize-a-test-installer) above and push the verified
+commit. Authenticate the GitHub CLI with release access to
+`pandemicsyn/neonink`. Install the [Sentry CLI](https://cli.sentry.dev/commands/auth/)
+and use `sentry auth login` or `SENTRY_AUTH_TOKEN`. Check `sentry auth status` and
+confirm the account can upload debug files to the project named by `SENTRY_DSN`.
+
+```sh
+./script/release_macos.py 0.1.0-beta.1 --draft
+```
+
+This builds and notarizes a fresh DMG, signs the update feed and uploads matching
+debug symbols to Sentry. The GitHub **draft prerelease**
 contains the DMG, SHA-256 checksum and signed appcast XML for the current commit.
 Local artifacts remain under
 `.build/releases/v0.1.0-beta.1/`. The script never publishes a release.
@@ -127,8 +144,9 @@ send only their domain and code, `NSError` user info is dropped, file I/O tracin
 off, and the home directory is redacted from messages, breadcrumbs, logs, stack frames
 and image paths.
 
-Drafts require `SENTRY_DSN` and the [Sentry CLI](https://cli.sentry.dev) signed in
-with `sentry auth login` or `SENTRY_AUTH_TOKEN`. The release script writes the DSN
+Developer ID builds require `SENTRY_DSN`. Only drafts need the
+[Sentry CLI](https://cli.sentry.dev) signed in with `sentry auth login` or
+`SENTRY_AUTH_TOKEN`. The release script writes the DSN
 into `Info.plist` with the `production` environment and a `neonink@<version>+<build>`
 release. Every build writes `NeonInk.dSYM` beside the DMG, and drafts upload it to
 the project the DSN names after notarization, so crash frames show function names
