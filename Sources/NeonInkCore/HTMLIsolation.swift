@@ -514,20 +514,36 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
     }
 
     public func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        if !expectsSpecificNavigation || (activeNavigation != nil && navigation === activeNavigation) {
-            activeNavigation = nil
-            expectsSpecificNavigation = false
-            hasPendingActiveNavigation = false
-        }
-        onNavigationDidFail?(error)
+        handleActiveNavigationFailure(in: webView, navigation: navigation, error: error)
     }
 
     public func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        if !expectsSpecificNavigation || (activeNavigation != nil && navigation === activeNavigation) {
-            activeNavigation = nil
-            expectsSpecificNavigation = false
-            hasPendingActiveNavigation = false
+        handleActiveNavigationFailure(in: webView, navigation: navigation, error: error)
+    }
+
+    private func handleActiveNavigationFailure(
+        in webView: WKWebView,
+        navigation: WKNavigation?,
+        error: Error
+    ) {
+        guard self.webView === webView,
+              hasInstalledContentRules,
+              hasPendingActiveNavigation,
+              activeNavigationGeneration == requestGeneration,
+              activeDocumentURL != nil,
+              activeLibraryRootURL != nil else {
+            return
         }
+
+        if expectsSpecificNavigation {
+            guard let expectedNav = activeNavigation, navigation === expectedNav else {
+                return
+            }
+        }
+
+        activeNavigation = nil
+        expectsSpecificNavigation = false
+        hasPendingActiveNavigation = false
         onNavigationDidFail?(error)
     }
 }
