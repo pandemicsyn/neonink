@@ -100,6 +100,24 @@ public actor EditorDraftStore {
         }
     }
 
+    private struct DraftCleanupHeader: Decodable {
+        let schemaVersion: Int
+        let documentID: DocumentID
+        let version: UInt64
+    }
+
+    private enum DraftsDirectoryOpenResult {
+        case missing
+        case opened(Int32)
+    }
+
+    private enum CleanupSlotProbe {
+        case safeToUnlink
+        case skipMissing
+        case skipRetainedMismatch
+        case unsafeNonRegular
+    }
+
     private struct RenameBatchPlan {
         var outcomes: [DocumentID: EditorDraftRelocateOutcome]
         var activeMoves: [DocumentID: DocumentID]
@@ -444,6 +462,371 @@ public actor EditorDraftStore {
         }
 
         return plan.outcomes
+    }
+
+    // MARK: - Library Cleanup
+
+    /// Removes all owned canonical regular draft files belonging to `libraryID` inside the real
+    /// `Drafts` directory, including corrupted or oversized canonical regular slots for that
+    /// explicitly removed library.
+    ///
+    /// Leaves drafts for other libraries, malformed/unrecognized/temporary files, symlinks, and
+    /// directories untouched, preserves monotonic version floors for delayed writes, checks task
+    /// cancellation, and surfaces directory/slot safety or I/O errors.
+    @discardableResult
+    public func purgeLibrary(_ libraryID: UUID) throws -> Int {
+        try cleanupCanonicalDraftSlots(
+            shouldRemoveLibrary: { $0 == libraryID },
+            retainedLibraryIDs: nil
+        )
+    }
+
+    /// Removes owned canonical regular draft files belonging to libraries not in `allowedLibraryIDs`
+    /// inside the real `Drafts` directory.
+    ///
+    /// Retained libraries in `allowedLibraryIDs` are skipped strictly by their canonical filename
+    /// UUID prefix before any file stat, read, or body decode. Non-canonical, temporary, and
+    /// unrecognized files, as well as symlinks and directories, are never unlinked or traversed.
+    /// Preserves monotonic version floors for delayed writes, checks task cancellation, and
+    /// surfaces directory/slot safety or I/O errors.
+    @discardableResult
+    public func pruneLibraries(keeping allowedLibraryIDs: Set<UUID>) throws -> Int {
+        try cleanupCanonicalDraftSlots(
+            shouldRemoveLibrary: { !allowedLibraryIDs.contains($0) },
+            retainedLibraryIDs: allowedLibraryIDs
+        )
+    }
+
+    private func cleanupCanonicalDraftSlots(
+        shouldRemoveLibrary: (UUID) -> Bool,
+        retainedLibraryIDs: Set<UUID>?
+    ) throws -> Int {
+        try Task.checkCancellation()
+
+        let dirFD: Int32
+        switch try openSafeDraftsDirectoryForCleanup() {
+        case .missing:
+            pruneCachedMetadata(matching: shouldRemoveLibrary)
+            return 0
+        case .opened(let openedFD):
+            dirFD = openedFD
+        }
+        defer { _ = Darwin.close(dirFD) }
+
+        let entries = try listEntryNames(inDirectoryFD: dirFD)
+        var candidateSlots: [(fileName: String, libraryID: UUID)] = []
+        for entry in entries {
+            try Task.checkCancellation()
+            guard let slotLibraryID = Self.parseCanonicalDraftFileName(entry),
+                  shouldRemoveLibrary(slotLibraryID) else {
+                continue
+            }
+            candidateSlots.append((fileName: entry, libraryID: slotLibraryID))
+        }
+
+        var removedCount = 0
+        var firstError: Error?
+
+        for candidate in candidateSlots {
+            try Task.checkCancellation()
+            let fileName = candidate.fileName
+            let slotURL = draftsDirectoryURL.appendingPathComponent(fileName, isDirectory: false)
+
+            var st = stat()
+            if Darwin.fstatat(dirFD, fileName, &st, AT_SYMLINK_NOFOLLOW) != 0 {
+                let err = errno
+                if err == ENOENT {
+                    metadataCacheByFileName.removeValue(forKey: fileName)
+                    continue
+                }
+                if firstError == nil {
+                    firstError = EditorDraftStoreError.persistenceFailed(
+                        operation: "inspect draft file before removal",
+                        underlyingDescription: Self.posixErrorDescription(err)
+                    )
+                }
+                continue
+            }
+
+            guard (st.st_mode & S_IFMT) == S_IFREG else {
+                metadataCacheByFileName.removeValue(forKey: fileName)
+                if firstError == nil {
+                    firstError = EditorDraftStoreError.unsafeTargetFile(path: slotURL.path)
+                }
+                continue
+            }
+
+            let probe = try probeCleanupSlotForVersionFloor(
+                inDirectoryFD: dirFD,
+                fileName: fileName,
+                slotLibraryID: candidate.libraryID,
+                entryStat: st,
+                retainedLibraryIDs: retainedLibraryIDs
+            )
+            switch probe {
+            case .skipMissing:
+                metadataCacheByFileName.removeValue(forKey: fileName)
+                continue
+            case .skipRetainedMismatch:
+                continue
+            case .unsafeNonRegular:
+                metadataCacheByFileName.removeValue(forKey: fileName)
+                if firstError == nil {
+                    firstError = EditorDraftStoreError.unsafeTargetFile(path: slotURL.path)
+                }
+                continue
+            case .safeToUnlink:
+                break
+            }
+
+            var preUnlinkStat = stat()
+            if Darwin.fstatat(dirFD, fileName, &preUnlinkStat, AT_SYMLINK_NOFOLLOW) != 0 {
+                let err = errno
+                if err == ENOENT {
+                    metadataCacheByFileName.removeValue(forKey: fileName)
+                    continue
+                }
+                if firstError == nil {
+                    firstError = EditorDraftStoreError.persistenceFailed(
+                        operation: "inspect draft file before removal",
+                        underlyingDescription: Self.posixErrorDescription(err)
+                    )
+                }
+                continue
+            }
+            guard (preUnlinkStat.st_mode & S_IFMT) == S_IFREG else {
+                metadataCacheByFileName.removeValue(forKey: fileName)
+                if firstError == nil {
+                    firstError = EditorDraftStoreError.unsafeTargetFile(path: slotURL.path)
+                }
+                continue
+            }
+
+            if Darwin.unlinkat(dirFD, fileName, 0) != 0 {
+                let err = errno
+                if err == ENOENT {
+                    metadataCacheByFileName.removeValue(forKey: fileName)
+                    continue
+                }
+                if firstError == nil {
+                    var postStat = stat()
+                    if Darwin.fstatat(dirFD, fileName, &postStat, AT_SYMLINK_NOFOLLOW) == 0,
+                       (postStat.st_mode & S_IFMT) != S_IFREG {
+                        firstError = EditorDraftStoreError.unsafeTargetFile(path: slotURL.path)
+                    } else {
+                        firstError = EditorDraftStoreError.persistenceFailed(
+                            operation: "remove draft file",
+                            underlyingDescription: Self.posixErrorDescription(err)
+                        )
+                    }
+                }
+                continue
+            }
+
+            metadataCacheByFileName.removeValue(forKey: fileName)
+            removedCount += 1
+        }
+
+        if let firstError {
+            throw firstError
+        }
+        return removedCount
+    }
+
+    private func openSafeDraftsDirectoryForCleanup() throws -> DraftsDirectoryOpenResult {
+        let path = draftsDirectoryURL.path
+        var st = stat()
+        if Darwin.lstat(path, &st) != 0 {
+            let err = errno
+            if err == ENOENT {
+                return .missing
+            }
+            if err == ENOTDIR {
+                throw EditorDraftStoreError.unsafeStorageDirectory(path: path)
+            }
+            throw EditorDraftStoreError.persistenceFailed(
+                operation: "inspect drafts directory",
+                underlyingDescription: Self.posixErrorDescription(err)
+            )
+        }
+        guard (st.st_mode & S_IFMT) == S_IFDIR else {
+            throw EditorDraftStoreError.unsafeStorageDirectory(path: path)
+        }
+
+        let fd = Darwin.open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        if fd < 0 {
+            let err = errno
+            if err == ENOENT {
+                return .missing
+            }
+            if err == ELOOP || err == ENOTDIR {
+                throw EditorDraftStoreError.unsafeStorageDirectory(path: path)
+            }
+            throw EditorDraftStoreError.persistenceFailed(
+                operation: "open drafts directory",
+                underlyingDescription: Self.posixErrorDescription(err)
+            )
+        }
+
+        var fst = stat()
+        guard Darwin.fstat(fd, &fst) == 0 else {
+            let err = errno
+            _ = Darwin.close(fd)
+            throw EditorDraftStoreError.persistenceFailed(
+                operation: "stat drafts directory",
+                underlyingDescription: Self.posixErrorDescription(err)
+            )
+        }
+        guard (fst.st_mode & S_IFMT) == S_IFDIR else {
+            _ = Darwin.close(fd)
+            throw EditorDraftStoreError.unsafeStorageDirectory(path: path)
+        }
+
+        return .opened(fd)
+    }
+
+    private func listEntryNames(inDirectoryFD dirFD: Int32) throws -> [String] {
+        let dupFD = Darwin.fcntl(dirFD, F_DUPFD_CLOEXEC, 0)
+        guard dupFD >= 0 else {
+            throw EditorDraftStoreError.persistenceFailed(
+                operation: "duplicate drafts directory descriptor",
+                underlyingDescription: Self.posixErrorDescription(errno)
+            )
+        }
+        guard let dirStream = Darwin.fdopendir(dupFD) else {
+            let err = errno
+            _ = Darwin.close(dupFD)
+            throw EditorDraftStoreError.persistenceFailed(
+                operation: "open drafts directory stream",
+                underlyingDescription: Self.posixErrorDescription(err)
+            )
+        }
+        defer { _ = Darwin.closedir(dirStream) }
+
+        var entries: [String] = []
+        while true {
+            try Task.checkCancellation()
+            errno = 0
+            guard let entryPtr = Darwin.readdir(dirStream) else {
+                let err = errno
+                if err != 0 {
+                    throw EditorDraftStoreError.persistenceFailed(
+                        operation: "read drafts directory",
+                        underlyingDescription: Self.posixErrorDescription(err)
+                    )
+                }
+                break
+            }
+            let name = withUnsafePointer(to: &entryPtr.pointee.d_name) { ptr -> String in
+                let capacity = MemoryLayout.size(ofValue: entryPtr.pointee.d_name)
+                return ptr.withMemoryRebound(to: CChar.self, capacity: capacity) {
+                    String(cString: $0)
+                }
+            }
+            if name == "." || name == ".." {
+                continue
+            }
+            entries.append(name)
+        }
+        entries.sort()
+        return entries
+    }
+
+    private func probeCleanupSlotForVersionFloor(
+        inDirectoryFD dirFD: Int32,
+        fileName: String,
+        slotLibraryID: UUID,
+        entryStat: stat,
+        retainedLibraryIDs: Set<UUID>?
+    ) throws -> CleanupSlotProbe {
+        let signature = FileStatSignature(entryStat)
+        if let cached = metadataCacheByFileName[fileName], cached.signature == signature {
+            switch cached.status {
+            case .valid(let summary):
+                if let retainedLibraryIDs, retainedLibraryIDs.contains(summary.documentID.libraryID) {
+                    return .skipRetainedMismatch
+                }
+                recordHighWater(summary.version, for: summary.documentID)
+                return .safeToUnlink
+            case .invalid:
+                return .safeToUnlink
+            }
+        }
+
+        guard entryStat.st_size > 0, entryStat.st_size <= Int64(maxDraftFileBytes) else {
+            return .safeToUnlink
+        }
+
+        let fd = Darwin.openat(dirFD, fileName, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        if fd < 0 {
+            let err = errno
+            if err == ENOENT {
+                return .skipMissing
+            }
+            if err == ELOOP {
+                return .unsafeNonRegular
+            }
+            return .safeToUnlink
+        }
+        defer { _ = Darwin.close(fd) }
+
+        var fst = stat()
+        guard Darwin.fstat(fd, &fst) == 0 else {
+            return .safeToUnlink
+        }
+        guard (fst.st_mode & S_IFMT) == S_IFREG else {
+            return .unsafeNonRegular
+        }
+        guard fst.st_size > 0, fst.st_size <= Int64(maxDraftFileBytes) else {
+            return .safeToUnlink
+        }
+
+        try Task.checkCancellation()
+
+        storageMetrics.draftFileReads += 1
+        let data: Data
+        switch readBoundedData(from: fd, maxBytes: maxDraftFileBytes) {
+        case .success(let bytes):
+            data = bytes
+        case .tooLarge, .failure:
+            return .safeToUnlink
+        }
+
+        guard !data.isEmpty else {
+            return .safeToUnlink
+        }
+
+        storageMetrics.draftJSONDecodes += 1
+        guard let header = try? JSONDecoder().decode(DraftCleanupHeader.self, from: data) else {
+            return .safeToUnlink
+        }
+
+        if let retainedLibraryIDs, retainedLibraryIDs.contains(header.documentID.libraryID) {
+            return .skipRetainedMismatch
+        }
+
+        if header.schemaVersion >= 1,
+           header.schemaVersion <= EditorDraft.currentSchemaVersion,
+           header.version >= 1,
+           Self.isValidRelativePath(header.documentID.relativePath),
+           header.documentID.libraryID == slotLibraryID,
+           Self.draftFileName(for: header.documentID) == fileName {
+            recordHighWater(header.version, for: header.documentID)
+        }
+
+        return .safeToUnlink
+    }
+
+    private func pruneCachedMetadata(matching shouldRemoveLibrary: (UUID) -> Bool) {
+        let staleKeys = metadataCacheByFileName.keys.filter { key in
+            guard let slotLibraryID = Self.parseCanonicalDraftFileName(key) else {
+                return false
+            }
+            return shouldRemoveLibrary(slotLibraryID)
+        }
+        for key in staleKeys {
+            metadataCacheByFileName.removeValue(forKey: key)
+        }
     }
 
     // MARK: - Rename Batch Planning & Execution
@@ -1427,6 +1810,37 @@ public actor EditorDraftStore {
         return "\(libraryFilePrefix(for: documentID.libraryID))\(digest).draft.json"
     }
 
+    /// Parses an exact canonical draft filename (`<lowercase-uuid>.<64-lowercase-hex-sha256>.draft.json`)
+    /// and returns its owning library UUID, or `nil` for any malformed, temporary, or unrecognized name.
+    static func parseCanonicalDraftFileName(_ fileName: String) -> UUID? {
+        let suffix = ".draft.json"
+        let bytes = Array(fileName.utf8)
+        // 36 (canonical lowercase UUID) + 1 ('.') + 64 (lowercase SHA-256 hex) + 11 (".draft.json") = 112
+        guard bytes.count == 112, fileName.hasSuffix(suffix) else {
+            return nil
+        }
+        guard bytes[36] == 0x2E else {
+            return nil
+        }
+        for index in 0..<36 {
+            let byte = bytes[index]
+            if index == 8 || index == 13 || index == 18 || index == 23 {
+                guard byte == 0x2D else { return nil }
+            } else {
+                guard isLowercaseHexByte(byte) else { return nil }
+            }
+        }
+        for index in 37..<101 {
+            guard isLowercaseHexByte(bytes[index]) else { return nil }
+        }
+        let uuidString = String(decoding: bytes[0..<36], as: UTF8.self)
+        guard let uuid = UUID(uuidString: uuidString),
+              uuid.uuidString.lowercased() == uuidString else {
+            return nil
+        }
+        return uuid
+    }
+
     private static func sortDocumentIDs(_ ids: some Sequence<DocumentID>) -> [DocumentID] {
         ids.sorted { lhs, rhs in
             if lhs.libraryID != rhs.libraryID {
@@ -1507,13 +1921,17 @@ public actor EditorDraftStore {
     private static func isValidLowercaseSHA256Hex(_ value: String) -> Bool {
         guard value.utf8.count == 64 else { return false }
         for byte in value.utf8 {
-            let isDigit = byte >= 0x30 && byte <= 0x39
-            let isLowerHex = byte >= 0x61 && byte <= 0x66
-            if !isDigit && !isLowerHex {
+            if !isLowercaseHexByte(byte) {
                 return false
             }
         }
         return true
+    }
+
+    private static func isLowercaseHexByte(_ byte: UInt8) -> Bool {
+        let isDigit = byte >= 0x30 && byte <= 0x39
+        let isLowerHex = byte >= 0x61 && byte <= 0x66
+        return isDigit || isLowerHex
     }
 
     private static func posixErrorDescription(_ code: Int32) -> String {
