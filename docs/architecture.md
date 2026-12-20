@@ -12,7 +12,13 @@ Neon Ink targets macOS 27.0 and opens multiple directories in place. Each direct
 | Local SQLite index | Disposable, rebuildable FTS5 index for titles, headings, text search, outgoing links and backlinks |
 | Isolated HTML preview | Non-persistent `WKWebView` with page JavaScript disabled, fail-closed remote blocking and a private `WKContentWorld` bridge for passage selection and highlights |
 
-Async Mermaid snapshots, automatic JavaScript in isolated HTML previews (on by default in Settings) and Metal STL rendering belong to planned later milestones in the [roadmap](../ROADMAP.md).
+Async Mermaid snapshots and automatic JavaScript in isolated HTML previews (on by default in Settings) belong to planned later milestones in the [roadmap](../ROADMAP.md).
+
+## STL previews
+
+The reader opens one local model at a time in a sheet. A standalone file or a library-relative link goes through `STLMeshLoader` and a bounded binary or ASCII decoder off the main actor. Metal renders the thumbnail in memory and draws the interactive view on demand. No model, cache or thumbnail is written into a library.
+
+The active sheet watches the verified file and its parent directory. Its two vnode subscriptions cover individual models outside the Markdown and HTML index, including standalone files with no library monitor. Replacements are checked against the current library before display. Moves above the watched parent and changes made from another machine on a network volume may not deliver events.
 
 ## Local data and permissions
 
@@ -119,6 +125,5 @@ Later milestones in the [roadmap](../ROADMAP.md) track planned rich-content work
 
 - **Mermaid (planned)** — Async snapshots from bundled Mermaid.js in a dedicated reusable `WKWebView`, prioritizing visible misses, caching by source, renderer version, theme, scale and width, preserving the reading anchor and falling back to source on failure.
 - **Interactive HTML previews (planned)** — Current previews keep JavaScript disabled. A planned Settings toggle, on by default, will run JavaScript automatically in isolated previews, including changed reports, with no repeated trust prompts. Turning the setting off blocks it. Previews keep the non-persistent `WKWebView`, blocked network access, restricted local assets and navigation, private passage bridge, no native filesystem or MCP bridge, and separate human approval.
-- **STL (planned)** — Background thumbnail generation and an on-demand live Metal viewer for standalone files and relative Markdown links, asking for scale before presenting physical dimensions.
 
 Generated previews will live outside user libraries with bounded memory and disk usage. No renderer or MCP server runs after Quit.

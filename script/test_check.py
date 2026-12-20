@@ -73,7 +73,7 @@ class CheckTests(unittest.TestCase):
         return code, out.getvalue(), err.getvalue(), calls
 
     def test_areas_filter_and_cli_errors(self) -> None:
-        for area in ("reader", "editor", "review", "mcp", "search", "library"):
+        for area in ("reader", "editor", "review", "mcp", "stl", "search", "library"):
             code, _, err, calls = self._run([area])
             self.assertEqual((code, calls), (0, [(check.swift_cmd(check.AREAS[area][0]), self.root)]), err)
         self.assertEqual(
