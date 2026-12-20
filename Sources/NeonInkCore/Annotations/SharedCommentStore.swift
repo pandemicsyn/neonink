@@ -310,7 +310,7 @@ public actor SharedCommentStore {
     @discardableResult
     public func deleteThreads(for documentID: DocumentID) throws -> Int {
         try AnnotationValidation.validateDocumentID(documentID)
-        guard try storage.readDataIfExists() != nil else {
+        guard try storage.fileExists() else {
             return 0
         }
 
@@ -338,7 +338,7 @@ public actor SharedCommentStore {
             throw AnnotationStoreError.invalidDocumentRename
         }
 
-        guard try storage.readDataIfExists() != nil else {
+        guard try storage.fileExists() else {
             return 0
         }
 
@@ -374,10 +374,35 @@ public actor SharedCommentStore {
         }
     }
 
+    /// Atomically applies a batch of document deletions and within-library renames (including
+    /// swaps, chains, and overwritten destinations) under a single write lock and atomic write.
+    @discardableResult
+    public func applyReconciliation(
+        deletes: Set<DocumentID> = [],
+        renames: [DocumentID: DocumentID] = [:]
+    ) throws -> AnnotationReconciliationResult {
+        let plan = try ValidatedAnnotationReconciliation.validate(deletes: deletes, renames: renames)
+        guard !plan.isEmpty else {
+            return .empty
+        }
+        guard try storage.fileExists() else {
+            return .empty
+        }
+
+        return try storage.withWriteLock {
+            let threads = try loadThreads()
+            let (updatedThreads, result) = plan.apply(to: threads, documentID: \.documentID)
+            if result.didMutate {
+                try saveThreads(updatedThreads)
+            }
+            return result
+        }
+    }
+
     /// Removes all shared comment threads belonging to `libraryID` without accessing any library folder.
     @discardableResult
     public func purgeLibrary(_ libraryID: UUID) throws -> Int {
-        guard try storage.readDataIfExists() != nil else {
+        guard try storage.fileExists() else {
             return 0
         }
 

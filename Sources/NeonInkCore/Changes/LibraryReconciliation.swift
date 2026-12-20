@@ -5,9 +5,10 @@ import Foundation
 ///
 /// Invariants:
 /// - `renamed` maps previous `DocumentID` -> new `DocumentID` as a strict bijection for unambiguous renames only.
-/// - `added` excludes rename destinations (`renamed.values`).
-/// - `removed` excludes rename sources (`renamed.keys`).
-/// - `modified` includes documents at the same `DocumentID` whose SHA-256 `revision` changed,
+/// - `added` excludes rename destinations (`renamed.values`) and includes brand-new files created at paths
+///   vacated by a rename source when that path is not itself a rename destination.
+/// - `removed` excludes rename sources (`renamed.keys`) and overwritten rename destinations that remain present.
+/// - `modified` includes surviving unrenamed documents at the same `DocumentID` whose SHA-256 `revision` changed,
 ///   as well as any rename destination (`newID`) whose content revision also changed during the rename.
 public struct LibraryReconciliation: Equatable, Sendable {
     public let libraryID: UUID
@@ -122,64 +123,109 @@ public enum LibraryReconciler {
 
         var modifiedSet: Set<DocumentID> = []
         var renamed: [DocumentID: DocumentID] = [:]
-
-        // 1. Check modifications among surviving paths and collect identities/revisions still in use.
-        var commonIdentities: Set<FilesystemIdentity> = []
+        var renamedDestinations: Set<DocumentID> = []
         var occupiedRevisions: Set<String> = []
+        occupiedRevisions.reserveCapacity(commonKeys.count * 2)
 
+        // 1. Pass 1: Unambiguous filesystem-identity (st_dev + st_ino) rename matching.
+        // Handles in-place moves/renames as well as swaps (A <-> B), chains (A -> B -> C),
+        // overwrites (mv A B), and vacated-path reuse (mv A B + new file at A), even when
+        // old or new paths remain in `commonKeys`, provided the identity is unique across
+        // both snapshots (never guessing on hard links or ambiguous duplicates) and reliably
+        // confirmed changed at any surviving path.
+        var previousIdentityCounts: [FilesystemIdentity: Int] = [:]
+        previousIdentityCounts.reserveCapacity(previous.count)
+        for meta in previous.values {
+            if let identity = meta.filesystemIdentity {
+                previousIdentityCounts[identity, default: 0] += 1
+            }
+        }
+
+        var currentIdentityCounts: [FilesystemIdentity: Int] = [:]
+        currentIdentityCounts.reserveCapacity(current.count)
+        for meta in current.values {
+            if let identity = meta.filesystemIdentity {
+                currentIdentityCounts[identity, default: 0] += 1
+            }
+        }
+
+        var oldCandidatesByIdentity: [FilesystemIdentity: DocumentID] = [:]
+        for (oldID, prevMeta) in previous {
+            guard let oldIdentity = prevMeta.filesystemIdentity,
+                  previousIdentityCounts[oldIdentity] == 1,
+                  currentIdentityCounts[oldIdentity] == 1 else {
+                continue
+            }
+
+            let movedOut: Bool
+            if let currentAtSamePath = current[oldID] {
+                if let currentIdentity = currentAtSamePath.filesystemIdentity {
+                    movedOut = currentIdentity != oldIdentity
+                } else {
+                    movedOut = false
+                }
+            } else {
+                movedOut = true
+            }
+
+            if movedOut {
+                oldCandidatesByIdentity[oldIdentity] = oldID
+            }
+        }
+
+        if !oldCandidatesByIdentity.isEmpty {
+            for (newID, curMeta) in current {
+                guard let newIdentity = curMeta.filesystemIdentity,
+                      let oldID = oldCandidatesByIdentity[newIdentity],
+                      oldID != newID,
+                      oldID.format == newID.format else {
+                    continue
+                }
+
+                let movedIn: Bool
+                if let previousAtSamePath = previous[newID] {
+                    if let previousIdentity = previousAtSamePath.filesystemIdentity {
+                        movedIn = previousIdentity != newIdentity
+                    } else {
+                        movedIn = false
+                    }
+                } else {
+                    movedIn = true
+                }
+
+                guard movedIn else { continue }
+
+                renamed[oldID] = newID
+                renamedDestinations.insert(newID)
+                remainingDisappeared.remove(oldID)
+                remainingAppeared.remove(newID)
+
+                if let prev = previous[oldID] {
+                    if prev.revision != curMeta.revision {
+                        modifiedSet.insert(newID)
+                    }
+                    occupiedRevisions.insert(prev.revision)
+                }
+                occupiedRevisions.insert(curMeta.revision)
+            }
+        }
+
+        // 2. Classify surviving paths in `commonKeys` and collect revisions still in use.
+        var vacatedReusedAdded: [DocumentID] = []
         for id in commonKeys {
             guard let prev = previous[id], let cur = current[id] else { continue }
-            if prev.revision != cur.revision {
-                modifiedSet.insert(id)
-            }
-            if let prevIdentity = prev.filesystemIdentity {
-                commonIdentities.insert(prevIdentity)
-            }
-            if let curIdentity = cur.filesystemIdentity {
-                commonIdentities.insert(curIdentity)
-            }
             occupiedRevisions.insert(prev.revision)
             occupiedRevisions.insert(cur.revision)
-        }
 
-        // 2. Pass 1: Unambiguous filesystem-identity (st_dev + st_ino) rename matching.
-        // Handles in-place moves/renames even if the file's content was also edited in the same window.
-        var disappearedByIdentity: [FilesystemIdentity: [DocumentID]] = [:]
-        for oldID in remainingDisappeared {
-            if let identity = previous[oldID]?.filesystemIdentity {
-                disappearedByIdentity[identity, default: []].append(oldID)
-            }
-        }
-
-        var appearedByIdentity: [FilesystemIdentity: [DocumentID]] = [:]
-        for newID in remainingAppeared {
-            if let identity = current[newID]?.filesystemIdentity {
-                appearedByIdentity[identity, default: []].append(newID)
-            }
-        }
-
-        for (identity, oldIDs) in disappearedByIdentity {
-            guard oldIDs.count == 1,
-                  let newIDs = appearedByIdentity[identity],
-                  newIDs.count == 1,
-                  !commonIdentities.contains(identity) else {
+            if renamedDestinations.contains(id) {
                 continue
             }
-            let oldID = oldIDs[0]
-            let newID = newIDs[0]
-            guard oldID.format == newID.format else {
+            if renamed[id] != nil {
+                vacatedReusedAdded.append(id)
                 continue
             }
-            renamed[oldID] = newID
-            remainingDisappeared.remove(oldID)
-            remainingAppeared.remove(newID)
-
-            if let prev = previous[oldID], let cur = current[newID] {
-                if prev.revision != cur.revision {
-                    modifiedSet.insert(newID)
-                }
-                occupiedRevisions.insert(prev.revision)
-                occupiedRevisions.insert(cur.revision)
+            if prev.revision != cur.revision {
+                modifiedSet.insert(id)
             }
         }
 
@@ -220,9 +266,12 @@ public enum LibraryReconciler {
             remainingAppeared.remove(newID)
         }
 
+        var finalAdded = Array(remainingAppeared)
+        finalAdded.append(contentsOf: vacatedReusedAdded)
+
         return LibraryReconciliation(
             libraryID: libraryID,
-            added: Array(remainingAppeared),
+            added: finalAdded,
             modified: Array(modifiedSet),
             removed: Array(remainingDisappeared),
             renamed: renamed

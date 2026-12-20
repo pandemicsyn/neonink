@@ -192,7 +192,7 @@ public actor PrivateNoteStore {
     @discardableResult
     public func deleteNotes(for documentID: DocumentID) throws -> Int {
         try AnnotationValidation.validateDocumentID(documentID)
-        guard try storage.readDataIfExists() != nil else {
+        guard try storage.fileExists() else {
             return 0
         }
 
@@ -220,7 +220,7 @@ public actor PrivateNoteStore {
             throw AnnotationStoreError.invalidDocumentRename
         }
 
-        guard try storage.readDataIfExists() != nil else {
+        guard try storage.fileExists() else {
             return 0
         }
 
@@ -256,10 +256,35 @@ public actor PrivateNoteStore {
         }
     }
 
+    /// Atomically applies a batch of document deletions and within-library renames (including
+    /// swaps, chains, and overwritten destinations) under a single write lock and atomic write.
+    @discardableResult
+    public func applyReconciliation(
+        deletes: Set<DocumentID> = [],
+        renames: [DocumentID: DocumentID] = [:]
+    ) throws -> AnnotationReconciliationResult {
+        let plan = try ValidatedAnnotationReconciliation.validate(deletes: deletes, renames: renames)
+        guard !plan.isEmpty else {
+            return .empty
+        }
+        guard try storage.fileExists() else {
+            return .empty
+        }
+
+        return try storage.withWriteLock {
+            let notes = try loadNotes()
+            let (updatedNotes, result) = plan.apply(to: notes, documentID: \.documentID)
+            if result.didMutate {
+                try saveNotes(updatedNotes)
+            }
+            return result
+        }
+    }
+
     /// Removes all private notes belonging to `libraryID` without accessing any library folder.
     @discardableResult
     public func purgeLibrary(_ libraryID: UUID) throws -> Int {
-        guard try storage.readDataIfExists() != nil else {
+        guard try storage.fileExists() else {
             return 0
         }
 

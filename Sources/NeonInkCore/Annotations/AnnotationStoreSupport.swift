@@ -37,7 +37,7 @@ public enum AnnotationStoreError: Error, LocalizedError, Equatable, Sendable {
         case .invalidDocumentPath:
             return "The document path is invalid."
         case .invalidDocumentRename:
-            return "Documents can only be renamed within the same library."
+            return "Document renames must stay within the same library and use unique destinations."
         case .invalidAnchor:
             return "The passage anchor is invalid or exceeds size limits."
         case .emptyBody:
@@ -57,6 +57,23 @@ public enum AnnotationStoreError: Error, LocalizedError, Equatable, Sendable {
         case .persistenceFailed:
             return "Could not save annotations to disk."
         }
+    }
+}
+
+/// Summary of mutations applied by an atomic `applyReconciliation(deletes:renames:)` batch.
+public struct AnnotationReconciliationResult: Equatable, Sendable {
+    public let deletedCount: Int
+    public let renamedCount: Int
+
+    public var didMutate: Bool {
+        deletedCount > 0 || renamedCount > 0
+    }
+
+    public static let empty = AnnotationReconciliationResult(deletedCount: 0, renamedCount: 0)
+
+    public init(deletedCount: Int, renamedCount: Int) {
+        self.deletedCount = deletedCount
+        self.renamedCount = renamedCount
     }
 }
 
@@ -128,6 +145,83 @@ enum AnnotationValidation {
     }
 }
 
+// MARK: - Internal Batch Reconciliation
+
+struct ValidatedAnnotationReconciliation: Sendable {
+    let deletes: Set<DocumentID>
+    let renames: [DocumentID: DocumentID]
+    let renameDestinations: Set<DocumentID>
+
+    var isEmpty: Bool {
+        deletes.isEmpty && renames.isEmpty
+    }
+
+    static func validate(
+        deletes: Set<DocumentID>,
+        renames: [DocumentID: DocumentID]
+    ) throws -> ValidatedAnnotationReconciliation {
+        for documentID in deletes {
+            try AnnotationValidation.validateDocumentID(documentID)
+        }
+
+        var effectiveRenames: [DocumentID: DocumentID] = [:]
+        effectiveRenames.reserveCapacity(renames.count)
+        var seenDestinations = Set<DocumentID>()
+        seenDestinations.reserveCapacity(renames.count)
+
+        for (source, destination) in renames {
+            try AnnotationValidation.validateDocumentID(source)
+            try AnnotationValidation.validateDocumentID(destination)
+            guard source.libraryID == destination.libraryID else {
+                throw AnnotationStoreError.invalidDocumentRename
+            }
+            guard seenDestinations.insert(destination).inserted else {
+                throw AnnotationStoreError.invalidDocumentRename
+            }
+            if source != destination {
+                effectiveRenames[source] = destination
+            }
+        }
+
+        return ValidatedAnnotationReconciliation(
+            deletes: deletes,
+            renames: effectiveRenames,
+            renameDestinations: Set(effectiveRenames.values)
+        )
+    }
+
+    func apply<Record>(
+        to records: [Record],
+        documentID keyPath: WritableKeyPath<Record, DocumentID>
+    ) -> (records: [Record], result: AnnotationReconciliationResult) {
+        var updated: [Record] = []
+        updated.reserveCapacity(records.count)
+        var deletedCount = 0
+        var renamedCount = 0
+
+        for var record in records {
+            let currentID = record[keyPath: keyPath]
+            if let destination = renames[currentID] {
+                record[keyPath: keyPath] = destination
+                updated.append(record)
+                renamedCount += 1
+            } else if deletes.contains(currentID) || renameDestinations.contains(currentID) {
+                deletedCount += 1
+            } else {
+                updated.append(record)
+            }
+        }
+
+        return (
+            records: updated,
+            result: AnnotationReconciliationResult(
+                deletedCount: deletedCount,
+                renamedCount: renamedCount
+            )
+        )
+    }
+}
+
 // MARK: - Internal Atomic File Storage
 
 struct AnnotationFileStorage: Sendable {
@@ -156,6 +250,22 @@ struct AnnotationFileStorage: Sendable {
         self.lockFileURL = storeDirectory
             .appendingPathComponent(".lock", isDirectory: false)
             .standardizedFileURL
+    }
+
+    func fileExists() throws -> Bool {
+        try validateExistingDirectoriesIfPresent()
+
+        var st = stat()
+        if Darwin.lstat(fileURL.path, &st) != 0 {
+            if errno == ENOENT {
+                return false
+            }
+            throw AnnotationStoreError.persistenceFailed
+        }
+        guard (st.st_mode & S_IFMT) == S_IFREG else {
+            throw AnnotationStoreError.corruptedStorage
+        }
+        return true
     }
 
     func readDataIfExists() throws -> Data? {

@@ -328,4 +328,282 @@ final class LibraryReconciliationTests: XCTestCase {
         ])
         XCTAssertTrue(result.modified.isEmpty)
     }
+
+    func testReconciliationOverwriteMoveIntoExistingPath() {
+        let libID = UUID()
+
+        // 1. Pure overwrite: mv A.md B.md (B's old inode is gone; A's inode now lives at B).
+        let srcA = makeMetadata(libraryID: libID, path: "A.md", content: "alpha", identity: FilesystemIdentity(systemNumber: 3, fileNumber: 101))
+        let dstBPrev = makeMetadata(libraryID: libID, path: "B.md", content: "beta", identity: FilesystemIdentity(systemNumber: 3, fileNumber: 102))
+        let dstBCur = makeMetadata(libraryID: libID, path: "B.md", content: "alpha", identity: FilesystemIdentity(systemNumber: 3, fileNumber: 101))
+
+        // 2. Overwrite + simultaneous content edit: mv C.md D.md and edit D.md.
+        let srcC = makeMetadata(libraryID: libID, path: "C.md", content: "gamma-v1", identity: FilesystemIdentity(systemNumber: 3, fileNumber: 201))
+        let dstDPrev = makeMetadata(libraryID: libID, path: "D.md", content: "delta", identity: FilesystemIdentity(systemNumber: 3, fileNumber: 202))
+        let dstDCur = makeMetadata(libraryID: libID, path: "D.md", content: "gamma-v2", identity: FilesystemIdentity(systemNumber: 3, fileNumber: 201))
+
+        // 3. Same-content overwrite: mv E.md F.md when E and F already had identical content.
+        let srcE = makeMetadata(libraryID: libID, path: "E.md", content: "identical", identity: FilesystemIdentity(systemNumber: 3, fileNumber: 301))
+        let dstFPrev = makeMetadata(libraryID: libID, path: "F.md", content: "identical", identity: FilesystemIdentity(systemNumber: 3, fileNumber: 302))
+        let dstFCur = makeMetadata(libraryID: libID, path: "F.md", content: "identical", identity: FilesystemIdentity(systemNumber: 3, fileNumber: 301))
+
+        let result = LibraryReconciler.reconcile(
+            libraryID: libID,
+            previous: [
+                srcA.documentID: srcA,
+                dstBPrev.documentID: dstBPrev,
+                srcC.documentID: srcC,
+                dstDPrev.documentID: dstDPrev,
+                srcE.documentID: srcE,
+                dstFPrev.documentID: dstFPrev
+            ],
+            current: [
+                dstBCur.documentID: dstBCur,
+                dstDCur.documentID: dstDCur,
+                dstFCur.documentID: dstFCur
+            ]
+        )
+
+        XCTAssertEqual(result.renamed, [
+            srcA.documentID: dstBCur.documentID,
+            srcC.documentID: dstDCur.documentID,
+            srcE.documentID: dstFCur.documentID
+        ])
+        XCTAssertTrue(result.added.isEmpty)
+        XCTAssertTrue(result.removed.isEmpty)
+        XCTAssertEqual(result.modified, [dstDCur.documentID])
+        XCTAssertTrue(result.hasChanges)
+    }
+
+    func testReconciliationSwapsAndRotationCycles() {
+        let libID = UUID()
+
+        // 1. Pure swap A <-> B.
+        let aPrev = makeMetadata(libraryID: libID, path: "A.md", content: "doc A", identity: FilesystemIdentity(systemNumber: 4, fileNumber: 10))
+        let bPrev = makeMetadata(libraryID: libID, path: "B.md", content: "doc B", identity: FilesystemIdentity(systemNumber: 4, fileNumber: 20))
+        let aCur = makeMetadata(libraryID: libID, path: "A.md", content: "doc B", identity: FilesystemIdentity(systemNumber: 4, fileNumber: 20))
+        let bCur = makeMetadata(libraryID: libID, path: "B.md", content: "doc A", identity: FilesystemIdentity(systemNumber: 4, fileNumber: 10))
+
+        // 2. Swap C <-> D where C is also edited during the swap.
+        let cPrev = makeMetadata(libraryID: libID, path: "C.md", content: "doc C v1", identity: FilesystemIdentity(systemNumber: 4, fileNumber: 30))
+        let dPrev = makeMetadata(libraryID: libID, path: "D.md", content: "doc D", identity: FilesystemIdentity(systemNumber: 4, fileNumber: 40))
+        let cCur = makeMetadata(libraryID: libID, path: "C.md", content: "doc D", identity: FilesystemIdentity(systemNumber: 4, fileNumber: 40))
+        let dCur = makeMetadata(libraryID: libID, path: "D.md", content: "doc C v2", identity: FilesystemIdentity(systemNumber: 4, fileNumber: 30))
+
+        // 3. Three-file rotation cycle P -> Q -> R -> P.
+        let pPrev = makeMetadata(libraryID: libID, path: "P.md", content: "p", identity: FilesystemIdentity(systemNumber: 4, fileNumber: 50))
+        let qPrev = makeMetadata(libraryID: libID, path: "Q.md", content: "q", identity: FilesystemIdentity(systemNumber: 4, fileNumber: 60))
+        let rPrev = makeMetadata(libraryID: libID, path: "R.md", content: "r", identity: FilesystemIdentity(systemNumber: 4, fileNumber: 70))
+        let pCur = makeMetadata(libraryID: libID, path: "P.md", content: "r", identity: FilesystemIdentity(systemNumber: 4, fileNumber: 70))
+        let qCur = makeMetadata(libraryID: libID, path: "Q.md", content: "p", identity: FilesystemIdentity(systemNumber: 4, fileNumber: 50))
+        let rCur = makeMetadata(libraryID: libID, path: "R.md", content: "q", identity: FilesystemIdentity(systemNumber: 4, fileNumber: 60))
+
+        let result = LibraryReconciler.reconcile(
+            libraryID: libID,
+            previous: [
+                aPrev.documentID: aPrev,
+                bPrev.documentID: bPrev,
+                cPrev.documentID: cPrev,
+                dPrev.documentID: dPrev,
+                pPrev.documentID: pPrev,
+                qPrev.documentID: qPrev,
+                rPrev.documentID: rPrev
+            ],
+            current: [
+                aCur.documentID: aCur,
+                bCur.documentID: bCur,
+                cCur.documentID: cCur,
+                dCur.documentID: dCur,
+                pCur.documentID: pCur,
+                qCur.documentID: qCur,
+                rCur.documentID: rCur
+            ]
+        )
+
+        XCTAssertEqual(result.renamed, [
+            aPrev.documentID: bCur.documentID,
+            bPrev.documentID: aCur.documentID,
+            cPrev.documentID: dCur.documentID,
+            dPrev.documentID: cCur.documentID,
+            pPrev.documentID: qCur.documentID,
+            qPrev.documentID: rCur.documentID,
+            rPrev.documentID: pCur.documentID
+        ])
+        XCTAssertTrue(result.added.isEmpty)
+        XCTAssertTrue(result.removed.isEmpty)
+        XCTAssertEqual(result.modified, [dCur.documentID])
+    }
+
+    func testReconciliationRenameChains() {
+        let libID = UUID()
+
+        // 1. Open chain A -> B -> C (B is in commonKeys, A edited during A -> B).
+        let aPrev = makeMetadata(libraryID: libID, path: "A.md", content: "a-v1", identity: FilesystemIdentity(systemNumber: 5, fileNumber: 11))
+        let bPrev = makeMetadata(libraryID: libID, path: "B.md", content: "b-v1", identity: FilesystemIdentity(systemNumber: 5, fileNumber: 12))
+        let bCur = makeMetadata(libraryID: libID, path: "B.md", content: "a-v2", identity: FilesystemIdentity(systemNumber: 5, fileNumber: 11))
+        let cCur = makeMetadata(libraryID: libID, path: "C.md", content: "b-v1", identity: FilesystemIdentity(systemNumber: 5, fileNumber: 12))
+
+        // 2. Chain terminating in overwrite: X -> Y -> Z (Z previously existed with a different inode).
+        let xPrev = makeMetadata(libraryID: libID, path: "X.md", content: "x", identity: FilesystemIdentity(systemNumber: 5, fileNumber: 21))
+        let yPrev = makeMetadata(libraryID: libID, path: "Y.md", content: "y", identity: FilesystemIdentity(systemNumber: 5, fileNumber: 22))
+        let zPrev = makeMetadata(libraryID: libID, path: "Z.md", content: "z-old", identity: FilesystemIdentity(systemNumber: 5, fileNumber: 23))
+        let yCur = makeMetadata(libraryID: libID, path: "Y.md", content: "x", identity: FilesystemIdentity(systemNumber: 5, fileNumber: 21))
+        let zCur = makeMetadata(libraryID: libID, path: "Z.md", content: "y", identity: FilesystemIdentity(systemNumber: 5, fileNumber: 22))
+
+        let result = LibraryReconciler.reconcile(
+            libraryID: libID,
+            previous: [
+                aPrev.documentID: aPrev,
+                bPrev.documentID: bPrev,
+                xPrev.documentID: xPrev,
+                yPrev.documentID: yPrev,
+                zPrev.documentID: zPrev
+            ],
+            current: [
+                bCur.documentID: bCur,
+                cCur.documentID: cCur,
+                yCur.documentID: yCur,
+                zCur.documentID: zCur
+            ]
+        )
+
+        XCTAssertEqual(result.renamed, [
+            aPrev.documentID: bCur.documentID,
+            bPrev.documentID: cCur.documentID,
+            xPrev.documentID: yCur.documentID,
+            yPrev.documentID: zCur.documentID
+        ])
+        XCTAssertTrue(result.added.isEmpty)
+        XCTAssertTrue(result.removed.isEmpty)
+        XCTAssertEqual(result.modified, [bCur.documentID])
+    }
+
+    func testReconciliationVacatedPathReuseAndOrdinaryAtomicSaves() {
+        let libID = UUID()
+
+        // 1. Move Slot.md -> OldSlot.md (same inode, edited) AND create a brand-new file at Slot.md.
+        let slotPrev = makeMetadata(libraryID: libID, path: "Slot.md", content: "original v1", identity: FilesystemIdentity(systemNumber: 6, fileNumber: 101))
+        let movedSlotCur = makeMetadata(libraryID: libID, path: "OldSlot.md", content: "original v2", identity: FilesystemIdentity(systemNumber: 6, fileNumber: 101))
+        let brandNewSlotCur = makeMetadata(libraryID: libID, path: "Slot.md", content: "brand new doc", identity: FilesystemIdentity(systemNumber: 6, fileNumber: 201))
+
+        // 2. Ordinary external atomic save in place (new inode, new content) -> modified, NOT renamed.
+        let atomicPrev = makeMetadata(libraryID: libID, path: "Atomic.md", content: "v1", identity: FilesystemIdentity(systemNumber: 6, fileNumber: 102))
+        let atomicCur = makeMetadata(libraryID: libID, path: "Atomic.md", content: "v2", identity: FilesystemIdentity(systemNumber: 6, fileNumber: 202))
+
+        // 3. Same-content atomic save in place (new inode, same content) -> untouched, NOT modified or renamed.
+        let atomicSamePrev = makeMetadata(libraryID: libID, path: "AtomicSame.md", content: "unchanged", identity: FilesystemIdentity(systemNumber: 6, fileNumber: 103))
+        let atomicSameCur = makeMetadata(libraryID: libID, path: "AtomicSame.md", content: "unchanged", identity: FilesystemIdentity(systemNumber: 6, fileNumber: 203))
+
+        // 4. Unrelated deleted file whose content matches the atomically saved file -> must NOT become a rename.
+        let unrelatedDeleted = makeMetadata(libraryID: libID, path: "Gone.md", content: "v2", identity: FilesystemIdentity(systemNumber: 6, fileNumber: 104))
+
+        let result = LibraryReconciler.reconcile(
+            libraryID: libID,
+            previous: [
+                slotPrev.documentID: slotPrev,
+                atomicPrev.documentID: atomicPrev,
+                atomicSamePrev.documentID: atomicSamePrev,
+                unrelatedDeleted.documentID: unrelatedDeleted
+            ],
+            current: [
+                movedSlotCur.documentID: movedSlotCur,
+                brandNewSlotCur.documentID: brandNewSlotCur,
+                atomicCur.documentID: atomicCur,
+                atomicSameCur.documentID: atomicSameCur
+            ]
+        )
+
+        XCTAssertEqual(result.renamed, [slotPrev.documentID: movedSlotCur.documentID])
+        XCTAssertEqual(result.added, [brandNewSlotCur.documentID])
+        XCTAssertEqual(result.removed, [unrelatedDeleted.documentID])
+        XCTAssertEqual(Set(result.modified), [atomicCur.documentID, movedSlotCur.documentID])
+    }
+
+    func testReconciliationCommonPathAmbiguityHardLinksMissingIdentityAndCrossFormatGuards() {
+        let libID = UUID()
+
+        // 1. Hard-link overwrite: H1 and H2 share inode 50; H2 moves onto Target (inode 60) while H1 remains.
+        let h1 = makeMetadata(libraryID: libID, path: "H1.md", content: "shared-hl", identity: FilesystemIdentity(systemNumber: 8, fileNumber: 50))
+        let h2 = makeMetadata(libraryID: libID, path: "H2.md", content: "shared-hl", identity: FilesystemIdentity(systemNumber: 8, fileNumber: 50))
+        let hlTargetPrev = makeMetadata(libraryID: libID, path: "Target.md", content: "target-old", identity: FilesystemIdentity(systemNumber: 8, fileNumber: 60))
+        let hlTargetCur = makeMetadata(libraryID: libID, path: "Target.md", content: "shared-hl", identity: FilesystemIdentity(systemNumber: 8, fileNumber: 50))
+
+        // 2. Hard-link creation over existing path: ln -f LinkSrc.md LinkDst.md (both share inode 70 in current).
+        let linkSrc = makeMetadata(libraryID: libID, path: "LinkSrc.md", content: "link-src", identity: FilesystemIdentity(systemNumber: 8, fileNumber: 70))
+        let linkDstPrev = makeMetadata(libraryID: libID, path: "LinkDst.md", content: "link-dst-old", identity: FilesystemIdentity(systemNumber: 8, fileNumber: 71))
+        let linkDstCur = makeMetadata(libraryID: libID, path: "LinkDst.md", content: "link-src", identity: FilesystemIdentity(systemNumber: 8, fileNumber: 70))
+
+        // 3. Hard-link ambiguity where one link disappears and the other is atomically replaced while a new path takes the old inode.
+        let h3 = makeMetadata(libraryID: libID, path: "H3.md", content: "hl-pair", identity: FilesystemIdentity(systemNumber: 8, fileNumber: 80))
+        let h4Prev = makeMetadata(libraryID: libID, path: "H4.md", content: "hl-pair", identity: FilesystemIdentity(systemNumber: 8, fileNumber: 80))
+        let h4Cur = makeMetadata(libraryID: libID, path: "H4.md", content: "h4-replaced", identity: FilesystemIdentity(systemNumber: 8, fileNumber: 81))
+        let hNew = makeMetadata(libraryID: libID, path: "HNew.md", content: "hl-pair", identity: FilesystemIdentity(systemNumber: 8, fileNumber: 80))
+
+        // 4. Missing previous identity at destination path -> cannot confirm identity changed; must NOT rename.
+        let nilDstSrc = makeMetadata(libraryID: libID, path: "NilDstSrc.md", content: "nil-dst-src", identity: FilesystemIdentity(systemNumber: 8, fileNumber: 90))
+        let nilDstPrev = makeMetadata(libraryID: libID, path: "NilDst.md", content: "nil-dst-old", identity: nil)
+        let nilDstCur = makeMetadata(libraryID: libID, path: "NilDst.md", content: "nil-dst-src", identity: FilesystemIdentity(systemNumber: 8, fileNumber: 90))
+
+        // 5. Missing current identity at source path -> cannot confirm source moved out; must NOT rename.
+        let nilSrcPrev = makeMetadata(libraryID: libID, path: "NilSrc.md", content: "nil-src", identity: FilesystemIdentity(systemNumber: 8, fileNumber: 95))
+        let nilSrcCur = makeMetadata(libraryID: libID, path: "NilSrc.md", content: "nil-src-new", identity: nil)
+        let nilSrcAppeared = makeMetadata(libraryID: libID, path: "NilSrcCopy.md", content: "nil-src", identity: FilesystemIdentity(systemNumber: 8, fileNumber: 95))
+
+        // 6. Cross-format swap (.md <-> .html) -> must NOT rename across formats.
+        let mdPrev = makeMetadata(libraryID: libID, path: "Cross.md", content: "md-body", identity: FilesystemIdentity(systemNumber: 8, fileNumber: 110))
+        let htmlPrev = makeMetadata(libraryID: libID, path: "Cross.html", content: "<p>html</p>", identity: FilesystemIdentity(systemNumber: 8, fileNumber: 111))
+        let mdCur = makeMetadata(libraryID: libID, path: "Cross.md", content: "<p>html</p>", identity: FilesystemIdentity(systemNumber: 8, fileNumber: 111))
+        let htmlCur = makeMetadata(libraryID: libID, path: "Cross.html", content: "md-body", identity: FilesystemIdentity(systemNumber: 8, fileNumber: 110))
+
+        let result = LibraryReconciler.reconcile(
+            libraryID: libID,
+            previous: [
+                h1.documentID: h1,
+                h2.documentID: h2,
+                hlTargetPrev.documentID: hlTargetPrev,
+                linkSrc.documentID: linkSrc,
+                linkDstPrev.documentID: linkDstPrev,
+                h3.documentID: h3,
+                h4Prev.documentID: h4Prev,
+                nilDstSrc.documentID: nilDstSrc,
+                nilDstPrev.documentID: nilDstPrev,
+                nilSrcPrev.documentID: nilSrcPrev,
+                mdPrev.documentID: mdPrev,
+                htmlPrev.documentID: htmlPrev
+            ],
+            current: [
+                h1.documentID: h1,
+                hlTargetCur.documentID: hlTargetCur,
+                linkSrc.documentID: linkSrc,
+                linkDstCur.documentID: linkDstCur,
+                h4Cur.documentID: h4Cur,
+                hNew.documentID: hNew,
+                nilDstCur.documentID: nilDstCur,
+                nilSrcCur.documentID: nilSrcCur,
+                nilSrcAppeared.documentID: nilSrcAppeared,
+                mdCur.documentID: mdCur,
+                htmlCur.documentID: htmlCur
+            ]
+        )
+
+        XCTAssertTrue(result.renamed.isEmpty)
+        XCTAssertEqual(Set(result.removed), [
+            h2.documentID,
+            h3.documentID,
+            nilDstSrc.documentID
+        ])
+        XCTAssertEqual(Set(result.added), [
+            hNew.documentID,
+            nilSrcAppeared.documentID
+        ])
+        XCTAssertEqual(Set(result.modified), [
+            hlTargetCur.documentID,
+            linkDstCur.documentID,
+            h4Cur.documentID,
+            nilDstCur.documentID,
+            nilSrcCur.documentID,
+            mdCur.documentID,
+            htmlCur.documentID
+        ])
+    }
 }
