@@ -1,9 +1,10 @@
+import { appendFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { createCredentialBroker, githubActionsOidc } from "@beachside/credential-client";
 import { SandboxCleanupError } from "beachside";
 import { z } from "zod";
 import { cleanup, connect, draft, type Broker } from "./sandbox";
-import { reviewer, targetFor, UnknownPublication, type Target } from "./review";
+import { reviewer, reviewLimit, targetFor, UnknownPublication, type Target } from "./review";
 
 const runtime = z.object({
   BEACHSIDE_BROKER_URL: z
@@ -146,6 +147,11 @@ async function main() {
   const target = targetFor(await Bun.file(file).text(), env);
 
   if (!target) return { status: "ineligible" };
+  if (target.lines > reviewLimit) {
+    const reason = "Static review skipped because this PR exceeds 50,000 changed lines.";
+    if (env.GITHUB_STEP_SUMMARY) await appendFile(env.GITHUB_STEP_SUMMARY, reason + "\n");
+    return { status: "skipped", reason };
+  }
 
   if (!env.FREESTYLE_API_KEY?.trim()) {
     console.error("FREESTYLE_API_KEY is missing from this Actions job.");
