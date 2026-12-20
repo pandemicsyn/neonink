@@ -59,7 +59,7 @@ An agent edit during an unsaved human edit leaves both versions recoverable. Ope
 
 ## 5. Read rich documents
 
-- [ ] Integrate the async Mermaid prototype with adaptive sizing, zoom, source fallback and a persistent cache.
+- [x] Show Mermaid diagrams after the surrounding text, with adaptive sizing, zoom, source fallback and a persistent cache.
 - [x] Run JavaScript automatically in isolated HTML previews, including changed reports, using a Settings toggle on by default with no repeated trust prompts. Turning the setting off blocks it. Keep network, local asset, navigation and native bridge isolation intact and keep human approval separate.
 - [x] Generate STL thumbnails in the background and open a live Metal viewer with orbit and zoom.
 

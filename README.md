@@ -21,6 +21,7 @@ Choose **Add Library** and pick a folder. Add a personal notebook, an entire Git
 - **Find the right document.** Search the text of one library or all of them, use Quick Open for filenames or follow backlinks to related notes.
 - **Edit Markdown safely.** Use the native source editor with undo, Markdown shortcuts and a jump back to the rendered paragraph. Untouched source and line endings stay intact, unsaved edits remain recoverable and external changes open side by side so you can compare and merge them. HTML reports stay read-only.
 - **Explore interactive reports.** Use self-contained charts and filters in isolated HTML previews. JavaScript runs by default, including when a report changes. Turn it off in **Settings → Appearance → Run JavaScript in HTML Previews**.
+- **Read Mermaid diagrams in place.** Keep reading while a diagram loads, zoom in to trace a connection or switch to the original source.
 - **Annotate in context.** Keep private notes and highlights on Markdown passages and HTML report selections, stored outside your library folders.
 - **Catch up on changes.** Use **Recently Changed** to browse edits from any source across your libraries and compare changes since your last read. Your own edits stay out of your **Inbox**.
 - **Settle in for a long read.** Jump between headings, follow relative links, select text across paragraphs and return to your place in each library.

@@ -53,14 +53,35 @@ Open a standalone HTML report to use its charts and filters. JavaScript runs aut
 
 Reports stay read-only and network access stays blocked. You can select text, add private notes and share comments with either setting. Text inside a web component’s shadow tree can’t be annotated. Choose **Approve** in Review to approve the current revision.
 
+## Mermaid diagrams
+
+Add a fenced `mermaid` block to a Markdown note. The surrounding text appears first, so you can keep reading while the diagram loads.
+
+````markdown
+```mermaid
+flowchart LR
+    Draft --> Review
+    Review --> Revise
+    Revise --> Review
+    Review --> Approve
+```
+````
+
+Click the diagram or choose **Zoom** to pan, magnify or go full screen. **Fit** brings the whole diagram back into view. Choose **Source** to inspect the original text or **Copy** to reuse it. If a diagram can’t render, its source stays selectable and **Retry** runs the renderer again.
+
+Diagrams render locally with a bundled copy of Mermaid. The HTML preview JavaScript setting applies only to standalone reports. Neon Ink caches rendered images on your Mac, outside your library.
+
 ## Rich documents and embeds
 
-| Format | Proposed experience |
+| Format | In the source build |
 | --- | --- |
 | Markdown | Native reading and source editing, including tables, tasks and code |
 | HTML | [Interactive, isolated previews](#interactive-html-reports) for standalone reports |
-| Mermaid | Deferred, cached diagrams with zoom, fullscreen and source fallback |
+| Mermaid | [Inline diagrams with zoom and selectable source](#mermaid-diagrams) |
 | STL | [Local models with a thumbnail and a 3D viewer](#stl-models) |
+
+| Format | Ideas for future versions |
+| --- | --- |
 | SVG and images | Scalable illustrations, image galleries, zoom and metadata |
 | PDF | Native PDFKit viewer |
 | CSV and TSV | Sortable, filterable tables |
@@ -70,7 +91,7 @@ Reports stay read-only and network access stays blocked. You can select text, ad
 | GeoJSON | Interactive maps |
 | Excalidraw | Drawing previews |
 
-A design note could embed sibling assets using optional wiki-style syntax. Ordinary relative links should also work.
+Ordinary relative links open local STL models. A future version could also embed sibling assets with wiki-style syntax.
 
 ```markdown
 # Print iteration 3
@@ -131,6 +152,6 @@ neonink search "authentication migration"
 ## Priorities
 
 - **Core v1 workflow.** Reading, libraries, themes, full-text search, Quick Open, Markdown editing, HTML reports, Inbox, annotations, shared agent feedback over MCP, revision comparisons and human approval.
-- **Also in the v1 roadmap.** Backlinks and Mermaid diagrams.
+- **Also in the source build.** Backlinks, Mermaid diagrams and STL previews.
 - **Follow-up candidates.** Tabs, CLI, deep links, tags, smart collections, PDF, structured data and additional embeds.
 - **Longer term.** Knowledge graph, semantic search and iPhone and iPad clients.

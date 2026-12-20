@@ -42,13 +42,87 @@ public struct RenderedHeading: Identifiable, Equatable, Sendable {
     }
 }
 
+public struct RenderedMermaidDiagram: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let index: Int
+    public let range: NSRange
+    public let sourceRange: NSRange
+    public let attachmentRange: NSRange
+    public let source: String
+    public let estimatedHeight: CGFloat
+
+    public init(
+        id: String,
+        index: Int,
+        range: NSRange,
+        sourceRange: NSRange,
+        attachmentRange: NSRange,
+        source: String,
+        estimatedHeight: CGFloat
+    ) {
+        self.id = id
+        self.index = index
+        self.range = range
+        self.sourceRange = sourceRange
+        self.attachmentRange = attachmentRange
+        self.source = source
+        self.estimatedHeight = estimatedHeight
+    }
+
+    public static func estimateHeight(for source: String, contentWidth: CGFloat) -> CGFloat {
+        let width = max(240, contentWidth.isFinite ? contentWidth : 640)
+        let lines = source.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && !$0.hasPrefix("%%") }
+        guard !lines.isEmpty else { return 0 }
+        let header = lines.first?.lowercased() ?? ""
+        if header.hasPrefix("pie") { return min(max(220, ceil(width * 0.44)), 320) }
+        let horiz = header.hasPrefix("flowchart lr") || header.hasPrefix("flowchart rl")
+            || header.hasPrefix("graph lr") || header.hasPrefix("graph rl")
+        let perLine: CGFloat = horiz ? 12 : (header.hasPrefix("gantt") ? 22 : 18)
+        return min(max(180, ceil(180 + CGFloat(lines.count) * perLine)), horiz ? 360 : 460)
+    }
+}
+
+/// Transparent layout-reservation attachment for Mermaid blocks so the reader can
+/// reserve and adapt vertical height without mutating UTF-16 text offsets.
+public final class MermaidPlaceholderAttachment: NSTextAttachment {
+    public init(reservedSize: CGSize) {
+        super.init(data: nil, ofType: nil)
+        image = nil
+        if reservedSize.height > 0, reservedSize.height.isFinite {
+            let safeW = (reservedSize.width.isFinite && reservedSize.width > 0) ? reservedSize.width : 1
+            bounds = CGRect(x: 0, y: 0, width: max(1, safeW), height: reservedSize.height)
+        } else {
+            bounds = .zero
+        }
+    }
+
+    @available(*, unavailable)
+    public required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override public func image(forBounds _: CGRect, textContainer _: NSTextContainer?, characterIndex _: Int) -> NSImage? { nil }
+
+    override public func attachmentBounds(
+        for textContainer: NSTextContainer?,
+        proposedLineFragment _: CGRect,
+        glyphPosition _: CGPoint,
+        characterIndex _: Int
+    ) -> CGRect {
+        guard bounds.height > 0, bounds.height.isFinite else { return .zero }
+        let maxW = textContainer.map { max(1, $0.size.width - $0.lineFragmentPadding * 2) } ?? max(1, bounds.width)
+        return CGRect(x: 0, y: 0, width: min(max(1, bounds.width), maxW), height: bounds.height)
+    }
+}
+
 public struct RenderedMarkdownDocument: @unchecked Sendable {
     public static let empty = RenderedMarkdownDocument(
         attributedString: NSAttributedString(),
         blocks: [],
         headings: [],
         codeBlockRanges: [],
-        blockquoteRanges: []
+        blockquoteRanges: [],
+        mermaidDiagrams: []
     )
 
     public let attributedString: NSAttributedString
@@ -56,19 +130,22 @@ public struct RenderedMarkdownDocument: @unchecked Sendable {
     public let headings: [RenderedHeading]
     public let codeBlockRanges: [NSRange]
     public let blockquoteRanges: [NSRange]
+    public let mermaidDiagrams: [RenderedMermaidDiagram]
 
     public init(
         attributedString: NSAttributedString,
         blocks: [RenderedBlock],
         headings: [RenderedHeading],
         codeBlockRanges: [NSRange],
-        blockquoteRanges: [NSRange]
+        blockquoteRanges: [NSRange],
+        mermaidDiagrams: [RenderedMermaidDiagram] = []
     ) {
         self.attributedString = attributedString
         self.blocks = blocks
         self.headings = headings
         self.codeBlockRanges = codeBlockRanges
         self.blockquoteRanges = blockquoteRanges
+        self.mermaidDiagrams = mermaidDiagrams
     }
 
     public func heading(forSlug slug: String) -> RenderedHeading? {
@@ -463,6 +540,7 @@ public enum MarkdownDocumentRenderer {
         var headings: [RenderedHeading] = []
         var codeBlockRanges: [NSRange] = []
         var blockquoteRanges: [NSRange] = []
+        var mermaidDiagrams: [RenderedMermaidDiagram] = []
 
         blocks.reserveCapacity(rootLayout.children.count)
         headings.reserveCapacity(outline.count)
@@ -502,6 +580,7 @@ public enum MarkdownDocumentRenderer {
 
             var blockKind: RenderedBlock.Kind
             var matchedTopLevelOutline: OutlineHeading?
+            var mermaidMeta: (source: String, estimatedHeight: CGFloat, snippet: String)?
 
             if let header = node as? HeaderNode {
                 let resolvedOutline = matchOutlineHeading(
@@ -522,22 +601,28 @@ public enum MarkdownDocumentRenderer {
                     title: resolvedOutline.title,
                     headingPath: resolvedOutline.headingPath
                 )
-            } else if let codeBlock = node as? CodeBlockNode {
-                styleCodeBlock(
-                    blockAttr,
-                    language: codeBlock.language,
-                    mkTheme: mkTheme,
-                    snapshot: snapshot
-                )
-                blockKind = .codeBlock(language: codeBlock.language)
-            } else if let diagram = node as? DiagramNode {
-                styleCodeBlock(
-                    blockAttr,
-                    language: diagram.language.rawValue,
-                    mkTheme: mkTheme,
-                    snapshot: snapshot
-                )
-                blockKind = .codeBlock(language: diagram.language.rawValue)
+            } else if node is CodeBlockNode || node is DiagramNode {
+                // DocumentLoader keeps fenced code as CodeBlockNode. Also support
+                // parsed documents supplied with MarkdownKit's diagram plugin.
+                let code = node as? CodeBlockNode
+                let diagram = node as? DiagramNode
+                let language = code?.language ?? diagram?.language.rawValue
+                styleCodeBlock(blockAttr, language: language, mkTheme: mkTheme, snapshot: snapshot)
+                blockKind = .codeBlock(language: language)
+                if language?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "mermaid",
+                   let source = code?.code ?? diagram?.source,
+                   !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    let snippet = blockAttr.string
+                    let estimatedHeight = RenderedMermaidDiagram.estimateHeight(for: source, contentWidth: effectiveWidth)
+                    appendMermaidPlaceholderSpacer(
+                        to: blockAttr,
+                        estimatedTotalHeight: estimatedHeight,
+                        contentWidth: effectiveWidth,
+                        mkTheme: mkTheme,
+                        snapshot: snapshot
+                    )
+                    mermaidMeta = (source, estimatedHeight, snippet)
+                }
             } else if isTable {
                 // Preserve NSTextTableBlock paragraph styles intact.
                 blockKind = .table
@@ -592,13 +677,28 @@ public enum MarkdownDocumentRenderer {
                 }
             }
 
+            if let mermaid = mermaidMeta {
+                let index = mermaidDiagrams.count
+                mermaidDiagrams.append(
+                    RenderedMermaidDiagram(
+                        id: "mermaid-\(index)",
+                        index: index,
+                        range: blockRange,
+                        sourceRange: NSRange(location: blockStart, length: max(0, blockRange.length - 2)),
+                        attachmentRange: NSRange(location: NSMaxRange(blockRange) - 1, length: 1),
+                        source: mermaid.source,
+                        estimatedHeight: mermaid.estimatedHeight
+                    )
+                )
+            }
+
             if node is CodeBlockNode || node is DiagramNode {
                 codeBlockRanges.append(blockRange)
             } else if node is BlockQuoteNode {
                 blockquoteRanges.append(blockRange)
             }
 
-            let snippet = makePlainTextSnippet(from: blockAttr.string)
+            let snippet = makePlainTextSnippet(from: mermaidMeta?.snippet ?? blockAttr.string)
             blocks.append(
                 RenderedBlock(
                     index: blocks.count,
@@ -622,7 +722,8 @@ public enum MarkdownDocumentRenderer {
             blocks: blocks,
             headings: headings,
             codeBlockRanges: codeBlockRanges,
-            blockquoteRanges: blockquoteRanges
+            blockquoteRanges: blockquoteRanges,
+            mermaidDiagrams: mermaidDiagrams
         )
     }
 
@@ -811,6 +912,41 @@ public enum MarkdownDocumentRenderer {
             attr.addAttribute(.paragraphStyle, value: style, range: paraRange)
             cursor = NSMaxRange(paraRange)
         }
+    }
+
+    private static func appendMermaidPlaceholderSpacer(
+        to attr: NSMutableAttributedString,
+        estimatedTotalHeight: CGFloat,
+        contentWidth: CGFloat,
+        mkTheme: MarkdownKit.Theme,
+        snapshot: ResolvedThemeSnapshot
+    ) {
+        let codeFont = mkTheme.typography.codeBlock.font
+        var trailingNewlineAttrs: [NSAttributedString.Key: Any] = [.font: codeFont]
+        if attr.length > 0 {
+            let lastRange = (attr.string as NSString).paragraphRange(for: NSRange(location: attr.length - 1, length: 0))
+            if let mutable = (attr.attribute(.paragraphStyle, at: lastRange.location, effectiveRange: nil) as? NSParagraphStyle)?
+                .mutableCopy() as? NSMutableParagraphStyle {
+                mutable.paragraphSpacing = 0
+                attr.addAttribute(.paragraphStyle, value: mutable, range: lastRange)
+                trailingNewlineAttrs[.paragraphStyle] = mutable
+            }
+        }
+        let lines = max(1, attr.string.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).count)
+        let lineH = max(14, ceil((codeFont.ascender - codeFont.descender + codeFont.leading) * max(1.25, CGFloat(snapshot.typography.lineSpacingMultiple) * 0.9)))
+        let spacerStyle = NSMutableParagraphStyle()
+        spacerStyle.paragraphSpacing = CGFloat(snapshot.typography.fontSize) * 0.72
+        let tinyFont = NSFont.systemFont(ofSize: 0.1)
+        let spacerH = estimatedTotalHeight > 0 ? max(0, ceil(estimatedTotalHeight - (CGFloat(lines) * lineH + 12))) : 0
+        // TextKit 1 measures the line fragment independently of an image-less
+        // attachment's bounds. Keep the space in the attachment paragraph only.
+        spacerStyle.minimumLineHeight = spacerH
+        let reservedSize = spacerH > 0 ? CGSize(width: max(120, contentWidth), height: spacerH) : .zero
+        let spacer = NSMutableAttributedString(string: "\n", attributes: trailingNewlineAttrs)
+        let run = NSMutableAttributedString(attachment: MermaidPlaceholderAttachment(reservedSize: reservedSize))
+        run.addAttributes([.paragraphStyle: spacerStyle, .font: tinyFont], range: NSRange(location: 0, length: run.length))
+        spacer.append(run)
+        attr.append(spacer)
     }
 
     private static func styleBlockQuote(

@@ -1,0 +1,540 @@
+import AppKit
+import CoreGraphics
+@testable import NeonInk
+import NeonInkCore
+import XCTest
+
+@MainActor
+final class MermaidReaderIntegrationTests: XCTestCase {
+    private actor FakeRenderer: MermaidSnapshotRendering {
+        nonisolated let rendererVersion = "test-mermaid-v1"
+
+        struct Request: Sendable {
+            let id: UUID
+            let source: String
+            let theme: MermaidThemeStyle
+            let targetWidth: CGFloat
+            let scale: CGFloat
+        }
+
+        private var immediateResult: Result<MermaidSnapshot, MermaidFailureReason>?
+        private var honorCancellation: Bool
+        private(set) var requests: [Request] = []
+        private(set) var maxConcurrency = 0
+        private var active = 0
+        private var pending: [UUID: CheckedContinuation<Result<MermaidSnapshot, MermaidFailureReason>, Never>] = [:]
+
+        init(
+            immediate: Result<MermaidSnapshot, MermaidFailureReason>? = nil,
+            honorCancellation: Bool = true
+        ) {
+            self.immediateResult = immediate
+            self.honorCancellation = honorCancellation
+        }
+
+        func setImmediate(_ result: Result<MermaidSnapshot, MermaidFailureReason>?) {
+            immediateResult = result
+        }
+
+        func complete(_ id: UUID, with result: Result<MermaidSnapshot, MermaidFailureReason>) {
+            pending.removeValue(forKey: id)?.resume(returning: result)
+        }
+
+        private func cancel(_ id: UUID) {
+            guard honorCancellation else { return }
+            pending.removeValue(forKey: id)?.resume(returning: .failure(.renderFailed("Cancelled")))
+        }
+
+        func render(
+            source: String,
+            theme: MermaidThemeStyle,
+            targetWidth: CGFloat,
+            scale: CGFloat
+        ) async -> Result<MermaidSnapshot, MermaidFailureReason> {
+            let id = UUID()
+            requests.append(Request(id: id, source: source, theme: theme, targetWidth: targetWidth, scale: scale))
+            active += 1
+            maxConcurrency = max(maxConcurrency, active)
+            defer { active -= 1 }
+            if let immediateResult { return immediateResult }
+            return await withTaskCancellationHandler {
+                await withCheckedContinuation { cont in
+                    if honorCancellation && Task.isCancelled {
+                        cont.resume(returning: .failure(.renderFailed("Cancelled")))
+                    } else {
+                        pending[id] = cont
+                    }
+                }
+            } onCancel: {
+                Task { await self.cancel(id) }
+            }
+        }
+    }
+
+    private func makeService(renderer: FakeRenderer) -> MermaidSnapshotService {
+        MermaidSnapshotService(
+            renderer: renderer,
+            configuration: MermaidSnapshotConfiguration(maxDiskEntries: 0, maxDiskBytes: 0)
+        )
+    }
+
+    private func renderMarkdown(
+        _ md: String,
+        in root: URL,
+        theme: ResolvedThemeSnapshot,
+        width: CGFloat = 680
+    ) async throws -> (LoadedDocument, RenderedMarkdownDocument) {
+        try Data(md.utf8).write(to: root.appendingPathComponent("note.md"), options: .atomic)
+        let lib = LibraryRecord(displayName: "MermaidLib", rootPath: root.path)
+        let loaded = try DocumentLoader.load(documentID: DocumentID(libraryID: lib.id, relativePath: "note.md"), in: lib)
+        let parsed = try XCTUnwrap(loaded.parsedDocument)
+        let rendered = await MarkdownDocumentRenderer.render(document: parsed, outline: loaded.outline, snapshot: theme, contentWidth: width)
+        return (loaded, rendered)
+    }
+
+    private func makeView(
+        loaded: LoadedDocument,
+        rendered: RenderedMarkdownDocument?,
+        isSourceMode: Bool = false,
+        theme: ResolvedThemeSnapshot = AppearancePreferences.default.snapshot(for: .light),
+        findMatches: [NSRange] = [],
+        findRevision: Int = 0,
+        passage: PassageSelectionController? = nil,
+        service: MermaidSnapshotService
+    ) -> SelectableReaderView {
+        SelectableReaderView(
+            documentID: loaded.id,
+            documentURL: loaded.fileURL,
+            renderedDocument: rendered,
+            sourceText: loaded.sourceText,
+            sourceRevision: loaded.contentRevision,
+            documentFormat: loaded.format,
+            isSourceMode: isSourceMode,
+            themeSnapshot: theme,
+            findMatches: findMatches,
+            activeFindMatchIndex: 0,
+            findRevision: findRevision,
+            scrollTarget: nil,
+            scrollRequestRevision: 0,
+            passageSelectionController: passage,
+            mermaidSnapshotService: service,
+            onContentWidthChange: { _ in },
+            onReadingPositionChange: { _, _ in },
+            onLinkTap: { _ in }
+        )
+    }
+
+    private func openReader(
+        markdown: String,
+        theme: ResolvedThemeSnapshot = AppearancePreferences.default.snapshot(for: .light),
+        width: CGFloat = 680,
+        frame: NSRect = NSRect(x: 0, y: 0, width: 760, height: 480),
+        passage: PassageSelectionController? = nil,
+        service: MermaidSnapshotService
+    ) async throws -> (URL, LoadedDocument, RenderedMarkdownDocument, SelectableReaderView.Coordinator, NSScrollView) {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("MermaidTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        let (loaded, rendered) = try await renderMarkdown(markdown, in: root, theme: theme, width: width)
+        let view = makeView(loaded: loaded, rendered: rendered, theme: theme, passage: passage, service: service)
+        let coordinator = view.makeCoordinator()
+        let scrollView = coordinator.makeScrollView()
+        scrollView.frame = frame
+        coordinator.applyViewUpdate(view)
+        return (root, loaded, rendered, coordinator, scrollView)
+    }
+
+    private func makeSnapshot(width: Int, height: Int, scale: CGFloat = 2.0) throws -> MermaidSnapshot {
+        let pxW = max(1, Int((CGFloat(width) * scale).rounded()))
+        let pxH = max(1, Int((CGFloat(height) * scale).rounded()))
+        var bytes = [UInt8](repeating: 220, count: pxW * pxH * 4)
+        let ctx = try XCTUnwrap(CGContext(
+            data: &bytes,
+            width: pxW,
+            height: pxH,
+            bitsPerComponent: 8,
+            bytesPerRow: pxW * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        let cgImage = try XCTUnwrap(ctx.makeImage())
+        return try XCTUnwrap(MermaidSnapshot(cgImage: cgImage, intrinsicSize: CGSize(width: width, height: height), scale: scale))
+    }
+
+    private func makeKeyEvent(keyCode: UInt16, characters: String, modifiers: NSEvent.ModifierFlags = []) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: modifiers,
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            characters: characters,
+            charactersIgnoringModifiers: characters,
+            isARepeat: false,
+            keyCode: keyCode
+        ))
+    }
+
+    private func waitUntil(_ condition: @MainActor () async -> Bool) async -> Bool {
+        let deadline = Date().addingTimeInterval(3.0)
+        while Date() < deadline {
+            if await condition() { return true }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        return await condition()
+    }
+
+    func testOrdinaryDocumentHasZeroMermaidOverhead() async throws {
+        let renderer = FakeRenderer()
+        let service = makeService(renderer: renderer)
+        let (_, _, rendered, coordinator, scrollView) = try await openReader(
+            markdown: "# Plain\n\nProse.\n\n```swift\nlet x = 1\n```\n",
+            service: service
+        )
+        defer { SelectableReaderView.dismantleNSView(scrollView, coordinator: coordinator) }
+        XCTAssertTrue(rendered.mermaidDiagrams.isEmpty)
+        XCTAssertNil(coordinator.mermaidController)
+        await Task.yield()
+        let requests = await renderer.requests
+        XCTAssertTrue(requests.isEmpty)
+    }
+
+    func testProseFirstStableOffsetsSelectionFindAndSourceToggle() async throws {
+        let md = "# Architecture\n\nLeading prose.\n\n```mermaid\nflowchart LR\n    A --> B\n```\n\nTrailing searchable anchor token.\n"
+        let theme = AppearancePreferences.default.snapshot(for: .light)
+        let renderer = FakeRenderer()
+        let service = makeService(renderer: renderer)
+        let passage = PassageSelectionController()
+        let (_, loaded, rendered, coordinator, scrollView) = try await openReader(
+            markdown: md, theme: theme, passage: passage, service: service
+        )
+        defer { SelectableReaderView.dismantleNSView(scrollView, coordinator: coordinator) }
+
+        let textView = try XCTUnwrap(coordinator.textView)
+        let initialText = textView.string
+        let anchorRange = (initialText as NSString).range(of: "searchable anchor token")
+        XCTAssertNotEqual(anchorRange.location, NSNotFound)
+        XCTAssertTrue(initialText.contains("flowchart LR"))
+        let immediateCount = await renderer.requests.count
+        XCTAssertEqual(immediateCount, 0)
+
+        coordinator.applyViewUpdate(makeView(
+            loaded: loaded, rendered: rendered, theme: theme, findMatches: [anchorRange], findRevision: 1, passage: passage, service: service
+        ))
+        textView.setSelectedRange(anchorRange)
+        if case .failure(let err) = await passage.setHighlights([PassageHighlight(id: "h1", utf16Range: anchorRange, role: .privateNote, isEmphasized: true)]) {
+            XCTFail("\(err)")
+        }
+
+        let started = await waitUntil { await renderer.requests.count == 1 }
+        XCTAssertTrue(started)
+        let firstReq = await renderer.requests.first
+        let req = try XCTUnwrap(firstReq)
+        XCTAssertEqual(req.theme, MermaidThemeStyle(snapshot: theme))
+        XCTAssertGreaterThanOrEqual(req.targetWidth, MermaidReaderController.minRequestWidth)
+        XCTAssertLessThanOrEqual(req.targetWidth, MermaidReaderController.maxRequestWidth)
+        XCTAssertGreaterThanOrEqual(req.scale, MermaidReaderController.minRequestScale)
+        XCTAssertLessThanOrEqual(req.scale, MermaidReaderController.maxRequestScale)
+
+        await renderer.complete(req.id, with: .success(try makeSnapshot(width: 400, height: 210)))
+
+        let controller = try XCTUnwrap(coordinator.mermaidController)
+        let renderedOK = await waitUntil { controller.slot(for: "mermaid-0")?.isShowingDiagram == true }
+        XCTAssertTrue(renderedOK)
+        XCTAssertEqual(textView.string, initialText)
+        XCTAssertEqual((textView.string as NSString).range(of: "searchable anchor token"), anchorRange)
+        XCTAssertEqual(textView.selectedRange(), anchorRange)
+
+        controller.toggleSourceVisibility(for: "mermaid-0")
+        XCTAssertEqual(controller.slot(for: "mermaid-0")?.isShowingDiagram, false)
+        XCTAssertEqual(textView.string, initialText)
+        let diagram = try XCTUnwrap(rendered.mermaidDiagrams.first)
+        let attachment = textView.textStorage?.attribute(.attachment, at: diagram.attachmentRange.location, effectiveRange: nil) as? MermaidPlaceholderAttachment
+        XCTAssertEqual(attachment?.bounds, .zero)
+    }
+
+    func testEmptyAndInvalidFallbackWithoutExtraBlankSpaceAndRetry() async throws {
+        let renderer = FakeRenderer(immediate: .failure(.renderFailed("Syntax error")))
+        let service = makeService(renderer: renderer)
+        let md = "# Fallback\n\n```mermaid\n   \n```\n\n```mermaid\ngraph TD\n    A -- broken -->\n```\n"
+        let (_, _, rendered, coordinator, scrollView) = try await openReader(markdown: md, service: service)
+        defer { SelectableReaderView.dismantleNSView(scrollView, coordinator: coordinator) }
+
+        // Empty mermaid block stays a compact code block with no placeholder spacer.
+        XCTAssertEqual(rendered.mermaidDiagrams.count, 1)
+        let diagram = try XCTUnwrap(rendered.mermaidDiagrams.first)
+        XCTAssertTrue(diagram.source.contains("A -- broken -->"))
+        let original = try XCTUnwrap(rendered.attributedString.attribute(
+            .attachment, at: diagram.attachmentRange.location, effectiveRange: nil
+        ) as? MermaidPlaceholderAttachment)
+        let reservedBounds = original.bounds
+        XCTAssertGreaterThan(reservedBounds.height, 0)
+
+        let controller = try XCTUnwrap(coordinator.mermaidController)
+        let didFail = await waitUntil { controller.slot(for: "mermaid-0")?.state.isFailed == true }
+        XCTAssertTrue(didFail)
+        XCTAssertEqual(controller.slot(for: "mermaid-0")?.isShowingDiagram, false)
+
+        let textView = try XCTUnwrap(coordinator.textView)
+        XCTAssertTrue(textView.string.contains("A -- broken -->"))
+        let attachment = textView.textStorage?.attribute(
+            .attachment, at: diagram.attachmentRange.location, effectiveRange: nil
+        ) as? MermaidPlaceholderAttachment
+        XCTAssertEqual(attachment?.bounds, .zero)
+        XCTAssertFalse(original === attachment)
+        XCTAssertEqual(original.bounds, reservedBounds)
+
+        await renderer.setImmediate(.success(try makeSnapshot(width: 320, height: 180)))
+        controller.retryDiagram(for: "mermaid-0")
+        let recovered = await waitUntil { controller.slot(for: "mermaid-0")?.isShowingDiagram == true }
+        XCTAssertTrue(recovered)
+        let updated = textView.textStorage?.attribute(
+            .attachment, at: diagram.attachmentRange.location, effectiveRange: nil
+        ) as? MermaidPlaceholderAttachment
+        XCTAssertGreaterThan(updated?.bounds.height ?? 0, 0)
+        XCTAssertEqual(original.bounds, reservedBounds)
+    }
+
+    func testOffscreenFailureStaysCollapsedAfterSameDocumentReflow() async throws {
+        let source = "```mermaid\ngraph LR\n A -- broken -->\n```\n\n" + String(repeating: "Surrounding prose.\n\n", count: 140)
+        let renderer = FakeRenderer(immediate: .failure(.renderFailed("Syntax error")))
+        let service = makeService(renderer: renderer)
+        let theme = AppearancePreferences.default.snapshot(for: .light)
+        let (root, loaded, _, coordinator, scrollView) = try await openReader(markdown: source, service: service)
+        defer { SelectableReaderView.dismantleNSView(scrollView, coordinator: coordinator) }
+        let controller = try XCTUnwrap(coordinator.mermaidController)
+        let textView = try XCTUnwrap(coordinator.textView)
+        let failed = await waitUntil { controller.slots.first?.state.isFailed == true }
+        XCTAssertTrue(failed)
+        let container = try XCTUnwrap(textView.textContainer)
+        coordinator.layoutManager?.ensureLayout(for: container)
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: textView.bounds.height / 2))
+        controller.handleViewportChanged()
+        XCTAssertNil(controller.slots.first?.overlayView)
+
+        let (_, fresh) = try await renderMarkdown(source, in: root, theme: theme)
+        coordinator.applyViewUpdate(makeView(loaded: loaded, rendered: fresh, service: service))
+        XCTAssertNil(controller.slots.first?.overlayView)
+        scrollView.contentView.scroll(to: .zero)
+        controller.handleViewportChanged()
+        XCTAssertNotNil(controller.slots.first?.overlayView)
+        let index = try XCTUnwrap(fresh.mermaidDiagrams.first).attachmentRange.location
+        let attachment = textView.textStorage?.attribute(.attachment, at: index, effectiveRange: nil) as? MermaidPlaceholderAttachment
+        XCTAssertEqual(attachment?.bounds, .zero)
+        let calls = await renderer.requests
+        XCTAssertEqual(calls.count, 1)
+    }
+
+    func testLargeDocumentJumpIntoLowerHalfOfLongDiagramMountsIt() async throws {
+        let prose = String(repeating: "An ordinary paragraph of introductory text. ", count: 3_100)
+        let lines = String(repeating: "    %% Description of a node in the graph.\n", count: 220)
+        let source = prose + "\n\n```mermaid\ngraph TD\n" + lines + "    A --> B\n```\n\n" + prose
+        let renderer = FakeRenderer()
+        let service = makeService(renderer: renderer)
+        let (_, _, rendered, coordinator, scrollView) = try await openReader(markdown: source, service: service)
+        defer { SelectableReaderView.dismantleNSView(scrollView, coordinator: coordinator) }
+        let controller = try XCTUnwrap(coordinator.mermaidController)
+        let textView = try XCTUnwrap(coordinator.textView)
+        let manager = try XCTUnwrap(coordinator.layoutManager)
+        XCTAssertTrue(manager.allowsNonContiguousLayout)
+        let diagram = try XCTUnwrap(rendered.mermaidDiagrams.first)
+        XCTAssertGreaterThan(diagram.range.location, 131_072)
+        let target = NSRange(location: NSMaxRange(diagram.sourceRange) - 100, length: 10)
+        textView.scrollRangeToVisible(target)
+        controller.handleViewportChanged()
+        XCTAssertNotNil(controller.slots.first?.overlayView)
+        let started = await waitUntil { await renderer.requests.count == 1 }
+        XCTAssertTrue(started)
+    }
+
+    func testVisibleFirstPrioritizationBoundedResourcesAndMemoryCacheHit() async throws {
+        let filler = Array(repeating: "Filler prose separating diagrams vertically.", count: 16).joined(separator: "\n\n")
+        let md = (0..<18).map { "## S\($0)\n\n```mermaid\nflowchart LR\n    N\($0)A --> N\($0)B\n```\n\n\(filler)" }.joined(separator: "\n\n")
+        let light = AppearancePreferences.default.snapshot(for: .light)
+        let dark = AppearancePreferences.default.snapshot(for: .dark)
+        let renderer = FakeRenderer()
+        let service = makeService(renderer: renderer)
+        let (root, loaded, rendered, coordinator, scrollView) = try await openReader(
+            markdown: md, theme: light, frame: NSRect(x: 0, y: 0, width: 760, height: 340), service: service
+        )
+        defer { SelectableReaderView.dismantleNSView(scrollView, coordinator: coordinator) }
+
+        XCTAssertEqual(rendered.mermaidDiagrams.count, 18)
+        let controller = try XCTUnwrap(coordinator.mermaidController)
+        XCTAssertLessThanOrEqual(controller.slots.filter { $0.overlayView != nil }.count, MermaidReaderController.maxMountedOverlays)
+
+        let started = await waitUntil { await renderer.requests.count >= 1 }
+        XCTAssertTrue(started)
+        try? await Task.sleep(nanoseconds: 30_000_000)
+
+        let requests = await renderer.requests
+        let maxConc = await renderer.maxConcurrency
+        XCTAssertLessThanOrEqual(maxConc, MermaidReaderController.maxConcurrentRenders)
+        XCTAssertTrue(requests.first?.source.contains("N0A") == true)
+        XCTAssertFalse(requests.contains { $0.source.contains("N17A") })
+
+        let firstReq = try XCTUnwrap(requests.first)
+        await renderer.complete(firstReq.id, with: .success(try makeSnapshot(width: 360, height: 180)))
+        let firstDone = await waitUntil { controller.slot(for: "mermaid-0")?.isShowingDiagram == true }
+        XCTAssertTrue(firstDone)
+
+        // A distant card must not pin its image after the shared cache evicts it.
+        let textView = try XCTUnwrap(coordinator.textView)
+        let manager = try XCTUnwrap(coordinator.layoutManager)
+        manager.ensureLayout(for: try XCTUnwrap(textView.textContainer))
+        let originalOrigin = scrollView.contentView.bounds.origin
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: textView.bounds.height / 2))
+        controller.handleViewportChanged()
+        XCTAssertNil(controller.slot(for: "mermaid-0")?.state.renderedImage)
+        XCTAssertEqual(controller.slot(for: "mermaid-0")?.lastRenderedSize, CGSize(width: 360, height: 180))
+        scrollView.contentView.scroll(to: originalOrigin)
+        controller.handleViewportChanged()
+        XCTAssertTrue(controller.slot(for: "mermaid-0")?.isShowingDiagram == true)
+
+        // Switching Light -> Dark -> Light reuses the memory cache synchronously for diagram 0 without re-rendering it.
+        let (_, renderedDark) = try await renderMarkdown(md, in: root, theme: dark, width: 680)
+        coordinator.applyViewUpdate(makeView(loaded: loaded, rendered: renderedDark, theme: dark, service: service))
+        let countBeforeReturn = await renderer.requests.filter { $0.source.contains("N0A") && $0.theme == MermaidThemeStyle(snapshot: light) }.count
+        XCTAssertEqual(countBeforeReturn, 1)
+
+        let (_, renderedLightAgain) = try await renderMarkdown(md, in: root, theme: light, width: 680)
+        coordinator.applyViewUpdate(makeView(loaded: loaded, rendered: renderedLightAgain, theme: light, service: service))
+        let cachedBack = await waitUntil { controller.slot(for: "mermaid-0")?.isShowingDiagram == true }
+        XCTAssertTrue(cachedBack)
+        let lightCountAfterReturn = await renderer.requests.filter { $0.source.contains("N0A") && $0.theme == MermaidThemeStyle(snapshot: light) }.count
+        XCTAssertEqual(lightCountAfterReturn, 1)
+    }
+
+    func testReflowPreservesOverlayIdentityPreciseThemeWidthLimitsAndRejectsStaleResults() async throws {
+        // Width and scale clamping stays within MermaidSnapshotService limits.
+        let tiny = MermaidReaderController.clampedRequestMetrics(rawWidth: 40, rawScale: 0.25)
+        XCTAssertEqual(tiny.width, 120)
+        XCTAssertEqual(tiny.scalePercent, 100)
+        let huge = MermaidReaderController.clampedRequestMetrics(rawWidth: 10_000, rawScale: 2.0)
+        XCTAssertEqual(huge.width, 2_048)
+        XCTAssertEqual(huge.scalePercent, 200)
+        let invalid = MermaidReaderController.clampedRequestMetrics(rawWidth: .nan, rawScale: .infinity)
+        XCTAssertGreaterThanOrEqual(invalid.width, 120)
+        XCTAssertLessThanOrEqual(invalid.width, 4_096)
+        XCTAssertEqual(invalid.scalePercent, 200)
+
+        let md = "# Reflow\n\n```mermaid\nsequenceDiagram\n    Reader->>Cache: Lookup\n```\n"
+        let light = AppearancePreferences.default.snapshot(for: .light)
+        let dark = AppearancePreferences.default.snapshot(for: .dark)
+        let renderer = FakeRenderer(honorCancellation: false)
+        let service = makeService(renderer: renderer)
+        let (root, loaded, _, coordinator, scrollView) = try await openReader(
+            markdown: md, theme: light, width: 680, service: service
+        )
+        defer { SelectableReaderView.dismantleNSView(scrollView, coordinator: coordinator) }
+
+        let controller = try XCTUnwrap(coordinator.mermaidController)
+        let overlayID = ObjectIdentifier(try XCTUnwrap(controller.slot(for: "mermaid-0")?.overlayView))
+        let firstStarted = await waitUntil { await renderer.requests.count == 1 }
+        XCTAssertTrue(firstStarted)
+        let firstReq = await renderer.requests.first
+        let staleReq = try XCTUnwrap(firstReq)
+        XCTAssertEqual(staleReq.theme, MermaidThemeStyle(snapshot: light))
+
+        let (_, renderedDark) = try await renderMarkdown(md, in: root, theme: dark, width: 560)
+        coordinator.applyViewUpdate(makeView(loaded: loaded, rendered: renderedDark, theme: dark, service: service))
+        XCTAssertEqual(ObjectIdentifier(try XCTUnwrap(controller.slot(for: "mermaid-0")?.overlayView)), overlayID)
+
+        // Completing the stale Light render must not display stale output or fail the Dark slot; it drains the Dark render next.
+        await renderer.complete(staleReq.id, with: .success(try makeSnapshot(width: 200, height: 100)))
+        let secondStarted = await waitUntil { await renderer.requests.count == 2 }
+        XCTAssertTrue(secondStarted)
+        XCTAssertNil(controller.slot(for: "mermaid-0")?.state.renderedImage)
+        XCTAssertEqual(controller.slot(for: "mermaid-0")?.state.isFailed, false)
+
+        let lastReq = await renderer.requests.last
+        let darkReq = try XCTUnwrap(lastReq)
+        XCTAssertEqual(darkReq.theme, MermaidThemeStyle(snapshot: dark))
+        await renderer.complete(darkReq.id, with: .success(try makeSnapshot(width: 360, height: 190)))
+        let darkOK = await waitUntil { controller.slot(for: "mermaid-0")?.isShowingDiagram == true }
+        XCTAssertTrue(darkOK)
+
+        let genBefore = controller.generation
+        let container = try XCTUnwrap(coordinator.textView?.textContainer)
+        container.widthTracksTextView = false
+        container.size.width += 4
+        controller.handleViewportChanged()
+        coordinator.applyViewUpdate(makeView(loaded: loaded, rendered: renderedDark, theme: dark, findRevision: 1, service: service))
+        XCTAssertEqual(controller.generation, genBefore, "A four-point resize followed by Find should reuse the diagram")
+        XCTAssertTrue(controller.slots.first?.isShowingDiagram == true)
+        coordinator.applyViewUpdate(makeView(loaded: loaded, rendered: nil, isSourceMode: true, theme: dark, service: service))
+        XCTAssertTrue(controller.slots.isEmpty)
+        XCTAssertNil(coordinator.mermaidController)
+        XCTAssertGreaterThan(controller.generation, genBefore)
+    }
+
+    func testScrollAnchorPreservedAndZoomWindowSafety() async throws {
+        let prose = Array(repeating: "Anchor prose below the diagram that must stay stationary.", count: 16).joined(separator: "\n\n")
+        let renderer = FakeRenderer()
+        let service = makeService(renderer: renderer)
+        let (_, _, _, coordinator, scrollView) = try await openReader(
+            markdown: "# Top\n\n```mermaid\nflowchart LR\n    A --> B\n```\n\n\(prose)\n",
+            frame: NSRect(x: 0, y: 0, width: 760, height: 260),
+            service: service
+        )
+
+        let started = await waitUntil { await renderer.requests.count == 1 }
+        XCTAssertTrue(started)
+        let firstReq = await renderer.requests.first
+        let req = try XCTUnwrap(firstReq)
+
+        let (textView, lm) = (try XCTUnwrap(coordinator.textView), try XCTUnwrap(coordinator.layoutManager))
+        let container = try XCTUnwrap(textView.textContainer)
+        let anchorRange = (textView.string as NSString).range(of: "Anchor prose below the diagram")
+        lm.ensureLayout(for: container)
+        let anchorY = {
+            lm.boundingRect(forGlyphRange: lm.glyphRange(forCharacterRange: anchorRange, actualCharacterRange: nil), in: container).minY
+                + textView.textContainerOrigin.y
+        }
+        let yBefore = anchorY()
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: max(0, yBefore - 12)))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        let screenOffsetBefore = yBefore - scrollView.contentView.bounds.minY
+
+        await renderer.complete(req.id, with: .success(try makeSnapshot(width: 600, height: 440)))
+        let controller = try XCTUnwrap(coordinator.mermaidController)
+        let renderedOK = await waitUntil { controller.slot(for: "mermaid-0")?.isShowingDiagram == true }
+        XCTAssertTrue(renderedOK)
+        XCTAssertGreaterThan(anchorY(), yBefore + 80, "A tall snapshot must actually expand the diagram space in TextKit")
+        XCTAssertEqual(anchorY() - scrollView.contentView.bounds.minY, screenOffsetBefore, accuracy: 2.0)
+
+        controller.openZoomViewer(for: "mermaid-0")
+        let zoom = try XCTUnwrap(controller.zoomWindowController)
+        XCTAssertEqual(zoom.activeDiagramID, "mermaid-0")
+        XCTAssertEqual(zoom.window?.appearance?.name, .aqua)
+
+        zoom.applyTheme(AppearancePreferences.default.snapshot(for: .dark))
+        XCTAssertEqual(zoom.window?.appearance?.name, .darkAqua)
+
+        zoom.resetActualSize()
+        XCTAssertEqual(zoom.currentMagnification, 1.0, accuracy: 0.01)
+        zoom.setMagnification(.nan)
+        zoom.setMagnification(0)
+        XCTAssertEqual(zoom.currentMagnification, 1.0, accuracy: 0.01)
+
+        // Diagram-mode shortcuts accept bare/Cmd zoom and bare arrows, but ignore Cmd+Arrow.
+        XCTAssertFalse(zoom.handleKeyEvent(try makeKeyEvent(keyCode: 123, characters: "", modifiers: [.command])))
+        XCTAssertTrue(zoom.handleKeyEvent(try makeKeyEvent(keyCode: 24, characters: "=", modifiers: [.command])))
+        XCTAssertGreaterThan(zoom.currentMagnification, 1.0)
+        XCTAssertTrue(zoom.handleKeyEvent(try makeKeyEvent(keyCode: 27, characters: "-", modifiers: [.command])))
+        XCTAssertEqual(zoom.currentMagnification, 1.0, accuracy: 0.05)
+
+        // Source mode must not hijack Cmd+C, arrows, or zoom keys.
+        zoom.toggleSourceView()
+        XCTAssertTrue(zoom.isShowingSource)
+        XCTAssertFalse(zoom.handleKeyEvent(try makeKeyEvent(keyCode: 8, characters: "c", modifiers: [.command])))
+        XCTAssertFalse(zoom.handleKeyEvent(try makeKeyEvent(keyCode: 24, characters: "=", modifiers: [])))
+        XCTAssertFalse(zoom.handleKeyEvent(try makeKeyEvent(keyCode: 124, characters: "", modifiers: [])))
+        zoom.toggleSourceView()
+        XCTAssertFalse(zoom.isShowingSource)
+
+        SelectableReaderView.dismantleNSView(scrollView, coordinator: coordinator)
+        XCTAssertNil(coordinator.mermaidController)
+    }
+}

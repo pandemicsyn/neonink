@@ -85,6 +85,7 @@ struct SelectableReaderView: NSViewRepresentable {
     let scrollTarget: AppStore.ScrollTarget?
     let scrollRequestRevision: Int
     let passageSelectionController: PassageSelectionController?
+    let mermaidSnapshotService: MermaidSnapshotService?
     let onContentWidthChange: (CGFloat) -> Void
     let onReadingPositionChange: (Int, Double) -> Void
     let onLinkTap: (String) -> Void
@@ -105,6 +106,7 @@ struct SelectableReaderView: NSViewRepresentable {
         scrollTarget: AppStore.ScrollTarget?,
         scrollRequestRevision: Int,
         passageSelectionController: PassageSelectionController? = nil,
+        mermaidSnapshotService: MermaidSnapshotService? = nil,
         onContentWidthChange: @escaping (CGFloat) -> Void,
         onReadingPositionChange: @escaping (Int, Double) -> Void,
         onLinkTap: @escaping (String) -> Void
@@ -124,6 +126,7 @@ struct SelectableReaderView: NSViewRepresentable {
         self.scrollTarget = scrollTarget
         self.scrollRequestRevision = scrollRequestRevision
         self.passageSelectionController = passageSelectionController
+        self.mermaidSnapshotService = mermaidSnapshotService
         self.onContentWidthChange = onContentWidthChange
         self.onReadingPositionChange = onReadingPositionChange
         self.onLinkTap = onLinkTap
@@ -156,6 +159,7 @@ struct SelectableReaderView: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ nsView: NSScrollView, coordinator: Coordinator) {
+        coordinator.detachMermaidController()
         coordinator.detachFromPassageController()
         coordinator.teardownObservers()
     }
@@ -209,6 +213,7 @@ struct SelectableReaderView: NSViewRepresentable {
         private var frameObserver: NSObjectProtocol?
         private var scrollReportWorkItem: DispatchWorkItem?
         private var programmaticScrollResetWorkItem: DispatchWorkItem?
+        private(set) var mermaidController: MermaidReaderController?
 
         var surfaceKind: PassageSurfaceKind {
             if !parent.isSourceMode {
@@ -223,6 +228,7 @@ struct SelectableReaderView: NSViewRepresentable {
         }
 
         isolated deinit {
+            mermaidController?.detach()
             teardownObservers()
             passageController?.detachAdapter(self)
         }
@@ -404,6 +410,48 @@ struct SelectableReaderView: NSViewRepresentable {
                 lastScrollRequestRevision = view.scrollRequestRevision
                 applyScrollTarget(target)
             }
+
+            syncMermaidDiagrams(view: view, effectiveRenderedDocument: effectiveRenderedDocument)
+        }
+
+        private func syncMermaidDiagrams(
+            view: SelectableReaderView,
+            effectiveRenderedDocument: RenderedMarkdownDocument?
+        ) {
+            guard !view.isSourceMode, let rendered = effectiveRenderedDocument, !rendered.mermaidDiagrams.isEmpty else {
+                detachMermaidController()
+                return
+            }
+            guard let scrollView, let textView, let layoutManager else { return }
+
+            let controller = mermaidController ?? MermaidReaderController(
+                scrollView: scrollView,
+                textView: textView,
+                layoutManager: layoutManager
+            ) { [weak self] work in
+                guard let self else { return }
+                let (priorText, priorProg) = (self.isApplyingTextStorageUpdate, self.isApplyingProgrammaticUpdate)
+                (self.isApplyingTextStorageUpdate, self.isApplyingProgrammaticUpdate) = (true, true)
+                defer { (self.isApplyingTextStorageUpdate, self.isApplyingProgrammaticUpdate) = (priorText, priorProg) }
+                work()
+            }
+            mermaidController = controller
+
+            let width = lastReportedWidth > 0 ? lastReportedWidth : CGFloat(view.themeSnapshot.typography.columnWidth)
+            controller.sync(
+                documentID: view.documentID,
+                documentURL: view.documentURL,
+                sourceRevision: view.sourceRevision,
+                renderedDocument: rendered,
+                themeSnapshot: view.themeSnapshot,
+                contentWidth: width,
+                snapshotService: view.mermaidSnapshotService
+            )
+        }
+
+        func detachMermaidController() {
+            mermaidController?.detach()
+            mermaidController = nil
         }
 
         func installObservers() {
@@ -666,6 +714,7 @@ struct SelectableReaderView: NSViewRepresentable {
                     self.parent.onContentWidthChange(effectiveTextWidth)
                 }
             }
+            mermaidController?.handleViewportChanged()
         }
 
         func reapplyTemporaryHighlights() {
@@ -797,6 +846,7 @@ struct SelectableReaderView: NSViewRepresentable {
 
             scrollView.contentView.scroll(to: NSPoint(x: 0, y: clampedY))
             scrollView.reflectScrolledClipView(scrollView.contentView)
+            mermaidController?.handleViewportChanged()
 
             programmaticScrollResetWorkItem?.cancel()
             let resetWork = DispatchWorkItem { [weak self] in
@@ -812,6 +862,7 @@ struct SelectableReaderView: NSViewRepresentable {
         }
 
         private func handleScrollBoundsChange() {
+            mermaidController?.handleViewportChanged()
             guard !isApplyingProgrammaticUpdate else { return }
             scrollReportWorkItem?.cancel()
             let work = DispatchWorkItem { [weak self] in
