@@ -395,6 +395,35 @@ final class STLPreviewTests: XCTestCase {
         controller.release()
     }
 
+    func testPreviewRecoversAfterAnIncompleteExportAndDeletionWithoutLosingTheCamera() async throws {
+        let url = try makeTempDir().appendingPathComponent("part.stl")
+        try asciiSTL(scale: 1).write(to: url)
+        let controller = STLPreviewController(thumbnailRenderer: { _, _ in Data() })
+        defer { controller.release() }
+        controller.start(request: .standalone(url: url), libraryLookup: { _ in nil }, appearance: .light)
+        await controller.loadTask?.value
+        XCTAssertTrue(controller.isWatchingFile)
+        controller.viewMode = .interactive
+        controller.camera.zoom(by: 2)
+        controller.selectedUnit = .millimeters
+
+        try Data().write(to: url)
+        try await waitUntil { if case .failed = controller.state { true } else { false } }
+        XCTAssertTrue(controller.isWatchingFile)
+        XCTAssertNil(controller.thumbnailImage)
+        try asciiSTL(scale: 2).write(to: url)
+        try await waitUntil { if case .loaded(let part) = controller.state { part.mesh.bounds.maxExtent == 2 } else { false } }
+
+        try FileManager.default.removeItem(at: url)
+        try await waitUntil { if case .failed = controller.state { true } else { false } }
+        XCTAssertTrue(controller.isWatchingFile)
+        try asciiSTL(scale: 3).write(to: url, options: .atomic)
+        try await waitUntil { if case .loaded(let part) = controller.state { part.mesh.bounds.maxExtent == 3 } else { false } }
+        XCTAssertEqual(controller.camera.zoom, 2)
+        XCTAssertEqual(controller.viewMode, .interactive)
+        XCTAssertEqual(controller.selectedUnit, .millimeters)
+    }
+
     func testMidLoadReplacementIsCaughtAndUnvalidatedSymlinksAreNeverWatched() async throws {
         let dir = try makeTempDir()
         let realDir = dir.appendingPathComponent("real", isDirectory: true)

@@ -8,12 +8,7 @@ enum STLPreviewRequest: Identifiable, Equatable, Hashable, Sendable {
     case standalone(url: URL)
     case libraryAsset(libraryID: UUID, relativePath: String, sourceDocumentID: DocumentID? = nil)
 
-    var id: String {
-        switch self {
-        case .standalone(let url): "standalone:\(url.path)"
-        case .libraryAsset(let id, let path, _): "library:\(id.uuidString):\(path)"
-        }
-    }
+    var id: Self { self }
 
     var libraryID: UUID? { if case .libraryAsset(let id, _, _) = self { id } else { nil } }
     var sourceDocumentID: DocumentID? { if case .libraryAsset(_, _, let doc) = self { doc } else { nil } }
@@ -134,7 +129,8 @@ final class STLPreviewController {
         let library = request.libraryID.flatMap { libraryLookup?($0) }
         if let loadedLibrary, Self.scopeChanged(loadedLibrary, library) { clearAsset() }
         loadTask?.cancel()
-        stopWatching()
+        // Keep listening through a partial write or a delete/recreate gap. A
+        // verified replacement takes ownership only after its sources are armed.
         loadGen &+= 1
         let generation = loadGen
         let loader = meshLoader
@@ -155,9 +151,9 @@ final class STLPreviewController {
                         guard let library else { throw STLMeshError.libraryUnavailable(libraryID: id) }
                         target = .library(library: library, relativePath: loaded.canonicalRelativePath ?? path)
                     }
-                    let outcome = await next.arm(target: target, loaded: loaded) { [weak self] in
+                    let outcome = await next.arm(target: target, loaded: loaded) { [weak self, weak next] in
                         Task { @MainActor in
-                            guard let self, self.loadGen == generation else { return }
+                            guard let self, let next, self.watcher === next || self.loadGen == generation else { return }
                             self.reload()
                         }
                     }
@@ -166,6 +162,7 @@ final class STLPreviewController {
                         return
                     }
                     if outcome == .needsReload { continue }
+                    self.stopWatching()
                     self.isWatchingFile = outcome == .watching
                     self.watcher = self.isWatchingFile ? next : nil
                     self.loadedLibrary = library
@@ -181,7 +178,7 @@ final class STLPreviewController {
                 return
             } catch {
                 guard let self, self.loadGen == generation, self.validate(request, expected: library) else { return }
-                self.clearAsset()
+                self.clearAsset(keepingWatch: Self.mayRecoverAfterSave(error))
                 self.state = .failed(error.localizedDescription)
             }
         }
@@ -234,7 +231,7 @@ final class STLPreviewController {
     private func validate(_ request: STLPreviewRequest, expected: LibraryRecord?) -> Bool {
         guard currentRequest == request, !Task.isCancelled else { return false }
         guard isContextValid?() == true else {
-            if case .loaded = state { clearAsset() }
+            if watcher != nil || thumbnailTask != nil { clearAsset() }
             return false
         }
         guard let id = request.libraryID else { return true }
@@ -253,13 +250,25 @@ final class STLPreviewController {
         }
     }
 
-    private func clearAsset() {
-        stopWatching()
+    private static func mayRecoverAfterSave(_ error: Error) -> Bool {
+        guard let error = error as? STLMeshError else { return false }
+        switch error {
+        case .fileNotFound, .emptyInput, .emptyMesh, .truncatedData, .malformedData, .nonFiniteValue,
+             .fileTooLarge, .triangleLimitExceeded:
+            return true
+        default: return false
+        }
+    }
+
+    private func clearAsset(keepingWatch: Bool = false) {
+        if !keepingWatch {
+            stopWatching()
+            loadedLibrary = nil
+        }
         thumbGen &+= 1
         thumbnailTask?.cancel()
         thumbnailTask = nil
         thumbnailState = .idle
-        loadedLibrary = nil
         state = .loading
     }
 }

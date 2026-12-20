@@ -61,7 +61,7 @@ An agent edit during an unsaved human edit leaves both versions recoverable. Ope
 
 - [ ] Integrate the async Mermaid prototype with adaptive sizing, zoom, source fallback and a persistent cache.
 - [ ] Run JavaScript automatically in isolated HTML previews, including changed reports, using a Settings toggle on by default with no repeated trust prompts. Turning the setting off blocks it. Keep network, local asset, navigation and native bridge isolation intact and keep human approval separate.
-- [ ] Generate STL thumbnails in the background and open a live Metal viewer with orbit and zoom.
+- [x] Generate STL thumbnails in the background and open a live Metal viewer with orbit and zoom.
 
 **Ready when** prose appears before uncached diagrams finish, failed diagrams remain readable as source, and a changed asset refreshes without moving the reader. Confirm isolated HTML previews run JavaScript automatically across revisions without repeated trust prompts when the default Settings toggle is on, block it when off, stay isolated and keep human approval separate. Exercise larger meshes in a live window.
 
