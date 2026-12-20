@@ -13,7 +13,7 @@ public enum STLMeshDecoder {
         try decode(data, limits: limits, checkCancellation: { try Task.checkCancellation() })
     }
 
-    static func decode(_ data: Data, limits: STLMeshLimits, checkCancellation: () throws -> Void) throws -> STLMesh {
+    static func decode(_ data: Data, limits: STLMeshLimits, checkCancellation: @escaping () throws -> Void) throws -> STLMesh {
         try data.withUnsafeBytes { bytes in
             try checkCancellation()
             guard !bytes.isEmpty else { throw STLMeshError.emptyInput }
@@ -21,28 +21,44 @@ public enum STLMeshDecoder {
                 throw STLMeshError.fileTooLarge(actualBytes: Int64(bytes.count), limitBytes: limits.maxFileBytes)
             }
 
-            // Binary exports can also start with "solid". Only trust their count
-            // when the complete triangle payload fits the input exactly.
-            var expectedLength: UInt64?
+            // Binary exports can also start with "solid". Enforce exact byte-length matching
+            // (84 + triangleCount * 50) so trailing bytes, stale counts, and non-STL files are rejected.
+            var binaryHeader: (count: UInt32, expectedLength: UInt64)?
             if bytes.count >= binaryPreambleBytes {
                 let count = UInt32(littleEndian: bytes.loadUnaligned(fromByteOffset: binaryHeaderBytes, as: UInt32.self))
                 let length = UInt64(binaryPreambleBytes) + UInt64(count) * UInt64(binaryTriangleBytes)
                 if length == UInt64(bytes.count) {
                     return try decodeBinary(bytes, triangleCount: Int(count), limits: limits, checkCancellation: checkCancellation)
                 }
-                expectedLength = length
+                binaryHeader = (count, length)
             }
 
-            var scanner = Scanner(bytes: bytes)
-            if bytes.starts(with: [0xEF, 0xBB, 0xBF]) { scanner.i = 3 }
-            if !bytes.prefix(binaryPreambleBytes).contains(where: isControl) {
-                try scanner.skipSpace(sameLine: false)
-                if scanner.i + 5 <= bytes.count, scanner.matches(scanner.i..<scanner.i + 5, "solid") {
-                    return try decodeASCII(&scanner, limits: limits, checkCancellation: checkCancellation)
+            if binaryHeader == nil || !bytes.prefix(binaryPreambleBytes).contains(where: isControl) {
+                var i = bytes.starts(with: [0xEF, 0xBB, 0xBF]) ? 3 : 0
+                while i < bytes.count && isSpace(bytes[i]) {
+                    if i > 0, (i & 0x7FFF) == 0 { try checkCancellation() }
+                    i += 1
+                }
+                var scanner = Scanner(bytes: bytes, checkCancellation: checkCancellation, i: i)
+                if i + 5 <= bytes.count,
+                   scanner.matches(i..<i + 5, "solid"),
+                   i + 5 == bytes.count || isSpace(bytes[i + 5]) {
+                    return try decodeASCII(&scanner, limits: limits)
                 }
             }
-            guard let expectedLength, expectedLength < UInt64(bytes.count) else { throw STLMeshError.truncatedData }
-            throw STLMeshError.malformedData("Unexpected bytes after the final triangle.")
+
+            guard let (count, expectedLength) = binaryHeader else {
+                throw STLMeshError.malformedData("Input is not a recognized binary or ASCII STL file.")
+            }
+            if expectedLength < UInt64(bytes.count) {
+                throw STLMeshError.malformedData(
+                    "Input is not a recognized binary or ASCII STL file (binary header expects \(expectedLength) bytes for \(count) triangles, found \(bytes.count))."
+                )
+            }
+            if UInt64(count) <= UInt64(limits.maxTriangleCount), expectedLength <= UInt64(limits.maxFileBytes) {
+                throw STLMeshError.truncatedData
+            }
+            throw STLMeshError.malformedData("Input is not a recognized binary or ASCII STL file, or its binary triangle count is corrupt.")
         }
     }
 
@@ -86,8 +102,7 @@ public enum STLMeshDecoder {
 
     private static func decodeASCII(
         _ s: inout Scanner,
-        limits: STLMeshLimits,
-        checkCancellation: () throws -> Void
+        limits: STLMeshLimits
     ) throws -> STLMesh {
         let bytes = s.bytes
         var vertices: [STLVertex] = []
@@ -97,13 +112,13 @@ public enum STLMeshDecoder {
         var maxV = SIMD3<Float>(repeating: -.greatestFiniteMagnitude)
 
         while true {
-            try checkCancellation()
+            try s.checkCancellation()
             try s.skipSpace(sameLine: false)
             if s.i >= bytes.count { break }
             try s.expect("solid", sameLine: false)
             guard try s.skipLine() else { throw STLMeshError.truncatedData }
             while true {
-                if (triCount & 511) == 0 { try checkCancellation() }
+                if (triCount & 511) == 0 { try s.checkCancellation() }
                 try s.skipSpace(sameLine: false)
                 if s.i >= bytes.count { throw STLMeshError.truncatedData }
                 let kw = try s.token(sameLine: false)
@@ -139,18 +154,25 @@ public enum STLMeshDecoder {
                 vertices.append(STLVertex(position: v2, normal: unitN))
             }
         }
-        try checkCancellation()
+        try s.checkCancellation()
         guard triCount > 0 else { throw STLMeshError.emptyMesh }
+        if vertices.capacity > max(vertices.count + vertices.count / 4, 48) {
+            var trimmed: [STLVertex] = []
+            trimmed.reserveCapacity(vertices.count)
+            trimmed.append(contentsOf: vertices)
+            vertices = trimmed
+        }
         return STLMesh(format: .ascii, vertices: vertices, bounds: try validatedBounds(min: minV, max: maxV))
     }
 
     private struct Scanner {
         let bytes: UnsafeRawBufferPointer
+        let checkCancellation: () throws -> Void
         var i = 0
 
         mutating func skipSpace(sameLine: Bool) throws {
             while i < bytes.count {
-                if i & 0x7FFF == 0 { try Task.checkCancellation() }
+                if (i & 0x7FFF) == 0 { try checkCancellation() }
                 let b = bytes[i]
                 if sameLine ? (b == 0x20 || b == 0x09) : isSpace(b) { i += 1 }
                 else if isControl(b) { throw STLMeshError.malformedData("Invalid control byte.") }
@@ -160,7 +182,7 @@ public enum STLMeshDecoder {
 
         mutating func skipLine() throws -> Bool {
             while i < bytes.count {
-                if i & 0x7FFF == 0 { try Task.checkCancellation() }
+                if (i & 0x7FFF) == 0 { try checkCancellation() }
                 let b = bytes[i]
                 if b == 0x0A { i += 1; return true }
                 if b == 0x0D {
@@ -188,7 +210,9 @@ public enum STLMeshDecoder {
         }
 
         mutating func expect(_ literal: StaticString, sameLine: Bool) throws {
-            guard matches(try token(sameLine: sameLine), literal) else { throw STLMeshError.malformedData("Expected '\(literal)'.") }
+            guard matches(try token(sameLine: sameLine), literal) else {
+                throw STLMeshError.malformedData("Expected '\(literal)'.")
+            }
         }
 
         func matches(_ range: Range<Int>, _ literal: StaticString) -> Bool {
@@ -196,7 +220,13 @@ public enum STLMeshDecoder {
             return literal.withUTF8Buffer { lit in (0..<lit.count).allSatisfy { lower(bytes[range.lowerBound + $0]) == lit[$0] } }
         }
 
-        mutating func vec3() throws -> SIMD3<Float> { SIMD3(try float(), try float(), try float()) }
+        mutating func vec3() throws -> SIMD3<Float> {
+            SIMD3(
+                try float(),
+                try float(),
+                try float()
+            )
+        }
 
         mutating func float() throws -> Float {
             let r = try token(sameLine: true)
@@ -237,15 +267,26 @@ public enum STLMeshDecoder {
         return b
     }
 
+    /// Preserves a finite, non-zero authored normal when it agrees reasonably with the
+    /// right-hand-rule winding normal (within 60 degrees), or when the triangle is degenerate.
+    /// Favors the geometric winding normal when the authored normal is zero or clearly
+    /// inconsistent (flipped or severely misaligned), and falls back to `(0, 0, 1)` when both are zero.
     @inline(__always)
     private static func resolveNormal(_ n: SIMD3<Float>, _ v0: SIMD3<Float>, _ v1: SIMD3<Float>, _ v2: SIMD3<Float>) -> SIMD3<Float> {
         // Double keeps cross products finite even at the extremes of Float.
         // STL coordinates have no units, so a fixed area threshold would drop tiny models.
-        let normal = SIMD3<Double>(n)
-        if normal != .zero { return SIMD3<Float>(simd_normalize(normal)) }
         let origin = SIMD3<Double>(v0)
         let cross = simd_cross(SIMD3<Double>(v1) - origin, SIMD3<Double>(v2) - origin)
-        if cross != .zero { return SIMD3<Float>(simd_normalize(cross)) }
+        let geometric = cross != .zero ? simd_normalize(cross) : nil
+        let authored = SIMD3<Double>(n)
+        if authored != .zero {
+            let unitAuthored = simd_normalize(authored)
+            if let geometric {
+                return simd_dot(unitAuthored, geometric) >= 0.5 ? SIMD3<Float>(unitAuthored) : SIMD3<Float>(geometric)
+            }
+            return SIMD3<Float>(unitAuthored)
+        }
+        if let geometric { return SIMD3<Float>(geometric) }
         return SIMD3(0, 0, 1)
     }
 
