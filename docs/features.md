@@ -50,7 +50,7 @@ Passage annotations and shared feedback work in both rendered Markdown documents
 | Format | Proposed experience |
 | --- | --- |
 | Markdown | Native reading and source editing, including tables, tasks and code |
-| HTML | Standalone reports and presentations with isolated previews and opt-in interactivity |
+| HTML | Standalone reports in isolated previews, script-free today. Planned previews run JavaScript automatically, including changed reports, with a Settings toggle on by default and no repeated trust prompts. Turning the setting off blocks it. Isolation stays intact and human approval stays separate. |
 | Mermaid | Deferred, cached diagrams with zoom, fullscreen and source fallback |
 | STL | Cached thumbnails and an interactive 3D viewer with orbit and zoom |
 | SVG and images | Scalable illustrations, image galleries, zoom and metadata |
@@ -72,7 +72,7 @@ A design note could embed sibling assets using optional wiki-style syntax. Ordin
 ![[comparison.html]]
 ```
 
-Embedded HTML follows the same trust rules as a standalone report. A library link cannot bypass access restrictions.
+Embedded HTML follows the same isolation and script settings as a standalone report. A library link cannot bypass access restrictions.
 
 ## Writing
 

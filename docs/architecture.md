@@ -12,7 +12,7 @@ Neon Ink targets macOS 27.0 and opens multiple directories in place. Each direct
 | Local SQLite index | Disposable, rebuildable FTS5 index for titles, headings, text search, outgoing links and backlinks |
 | Isolated HTML preview | Non-persistent `WKWebView` with page JavaScript disabled, fail-closed remote blocking and a private `WKContentWorld` bridge for passage selection and highlights |
 
-Async Mermaid snapshots, an opt-in trusted mode for interactive HTML reports and Metal STL rendering belong to planned later milestones in the [roadmap](../ROADMAP.md).
+Async Mermaid snapshots, automatic JavaScript in isolated HTML previews (on by default in Settings) and Metal STL rendering belong to planned later milestones in the [roadmap](../ROADMAP.md).
 
 ## Local data and permissions
 
@@ -84,7 +84,7 @@ Authorized agents read shared threads with `get_comments` under read-only or rea
 
 Human approval binds a human-only `RevisionApprovalRecord` to the exact `DocumentRevisionAuthority` pairing the file’s SHA-256 content revision with its monotonic `revisionGeneration`. Opening a document (read state), marking an **Inbox** submission reviewed, resolving a shared thread and approving a revision stay four separate decisions.
 
-Any subsequent observed content change advances `revisionGeneration` and invalidates prior approval, including reverting file bytes back to a previously approved revision. Fresh human approval is required after every change, and resolved threads stay resolved. MCP tools expose no approval action, and replacements never inherit review, approval or script permissions.
+Any subsequent observed content change advances `revisionGeneration` and invalidates prior approval, including reverting file bytes back to a previously approved revision. Fresh human approval is required after every change, and resolved threads stay resolved. MCP tools expose no approval action, and replacements never inherit prior review or approval.
 
 ## Editing, conflict resolution and agent writes
 
@@ -102,7 +102,7 @@ Every human save requires the base SHA-256 revision. When disk bytes change exte
 
 Your **Inbox** is dedicated to agent submissions, covering both Markdown documents and standalone HTML reports. When an agent creates or revises a document through Neon Ink with `preview` set to `false`, that byte-changing submission enters your **Inbox** automatically. Previews, unchanged or failed writes, and human or ordinary filesystem edits stay out of your **Inbox**. An agent with read/write access can also write a file directly to an authorized library and submit it through `request_review` using its relative path and current `expected_revision`. One example is a benchmark report with interactive charts in a single HTML file. No companion Markdown file is required.
 
-HTML reports are replaced as complete files under the same root checks and revision safeguards as Markdown edits. Submissions and optional self-reported submission metadata persist durably in local app storage outside user documents and outside `search.sqlite` so the app can pick them up after launch. Neon Ink treats those fields as unverified context and never launches external applications or executes shell commands from them. **Inbox** keeps one pending entry per document. A follow-up `request_review` call can add submission details to an existing entry without creating a duplicate. If a person later edits a pending submission, the entry stays in **Inbox** marked **Modified since submission**. Edits from any source across libraries appear in **Recently Changed**, sorted by file modification time. Opening a file marks it read, an explicit Inbox action marks that submission reviewed, and human revision approval remains separate. A replacement never inherits review, approval or script permissions from its predecessor.
+HTML reports are replaced as complete files under the same root checks and revision safeguards as Markdown edits. Submissions and optional self-reported submission metadata persist durably in local app storage outside user documents and outside `search.sqlite` so the app can pick them up after launch. Neon Ink treats those fields as unverified context and never launches external applications or executes shell commands from them. **Inbox** keeps one pending entry per document. A follow-up `request_review` call can add submission details to an existing entry without creating a duplicate. If a person later edits a pending submission, the entry stays in **Inbox** marked **Modified since submission**. Edits from any source across libraries appear in **Recently Changed**, sorted by file modification time. Opening a file marks it read, an explicit Inbox action marks that submission reviewed, and human revision approval remains separate. A replacement never inherits review or approval from its predecessor.
 
 HTML reports open in the isolated preview. An agent’s review request grants no permission to run scripts. Feedback stays outside the HTML file so the agent can regenerate the report while leaving comments intact.
 
@@ -115,7 +115,7 @@ To support passage selection, visible-text UTF-16 range capture, non-mutating hi
 Later milestones in the [roadmap](../ROADMAP.md) track planned rich-content work outside current source.
 
 - **Mermaid (planned)** — Async snapshots from bundled Mermaid.js in a dedicated reusable `WKWebView`, prioritizing visible misses, caching by source, renderer version, theme, scale and width, preserving the reading anchor and falling back to source on failure.
-- **Trusted HTML mode (planned)** — Explicit opt-in interactive HTML preview in a separate non-persistent `WKWebView` with restricted local assets, navigation and network access, no native filesystem or MCP bridge, and a fresh trust decision whenever executable content changes.
+- **Interactive HTML previews (planned)** — Current previews keep JavaScript disabled. A planned Settings toggle, on by default, will run JavaScript automatically in isolated previews, including changed reports, with no repeated trust prompts. Turning the setting off blocks it. Previews keep the non-persistent `WKWebView`, blocked network access, restricted local assets and navigation, private passage bridge, no native filesystem or MCP bridge, and separate human approval.
 - **STL (planned)** — Background thumbnail generation and an on-demand live Metal viewer for standalone files and relative Markdown links, asking for scale before presenting physical dimensions.
 
 Generated previews will live outside user libraries with bounded memory and disk usage. No renderer or MCP server runs after Quit.
