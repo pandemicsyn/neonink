@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Night watch — Iceland</title>
+  <style>
+    :root { color-scheme: dark; background: #080b19; color: #f5f6ff; font: 16px/1.55 system-ui; }
+    body { max-width: 48rem; margin: auto; padding: clamp(16px, 5vw, 48px); }
+    header, nav, dl { display: flex; align-items: center; justify-content: space-between; gap: .6rem; }
+    header, dt, footer { font: 600 .73rem/1.5 ui-monospace, monospace; letter-spacing: .11em; text-transform: uppercase; }
+    header { color: #77f3da; }
+    time { color: #ff90d3; }
+    h1 { margin: .3em 0; font-size: clamp(2.5rem, 9vw, 4.4rem); line-height: 1.1; letter-spacing: -.05em; }
+    svg { display: block; width: 100%; border-radius: 14px; background: #10162d; }
+    nav { margin-top: 1rem; }
+    [hidden] { display: none; }
+    button { flex: 1; font: 600 .95rem ui-monospace, monospace; background: #151c34; color: #e1e4fc;
+      border: 1px solid #354061; border-radius: 9px; padding: .7rem 0; cursor: pointer; }
+    button[aria-pressed="true"] { background: #77f3da; color: #081625; border-color: transparent; }
+    button:focus-visible { outline: 2px solid #ff90d3; outline-offset: 3px; }
+    dl { margin: 1.5rem 0; border-block: 1px solid #2b3350; padding: 1.1rem 0; }
+    dt, footer { color: #adb5d4; }
+    dd { margin: .18rem 0 0; font-size: clamp(1.15rem, 4.5vw, 1.8rem); font-weight: 600; }
+    h2 { margin: 0; font-size: 1.45rem; }
+    p { margin: .4rem 0 1.6rem; color: #d0d7ed; }
+    footer { font-size: .68rem; }
+  </style>
+</head>
+<body>
+  <header><span>Iceland / Night 01</span><time>00:00</time></header>
+  <h1>Night watch</h1>
+  <svg viewBox="0 0 800 334" role="img" aria-label="Curtains of northern lights above two peaks reflected in a lagoon">
+    <defs>
+      <linearGradient id="sky" x2="0" y2="1">
+        <stop stop-color="#090e26"/><stop offset="1" stop-color="#574194"/>
+      </linearGradient>
+      <linearGradient id="veil" x2=".2" y2="1">
+        <stop stop-color="#7356ff" stop-opacity="0"/><stop offset=".62" stop-color="#27ddff" stop-opacity=".2"/>
+        <stop offset="1" stop-color="#70ffcb"/>
+      </linearGradient>
+      <linearGradient id="water" x2="0" y2="1">
+        <stop stop-color="#040d21" stop-opacity=".32"/><stop offset="1" stop-color="#040d21" stop-opacity=".85"/>
+      </linearGradient>
+      <filter id="glow" x="-20%" y="-50%" width="140%" height="200%"><feGaussianBlur stdDeviation="12"/></filter>
+      <pattern id="stars" width="177" height="111" patternUnits="userSpaceOnUse">
+        <path stroke="#eafaff" stroke-linecap="round" d="M18 29h1 M95 11h.4 M153 72h.5 M45 96h.2 M83 58h.4 M124 39h.3"/>
+      </pattern>
+      <path id="ribbon" d="M-180 -64H980V67C812 210 719 43 565 100S328 231 209 125S8 78 -180 148Z"/>
+      <g id="scene">
+        <path fill="url(#sky)" d="M0 0H800V240H0Z"/>
+        <path fill="url(#stars)" d="M0 0H800V220H0Z"/>
+        <g id="lights">
+          <use href="#ribbon" fill="#9b4eff" opacity=".6" transform="translate(112 -42)" filter="url(#glow)"/>
+          <use href="#ribbon" fill="url(#veil)" filter="url(#glow)"/>
+          <use href="#ribbon" fill="url(#veil)"/>
+        </g>
+        <path fill="#29275a" d="M0 181L96 126L167 187L258 164L394 222L503 158L570 188L706 128L800 168V240H0Z"/>
+        <path fill="#10132e" d="M0 205L93 166L159 103L191 145L210 139L281 204L397 234L512 203L615 110L651 144L670 137L759 199L800 189V240H0Z"/>
+        <path fill="#625d9d" d="M92 166L159 103L138 150L153 144L109 186L127 154ZM512 203L615 110L586 166L590 146Z"/>
+        <path fill="#070b1e" d="M0 181L92 209L182 190L271 226L409 236L523 219L664 175L743 203L800 169V240H0Z"/>
+      </g>
+    </defs>
+    <use href="#scene"/>
+    <use href="#scene" transform="translate(0 360) scale(1 -.5)"/>
+    <path fill="url(#water)" d="M0 240H800V334H0Z"/>
+    <path stroke="#a9d4ff" opacity=".38" d="M292 246h182 M337 253h105 M187 280h69 M236 286h86 M516 263h84 M412 313h127 M80 305h46"/>
+  </svg>
+  <nav hidden aria-label="Compare observations">
+    <button aria-pressed="false">21:00</button>
+    <button aria-pressed="true">00:00</button>
+    <button aria-pressed="false">03:00</button>
+  </nav>
+  <main aria-live="polite">
+    <dl>
+      <div><dt>Lens</dt><dd>20 mm</dd></div>
+      <div><dt>Shutter</dt><dd>3 sec</dd></div>
+      <div><dt>ISO</dt><dd>1600</dd></div>
+    </dl>
+    <h2>Frame 17 · The ridge</h2>
+    <p>At midnight the green band split over the pass. Three seconds caught both folds before they blurred together. This is the frame we chose for the center print.</p>
+  </main>
+  <footer>After dark / Field notes / UTC</footer>
+  <script>
+    const observations = [
+      ['35 mm', '5 sec', '2000', 'Frame 12 · First light',
+        'A faint stripe appeared above the west peak. The longer lens picked it out of the blue haze.', -105, 0.44],
+      [...Array.from(document.querySelectorAll('dd, h2, p'), node => node.textContent), 0, 1],
+      ['20 mm', '5 sec', '1600', 'Frame 29 · Still water',
+        'The sky faded over the east peak. We kept the lens wide to catch the last reflection in the lagoon.', 112, 0.28]
+    ];
+    const buttons = document.querySelectorAll('button');
+    buttons.forEach((button, i) => button.addEventListener('click', () => {
+      const observation = observations[i];
+      buttons.forEach(item => item.setAttribute('aria-pressed', String(item === button)));
+      document.querySelector('time').textContent = button.textContent;
+      document.querySelectorAll('dd, h2, p').forEach((node, j) => node.textContent = observation[j]);
+      const lights = document.getElementById('lights');
+      lights.setAttribute('transform', 'translate(' + observation[5] + ' 0)');
+      lights.setAttribute('opacity', observation[6]);
+    }));
+    document.querySelector('nav').hidden = false;
+  </script>
+</body>
+</html>
