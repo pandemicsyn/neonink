@@ -356,12 +356,14 @@ test("separate checkout, model and runner grants and revoke all three in order",
         });
         events.push("checkout");
 
-        return result(head);
+        return result(head + "\n3293769");
       }
 
       if (input.env?.OPENROUTER_API_KEY) {
         expect(input.env.OPENROUTER_API_KEY).toBe(tokens[2]);
         expect(args).toContain("read,grep,find,ls");
+        expect(args.at(-1)).toContain("This is a partial review");
+        expect(args.at(-1)).toContain("change.index");
         events.push("pi");
 
         return result(output);
@@ -476,7 +478,7 @@ test("a failed checkout revocation preserves a primary error and stops before mo
 
     const box: Pick<SandboxHandle, "exec"> = {
       async exec(input) {
-        return result("command" in input && input.env?.GH_ENTERPRISE_TOKEN && valid ? head : "");
+        return result("command" in input && input.env?.GH_ENTERPRISE_TOKEN && valid ? head + "\n100" : "");
       },
     };
 
@@ -575,7 +577,8 @@ test("a new head cancels work immediately, two consecutive poll failures stop it
 });
 
 test("Pi can inspect source without shell or editing tools", () => {
-  const args = piCommand(target.model);
+  const args = piCommand(target.model, 100);
+  expect(args.at(-1)).toContain("Review the diff one file at a time");
   expect(args[args.indexOf("--tools") + 1]).toBe("read,grep,find,ls");
   for (const flag of ["--no-extensions", "--no-mcp", "--no-skills", "--no-context-files"])
     expect(args).toContain(flag);

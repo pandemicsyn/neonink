@@ -27,3 +27,9 @@ copy=$(mktemp -d)
 cp -R .github/beachside/pr-review "$copy/"
 (cd "$copy/pr-review" && bun install --frozen-lockfile --ignore-scripts && bun test review.test.ts)
 ```
+
+## Large changes and diagnostics
+
+For patches larger than 256 KiB, the prompt asks Pi to use a file index with patch line numbers, select up to three high-risk changes and describe the partial coverage in its summary. The full diff remains available. The threshold is a review policy, independent of the model's per-response token limit.
+
+The review job logs stage names, patch and response sizes, guest exit and truncation status on failure, and the GitHub publication status. A guest output truncation means the sandbox capture limit was exceeded. It does not establish that the model hit its token limit. Raw responses and exception details stay out of the job log.

@@ -186,7 +186,20 @@ export function reviewer(target: Target, transport: Request, signal: AbortSignal
 
     const output = await produce();
     signal.throwIfAborted();
-    const result = draft.parse(JSON.parse(output));
+    console.log(JSON.stringify({ reviewBytes: Buffer.byteLength(output) }));
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(output);
+    } catch {
+      console.error("Pi returned invalid JSON");
+      throw new Error("Invalid review JSON");
+    }
+    const validated = draft.safeParse(parsed);
+    if (!validated.success) {
+      console.error("Pi output failed review schema validation");
+      throw new Error("Invalid review structure");
+    }
+    const result = validated.data;
     const duplicate = await find();
 
     if (duplicate) return { status: "existing", ...duplicate };
@@ -196,6 +209,7 @@ export function reviewer(target: Target, transport: Request, signal: AbortSignal
     signal.throwIfAborted();
 
     // A lost acknowledgement can still mean GitHub accepted the review. Never repeat the POST.
+    console.log("Submitting review to GitHub");
     const response = await request(`${path}/reviews`, {
       method: "POST",
       signal,
@@ -207,6 +221,7 @@ export function reviewer(target: Target, transport: Request, signal: AbortSignal
       }),
     }).catch(() => null);
 
+    if (response) console.log(JSON.stringify({ publicationStatus: response.status }));
     if (response && response.status >= 400 && response.status < 500 && response.status !== 408)
       throw new Error(`GitHub rejected the review (${response.status})`);
 
