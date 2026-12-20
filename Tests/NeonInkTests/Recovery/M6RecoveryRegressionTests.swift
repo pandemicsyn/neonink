@@ -199,6 +199,62 @@ final class M6RecoveryRegressionTests: XCTestCase {
     // MARK: - 2. Mid-Session Search Corruption Never Silently Serves Empty/Partial Index
 
     @MainActor
+    func testCorruptionDuringQueuedSyncBlocksQueriesThroughInterruptedRetry() async throws {
+        let workspace = try makeWorkspace()
+        let root = workspace.appendingPathComponent("Library")
+        let library = LibraryRecord(displayName: "Guides", rootPath: root.path)
+        let database = workspace.appendingPathComponent("State/search.sqlite")
+        let coordinator = SearchIndexCoordinator(databaseURL: database)
+        try writeUTF8("[Guide](guide.md)", to: "index.md", in: root)
+        try writeUTF8("searchneedle", to: "guide.md", in: root)
+
+        // Queue an update after the rebuild commits, then damage its live database
+        // before the coordinator can drain that work.
+        await coordinator.setHooks(onRebuildDidScanDisk: {
+            do {
+                try await coordinator.enqueueSync(for: library, reconciliation: nil, forceFullSync: true)
+                let handle = try FileHandle(forUpdating: database)
+                defer { try? handle.close() }
+                try handle.truncate(atOffset: 0)
+                try handle.write(contentsOf: Data(repeating: 0x3C, count: 4096))
+                try handle.synchronize()
+            } catch {
+                XCTFail("Unable to set up corruption during drain: \(error)")
+            }
+
+            await coordinator.setHooks(onRebuildDidStart: {
+                // This lookup reopens the deleted cache before the retry scans disk.
+                do {
+                    _ = try await coordinator.searchWithSnippets("searchneedle", in: [library])
+                    XCTFail("An empty replacement cache must stay unavailable during retry.")
+                } catch {
+                    XCTAssertEqual(error as? SearchDatabaseError, .recoveryRequired)
+                }
+                withUnsafeCurrentTask { $0?.cancel() }
+            })
+        })
+
+        let interrupted = Task { try await coordinator.rebuild(libraries: [library]) }
+        do {
+            _ = try await interrupted.value
+            XCTFail("Expected the retry to be cancelled.")
+        } catch is CancellationError {}
+        await coordinator.setHooks()
+        do {
+            _ = try await coordinator.backlinks(libraryID: library.id, relativePath: "guide.md", in: [library])
+            XCTFail("A cancelled retry must leave backlinks unavailable.")
+        } catch {
+            XCTAssertEqual(error as? SearchDatabaseError, .recoveryRequired)
+        }
+
+        _ = try await coordinator.rebuild(libraries: [library])
+        let hits = try await coordinator.searchWithSnippets("searchneedle", in: [library])
+        let links = try await coordinator.backlinks(libraryID: library.id, relativePath: "guide.md", in: [library])
+        XCTAssertEqual(hits.map(\.result.documentID.relativePath), ["guide.md"])
+        XCTAssertEqual(links.map(\.relativePath), ["index.md"])
+    }
+
+    @MainActor
     func testMidSessionCorruptionSignalsRecoveryUntilRebuildAndAutoRecoversInSessionController() async throws {
         let workspace = try makeWorkspace(prefix: "MidSessionSearchCorruption")
         let alphaRoot = workspace.appendingPathComponent("Alpha", isDirectory: true)

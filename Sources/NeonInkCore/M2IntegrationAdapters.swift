@@ -789,12 +789,11 @@ public actor SearchIndexCoordinator {
                     } catch let dbError as SearchDatabaseError where dbError.isCorruption {
                         // Release every reference to the live handle before unlinking & recreating.
                         targetIndex = nil
-                        invalidateOpenIndex()
+                        invalidateCorruptIndex()
                         let recreated = try SearchIndex.recreate(databaseURL: databaseURL)
                         self.index = recreated
                         self.openedDatabaseIdentity = LibraryFileSystem.fileIdentity(of: databaseURL)
                         self.didReportInitialRecovery = true
-                        self.requiresRebuildAfterRecovery = true
                         let retryLibraries = librariesToBuild.filter { !removedLibraryIDs.contains($0.id) }
                         lastSummary = try await recreated.rebuild(libraries: retryLibraries)
                         self.requiresRebuildAfterRecovery = false
@@ -880,8 +879,8 @@ public actor SearchIndexCoordinator {
                                 }
                             } catch let dbError as SearchDatabaseError where dbError.isCorruption && drainCorruptionRecoveriesRemaining > 0 {
                                 drainCorruptionRecoveriesRemaining -= 1
-                                invalidateOpenIndex()
-                                try? SearchIndex.deleteDatabase(at: databaseURL)
+                                invalidateCorruptIndex()
+                                try SearchIndex.deleteDatabase(at: databaseURL)
                                 needsCorruptionRetry = true
                                 break
                             }
@@ -1008,6 +1007,13 @@ public actor SearchIndexCoordinator {
     private func invalidateOpenIndex() {
         self.index = nil
         self.openedDatabaseIdentity = nil
+    }
+
+    private func invalidateCorruptIndex() {
+        // Deleting the damaged database erases the evidence of corruption. A fresh
+        // connection must stay gated even if the retry is cancelled before scanning.
+        requiresRebuildAfterRecovery = true
+        invalidateOpenIndex()
     }
 
     private func registerRebuildWaiter(
