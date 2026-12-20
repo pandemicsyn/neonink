@@ -101,8 +101,16 @@ class CheckTests(unittest.TestCase):
             self._run(["--filter", "[bad"], popen=fake_popen(["error: invalid regex\n"], 1))[0], 1
         )
 
+    def test_content_only_skips_swift_but_mixed_changes_still_test(self) -> None:
+        paths = ["PRODUCT.md", "docs/reader-study.html", "demo/launch", ".agents/skills/demo/cut.py"]
+        self.assertEqual(self._run([], git_paths=paths)[3], [(("git", "diff", "--check", "HEAD"), self.root)])
+        self.assertEqual(self._run([], git_paths=paths, run_rc=1)[0], 1)
+        mixed = paths + ["Sources/NeonInkCore/HTMLIsolation.swift"]
+        self.assertEqual(self._run([], git_paths=mixed)[3][0][0], check.swift_cmd(check.AREAS["reader"][0]))
+        self.assertEqual(self._run([], git_paths=paths + ["Package.swift"])[3][0][0], (str(self.root / "script/test"),))
+
     def test_auto_git_routing_and_script_tests(self) -> None:
-        for argv, paths in (([], []), (["auto"], []), ([], ["PRODUCT.md"])):
+        for argv, paths in (([], []), (["auto"], [])):
             self.assertEqual(self._run(argv, git_paths=paths)[3][0][0][-1], check.AREAS["reader"][0])
         calls = self._run(
             [],
