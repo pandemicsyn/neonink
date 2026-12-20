@@ -713,6 +713,21 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
         XCTAssertEqual(DocumentListView.accessibilitySelection(highlighted: nil, open: open), open)
     }
 
+    func testDocumentKeyboardSelectionAnnouncesOnlyMovementAndDisambiguatesResults() {
+        let id = DocumentID(libraryID: UUID(), relativePath: "Docs/README.md")
+        let item = DocumentItem(id: id, title: "Setup", fileName: "README.md", relativePath: "Docs/README.md",
+                                directoryPath: "Docs", format: .markdown, fileSize: 0, modifiedAt: nil)
+        XCTAssertNil(DocumentListView.selectionAnnouncement(
+            for: item, from: 0, to: 0, count: 1, libraryName: "Work", isDuplicate: false, isAllLibraries: false
+        ))
+        XCTAssertEqual(DocumentListView.selectionAnnouncement(
+            for: item, from: 0, to: 1, count: 3, libraryName: "Work", isDuplicate: false, isAllLibraries: false
+        ), "Setup, README.md, 2 of 3")
+        XCTAssertEqual(DocumentListView.selectionAnnouncement(
+            for: item, from: 0, to: 2, count: 3, libraryName: "Work", isDuplicate: true, isAllLibraries: true
+        ), "Setup, Docs/README.md, in Work, 3 of 3")
+    }
+
     /// Focus a real child button so that a bubbling Return cannot open the selected row.
     private struct PaneKeyFixture: View {
         let pane: WorkspaceMiddlePane

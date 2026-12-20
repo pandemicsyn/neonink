@@ -1,3 +1,4 @@
+import Accessibility
 import NeonInkCore
 import SwiftUI
 
@@ -37,15 +38,14 @@ struct DocumentListView: View {
     var body: some View {
         let colors = store.activeColors
         let documents = store.visibleDocuments
-        let selectedID = isFilterFocused ? Self.selection(
-            in: documents, preferred: keyboardSelection
-        ) : nil
+        let selectedIndex = isFilterFocused ? Self.selectionIndex(in: documents, preferred: keyboardSelection) : nil
+        let selectedID = selectedIndex.map { documents[$0].id }
         let accessibilityID = Self.accessibilitySelection(highlighted: selectedID, open: store.currentDocumentID)
         let duplicates = store.duplicateFileNamesInVisibleList
         let isAllLibraries = (store.selectedSidebar == .allLibraries)
 
         VStack(spacing: 0) {
-            header(documents: documents, selectedID: selectedID, colors: colors)
+            header(documents: documents, selectedIndex: selectedIndex, duplicates: duplicates, colors: colors)
 
             Rectangle()
                 .fill(colors.border.swiftUIColor)
@@ -103,9 +103,26 @@ struct DocumentListView: View {
     /// A filter starts at the first match. A watcher refresh keeps the highlighted
     /// document selected by identity even if its position changes.
     static func selection(in documents: [DocumentItem], preferred: DocumentID?, movingBy delta: Int = 0) -> DocumentID? {
+        selectionIndex(in: documents, preferred: preferred, movingBy: delta).map { documents[$0].id }
+    }
+
+    private static func selectionIndex(in documents: [DocumentItem], preferred: DocumentID?, movingBy delta: Int = 0) -> Int? {
         guard !documents.isEmpty else { return nil }
         let current = preferred.flatMap { id in documents.firstIndex { $0.id == id } } ?? 0
-        return documents[M2KeyboardNavigation.movedIndex(current: current, delta: delta, count: documents.count)].id
+        return M2KeyboardNavigation.movedIndex(current: current, delta: delta, count: documents.count)
+    }
+
+    static func selectionAnnouncement(
+        for item: DocumentItem, from previous: Int, to index: Int, count: Int,
+        libraryName: String, isDuplicate: Bool, isAllLibraries: Bool
+    ) -> String? {
+        guard previous != index else { return nil }
+        let name = isDuplicate ? item.relativePath : item.fileName
+        let base = (item.fileName as NSString).deletingPathExtension
+        let distinctTitle = ![base, item.fileName].contains { $0.caseInsensitiveCompare(item.title) == .orderedSame }
+        let title = distinctTitle ? "\(item.title), " : ""
+        let library = isDuplicate || isAllLibraries ? ", in \(libraryName)" : ""
+        return "\(title)\(name)\(library), \(index + 1) of \(count)"
     }
 
     /// Moving the filter highlight leaves the reader open on the previous document.
@@ -115,7 +132,7 @@ struct DocumentListView: View {
 
     // MARK: - Header
 
-    private func header(documents: [DocumentItem], selectedID: DocumentID?, colors: ThemePaletteColors) -> some View {
+    private func header(documents: [DocumentItem], selectedIndex: Int?, duplicates: Set<String>, colors: ThemePaletteColors) -> some View {
         let count = documents.count
         return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -156,10 +173,20 @@ struct DocumentListView: View {
                     .paneFocus(.documents, $isFilterFocused)
                     .onKeyPress(keys: [.upArrow, .downArrow]) { press in
                         guard press.modifiers.intersection([.shift, .control, .option, .command]).isEmpty,
-                              !documents.isEmpty else { return .ignored }
-                        keyboardSelection = Self.selection(
-                            in: documents, preferred: selectedID, movingBy: press.key == .upArrow ? -1 : 1
+                              let selectedIndex else { return .ignored }
+                        let index = M2KeyboardNavigation.movedIndex(
+                            current: selectedIndex, delta: press.key == .upArrow ? -1 : 1, count: count
                         )
+                        let item = documents[index]
+                        keyboardSelection = item.id
+                        if let message = Self.selectionAnnouncement(
+                            for: item, from: selectedIndex, to: index, count: count,
+                            libraryName: store.library(for: item.libraryID)?.displayName ?? "Library",
+                            isDuplicate: duplicates.contains(item.fileName.lowercased()),
+                            isAllLibraries: store.selectedSidebar == .allLibraries
+                        ) {
+                            AccessibilityNotification.Announcement(message).post()
+                        }
                         return .handled
                     }
                     .onSubmit {
