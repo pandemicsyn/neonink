@@ -133,7 +133,7 @@ ${delegation}
 Focus on concrete new correctness, security and regression bugs. Skip nits. Be economical with reads, use focused ranges. State any coverage gaps. Never claim runtime verification.
 Return ONLY JSON with no Markdown fences, narration or signature. Use this shape:
 {"body":"Summary","comments":[{"path":"Sources/Reader.swift","line":24,"body":"Actionable finding and fix"}]}
-Use paths relative to repo/ without the repo/ prefix. Only comment on added lines. Place uncertain locations in the summary. Use [] for no findings. Maximum 30 comments. Never include credentials, private data or tool output.`;
+Use paths relative to repo/ without the repo/ prefix. Only comment on added lines. Place uncertain locations in the summary. For no findings, return {"body":"No issues found.","comments":[]}. Maximum 30 comments. Never include credentials, private data or tool output.`;
 }
 
 // fx needs session state to coordinate subagents. Keep it outside the PR workspace.

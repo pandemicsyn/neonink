@@ -580,6 +580,7 @@ test("oversized PRs skip before provider access and explain why", async () => {
   try {
     const file = join(cwd, "event.json");
     const summary = join(cwd, "summary");
+    await writeFile(summary, "Existing summary\n");
     for (const deletions of [1000, 1001]) {
       await writeFile(file, payload("opened", { ...pr, additions: 49_000, deletions }));
       const child = Bun.spawnSync([process.execPath, "--no-env-file", "main.ts"], {
@@ -591,7 +592,9 @@ test("oversized PRs skip before provider access and explain why", async () => {
       } else {
         expect(child.exitCode).toBe(0);
         expect(JSON.parse(child.stdout.toString()).status).toBe("skipped");
-        expect(await readFile(summary, "utf8")).toContain("50,000");
+        const contents = await readFile(summary, "utf8");
+        expect(contents).toStartWith("Existing summary\n");
+        expect(contents).toContain("50,000");
       }
     }
   } finally {

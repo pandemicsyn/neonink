@@ -1,3 +1,4 @@
+import { appendFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { createCredentialBroker, githubActionsOidc } from "@beachside/credential-client";
 import { SandboxCleanupError } from "beachside";
@@ -148,7 +149,7 @@ async function main() {
   if (!target) return { status: "ineligible" };
   if (target.lines > reviewLimit) {
     const reason = "Static review skipped because this PR exceeds 50,000 changed lines.";
-    if (env.GITHUB_STEP_SUMMARY) await Bun.write(env.GITHUB_STEP_SUMMARY, reason + "\n");
+    if (env.GITHUB_STEP_SUMMARY) await appendFile(env.GITHUB_STEP_SUMMARY, reason + "\n");
     return { status: "skipped", reason };
   }
 
