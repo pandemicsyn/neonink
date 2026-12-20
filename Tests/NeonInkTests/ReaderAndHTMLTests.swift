@@ -2,7 +2,7 @@ import AppKit
 import CryptoKit
 import Foundation
 import MarkdownKit
-import NeonInkCore
+@testable import NeonInkCore
 import WebKit
 import XCTest
 
@@ -713,17 +713,26 @@ final class ReaderAndHTMLTests: XCTestCase {
         XCTAssertFalse(config.defaultWebpagePreferences.allowsContentJavaScript)
         XCTAssertFalse(config.preferences.javaScriptCanOpenWindowsAutomatically)
 
-        // Verify content rule list JSON is valid and compiles with WKContentRuleListStore
+        // Verify root-scoped default-deny content rule list JSON is valid and compiles with WKContentRuleListStore
+        let canonicalLibraryRoot = LibraryFileSystem.canonicalDirectoryURL(for: libraryRoot)
+        let rootScopedRuleJSON = HTMLIsolation.makeContentRuleListJSON(
+            allowingLocalRoot: canonicalLibraryRoot,
+            standardizedRootURL: libraryRoot
+        )
         let ruleJSONObject = try JSONSerialization.jsonObject(
-            with: Data(HTMLIsolation.blockAllRemoteContentRuleListJSON.utf8),
+            with: Data(rootScopedRuleJSON.utf8),
             options: []
         ) as? [[String: Any]]
-        XCTAssertEqual(ruleJSONObject?.count, 4)
+        let rules = try XCTUnwrap(ruleJSONObject)
+        XCTAssertGreaterThanOrEqual(rules.count, 5)
+        let urlFilters = rules.compactMap { ($0["trigger"] as? [String: Any])?["url-filter"] as? String }
+        XCTAssertEqual(urlFilters.first, ".*")
+        XCTAssertFalse(urlFilters.contains("^file:///"), "Content rules must never allow unscoped file:/// URLs.")
 
         if let ruleStore = WKContentRuleListStore(url: ruleStoreDir) {
             let compiled = try await ruleStore.compileContentRuleList(
                 forIdentifier: "neonink-test-block-remote",
-                encodedContentRuleList: HTMLIsolation.blockAllRemoteContentRuleListJSON
+                encodedContentRuleList: rootScopedRuleJSON
             )
             if let compiled {
                 config.userContentController.add(compiled)
@@ -840,10 +849,12 @@ final class ReaderAndHTMLTests: XCTestCase {
         var loadedURLs: [URL] = []
 
         let failedExpectation = expectation(description: "Rule compilation failure state emitted")
+        let baseCompiler = HTMLIsolation.makeContentRuleCompiler(storeProvider: { ruleStore })
         let controller = IsolatedHTMLPreviewController(
             ruleListIdentifier: "neonink-test-invalid-rules",
-            encodedRuleList: "{not valid json",
-            ruleCompiler: HTMLIsolation.makeContentRuleCompiler(storeProvider: { ruleStore }),
+            ruleCompiler: { identifier, _, completion in
+                baseCompiler(identifier, "{not valid json", completion)
+            },
             loadHandler: { _, url, _ in
                 loadedURLs.append(url)
             }
@@ -904,7 +915,7 @@ final class ReaderAndHTMLTests: XCTestCase {
         let ruleStore = try XCTUnwrap(WKContentRuleListStore(url: ruleStoreDir))
         let compiledRuleList = try await ruleStore.compileContentRuleList(
             forIdentifier: "neonink-test-stale-async",
-            encodedContentRuleList: HTMLIsolation.blockAllRemoteContentRuleListJSON
+            encodedContentRuleList: HTMLIsolation.makeContentRuleListJSON(allowingLocalRoot: libraryRoot)
         )
         let realRuleList = try XCTUnwrap(compiledRuleList)
 
@@ -1186,11 +1197,114 @@ final class ReaderAndHTMLTests: XCTestCase {
         XCTAssertFalse(remotePolicy.allowsJavaScript)
 
         await fulfillment(of: [blockedExpectation], timeout: 2.0)
-        XCTAssertTrue(blockedMessage?.contains("https://example.com/exfil") == true)
+        XCTAssertTrue(blockedMessage?.contains("Blocked navigation") == true)
+        XCTAssertFalse(
+            blockedMessage?.contains("https://example.com/exfil") == true,
+            "Blocked navigation banner must not expose raw URL text."
+        )
 
         let allowedPolicy = evaluateDecisionPolicy(on: controller, webView: webView, url: report2URL)
         XCTAssertEqual(allowedPolicy.policy, .allow)
         XCTAssertFalse(allowedPolicy.allowsJavaScript)
+    }
+
+    @MainActor
+    func testIsolatedHTMLPreviewControllerActiveLoadFailureStaleGuardsAndRecovery() async throws {
+        let workspace = try makeTempDirectory(prefix: "HTMLLoadFailureStale")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let libraryRoot = workspace.appendingPathComponent("Library", isDirectory: true)
+        let ruleStoreDir = workspace.appendingPathComponent("RuleStore", isDirectory: true)
+        try FileManager.default.createDirectory(at: libraryRoot, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: ruleStoreDir, withIntermediateDirectories: true)
+
+        let report1URL = try writeUTF8("<html><body><p>One</p></body></html>", to: "one.html", in: libraryRoot)
+        let report2URL = try writeUTF8("<html><body><p>Two</p></body></html>", to: "two.html", in: libraryRoot)
+        let ruleStore = try XCTUnwrap(WKContentRuleListStore(url: ruleStoreDir))
+        let rawCompiledRule = try await ruleStore.compileContentRuleList(
+            forIdentifier: "neonink-test-load-failure-stale",
+            encodedContentRuleList: HTMLIsolation.makeContentRuleListJSON(allowingLocalRoot: libraryRoot)
+        )
+        let compiledRule = try XCTUnwrap(rawCompiledRule)
+
+        let webView = IsolatedHTMLWebView(
+            frame: NSRect(x: 0, y: 0, width: 640, height: 480),
+            configuration: HTMLIsolation.makeIsolatedWebViewConfiguration()
+        )
+        let otherWebView = WKWebView(
+            frame: NSRect(x: 0, y: 0, width: 640, height: 480),
+            configuration: HTMLIsolation.makeIsolatedWebViewConfiguration()
+        )
+        var capturedNavigations: [WKNavigation?] = []
+        var failedCount = 0
+        let controller = IsolatedHTMLPreviewController(
+            ruleCompiler: { _, _, completion in completion(.compiled(compiledRule)) },
+            navigationLoadHandler: { view, docURL, rootURL in
+                let nav = view.loadFileURL(docURL, allowingReadAccessTo: rootURL)
+                capturedNavigations.append(nav)
+                return nav
+            }
+        )
+        controller.onNavigationDidFail = { _ in failedCount += 1 }
+        controller.attach(webView: webView)
+
+        // Active failure transitions to generic .failed(.loadFailed) and stays recoverable via retry().
+        XCTAssertTrue(controller.willStartLoad(documentURL: report1URL, libraryRootURL: libraryRoot))
+        controller.load(documentURL: report1URL, libraryRootURL: libraryRoot)
+        XCTAssertFalse(controller.willStartLoad(documentURL: report1URL, libraryRootURL: libraryRoot))
+        XCTAssertTrue(controller.willStartLoad(documentURL: report1URL, libraryRootURL: libraryRoot, forceReload: true))
+        let nav1 = try XCTUnwrap(capturedNavigations.last ?? nil)
+        let simulatedError = NSError(domain: NSURLErrorDomain, code: NSURLErrorFileDoesNotExist)
+
+        // Wrong WebView must be ignored.
+        controller.webView(otherWebView, didFailProvisionalNavigation: nav1, withError: simulatedError)
+        XCTAssertEqual(controller.state, .loaded(report1URL))
+        XCTAssertEqual(failedCount, 0)
+
+        // Active navigation failure transitions to .failed(.loadFailed) with generic user-facing copy.
+        controller.webView(webView, didFailProvisionalNavigation: nav1, withError: simulatedError)
+        XCTAssertEqual(controller.state, .failed(.loadFailed))
+        XCTAssertEqual(failedCount, 1)
+        XCTAssertFalse(IsolatedHTMLPreviewFailure.loadFailed.message.contains(libraryRoot.path))
+        XCTAssertFalse(IsolatedHTMLPreviewFailure.loadFailed.message.contains("one.html"))
+
+        // Duplicate late failure for the already-cleared navigation must be ignored.
+        controller.webView(webView, didFail: nav1, withError: simulatedError)
+        XCTAssertEqual(failedCount, 1)
+
+        // Retrying after .failed(.loadFailed) recovers cleanly for the same document.
+        let finishedReport1 = expectation(description: "Report one recovered on retry")
+        controller.onDocumentNavigationDidFinish = { url, _ in
+            if url == report1URL {
+                finishedReport1.fulfill()
+            }
+        }
+        controller.retry()
+        XCTAssertEqual(controller.state, .loaded(report1URL))
+        await fulfillment(of: [finishedReport1], timeout: 10.0)
+
+        // Switching to report2 ignores stale failures from nav1 as well as post-finish failures.
+        let finishedReport2 = expectation(description: "Report two finished loading")
+        controller.onDocumentNavigationDidFinish = { url, _ in
+            if url == report2URL {
+                finishedReport2.fulfill()
+            }
+        }
+        controller.load(documentURL: report2URL, libraryRootURL: libraryRoot)
+        controller.webView(webView, didFailProvisionalNavigation: nav1, withError: simulatedError)
+        XCTAssertEqual(controller.state, .loaded(report2URL))
+        XCTAssertEqual(failedCount, 1)
+
+        await fulfillment(of: [finishedReport2], timeout: 10.0)
+        let nav2 = try XCTUnwrap(capturedNavigations.last ?? nil)
+        controller.webView(webView, didFail: nav2, withError: simulatedError)
+        XCTAssertEqual(controller.state, .loaded(report2URL), "Post-finish failure must not overwrite a loaded document.")
+        XCTAssertEqual(failedCount, 1)
+
+        controller.invalidate()
+        controller.webView(webView, didFailProvisionalNavigation: nav2, withError: simulatedError)
+        XCTAssertEqual(controller.state, .idle, "Post-invalidate failure must be ignored.")
+        XCTAssertEqual(failedCount, 1)
     }
 
     // MARK: - HTML Fallback Gating & Size Boundaries (PR #1 Blocker 2)
@@ -1410,30 +1524,7 @@ final class ReaderAndHTMLTests: XCTestCase {
         webView: WKWebView,
         url: URL
     ) -> (policy: WKNavigationActionPolicy, allowsJavaScript: Bool) {
-        let action = FakeNavigationAction(url: url)
-        let prefs = WKWebpagePreferences()
-        prefs.allowsContentJavaScript = true
-
-        var capturedPolicy: WKNavigationActionPolicy = .cancel
-        var capturedAllowsJS = true
-        controller.webView(webView, decidePolicyFor: action, preferences: prefs) { policy, updatedPrefs in
-            capturedPolicy = policy
-            capturedAllowsJS = updatedPrefs.allowsContentJavaScript
-        }
-        return (capturedPolicy, capturedAllowsJS)
-    }
-}
-
-private final class FakeNavigationAction: WKNavigationAction {
-    private let _request: URLRequest
-
-    init(url: URL) {
-        self._request = URLRequest(url: url)
-        super.init()
-    }
-
-    override var request: URLRequest {
-        _request
+        controller.navigationDecision(in: webView, url: url, isMainFrame: true, download: false, type: .other)
     }
 }
 
