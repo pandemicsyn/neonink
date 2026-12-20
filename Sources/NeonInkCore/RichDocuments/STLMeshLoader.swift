@@ -20,12 +20,17 @@ public struct LoadedSTLMesh: Equatable, Sendable {
 
 /// Safe, off-main STL loader for standalone user-selected URLs and library-relative files.
 public enum STLMeshLoader {
-    private static let readChunkBytes = 64 * 1024
+    static let readChunkBytes = 64 * 1024
 
     /// Recognize local model links before the normal document and external URL handlers.
     public static func isLocalSTLReference(_ reference: String) -> Bool {
-        guard let path = localPath(in: reference), let decoded = path.removingPercentEncoding else { return false }
-        return isSTLExtension((decoded as NSString).pathExtension)
+        guard let path = localPath(in: reference) else { return false }
+        let leaf = path.split(separator: "/", omittingEmptySubsequences: false).last.map(decodeSegment) ?? path
+        return isSTLExtension((leaf as NSString).pathExtension)
+    }
+
+    private static func decodeSegment(_ raw: Substring) -> String {
+        raw.removingPercentEncoding ?? String(raw)
     }
 
     private static func localPath(in reference: String) -> String? {
@@ -42,7 +47,8 @@ public enum STLMeshLoader {
         var stack = path.hasPrefix("/") ? [] : try baseDocumentDirectory(documentRelativePath)
         let relative = path.hasPrefix("/") ? path.dropFirst() : path[...]
         for raw in relative.split(separator: "/", omittingEmptySubsequences: false) {
-            guard let segment = raw.removingPercentEncoding, !segment.isEmpty, !hasControlChars(segment),
+            let segment = decodeSegment(raw)
+            guard !segment.isEmpty, !hasControlChars(segment),
                   !segment.contains("/"), !segment.contains("\\") else {
                 throw STLMeshError.invalidPath("Invalid path component.")
             }
@@ -129,8 +135,9 @@ public enum STLMeshLoader {
         )
     }
 
-    /// Refuse symlinks at every level, including ancestor directories. O_NONBLOCK
-    /// lets us reject a FIFO by descriptor without waiting for a writer.
+    /// Refuse symlinks at every level, including ancestor directories, on both standalone
+    /// and library loads so subsequent refreshes never follow symlinks. O_NONBLOCK lets us
+    /// reject a FIFO by descriptor without waiting for a writer.
     private static func openModel(_ path: String, under directory: Int32 = AT_FDCWD, label: String) throws -> Int32 {
         let fd = Darwin.openat(directory, path, O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC)
         guard fd < 0 else { return fd }
@@ -138,7 +145,7 @@ public enum STLMeshLoader {
         switch code {
         case ELOOP: throw STLMeshError.symlinkNotAllowed(label)
         case ENOENT: throw STLMeshError.fileNotFound(label)
-        case EISDIR, ENOTDIR, ENXIO: throw STLMeshError.notRegularFile(label)
+        case EISDIR, ENOTDIR, ENXIO, EOPNOTSUPP: throw STLMeshError.notRegularFile(label)
         default: throw STLMeshError.ioFailure(String(cString: strerror(code)))
         }
     }
@@ -171,18 +178,24 @@ public enum STLMeshLoader {
         return (rel, URL(fileURLWithPath: realFile, isDirectory: false))
     }
 
-    private static func readBoundedData(fromFD fd: Int32, label: String, maxBytes: Int) throws -> Data {
+    static func readBoundedData(
+        fromFD fd: Int32,
+        label: String,
+        maxBytes: Int,
+        afterReadChunk: () throws -> Void = {}
+    ) throws -> Data {
         var info = stat()
         guard Darwin.fstat(fd, &info) == 0 else {
             let code = errno
             throw STLMeshError.ioFailure(String(cString: strerror(code)))
         }
         guard (info.st_mode & S_IFMT) == S_IFREG else { throw STLMeshError.notRegularFile(label) }
-        if info.st_size > maxBytes {
+        if info.st_size > Int64(maxBytes) {
             throw STLMeshError.fileTooLarge(actualBytes: info.st_size, limitBytes: maxBytes)
         }
+        try clearNonBlockingFlag(on: fd)
 
-        var data = Data(capacity: Int(max(0, info.st_size)))
+        var data = Data(capacity: min(Int(max(0, info.st_size)), maxBytes))
         var buffer = [UInt8](repeating: 0, count: readChunkBytes)
         while true {
             try Task.checkCancellation()
@@ -193,10 +206,23 @@ public enum STLMeshLoader {
                 throw STLMeshError.ioFailure(String(cString: strerror(code)))
             }
             if count == 0 { return data }
-            if data.count + count > maxBytes {
-                throw STLMeshError.fileTooLarge(actualBytes: Int64(data.count + count), limitBytes: maxBytes)
+            if count > maxBytes - data.count {
+                throw STLMeshError.fileTooLarge(actualBytes: Int64(data.count) + Int64(count), limitBytes: maxBytes)
             }
             data.append(buffer, count: count)
+            try afterReadChunk()
+        }
+    }
+
+    private static func clearNonBlockingFlag(on fd: Int32) throws {
+        let flags = Darwin.fcntl(fd, F_GETFL)
+        guard flags >= 0 else {
+            let code = errno
+            throw STLMeshError.ioFailure(String(cString: strerror(code)))
+        }
+        if (flags & O_NONBLOCK) != 0, Darwin.fcntl(fd, F_SETFL, flags & ~O_NONBLOCK) != 0 {
+            let code = errno
+            throw STLMeshError.ioFailure(String(cString: strerror(code)))
         }
     }
 
@@ -238,7 +264,7 @@ public enum STLMeshLoader {
         return Array(comps.dropLast())
     }
 
-    private static func enforceExclusions(relativePath: String, components: [String], exclusions: [String], isCaseSensitive: Bool) throws {
+    static func enforceExclusions(relativePath: String, components: [String], exclusions: [String], isCaseSensitive: Bool) throws {
         do {
             try MCPWritePathGuard.enforceExclusions(relativePath: relativePath, components: components, exclusions: exclusions, caseInsensitive: !isCaseSensitive)
         } catch {

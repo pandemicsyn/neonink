@@ -1,0 +1,4 @@
+interface:
+  display_name: "Neon Ink Demo"
+  short_description: "Cut Neon Ink demos with the Aurora trailer’s music and motion"
+  default_prompt: "Use $neon-ink-demo to make a short Aurora-style video of the latest Neon Ink feature."

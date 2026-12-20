@@ -134,6 +134,14 @@ def plan_from_git(root: Path, paths: list[str] | None) -> list[tuple[tuple[str, 
     if not paths:
         return [(swift_cmd(smoke), "Working tree is clean; running 'reader' smoke check", smoke)]
 
+    # Match the content-only exclusions in .github/workflows/ci.yml.
+    if all(
+        path.startswith(("docs/", "demo/", ".agents/skills/"))
+        or ("/" not in path and path.endswith(".md"))
+        for path in paths
+    ):
+        return [(("git", "diff", "--check", "HEAD"), "Content only. Check tracked changes for whitespace errors", None)]
+
     scripts, areas, suites, fallback = [], [], [], []
     for path in (p.replace("\\", "/") for p in paths):
         if path in MANIFESTS:
