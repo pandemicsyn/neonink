@@ -12,6 +12,8 @@ public enum MCPToolName: String, CaseIterable, Codable, Equatable, Hashable, Sen
     case updateSection = "update_section"
     case replaceReport = "replace_report"
     case requestReview = "request_review"
+    case getComments = "get_comments"
+    case replyToComment = "reply_to_comment"
 }
 
 public struct MCPInputLimits: Equatable, Sendable {
@@ -23,6 +25,9 @@ public struct MCPInputLimits: Equatable, Sendable {
     public static let defaultMaxMetaSessionProviderBytes = 64
     public static let defaultMaxMetaSessionIDBytes = 256
     public static let defaultMaxMetaSessionURLBytes = 512
+    public static let defaultMaxCommentsLimit = 100
+    public static let defaultMaxMessagesPerThread = 100
+    public static let defaultMaxReplyBodyBytes = 16 * 1024
 
     public let maxMessageBytes: Int
     public let maxJSONDepth: Int
@@ -40,6 +45,9 @@ public struct MCPInputLimits: Equatable, Sendable {
     public let maxMetaSessionProviderBytes: Int
     public let maxMetaSessionIDBytes: Int
     public let maxMetaSessionURLBytes: Int
+    public let maxCommentsLimit: Int
+    public let maxMessagesPerThread: Int
+    public let maxReplyBodyBytes: Int
 
     public init(
         maxMessageBytes: Int = 4 * 1024 * 1024,
@@ -57,7 +65,10 @@ public struct MCPInputLimits: Equatable, Sendable {
         maxMetaAgentBytes: Int = MCPInputLimits.defaultMaxMetaAgentBytes,
         maxMetaSessionProviderBytes: Int = MCPInputLimits.defaultMaxMetaSessionProviderBytes,
         maxMetaSessionIDBytes: Int = MCPInputLimits.defaultMaxMetaSessionIDBytes,
-        maxMetaSessionURLBytes: Int = MCPInputLimits.defaultMaxMetaSessionURLBytes
+        maxMetaSessionURLBytes: Int = MCPInputLimits.defaultMaxMetaSessionURLBytes,
+        maxCommentsLimit: Int = MCPInputLimits.defaultMaxCommentsLimit,
+        maxMessagesPerThread: Int = MCPInputLimits.defaultMaxMessagesPerThread,
+        maxReplyBodyBytes: Int = MCPInputLimits.defaultMaxReplyBodyBytes
     ) {
         self.maxMessageBytes = max(1024, maxMessageBytes)
         self.maxJSONDepth = max(4, maxJSONDepth)
@@ -75,6 +86,9 @@ public struct MCPInputLimits: Equatable, Sendable {
         self.maxMetaSessionProviderBytes = max(1, maxMetaSessionProviderBytes)
         self.maxMetaSessionIDBytes = max(1, maxMetaSessionIDBytes)
         self.maxMetaSessionURLBytes = max(1, maxMetaSessionURLBytes)
+        self.maxCommentsLimit = max(1, maxCommentsLimit)
+        self.maxMessagesPerThread = max(1, maxMessagesPerThread)
+        self.maxReplyBodyBytes = max(1, maxReplyBodyBytes)
     }
 }
 

@@ -217,7 +217,7 @@ public struct LibrarySharingSettingsView: View {
                 .lineLimit(1)
                 .truncationMode(.head)
 
-            Text("Control whether local MCP agents can discover, read, or edit Markdown and HTML files in this library.")
+            Text("Control whether local MCP agents can read or revise Markdown and HTML files and access explicitly shared comments in this library.")
                 .font(.system(size: 11.5))
                 .foregroundStyle(colors.mutedText.swiftUIColor)
                 .fixedSize(horizontal: false, vertical: true)
@@ -330,7 +330,7 @@ public struct LibrarySharingSettingsView: View {
             detail = "Previously set to \(configured.displayName), but the directory identity or path changed on disk. Neon Ink blocked agent access automatically. Turn sharing Off or save a new choice to verify the current folder."
         case .inactiveRootUnavailable(let configured):
             title = "Agent access paused while folder is unavailable"
-            detail = "Previously set to \(configured.displayName). Agents cannot access this library while it is offline. Reconnecting the folder will also turn agent access off."
+            detail = "Previously set to \(configured.displayName). MCP agents cannot access this library while it is offline. Reconnecting the folder will also turn agent access off."
         case .off, .active:
             title = "Folder is currently unavailable"
             detail = "Reconnect or restore this folder before enabling agent access."
@@ -465,8 +465,8 @@ public struct LibrarySharingSettingsView: View {
 
                 Text(
                     exclusionCount == 1
-                        ? "1 exclusion rule is enforced automatically for agents."
-                        : "\(exclusionCount) exclusion rules are enforced automatically for agents."
+                        ? "1 exclusion rule is enforced automatically for MCP agents."
+                        : "\(exclusionCount) exclusion rules are enforced automatically for MCP agents."
                 )
                 .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(colors.text.swiftUIColor)
@@ -482,7 +482,7 @@ public struct LibrarySharingSettingsView: View {
                 .accessibilityLabel("Manage Exclusions for \(library.displayName)")
             }
 
-            Text("Only Markdown and HTML files inside this folder can be accessed. Reading positions, private libraries, and app-only state are never exposed. Removing or reconnecting this library automatically turns agent access off.")
+            Text("Neon Ink shares only non-excluded Markdown and HTML files in this folder and explicitly shared comments. Private notes, highlights, drafts, reading positions, and approvals remain local. Only people can approve revisions or resolve threads. Removing or reconnecting this library turns agent access off. Agents with their own file access can still read or edit files independently.")
                 .font(.system(size: 11))
                 .foregroundStyle(colors.mutedText.swiftUIColor)
                 .fixedSize(horizontal: false, vertical: true)

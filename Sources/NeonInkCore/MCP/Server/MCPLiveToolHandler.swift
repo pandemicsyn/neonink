@@ -1,7 +1,7 @@
 import Foundation
 
-/// Live Milestone 3 `MCPToolHandler` wired to `MCPAccessStore`, `MCPReadService`,
-/// `MCPWriteService`, and `MCPReviewQueue`.
+/// Live `MCPToolHandler` wired to `MCPAccessStore`, `MCPReadService`,
+/// `MCPWriteService`, `MCPReviewQueue`, and `MCPFeedbackService`.
 ///
 /// Enforces fail-closed per-call authorization (and post-read re-authorization before
 /// returning sensitive results), keeps all storage derived from `stateURL` outside user
@@ -12,33 +12,54 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
 
     private let accessStore: MCPAccessStore
     private let reviewQueue: MCPReviewQueue
+    private let commentStore: SharedCommentStore
     private let writeLimits: MCPWriteLimits
+    private let feedbackLimits: MCPFeedbackLimits
+    private let onFeedbackChange: (@Sendable (DocumentID) -> Void)?
     var lifetime: MCPServiceLifetime?
 
     public init(
         accessStore: MCPAccessStore,
         reviewQueue: MCPReviewQueue,
-        limits: MCPInputLimits = .default
+        commentStore: SharedCommentStore? = nil,
+        limits: MCPInputLimits = .default,
+        onFeedbackChange: (@Sendable (DocumentID) -> Void)? = nil
     ) {
-        self.stateURL = accessStore.stateURL.standardizedFileURL
+        let standardizedStateURL = accessStore.stateURL.standardizedFileURL
+        self.stateURL = standardizedStateURL
         self.limits = limits
         self.accessStore = accessStore
         self.reviewQueue = reviewQueue
+        self.commentStore = commentStore ?? SharedCommentStore(stateURL: standardizedStateURL)
         self.writeLimits = MCPWriteLimits(
             maxInputBytes: limits.maxContentBytes,
             maxFileBytes: max(4 * 1024 * 1024, limits.maxContentBytes)
         )
+        self.feedbackLimits = MCPFeedbackLimits(
+            maxPathBytes: limits.maxPathBytes,
+            maxReplyBodyBytes: limits.maxReplyBodyBytes,
+            defaultThreadsLimit: min(MCPFeedbackLimits.default.defaultThreadsLimit, limits.maxCommentsLimit),
+            maxThreadsLimit: limits.maxCommentsLimit,
+            maxOffset: limits.maxListOffset,
+            defaultMessagesPerThread: min(MCPFeedbackLimits.default.defaultMessagesPerThread, limits.maxMessagesPerThread),
+            maxMessagesPerThread: limits.maxMessagesPerThread
+        )
+        self.onFeedbackChange = onFeedbackChange
     }
 
     public init(
         stateURL: URL,
-        limits: MCPInputLimits = .default
+        commentStore: SharedCommentStore? = nil,
+        limits: MCPInputLimits = .default,
+        onFeedbackChange: (@Sendable (DocumentID) -> Void)? = nil
     ) {
         let standardized = stateURL.standardizedFileURL
         self.init(
             accessStore: MCPAccessStore(stateURL: standardized),
             reviewQueue: MCPReviewQueue(stateURL: standardized),
-            limits: limits
+            commentStore: commentStore,
+            limits: limits,
+            onFeedbackChange: onFeedbackChange
         )
     }
 
@@ -513,7 +534,70 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
         }
     }
 
+    // MARK: - Shared Feedback
+
+    public func getComments(_ request: MCPGetCommentsRequest) async throws -> MCPGetCommentsResponse {
+        try await executeAsync {
+            let service = makeFeedbackService()
+            return try await service.getComments(request)
+        }
+    }
+
+    public func replyToComment(_ request: MCPReplyToCommentRequest) async throws -> MCPReplyToCommentResponse {
+        try await executeAsync {
+            let service = makeFeedbackService()
+            let response = try await service.replyToComment(request)
+            onFeedbackChange?(DocumentID(libraryID: response.libraryID, relativePath: response.path))
+            return response
+        }
+    }
+
+    /// Builds `MCPFeedbackService` at call time so it captures the live scoped `lifetime`
+    /// injected by `MCPHTTPService` after copying the handler.
+    private func makeFeedbackService() -> MCPFeedbackService {
+        let lifetimeCheck: (@Sendable () throws -> Void)?
+        if let activeLifetime = lifetime {
+            lifetimeCheck = { @Sendable [activeLifetime] in
+                try activeLifetime.check()
+            }
+        } else {
+            lifetimeCheck = nil
+        }
+        return MCPFeedbackService(
+            accessStore: accessStore,
+            commentStore: commentStore,
+            limits: feedbackLimits,
+            lifetimeCheck: lifetimeCheck
+        )
+    }
+
     // MARK: - Error Translation & Helpers
+
+    private func executeAsync<T>(
+        _ body: () async throws -> T
+    ) async throws -> T {
+        do {
+            try lifetime?.check()
+            let result = try await body()
+            try lifetime?.check()
+            return result
+        } catch let cancellation as CancellationError {
+            throw cancellation
+        } catch where Task.isCancelled {
+            throw CancellationError()
+        } catch let executionError as MCPToolExecutionError {
+            throw executionError
+        } catch let feedbackError as MCPFeedbackError {
+            throw feedbackError.toolExecutionError
+        } catch let accessError as MCPAccessError {
+            throw Self.mapAccessError(accessError)
+        } catch {
+            throw MCPToolExecutionError(
+                code: .internalError,
+                message: "Shared comments are currently unavailable."
+            )
+        }
+    }
 
     private func execute<T>(
         libraryIDForConflictCheck: UUID? = nil,

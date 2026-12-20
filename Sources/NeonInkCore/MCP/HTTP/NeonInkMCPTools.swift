@@ -107,6 +107,8 @@ enum NeonInkMCPTools {
             )
         } catch let executionError as MCPToolExecutionError {
             return makeToolErrorResult(executionError)
+        } catch let feedbackError as MCPFeedbackError {
+            return makeToolErrorResult(feedbackError.toolExecutionError)
         } catch {
             // Never forward raw OS/filesystem or LocalizedError descriptions that might contain private paths.
             return makeToolErrorResult(
@@ -400,6 +402,86 @@ enum NeonInkMCPTools {
                 )
             )
             let response = try await handler.requestReview(request)
+            return try makeToolSuccessResult(response)
+
+        case .getComments:
+            try MCPArgumentValidator.validateAllowedKeys(
+                arguments,
+                allowed: [
+                    "library_id",
+                    "path",
+                    "include_resolved",
+                    "limit",
+                    "offset",
+                    "max_messages_per_thread"
+                ]
+            )
+            let defaultLimit = min(MCPFeedbackLimits.default.defaultThreadsLimit, limits.maxCommentsLimit)
+            let request = MCPGetCommentsRequest(
+                libraryID: try MCPArgumentValidator.requiredUUID("library_id", in: arguments),
+                path: try MCPArgumentValidator.requiredDocumentPath(
+                    "path",
+                    in: arguments,
+                    allowedFormats: .markdownOrHTML,
+                    maxBytes: limits.maxPathBytes
+                ),
+                includeResolved: try MCPArgumentValidator.optionalBool(
+                    "include_resolved",
+                    in: arguments,
+                    default: true
+                ),
+                limit: try MCPArgumentValidator.optionalBoundedInt(
+                    "limit",
+                    in: arguments,
+                    default: defaultLimit,
+                    range: 1...limits.maxCommentsLimit
+                ),
+                offset: try MCPArgumentValidator.optionalBoundedInt(
+                    "offset",
+                    in: arguments,
+                    default: 0,
+                    range: 0...limits.maxListOffset
+                ),
+                maxMessagesPerThread: try MCPArgumentValidator.optionalNilableBoundedInt(
+                    "max_messages_per_thread",
+                    in: arguments,
+                    range: 1...limits.maxMessagesPerThread
+                )
+            )
+            let response = try await handler.getComments(request)
+            return try makeToolSuccessResult(response)
+
+        case .replyToComment:
+            try MCPArgumentValidator.validateAllowedKeys(
+                arguments,
+                allowed: [
+                    "library_id",
+                    "path",
+                    "expected_revision",
+                    "thread_id",
+                    "body"
+                ]
+            )
+            let request = MCPReplyToCommentRequest(
+                libraryID: try MCPArgumentValidator.requiredUUID("library_id", in: arguments),
+                path: try MCPArgumentValidator.requiredDocumentPath(
+                    "path",
+                    in: arguments,
+                    allowedFormats: .markdownOrHTML,
+                    maxBytes: limits.maxPathBytes
+                ),
+                expectedRevision: try MCPArgumentValidator.requiredRevision(
+                    "expected_revision",
+                    in: arguments
+                ),
+                threadID: try MCPArgumentValidator.requiredUUID("thread_id", in: arguments),
+                body: try MCPArgumentValidator.requiredNonEmptyString(
+                    "body",
+                    in: arguments,
+                    maxBytes: limits.maxReplyBodyBytes
+                )
+            )
+            let response = try await handler.replyToComment(request)
             return try makeToolSuccessResult(response)
         }
     }

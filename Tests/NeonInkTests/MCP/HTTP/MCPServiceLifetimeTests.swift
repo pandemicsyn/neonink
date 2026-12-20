@@ -1,5 +1,6 @@
 import Foundation
 @testable import NeonInkCore
+import Synchronization
 import XCTest
 
 final class MCPServiceLifetimeTests: XCTestCase {
@@ -36,5 +37,115 @@ final class MCPServiceLifetimeTests: XCTestCase {
         )) { XCTAssertTrue($0 is CancellationError) }
         XCTAssertTrue(try queue.pendingRequests().isEmpty)
         XCTAssertNoThrow(try MCPServiceLifetime().check())
+    }
+
+    func testFeedbackToolsUseLiveScopedLifetimeInjectedAfterHandlerCopy() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let notes = root.appendingPathComponent("Notes")
+        try FileManager.default.createDirectory(at: notes, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let stateURL = root.appendingPathComponent("App/state.json")
+        let subject = "plan.md"
+        let content = "# Plan\n\nVerify rollback steps.\n"
+        let data = Data(content.utf8)
+        let revision = DocumentRevisionHasher.sha256Hex(data: data)
+        try data.write(to: notes.appendingPathComponent(subject), options: .atomic)
+
+        let library = LibraryRecord(
+            displayName: "Notes",
+            rootPath: LibraryFileSystem.canonicalDirectoryURL(for: notes).path
+        )
+        try PersistenceStore(fileURL: stateURL).save(AppStateSnapshot(libraries: [library]))
+
+        let accessStore = MCPAccessStore(stateURL: stateURL)
+        try accessStore.setAccessLevel(.readWrite, for: library.id)
+        let reviewQueue = MCPReviewQueue(stateURL: stateURL)
+        let commentStore = SharedCommentStore(stateURL: stateURL)
+        let documentID = DocumentID(libraryID: library.id, relativePath: subject)
+        let thread = try await commentStore.startThread(
+            documentID: documentID,
+            anchor: TextQuoteAnchor(
+                quote: "Verify rollback steps.",
+                prefix: "",
+                suffix: "",
+                anchoredRevision: revision,
+                surface: .renderedMarkdown,
+                utf16Range: NSRange(location: 8, length: 22)
+            ),
+            body: "Add exact commands."
+        )
+
+        let notifications = Mutex<[DocumentID]>([])
+        let baseHandler = MCPLiveToolHandler(
+            accessStore: accessStore,
+            reviewQueue: reviewQueue,
+            commentStore: commentStore,
+            onFeedbackChange: { id in
+                notifications.withLock { $0.append(id) }
+            }
+        )
+
+        // Mirror MCPHTTPService.init: copy the handler first, then inject the scoped lifetime.
+        let scopedLifetime = MCPServiceLifetime()
+        var scopedHandler = baseHandler
+        scopedHandler.lifetime = scopedLifetime
+
+        // While active, both getComments and replyToComment succeed.
+        let before = try await scopedHandler.getComments(
+            MCPGetCommentsRequest(libraryID: library.id, path: subject)
+        )
+        XCTAssertEqual(before.threads.count, 1)
+
+        let firstReply = try await scopedHandler.replyToComment(
+            MCPReplyToCommentRequest(
+                libraryID: library.id,
+                path: subject,
+                expectedRevision: revision,
+                threadID: thread.id,
+                body: "Added rollback CLI steps."
+            )
+        )
+        XCTAssertEqual(firstReply.reply.author, .agent)
+        XCTAssertEqual(notifications.withLock { $0 }, [documentID])
+        XCTAssertTrue(try reviewQueue.pendingRequests().isEmpty)
+
+        // After retiring the endpoint lifetime, calls on the scoped copy must fail with CancellationError.
+        scopedLifetime.invalidate()
+
+        do {
+            _ = try await scopedHandler.getComments(
+                MCPGetCommentsRequest(libraryID: library.id, path: subject)
+            )
+            XCTFail("Expected CancellationError after lifetime invalidation for getComments.")
+        } catch is CancellationError {
+            // Expected
+        }
+
+        do {
+            _ = try await scopedHandler.replyToComment(
+                MCPReplyToCommentRequest(
+                    libraryID: library.id,
+                    path: subject,
+                    expectedRevision: revision,
+                    threadID: thread.id,
+                    body: "Must not commit after invalidation."
+                )
+            )
+            XCTFail("Expected CancellationError after lifetime invalidation for replyToComment.")
+        } catch is CancellationError {
+            // Expected
+        }
+
+        // Verify no second reply was persisted and onFeedbackChange did not fire again.
+        XCTAssertEqual(notifications.withLock { $0 }.count, 1)
+        let persisted = try await commentStore.threads(for: documentID)
+        XCTAssertEqual(persisted.first?.messages.count, 2)
+
+        // Original un-scoped handler still operates independently.
+        let stillReadable = try await baseHandler.getComments(
+            MCPGetCommentsRequest(libraryID: library.id, path: subject)
+        )
+        XCTAssertEqual(stillReadable.threads.first?.messages.count, 2)
     }
 }

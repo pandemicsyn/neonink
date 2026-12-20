@@ -17,10 +17,15 @@ final class FakeMCPToolHandler: MCPToolHandler, Sendable {
         var updateSection: [MCPUpdateSectionRequest] = []
         var replaceReport: [MCPReplaceReportRequest] = []
         var requestReview: [MCPRequestReviewRequest] = []
+        var getComments: [MCPGetCommentsRequest] = []
+        var replyToComment: [MCPReplyToCommentRequest] = []
     }
 
     static let sampleRevisionA = String(repeating: "a", count: 64)
     static let sampleRevisionB = String(repeating: "b", count: 64)
+    static let sampleThreadID = UUID(uuidString: "33333333-3333-4333-8333-333333333333")!
+    static let sampleMessageID = UUID(uuidString: "44444444-4444-4444-8444-444444444444")!
+    static let sampleReplyID = UUID(uuidString: "55555555-5555-4555-8555-555555555555")!
 
     private let state = Mutex<RecordedCalls>(RecordedCalls())
     private let injectedError: (any Error & Sendable)?
@@ -249,6 +254,78 @@ final class FakeMCPToolHandler: MCPToolHandler, Sendable {
             revision: request.expectedRevision,
             created: reviewCreated,
             status: "pending"
+        )
+    }
+
+    func getComments(_ request: MCPGetCommentsRequest) async throws -> MCPGetCommentsResponse {
+        state.withLock { $0.getComments.append(request) }
+        try throwIfInjected()
+        let format = DocumentFormat.from(fileExtension: (request.path as NSString).pathExtension) ?? .markdown
+        let humanMessage = MCPFeedbackMessage(
+            messageID: Self.sampleMessageID,
+            author: .human,
+            body: "How do we roll back if the migration fails?",
+            createdAt: Date(timeIntervalSince1970: 1_766_140_800)
+        )
+        let thread = MCPFeedbackThread(
+            threadID: Self.sampleThreadID,
+            anchor: MCPFeedbackAnchor(
+                quote: "Switch traffic over in one step.",
+                anchoredRevision: Self.sampleRevisionA
+            ),
+            isResolved: false,
+            messages: [humanMessage],
+            messageCount: 1,
+            messagesTruncated: false
+        )
+        return MCPGetCommentsResponse(
+            libraryID: request.libraryID,
+            path: request.path,
+            format: format,
+            revision: Self.sampleRevisionA,
+            threads: [thread],
+            totalCount: 1,
+            limit: request.limit,
+            offset: request.offset,
+            hasMore: false,
+            truncated: false
+        )
+    }
+
+    func replyToComment(_ request: MCPReplyToCommentRequest) async throws -> MCPReplyToCommentResponse {
+        state.withLock { $0.replyToComment.append(request) }
+        try throwIfInjected()
+        let format = DocumentFormat.from(fileExtension: (request.path as NSString).pathExtension) ?? .markdown
+        let humanMessage = MCPFeedbackMessage(
+            messageID: Self.sampleMessageID,
+            author: .human,
+            body: "How do we roll back if the migration fails?",
+            createdAt: Date(timeIntervalSince1970: 1_766_140_800)
+        )
+        let replyMessage = MCPFeedbackMessage(
+            messageID: Self.sampleReplyID,
+            author: .agent,
+            body: request.body,
+            createdAt: Date(timeIntervalSince1970: 1_766_140_860)
+        )
+        let thread = MCPFeedbackThread(
+            threadID: request.threadID,
+            anchor: MCPFeedbackAnchor(
+                quote: "Switch traffic over in one step.",
+                anchoredRevision: request.expectedRevision
+            ),
+            isResolved: false,
+            messages: [humanMessage, replyMessage],
+            messageCount: 2,
+            messagesTruncated: false
+        )
+        return MCPReplyToCommentResponse(
+            libraryID: request.libraryID,
+            path: request.path,
+            format: format,
+            revision: request.expectedRevision,
+            thread: thread,
+            reply: replyMessage
         )
     }
 }

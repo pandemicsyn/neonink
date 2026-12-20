@@ -17,4 +17,6 @@ public protocol MCPToolHandler: Sendable {
     func updateSection(_ request: MCPUpdateSectionRequest) async throws -> MCPWriteResponse
     func replaceReport(_ request: MCPReplaceReportRequest) async throws -> MCPWriteResponse
     func requestReview(_ request: MCPRequestReviewRequest) async throws -> MCPRequestReviewResponse
+    func getComments(_ request: MCPGetCommentsRequest) async throws -> MCPGetCommentsResponse
+    func replyToComment(_ request: MCPReplyToCommentRequest) async throws -> MCPReplyToCommentResponse
 }
