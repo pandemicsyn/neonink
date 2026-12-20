@@ -65,7 +65,7 @@ final class HumanSaveRescanTests: XCTestCase {
     private func makeHarness(
         prefix: String,
         initialFiles: [String: String],
-        createHardLinkAliases: Bool = false
+        useControlledCacheFixture: Bool = false
     ) throws -> Harness {
         let rawDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
@@ -85,7 +85,7 @@ final class HumanSaveRescanTests: XCTestCase {
 
         for (relativePath, content) in initialFiles {
             let fileURL = try writeUTF8(content, to: relativePath, in: libraryRoot)
-            if createHardLinkAliases {
+            if useControlledCacheFixture {
                 let aliasURL = aliasDir.appendingPathComponent(relativePath, isDirectory: false)
                 try FileManager.default.createDirectory(
                     at: aliasURL.deletingLastPathComponent(),
@@ -122,7 +122,10 @@ final class HumanSaveRescanTests: XCTestCase {
                 hashChunkSize: 4096,
                 eventBufferLimit: 64
             ),
-            scanner: scanner
+            scanner: scanner,
+            // Hard-link writes can still generate events. Cache tests supply their own dirty
+            // paths and raw events, while keeping the watcher active for targeted rescans.
+            deliverLiveEvents: !useControlledCacheFixture
         )
         let store = AppStore(
             persistence: persistence,
@@ -154,8 +157,8 @@ final class HumanSaveRescanTests: XCTestCase {
     }
 
     /// Overwrites a file in place through a hard-link alias outside the watched library root while
-    /// preserving identical `(dev, ino, size, mtime)` metadata. That keeps live FSEvents silent and
-    /// lets tests observe directly whether `LibrarySnapshotScanner` rehashed a file or reused cache.
+    /// preserving identical `(dev, ino, size, mtime)` metadata. This lets tests
+    /// observe whether `LibrarySnapshotScanner` rehashed a file or reused cache.
     private func overwriteViaAliasPreservingStat(
         _ text: String,
         relativePath: String,
@@ -174,7 +177,6 @@ final class HumanSaveRescanTests: XCTestCase {
 
         let fd = Darwin.open(aliasURL.path, O_WRONLY)
         XCTAssertGreaterThanOrEqual(fd, 0)
-        defer { _ = Darwin.close(fd) }
 
         let written = data.withUnsafeBytes { rawBuffer -> Int in
             guard let baseAddress = rawBuffer.baseAddress else { return 0 }
@@ -184,6 +186,16 @@ final class HumanSaveRescanTests: XCTestCase {
 
         let times = [originalStat.st_atimespec, originalStat.st_mtimespec]
         XCTAssertEqual(Darwin.futimens(fd, times), 0)
+        XCTAssertEqual(Darwin.close(fd), 0)
+
+        let libraryURL = harness.libraryRoot.appendingPathComponent(relativePath)
+        var restored = stat()
+        XCTAssertEqual(Darwin.lstat(libraryURL.path, &restored), 0)
+        XCTAssertEqual(restored.st_dev, originalStat.st_dev)
+        XCTAssertEqual(restored.st_ino, originalStat.st_ino)
+        XCTAssertEqual(restored.st_size, originalStat.st_size)
+        XCTAssertEqual(restored.st_mtimespec.tv_sec, originalStat.st_mtimespec.tv_sec)
+        XCTAssertEqual(restored.st_mtimespec.tv_nsec, originalStat.st_mtimespec.tv_nsec)
     }
 
     private func sha256(_ text: String) -> String {
@@ -252,7 +264,7 @@ final class HumanSaveRescanTests: XCTestCase {
                 "b.md": bV1,
                 "untouched.md": untouchedV1
             ],
-            createHardLinkAliases: true
+            useControlledCacheFixture: true
         )
         defer {
             harness.barrier.release()
@@ -333,7 +345,7 @@ final class HumanSaveRescanTests: XCTestCase {
                 "fsevent.md": fsEventV1,
                 "untouched.md": untouchedV1
             ],
-            createHardLinkAliases: true
+            useControlledCacheFixture: true
         )
         defer {
             harness.barrier.release()
