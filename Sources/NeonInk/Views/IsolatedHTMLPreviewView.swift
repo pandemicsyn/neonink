@@ -373,13 +373,16 @@ private struct IsolatedHTMLWebViewRepresentable: NSViewRepresentable {
 
         func sync(documentURL: URL, libraryRootURL: URL, contentRevision: String?, retryNonce: Int) {
             let isRetry = (retryNonce != lastRetryNonce)
-            let willTriggerLoad = isRetry
-                || controller.activeDocumentURL != documentURL
-                || controller.activeLibraryRootURL != libraryRootURL
-                || controller.activeContentRevision != contentRevision
-                || controller.state == .idle
+            if isRetry {
+                lastRetryNonce = retryNonce
+            }
 
-            if willTriggerLoad {
+            if controller.willStartLoad(
+                documentURL: documentURL,
+                libraryRootURL: libraryRootURL,
+                contentRevision: contentRevision,
+                forceReload: isRetry
+            ) {
                 lastFinishedDocument = nil
                 passageBridge?.handleDocumentWillLoad(
                     documentURL: documentURL,
@@ -388,21 +391,12 @@ private struct IsolatedHTMLWebViewRepresentable: NSViewRepresentable {
                 )
             }
 
-            if isRetry {
-                lastRetryNonce = retryNonce
-                controller.load(
-                    documentURL: documentURL,
-                    libraryRootURL: libraryRootURL,
-                    contentRevision: contentRevision,
-                    forceReload: true
-                )
-            } else {
-                controller.load(
-                    documentURL: documentURL,
-                    libraryRootURL: libraryRootURL,
-                    contentRevision: contentRevision
-                )
-            }
+            controller.load(
+                documentURL: documentURL,
+                libraryRootURL: libraryRootURL,
+                contentRevision: contentRevision,
+                forceReload: isRetry
+            )
         }
 
         func invalidate() {

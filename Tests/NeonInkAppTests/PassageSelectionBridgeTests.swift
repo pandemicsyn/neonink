@@ -807,11 +807,11 @@ final class PassageSelectionBridgeTests: XCTestCase {
         failingBridge.invalidate()
     }
 
-    func testUnifiedCommandDispatchCoversCoreCommands() async throws {
-        let root = try makeTempDirectory(prefix: "PassageCommandDispatch")
+    func testDirectControllerOperationsCoverCoreWorkflow() async throws {
+        let root = try makeTempDirectory(prefix: "PassageDirectOps")
         defer { try? FileManager.default.removeItem(at: root) }
 
-        let markdown = "# Title\n\nTarget paragraph for command dispatch.\n"
+        let markdown = "# Title\n\nTarget paragraph for direct controller operations.\n"
         let (loaded, rendered) = try await renderMarkdown(markdown, in: root)
         let controller = PassageSelectionController()
         let (_, coordinator, scrollView) = makeSelectableReaderHarness(
@@ -827,34 +827,31 @@ final class PassageSelectionBridgeTests: XCTestCase {
 
         textView.setSelectedRange(targetRange)
 
-        let captureRes = await controller.perform(.captureSelection(intent: .privateNote))
-        guard case .success(.snapshot(let snap)) = captureRes else {
-            return XCTFail("Expected snapshot command result, got \(captureRes)")
+        let captureRes = await controller.capturePassageSnapshot()
+        guard case .success(let snap) = captureRes else {
+            return XCTFail("Expected snapshot result, got \(captureRes)")
         }
         XCTAssertEqual(snap.selectedText, "Target paragraph")
 
-        let visibleRes = await controller.perform(.captureVisibleText)
-        guard case .success(.visibleText(let vis)) = visibleRes else {
-            return XCTFail("Expected visibleText command result, got \(visibleRes)")
+        let visibleRes = await controller.captureVisibleDocumentText()
+        guard case .success(let vis) = visibleRes else {
+            return XCTFail("Expected visibleText result, got \(visibleRes)")
         }
         XCTAssertEqual(vis.visibleText, rendered.attributedString.string)
 
-        let hlRes = await controller.perform(
-            .setHighlights([PassageHighlight(id: "cmd-hl", utf16Range: targetRange, role: .privateNote)])
-        )
-        guard case .success(.highlights(let hl)) = hlRes else {
-            return XCTFail("Expected highlights command result, got \(hlRes)")
+        let hlRes = await controller.setHighlights([
+            PassageHighlight(id: "direct-hl", utf16Range: targetRange, role: .privateNote)
+        ])
+        guard case .success(let hl) = hlRes else {
+            return XCTFail("Expected highlights result, got \(hlRes)")
         }
         XCTAssertEqual(hl.appliedCount, 1)
 
-        let clearSelRes = await controller.perform(.clearSelection)
-        guard case .success(.selectionCleared) = clearSelRes else {
-            return XCTFail("Expected selectionCleared command result, got \(clearSelRes)")
-        }
+        await controller.clearSelection()
         XCTAssertFalse(controller.hasActionableSelection)
 
-        let clearHLRes = await controller.perform(.clearHighlights)
-        guard case .success(.highlights(let cleared)) = clearHLRes else {
+        let clearHLRes = await controller.clearHighlights()
+        guard case .success(let cleared) = clearHLRes else {
             return XCTFail("Expected cleared highlights result, got \(clearHLRes)")
         }
         XCTAssertEqual(cleared.appliedCount, 0)
@@ -1626,6 +1623,290 @@ final class PassageSelectionBridgeTests: XCTestCase {
         )
         XCTAssertEqual(sourceCaretResolution.strategy, .exactInDocument)
         XCTAssertEqual(nsSource.substring(with: sourceCaretResolution.utf16Range), "## Rollback")
+    }
+
+    func testTransientJumpHighlightExpiresEvenWhenSetHighlightsRunsDuringTimer() async throws {
+        let controller = PassageSelectionController()
+        let adapter = DelayedMockSurfaceAdapter()
+        let identity = PassageDocumentIdentity(
+            surface: .renderedMarkdown,
+            documentURL: URL(fileURLWithPath: "/tmp/transient-expiry.md"),
+            contentRevision: "rev-1",
+            contentToken: "transient-expiry"
+        )
+        adapter.surfaceKind = .renderedMarkdown
+        adapter.currentDocumentIdentity = identity
+        _ = controller.attachAdapter(adapter, identity: identity, isReady: true)
+
+        let jumpRange = NSRange(location: 0, length: 12)
+        let persistentA = PassageHighlight(id: "note-a", utf16Range: NSRange(location: 15, length: 8), role: .privateNote)
+        let persistentB = PassageHighlight(
+            id: "comment-b",
+            utf16Range: NSRange(location: 30, length: 10),
+            role: .sharedComment,
+            isEmphasized: true
+        )
+
+        // 1. Trigger a timed jump highlight, then immediately re-sync persistent highlights
+        //    (reproducing DocumentReviewController.performNavigateToAnnotation's queued setHighlights).
+        let navResult = await controller.highlightAndJump(
+            to: jumpRange,
+            role: .sharedComment,
+            emphasize: true,
+            clearAfterSeconds: 0.08
+        )
+        guard case .success = navResult else {
+            return XCTFail("Expected highlightAndJump success, got \(navResult)")
+        }
+        XCTAssertNotNil(controller.transientHighlight)
+
+        let sync1 = await controller.setHighlights([persistentA])
+        guard case .success = sync1 else {
+            return XCTFail("Expected setHighlights([persistentA]) success, got \(sync1)")
+        }
+        let sync2 = await controller.setHighlights([persistentA, persistentB])
+        guard case .success = sync2 else {
+            return XCTFail("Expected setHighlights([persistentA, persistentB]) success, got \(sync2)")
+        }
+
+        // Transient highlight stays visible during the timer alongside updated persistent highlights.
+        XCTAssertNotNil(controller.transientHighlight)
+        XCTAssertEqual(controller.activeHighlights.count, 3)
+        XCTAssertEqual(adapter.lastAppliedHighlights.count, 3)
+
+        // Once the timer expires, transientHighlight clears while persistent highlights remain intact.
+        let expired = await waitUntil(timeout: 2.0) {
+            controller.transientHighlight == nil && adapter.lastAppliedHighlights == [persistentA, persistentB]
+        }
+        XCTAssertTrue(
+            expired,
+            "Transient jump highlight must expire even when setHighlights ran during the timer window."
+        )
+        XCTAssertEqual(controller.persistentHighlights, [persistentA, persistentB])
+        XCTAssertEqual(controller.activeHighlights, [persistentA, persistentB])
+
+        // 2. Replacing a timed jump with an untimed jump invalidates the older timer so it cannot clear the new one.
+        let timedNav = await controller.highlightAndJump(
+            to: NSRange(location: 0, length: 5),
+            role: .jumpTarget,
+            emphasize: true,
+            clearAfterSeconds: 0.05
+        )
+        guard case .success = timedNav else {
+            return XCTFail("Expected first timed highlightAndJump success, got \(timedNav)")
+        }
+        let replacementRange = NSRange(location: 10, length: 6)
+        let replacementNav = await controller.highlightAndJump(
+            to: replacementRange,
+            role: .jumpTarget,
+            emphasize: true,
+            clearAfterSeconds: nil
+        )
+        guard case .success = replacementNav else {
+            return XCTFail("Expected replacement highlightAndJump success, got \(replacementNav)")
+        }
+
+        try await Task.sleep(nanoseconds: 120_000_000)
+        XCTAssertEqual(
+            controller.transientHighlight?.utf16Range,
+            replacementRange,
+            "An earlier expired timer must never clear a newer transient highlight."
+        )
+    }
+
+    func testStripMarkdownSyntaxPreservesIdentifiersInlineCodeAndOperators() async throws {
+        XCTAssertEqual(
+            PassageParagraphResolver.stripMarkdownSyntax("Set `max_retries` to `2 * 3`"),
+            "Set max_retries to 2 * 3"
+        )
+        XCTAssertEqual(
+            PassageParagraphResolver.stripMarkdownSyntax("Configure snake_case_name and 2 * 3 in **production**"),
+            "Configure snake_case_name and 2 * 3 in production"
+        )
+        XCTAssertEqual(
+            PassageParagraphResolver.stripMarkdownSyntax(
+                "Check [`max_retries`](docs/config.md), `__init__`, and `**not_bold**`"
+            ),
+            "Check max_retries, __init__, and **not_bold**"
+        )
+        XCTAssertEqual(
+            PassageParagraphResolver.stripMarkdownSyntax("Use *blue-green*, _canary_, and ~~legacy~~ with 2**3 + 4**5"),
+            "Use blue-green, canary, and legacy with 2**3 + 4**5"
+        )
+        XCTAssertEqual(
+            PassageParagraphResolver.stripMarkdownSyntax("Run `` `**literal**` `` here"),
+            "Run `**literal**` here"
+        )
+
+        let root = try makeTempDirectory(prefix: "PassageIdentifiers")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let markdown = """
+        # Rollout Guide
+
+        ## Configure max_retries
+
+        First section placeholder.
+
+        ## Configure max_retries
+
+        Set `max_retries` and snake_case_name to 2 * 3 before rollout.
+        """
+        let (_, rendered) = try await renderMarkdown(markdown, in: root)
+        let nsSource = markdown as NSString
+        let renderedNS = rendered.attributedString.string as NSString
+
+        let firstHeading = nsSource.range(of: "## Configure max_retries")
+        let secondHeading = nsSource.range(
+            of: "## Configure max_retries",
+            options: [],
+            range: NSRange(location: NSMaxRange(firstHeading), length: nsSource.length - NSMaxRange(firstHeading))
+        )
+        XCTAssertNotEqual(secondHeading.location, NSNotFound)
+
+        let retryHeadings = rendered.headings.filter { $0.outline.title == "Configure max_retries" }
+        XCTAssertEqual(retryHeadings.count, 2)
+
+        // 1. Heading with underscore identifier matches rendered heading and preserves occurrence index.
+        let headingResolution = try XCTUnwrap(
+            PassageParagraphResolver.resolve(
+                target: PassageParagraphJumpTarget(sourceText: markdown, sourceUTF16Offset: secondHeading.location + 4),
+                in: rendered
+            )
+        )
+        XCTAssertEqual(headingResolution.strategy, .exactInSection)
+        XCTAssertEqual(headingResolution.confidence, 1.0)
+        XCTAssertEqual(headingResolution.utf16Range.location, retryHeadings[1].range.location)
+
+        // 2. Paragraph with inline code, snake_case identifier, and multiplication operator matches exactly.
+        let bodyOffset = nsSource.range(of: "Set `max_retries`").location
+        let bodyResolution = try XCTUnwrap(
+            PassageParagraphResolver.resolve(
+                target: PassageParagraphJumpTarget(sourceText: markdown, sourceUTF16Offset: bodyOffset + 5),
+                in: rendered
+            )
+        )
+        XCTAssertEqual(bodyResolution.strategy, .exactInSection)
+        XCTAssertGreaterThan(bodyResolution.utf16Range.location, retryHeadings[1].range.location)
+        let landedText = renderedNS.substring(with: bodyResolution.utf16Range)
+        XCTAssertTrue(landedText.contains("Set max_retries and snake_case_name to 2 * 3 before rollout."))
+    }
+
+    func testHeadingLineShortcutDoesNotJumpToParentHeadingOnAncestorPrefixMatch() async throws {
+        let root = try makeTempDirectory(prefix: "PassageHeadingPrefix")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let renderedMarkdown = """
+        # Release
+
+        ## Plan
+
+        Overview paragraph under Plan.
+
+        ### Rollback
+
+        Step one for rollback verification.
+        """
+        let (_, rendered) = try await renderMarkdown(renderedMarkdown, in: root)
+        let planHeading = try XCTUnwrap(rendered.headings.first { $0.outline.title == "Plan" })
+        let rollbackHeading = try XCTUnwrap(rendered.headings.first { $0.outline.title == "Rollback" })
+
+        // 1. Source heading uses single-asterisk emphasis ("### *Rollback*"), so SourceHeadingExtractor
+        //    yields path ["Release", "Plan", "*Rollback*"] which only matches "## Plan" via ancestor prefix.
+        //    Resolver must NOT short-circuit to "## Plan" with confidence 1.0; it must land on "### Rollback".
+        let emphasizedSource = """
+        # Release
+
+        ## Plan
+
+        Overview paragraph under Plan.
+
+        ### *Rollback*
+
+        Step one for rollback verification.
+        """
+        let emphasizedOffset = (emphasizedSource as NSString).range(of: "### *Rollback*").location
+        let emphasizedResolution = try XCTUnwrap(
+            PassageParagraphResolver.resolve(
+                target: PassageParagraphJumpTarget(sourceText: emphasizedSource, sourceUTF16Offset: emphasizedOffset + 5),
+                in: rendered
+            )
+        )
+        XCTAssertEqual(
+            emphasizedResolution.utf16Range.location,
+            rollbackHeading.range.location,
+            "Cursor on ### *Rollback* must land on Rollback rather than short-circuiting to parent ## Plan."
+        )
+        XCTAssertNotEqual(emphasizedResolution.utf16Range.location, planHeading.range.location)
+
+        // 2. Source heading completely absent in rendered doc falls back to parent with .headingFallback (not 1.0 exact).
+        let missingChildSource = """
+        # Release
+
+        ## Plan
+
+        Overview paragraph under Plan.
+
+        ### Deleted Subsection XYZ
+        """
+        let missingOffset = (missingChildSource as NSString).range(of: "### Deleted Subsection XYZ").location
+        let missingResolution = try XCTUnwrap(
+            PassageParagraphResolver.resolve(
+                target: PassageParagraphJumpTarget(sourceText: missingChildSource, sourceUTF16Offset: missingOffset + 4),
+                in: rendered
+            )
+        )
+        XCTAssertEqual(missingResolution.strategy, .headingFallback)
+        XCTAssertLessThan(missingResolution.confidence, 1.0)
+        XCTAssertEqual(missingResolution.utf16Range.location, planHeading.range.location)
+    }
+
+    func testParagraphResolverBlockMatchReportsTrueBlockIndexAcrossPasses() async throws {
+        let root = try makeTempDirectory(prefix: "PassageBlockCacheIndex")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let renderedMarkdown = """
+        # Architecture
+
+        ## Intro
+
+        Introductory context paragraph before the target section.
+
+        ## Storage
+
+        First storage paragraph with baseline metrics.
+
+        ### Replication
+
+        Checkpoints flush WAL segments — verify quorum acks before failover.
+        """
+        let (_, rendered) = try await renderMarkdown(renderedMarkdown, in: root)
+        let renderedNS = rendered.attributedString.string as NSString
+
+        // Source uses ASCII hyphen and slightly edited phrasing under parent "## Storage" (no "### Replication" heading
+        // in the edited source yet), forcing section -> subtree normalized/fuzzy resolution using the block cache.
+        let editedSource = """
+        # Architecture
+
+        ## Storage
+
+        Checkpoints flush WAL segments - verify quorum acks before failover.
+        """
+        let editedOffset = (editedSource as NSString).range(of: "Checkpoints flush").location
+        let resolution = try XCTUnwrap(
+            PassageParagraphResolver.resolve(
+                target: PassageParagraphJumpTarget(sourceText: editedSource, sourceUTF16Offset: editedOffset + 3),
+                in: rendered
+            )
+        )
+        XCTAssertTrue(
+            resolution.strategy == .normalizedInSection || resolution.strategy == .fuzzyBlockInSection,
+            "Expected normalized or fuzzy section/subtree resolution, got \(resolution.strategy)"
+        )
+        let landedBlockIndex = try XCTUnwrap(resolution.blockIndex)
+        XCTAssertTrue(rendered.blocks.indices.contains(landedBlockIndex))
+        XCTAssertEqual(rendered.blocks[landedBlockIndex].range, resolution.utf16Range)
+        XCTAssertTrue(renderedNS.substring(with: resolution.utf16Range).contains("verify quorum acks before failover"))
     }
 }
 

@@ -10,14 +10,6 @@ public enum PassageSurfaceKind: String, Codable, Equatable, Hashable, Sendable {
     case markdownSource
     case htmlSource
     case isolatedHTML
-
-    public var isHTMLWebSurface: Bool {
-        self == .isolatedHTML
-    }
-
-    public var isTextViewSurface: Bool {
-        self != .isolatedHTML
-    }
 }
 
 /// Identifies a specific document load so replacements invalidate stale state and late callbacks.
@@ -50,12 +42,10 @@ public enum PassageSelectionSource: String, Codable, Equatable, Hashable, Sendab
     case none
 }
 
-/// Intent attached to a selection action request from future UI/integration controls.
+/// Intent attached to a selection action request from UI controls.
 public enum PassageActionIntent: String, Codable, Equatable, Hashable, Sendable {
     case privateNote
     case sharedComment
-    case reattach
-    case inspect
 }
 
 /// Lightweight selection metadata updated on selection change without extracting full document text.
@@ -157,18 +147,6 @@ public struct PassageDocumentSnapshot: Equatable, Sendable {
     public var hasSelection: Bool {
         guard let selectionRange else { return false }
         return selectionRange.length > 0 && selectionSource != .none
-    }
-
-    /// Builds a matching `AnchorDocumentSnapshot` over `visibleText` using existing `NeonInkCore` utilities.
-    public func makeAnchorDocumentSnapshot() -> AnchorDocumentSnapshot {
-        switch surface {
-        case .renderedMarkdown, .isolatedHTML:
-            return .plainText(visibleText)
-        case .markdownSource:
-            return .markdownSource(visibleText)
-        case .htmlSource:
-            return .htmlSource(visibleText)
-        }
     }
 }
 
@@ -387,7 +365,7 @@ public struct PassageNavigationResult: Equatable, Sendable {
     }
 }
 
-// MARK: - Failures, Status, Events & Commands
+// MARK: - Failures, Status & Events
 
 /// Actionable failure states reported by the passage selection and highlight/navigation bridge.
 public enum PassageBridgeFailure: Error, Equatable, Sendable {
@@ -442,8 +420,6 @@ public enum PassageResetReason: String, Codable, Equatable, Hashable, Sendable {
     case documentReplaced
     case surfaceChanged
     case surfaceDetached
-    case previewFailed
-    case manualReset
 }
 
 /// Typed events emitted by `PassageSelectionController` to integration listeners (never via global NotificationCenter).
@@ -462,32 +438,6 @@ public enum PassageBridgeEvent: Equatable, Sendable {
     case navigationCompleted(PassageNavigationResult)
     case bridgeDegraded(surface: PassageSurfaceKind, message: String)
     case bridgeFailed(PassageBridgeFailure)
-}
-
-/// High-level commands that future integration layers can dispatch through `PassageSelectionController`.
-public enum PassageCommand: Equatable, Sendable {
-    case captureSelection(intent: PassageActionIntent)
-    case captureVisibleText
-    case setHighlights([PassageHighlight])
-    case clearHighlights
-    case highlightAndJump(
-        range: NSRange,
-        role: PassageHighlightRole,
-        emphasize: Bool,
-        clearAfterSeconds: TimeInterval?
-    )
-    case jumpToRange(NSRange)
-    case jumpToRenderedParagraph(PassageParagraphJumpTarget)
-    case clearSelection
-}
-
-/// Result returned when executing a `PassageCommand`.
-public enum PassageCommandResult: Equatable, Sendable {
-    case snapshot(PassageDocumentSnapshot)
-    case visibleText(PassageVisibleTextSnapshot)
-    case highlights(PassageHighlightResult)
-    case navigation(PassageNavigationResult)
-    case selectionCleared
 }
 
 // MARK: - Highlight Color Helpers

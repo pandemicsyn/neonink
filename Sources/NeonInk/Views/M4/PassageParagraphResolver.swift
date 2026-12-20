@@ -21,12 +21,17 @@ public enum PassageParagraphResolver {
         try! NSRegularExpression(pattern: #"\[([^\]]+)\]\([^)]*\)"#, options: [])
     }()
 
-    private static let markdownInlineCodeRegex: NSRegularExpression = {
-        try! NSRegularExpression(pattern: #"`+([^`]+)`+"#, options: [])
-    }()
-
-    private static let markdownEmphasisRegex: NSRegularExpression = {
-        try! NSRegularExpression(pattern: #"(\*\*|__|~~|\*|_)"#, options: [])
+    private static let markdownInlineEmphasisRegexes: [NSRegularExpression] = {
+        let patterns = [
+            #"(?<!\w)___(?=\S)(.+?)(?<=\S)___(?!\w)"#,
+            #"(?<!\w)\*\*\*(?=\S)(.+?)(?<=\S)\*\*\*(?!\w)"#,
+            #"(?<!\w)__(?=\S)(.+?)(?<=\S)__(?!\w)"#,
+            #"(?<!\w)\*\*(?=\S)(.+?)(?<=\S)\*\*(?!\w)"#,
+            #"~~(?=\S)(.+?)(?<=\S)~~"#,
+            #"(?<!\w)_(?=\S)(.+?)(?<=\S)_(?!\w)"#,
+            #"(?<![\w*])\*(?!\*)(?=\S)(.+?)(?<=\S)(?<!\*)\*(?![\w*])"#
+        ]
+        return patterns.map { try! NSRegularExpression(pattern: $0, options: []) }
     }()
 
     private static let leadingBlockMarkerRegex: NSRegularExpression = {
@@ -45,6 +50,97 @@ public enum PassageParagraphResolver {
         let scrollFraction: Double
     }
 
+    private enum HeadingMatchKind {
+        case exactPath
+        case titleOnly
+        case ancestorPrefix
+    }
+
+    private struct HeadingMatchResult {
+        let indices: [Int]
+        let kind: HeadingMatchKind
+    }
+
+    private final class PreparedBlockCache {
+        let blocks: [AnchorBlockEntry]
+        let limit: Int
+        private let renderedNS: NSString
+        private var safeRanges: [NSRange?]
+        private var normalizedTexts: [String?]
+        private var tokenLists: [[String]?]
+
+        init(blocks: [AnchorBlockEntry], renderedNS: NSString, maxBlocks: Int) {
+            self.blocks = blocks
+            self.limit = min(blocks.count, maxBlocks)
+            self.renderedNS = renderedNS
+            self.safeRanges = Array(repeating: nil, count: self.limit)
+            self.normalizedTexts = Array(repeating: nil, count: self.limit)
+            self.tokenLists = Array(repeating: nil, count: self.limit)
+        }
+
+        func safeRange(at index: Int) -> NSRange {
+            if let cached = safeRanges[index] {
+                return cached
+            }
+            let computed = UTF16TextUtilities.safeRange(blocks[index].utf16Range, in: renderedNS)
+            safeRanges[index] = computed
+            return computed
+        }
+
+        func normalizedText(at index: Int) -> String {
+            if let cached = normalizedTexts[index] {
+                return cached
+            }
+            let range = safeRange(at: index)
+            let computed = range.length > 0
+                ? UTF16TextUtilities.normalizeForMatching(renderedNS.substring(with: range))
+                : ""
+            normalizedTexts[index] = computed
+            return computed
+        }
+
+        func tokens(at index: Int) -> [String] {
+            if let cached = tokenLists[index] {
+                return cached
+            }
+            let normalized = normalizedText(at: index)
+            let computed = Self.tokens(fromNormalized: normalized)
+            tokenLists[index] = computed
+            return computed
+        }
+
+        func indicesIntersecting(_ searchRanges: [NSRange]) -> [Int] {
+            guard limit > 0, !searchRanges.isEmpty else { return [] }
+            var indices: [Int] = []
+            for idx in 0..<limit {
+                let blockRange = blocks[idx].utf16Range
+                if searchRanges.contains(where: { NSIntersectionRange(blockRange, $0).length > 0 }) {
+                    indices.append(idx)
+                }
+            }
+            return indices
+        }
+
+        static func tokens(fromNormalized normalized: String) -> [String] {
+            guard !normalized.isEmpty else { return [] }
+            let alphanumerics = CharacterSet.alphanumerics
+            var tokens: [String] = []
+            var current = ""
+            for scalar in normalized.unicodeScalars {
+                if alphanumerics.contains(scalar) {
+                    current.unicodeScalars.append(scalar)
+                } else if !current.isEmpty {
+                    tokens.append(current)
+                    current.removeAll(keepingCapacity: true)
+                }
+            }
+            if !current.isEmpty {
+                tokens.append(current)
+            }
+            return tokens
+        }
+    }
+
     /// Resolves `target` to a UTF-16 `NSRange` inside `renderedDocument`.
     public static func resolve(
         target: PassageParagraphJumpTarget,
@@ -60,14 +156,19 @@ public enum PassageParagraphResolver {
         let blocks = effectiveBlocks(for: renderedDocument, snapshot: renderedSnapshot)
 
         // 1. Identify matching heading sections (preferring exact normalized heading path).
-        let matchedHeadingIndices = matchingHeadingIndices(
+        let headingMatch = matchingHeadingIndices(
             for: query.headingPath,
             preferredOccurrence: query.headingOccurrenceIndex,
             in: renderedSnapshot
         )
+        let matchedHeadingIndices = headingMatch?.indices ?? []
 
-        // 2. If the editor cursor was directly on a heading line and that heading matched, land on it.
-        if query.isHeadingLine, let headingIdx = matchedHeadingIndices.first {
+        // 2. If the editor cursor was directly on a heading line and that heading matched
+        //    on its full path or title (never an ancestor prefix fallback), land on it.
+        if query.isHeadingLine,
+           let headingMatch,
+           headingMatch.kind != .ancestorPrefix,
+           let headingIdx = headingMatch.indices.first {
             let headingRange = UTF16TextUtilities.safeRange(
                 renderedSnapshot.headings[headingIdx].utf16Range,
                 in: renderedNS
@@ -77,19 +178,31 @@ public enum PassageParagraphResolver {
                 utf16Range: headingRange,
                 blockIndex: enclosingBlock,
                 strategy: .exactInSection,
-                confidence: 1.0
+                confidence: headingMatch.kind == .exactPath ? 1.0 : 0.95
             )
         }
 
         let candidateQueries = deduplicatedNonEmptyQueries([query.paragraphQuery, query.primaryLineQuery])
         let preferredOffset = Int((Double(max(0, totalLength - 1)) * query.scrollFraction).rounded())
+        let blockCache = PreparedBlockCache(
+            blocks: blocks,
+            renderedNS: renderedNS,
+            maxBlocks: maxFuzzyBlocks
+        )
+        let normalizedQueries = candidateQueries
+            .map { UTF16TextUtilities.normalizeForMatching($0) }
+            .filter { !$0.isEmpty }
+        let queryTokenLists = normalizedQueries
+            .map { PreparedBlockCache.tokens(fromNormalized: $0) }
+            .filter { !$0.isEmpty }
 
         // 3. Search within matched heading section(s) first to disambiguate repeated paragraphs.
         if !matchedHeadingIndices.isEmpty && !candidateQueries.isEmpty {
             let sectionRanges = matchedHeadingIndices.map { renderedSnapshot.immediateSectionRange(forHeadingAt: $0) }
             let subtreeRanges = matchedHeadingIndices.map { renderedSnapshot.subtreeSectionRange(forHeadingAt: $0) }
+            let rangePasses = (subtreeRanges == sectionRanges) ? [sectionRanges] : [sectionRanges, subtreeRanges]
 
-            for searchRanges in [sectionRanges, subtreeRanges] {
+            for searchRanges in rangePasses {
                 if let exact = findExactMatch(
                     queries: candidateQueries,
                     in: renderedNS,
@@ -102,15 +215,11 @@ public enum PassageParagraphResolver {
                     return exact
                 }
 
-                let sectionBlocks = blocks.filter { block in
-                    searchRanges.contains { range in
-                        NSIntersectionRange(block.utf16Range, range).length > 0
-                    }
-                }
+                let sectionBlockIndices = blockCache.indicesIntersecting(searchRanges)
                 if let normalized = findNormalizedBlockMatch(
-                    queries: candidateQueries,
-                    in: renderedNS,
-                    blocks: sectionBlocks,
+                    normalizedQueries: normalizedQueries,
+                    blockIndices: sectionBlockIndices,
+                    cache: blockCache,
                     preferredOffset: preferredOffset,
                     strategy: .normalizedInSection,
                     confidence: 0.92
@@ -118,9 +227,9 @@ public enum PassageParagraphResolver {
                     return normalized
                 }
                 if let fuzzy = findFuzzyBlockMatch(
-                    queries: candidateQueries,
-                    in: renderedNS,
-                    blocks: sectionBlocks,
+                    queryTokenLists: queryTokenLists,
+                    blockIndices: sectionBlockIndices,
+                    cache: blockCache,
                     preferredOffset: preferredOffset,
                     strategy: .fuzzyBlockInSection
                 ) {
@@ -143,10 +252,11 @@ public enum PassageParagraphResolver {
             ) {
                 return exact
             }
+            let allBlockIndices = 0..<blockCache.limit
             if let normalized = findNormalizedBlockMatch(
-                queries: candidateQueries,
-                in: renderedNS,
-                blocks: blocks,
+                normalizedQueries: normalizedQueries,
+                blockIndices: allBlockIndices,
+                cache: blockCache,
                 preferredOffset: preferredOffset,
                 strategy: .normalizedInDocument,
                 confidence: 0.84
@@ -154,9 +264,9 @@ public enum PassageParagraphResolver {
                 return normalized
             }
             if let fuzzy = findFuzzyBlockMatch(
-                queries: candidateQueries,
-                in: renderedNS,
-                blocks: blocks,
+                queryTokenLists: queryTokenLists,
+                blockIndices: allBlockIndices,
+                cache: blockCache,
                 preferredOffset: preferredOffset,
                 strategy: .fuzzyBlockInDocument
             ) {
@@ -213,9 +323,8 @@ public enum PassageParagraphResolver {
             )
         }
 
-        let fallbackLen = min(max(1, totalLength - safeOffset), 1)
         let fallbackRange = UTF16TextUtilities.safeRange(
-            NSRange(location: safeOffset, length: fallbackLen),
+            NSRange(location: safeOffset, length: 1),
             in: renderedNS
         )
         return PassageParagraphResolution(
@@ -332,11 +441,21 @@ public enum PassageParagraphResolver {
                 line = line.replacingOccurrences(of: "|", with: " ")
             }
 
-            // Unwrap images, links, inline code, and emphasis markers.
-            line = replaceRegex(markdownImageRegex, in: line, template: "$1")
+            // Protect inline code spans before stripping links and emphasis so identifiers/operators survive intact.
+            let (maskedLine, codeSpans, openSentinel, closeSentinel) = maskInlineCodeSpans(in: line)
+            line = replaceRegex(markdownImageRegex, in: maskedLine, template: "$1")
             line = replaceRegex(markdownLinkRegex, in: line, template: "$1")
-            line = replaceRegex(markdownInlineCodeRegex, in: line, template: "$1")
-            line = replaceRegex(markdownEmphasisRegex, in: line, template: "")
+            for regex in markdownInlineEmphasisRegexes {
+                line = replaceRegex(regex, in: line, template: "$1")
+            }
+            if !codeSpans.isEmpty {
+                for (index, span) in codeSpans.enumerated() {
+                    line = line.replacingOccurrences(
+                        of: "\(openSentinel)\(index)\(closeSentinel)",
+                        with: span
+                    )
+                }
+            }
 
             let collapsed = line
                 .split(whereSeparator: { $0.isWhitespace })
@@ -347,6 +466,89 @@ public enum PassageParagraphResolver {
         }
 
         return cleanedLines.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func maskInlineCodeSpans(
+        in line: String
+    ) -> (masked: String, spans: [String], openSentinel: String, closeSentinel: String) {
+        guard line.contains("`") else {
+            return (line, [], "", "")
+        }
+
+        var openSentinel = "\u{E000}"
+        var closeSentinel = "\u{E001}"
+        if line.contains(openSentinel) || line.contains(closeSentinel) {
+            let nonce = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+            openSentinel = "\u{E000}\(nonce)O"
+            closeSentinel = "C\(nonce)\u{E001}"
+        }
+
+        var masked = ""
+        masked.reserveCapacity(line.count)
+        var spans: [String] = []
+
+        var segmentStart = line.startIndex
+        var cursor = line.startIndex
+        while cursor < line.endIndex {
+            guard line[cursor] == "`" else {
+                cursor = line.index(after: cursor)
+                continue
+            }
+
+            let openStart = cursor
+            var openEnd = cursor
+            var tickCount = 0
+            while openEnd < line.endIndex && line[openEnd] == "`" {
+                tickCount += 1
+                openEnd = line.index(after: openEnd)
+            }
+
+            var search = openEnd
+            var closeStart: String.Index?
+            var closeEnd: String.Index?
+            while search < line.endIndex {
+                if line[search] == "`" {
+                    let runStart = search
+                    var runEnd = search
+                    var runCount = 0
+                    while runEnd < line.endIndex && line[runEnd] == "`" {
+                        runCount += 1
+                        runEnd = line.index(after: runEnd)
+                    }
+                    if runCount == tickCount {
+                        closeStart = runStart
+                        closeEnd = runEnd
+                        break
+                    }
+                    search = runEnd
+                } else {
+                    search = line.index(after: search)
+                }
+            }
+
+            if let closeStart, let closeEnd {
+                masked.append(contentsOf: line[segmentStart..<openStart])
+                var content = String(line[openEnd..<closeStart])
+                if content.count >= 2,
+                   content.first == " ",
+                   content.last == " ",
+                   content.contains(where: { $0 != " " }) {
+                    content.removeFirst()
+                    content.removeLast()
+                }
+                masked.append("\(openSentinel)\(spans.count)\(closeSentinel)")
+                spans.append(content)
+                segmentStart = closeEnd
+                cursor = closeEnd
+            } else {
+                cursor = openEnd
+            }
+        }
+
+        if segmentStart < line.endIndex {
+            masked.append(contentsOf: line[segmentStart..<line.endIndex])
+        }
+        return (masked, spans, openSentinel, closeSentinel)
     }
 
     private static func replaceRegex(
@@ -423,11 +625,21 @@ public enum PassageParagraphResolver {
                 paragraphText = paragraphLines.joined(separator: "\n")
             }
 
-            let headingProbeOffset = anchorLine?.contentRange.location ?? safeOffset
-            let activeHeading = extractActiveMarkdownHeading(
-                upToUTF16Offset: headingProbeOffset,
-                in: nsSource
-            )
+            let prefixEnd: Int
+            if let anchorLine {
+                prefixEnd = min(totalLength, NSMaxRange(anchorLine.contentRange))
+            } else {
+                prefixEnd = min(totalLength, safeOffset)
+            }
+            let activeHeading: AnchorHeadingEntry?
+            if prefixEnd > 0 {
+                let sourcePrefix = prefixEnd < totalLength
+                    ? nsSource.substring(with: NSRange(location: 0, length: prefixEnd))
+                    : sourceText
+                activeHeading = SourceHeadingExtractor.extractMarkdownHeadings(from: sourcePrefix).last
+            } else {
+                activeHeading = nil
+            }
             let headingPath = target.headingPath.isEmpty
                 ? (activeHeading?.headingPath ?? [])
                 : target.headingPath
@@ -505,160 +717,6 @@ public enum PassageParagraphResolver {
         return lineSlice(atUTF16Offset: nextOffset, in: nsText)
     }
 
-    /// Scans only lines up to `limitOffset`, peeking at leading UTF-16 code units so ordinary prose
-    /// lines are skipped without allocating substrings or splitting the entire document.
-    private static func extractActiveMarkdownHeading(
-        upToUTF16Offset limitOffset: Int,
-        in nsSource: NSString
-    ) -> AnchorHeadingEntry? {
-        let totalLength = nsSource.length
-        guard totalLength > 0 else { return nil }
-        let clampedLimit = min(max(0, limitOffset), totalLength - 1)
-
-        var stack: [(level: Int, title: String)] = []
-        var pathCounts: [[String]: Int] = [:]
-        var activeFenceChar: unichar = 0
-        var activeFenceLength = 0
-        var headingCount = 0
-        var lastHeading: AnchorHeadingEntry?
-
-        var cursor = 0
-        while cursor <= clampedLimit && cursor < totalLength {
-            var lineStart = 0
-            var lineEnd = 0
-            var contentsEnd = 0
-            nsSource.getLineStart(
-                &lineStart,
-                end: &lineEnd,
-                contentsEnd: &contentsEnd,
-                for: NSRange(location: cursor, length: 0)
-            )
-            let nextCursor = max(lineEnd, cursor + 1)
-            defer { cursor = nextCursor }
-
-            guard contentsEnd > lineStart else { continue }
-
-            var probe = lineStart
-            var leadingSpaces = 0
-            var hasLeadingTab = false
-            while probe < contentsEnd {
-                let ch = nsSource.character(at: probe)
-                if ch == 0x20 { // ' '
-                    leadingSpaces += 1
-                    probe += 1
-                } else if ch == 0x09 { // '\t'
-                    hasLeadingTab = true
-                    probe += 1
-                } else {
-                    break
-                }
-            }
-            guard probe < contentsEnd else { continue }
-
-            let firstUnit = nsSource.character(at: probe)
-            if firstUnit == 0x60 || firstUnit == 0x7E { // '`' or '~'
-                var runEnd = probe
-                while runEnd < contentsEnd && nsSource.character(at: runEnd) == firstUnit {
-                    runEnd += 1
-                }
-                let runLength = runEnd - probe
-                if runLength >= 3 {
-                    if activeFenceChar != 0 {
-                        if activeFenceChar == firstUnit && runLength >= activeFenceLength {
-                            var trailing = runEnd
-                            var onlyWhitespace = true
-                            while trailing < contentsEnd {
-                                let ch = nsSource.character(at: trailing)
-                                if ch != 0x20 && ch != 0x09 {
-                                    onlyWhitespace = false
-                                    break
-                                }
-                                trailing += 1
-                            }
-                            if onlyWhitespace {
-                                activeFenceChar = 0
-                                activeFenceLength = 0
-                            }
-                        }
-                    } else {
-                        activeFenceChar = firstUnit
-                        activeFenceLength = runLength
-                    }
-                    continue
-                }
-            }
-
-            guard activeFenceChar == 0 else { continue }
-
-            // CommonMark ATX heading: up to 3 leading spaces, 1..6 '#', followed by space/tab/end.
-            guard !hasLeadingTab, leadingSpaces <= 3, firstUnit == 0x23 else { continue } // '#'
-
-            var hashEnd = probe
-            while hashEnd < contentsEnd && nsSource.character(at: hashEnd) == 0x23 {
-                hashEnd += 1
-            }
-            let hashCount = hashEnd - probe
-            guard (1...6).contains(hashCount) else { continue }
-
-            if hashEnd < contentsEnd {
-                let afterHash = nsSource.character(at: hashEnd)
-                guard afterHash == 0x20 || afterHash == 0x09 else { continue }
-            }
-
-            let titleRange = NSRange(location: hashEnd, length: contentsEnd - hashEnd)
-            var rawTitle = titleRange.length > 0
-                ? nsSource.substring(with: titleRange).trimmingCharacters(in: .whitespacesAndNewlines)
-                : ""
-            if let stripped = stripClosingATXHashes(rawTitle) {
-                rawTitle = stripped
-            }
-            let cleanedTitle = stripMarkdownSyntax(rawTitle)
-            let displayTitle = cleanedTitle.isEmpty ? "Untitled Heading" : cleanedTitle
-
-            while let last = stack.last, last.level >= hashCount {
-                stack.removeLast()
-            }
-            stack.append((level: hashCount, title: displayTitle))
-            let path = stack.map(\.title)
-            let key = path.map { UTF16TextUtilities.normalizeForMatching($0) }
-            let occurrence = pathCounts[key, default: 0]
-            pathCounts[key] = occurrence + 1
-
-            lastHeading = AnchorHeadingEntry(
-                index: headingCount,
-                level: hashCount,
-                title: displayTitle,
-                headingPath: path,
-                utf16Range: NSRange(location: lineStart, length: contentsEnd - lineStart),
-                pathOccurrenceIndex: occurrence
-            )
-            headingCount += 1
-        }
-
-        return lastHeading
-    }
-
-    private static func stripClosingATXHashes(_ text: String) -> String? {
-        guard text.hasSuffix("#") else { return nil }
-        var end = text.endIndex
-        while end > text.startIndex {
-            let prev = text.index(before: end)
-            if text[prev] == "#" {
-                end = prev
-            } else {
-                break
-            }
-        }
-        if end == text.startIndex {
-            return ""
-        }
-        let beforeHashes = text[text.index(before: end)]
-        if beforeHashes == " " || beforeHashes == "\t" {
-            return String(text[..<end]).trimmingCharacters(in: .whitespaces)
-        }
-        return nil
-    }
-
     // MARK: - Block & Section Matching Helpers
 
     private static func effectiveBlocks(
@@ -675,19 +733,20 @@ public enum PassageParagraphResolver {
         for headingPath: [String],
         preferredOccurrence: Int,
         in snapshot: AnchorDocumentSnapshot
-    ) -> [Int] {
-        guard !headingPath.isEmpty, !snapshot.headings.isEmpty else { return [] }
+    ) -> HeadingMatchResult? {
+        guard !headingPath.isEmpty, !snapshot.headings.isEmpty else { return nil }
         let normalizedTarget = headingPath.map { UTF16TextUtilities.normalizeForMatching($0) }
 
         let exact = snapshot.headings.indices.filter { idx in
             snapshot.headings[idx].headingPath.map { UTF16TextUtilities.normalizeForMatching($0) } == normalizedTarget
         }
         if !exact.isEmpty {
-            return exact.sorted { lhs, rhs in
+            let sorted = exact.sorted { lhs, rhs in
                 let dl = abs(snapshot.headings[lhs].pathOccurrenceIndex - preferredOccurrence)
                 let dr = abs(snapshot.headings[rhs].pathOccurrenceIndex - preferredOccurrence)
                 return dl != dr ? dl < dr : lhs < rhs
             }
+            return HeadingMatchResult(indices: sorted, kind: .exactPath)
         }
 
         if let lastTitle = normalizedTarget.last, !lastTitle.isEmpty {
@@ -695,7 +754,7 @@ public enum PassageParagraphResolver {
                 UTF16TextUtilities.normalizeForMatching(snapshot.headings[idx].title) == lastTitle
             }
             if !titleMatches.isEmpty {
-                return titleMatches
+                return HeadingMatchResult(indices: titleMatches, kind: .titleOnly)
             }
         }
 
@@ -706,12 +765,12 @@ public enum PassageParagraphResolver {
                     snapshot.headings[idx].headingPath.map { UTF16TextUtilities.normalizeForMatching($0) } == prefix
                 }
                 if !matches.isEmpty {
-                    return matches
+                    return HeadingMatchResult(indices: matches, kind: .ancestorPrefix)
                 }
             }
         }
 
-        return []
+        return nil
     }
 
     private static func deduplicatedNonEmptyQueries(_ raw: [String]) -> [String] {
@@ -782,26 +841,21 @@ public enum PassageParagraphResolver {
     }
 
     private static func findNormalizedBlockMatch(
-        queries: [String],
-        in renderedNS: NSString,
-        blocks: [AnchorBlockEntry],
+        normalizedQueries: [String],
+        blockIndices: some Collection<Int>,
+        cache: PreparedBlockCache,
         preferredOffset: Int,
         strategy: PassageParagraphResolution.Strategy,
         confidence: Double
     ) -> PassageParagraphResolution? {
-        let normalizedQueries = queries
-            .map { UTF16TextUtilities.normalizeForMatching($0) }
-            .filter { !$0.isEmpty }
-        guard !normalizedQueries.isEmpty, !blocks.isEmpty else { return nil }
+        guard !normalizedQueries.isEmpty, !blockIndices.isEmpty else { return nil }
 
-        let limit = min(blocks.count, maxFuzzyBlocks)
         var bestMatch: (index: Int, range: NSRange, exactness: Int, distance: Int)?
 
-        for idx in 0..<limit {
-            let block = blocks[idx]
-            let safeRange = UTF16TextUtilities.safeRange(block.utf16Range, in: renderedNS)
+        for idx in blockIndices {
+            let safeRange = cache.safeRange(at: idx)
             guard safeRange.length > 0 else { continue }
-            let blockText = UTF16TextUtilities.normalizeForMatching(renderedNS.substring(with: safeRange))
+            let blockText = cache.normalizedText(at: idx)
             guard !blockText.isEmpty else { continue }
 
             for query in normalizedQueries {
@@ -836,25 +890,20 @@ public enum PassageParagraphResolver {
     }
 
     private static func findFuzzyBlockMatch(
-        queries: [String],
-        in renderedNS: NSString,
-        blocks: [AnchorBlockEntry],
+        queryTokenLists: [[String]],
+        blockIndices: some Collection<Int>,
+        cache: PreparedBlockCache,
         preferredOffset: Int,
         strategy: PassageParagraphResolution.Strategy
     ) -> PassageParagraphResolution? {
-        let queryTokenLists = queries
-            .map { UTF16TextUtilities.normalizedTokens($0) }
-            .filter { !$0.isEmpty }
-        guard !queryTokenLists.isEmpty, !blocks.isEmpty else { return nil }
+        guard !queryTokenLists.isEmpty, !blockIndices.isEmpty else { return nil }
 
-        let limit = min(blocks.count, maxFuzzyBlocks)
         var best: (index: Int, range: NSRange, score: Double, distance: Int)?
 
-        for idx in 0..<limit {
-            let block = blocks[idx]
-            let safeRange = UTF16TextUtilities.safeRange(block.utf16Range, in: renderedNS)
+        for idx in blockIndices {
+            let safeRange = cache.safeRange(at: idx)
             guard safeRange.length > 0 else { continue }
-            let blockTokens = UTF16TextUtilities.normalizedTokens(renderedNS.substring(with: safeRange))
+            let blockTokens = cache.tokens(at: idx)
             guard !blockTokens.isEmpty else { continue }
 
             var topSimilarity = 0.0

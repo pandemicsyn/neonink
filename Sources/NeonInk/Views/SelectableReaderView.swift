@@ -172,7 +172,7 @@ struct SelectableReaderView: NSViewRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject, NSTextViewDelegate, PassageSurfaceAdapter {
+    final class Coordinator: NSObject, NSTextViewDelegate {
         private struct PreservedSelection {
             let range: NSRange
             let preview: String
@@ -554,54 +554,17 @@ struct SelectableReaderView: NSViewRepresentable {
 
             if !isFirstResponder {
                 if liveRange.length > 0 {
-                    let clamped = UTF16TextUtilities.safeRange(liveRange, in: storage.mutableString)
-                    guard clamped.length > 0 else { return }
-                    let preview = boundedPreview(in: storage, range: clamped)
-                    preservedSelection = PreservedSelection(
-                        range: clamped,
-                        preview: preview,
-                        generation: activePassageGeneration
-                    )
-                    passageController?.adapterDidUpdateSelection(
-                        self,
-                        generation: activePassageGeneration,
-                        utf16Range: clamped,
-                        previewText: preview,
-                        source: .preservedAcrossFocusLoss
-                    )
-                } else if let preserved = preservedSelection, preserved.generation == activePassageGeneration {
-                    passageController?.adapterDidUpdateSelection(
-                        self,
-                        generation: activePassageGeneration,
-                        utf16Range: preserved.range,
-                        previewText: preserved.preview,
-                        source: .preservedAcrossFocusLoss
-                    )
+                    publishSelection(liveRange, in: storage, source: .preservedAcrossFocusLoss)
+                } else {
+                    publishPreservedSelectionIfCurrent()
                 }
             } else if liveRange.length > 0 {
-                let clamped = UTF16TextUtilities.safeRange(liveRange, in: storage.mutableString)
-                guard clamped.length > 0 else {
-                    preservedSelection = nil
-                    passageController?.adapterDidClearSelection(self, generation: activePassageGeneration)
-                    return
+                if !publishSelection(liveRange, in: storage, source: .live) {
+                    clearPublishedSelection()
                 }
-                let preview = boundedPreview(in: storage, range: clamped)
-                preservedSelection = PreservedSelection(
-                    range: clamped,
-                    preview: preview,
-                    generation: activePassageGeneration
-                )
-                passageController?.adapterDidUpdateSelection(
-                    self,
-                    generation: activePassageGeneration,
-                    utf16Range: clamped,
-                    previewText: preview,
-                    source: .live
-                )
             } else {
                 // First responder with an empty selection clears any stale focus-loss selection.
-                preservedSelection = nil
-                passageController?.adapterDidClearSelection(self, generation: activePassageGeneration)
+                clearPublishedSelection()
             }
         }
 
@@ -619,19 +582,9 @@ struct SelectableReaderView: NSViewRepresentable {
             let isUnfocusedInWindow = (textView.window != nil && textView.window?.firstResponder !== textView)
 
             if selectedRange.length > 0 {
-                let clamped = UTF16TextUtilities.safeRange(selectedRange, in: storage.mutableString)
-                guard clamped.length > 0 else { return }
-                let preview = boundedPreview(in: storage, range: clamped)
-                preservedSelection = PreservedSelection(
-                    range: clamped,
-                    preview: preview,
-                    generation: activePassageGeneration
-                )
-                passageController?.adapterDidUpdateSelection(
-                    self,
-                    generation: activePassageGeneration,
-                    utf16Range: clamped,
-                    previewText: preview,
+                publishSelection(
+                    selectedRange,
+                    in: storage,
                     source: isUnfocusedInWindow ? .preservedAcrossFocusLoss : .live
                 )
                 return
@@ -639,288 +592,56 @@ struct SelectableReaderView: NSViewRepresentable {
 
             // Selection is empty. If focus moved to another control (e.g., a SwiftUI toolbar button
             // or inspector field) keep the preserved selection alive for on-demand retrieval.
-            if isUnfocusedInWindow,
-               let preserved = preservedSelection,
-               preserved.generation == activePassageGeneration {
-                passageController?.adapterDidUpdateSelection(
-                    self,
-                    generation: activePassageGeneration,
-                    utf16Range: preserved.range,
-                    previewText: preserved.preview,
-                    source: .preservedAcrossFocusLoss
-                )
+            if isUnfocusedInWindow, publishPreservedSelectionIfCurrent() {
                 return
             }
 
+            clearPublishedSelection()
+        }
+
+        @discardableResult
+        private func publishSelection(
+            _ range: NSRange,
+            in storage: NSTextStorage,
+            source: PassageSelectionSource
+        ) -> Bool {
+            let clamped = UTF16TextUtilities.safeRange(range, in: storage.mutableString)
+            guard clamped.length > 0 else { return false }
+            let preview = boundedPreview(in: storage, range: clamped)
+            preservedSelection = PreservedSelection(
+                range: clamped,
+                preview: preview,
+                generation: activePassageGeneration
+            )
+            passageController?.adapterDidUpdateSelection(
+                self,
+                generation: activePassageGeneration,
+                utf16Range: clamped,
+                previewText: preview,
+                source: source
+            )
+            return true
+        }
+
+        @discardableResult
+        private func publishPreservedSelectionIfCurrent() -> Bool {
+            guard let preserved = preservedSelection,
+                  preserved.generation == activePassageGeneration else {
+                return false
+            }
+            passageController?.adapterDidUpdateSelection(
+                self,
+                generation: activePassageGeneration,
+                utf16Range: preserved.range,
+                previewText: preserved.preview,
+                source: .preservedAcrossFocusLoss
+            )
+            return true
+        }
+
+        private func clearPublishedSelection() {
             preservedSelection = nil
             passageController?.adapterDidClearSelection(self, generation: activePassageGeneration)
-        }
-
-        // MARK: - PassageSurfaceAdapter
-
-        func capturePassageSnapshot(
-            expectedGeneration: UInt64
-        ) async -> Result<PassageDocumentSnapshot, PassageBridgeFailure> {
-            guard expectedGeneration == activePassageGeneration else {
-                return .failure(.staleDocumentGeneration(expected: expectedGeneration, current: activePassageGeneration))
-            }
-            guard hasLoadedDocumentContent else {
-                return .failure(
-                    .surfaceNotReady(
-                        surface: surfaceKind,
-                        reason: "The document is still loading. Try again once rendering finishes."
-                    )
-                )
-            }
-            guard let textView, let storage = textView.textStorage else {
-                return .failure(.noActiveSurface)
-            }
-
-            let visibleText = storage.string
-            let nsVisible = visibleText as NSString
-            let liveRange = textView.selectedRange()
-            let isFirstResponderInWindow = (textView.window != nil && textView.window?.firstResponder === textView)
-            let isUnfocusedInWindow = (textView.window != nil && textView.window?.firstResponder !== textView)
-
-            let resolvedRange: NSRange?
-            let selectionSource: PassageSelectionSource
-            if liveRange.length > 0 {
-                let safe = UTF16TextUtilities.safeRange(liveRange, in: nsVisible)
-                if safe.length > 0 {
-                    resolvedRange = safe
-                    selectionSource = isUnfocusedInWindow ? .preservedAcrossFocusLoss : .live
-                } else {
-                    resolvedRange = nil
-                    selectionSource = .none
-                }
-            } else if isFirstResponderInWindow {
-                preservedSelection = nil
-                resolvedRange = nil
-                selectionSource = .none
-            } else if let preserved = preservedSelection, preserved.generation == expectedGeneration {
-                let safe = UTF16TextUtilities.safeRange(preserved.range, in: nsVisible)
-                if safe.length > 0 {
-                    resolvedRange = safe
-                    selectionSource = .preservedAcrossFocusLoss
-                } else {
-                    resolvedRange = nil
-                    selectionSource = .none
-                }
-            } else {
-                resolvedRange = nil
-                selectionSource = .none
-            }
-
-            let selectedText = resolvedRange.map { nsVisible.substring(with: $0) }
-            return .success(
-                PassageDocumentSnapshot(
-                    surface: surfaceKind,
-                    documentGeneration: expectedGeneration,
-                    documentURL: currentDocumentIdentity?.documentURL,
-                    contentRevision: currentDocumentIdentity?.contentRevision,
-                    visibleText: visibleText,
-                    selectionRange: resolvedRange,
-                    selectedText: selectedText,
-                    selectionSource: selectionSource
-                )
-            )
-        }
-
-        func captureVisibleDocumentText(
-            expectedGeneration: UInt64
-        ) async -> Result<PassageVisibleTextSnapshot, PassageBridgeFailure> {
-            guard expectedGeneration == activePassageGeneration else {
-                return .failure(.staleDocumentGeneration(expected: expectedGeneration, current: activePassageGeneration))
-            }
-            guard hasLoadedDocumentContent else {
-                return .failure(
-                    .surfaceNotReady(
-                        surface: surfaceKind,
-                        reason: "The document is still loading. Try again once rendering finishes."
-                    )
-                )
-            }
-            guard let storage = textView?.textStorage else {
-                return .failure(.noActiveSurface)
-            }
-
-            return .success(
-                PassageVisibleTextSnapshot(
-                    surface: surfaceKind,
-                    documentGeneration: expectedGeneration,
-                    documentURL: currentDocumentIdentity?.documentURL,
-                    contentRevision: currentDocumentIdentity?.contentRevision,
-                    visibleText: storage.string
-                )
-            )
-        }
-
-        func applyHighlights(
-            _ highlights: [PassageHighlight],
-            expectedGeneration: UInt64
-        ) async -> Result<PassageHighlightResult, PassageBridgeFailure> {
-            guard expectedGeneration == activePassageGeneration else {
-                return .failure(.staleDocumentGeneration(expected: expectedGeneration, current: activePassageGeneration))
-            }
-            guard hasLoadedDocumentContent else {
-                return .failure(
-                    .surfaceNotReady(
-                        surface: surfaceKind,
-                        reason: "The document is still loading. Try again once rendering finishes."
-                    )
-                )
-            }
-            guard let storage = textView?.textStorage else {
-                return .failure(.noActiveSurface)
-            }
-
-            let totalLength = storage.length
-            var validHighlights: [PassageHighlight] = []
-            var skippedCount = 0
-
-            for item in highlights {
-                guard item.utf16Range.location != NSNotFound,
-                      item.utf16Range.location >= 0,
-                      item.utf16Range.length > 0,
-                      item.utf16Range.location < totalLength else {
-                    skippedCount += 1
-                    continue
-                }
-                let safe = UTF16TextUtilities.safeRange(item.utf16Range, in: storage.mutableString)
-                guard safe.length > 0 else {
-                    skippedCount += 1
-                    continue
-                }
-                validHighlights.append(
-                    PassageHighlight(
-                        id: item.id,
-                        utf16Range: safe,
-                        role: item.role,
-                        isEmphasized: item.isEmphasized
-                    )
-                )
-            }
-
-            currentPassageHighlights = validHighlights
-            reapplyTemporaryHighlights()
-
-            return .success(
-                PassageHighlightResult(
-                    documentGeneration: expectedGeneration,
-                    appliedCount: validHighlights.count,
-                    skippedOutOfBoundsCount: skippedCount,
-                    mode: .textLayoutAttributes
-                )
-            )
-        }
-
-        func jump(
-            to range: NSRange,
-            expectedGeneration: UInt64
-        ) async -> Result<PassageNavigationResult, PassageBridgeFailure> {
-            guard expectedGeneration == activePassageGeneration else {
-                return .failure(.staleDocumentGeneration(expected: expectedGeneration, current: activePassageGeneration))
-            }
-            guard hasLoadedDocumentContent else {
-                return .failure(
-                    .surfaceNotReady(
-                        surface: surfaceKind,
-                        reason: "The document is still loading. Try again once rendering finishes."
-                    )
-                )
-            }
-            guard let storage = textView?.textStorage else {
-                return .failure(.noActiveSurface)
-            }
-            let totalLength = storage.length
-            guard totalLength > 0 else {
-                return .failure(.emptyDocument)
-            }
-            guard range.location != NSNotFound,
-                  range.location >= 0,
-                  range.length >= 0,
-                  range.location <= totalLength,
-                  range.length == 0 || range.location < totalLength else {
-                return .failure(.rangeOutOfBounds(requested: range, documentUTF16Length: totalLength))
-            }
-
-            let resolvedRange = UTF16TextUtilities.safeRange(range, in: storage.mutableString)
-            let didScroll = scrollToCharacterRange(resolvedRange)
-
-            return .success(
-                PassageNavigationResult(
-                    documentGeneration: expectedGeneration,
-                    surface: surfaceKind,
-                    resolvedRange: resolvedRange,
-                    didScroll: didScroll
-                )
-            )
-        }
-
-        func jumpToRenderedParagraph(
-            _ target: PassageParagraphJumpTarget,
-            expectedGeneration: UInt64
-        ) async -> Result<PassageNavigationResult, PassageBridgeFailure> {
-            guard expectedGeneration == activePassageGeneration else {
-                return .failure(.staleDocumentGeneration(expected: expectedGeneration, current: activePassageGeneration))
-            }
-            guard hasLoadedDocumentContent else {
-                return .failure(
-                    .surfaceNotReady(
-                        surface: surfaceKind,
-                        reason: "The document is still loading. Try again once rendering finishes."
-                    )
-                )
-            }
-            guard let storage = textView?.textStorage else {
-                return .failure(.noActiveSurface)
-            }
-            guard storage.length > 0 else {
-                return .failure(.emptyDocument)
-            }
-
-            let resolution: PassageParagraphResolution?
-            if !parent.isSourceMode, let rendered = parent.effectiveRenderedDocument {
-                resolution = PassageParagraphResolver.resolve(target: target, in: rendered)
-            } else {
-                resolution = PassageParagraphResolver.resolve(
-                    target: target,
-                    inSourceText: storage.string,
-                    format: parent.documentFormat
-                )
-            }
-
-            guard let resolution else {
-                return .failure(
-                    .paragraphResolutionFailed(
-                        reason: "Could not locate a matching paragraph in the active document."
-                    )
-                )
-            }
-
-            let safeRange = UTF16TextUtilities.safeRange(resolution.utf16Range, in: storage.mutableString)
-            let didScroll = scrollToCharacterRange(safeRange)
-
-            return .success(
-                PassageNavigationResult(
-                    documentGeneration: expectedGeneration,
-                    surface: surfaceKind,
-                    resolvedRange: safeRange,
-                    didScroll: didScroll,
-                    resolutionStrategy: resolution.strategy
-                )
-            )
-        }
-
-        func clearSelection(expectedGeneration: UInt64) async {
-            guard expectedGeneration == activePassageGeneration else { return }
-            preservedSelection = nil
-            if let textView, textView.selectedRange().length > 0 {
-                let wasSuppressing = isApplyingTextStorageUpdate
-                isApplyingTextStorageUpdate = true
-                textView.setSelectedRange(NSRange(location: 0, length: 0))
-                isApplyingTextStorageUpdate = wasSuppressing
-            }
         }
 
         // MARK: - Layout, Highlights & Scrolling
@@ -1155,6 +876,272 @@ struct SelectableReaderView: NSViewRepresentable {
                 contentRevision: signature?.sourceRevision ?? parent.sourceRevision,
                 contentToken: token
             )
+        }
+    }
+}
+
+// MARK: - PassageSurfaceAdapter
+
+extension SelectableReaderView.Coordinator: PassageSurfaceAdapter {
+    private func validatedSurface(
+        expectedGeneration: UInt64
+    ) -> Result<(textView: NeonInkTextView, storage: NSTextStorage), PassageBridgeFailure> {
+        guard expectedGeneration == activePassageGeneration else {
+            return .failure(
+                .staleDocumentGeneration(expected: expectedGeneration, current: activePassageGeneration)
+            )
+        }
+        guard hasLoadedDocumentContent else {
+            return .failure(
+                .surfaceNotReady(
+                    surface: surfaceKind,
+                    reason: "The document is still loading. Try again once rendering finishes."
+                )
+            )
+        }
+        guard let textView, let storage = textView.textStorage else {
+            return .failure(.noActiveSurface)
+        }
+        return .success((textView, storage))
+    }
+
+    private func validatedStorage(
+        expectedGeneration: UInt64
+    ) -> Result<NSTextStorage, PassageBridgeFailure> {
+        validatedSurface(expectedGeneration: expectedGeneration).map(\.storage)
+    }
+
+    func capturePassageSnapshot(
+        expectedGeneration: UInt64
+    ) async -> Result<PassageDocumentSnapshot, PassageBridgeFailure> {
+        let textView: NeonInkTextView
+        let storage: NSTextStorage
+        switch validatedSurface(expectedGeneration: expectedGeneration) {
+        case .success(let surface):
+            textView = surface.textView
+            storage = surface.storage
+        case .failure(let failure):
+            return .failure(failure)
+        }
+
+        let visibleText = storage.string
+        let nsVisible = visibleText as NSString
+        let liveRange = textView.selectedRange()
+        let isFirstResponderInWindow = (textView.window != nil && textView.window?.firstResponder === textView)
+        let isUnfocusedInWindow = (textView.window != nil && textView.window?.firstResponder !== textView)
+
+        let resolvedRange: NSRange?
+        let selectionSource: PassageSelectionSource
+        if liveRange.length > 0 {
+            let safe = UTF16TextUtilities.safeRange(liveRange, in: nsVisible)
+            if safe.length > 0 {
+                resolvedRange = safe
+                selectionSource = isUnfocusedInWindow ? .preservedAcrossFocusLoss : .live
+            } else {
+                resolvedRange = nil
+                selectionSource = .none
+            }
+        } else if isFirstResponderInWindow {
+            preservedSelection = nil
+            resolvedRange = nil
+            selectionSource = .none
+        } else if let preserved = preservedSelection, preserved.generation == expectedGeneration {
+            let safe = UTF16TextUtilities.safeRange(preserved.range, in: nsVisible)
+            if safe.length > 0 {
+                resolvedRange = safe
+                selectionSource = .preservedAcrossFocusLoss
+            } else {
+                resolvedRange = nil
+                selectionSource = .none
+            }
+        } else {
+            resolvedRange = nil
+            selectionSource = .none
+        }
+
+        let selectedText = resolvedRange.map { nsVisible.substring(with: $0) }
+        return .success(
+            PassageDocumentSnapshot(
+                surface: surfaceKind,
+                documentGeneration: expectedGeneration,
+                documentURL: currentDocumentIdentity?.documentURL,
+                contentRevision: currentDocumentIdentity?.contentRevision,
+                visibleText: visibleText,
+                selectionRange: resolvedRange,
+                selectedText: selectedText,
+                selectionSource: selectionSource
+            )
+        )
+    }
+
+    func captureVisibleDocumentText(
+        expectedGeneration: UInt64
+    ) async -> Result<PassageVisibleTextSnapshot, PassageBridgeFailure> {
+        let storage: NSTextStorage
+        switch validatedStorage(expectedGeneration: expectedGeneration) {
+        case .success(let validated):
+            storage = validated
+        case .failure(let failure):
+            return .failure(failure)
+        }
+
+        return .success(
+            PassageVisibleTextSnapshot(
+                surface: surfaceKind,
+                documentGeneration: expectedGeneration,
+                documentURL: currentDocumentIdentity?.documentURL,
+                contentRevision: currentDocumentIdentity?.contentRevision,
+                visibleText: storage.string
+            )
+        )
+    }
+
+    func applyHighlights(
+        _ highlights: [PassageHighlight],
+        expectedGeneration: UInt64
+    ) async -> Result<PassageHighlightResult, PassageBridgeFailure> {
+        let storage: NSTextStorage
+        switch validatedStorage(expectedGeneration: expectedGeneration) {
+        case .success(let validated):
+            storage = validated
+        case .failure(let failure):
+            return .failure(failure)
+        }
+
+        let totalLength = storage.length
+        var validHighlights: [PassageHighlight] = []
+        var skippedCount = 0
+
+        for item in highlights {
+            guard item.utf16Range.location != NSNotFound,
+                  item.utf16Range.location >= 0,
+                  item.utf16Range.length > 0,
+                  item.utf16Range.location < totalLength else {
+                skippedCount += 1
+                continue
+            }
+            let safe = UTF16TextUtilities.safeRange(item.utf16Range, in: storage.mutableString)
+            guard safe.length > 0 else {
+                skippedCount += 1
+                continue
+            }
+            validHighlights.append(
+                PassageHighlight(
+                    id: item.id,
+                    utf16Range: safe,
+                    role: item.role,
+                    isEmphasized: item.isEmphasized
+                )
+            )
+        }
+
+        currentPassageHighlights = validHighlights
+        reapplyTemporaryHighlights()
+
+        return .success(
+            PassageHighlightResult(
+                documentGeneration: expectedGeneration,
+                appliedCount: validHighlights.count,
+                skippedOutOfBoundsCount: skippedCount,
+                mode: .textLayoutAttributes
+            )
+        )
+    }
+
+    func jump(
+        to range: NSRange,
+        expectedGeneration: UInt64
+    ) async -> Result<PassageNavigationResult, PassageBridgeFailure> {
+        let storage: NSTextStorage
+        switch validatedStorage(expectedGeneration: expectedGeneration) {
+        case .success(let validated):
+            storage = validated
+        case .failure(let failure):
+            return .failure(failure)
+        }
+
+        let totalLength = storage.length
+        guard totalLength > 0 else {
+            return .failure(.emptyDocument)
+        }
+        guard range.location != NSNotFound,
+              range.location >= 0,
+              range.length >= 0,
+              range.location <= totalLength,
+              range.length == 0 || range.location < totalLength else {
+            return .failure(.rangeOutOfBounds(requested: range, documentUTF16Length: totalLength))
+        }
+
+        let resolvedRange = UTF16TextUtilities.safeRange(range, in: storage.mutableString)
+        let didScroll = scrollToCharacterRange(resolvedRange)
+
+        return .success(
+            PassageNavigationResult(
+                documentGeneration: expectedGeneration,
+                surface: surfaceKind,
+                resolvedRange: resolvedRange,
+                didScroll: didScroll
+            )
+        )
+    }
+
+    func jumpToRenderedParagraph(
+        _ target: PassageParagraphJumpTarget,
+        expectedGeneration: UInt64
+    ) async -> Result<PassageNavigationResult, PassageBridgeFailure> {
+        let storage: NSTextStorage
+        switch validatedStorage(expectedGeneration: expectedGeneration) {
+        case .success(let validated):
+            storage = validated
+        case .failure(let failure):
+            return .failure(failure)
+        }
+
+        guard storage.length > 0 else {
+            return .failure(.emptyDocument)
+        }
+
+        let resolution: PassageParagraphResolution?
+        if !parent.isSourceMode, let rendered = parent.effectiveRenderedDocument {
+            resolution = PassageParagraphResolver.resolve(target: target, in: rendered)
+        } else {
+            resolution = PassageParagraphResolver.resolve(
+                target: target,
+                inSourceText: storage.string,
+                format: parent.documentFormat
+            )
+        }
+
+        guard let resolution else {
+            return .failure(
+                .paragraphResolutionFailed(
+                    reason: "Could not locate a matching paragraph in the active document."
+                )
+            )
+        }
+
+        let safeRange = UTF16TextUtilities.safeRange(resolution.utf16Range, in: storage.mutableString)
+        let didScroll = scrollToCharacterRange(safeRange)
+
+        return .success(
+            PassageNavigationResult(
+                documentGeneration: expectedGeneration,
+                surface: surfaceKind,
+                resolvedRange: safeRange,
+                didScroll: didScroll,
+                resolutionStrategy: resolution.strategy
+            )
+        )
+    }
+
+    func clearSelection(expectedGeneration: UInt64) async {
+        guard expectedGeneration == activePassageGeneration else { return }
+        preservedSelection = nil
+        if let textView, textView.selectedRange().length > 0 {
+            let wasSuppressing = isApplyingTextStorageUpdate
+            isApplyingTextStorageUpdate = true
+            textView.setSelectedRange(NSRange(location: 0, length: 0))
+            isApplyingTextStorageUpdate = wasSuppressing
         }
     }
 }

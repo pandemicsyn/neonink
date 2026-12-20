@@ -314,18 +314,37 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
         webView.navigationDelegate = self
     }
 
+    /// Returns `true` when `load(documentURL:libraryRootURL:contentRevision:forceReload:)`
+    /// will start a new load for the attached web view rather than returning early.
+    public func willStartLoad(
+        documentURL: URL,
+        libraryRootURL: URL,
+        contentRevision: String? = nil,
+        forceReload: Bool = false
+    ) -> Bool {
+        guard webView != nil else { return false }
+        return !isDuplicateActiveLoad(
+            documentURL: documentURL,
+            libraryRootURL: libraryRootURL,
+            contentRevision: contentRevision,
+            forceReload: forceReload
+        )
+    }
+
+    @discardableResult
     public func load(
         documentURL: URL,
         libraryRootURL: URL,
         contentRevision: String? = nil,
         forceReload: Bool = false
-    ) {
-        if !forceReload,
-           activeDocumentURL == documentURL,
-           activeLibraryRootURL == libraryRootURL,
-           activeContentRevision == contentRevision,
-           state != .idle {
-            return
+    ) -> Bool {
+        if isDuplicateActiveLoad(
+            documentURL: documentURL,
+            libraryRootURL: libraryRootURL,
+            contentRevision: contentRevision,
+            forceReload: forceReload
+        ) {
+            return false
         }
 
         requestGeneration &+= 1
@@ -333,14 +352,11 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
         activeDocumentURL = documentURL
         activeLibraryRootURL = libraryRootURL
         activeContentRevision = contentRevision
-        activeNavigation = nil
-        activeNavigationGeneration = 0
-        hasPendingActiveNavigation = false
-        expectsSpecificNavigation = false
+        clearPendingNavigationState()
 
         guard let webView else {
             transition(to: .idle)
-            return
+            return false
         }
 
         webView.stopLoading()
@@ -352,7 +368,7 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
                 libraryRootURL: libraryRootURL,
                 generation: generation
             )
-            return
+            return true
         }
 
         transition(to: .preparing)
@@ -392,6 +408,7 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
                 self.transition(to: .failed(.ruleListUnavailable))
             }
         }
+        return true
     }
 
     public func retry() {
@@ -411,10 +428,7 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
         activeDocumentURL = nil
         activeLibraryRootURL = nil
         activeContentRevision = nil
-        activeNavigation = nil
-        activeNavigationGeneration = 0
-        hasPendingActiveNavigation = false
-        expectsSpecificNavigation = false
+        clearPendingNavigationState()
         hasInstalledContentRules = false
         if let webView {
             webView.stopLoading()
@@ -424,6 +438,48 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
         }
         webView = nil
         transition(to: .idle)
+    }
+
+    private func isDuplicateActiveLoad(
+        documentURL: URL,
+        libraryRootURL: URL,
+        contentRevision: String?,
+        forceReload: Bool
+    ) -> Bool {
+        !forceReload
+            && activeDocumentURL == documentURL
+            && activeLibraryRootURL == libraryRootURL
+            && activeContentRevision == contentRevision
+            && state != .idle
+    }
+
+    private func clearPendingNavigationState() {
+        activeNavigation = nil
+        activeNavigationGeneration = 0
+        hasPendingActiveNavigation = false
+        expectsSpecificNavigation = false
+    }
+
+    private func activeNavigationContext(
+        in webView: WKWebView,
+        navigation: WKNavigation?
+    ) -> (documentURL: URL, libraryRootURL: URL)? {
+        guard self.webView === webView,
+              hasInstalledContentRules,
+              hasPendingActiveNavigation,
+              activeNavigationGeneration == requestGeneration,
+              let docURL = activeDocumentURL,
+              let rootURL = activeLibraryRootURL else {
+            return nil
+        }
+
+        if expectsSpecificNavigation {
+            guard let expectedNav = activeNavigation, navigation === expectedNav else {
+                return nil
+            }
+        }
+
+        return (docURL, rootURL)
     }
 
     private func performLoad(
@@ -487,30 +543,23 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
     public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         onNavigationDidFinish?(webView.url)
 
-        guard self.webView === webView,
-              hasInstalledContentRules,
-              hasPendingActiveNavigation,
-              activeNavigationGeneration == requestGeneration,
-              let docURL = activeDocumentURL,
-              let rootURL = activeLibraryRootURL else {
+        guard let context = activeNavigationContext(in: webView, navigation: navigation) else {
             return
-        }
-
-        if expectsSpecificNavigation {
-            guard let expectedNav = activeNavigation, navigation === expectedNav else { return }
         }
 
         guard let loadedURL = webView.url,
               loadedURL.isFileURL,
-              HTMLIsolation.isAllowedNavigation(url: loadedURL, documentURL: docURL, libraryRootURL: rootURL) else {
+              HTMLIsolation.isAllowedNavigation(
+                  url: loadedURL,
+                  documentURL: context.documentURL,
+                  libraryRootURL: context.libraryRootURL
+              ) else {
             return
         }
 
         let finishedRevision = activeContentRevision
-        activeNavigation = nil
-        expectsSpecificNavigation = false
-        hasPendingActiveNavigation = false
-        onDocumentNavigationDidFinish?(docURL, finishedRevision)
+        clearPendingNavigationState()
+        onDocumentNavigationDidFinish?(context.documentURL, finishedRevision)
     }
 
     public func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -526,24 +575,11 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
         navigation: WKNavigation?,
         error: Error
     ) {
-        guard self.webView === webView,
-              hasInstalledContentRules,
-              hasPendingActiveNavigation,
-              activeNavigationGeneration == requestGeneration,
-              activeDocumentURL != nil,
-              activeLibraryRootURL != nil else {
+        guard activeNavigationContext(in: webView, navigation: navigation) != nil else {
             return
         }
 
-        if expectsSpecificNavigation {
-            guard let expectedNav = activeNavigation, navigation === expectedNav else {
-                return
-            }
-        }
-
-        activeNavigation = nil
-        expectsSpecificNavigation = false
-        hasPendingActiveNavigation = false
+        clearPendingNavigationState()
         onNavigationDidFail?(error)
     }
 }

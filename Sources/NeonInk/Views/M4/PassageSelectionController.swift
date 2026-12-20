@@ -55,7 +55,6 @@ public final class PassageSelectionController {
     public private(set) var selectionSummary: PassageSelectionSummary = .empty()
     public private(set) var persistentHighlights: [PassageHighlight] = []
     public private(set) var transientHighlight: PassageHighlight?
-    public private(set) var lastHighlightResult: PassageHighlightResult?
     public private(set) var lastNavigationResult: PassageNavigationResult?
     public private(set) var lastFailure: PassageBridgeFailure?
 
@@ -87,6 +86,7 @@ public final class PassageSelectionController {
     @ObservationIgnored private var pendingParagraphJump: PendingParagraphJump?
     @ObservationIgnored private var pendingJumpTask: Task<Void, Never>?
     @ObservationIgnored private var highlightOperationToken: UInt64 = 0
+    @ObservationIgnored private var transientHighlightToken: UInt64 = 0
     @ObservationIgnored private var navigationOperationToken: UInt64 = 0
 
     public init() {}
@@ -113,53 +113,13 @@ public final class PassageSelectionController {
         eventHandlers.removeValue(forKey: id)
     }
 
-    /// Signals that the user invoked a passage action (note, share, reattach, inspect) from a toolbar,
+    /// Signals that the user invoked a passage action (note or share) from a toolbar,
     /// menu, or keyboard shortcut while a selection is active or preserved across focus loss.
     @discardableResult
     public func requestSelectionAction(_ intent: PassageActionIntent) -> Bool {
         guard selectionSummary.isActionable else { return false }
         emit(.selectionActionRequested(intent: intent, summary: selectionSummary))
         return true
-    }
-
-    // MARK: - Unified Command Dispatch
-
-    /// Executes a high-level `PassageCommand` against the active reader surface.
-    public func perform(_ command: PassageCommand) async -> Result<PassageCommandResult, PassageBridgeFailure> {
-        switch command {
-        case .captureSelection(let intent):
-            if selectionSummary.isActionable {
-                emit(.selectionActionRequested(intent: intent, summary: selectionSummary))
-            }
-            return await capturePassageSnapshot().map { .snapshot($0) }
-
-        case .captureVisibleText:
-            return await captureVisibleDocumentText().map { .visibleText($0) }
-
-        case .setHighlights(let highlights):
-            return await setHighlights(highlights).map { .highlights($0) }
-
-        case .clearHighlights:
-            return await clearHighlights().map { .highlights($0) }
-
-        case .highlightAndJump(let range, let role, let emphasize, let clearAfterSeconds):
-            return await highlightAndJump(
-                to: range,
-                role: role,
-                emphasize: emphasize,
-                clearAfterSeconds: clearAfterSeconds
-            ).map { .navigation($0) }
-
-        case .jumpToRange(let range):
-            return await jump(to: range).map { .navigation($0) }
-
-        case .jumpToRenderedParagraph(let target):
-            return await jumpToRenderedParagraph(target).map { .navigation($0) }
-
-        case .clearSelection:
-            await clearSelection()
-            return .success(.selectionCleared)
-        }
     }
 
     // MARK: - On-Demand Retrieval API
@@ -236,9 +196,7 @@ public final class PassageSelectionController {
 
     /// Clears all persistent and transient highlights on the active reader surface.
     public func clearHighlights() async -> Result<PassageHighlightResult, PassageBridgeFailure> {
-        transientHighlightClearTask?.cancel()
-        transientHighlightClearTask = nil
-        transientHighlight = nil
+        clearTransientHighlightState()
         persistentHighlights = []
         let opToken = nextHighlightOperationToken()
 
@@ -488,19 +446,6 @@ public final class PassageSelectionController {
         resetSelectionOnly(generation: generation)
     }
 
-    /// Manually resets controller state and increments `documentGeneration`, rejecting any in-flight callbacks.
-    public func reset(reason: PassageResetReason = .manualReset) {
-        if reason == .manualReset {
-            cancelPendingParagraphJump()
-        }
-        advanceGenerationAndClearState(
-            reason: reason,
-            nextSurface: activeSurface,
-            nextIdentity: nil,
-            nextStatus: activeAdapter == nil ? .detached : .preparing(surface: activeAdapter!.surfaceKind)
-        )
-    }
-
     // MARK: - Internal Adapter Lifecycle API
 
     @discardableResult
@@ -640,9 +585,7 @@ public final class PassageSelectionController {
     ) {
         guard activeAdapter === adapter, generation == documentGeneration else { return }
         if resetSelection {
-            transientHighlightClearTask?.cancel()
-            transientHighlightClearTask = nil
-            transientHighlight = nil
+            clearTransientHighlightState()
             persistentHighlights = []
             highlightOperationToken &+= 1
             navigationOperationToken &+= 1
@@ -655,16 +598,6 @@ public final class PassageSelectionController {
         }
         status = .failed(failure)
         recordFailure(failure)
-    }
-
-    func adapterDidReportDegraded(
-        _ adapter: any PassageSurfaceAdapter,
-        generation: UInt64,
-        message: String
-    ) {
-        guard activeAdapter === adapter, generation == documentGeneration else { return }
-        status = .degraded(surface: adapter.surfaceKind, documentGeneration: generation, message: message)
-        emit(.bridgeDegraded(surface: adapter.surfaceKind, message: message))
     }
 
     // MARK: - Private Helpers
@@ -702,6 +635,18 @@ public final class PassageSelectionController {
     private func nextHighlightOperationToken() -> UInt64 {
         highlightOperationToken &+= 1
         return highlightOperationToken
+    }
+
+    private func nextTransientHighlightToken() -> UInt64 {
+        transientHighlightToken &+= 1
+        return transientHighlightToken
+    }
+
+    private func clearTransientHighlightState() {
+        transientHighlightClearTask?.cancel()
+        transientHighlightClearTask = nil
+        transientHighlight = nil
+        transientHighlightToken &+= 1
     }
 
     private func nextNavigationOperationToken() -> UInt64 {
@@ -772,19 +717,18 @@ public final class PassageSelectionController {
         switch validated {
         case .success(let applied):
             if applied.appliedCount > 0 {
+                let transientToken = nextTransientHighlightToken()
                 transientHighlight = highlight
                 handleAppliedHighlightResult(applied, surface: adapter.surfaceKind, generation: generation)
                 scheduleTransientHighlightClearIfNeeded(
                     after: clearAfterSeconds,
                     generation: generation,
                     adapter: adapter,
-                    highlightToken: hlToken
+                    transientToken: transientToken
                 )
             } else {
                 // Skipped highlight (e.g., out of bounds) must never leave a transient highlight active.
-                transientHighlightClearTask?.cancel()
-                transientHighlightClearTask = nil
-                transientHighlight = nil
+                clearTransientHighlightState()
                 handleAppliedHighlightResult(applied, surface: adapter.surfaceKind, generation: generation)
             }
             return .success(applied)
@@ -823,8 +767,7 @@ public final class PassageSelectionController {
         nextIdentity: PassageDocumentIdentity?,
         nextStatus: PassageBridgeStatus
     ) -> UInt64 {
-        transientHighlightClearTask?.cancel()
-        transientHighlightClearTask = nil
+        clearTransientHighlightState()
         documentGeneration &+= 1
         highlightOperationToken &+= 1
         navigationOperationToken &+= 1
@@ -832,8 +775,6 @@ public final class PassageSelectionController {
         activeSurface = nextSurface
         activeDocumentIdentity = nextIdentity
         persistentHighlights = []
-        transientHighlight = nil
-        lastHighlightResult = nil
         lastNavigationResult = nil
         if case .failed(let failure) = nextStatus {
             lastFailure = failure
@@ -868,7 +809,6 @@ public final class PassageSelectionController {
         surface: PassageSurfaceKind,
         generation: UInt64
     ) {
-        lastHighlightResult = result
         if case .degradedScrollOnly(let reason) = result.mode {
             status = .degraded(surface: surface, documentGeneration: generation, message: reason)
             emit(.bridgeDegraded(surface: surface, message: reason))
@@ -880,7 +820,7 @@ public final class PassageSelectionController {
         after duration: TimeInterval?,
         generation: UInt64,
         adapter: any PassageSurfaceAdapter,
-        highlightToken: UInt64
+        transientToken: UInt64
     ) {
         transientHighlightClearTask?.cancel()
         transientHighlightClearTask = nil
@@ -895,11 +835,13 @@ public final class PassageSelectionController {
                   self.activeAdapter === adapter,
                   self.documentGeneration == generation,
                   self.isReady,
-                  self.highlightOperationToken == highlightToken,
+                  self.transientHighlightToken == transientToken,
                   self.transientHighlight != nil else {
                 return
             }
+            self.transientHighlightClearTask = nil
             self.transientHighlight = nil
+            self.transientHighlightToken &+= 1
             let clearToken = self.nextHighlightOperationToken()
             let result = await adapter.applyHighlights(self.activeHighlights, expectedGeneration: generation)
             guard self.activeAdapter === adapter,
