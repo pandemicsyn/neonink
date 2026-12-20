@@ -591,7 +591,8 @@ final class STLMetalTests: XCTestCase {
         XCTAssertTrue(view.acceptsFirstResponder)
         XCTAssertEqual(view.focusRingMaskBounds, view.bounds.insetBy(dx: 2, dy: 2))
         XCTAssertTrue(view.isAccessibilityElement())
-        XCTAssertEqual(view.accessibilityValue() as? String, "100% zoom")
+        let defaultValue = "100% zoom, yaw 37°, pitch 24°"
+        XCTAssertEqual(view.accessibilityValue() as? String, defaultValue)
 
         let actions = try XCTUnwrap(view.accessibilityCustomActions())
         XCTAssertEqual(
@@ -599,6 +600,7 @@ final class STLMetalTests: XCTestCase {
             ["Rotate left", "Rotate right", "Rotate up", "Rotate down", "Zoom in", "Zoom out", "Reset view"]
         )
         XCTAssertTrue(view.accessibilityPerformIncrement())
+        XCTAssertEqual(view.accessibilityValue() as? String, "118% zoom, yaw 37°, pitch 24°")
         XCTAssertGreaterThan(view.camera.zoom, STLMetalCamera.defaultZoom)
         XCTAssertTrue(view.accessibilityPerformDecrement())
         XCTAssertEqual(view.camera.zoom, STLMetalCamera.defaultZoom, accuracy: 1e-5)
@@ -607,8 +609,10 @@ final class STLMetalTests: XCTestCase {
         let resetView = try XCTUnwrap(actions.first { $0.name == "Reset view" })
         XCTAssertTrue(rotateLeft.handler?() ?? false)
         XCTAssertNotEqual(view.camera.yaw, STLMetalCamera.defaultYaw)
+        XCTAssertEqual(view.accessibilityValue() as? String, "100% zoom, yaw 47°, pitch 24°")
         XCTAssertTrue(resetView.handler?() ?? false)
         XCTAssertEqual(view.camera, .default)
+        XCTAssertEqual(view.accessibilityValue() as? String, defaultValue)
 
         view.updateMesh(cube)
         let firstBuffer = try XCTUnwrap(view.vertexBuffer)
@@ -627,11 +631,15 @@ final class STLMetalTests: XCTestCase {
         view.onCameraChange = { lastReported = $0 }
         XCTAssertTrue(view.handleKeyAction(specialKey: .leftArrow, characters: nil, modifiers: []))
         XCTAssertNotNil(lastReported)
+        XCTAssertEqual(view.accessibilityValue() as? String, "150% zoom, yaw 73°, pitch 11°")
+        XCTAssertTrue(view.handleKeyAction(specialKey: .upArrow, characters: nil, modifiers: []))
+        XCTAssertEqual(view.accessibilityValue() as? String, "150% zoom, yaw 73°, pitch 1°")
         let zoomBefore = view.camera.zoom
         XCTAssertTrue(view.handleKeyAction(specialKey: nil, characters: "+", modifiers: []))
         XCTAssertGreaterThan(view.camera.zoom, zoomBefore)
         XCTAssertTrue(view.handleKeyAction(specialKey: nil, characters: "r", modifiers: []))
         XCTAssertEqual(view.camera, .default)
+        XCTAssertEqual(view.accessibilityValue() as? String, defaultValue)
         XCTAssertFalse(view.handleKeyAction(specialKey: nil, characters: "r", modifiers: [.command]))
 
         // Scroll bubbling for horizontal, momentum, and clamped zoom limits.

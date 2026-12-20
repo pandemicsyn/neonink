@@ -252,7 +252,10 @@ final class STLMetalCanvasView: MTKView, MTKViewDelegate {
         switch uploadState {
         case .uploading: return "Loading 3D model"
         case .failed(let error): return error.localizedDescription
-        case .ready: return "\(Int((camera.zoom * 100).rounded()))% zoom"
+        case .ready:
+            let yaw = Int((camera.yaw * 180 / .pi).rounded())
+            let pitch = Int((camera.pitch * 180 / .pi).rounded())
+            return "\(Int((camera.zoom * 100).rounded()))% zoom, yaw \(yaw)°, pitch \(pitch)°"
         }
     }
 
@@ -292,6 +295,7 @@ final class STLMetalCanvasView: MTKView, MTKViewDelegate {
         guard next != camera else { return }
         camera = next
         needsDisplay = true
+        NSAccessibility.post(element: self, notification: .valueChanged)
     }
 
     func updateMesh(_ mesh: STLMesh) {
@@ -353,7 +357,7 @@ final class STLMetalCanvasView: MTKView, MTKViewDelegate {
         defer { lastDragPoint = point }
         guard let prev = lastDragPoint,
               let delta = Self.dragOrbitDelta(from: prev, to: point, viewportSize: bounds.size) else { return }
-        mutateCamera { $0.orbit(deltaYaw: delta.deltaYaw, deltaPitch: delta.deltaPitch) }
+        mutateCamera(notifyAccessibility: false) { $0.orbit(deltaYaw: delta.deltaYaw, deltaPitch: delta.deltaPitch) }
     }
 
     override func mouseUp(with event: NSEvent) { lastDragPoint = nil }
@@ -480,15 +484,14 @@ final class STLMetalCanvasView: MTKView, MTKViewDelegate {
     }
 
     @discardableResult
-    private func mutateCamera(_ body: (inout STLMetalCamera) -> Void) -> Bool {
+    private func mutateCamera(notifyAccessibility: Bool = true, _ body: (inout STLMetalCamera) -> Void) -> Bool {
         var next = camera
         body(&next)
         guard next != camera else { return false }
-        let zoomChanged = next.zoom != camera.zoom
         camera = next
         needsDisplay = true
         onCameraChange?(next)
-        if zoomChanged {
+        if notifyAccessibility {
             NSAccessibility.post(element: self, notification: .valueChanged)
         }
         return true

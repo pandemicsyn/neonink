@@ -635,6 +635,22 @@ final class DocumentReviewControllerTests: XCTestCase {
             "Reverting A -> B -> A must keep prior approval invalidated because revisionGeneration changed."
         )
 
+        // Identical text in a pinned comparison doesn't restore approval for this generation.
+        let baseline = try XCTUnwrap(docAReverted.version.baseline)
+        controller.send(
+            .compareWithBaseline(
+                documentID: docAReverted.documentID,
+                baselineID: baseline.id,
+                currentRevision: docAReverted.version.currentRevision
+            )
+        )
+        await controller.waitForPendingTasks()
+        let comparison = try XCTUnwrap(controller.comparison)
+        XCTAssertEqual(comparison.priorText, textA)
+        XCTAssertEqual(comparison.currentText, textA)
+        XCTAssertTrue(controller.state.document?.version.approval.isInvalidated ?? false)
+        controller.dismissComparison()
+
         // Modify file on disk WITHOUT reconciling/reloading AppStore -> live disk check must block approval!
         _ = try writeUTF8("# Report\n\nUnloaded external change.\n", to: "report.md", in: libraryDir)
         let staleApproveOp = UUID()

@@ -707,6 +707,10 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
         XCTAssertEqual(DocumentListView.selection(in: [documents[1], documents[0]], preferred: highlighted), highlighted)
         XCTAssertEqual(DocumentListView.selection(in: [documents[0]], preferred: highlighted), documents[0].id)
         XCTAssertNil(DocumentListView.selection(in: [], preferred: highlighted))
+
+        let open = documents[0].id
+        XCTAssertEqual(DocumentListView.accessibilitySelection(highlighted: highlighted, open: open), highlighted)
+        XCTAssertEqual(DocumentListView.accessibilitySelection(highlighted: nil, open: open), open)
     }
 
     /// Focus a real child button so that a bubbling Return cannot open the selected row.
@@ -923,7 +927,7 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
 
     // MARK: - 7. DocumentChangesView Light/Dark, Narrow/Wide & Diff Line Accessibility
 
-    func testDocumentChangesViewLayoutAndVoiceOverLineDescriptionsAcrossLightDarkAndNarrowWide() {
+    func testDocumentChangesViewLayoutAndVoiceOverLineDescriptionsAcrossLightDarkAndNarrowWide() throws {
         let light = AppearancePreferences.default.snapshot(for: .light)
         let dark = AppearancePreferences.default.snapshot(for: .dark)
         let prior = "# Migration\n\nStep 1: backup.\nStep 2: cutover.\n"
@@ -996,17 +1000,26 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
             window.close()
         }
 
-        // Narrow light layout and wide dark layout both lay out cleanly with a native segmented control.
+        // Keep a user's Split choice while the sheet changes size and appearance.
         host.frame = NSRect(x: 0, y: 0, width: 520, height: 480)
         host.layoutSubtreeIfNeeded()
-        XCTAssertNotNil(firstSubview(of: NSSegmentedControl.self, in: host))
+        let narrowPicker = try XCTUnwrap(firstSubview(of: NSSegmentedControl.self, in: host))
+        XCTAssertEqual(narrowPicker.selectedSegment, 0)
+        narrowPicker.selectedSegment = 1
+        XCTAssertTrue(narrowPicker.sendAction(narrowPicker.action, to: narrowPicker.target))
+        host.layoutSubtreeIfNeeded()
 
         host.rootView = makeChangesView(theme: dark)
         window.setContentSize(NSSize(width: 960, height: 680))
         host.frame = NSRect(x: 0, y: 0, width: 960, height: 680)
         host.layoutSubtreeIfNeeded()
-        XCTAssertNotNil(firstSubview(of: NSSegmentedControl.self, in: host))
+        let widePicker = try XCTUnwrap(firstSubview(of: NSSegmentedControl.self, in: host))
+        XCTAssertEqual(widePicker.selectedSegment, 1)
         XCTAssertEqual(host.bounds.width, 960, accuracy: 1.0)
+        widePicker.selectedSegment = 0
+        XCTAssertTrue(widePicker.sendAction(widePicker.action, to: widePicker.target))
+        host.layoutSubtreeIfNeeded()
+        XCTAssertEqual(widePicker.selectedSegment, 0)
     }
 
     // MARK: - 8. Hosted Reader + Review Workspace Narrow/Wide & Light/Dark Layout

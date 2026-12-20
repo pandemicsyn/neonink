@@ -30,15 +30,15 @@ To annotate a passage, select text and press **⌥⌘N**. Check the quoted passa
 
 ## Check a release build
 
-Use a copy of the [Field Notes sample library](../demo/README.md). For a source build, run `./demo/launch` from the repository root to create disposable copies and a separate library list. Record the build, macOS version, display scale, refresh rate and input method. Note the control, expected behavior and actual result for each problem.
+Use **Field Notes** from the [beta test samples](../RELEASING.md#check-a-downloaded-beta-on-a-second-mac). For a source build, run `./demo/launch` from the repository root to create disposable copies and a separate library list. Record the build, macOS version, display scale, refresh rate and input method. Note the control, expected behavior and actual result for each problem.
 
 ### Keyboard and VoiceOver
 
-1. With macOS Keyboard navigation enabled, open **Iceland → Shoot-Plan.md**. Use Tab and Shift-Tab to move in both directions. Check that the focused control stays visible and has a descriptive name. Repeat the pane shortcuts after returning to the reader.
+1. With macOS Keyboard navigation enabled, open **Iceland → Shoot-Plan.md**. Use Tab and Shift-Tab to move in both directions. Check that the focused control stays visible and has a descriptive name. Press **⇧⌘L** and move to another document with the arrow keys. Verify that VoiceOver identifies just the highlighted row as selected and still identifies the open document. Press Return to open the highlighted row, then return to the plan.
 2. With VoiceOver, read the passage under **Scout the shore**. Check the document name and distinguish the reader, source view and Markdown editor. Select a sentence, start a private note, and confirm the quote and audience. In Review, try an empty reply and an unsent reply. Press Escape in each and check that another draft stays intact.
 3. Under **Choose an exposure**, find the diagram’s Source, Copy and Zoom controls. Check the Actions menu on the reader. Open Zoom, then try **+**, **−**, **0** for Fit, **1** for actual size and the arrow keys to pan. Switch to Source and copy selected text. Switch back and check that the canvas regains focus. Check other image attachments independently.
 4. Open **Night-Watch.html**. Check the preview name and script setting, then navigate into the report’s headings and time controls. With JavaScript off in Settings, verify that the midnight report remains readable. Restore the previous preference.
-5. Open **Lagoon.stl** from the shooting plan. Check the thumbnail and interactive view, orbit with the arrow keys, zoom and reset. Check the spoken labels, values and actions while the model loads and after it appears.
+5. Open **Lagoon.stl** from the shooting plan. Check the thumbnail and interactive view. Listen for the loading status, then check that the arrow keys and VoiceOver rotation actions change the reported yaw and pitch. Zoom in, press **0** and verify the original orientation and 100% zoom return.
 
 ### Appearance, resizing and motion
 

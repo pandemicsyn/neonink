@@ -40,6 +40,7 @@ struct DocumentListView: View {
         let selectedID = isFilterFocused ? Self.selection(
             in: documents, preferred: keyboardSelection
         ) : nil
+        let accessibilityID = Self.accessibilitySelection(highlighted: selectedID, open: store.currentDocumentID)
         let duplicates = store.duplicateFileNamesInVisibleList
         let isAllLibraries = (store.selectedSidebar == .allLibraries)
 
@@ -63,13 +64,13 @@ struct DocumentListView: View {
                             ForEach(documents) { item in
                                 let libraryName = store.library(for: item.libraryID)?.displayName ?? "Library"
                                 let isDuplicate = duplicates.contains(item.fileName.lowercased())
-                                let isSelected = (store.currentDocumentID == item.id)
 
                                 DocumentRowView(
                                     item: item,
                                     libraryName: libraryName,
-                                    isSelected: isSelected,
+                                    isOpen: store.currentDocumentID == item.id,
                                     isKeyboardFocused: selectedID == item.id,
+                                    isAccessibilitySelected: accessibilityID == item.id,
                                     emphasizeDisambiguation: isAllLibraries || isDuplicate,
                                     isDuplicateFileName: isDuplicate,
                                     colors: colors
@@ -105,6 +106,11 @@ struct DocumentListView: View {
         guard !documents.isEmpty else { return nil }
         let current = preferred.flatMap { id in documents.firstIndex { $0.id == id } } ?? 0
         return documents[M2KeyboardNavigation.movedIndex(current: current, delta: delta, count: documents.count)].id
+    }
+
+    /// Moving the filter highlight leaves the reader open on the previous document.
+    static func accessibilitySelection(highlighted: DocumentID?, open: DocumentID?) -> DocumentID? {
+        highlighted ?? open
     }
 
     // MARK: - Header
@@ -344,8 +350,9 @@ struct DocumentListView: View {
 private struct DocumentRowView: View {
     let item: DocumentItem
     let libraryName: String
-    let isSelected: Bool
+    let isOpen: Bool
     let isKeyboardFocused: Bool
+    let isAccessibilitySelected: Bool
     let emphasizeDisambiguation: Bool
     let isDuplicateFileName: Bool
     let colors: ThemePaletteColors
@@ -372,7 +379,7 @@ private struct DocumentRowView: View {
                     Image(systemName: formatIconName)
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(
-                            isSelected
+                            isOpen
                                 ? colors.accent.swiftUIColor
                                 : (item.format == .html ? colors.link.swiftUIColor : colors.mutedText.swiftUIColor)
                         )
@@ -380,7 +387,7 @@ private struct DocumentRowView: View {
                         .accessibilityHidden(true)
 
                     Text(item.title)
-                        .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                        .font(.system(size: 13, weight: isOpen ? .semibold : .medium))
                         .foregroundStyle(colors.text.swiftUIColor)
                         .lineLimit(1)
                         .truncationMode(.tail)
@@ -471,7 +478,7 @@ private struct DocumentRowView: View {
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .stroke(
-                        (isSelected || isKeyboardFocused)
+                        (isOpen || isKeyboardFocused)
                             ? colors.accent.swiftUIColor.opacity(isKeyboardFocused ? 0.75 : 0.45)
                             : colors.border.swiftUIColor.opacity(isHovered ? 0.8 : 0.0),
                         lineWidth: isKeyboardFocused ? 1.5 : 1
@@ -487,11 +494,12 @@ private struct DocumentRowView: View {
             "\(item.title), \(item.format == .html ? "HTML report" : "Markdown document"), in \(libraryName), path \(item.relativePath)"
         )
         .accessibilityHint("Open document in the reader")
-        .accessibilityAddTraits((isSelected || isKeyboardFocused) ? .isSelected : [])
+        .accessibilityValue(isOpen ? "Currently open" : "")
+        .accessibilityAddTraits(isAccessibilitySelected ? .isSelected : [])
     }
 
     private var rowBackground: Color {
-        if isSelected || isKeyboardFocused {
+        if isOpen || isKeyboardFocused {
             return colors.selection.swiftUIColor
         }
         if isHovered {
