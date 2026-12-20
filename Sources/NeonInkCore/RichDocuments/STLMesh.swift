@@ -86,6 +86,9 @@ public struct STLMeshLimits: Equatable, Hashable, Sendable {
 }
 
 /// Errors produced while decoding or loading STL files.
+///
+/// `fileTooLarge(actualBytes:limitBytes:)` and `triangleLimitExceeded(actualCount:limitCount:)`
+/// report a verified lower bound when streaming reads or ASCII decoding stop as soon as a limit is exceeded.
 public enum STLMeshError: Error, LocalizedError, Equatable, Sendable {
     case emptyInput, emptyMesh, truncatedData, malformedData(String), nonFiniteValue
     case fileTooLarge(actualBytes: Int64, limitBytes: Int)
@@ -98,8 +101,8 @@ public enum STLMeshError: Error, LocalizedError, Equatable, Sendable {
         case .truncatedData: return "STL data ended unexpectedly."
         case .malformedData(let detail): return "Malformed STL data: \(detail)"
         case .nonFiniteValue: return "STL mesh contains non-finite coordinates or normals."
-        case .fileTooLarge(let actual, let limit): return "STL file exceeds the \(limit)-byte limit (\(actual) bytes)."
-        case .triangleLimitExceeded(let actual, let limit): return "STL mesh exceeds the \(limit)-triangle limit (\(actual) triangles)."
+        case .fileTooLarge(let actual, let limit): return "STL file exceeds the \(limit)-byte limit (at least \(actual) bytes)."
+        case .triangleLimitExceeded(let actual, let limit): return "STL mesh exceeds the \(limit)-triangle limit (at least \(actual) triangles)."
         }
     }
 }
