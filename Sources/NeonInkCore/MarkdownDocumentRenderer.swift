@@ -865,22 +865,29 @@ public enum MarkdownDocumentRenderer {
 
         if labelLength > 0 && labelLength <= attr.length {
             let labelRange = NSRange(location: 0, length: labelLength)
+            // MarkdownKit supplies the language label's own semibold font.
             attr.addAttribute(.foregroundColor, value: colors.mutedText.nsColor, range: labelRange)
-            attr.addAttribute(.font, value: mkTheme.codeBlock.labelFont, range: labelRange)
         }
 
         let codeRange = NSRange(location: labelLength, length: max(0, attr.length - labelLength))
         if codeRange.length > 0 {
-            let shouldRetintPlainText = !colorsApproximatelyEqual(colors.codeText.nsColor, colors.text.nsColor)
+            // Plain code and Mermaid already have the theme font. A syntax highlighter
+            // can substitute another font. Normalize it once, outside color enumeration.
+            var fontRange = NSRange()
+            let existingFont = attr.attribute(
+                .font, at: codeRange.location, longestEffectiveRange: &fontRange, in: codeRange
+            ) as? NSFont
+            if existingFont != codeFont || fontRange != codeRange {
+                attr.addAttribute(.font, value: codeFont, range: codeRange)
+            }
+
             let resolvedTextColor = colors.text.nsColor
             let codeTextColor = colors.codeText.nsColor
-
-            attr.enumerateAttributes(in: codeRange, options: []) { attrs, range, _ in
-                attr.addAttribute(.font, value: codeFont, range: range)
-                if shouldRetintPlainText,
-                   let fg = attrs[.foregroundColor] as? NSColor,
-                   colorsApproximatelyEqual(fg, resolvedTextColor) {
-                    attr.addAttribute(.foregroundColor, value: codeTextColor, range: range)
+            if !colorsApproximatelyEqual(codeTextColor, resolvedTextColor) {
+                attr.enumerateAttribute(.foregroundColor, in: codeRange) { value, range, _ in
+                    if let fg = value as? NSColor, colorsApproximatelyEqual(fg, resolvedTextColor) {
+                        attr.addAttribute(.foregroundColor, value: codeTextColor, range: range)
+                    }
                 }
             }
         }

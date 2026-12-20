@@ -304,6 +304,87 @@ final class ReaderAndHTMLTests: XCTestCase {
         }
     }
 
+    func testConcurrentRendersKeepFenceFontsLabelsAndSyntaxColorsSeparate() async throws {
+        let root = try makeTempDirectory(prefix: "CodeFences")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let markdown = """
+        # Night watch
+
+        ```mermaid
+        flowchart TD
+            A --> B
+        ```
+
+        ```swift
+        let exposure = 17
+        ```
+
+        ```
+        35 mm · ƒ/2
+        ```
+        """
+        _ = try writeUTF8(markdown, to: "Plan.md", in: root)
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let id = DocumentID(libraryID: library.id, relativePath: "Plan.md")
+        let loaded = try DocumentLoader.load(documentID: id, in: library)
+        let document = try XCTUnwrap(loaded.parsedDocument)
+        let outline = loaded.outline
+        let light = AppearancePreferences(useExtendedLightPalette: true).snapshot(for: .light)
+        let dark = AppearancePreferences(
+            useExtendedDarkPalette: true,
+            typography: ReadingTypographySettings(fontSize: 21)
+        ).snapshot(for: .dark)
+
+        // Restoring a document and updating its width or appearance can overlap.
+        let renders = [light, dark].map { snapshot in
+            Task.detached {
+                await MarkdownDocumentRenderer.render(
+                    document: document, outline: outline, snapshot: snapshot, contentWidth: 640
+                )
+            }
+        }
+        for (snapshot, task) in zip([light, dark], renders) {
+            let rendered = await task.value
+            let theme = MarkdownDocumentRenderer.makeMarkdownKitTheme(from: snapshot)
+            let text = rendered.attributedString
+            let string = text.string as NSString
+            XCTAssertEqual(rendered.codeBlockRanges.count, 3)
+            XCTAssertEqual(rendered.mermaidDiagrams.count, 1)
+            let diagram = try XCTUnwrap(rendered.mermaidDiagrams.first)
+            XCTAssertTrue(string.substring(with: diagram.sourceRange).contains("A --> B"))
+            guard (1..<text.length).contains(diagram.attachmentRange.location) else {
+                return XCTFail("Missing Mermaid attachment after the source")
+            }
+            let spacer = diagram.attachmentRange.location - 1
+            XCTAssertEqual(string.substring(with: NSRange(location: spacer, length: 1)), "\n")
+            XCTAssertEqual(text.attribute(.font, at: spacer, effectiveRange: nil) as? NSFont, theme.typography.codeBlock.font)
+
+            for (sample, font) in [
+                ("MERMAID\n", theme.codeBlock.labelFont),
+                ("SWIFT\n", theme.codeBlock.labelFont),
+                ("flowchart TD\n    A --> B", theme.typography.codeBlock.font),
+                ("let exposure = 17", theme.typography.codeBlock.font),
+                ("35 mm · ƒ/2", theme.typography.codeBlock.font)
+            ] {
+                let range = string.range(of: sample)
+                guard range.location != NSNotFound else { return XCTFail("Missing fence text: \(sample)") }
+                text.enumerateAttribute(.font, in: range) { value, _, _ in
+                    XCTAssertEqual(value as? NSFont, font, sample)
+                }
+            }
+            for (sample, expected) in [
+                ("let exposure", snapshot.colors.syntaxKeyword),
+                ("17", snapshot.colors.syntaxNumber),
+                ("35 mm", snapshot.colors.codeText)
+            ] {
+                let start = string.range(of: sample).location
+                guard start != NSNotFound else { return XCTFail("Missing token: \(sample)") }
+                let actual = try XCTUnwrap(text.attribute(.foregroundColor, at: start, effectiveRange: nil) as? NSColor)
+                XCTAssertEqual(HexColor(nsColor: actual).hex, expected.hex, sample)
+            }
+        }
+    }
+
     // MARK: - Cross-Block Text Selection & Copying in NSTextView
 
     @MainActor

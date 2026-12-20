@@ -73,6 +73,10 @@ The **test Mac** needs macOS 27 or later, a fresh account and an MCP client.
    Choose **Approve**, then edit and save the plan outside Neon Ink. Check that
    approval clears and the thread stays resolved. Use this edit for the
    [appearance, resizing and motion checks](docs/accessibility.md#appearance-resizing-and-motion).
+7. Leave **Shoot-Plan.md** open, quit Neon Ink and launch it again from
+   Applications. Check that the revised plan and diagram reopen, the thread
+   stays resolved and the edit still needs approval. Switch the diagram to
+   **Source** and confirm that its label and code are readable.
 
 ### Check removal
 
