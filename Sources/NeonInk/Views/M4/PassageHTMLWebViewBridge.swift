@@ -8,7 +8,7 @@ import WebKit
 /// scroll/jump navigation for `IsolatedHTMLPreviewView`.
 ///
 /// Security invariants:
-/// - Never enables page JavaScript (`allowsContentJavaScript` remains `false`).
+/// - Leaves page JavaScript settings to the isolated preview controller.
 /// - Never alters `WKContentRuleList` remote-blocking or navigation policies.
 /// - Never mutates source files or DOM text nodes.
 /// - Never evaluates user text or arbitrary strings as JavaScript; all scripts
@@ -16,6 +16,8 @@ import WebKit
 ///   `WKWebView.callAsyncJavaScript(_:arguments:in:contentWorld:)`.
 /// - Scopes its `WKUserScript` and `WKScriptMessageHandler` strictly to a private
 ///   named `WKContentWorld` (`app.neonink.m4.passage-bridge`), inaccessible to page JS.
+/// - DOM highlights are visible to scripts, including their ranges and colors.
+///   Keep this rendering path restricted to the app’s script-free previews.
 @MainActor
 final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
     static let contentWorldName = "app.neonink.m4.passage-bridge"
@@ -26,6 +28,25 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
         _ arguments: [String: Any],
         _ contentWorld: WKContentWorld
     ) async throws -> Any?
+
+    struct ScriptMessageEnvelope {
+        let name: String
+        let body: Any
+        let isMatchingWebView: Bool
+        let isMainFrame: Bool
+        let worldName: String?
+    }
+
+    private struct HighlightExpectation {
+        let utf16Range: NSRange
+        let expectedText: String
+    }
+
+    private struct RangeExpectation {
+        let expectedText: String?
+        let expectedContext: String?
+        let expectedContextOffset: Int?
+    }
 
     let contentWorld: WKContentWorld = .world(name: PassageHTMLWebViewBridge.contentWorldName)
 
@@ -41,10 +62,14 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
     private let customScriptRunner: ScriptRunner?
 
     private var activeGeneration: UInt64 = 0
-    private var activeBridgeToken: String = ""
+    private(set) var activeBridgeToken: String = ""
     private var lastActivatedBridgeToken: String?
     private var isDocumentLoaded = false
     private var activationTask: Task<Void, Never>?
+    private var visibleTextBaseline: NSString?
+    private var fallbackSnapshotText: NSString?
+    private var lastSelectionCapture: HighlightExpectation?
+    private var appliedHighlightExpectations: [String: HighlightExpectation] = [:]
 
     init(
         themeColors: ThemePaletteColors,
@@ -114,6 +139,7 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
             selectionController = controller
             activeGeneration = 0
             activeBridgeToken = ""
+            resetOffsetBaselines()
 
             if let controller {
                 let gen = controller.attachAdapter(
@@ -154,6 +180,7 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
         activationTask?.cancel()
         activationTask = nil
         isDocumentLoaded = false
+        resetOffsetBaselines()
 
         let identity = PassageDocumentIdentity(
             surface: .isolatedHTML,
@@ -202,6 +229,7 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
         activationTask?.cancel()
         activationTask = nil
         isDocumentLoaded = false
+        resetOffsetBaselines()
         guard let selectionController else { return }
         selectionController.adapterDidReportFailure(
             self,
@@ -218,6 +246,7 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
         activationTask = nil
         isDocumentLoaded = false
         currentDocumentIdentity = nil
+        resetOffsetBaselines()
         if let selectionController {
             selectionController.detachAdapter(self)
             self.selectionController = nil
@@ -280,6 +309,15 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
         }
 
         let effectiveSource: PassageSelectionSource = (resolvedRange != nil) ? source : .none
+        fallbackSnapshotText = nsVisible
+        if let resolvedRange, let resolvedSelectedText {
+            lastSelectionCapture = HighlightExpectation(
+                utf16Range: resolvedRange,
+                expectedText: resolvedSelectedText
+            )
+        } else {
+            lastSelectionCapture = nil
+        }
         let snapshot = PassageDocumentSnapshot(
             surface: .isolatedHTML,
             documentGeneration: expectedGeneration,
@@ -313,6 +351,7 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
             return .failure(.invalidBridgePayload(reason: "Missing visibleText string."))
         }
 
+        visibleTextBaseline = visibleText as NSString
         return .success(
             PassageVisibleTextSnapshot(
                 surface: .isolatedHTML,
@@ -328,14 +367,35 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
         _ highlights: [PassageHighlight],
         expectedGeneration: UInt64
     ) async -> Result<PassageHighlightResult, PassageBridgeFailure> {
+        let rawPalette = PassageHighlightPalette.cssPaletteDictionary(for: themeColors)
+        let sortedRoleKeys = rawPalette.keys.sorted()
+        let bucketByRoleKey = Dictionary(
+            uniqueKeysWithValues: sortedRoleKeys.enumerated().map { ($0.element, "b\($0.offset)") }
+        )
+        let palette = Dictionary(
+            uniqueKeysWithValues: sortedRoleKeys.enumerated().compactMap { index, roleKey in
+                rawPalette[roleKey].map { ("b\(index)", $0) }
+            }
+        )
+        var nextExpectations: [String: HighlightExpectation] = [:]
+        nextExpectations.reserveCapacity(highlights.count)
         let highlightPayloads: [[String: Any]] = highlights.map { item in
-            [
+            let roleKey = item.isEmphasized ? "\(item.role.rawValue)-emph" : item.role.rawValue
+            var payload: [String: Any] = [
                 "start": max(0, item.utf16Range.location),
                 "length": max(0, item.utf16Range.length),
-                "bucket": item.isEmphasized ? "\(item.role.rawValue)-emph" : item.role.rawValue
+                "bucket": bucketByRoleKey[roleKey] ?? "b0"
             ]
+            let expectation = expectedRangeContent(for: item.utf16Range, highlightID: item.id)
+            if let expectedText = expectation.expectedText {
+                payload["expectedText"] = expectedText
+                nextExpectations[item.id] = HighlightExpectation(
+                    utf16Range: item.utf16Range,
+                    expectedText: expectedText
+                )
+            }
+            return payload
         }
-        let palette = PassageHighlightPalette.cssPaletteDictionary(for: themeColors)
 
         let dict: [String: Any]
         switch await callBridge(
@@ -352,6 +412,8 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
         case .failure(let failure):
             return .failure(failure)
         }
+
+        appliedHighlightExpectations = highlights.isEmpty ? [:] : nextExpectations
 
         let appliedCount = (dict["appliedCount"] as? NSNumber)?.intValue ?? 0
         let skippedCount = (dict["skippedOutOfBoundsCount"] as? NSNumber)?.intValue ?? 0
@@ -391,13 +453,27 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
             return .failure(.rangeOutOfBounds(requested: range, documentUTF16Length: 0))
         }
 
+        let expectation = expectedRangeContent(for: range)
+        var jumpArguments: [String: Any] = [
+            "start": range.location,
+            "length": range.length,
+            "expectedText": NSNull(),
+            "expectedContext": NSNull(),
+            "expectedContextOffset": NSNull()
+        ]
+        if let expectedText = expectation.expectedText {
+            jumpArguments["expectedText"] = expectedText
+        }
+        if let expectedContext = expectation.expectedContext {
+            jumpArguments["expectedContext"] = expectedContext
+        }
+        if let expectedContextOffset = expectation.expectedContextOffset {
+            jumpArguments["expectedContextOffset"] = expectedContextOffset
+        }
         let dict: [String: Any]
         switch await callBridge(
             PassageHTMLBridgeScripts.jumpToRangeScript,
-            arguments: [
-                "start": range.location,
-                "length": range.length
-            ],
+            arguments: jumpArguments,
             expectedGeneration: expectedGeneration,
             responseLabel: "Jump"
         ) {
@@ -411,6 +487,9 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
             let docLength = (dict["documentUTF16Length"] as? NSNumber)?.intValue ?? 0
             if errorKind == "empty" {
                 return .failure(.emptyDocument)
+            }
+            if errorKind == "staleText" {
+                return .failure(.staleTextOffsets(requested: range, documentUTF16Length: docLength))
             }
             if errorKind == "outOfBounds" {
                 return .failure(.rangeOutOfBounds(requested: range, documentUTF16Length: docLength))
@@ -458,11 +537,27 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
     // MARK: - Script Message Reception
 
     fileprivate func handleScriptMessage(_ message: WKScriptMessage) {
-        guard message.name == Self.selectionMessageHandlerName else { return }
-        if let webView, message.webView !== webView {
+        handleScriptMessageEnvelope(
+            ScriptMessageEnvelope(
+                name: message.name,
+                body: message.body,
+                isMatchingWebView: message.webView === webView,
+                isMainFrame: message.frameInfo.isMainFrame,
+                worldName: message.world.name
+            )
+        )
+    }
+
+    func handleScriptMessageEnvelope(_ envelope: ScriptMessageEnvelope) {
+        guard envelope.name == Self.selectionMessageHandlerName,
+              isDocumentLoaded,
+              webView != nil,
+              envelope.isMatchingWebView,
+              envelope.isMainFrame,
+              envelope.worldName == Self.contentWorldName else {
             return
         }
-        guard let body = message.body as? [String: Any],
+        guard let body = envelope.body as? [String: Any],
               let token = body["token"] as? String,
               !token.isEmpty,
               token == activeBridgeToken,
@@ -594,6 +689,7 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
         identity: PassageDocumentIdentity
     ) {
         activationTask?.cancel()
+        resetOffsetBaselines()
         let token = activeBridgeToken
         lastActivatedBridgeToken = token.isEmpty ? nil : token
 
@@ -604,7 +700,8 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
                     PassageHTMLBridgeScripts.activateDocumentScript,
                     arguments: [
                         "token": token,
-                        "maxPreviewLength": PassageSelectionSummary.maxPreviewUTF16Length
+                        "maxPreviewLength": PassageSelectionSummary.maxPreviewUTF16Length,
+                        "pageScriptsEnabled": (self.webView?.navigationDelegate as? IsolatedHTMLPreviewController)?.allowsContentJavaScript ?? true
                     ]
                 )
                 guard !Task.isCancelled,
@@ -676,6 +773,75 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
             arguments: arguments,
             in: nil,
             contentWorld: contentWorld
+        )
+    }
+
+    private func resetOffsetBaselines() {
+        visibleTextBaseline = nil
+        fallbackSnapshotText = nil
+        lastSelectionCapture = nil
+        appliedHighlightExpectations.removeAll()
+    }
+
+    private func expectedRangeContent(
+        for range: NSRange,
+        highlightID: String? = nil
+    ) -> RangeExpectation {
+        if let highlightID,
+           let existing = appliedHighlightExpectations[highlightID],
+           existing.utf16Range == range {
+            if let sel = lastSelectionCapture,
+               sel.utf16Range == range,
+               sel.expectedText != existing.expectedText {
+                return RangeExpectation(
+                    expectedText: sel.expectedText,
+                    expectedContext: nil,
+                    expectedContextOffset: nil
+                )
+            }
+            return RangeExpectation(
+                expectedText: existing.expectedText,
+                expectedContext: nil,
+                expectedContextOffset: nil
+            )
+        }
+
+        if let sel = lastSelectionCapture, sel.utf16Range == range {
+            return RangeExpectation(
+                expectedText: sel.expectedText,
+                expectedContext: nil,
+                expectedContextOffset: nil
+            )
+        }
+
+        if let baseline = visibleTextBaseline ?? fallbackSnapshotText,
+           range.location != NSNotFound,
+           range.location >= 0,
+           range.length >= 0,
+           NSMaxRange(range) <= baseline.length {
+            if range.length > 0 {
+                return RangeExpectation(
+                    expectedText: baseline.substring(with: range),
+                    expectedContext: nil,
+                    expectedContextOffset: nil
+                )
+            }
+            let winStart = max(0, range.location - 16)
+            let winEnd = min(baseline.length, range.location + 16)
+            let ctx = baseline.substring(
+                with: NSRange(location: winStart, length: winEnd - winStart)
+            )
+            return RangeExpectation(
+                expectedText: nil,
+                expectedContext: ctx,
+                expectedContextOffset: range.location - winStart
+            )
+        }
+
+        return RangeExpectation(
+            expectedText: nil,
+            expectedContext: nil,
+            expectedContextOffset: nil
         )
     }
 
