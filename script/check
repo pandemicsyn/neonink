@@ -16,7 +16,7 @@ MANIFESTS = frozenset({"Package.swift", "Package.resolved"})
 
 AREAS = {
     "reader": (
-        "ReaderAndHTMLTests|ReaderRenderFreshnessTests|ReaderSidebarAndPassageActionTests|HTMLPassage|HTMLInteractionPolicyTests|HTMLPreview",
+        "ReaderAndHTMLTests|ReaderRenderFreshnessTests|ReaderSidebarAndPassageActionTests|HTMLPassageLifecycleTests|HTMLPassageActiveScriptBridgeTests|HTMLPassageNativeOverlayTests|HTMLInteractionPolicyTests|HTMLPreview",
         "Markdown reader and isolated HTML preview",
     ),
     "editor": (
