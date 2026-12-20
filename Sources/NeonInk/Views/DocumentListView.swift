@@ -3,6 +3,8 @@ import SwiftUI
 
 struct DocumentListView: View {
     @Bindable var store: AppStore
+    @FocusState private var isFilterFocused: Bool
+    @State private var keyboardSelection: DocumentID?
 
     private var scopeTitle: String {
         switch store.selectedSidebar {
@@ -35,11 +37,14 @@ struct DocumentListView: View {
     var body: some View {
         let colors = store.activeColors
         let documents = store.visibleDocuments
+        let selectedID = isFilterFocused ? Self.selection(
+            in: documents, preferred: keyboardSelection
+        ) : nil
         let duplicates = store.duplicateFileNamesInVisibleList
         let isAllLibraries = (store.selectedSidebar == .allLibraries)
 
         VStack(spacing: 0) {
-            header(count: documents.count, colors: colors)
+            header(documents: documents, selectedID: selectedID, colors: colors)
 
             Rectangle()
                 .fill(colors.border.swiftUIColor)
@@ -52,36 +57,61 @@ struct DocumentListView: View {
             } else if documents.isEmpty {
                 noDocumentsEmptyState(colors: colors)
             } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 4) {
-                        ForEach(documents) { item in
-                            let libraryName = store.library(for: item.libraryID)?.displayName ?? "Library"
-                            let isDuplicate = duplicates.contains(item.fileName.lowercased())
-                            let isSelected = (store.currentDocumentID == item.id)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 4) {
+                            ForEach(documents) { item in
+                                let libraryName = store.library(for: item.libraryID)?.displayName ?? "Library"
+                                let isDuplicate = duplicates.contains(item.fileName.lowercased())
+                                let isSelected = (store.currentDocumentID == item.id)
 
-                            DocumentRowView(
-                                item: item,
-                                libraryName: libraryName,
-                                isSelected: isSelected,
-                                emphasizeDisambiguation: isAllLibraries || isDuplicate,
-                                isDuplicateFileName: isDuplicate,
-                                colors: colors
-                            ) {
-                                store.openDocument(item.id)
+                                DocumentRowView(
+                                    item: item,
+                                    libraryName: libraryName,
+                                    isSelected: isSelected,
+                                    isKeyboardFocused: selectedID == item.id,
+                                    emphasizeDisambiguation: isAllLibraries || isDuplicate,
+                                    isDuplicateFileName: isDuplicate,
+                                    colors: colors
+                                ) {
+                                    isFilterFocused = false
+                                    store.openDocument(item.id)
+                                }
+                                .id(item.id)
                             }
                         }
+                        .padding(10)
                     }
-                    .padding(10)
+                    .onChange(of: selectedID, initial: true) { _, id in
+                        if let id { proxy.scrollTo(id) }
+                    }
                 }
             }
         }
         .background(colors.listBackground.swiftUIColor)
+        .onChange(of: isFilterFocused) { _, focused in
+            if focused {
+                keyboardSelection = store.listFilterQuery.isEmpty ? store.currentDocumentID : nil
+            }
+        }
+        .onChange(of: store.listFilterQuery) { _, _ in
+            keyboardSelection = nil
+        }
+    }
+
+    /// A filter starts at the first match. A watcher refresh keeps the highlighted
+    /// document selected by identity even if its position changes.
+    static func selection(in documents: [DocumentItem], preferred: DocumentID?, movingBy delta: Int = 0) -> DocumentID? {
+        guard !documents.isEmpty else { return nil }
+        let current = preferred.flatMap { id in documents.firstIndex { $0.id == id } } ?? 0
+        return documents[M2KeyboardNavigation.movedIndex(current: current, delta: delta, count: documents.count)].id
     }
 
     // MARK: - Header
 
-    private func header(count: Int, colors: ThemePaletteColors) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+    private func header(documents: [DocumentItem], selectedID: DocumentID?, colors: ThemePaletteColors) -> some View {
+        let count = documents.count
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 VStack(alignment: .leading, spacing: 2) {
                     if let scopeSubtitle {
@@ -95,6 +125,7 @@ struct DocumentListView: View {
                         .foregroundStyle(colors.text.swiftUIColor)
                         .lineLimit(1)
                         .truncationMode(.middle)
+                        .accessibilityAddTraits(.isHeader)
                 }
 
                 Spacer(minLength: 4)
@@ -116,6 +147,26 @@ struct DocumentListView: View {
                     .autocorrectionDisabled(true)
                     .font(.system(size: 12))
                     .foregroundStyle(colors.text.swiftUIColor)
+                    .paneFocus(.documents, $isFilterFocused)
+                    .onKeyPress(keys: [.upArrow, .downArrow]) { press in
+                        guard press.modifiers.intersection([.shift, .control, .option, .command]).isEmpty,
+                              !documents.isEmpty else { return .ignored }
+                        keyboardSelection = Self.selection(
+                            in: documents, preferred: selectedID, movingBy: press.key == .upArrow ? -1 : 1
+                        )
+                        return .handled
+                    }
+                    .onSubmit {
+                        // AppKit can end field editing before the submit action runs.
+                        guard let id = Self.selection(in: store.visibleDocuments, preferred: keyboardSelection) else { return }
+                        isFilterFocused = false
+                        store.openDocument(id)
+                    }
+                    .onKeyPress(.escape) {
+                        if store.listFilterQuery.isEmpty { isFilterFocused = false }
+                        else { store.listFilterQuery = "" }
+                        return .handled
+                    }
                     .accessibilityLabel("Filter documents")
                     .accessibilityHint("Type to filter visible documents by name, path, or library")
 
@@ -294,6 +345,7 @@ private struct DocumentRowView: View {
     let item: DocumentItem
     let libraryName: String
     let isSelected: Bool
+    let isKeyboardFocused: Bool
     let emphasizeDisambiguation: Bool
     let isDuplicateFileName: Bool
     let colors: ThemePaletteColors
@@ -419,8 +471,10 @@ private struct DocumentRowView: View {
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .stroke(
-                        isSelected ? colors.accent.swiftUIColor.opacity(0.45) : colors.border.swiftUIColor.opacity(isHovered ? 0.8 : 0.0),
-                        lineWidth: 1
+                        (isSelected || isKeyboardFocused)
+                            ? colors.accent.swiftUIColor.opacity(isKeyboardFocused ? 0.75 : 0.45)
+                            : colors.border.swiftUIColor.opacity(isHovered ? 0.8 : 0.0),
+                        lineWidth: isKeyboardFocused ? 1.5 : 1
                     )
             )
             .contentShape(Rectangle())
@@ -433,10 +487,11 @@ private struct DocumentRowView: View {
             "\(item.title), \(item.format == .html ? "HTML report" : "Markdown document"), in \(libraryName), path \(item.relativePath)"
         )
         .accessibilityHint("Open document in the reader")
+        .accessibilityAddTraits((isSelected || isKeyboardFocused) ? .isSelected : [])
     }
 
     private var rowBackground: Color {
-        if isSelected {
+        if isSelected || isKeyboardFocused {
             return colors.selection.swiftUIColor
         }
         if isHovered {

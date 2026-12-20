@@ -476,6 +476,7 @@ private struct QuickOpenRowView: View {
             "\(result.item.title), \(result.item.format.badgeLabel), library \(result.libraryName), path \(result.item.relativePath)"
         )
         .accessibilityHint("Press Return or click to open document")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private var rowBackground: Color {

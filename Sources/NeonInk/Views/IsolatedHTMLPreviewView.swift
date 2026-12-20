@@ -7,7 +7,8 @@ struct IsolatedHTMLPreviewView: View {
     let documentURL: URL
     let libraryRootURL: URL
     let contentRevision: String?
-    let colors: ThemePaletteColors
+    let themeSnapshot: ResolvedThemeSnapshot
+    private var colors: ThemePaletteColors { themeSnapshot.colors }
     let passageSelectionController: PassageSelectionController?
     let onBlockedNavigation: (String) -> Void
     let onViewSource: () -> Void
@@ -29,7 +30,7 @@ struct IsolatedHTMLPreviewView: View {
         documentURL: URL,
         libraryRootURL: URL,
         contentRevision: String? = nil,
-        colors: ThemePaletteColors,
+        themeSnapshot: ResolvedThemeSnapshot,
         passageSelectionController: PassageSelectionController? = nil,
         onBlockedNavigation: @escaping (String) -> Void,
         onViewSource: @escaping () -> Void,
@@ -39,7 +40,7 @@ struct IsolatedHTMLPreviewView: View {
         self.documentURL = documentURL
         self.libraryRootURL = libraryRootURL
         self.contentRevision = contentRevision
-        self.colors = colors
+        self.themeSnapshot = themeSnapshot
         self.passageSelectionController = passageSelectionController
         self.onBlockedNavigation = onBlockedNavigation
         self.onViewSource = onViewSource
@@ -60,7 +61,7 @@ struct IsolatedHTMLPreviewView: View {
                 documentURL: documentURL,
                 libraryRootURL: libraryRootURL,
                 contentRevision: contentRevision,
-                colors: colors,
+                themeSnapshot: themeSnapshot,
                 retryNonce: retryNonce,
                 policy: HTMLPreviewJavaScriptPolicy(isEnabled: javaScriptEnabled),
                 passageSelectionController: passageSelectionController,
@@ -108,12 +109,14 @@ struct IsolatedHTMLPreviewView: View {
             VStack(spacing: 10) {
                 Image(systemName: "exclamationmark.shield.fill")
                     .font(.system(size: 36, weight: .regular))
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(colors.readerBackground.warningText.swiftUIColor)
                     .accessibilityHidden(true)
 
                 Text(failure.title)
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(colors.text.swiftUIColor)
+                    .multilineTextAlignment(.center)
+                    .accessibilityAddTraits(.isHeader)
 
                 Text(failure.message)
                     .font(.system(size: 13))
@@ -123,86 +126,31 @@ struct IsolatedHTMLPreviewView: View {
                     .frame(maxWidth: 440)
             }
 
-            HStack(spacing: 8) {
-                Button {
-                    onViewSource()
-                } label: {
-                    Label("View Source", systemImage: "chevron.left.forwardslash.chevron.right")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(colors.windowBackground.swiftUIColor)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(colors.accent.swiftUIColor)
-                        )
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    viewSourceButton
+                    retryPreviewButton
+                    revealInFinderButton
+                    openInDefaultAppButton
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("View Source")
-                .accessibilityHint("Inspect the HTML file safely in source view")
 
-                Button {
-                    retryNonce &+= 1
-                } label: {
-                    Label("Retry", systemImage: "arrow.clockwise")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(colors.text.swiftUIColor)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(colors.windowBackground.swiftUIColor)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .stroke(colors.border.swiftUIColor, lineWidth: 1)
-                        )
+                VStack(spacing: 8) {
+                    HStack(spacing: 8) {
+                        viewSourceButton
+                        retryPreviewButton
+                    }
+                    HStack(spacing: 8) {
+                        revealInFinderButton
+                        openInDefaultAppButton
+                    }
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Retry Isolated Preview")
-                .accessibilityHint("Attempt to compile WebKit remote-blocking rules again")
 
-                Button {
-                    NSWorkspace.shared.activateFileViewerSelecting([documentURL])
-                } label: {
-                    Label("Reveal in Finder", systemImage: "finder")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(colors.text.swiftUIColor)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(colors.windowBackground.swiftUIColor)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .stroke(colors.border.swiftUIColor, lineWidth: 1)
-                        )
+                VStack(spacing: 8) {
+                    viewSourceButton
+                    retryPreviewButton
+                    revealInFinderButton
+                    openInDefaultAppButton
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Reveal in Finder")
-                .accessibilityHint("Show this HTML file in Finder without modifying it")
-
-                Button {
-                    NSWorkspace.shared.open(documentURL)
-                } label: {
-                    Label("Open in Default App", systemImage: "arrow.up.forward.app")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(colors.text.swiftUIColor)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(colors.windowBackground.swiftUIColor)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .stroke(colors.border.swiftUIColor, lineWidth: 1)
-                        )
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Open in Default App")
-                .accessibilityHint("Open this HTML file in its default macOS application")
             }
 
             Spacer()
@@ -211,13 +159,106 @@ struct IsolatedHTMLPreviewView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(colors.readerBackground.swiftUIColor)
     }
+
+    private var viewSourceButton: some View {
+        Button {
+            onViewSource()
+        } label: {
+            Label("View Source", systemImage: "chevron.left.forwardslash.chevron.right")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(colors.accent.contrastingText.swiftUIColor)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(colors.accent.swiftUIColor)
+                )
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .accessibilityLabel("View Source")
+        .accessibilityHint("Inspect the HTML file safely in source view")
+    }
+
+    private var retryPreviewButton: some View {
+        Button {
+            retryNonce &+= 1
+        } label: {
+            Label("Retry", systemImage: "arrow.clockwise")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(colors.text.swiftUIColor)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(colors.windowBackground.swiftUIColor)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .stroke(colors.border.swiftUIColor, lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .accessibilityLabel("Retry Isolated Preview")
+        .accessibilityHint("Attempt to compile WebKit remote-blocking rules again")
+    }
+
+    private var revealInFinderButton: some View {
+        Button {
+            NSWorkspace.shared.activateFileViewerSelecting([documentURL])
+        } label: {
+            Label("Reveal in Finder", systemImage: "finder")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(colors.text.swiftUIColor)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(colors.windowBackground.swiftUIColor)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .stroke(colors.border.swiftUIColor, lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .accessibilityLabel("Reveal in Finder")
+        .accessibilityHint("Show this HTML file in Finder without modifying it")
+    }
+
+    private var openInDefaultAppButton: some View {
+        Button {
+            NSWorkspace.shared.open(documentURL)
+        } label: {
+            Label("Open in Default App", systemImage: "arrow.up.forward.app")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(colors.text.swiftUIColor)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(colors.windowBackground.swiftUIColor)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .stroke(colors.border.swiftUIColor, lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .accessibilityLabel("Open in Default App")
+        .accessibilityHint("Open this HTML file in its default macOS application")
+    }
 }
 
 private struct IsolatedHTMLWebViewRepresentable: NSViewRepresentable {
     let documentURL: URL
     let libraryRootURL: URL
     let contentRevision: String?
-    let colors: ThemePaletteColors
+    let themeSnapshot: ResolvedThemeSnapshot
+    private var colors: ThemePaletteColors { themeSnapshot.colors }
     let retryNonce: Int
     let policy: HTMLPreviewJavaScriptPolicy
     let passageSelectionController: PassageSelectionController?
@@ -232,10 +273,13 @@ private struct IsolatedHTMLWebViewRepresentable: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
         // Own the sibling container for the native highlight overlay.
         let container = NSView()
+        let appearance = NSAppearance(named: themeSnapshot.isDarkSurface ? .darkAqua : .aqua)
+        container.appearance = appearance
         let config = HTMLIsolation.makeIsolatedWebViewConfiguration(javaScriptPolicy: policy)
         let webView = IsolatedHTMLWebView(frame: container.bounds, configuration: config)
         webView.autoresizingMask = [.width, .height]
-        webView.setAccessibilityLabel("Isolated HTML report preview")
+        webView.appearance = appearance
+        Self.applyAccessibility(to: webView, documentURL: documentURL, policy: policy)
         container.addSubview(webView)
         context.coordinator.attach(webView: webView)
         return container
@@ -243,8 +287,38 @@ private struct IsolatedHTMLWebViewRepresentable: NSViewRepresentable {
 
     func updateNSView(_ container: NSView, context: Context) {
         context.coordinator.parent = self
+        let appearance = NSAppearance(named: themeSnapshot.isDarkSurface ? .darkAqua : .aqua)
+        if container.appearance?.name != appearance?.name {
+            container.appearance = appearance
+        }
+        context.coordinator.applyAppearanceAndAccessibility(
+            appearance: appearance,
+            documentURL: documentURL,
+            policy: policy
+        )
         context.coordinator.syncPassageSelectionController(passageSelectionController, colors: colors)
         context.coordinator.sync(documentURL: documentURL, libraryRootURL: libraryRootURL, contentRevision: contentRevision)
+    }
+
+    fileprivate static func applyAccessibility(
+        to webView: WKWebView,
+        documentURL: URL,
+        policy: HTMLPreviewJavaScriptPolicy
+    ) {
+        let name = documentURL.lastPathComponent
+        let label = name.isEmpty
+            ? "Isolated HTML report preview"
+            : "Isolated HTML report preview: \(name)"
+        if webView.accessibilityLabel() != label {
+            webView.setAccessibilityLabel(label)
+        }
+        let value = policy.allowsContentJavaScript ? "JavaScript On" : "JavaScript Off"
+        if (webView.accessibilityValue() as? String) != value {
+            webView.setAccessibilityValue(value)
+        }
+        webView.setAccessibilityHelp(
+            "Read-only isolated HTML report. Select text to annotate in Review."
+        )
     }
 
     static func dismantleNSView(_ container: NSView, coordinator: Coordinator) {
@@ -312,6 +386,22 @@ private struct IsolatedHTMLWebViewRepresentable: NSViewRepresentable {
         func attach(webView: WKWebView) {
             self.webView = webView
             controller.attach(webView: webView)
+        }
+
+        func applyAppearanceAndAccessibility(
+            appearance: NSAppearance?,
+            documentURL: URL,
+            policy: HTMLPreviewJavaScriptPolicy
+        ) {
+            guard let webView else { return }
+            if webView.appearance?.name != appearance?.name {
+                webView.appearance = appearance
+            }
+            IsolatedHTMLWebViewRepresentable.applyAccessibility(
+                to: webView,
+                documentURL: documentURL,
+                policy: policy
+            )
         }
 
         func syncPassageSelectionController(

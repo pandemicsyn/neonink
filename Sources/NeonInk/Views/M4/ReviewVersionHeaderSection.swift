@@ -122,6 +122,7 @@ struct ReviewVersionHeaderSection: View {
                     .disabled(isVersionBusy)
                     .help("Revoke your approval for revision \(document.version.currentRevision.displayLabel)")
                     .accessibilityLabel("Revoke approval for revision \(document.version.currentRevision.displayLabel)")
+                    .accessibilityHint("Clears your human approval for this exact revision without deleting comments")
                 }
             } else {
                 Button {
@@ -169,6 +170,7 @@ struct ReviewVersionHeaderSection: View {
                     )
                 )
                 .accessibilityLabel("Approve revision \(document.version.currentRevision.displayLabel)")
+                .accessibilityHint("Records explicit human approval for this exact revision only")
             }
         }
     }
@@ -283,6 +285,7 @@ struct ReviewVersionHeaderSection: View {
                     Image(systemName: "clock.arrow.circlepath")
                         .font(.caption2)
                         .foregroundStyle(colors.mutedText.swiftUIColor)
+                        .accessibilityHidden(true)
                     Text(labelTitle)
                         .font(.caption)
                         .foregroundStyle(colors.text.swiftUIColor)
@@ -291,6 +294,7 @@ struct ReviewVersionHeaderSection: View {
                     Image(systemName: "chevron.up.chevron.down")
                         .font(.caption2)
                         .foregroundStyle(colors.mutedText.swiftUIColor)
+                        .accessibilityHidden(true)
                 }
                 .padding(.horizontal, 7)
                 .padding(.vertical, 4)
@@ -308,6 +312,7 @@ struct ReviewVersionHeaderSection: View {
             .disabled(isVersionBusy || !document.availability.isAvailable)
             .help("Choose reviewed baseline for comparison")
             .accessibilityLabel("Reviewed baseline: \(labelTitle)")
+            .accessibilityHint("Choose a baseline revision to compare against")
         } else {
             HStack(spacing: 4) {
                 Image(systemName: "clock.arrow.circlepath")
@@ -340,46 +345,56 @@ struct ReviewVersionHeaderSection: View {
             pendingVersionOperationID: pendingVersionOperationID
         )
 
+        let statusText = Text(readingAndInboxSummaryText)
+            .font(.caption2)
+            .foregroundStyle(colors.mutedText.swiftUIColor)
+            .lineLimit(2)
+            .fixedSize(horizontal: false, vertical: true)
+
+        let actionButtons = HStack(spacing: 8) {
+            if canMarkRead {
+                Button("Mark Read", action: onMarkRead)
+                    .buttonStyle(.plain)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(colors.link.swiftUIColor)
+                    .help("Mark this revision read without marking it reviewed or approved")
+                    .accessibilityHint("Marks the current revision as read without changing inbox review or approval")
+            }
+
+            if canMarkReviewed {
+                Button("Mark Reviewed", action: onMarkInboxReviewed)
+                    .buttonStyle(.plain)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(colors.link.swiftUIColor)
+                    .help("Clear this revision from the review inbox without approving it")
+                    .accessibilityHint("Marks the current revision reviewed in your inbox without approving it")
+            } else if canReopenReview {
+                Button("Reopen Review", action: onReopenInboxReview)
+                    .buttonStyle(.plain)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(colors.mutedText.swiftUIColor)
+                    .help("Return this revision to your review inbox")
+                    .accessibilityHint("Returns the current revision to your review inbox")
+            }
+        }
+        .fixedSize()
+
         return VStack(alignment: .leading, spacing: 6) {
             Rectangle()
                 .fill(colors.border.swiftUIColor.opacity(0.45))
                 .frame(height: 1)
 
-            HStack(spacing: 6) {
-                Text(readingAndInboxSummaryText)
-                    .font(.caption2)
-                    .foregroundStyle(colors.mutedText.swiftUIColor)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                Spacer(minLength: 4)
-
-                HStack(spacing: 8) {
-                    if canMarkRead {
-                        Button("Mark Read", action: onMarkRead)
-                            .buttonStyle(.plain)
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(colors.link.swiftUIColor)
-                            .help("Mark this revision read without marking it reviewed or approved")
-                            .accessibilityHint("Marks the current revision as read without changing inbox review or approval")
-                    }
-
-                    if canMarkReviewed {
-                        Button("Mark Reviewed", action: onMarkInboxReviewed)
-                            .buttonStyle(.plain)
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(colors.link.swiftUIColor)
-                            .help("Clear this revision from the review inbox without approving it")
-                            .accessibilityHint("Marks the current revision reviewed in your inbox without approving it")
-                    } else if canReopenReview {
-                        Button("Reopen Review", action: onReopenInboxReview)
-                            .buttonStyle(.plain)
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(colors.mutedText.swiftUIColor)
-                            .help("Return this revision to your review inbox")
-                    }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) {
+                    statusText
+                    Spacer(minLength: 4)
+                    actionButtons
                 }
-                .fixedSize()
+
+                VStack(alignment: .leading, spacing: 5) {
+                    statusText
+                    actionButtons
+                }
             }
         }
     }

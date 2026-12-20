@@ -1,0 +1,51 @@
+# Keyboard navigation and accessibility
+
+Press **⌘K** to find a document by name or path. Use the arrow keys to select a match and Return to open it. Escape closes Quick Open without changing documents.
+
+## Reader shortcuts
+
+| To do this | Press |
+| --- | --- |
+| Focus the document filter | ⇧⌘L |
+| Open the Inbox or Recently Changed | ⇧⌘I or ⇧⌘R |
+| Search inside library documents | ⌥⌘F |
+| Go to the previous or next document | ⌥⌘↑ or ⌥⌘↓ |
+| Go back or forward in reading history | ⌘[ or ⌘] |
+| Find text in the current document | ⌘F |
+| Go to the next or previous match | ⌘G or ⇧⌘G |
+| Toggle source view | ⌥⌘U |
+| Edit Markdown or return to the reader | ⌥⌘E |
+| Show or hide the inspector | ⌥⌘O |
+| Open Backlinks or Review | ⌥⌘B or ⌥⌘R |
+| Start a private note on the selection | ⌥⌘N |
+| Submit the focused review draft | ⇧⌘Return |
+| Compare changes since last read, when available | ⇧⌘D |
+| Toggle distraction-free reading | ⇧⌘F |
+
+In Documents, type part of a name or path. Use **↑** and **↓** to move the highlight and **Return** to open that row. Escape clears the filter. The pane shortcuts bring the lists back when you’re reading in distraction-free mode.
+
+In Inbox and Recently Changed, use **↑** and **↓** to select a row and **Return** to open it. When a button or menu has focus, press **⇧⌘I** or **⇧⌘R** again to return to the list.
+
+To annotate a passage, select text and press **⌥⌘N**. Check the quoted passage before submitting. A private note stays on this Mac. Choose **Share** explicitly to start a shared discussion. Escape dismisses an open confirmation or an unchanged editor. It preserves a draft with unsent text. Reading a document, reviewing an Inbox entry and approving a revision are separate actions.
+
+## Check a release build
+
+Use a copy of the [Field Notes sample library](../demo/README.md). For a source build, run `./demo/launch` from the repository root to create disposable copies and a separate library list. Record the build, macOS version, display scale, refresh rate and input method. Note the control, expected behavior and actual result for each problem.
+
+### Keyboard and VoiceOver
+
+1. With macOS Keyboard navigation enabled, open **Iceland → Shoot-Plan.md**. Use Tab and Shift-Tab to move in both directions. Check that the focused control stays visible and has a descriptive name. Repeat the pane shortcuts after returning to the reader.
+2. With VoiceOver, read the passage under **Scout the shore**. Check the document name and distinguish the reader, source view and Markdown editor. Select a sentence, start a private note, and confirm the quote and audience. In Review, try an empty reply and an unsent reply. Press Escape in each and check that another draft stays intact.
+3. Under **Choose an exposure**, find the diagram’s Source, Copy and Zoom controls. Check the Actions menu on the reader. Open Zoom, then try **+**, **−**, **0** for Fit, **1** for actual size and the arrow keys to pan. Switch to Source and copy selected text. Switch back and check that the canvas regains focus. Check other image attachments independently.
+4. Open **Night-Watch.html**. Check the preview name and script setting, then navigate into the report’s headings and time controls. With JavaScript off in Settings, verify that the midnight report remains readable. Restore the previous preference.
+5. Open **Lagoon.stl** from the shooting plan. Check the thumbnail and interactive view, orbit with the arrow keys, zoom and reset. Check the spoken labels, values and actions while the model loads and after it appears.
+
+### Appearance, resizing and motion
+
+- Test light, dark and a custom palette. Check focus rings, scrollbars, selection, warnings, links and diff colors. Confirm that a change can be recognized without color.
+- Keep Find and Review open. Select part of the query and resize from a wide window to 920 × 600 and back. Check that typing still edits the selected text, the passage stays readable and the inspector controls fit. Try the same resize with the sidebar hidden.
+- Edit the sample copy outside Neon Ink. Compare the revisions in Unified and Split view. Check title, badges, keyboard dismissal and selection in both widths.
+- Resize the diagram window to 480 × 340. Check zoom and source controls, full-screen entry and exit, then trackpad scrolling and panning.
+- On a high-refresh display, record the **active** refresh rate and logical resolution. Scroll normally and quickly, then jump into unseen paragraphs in a long document. Watch for delayed text, diagrams and highlights. If another display is available, move the window between scales and check sharpness.
+
+Automated tests exercise AppKit accessibility attributes, focus transitions, draft handling and hosted layouts. Record actual VoiceOver speech, keyboard traversal and perceived motion separately before signing off on release accessibility.

@@ -357,6 +357,8 @@ public struct ReviewNoteEditDraft: Equatable, Sendable {
         self.originalBody = originalBody
         self.pendingOperationID = pendingOperationID
     }
+
+    var hasUnsavedChanges: Bool { body != originalBody }
 }
 
 /// Draft state for replying inside a specific shared comment thread.
@@ -1224,6 +1226,47 @@ public struct ReviewInspectorDraftStore: Equatable, Sendable {
         return false
     }
 
+    enum EscapeDismissal: Equatable {
+        case deleteConfirmation
+        case reattach
+        case editor
+    }
+
+    /// A confirmation takes precedence. Otherwise Escape is local to the
+    /// active editor, even when that editor cannot safely be dismissed.
+    mutating func dismissOnEscape(
+        for documentID: String,
+        focusedEditor: ReviewEditorFocus? = nil,
+        operations: ReviewInspectorOperationState = .idle
+    ) -> EscapeDismissal? {
+        let current = bucket(for: documentID)
+        if let pendingDelete = current.pendingDelete {
+            guard !operations.isInFlight(pendingDelete.pendingOperationID) else { return nil }
+            cancelDeleteConfirmation(documentID: documentID, operations: operations)
+            return .deleteConfirmation
+        }
+        if let activeReattach = current.activeReattach {
+            guard !operations.isInFlight(activeReattach.pendingOperationID) else { return nil }
+            cancelReattach(documentID: documentID, operations: operations)
+            return .reattach
+        }
+        switch focusedEditor {
+        case .privateNoteEdit(let id):
+            guard let edit = current.noteEdits[id], !edit.hasUnsavedChanges,
+                  !operations.isInFlight(edit.pendingOperationID) else { return nil }
+            cancelNoteEdit(noteID: id, documentID: documentID, operations: operations)
+        case .threadReply(let id):
+            guard let reply = current.replies[id], reply.isExpanded, !reply.hasUnsentText,
+                  !operations.isInFlight(reply.pendingOperationID) else { return nil }
+            cancelReply(for: id, documentID: documentID, operations: operations)
+        case .composer, nil:
+            guard current.composer.isExpanded, !current.composer.hasUnsentText,
+                  !operations.isInFlight(current.composer.pendingOperationID) else { return nil }
+            cancelComposer(for: documentID, operations: operations)
+        }
+        return .editor
+    }
+
     private func canDeleteItem(_ target: ReviewAnnotationTarget, in document: ReviewDocumentContext) -> Bool {
         for item in document.items where item.id == target {
             switch item {
@@ -1247,6 +1290,9 @@ public struct ReviewInspectorDraftStore: Equatable, Sendable {
 @Observable
 public final class ReviewInspectorDraftSession {
     @ObservationIgnored private var storage: ReviewInspectorDraftStore
+
+    /// The shortcut can run before the inspector and its text editor are mounted.
+    var requestedPrivateNoteFocus: String?
 
     /// The shell observes structural changes. Open editors also observe in-place text writes,
     /// so every keystroke survives unmounting without invalidating the feed or version header.
@@ -1291,6 +1337,7 @@ public final class ReviewInspectorDraftSession {
     }
 
     public func handleDocumentChange(from oldDocumentID: String?, to newDocumentID: String?) {
+        if requestedPrivateNoteFocus != newDocumentID { requestedPrivateNoteFocus = nil }
         var updated = draftStore
         updated.handleDocumentChange(from: oldDocumentID, to: newDocumentID)
         if updated != draftStore {
@@ -1308,4 +1355,10 @@ public final class ReviewInspectorDraftSession {
             draftStore = updated
         }
     }
+}
+
+enum ReviewEditorFocus: Hashable {
+    case composer
+    case privateNoteEdit(UUID)
+    case threadReply(UUID)
 }

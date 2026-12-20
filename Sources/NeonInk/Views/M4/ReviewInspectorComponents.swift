@@ -26,19 +26,17 @@ struct ReviewInspectorPalette {
     }
 
     var accentForeground: Color {
-        colors.accent.relativeLuminance > 0.45 ? Color.black : Color.white
+        colors.accent.contrastingText.swiftUIColor
     }
 
     var approved: Color {
         isDarkSurface
             ? Color(.sRGB, red: 0.38, green: 0.82, blue: 0.52, opacity: 1)
-            : Color(.sRGB, red: 0.12, green: 0.54, blue: 0.28, opacity: 1)
+            : Color(.sRGB, red: 0.08, green: 0.41, blue: 0.20, opacity: 1)
     }
 
     var warning: Color {
-        isDarkSurface
-            ? Color(.sRGB, red: 0.96, green: 0.72, blue: 0.28, opacity: 1)
-            : Color(.sRGB, red: 0.72, green: 0.41, blue: 0.04, opacity: 1)
+        colors.sidebarBackground.warningText.swiftUIColor
     }
 
     var destructive: Color {
@@ -360,9 +358,9 @@ struct ReviewInlineTextEditor: View {
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .stroke(
                     fieldFocused
-                        ? colors.accent.swiftUIColor.opacity(0.65)
+                        ? colors.accent.swiftUIColor.opacity(0.85)
                         : colors.border.swiftUIColor,
-                    lineWidth: 1
+                    lineWidth: fieldFocused ? 1.5 : 1
                 )
         )
         .onAppear {

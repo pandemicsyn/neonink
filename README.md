@@ -74,6 +74,7 @@ macOS stores preferences separately, including whether the server starts on laun
 - [Feature catalog](docs/features.md) — the full set of ideas for reading, writing, libraries and agent workflows
 - [Roadmap](ROADMAP.md) — the proposed path to a usable first release
 - [Themes](docs/themes.md) — appearance settings and custom themes for the first reader build
+- [Keyboard navigation and accessibility](docs/accessibility.md) — reader shortcuts, Review controls and release checks
 - [Research notes](docs/research.md) — Swift renderer comparisons, prototypes and large-file tests
 - [Architecture](docs/architecture.md) — how the reader, local editor, review workflow and embedded MCP server share a library
 - [Development scripts](script/README.md) — local commands for targeted checks, full test runs, pre-PR verification and renderer benchmarks

@@ -307,7 +307,7 @@ struct NeonInkCommands: Commands {
             .keyboardShortcut("k", modifiers: .command)
 
             Button("Search Libraries…") {
-                store.selectSearch()
+                coordinator.showPane(.search, in: store)
                 openMainReaderWindow()
             }
             .keyboardShortcut("f", modifiers: [.command, .option])
@@ -388,16 +388,23 @@ struct NeonInkCommands: Commands {
 
             Divider()
 
+            Button("Documents") {
+                coordinator.showPane(.documents, in: store)
+                openMainReaderWindow()
+            }
+            .keyboardShortcut("l", modifiers: [.command, .shift])
+
             Button("Inbox") {
-                store.selectReviewInbox()
+                coordinator.showPane(.reviewInbox, in: store)
                 openMainReaderWindow()
             }
             .keyboardShortcut("i", modifiers: [.command, .shift])
 
             Button("Recently Changed") {
-                store.selectRecentlyChanged()
+                coordinator.showPane(.recentlyChanged, in: store)
                 openMainReaderWindow()
             }
+            .keyboardShortcut("r", modifiers: [.command, .shift])
 
             Button("Compare Changes Since Last Read") {
                 openMainReaderWindow()
@@ -408,17 +415,15 @@ struct NeonInkCommands: Commands {
 
             Divider()
 
-            Button(store.showOutline ? "Hide Inspector" : "Show Inspector") {
+            Button(store.showOutline && !store.isDistractionFree ? "Hide Inspector" : "Show Inspector") {
                 openMainReaderWindow()
-                store.showOutline.toggle()
+                Self.performToggleInspectorCommand(on: store)
             }
             .keyboardShortcut("o", modifiers: [.command, .option])
 
             Button("Show Backlinks") {
                 openMainReaderWindow()
-                store.showOutline = true
-                store.selectedInspectorTab = .backlinks
-                store.refreshBacklinksForCurrentDocument()
+                Self.performShowBacklinksCommand(on: store)
             }
             .keyboardShortcut("b", modifiers: [.command, .option])
             .disabled(store.currentDocumentID == nil)
@@ -474,6 +479,24 @@ struct NeonInkCommands: Commands {
     }
 
     @MainActor
+    static func performToggleInspectorCommand(on store: AppStore) {
+        if store.isDistractionFree {
+            store.isDistractionFree = false
+            store.showOutline = true
+        } else {
+            store.showOutline.toggle()
+        }
+    }
+
+    @MainActor
+    static func performShowBacklinksCommand(on store: AppStore) {
+        store.isDistractionFree = false
+        store.showOutline = true
+        store.selectedInspectorTab = .backlinks
+        store.refreshBacklinksForCurrentDocument()
+    }
+
+    @MainActor
     static func performShowReviewCommand(on store: AppStore) {
         store.isDistractionFree = false
         store.showOutline = true
@@ -500,6 +523,91 @@ struct NeonInkCommands: Commands {
     }
 }
 
+/// Consume a command once its destination is mounted. Repeating the same
+/// command after reading a document must return focus to the same pane.
+private struct PaneFocus: ViewModifier {
+    @Environment(AppSceneCoordinator.self) private var coordinator: AppSceneCoordinator?
+    let pane: WorkspaceMiddlePane
+    let focus: FocusState<Bool>.Binding
+
+    func body(content: Content) -> some View {
+        content.focused(focus)
+            .task(id: coordinator?.requestedPaneFocus) {
+                guard let coordinator, coordinator.requestedPaneFocus == pane, !Task.isCancelled else { return }
+                focus.wrappedValue = true
+                coordinator.requestedPaneFocus = nil
+            }
+    }
+}
+
+extension View {
+    func paneFocus(_ pane: WorkspaceMiddlePane, _ focus: FocusState<Bool>.Binding) -> some View {
+        modifier(PaneFocus(pane: pane, focus: focus))
+    }
+}
+
+/// SwiftUI can retain a key handler across view updates. Keep the selection
+/// and its current rows together so a refresh cannot open an old filename.
+@MainActor @Observable
+final class DocumentListSelection<Row> {
+    var index = 0
+    @ObservationIgnored var rows: [Row] = []
+}
+
+/// Return and the arrow keys belong to the list only when it has focus itself.
+/// SwiftUI also reports a focusable parent as focused for buttons inside it.
+struct DocumentListKeyHandler<Row: Equatable>: ViewModifier {
+    let pane: WorkspaceMiddlePane
+    let rows: [Row]
+    let selection: DocumentListSelection<Row>
+    let open: (Row) -> Bool
+    @FocusState private var isListFocused: Bool
+    @FocusState private var isControlFocused: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .focused($isControlFocused)
+            .focusable()
+            .paneFocus(pane, $isListFocused)
+            .onChange(of: rows, initial: true) { _, currentRows in
+                selection.rows = currentRows
+            }
+            .onKeyPress(keys: [.upArrow, .downArrow, .return]) { press in
+                // SwiftUI routes these events down the focused path. While AppKit
+                // hands off the first responder, the list binding can still be false.
+                guard !isControlFocused,
+                      press.modifiers.intersection([.command, .control, .option, .shift]).isEmpty,
+                      let index = M2KeyboardNavigation.clampedIndex(selection.index, count: selection.rows.count) else {
+                    return .ignored
+                }
+                if press.key == .return {
+                    return press.phase == .down && open(selection.rows[index]) ? .handled : .ignored
+                }
+                selection.index = M2KeyboardNavigation.movedIndex(
+                    current: index, delta: press.key == .upArrow ? -1 : 1, count: selection.rows.count
+                )
+                return .handled
+            }
+    }
+}
+
+/// Make space for the inspector without losing a manually hidden sidebar.
+struct WorkspaceColumns {
+    var visibility: NavigationSplitViewVisibility = .automatic
+    private var prior: NavigationSplitViewVisibility?
+
+    mutating func reserveInspectorSpace(_ reserve: Bool) {
+        if reserve {
+            guard prior == nil, visibility == .automatic || visibility == .all else { return }
+            prior = visibility
+            visibility = .doubleColumn
+        } else if let prior {
+            if visibility == .doubleColumn { visibility = prior }
+            self.prior = nil
+        }
+    }
+}
+
 struct MainContentView: View {
     @Bindable var store: AppStore
     let coordinator: AppSceneCoordinator
@@ -507,6 +615,8 @@ struct MainContentView: View {
     let reviewDraftSession: ReviewInspectorDraftSession
     let onEnsureDelegateConfigured: () -> Void
 
+    @State private var columns = WorkspaceColumns()
+    @State private var isNarrow = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
@@ -521,7 +631,7 @@ struct MainContentView: View {
                     reviewDraftSession: reviewDraftSession
                 )
             } else {
-                NavigationSplitView {
+                NavigationSplitView(columnVisibility: $columns.visibility) {
                     SidebarView(store: store)
                         .navigationSplitViewColumnWidth(min: 200, ideal: 240, max: 320)
                 } content: {
@@ -628,6 +738,15 @@ struct MainContentView: View {
                     )
                 }
                 .navigationSplitViewStyle(.balanced)
+                .environment(coordinator)
+                .onGeometryChange(for: Bool.self) { proxy in
+                    proxy.size.width < 1_100
+                } action: { narrow in
+                    isNarrow = narrow
+                }
+                .onChange(of: isNarrow && store.showOutline && store.currentDocumentID != nil, initial: true) { _, reserve in
+                    columns.reserveInspectorSpace(reserve)
+                }
             }
         }
         .background(colors.windowBackground.swiftUIColor)
@@ -658,6 +777,7 @@ struct MainContentView: View {
         }
         .sheet(isPresented: $store.isQuickOpenPresented) {
             QuickOpenSheet(store: store)
+                .preferredColorScheme(store.preferredSwiftUIColorScheme)
         }
         .sheet(item: $store.activeSTLPreview) { request in
             STLPreviewSheetView(
@@ -670,6 +790,7 @@ struct MainContentView: View {
                 themeSnapshot: store.activeThemeSnapshot,
                 onClose: { store.activeSTLPreview = nil }
             )
+            .preferredColorScheme(store.preferredSwiftUIColorScheme)
             .onChange(of: store.currentDocumentID) { _, currentID in
                 if let source = request.sourceDocumentID, source != currentID {
                     store.activeSTLPreview = nil
@@ -691,6 +812,7 @@ struct MainContentView: View {
                     store.exclusionsEditorLibrary = nil
                 }
             )
+            .preferredColorScheme(store.preferredSwiftUIColorScheme)
         }
         .sheet(
             item: $store.sharingEditorLibrary,
@@ -721,6 +843,7 @@ struct MainContentView: View {
                     store.sharingEditorLibrary = nil
                 }
             )
+            .preferredColorScheme(store.preferredSwiftUIColorScheme)
         }
         .sheet(isPresented: $store.isDocumentChangesPresented) {
             if let comparison = store.currentDocumentComparison,
@@ -742,6 +865,7 @@ struct MainContentView: View {
                     }
                 )
                 .frame(minWidth: 760, idealWidth: 920, minHeight: 540, idealHeight: 680)
+                .preferredColorScheme(store.preferredSwiftUIColorScheme)
             }
         }
         .frame(minWidth: 920, minHeight: 600)

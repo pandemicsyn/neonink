@@ -247,6 +247,13 @@ public struct ReviewInspectorView: View {
                 composerPanel(document: document, draft: draftStore.bucket(for: document.documentID).composer,
                               activeSelection: activeSelection, failure: composerFailure)
             }
+            .task(id: draftSession.requestedPrivateNoteFocus) {
+                guard !Task.isCancelled, draftSession.requestedPrivateNoteFocus == document.documentID else { return }
+                draftSession.requestedPrivateNoteFocus = nil
+                if draftStore.bucket(for: document.documentID).composer.audience == .privateNote {
+                    activeEditor = .composer
+                }
+            }
         } else if let selection = activeSelection {
             compactSelectionStrip(document: document, selection: selection)
         } else if !document.items.isEmpty {
@@ -274,26 +281,26 @@ public struct ReviewInspectorView: View {
         let preview = ReviewInspectorPresentation.boundedQuote(selection.quote, maxCharacters: 160)
 
         return VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .top, spacing: 7) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(preview)
+                    .font(.caption)
+                    .foregroundStyle(colors.text.swiftUIColor)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if let location = selection.sectionHeading ?? selection.locationLabel, !location.isEmpty {
+                    Text(location)
+                        .font(.caption2)
+                        .foregroundStyle(colors.mutedText.swiftUIColor)
+                        .lineLimit(1)
+                }
+            }
+            .padding(.leading, 9)
+            .overlay(alignment: .leading) {
                 RoundedRectangle(cornerRadius: 1)
                     .fill(colors.accent.swiftUIColor)
                     .frame(width: 2)
                     .accessibilityHidden(true)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(preview)
-                        .font(.caption)
-                        .foregroundStyle(colors.text.swiftUIColor)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    if let location = selection.sectionHeading ?? selection.locationLabel, !location.isEmpty {
-                        Text(location)
-                            .font(.caption2)
-                            .foregroundStyle(colors.mutedText.swiftUIColor)
-                            .lineLimit(1)
-                    }
-                }
             }
             .accessibilityElement(children: .combine)
             .accessibilityLabel("Selected passage: \(preview)")
@@ -439,33 +446,30 @@ public struct ReviewInspectorView: View {
                     )
                     .fixedSize(horizontal: false, vertical: true)
             }
+            .accessibilityElement(children: .combine)
 
             // Quoted Passage Preview
             if !quoteText.isEmpty {
-                HStack(alignment: .top, spacing: 7) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(quoteText)
+                        .font(.caption)
+                        .foregroundStyle(colors.blockquoteText.swiftUIColor)
+                        .lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    if let locationText, !locationText.isEmpty {
+                        Text(locationText)
+                            .font(.caption2)
+                            .foregroundStyle(colors.mutedText.swiftUIColor)
+                            .lineLimit(1)
+                    }
+                }
+                .padding(.leading, 9)
+                .overlay(alignment: .leading) {
                     RoundedRectangle(cornerRadius: 1)
-                        .fill(
-                            draft.audience == .privateNote
-                                ? colors.blockquoteBar.swiftUIColor
-                                : colors.accent.swiftUIColor
-                        )
+                        .fill(draft.audience == .privateNote ? colors.blockquoteBar.swiftUIColor : colors.accent.swiftUIColor)
                         .frame(width: 2)
                         .accessibilityHidden(true)
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(quoteText)
-                            .font(.caption)
-                            .foregroundStyle(colors.blockquoteText.swiftUIColor)
-                            .lineLimit(3)
-                            .fixedSize(horizontal: false, vertical: true)
-
-                        if let locationText, !locationText.isEmpty {
-                            Text(locationText)
-                                .font(.caption2)
-                                .foregroundStyle(colors.mutedText.swiftUIColor)
-                                .lineLimit(1)
-                        }
-                    }
                 }
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel("Quoted passage: \(quoteText)")
@@ -916,6 +920,7 @@ public struct ReviewInspectorView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Resolved threads, \(threads.count)")
             .accessibilityValue(showResolvedThreads ? "Expanded" : "Collapsed")
+            .accessibilityHint("Shows or hides resolved shared comment threads")
 
             if showResolvedThreads {
                 hairlineDivider
@@ -1046,36 +1051,12 @@ public struct ReviewInspectorView: View {
         guard let documentID = state.document?.documentID else {
             return .ignored
         }
-        let bucket = draftStore.bucket(for: documentID)
-
-        if let pendingDelete = bucket.pendingDelete,
-           !state.operations.isInFlight(pendingDelete.pendingOperationID) {
-            draftStore.cancelDeleteConfirmation(documentID: documentID, operations: state.operations)
-            return .handled
-        }
-
-        if let activeReattach = bucket.activeReattach,
-           !state.operations.isInFlight(activeReattach.pendingOperationID) {
-            draftStore.cancelReattach(documentID: documentID, operations: state.operations)
-            return .handled
-        }
-
-        if bucket.composer.isExpanded,
-           !bucket.composer.hasUnsentText,
-           !state.operations.isInFlight(bucket.composer.pendingOperationID) {
-            draftStore.cancelComposer(for: documentID, operations: state.operations)
-            activeEditor = nil
-            return .handled
-        }
-
-        return .ignored
+        guard let dismissed = draftStore.dismissOnEscape(
+            for: documentID,
+            focusedEditor: activeEditor,
+            operations: state.operations
+        ) else { return .ignored }
+        if dismissed == .editor { activeEditor = nil }
+        return .handled
     }
-}
-
-// MARK: - Editor Focus
-
-private enum ReviewEditorFocus: Hashable {
-    case composer
-    case privateNoteEdit(UUID)
-    case threadReply(UUID)
 }

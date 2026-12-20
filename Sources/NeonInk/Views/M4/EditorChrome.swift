@@ -2,16 +2,6 @@ import Foundation
 import NeonInkCore
 import SwiftUI
 
-// MARK: - Theme Surface Helper
-
-extension ResolvedThemeSnapshot {
-    /// True when the active editor surface is visually dark (either by theme appearance
-    /// or low reader-background relative luminance).
-    var isDarkSurface: Bool {
-        theme.appearance == .dark || colors.readerBackground.relativeLuminance < 0.35
-    }
-}
-
 // MARK: - Fast Exact UTF-8 String Comparison
 
 enum EditorTextComparison {

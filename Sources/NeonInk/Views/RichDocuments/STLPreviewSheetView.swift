@@ -12,7 +12,7 @@ struct STLPreviewSheetView: View {
     @State private var controller = STLPreviewController()
     private var colors: ThemePaletteColors { themeSnapshot.colors }
     private var metalAppearance: STLMetalAppearance {
-        let bg = colors.codeBackground, isDark = themeSnapshot.theme.appearance == .dark || colors.readerBackground.relativeLuminance < 0.35
+        let bg = colors.codeBackground, isDark = themeSnapshot.isDarkSurface
         return .custom(background: SIMD4<Float>(Float(bg.red), Float(bg.green), Float(bg.blue), 1), isDark: isDark)
     }
 

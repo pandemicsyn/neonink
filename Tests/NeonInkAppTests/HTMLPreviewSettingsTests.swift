@@ -27,7 +27,7 @@ final class HTMLPreviewSettingsTests: XCTestCase {
             try html.write(to: url, atomically: true, encoding: .utf8)
             return IsolatedHTMLPreviewView(
                 documentURL: url, libraryRootURL: folder, contentRevision: revision,
-                colors: AppearancePreferences.default.snapshot(for: .light).colors,
+                themeSnapshot: AppearancePreferences.default.snapshot(for: .light),
                 onBlockedNavigation: { XCTFail($0) }, onViewSource: {},
                 onStateChange: { state in
                     if case .failed(let failure) = state { XCTFail(failure.message) }
