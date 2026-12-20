@@ -198,7 +198,8 @@ final class ReviewInboxStoreTests: XCTestCase {
         let pendingAfterSecond = await store.documents(in: libID, filter: .pending)
         XCTAssertTrue(pendingAfterSecond.isEmpty)
 
-        // Empty library baseline still marks the library baselined so subsequent files enter inbox.
+        // Empty library baseline still marks the library baselined; filesystem additions alone
+        // stay `.baseline` until explicitly or automatically submitted by an agent.
         let emptyBaseline = try await store.reconcile(
             ReviewLibrarySnapshot(libraryID: emptyLibID, documents: [], capturedAt: t0)
         )
@@ -215,6 +216,20 @@ final class ReviewInboxStoreTests: XCTestCase {
         )
         XCTAssertFalse(afterAdd.wasInitialBaseline)
         XCTAssertEqual(afterAdd.addedDocuments, [newFile.id])
+        let emptyLibPendingBeforeSubmit = await store.documents(in: emptyLibID, filter: .pending)
+        XCTAssertTrue(emptyLibPendingBeforeSubmit.isEmpty)
+        let newFileBaselineState = try await XCTUnwrapAsync(store.documentState(for: newFile.id))
+        XCTAssertEqual(newFileBaselineState.status, .baseline)
+        XCTAssertFalse(newFileBaselineState.isPendingInInbox)
+
+        let submitted = try await store.applyReviewRequest(
+            documentID: newFile.id,
+            expectedRevision: "rev-1",
+            at: t0.addingTimeInterval(61)
+        )
+        guard case .requested = submitted else {
+            return XCTFail("Expected .requested, got \(submitted)")
+        }
         let emptyLibPending = await store.documents(in: emptyLibID, filter: .pending)
         XCTAssertEqual(emptyLibPending.map(\.id), [newFile.id])
         XCTAssertEqual(emptyLibPending.first?.status, .unread)
@@ -235,7 +250,7 @@ final class ReviewInboxStoreTests: XCTestCase {
             ReviewLibrarySnapshot(libraryID: libID, documents: [baselineDoc], capturedAt: t0)
         )
 
-        // Add new Markdown plan + standalone HTML report after baseline.
+        // Add new Markdown plan + standalone HTML report on disk: filesystem scan alone stays quiet.
         let planV1 = makeDoc(libraryID: libID, path: "MigrationPlan.md", revision: "plan-v1")
         let reportV1 = makeDoc(libraryID: libID, path: "Benchmark.html", revision: "html-v1")
         let addSummary = try await store.reconcile(
@@ -246,6 +261,28 @@ final class ReviewInboxStoreTests: XCTestCase {
             )
         )
         XCTAssertEqual(Set(addSummary.addedDocuments), [planV1.id, reportV1.id])
+        let beforeSubmitCounts = await store.counts(in: libID)
+        XCTAssertEqual(beforeSubmitCounts.pending, 0)
+
+        // Submit planV1 automatically (MCP write) and reportV1 explicitly (`request_review`).
+        let planSubmit = try await store.applyReviewRequest(
+            documentID: planV1.id,
+            expectedRevision: "plan-v1",
+            at: t0.addingTimeInterval(11),
+            isAutomatic: true
+        )
+        let reportSubmit = try await store.applyReviewRequest(
+            documentID: reportV1.id,
+            expectedRevision: "html-v1",
+            at: t0.addingTimeInterval(12),
+            isAutomatic: false
+        )
+        XCTAssertEqual(planSubmit.documentState?.isAutomaticSubmission, true)
+        XCTAssertEqual(planSubmit.documentState?.isCurrentRevisionReviewRequested, false)
+        XCTAssertEqual(planSubmit.documentState?.inboxReason, .newDocument)
+        XCTAssertEqual(reportSubmit.documentState?.isAutomaticSubmission, false)
+        XCTAssertEqual(reportSubmit.documentState?.isCurrentRevisionReviewRequested, true)
+        XCTAssertEqual(reportSubmit.documentState?.inboxReason, .reviewRequested)
 
         let initialCounts = await store.counts(in: libID)
         XCTAssertEqual(initialCounts.pending, 2)
@@ -319,7 +356,7 @@ final class ReviewInboxStoreTests: XCTestCase {
         _ = try await store.markRead(documentID: reportV1.id, expectedRevision: "html-v1", sourceText: "<h1>v1</h1>", at: t0.addingTimeInterval(47))
         _ = try await store.markReviewed(documentID: reportV1.id, expectedRevision: "html-v1", at: t0.addingTimeInterval(48))
 
-        // Later changes to both Markdown and HTML put both back in inbox as unread & unreviewed!
+        // Passive disk changes to reviewed docs must NOT reopen them, while preserving diff capability.
         let planV2 = makeDoc(libraryID: libID, path: "MigrationPlan.md", revision: "plan-v2")
         let reportV2 = makeDoc(libraryID: libID, path: "Benchmark.html", revision: "html-v2")
         let changeSummary = try await store.reconcile(
@@ -331,6 +368,27 @@ final class ReviewInboxStoreTests: XCTestCase {
         )
         XCTAssertEqual(Set(changeSummary.changedDocuments), [planV2.id, reportV2.id])
 
+        let planV2BeforeSubmit = try await XCTUnwrapAsync(store.documentState(for: planV2.id))
+        XCTAssertEqual(planV2BeforeSubmit.status, .reviewed)
+        XCTAssertFalse(planV2BeforeSubmit.isPendingInInbox)
+        XCTAssertTrue(planV2BeforeSubmit.isModifiedSinceSubmission)
+        XCTAssertFalse(planV2BeforeSubmit.isCurrentRevisionReviewed)
+        XCTAssertTrue(planV2BeforeSubmit.canDiffSinceLastRead)
+
+        // New agent submissions for v2 reopen both Markdown and HTML into Needs Review!
+        _ = try await store.applyReviewRequest(
+            documentID: planV2.id,
+            expectedRevision: "plan-v2",
+            at: t0.addingTimeInterval(61),
+            isAutomatic: true
+        )
+        _ = try await store.applyReviewRequest(
+            documentID: reportV2.id,
+            expectedRevision: "html-v2",
+            at: t0.addingTimeInterval(62),
+            isAutomatic: false
+        )
+
         let planV2State = try await XCTUnwrapAsync(store.documentState(for: planV2.id))
         let reportV2State = try await XCTUnwrapAsync(store.documentState(for: reportV2.id))
         XCTAssertEqual(planV2State.status, .unread)
@@ -340,13 +398,16 @@ final class ReviewInboxStoreTests: XCTestCase {
         XCTAssertEqual(planV2State.lastReviewedRevision, "plan-v1")
         XCTAssertFalse(planV2State.isCurrentRevisionRead)
         XCTAssertFalse(planV2State.isCurrentRevisionReviewed)
+        XCTAssertFalse(planV2State.isModifiedSinceSubmission)
         XCTAssertTrue(planV2State.canDiffSinceLastRead)
 
         XCTAssertEqual(reportV2State.status, .unread)
-        XCTAssertEqual(reportV2State.inboxReason, .changed)
+        XCTAssertEqual(reportV2State.inboxReason, .reviewRequested)
+        XCTAssertTrue(reportV2State.isCurrentRevisionReviewRequested)
         XCTAssertTrue(reportV2State.canDiffSinceLastRead)
 
-        // Reverting plan back to "plan-v1" bytes after intervening "plan-v2" does NOT silently inherit prior review.
+        // Reverting plan back to "plan-v1" bytes after intervening "plan-v2" and submitting it
+        // does NOT silently inherit prior review from generation 0.
         let revertSummary = try await store.reconcile(
             ReviewLibrarySnapshot(
                 libraryID: libID,
@@ -355,6 +416,12 @@ final class ReviewInboxStoreTests: XCTestCase {
             )
         )
         XCTAssertEqual(revertSummary.changedDocuments, [planV1.id])
+        _ = try await store.applyReviewRequest(
+            documentID: planV1.id,
+            expectedRevision: "plan-v1",
+            at: t0.addingTimeInterval(91),
+            isAutomatic: true
+        )
         let revertedState = try await XCTUnwrapAsync(store.documentState(for: planV1.id))
         XCTAssertEqual(revertedState.status, .unread)
         XCTAssertFalse(revertedState.isCurrentRevisionReviewed)
@@ -384,6 +451,8 @@ final class ReviewInboxStoreTests: XCTestCase {
         _ = try await store.reconcile(
             ReviewLibrarySnapshot(libraryID: libID, documents: [docA, docB, docC, docD], capturedAt: t0)
         )
+        // Submit A before it changes on disk so we also verify stale actions against a pending submission.
+        _ = try await store.applyReviewRequest(documentID: docA.id, expectedRevision: "rev-1", at: t0.addingTimeInterval(1))
 
         // Change A -> rev-2, rename B -> B-renamed.md, exclude archive/C.md, delete D.html.
         let docAv2 = makeDoc(libraryID: libID, path: "A.md", revision: "rev-2")
@@ -398,7 +467,7 @@ final class ReviewInboxStoreTests: XCTestCase {
             )
         )
 
-        // Stale markRead / markReviewed / markUnread / markUnreviewed / retainLastReadSource on A with rev-1.
+        // Stale markRead / markReviewed / markUnread / markUnreviewed / retainLastReadSource / applyReviewRequest on A with rev-1.
         let staleRead = try await store.markRead(documentID: docA.id, expectedRevision: "rev-1", sourceText: "old")
         XCTAssertEqual(staleRead, .rejected(.staleRevision(documentID: docA.id, expectedRevision: "rev-1", currentRevision: "rev-2")))
 
@@ -414,9 +483,13 @@ final class ReviewInboxStoreTests: XCTestCase {
         let staleRetain = try await store.retainLastReadSource("old", for: docA.id, revision: "rev-1")
         XCTAssertEqual(staleRetain, .rejected(.staleRevision(documentID: docA.id, expectedRevision: "rev-1", currentRevision: "rev-2")))
 
-        // A remains unread and has no retained source from the rejected stale write.
+        let staleRequest = try await store.applyReviewRequest(documentID: docA.id, expectedRevision: "rev-1")
+        XCTAssertEqual(staleRequest, .rejected(.staleRevision(documentID: docA.id, expectedRevision: "rev-1", currentRevision: "rev-2")))
+
+        // A remains unread (modified since submission) and has no retained source from the rejected stale write.
         let aState = try await XCTUnwrapAsync(store.documentState(for: docA.id))
         XCTAssertEqual(aState.status, .unread)
+        XCTAssertTrue(aState.isModifiedSinceSubmission)
         let aRetained = await store.retainedLastReadSource(for: docA.id)
         XCTAssertNil(aRetained)
 
@@ -470,7 +543,12 @@ final class ReviewInboxStoreTests: XCTestCase {
             )
         )
 
-        // Read & review A and htmlDoc; read B only; leave chainStart unread.
+        // Submit all four documents, then read & review A and htmlDoc; read B only; leave chainStart unread.
+        _ = try await store.applyReviewRequest(documentID: docA.id, expectedRevision: "a-1", at: t0.addingTimeInterval(10.1))
+        _ = try await store.applyReviewRequest(documentID: docB.id, expectedRevision: "b-1", at: t0.addingTimeInterval(10.2))
+        _ = try await store.applyReviewRequest(documentID: htmlDoc.id, expectedRevision: "h-1", at: t0.addingTimeInterval(10.3))
+        _ = try await store.applyReviewRequest(documentID: chainStart.id, expectedRevision: "c-1", at: t0.addingTimeInterval(10.4))
+
         _ = try await store.markRead(documentID: docA.id, expectedRevision: "a-1", sourceText: "Alpha v1", at: t0.addingTimeInterval(11))
         _ = try await store.markReviewed(documentID: docA.id, expectedRevision: "a-1", at: t0.addingTimeInterval(12))
 
@@ -521,11 +599,14 @@ final class ReviewInboxStoreTests: XCTestCase {
         let aSource = await store.retainedLastReadSource(for: swappedA.id)
         XCTAssertEqual(aSource?.text, "Beta v1")
 
-        // Former Report.html (now Q2Report.html at h-2) re-enters inbox as unread while keeping "<h1>Report v1</h1>" for diff!
+        // Former Report.html (now Q2Report.html at h-2) stays reviewed after manual rename+edit
+        // while keeping "<h1>Report v1</h1>" for diff; a new agent submission reopens it.
         let htmlState = try await XCTUnwrapAsync(store.documentState(for: renamedHTML.id))
-        XCTAssertEqual(htmlState.status, .unread)
+        XCTAssertEqual(htmlState.status, .reviewed)
+        XCTAssertFalse(htmlState.isPendingInInbox)
+        XCTAssertTrue(htmlState.isModifiedSinceSubmission)
+        XCTAssertFalse(htmlState.isCurrentRevisionReviewed)
         XCTAssertEqual(htmlState.renamedFrom, htmlDoc.id)
-        XCTAssertEqual(htmlState.inboxReason, .changed)
         XCTAssertTrue(htmlState.canDiffSinceLastRead)
         let htmlSource = await store.retainedLastReadSource(for: renamedHTML.id)
         XCTAssertEqual(htmlSource?.revision, "h-1")
@@ -539,7 +620,7 @@ final class ReviewInboxStoreTests: XCTestCase {
         let oldChainState = await store.documentState(for: chainStart.id)
         XCTAssertNil(oldChainState)
 
-        // Rename + brand-new file created at vacated path.
+        // Rename + brand-new file created at vacated path: neither enters inbox without a submission.
         let movedSeed = makeDoc(libraryID: libID, path: "SeedArchive.md", revision: "seed-1")
         let brandNewSeed = makeDoc(libraryID: libID, path: "Seed.md", revision: "seed-new-1")
         let moveAndReplace = try await store.reconcile(
@@ -555,7 +636,8 @@ final class ReviewInboxStoreTests: XCTestCase {
         let movedSeedState = try await XCTUnwrapAsync(store.documentState(for: movedSeed.id))
         let newSeedState = try await XCTUnwrapAsync(store.documentState(for: brandNewSeed.id))
         XCTAssertEqual(movedSeedState.status, .baseline)
-        XCTAssertEqual(newSeedState.status, .unread)
+        XCTAssertEqual(newSeedState.status, .baseline)
+        XCTAssertFalse(newSeedState.isPendingInInbox)
         XCTAssertEqual(newSeedState.origin, .addedAfterBaseline)
     }
 
@@ -594,6 +676,16 @@ final class ReviewInboxStoreTests: XCTestCase {
                     documents: [seed, guide, report, atomic, link1, link2, replaced],
                     capturedAt: t0.addingTimeInterval(10)
                 )
+            )
+
+            _ = try await store.applyReviewRequest(documentID: guide.id, expectedRevision: "g-1", at: t0.addingTimeInterval(10.1))
+            _ = try await store.applyReviewRequest(documentID: report.id, expectedRevision: "r-1", at: t0.addingTimeInterval(10.2))
+            _ = try await store.applyReviewRequest(documentID: atomic.id, expectedRevision: "at-1", at: t0.addingTimeInterval(10.3))
+            _ = try await store.applyReviewRequest(
+                documentID: replaced.id,
+                expectedRevision: "slot-1",
+                at: t0.addingTimeInterval(10.4),
+                metadata: ReviewSubmissionMetadata(title: "Slot Original", agent: "AgentSlot")
             )
 
             _ = try await store.markRead(documentID: guide.id, expectedRevision: "g-1", sourceText: "Guide v1", at: t0.addingTimeInterval(11))
@@ -672,24 +764,28 @@ final class ReviewInboxStoreTests: XCTestCase {
         let movedGuideSource = await restarted.retainedLastReadSource(for: movedGuide.id)
         XCTAssertEqual(movedGuideSource?.text, "Guide v1")
 
-        // Offline rename + edit entered inbox as unread and retained pre-rename last-read source for diff!
+        // Offline rename + manual edit does NOT reopen a reviewed item, while retaining pre-rename last-read source for diff!
         let reportState = try await XCTUnwrapAsync(restarted.documentState(for: movedEditedReport.id))
-        XCTAssertEqual(reportState.status, .unread)
+        XCTAssertEqual(reportState.status, .reviewed)
+        XCTAssertFalse(reportState.isPendingInInbox)
+        XCTAssertTrue(reportState.isModifiedSinceSubmission)
+        XCTAssertFalse(reportState.isCurrentRevisionReviewed)
         XCTAssertTrue(reportState.canDiffSinceLastRead)
         let reportRetained = await restarted.retainedLastReadSource(for: movedEditedReport.id)
         XCTAssertEqual(reportRetained?.text, "<html>v1</html>")
         XCTAssertEqual(reportRetained?.revision, "r-1")
 
-        // Atomic save was handled in-place (not renamed), updated inode, entered inbox, kept last-read source.
+        // Atomic save was handled in-place (not renamed), updated inode, did not reopen reviewed item, kept last-read source.
         XCTAssertTrue(summary.changedDocuments.contains(atomicSaved.id))
         let atomicState = try await XCTUnwrapAsync(restarted.documentState(for: atomicSaved.id))
         XCTAssertNil(atomicState.renamedFrom)
         XCTAssertEqual(atomicState.filesystemIdentity, idAtomicNewInode)
-        XCTAssertEqual(atomicState.status, .unread)
+        XCTAssertEqual(atomicState.status, .reviewed)
+        XCTAssertTrue(atomicState.isModifiedSinceSubmission)
         let atomicRetained = await restarted.retainedLastReadSource(for: atomicSaved.id)
         XCTAssertEqual(atomicRetained?.text, "Atomic v1")
 
-        // Hard-link ambiguity did NOT merge; both old paths became deleted and HardLink3.md was added fresh.
+        // Hard-link ambiguity did NOT merge; both old paths became deleted and HardLink3.md was added fresh (baseline).
         XCTAssertTrue(summary.addedDocuments.contains(hardLink3.id))
         XCTAssertEqual(
             Set(summary.deletedDocuments),
@@ -699,11 +795,15 @@ final class ReviewInboxStoreTests: XCTestCase {
             ]
         )
 
-        // Moved Slot.md preserved reviewed state while brand-new Slot.md entered inbox as unread!
+        // Moved Slot.md preserved reviewed state & metadata while brand-new Slot.md stayed baseline with zero leaked metadata!
         let movedSlotState = try await XCTUnwrapAsync(restarted.documentState(for: movedSlot.id))
         let newSlotState = try await XCTUnwrapAsync(restarted.documentState(for: newSlot.id))
         XCTAssertEqual(movedSlotState.status, .reviewed)
-        XCTAssertEqual(newSlotState.status, .unread)
+        XCTAssertEqual(movedSlotState.submissionMetadata?.title, "Slot Original")
+        XCTAssertEqual(newSlotState.status, .baseline)
+        XCTAssertFalse(newSlotState.isPendingInInbox)
+        XCTAssertNil(newSlotState.submissionMetadata)
+        XCTAssertFalse(newSlotState.isModifiedSinceSubmission)
         XCTAssertEqual(newSlotState.origin, .addedAfterBaseline)
         XCTAssertEqual(newSlotState.filesystemIdentity, idReplacementNew)
     }
@@ -733,7 +833,7 @@ final class ReviewInboxStoreTests: XCTestCase {
             )
         )
 
-        // Read & review Temp.md and generatedDoc (after an edit) so we can check retained source behavior.
+        // Submit, read & review Temp.md and generatedDoc (after an edit) so we can check retained source & metadata behavior.
         let toDeleteV2 = makeDoc(libraryID: libID, path: "Temp.md", revision: "d-2")
         let generatedV2 = makeDoc(libraryID: libID, path: "docs/generated/Report.html", revision: "g-2")
         _ = try await store.reconcile(
@@ -742,6 +842,17 @@ final class ReviewInboxStoreTests: XCTestCase {
                 documents: [keep, toDeleteV2, archivedBase, generatedV2, draftDoc, explicitExcluded],
                 capturedAt: t0.addingTimeInterval(10)
             )
+        )
+        _ = try await store.applyReviewRequest(
+            documentID: toDeleteV2.id,
+            expectedRevision: "d-2",
+            at: t0.addingTimeInterval(10.5),
+            metadata: ReviewSubmissionMetadata(title: "Old Temp", message: "Must not leak")
+        )
+        _ = try await store.applyReviewRequest(
+            documentID: generatedV2.id,
+            expectedRevision: "g-2",
+            at: t0.addingTimeInterval(10.6)
         )
         _ = try await store.markRead(documentID: toDeleteV2.id, expectedRevision: "d-2", sourceText: "Temp v2", at: t0.addingTimeInterval(11))
         _ = try await store.markReviewed(documentID: toDeleteV2.id, expectedRevision: "d-2", at: t0.addingTimeInterval(12))
@@ -768,6 +879,7 @@ final class ReviewInboxStoreTests: XCTestCase {
         let deletedState = try await XCTUnwrapAsync(store.documentState(for: toDeleteV2.id))
         XCTAssertEqual(deletedState.presence, .deleted)
         XCTAssertFalse(deletedState.isPendingInInbox)
+        XCTAssertNil(deletedState.submissionMetadata)
         XCTAssertNil(deletedState.retainedReadSource)
         XCTAssertEqual(deletedState.retainedSourceUnavailableReason, .documentUnavailable(.deleted))
 
@@ -775,9 +887,9 @@ final class ReviewInboxStoreTests: XCTestCase {
         XCTAssertEqual(excludedGenState.presence, .excluded)
         XCTAssertFalse(excludedGenState.isPendingInInbox)
 
-        // Recreate Temp.md with the EXACT same revision "d-2" -> must enter inbox as unread (.recreated)!
+        // Recreate Temp.md with the EXACT same revision "d-2" -> stays .baseline with ZERO leaked metadata!
         // Un-exclude archive/OldNote.md unchanged -> stays .baseline (no inbox flood!).
-        // Un-exclude docs/generated/Report.html with new revision "g-3" -> enters inbox as .unread with "g-2" retained source intact!
+        // Un-exclude docs/generated/Report.html with new revision "g-3" -> stays .reviewed (manual edit doesn't reopen) with "g-2" retained source intact!
         let generatedV3 = makeDoc(libraryID: libID, path: "docs/generated/Report.html", revision: "g-3")
         let restoreSummary = try await store.reconcile(
             ReviewLibrarySnapshot(
@@ -795,8 +907,11 @@ final class ReviewInboxStoreTests: XCTestCase {
 
         let recreatedState = try await XCTUnwrapAsync(store.documentState(for: toDeleteV2.id))
         XCTAssertEqual(recreatedState.presence, .present)
-        XCTAssertEqual(recreatedState.status, .unread)
-        XCTAssertEqual(recreatedState.inboxReason, .recreated)
+        XCTAssertEqual(recreatedState.status, .baseline)
+        XCTAssertNil(recreatedState.inboxReason)
+        XCTAssertNil(recreatedState.submissionMetadata)
+        XCTAssertFalse(recreatedState.isPendingInInbox)
+        XCTAssertFalse(recreatedState.isModifiedSinceSubmission)
         XCTAssertFalse(recreatedState.isCurrentRevisionReviewed)
 
         let unexcludedBaseline = try await XCTUnwrapAsync(store.documentState(for: archivedBase.id))
@@ -806,7 +921,9 @@ final class ReviewInboxStoreTests: XCTestCase {
 
         let unexcludedChanged = try await XCTUnwrapAsync(store.documentState(for: generatedV3.id))
         XCTAssertEqual(unexcludedChanged.presence, .present)
-        XCTAssertEqual(unexcludedChanged.status, .unread)
+        XCTAssertEqual(unexcludedChanged.status, .reviewed)
+        XCTAssertFalse(unexcludedChanged.isPendingInInbox)
+        XCTAssertTrue(unexcludedChanged.isModifiedSinceSubmission)
         XCTAssertTrue(unexcludedChanged.canDiffSinceLastRead)
         let unexcludedSource = await store.retainedLastReadSource(for: generatedV3.id)
         XCTAssertEqual(unexcludedSource?.text, "<p>Gen v2</p>")
@@ -845,7 +962,7 @@ final class ReviewInboxStoreTests: XCTestCase {
             at: t0.addingTimeInterval(5)
         )
 
-        // Add one unread post-baseline doc before disconnect.
+        // Add and submit one unread post-baseline doc before disconnect.
         let pendingBeforeDisconnect = makeDoc(libraryID: libID, path: "Pending.html", revision: "p-1")
         _ = try await store.reconcile(
             ReviewLibrarySnapshot(
@@ -853,6 +970,11 @@ final class ReviewInboxStoreTests: XCTestCase {
                 documents: [baseUnchanged, baseModified, baseDeleted, baseRenamed, pendingBeforeDisconnect],
                 capturedAt: t0.addingTimeInterval(10)
             )
+        )
+        _ = try await store.applyReviewRequest(
+            documentID: pendingBeforeDisconnect.id,
+            expectedRevision: "p-1",
+            at: t0.addingTimeInterval(11)
         )
         let preDisconnectCounts = await store.counts(in: libID)
         XCTAssertEqual(preDisconnectCounts.pending, 1)
@@ -904,10 +1026,15 @@ final class ReviewInboxStoreTests: XCTestCase {
         let pendingAfterReconnect = await store.documents(in: libID, filter: .pending)
         XCTAssertEqual(
             Set(pendingAfterReconnect.map(\.id)),
-            [pendingBeforeDisconnect.id, editedV2.id, newWhileOffline.id]
+            [pendingBeforeDisconnect.id]
         )
         let editedRetained = await store.retainedLastReadSource(for: editedV2.id)
         XCTAssertEqual(editedRetained?.text, "Before disconnect")
+        let editedState = try await XCTUnwrapAsync(store.documentState(for: editedV2.id))
+        XCTAssertEqual(editedState.status, .baseline)
+        XCTAssertTrue(editedState.canDiffSinceLastRead)
+        let addedOfflineState = try await XCTUnwrapAsync(store.documentState(for: newWhileOffline.id))
+        XCTAssertEqual(addedOfflineState.status, .baseline)
         let baseUnchangedState = await store.documentState(for: baseUnchanged.id)
         XCTAssertEqual(baseUnchangedState?.status, .baseline)
         let movedTargetState = await store.documentState(for: movedTarget.id)
@@ -1181,9 +1308,9 @@ final class ReviewInboxStoreTests: XCTestCase {
         XCTAssertEqual(reconcileSummary.renamedDocuments.first?.matchedByFilesystemIdentity, true)
         XCTAssertEqual(reconcileSummary.renamedDocuments.first?.contentChanged, false)
 
-        // Inbox shows Handbook.md (changed while closed) and reports/Q2.html (new), NOT Q1.html or Published.md!
+        // Passive offline filesystem edits/additions must NOT flood the Inbox!
         let pendingIDs = await Set(store2.documents(in: library.id, filter: .pending).map(\.id))
-        XCTAssertEqual(pendingIDs, [handbookID, q2ID])
+        XCTAssertTrue(pendingIDs.isEmpty)
 
         // Handbook.md still has its pre-restart last-read source ready for diffing!
         let handbookDiffSource = try await XCTUnwrapAsync(store2.retainedLastReadSource(for: handbookID))
@@ -1201,11 +1328,12 @@ final class ReviewInboxStoreTests: XCTestCase {
         let q1State = await store2.documentState(for: q1ID)
         XCTAssertEqual(q1State?.status, .baseline)
 
-        // History persisted across restart.
+        // History persisted across restart without logging passive filesystem churn for un-submitted docs.
         let historyEvents = await store2.history(forLibraryID: library.id)
         XCTAssertTrue(historyEvents.contains { if case .libraryBaselined = $0.kind { return true }; return false })
-        XCTAssertTrue(historyEvents.contains { if case .documentChanged = $0.kind { return true }; return false })
-        XCTAssertTrue(historyEvents.contains { if case .documentAdded = $0.kind { return true }; return false })
+        XCTAssertTrue(historyEvents.contains { if case .markedRead = $0.kind { return true }; return false })
+        XCTAssertFalse(historyEvents.contains { if case .documentAdded = $0.kind { return true }; return false })
+        XCTAssertFalse(historyEvents.contains { if case .documentChanged = $0.kind { return true }; return false })
 
         // User library folder remained completely unmodified by ReviewInboxStore.
         XCTAssertEqual(inventoryBeforeSession2, try snapshotDirectoryInventory(at: userLibraryRoot))
@@ -1399,7 +1527,12 @@ final class ReviewInboxStoreTests: XCTestCase {
             let aStillRetained = await store.retainedLastReadSource(for: docA.id)
             XCTAssertNotNil(aStillRetained)
 
-            // Rename docA -> docARenamed, then trigger several changes so history exceeds maxHistoryEvents (5).
+            // Submit docB so its revision changes log review history, then exceed maxHistoryEvents (5).
+            _ = try await store.applyReviewRequest(
+                documentID: docB.id,
+                expectedRevision: "b-1",
+                at: t0.addingTimeInterval(2.5)
+            )
             _ = try await store.reconcile(
                 ReviewLibrarySnapshot(
                     libraryID: libID,
@@ -1520,6 +1653,1007 @@ final class ReviewInboxStoreTests: XCTestCase {
         let reloadedOffline = await reloaded.libraryState(for: libOffline)
         XCTAssertNil(reloadedRemoved)
         XCTAssertNotNil(reloadedOffline)
+    }
+
+    // MARK: - 13. Agent-Submission-Only Inbox Lifecycle & Upgrade Migration
+
+    func testFilesystemEventsAloneNeverCreateOrReopenInboxItemsWhilePreservingReadHistoryAndDiff() async throws {
+        let storageDir = try makeTempDirectory(prefix: "ReviewFilesystemOnlyQuiet")
+        defer { try? FileManager.default.removeItem(at: storageDir) }
+
+        let store = try ReviewInboxStore(storageDirectoryURL: storageDir)
+        let libID = UUID()
+        let t0 = Date(timeIntervalSince1970: 1_760_000_000)
+
+        let baseMD = makeDoc(libraryID: libID, path: "notes/Note.md", revision: "n-1")
+        let baseHTML = makeDoc(libraryID: libID, path: "reports/Daily.html", revision: "h-1")
+        _ = try await store.reconcile(
+            ReviewLibrarySnapshot(libraryID: libID, documents: [baseMD, baseHTML], capturedAt: t0)
+        )
+
+        _ = try await store.markRead(
+            documentID: baseMD.id,
+            expectedRevision: "n-1",
+            sourceText: "# Note v1\n",
+            at: t0.addingTimeInterval(5)
+        )
+        let historyAfterBaselineRead = await store.history(forLibraryID: libID).count
+
+        // New docs, external edits, renames, deletions, and recreations in Markdown & HTML.
+        let editedMD = makeDoc(libraryID: libID, path: "notes/Note.md", revision: "n-2")
+        let movedHTML = makeDoc(libraryID: libID, path: "reports/DailyRenamed.html", revision: "h-2")
+        let brandNewMD = makeDoc(libraryID: libID, path: "notes/NewExternal.md", revision: "new-md-1")
+        let brandNewHTML = makeDoc(libraryID: libID, path: "reports/NewExternal.html", revision: "new-html-1")
+        _ = try await store.reconcile(
+            ReviewLibrarySnapshot(
+                libraryID: libID,
+                documents: [editedMD, movedHTML, brandNewMD, brandNewHTML],
+                renames: [baseHTML.id: movedHTML.id],
+                capturedAt: t0.addingTimeInterval(10)
+            )
+        )
+
+        // Delete & recreate NewExternal.md.
+        _ = try await store.reconcile(
+            ReviewLibrarySnapshot(
+                libraryID: libID,
+                documents: [editedMD, movedHTML, brandNewHTML],
+                capturedAt: t0.addingTimeInterval(15)
+            )
+        )
+        let recreatedMD = makeDoc(libraryID: libID, path: "notes/NewExternal.md", revision: "new-md-2")
+        _ = try await store.reconcile(
+            ReviewLibrarySnapshot(
+                libraryID: libID,
+                documents: [editedMD, movedHTML, recreatedMD, brandNewHTML],
+                capturedAt: t0.addingTimeInterval(20)
+            )
+        )
+
+        let counts = await store.counts(in: libID)
+        XCTAssertEqual(counts.pending, 0)
+        XCTAssertEqual(counts.unread, 0)
+        XCTAssertEqual(counts.readPendingReview, 0)
+        XCTAssertEqual(counts.reviewed, 0)
+        XCTAssertEqual(counts.totalPresent, 4)
+
+        let pending = await store.documents(in: libID, filter: .pending)
+        XCTAssertTrue(pending.isEmpty)
+
+        // Read history and retained last-read diff snapshot remain completely intact!
+        let noteState = try await XCTUnwrapAsync(store.documentState(for: editedMD.id))
+        XCTAssertEqual(noteState.status, .baseline)
+        XCTAssertFalse(noteState.isPendingInInbox)
+        XCTAssertFalse(noteState.isModifiedSinceSubmission)
+        XCTAssertNil(noteState.submissionMetadata)
+        XCTAssertTrue(noteState.hasChangesSinceLastRead)
+        XCTAssertTrue(noteState.canDiffSinceLastRead)
+        let retained = await store.retainedLastReadSource(for: editedMD.id)
+        XCTAssertEqual(retained?.text, "# Note v1\n")
+        XCTAssertEqual(retained?.matchesCurrentRevision, false)
+
+        // Passive filesystem churn on un-submitted docs did NOT append noisy history events.
+        let historyAfterChurn = await store.history(forLibraryID: libID).count
+        XCTAssertEqual(historyAfterChurn, historyAfterBaselineRead)
+    }
+
+    func testAutoSubmitAndExplicitReviewRequestEnrichmentLatestWinsAndReviewedGuard() async throws {
+        let storageDir = try makeTempDirectory(prefix: "ReviewSubmissionEnrichment")
+        defer { try? FileManager.default.removeItem(at: storageDir) }
+
+        let store = try ReviewInboxStore(storageDirectoryURL: storageDir)
+        let libID = UUID()
+        let t0 = Date(timeIntervalSince1970: 1_760_001_000)
+
+        let docV1 = makeDoc(libraryID: libID, path: "plans/Rollout.md", revision: "rev-1")
+        _ = try await store.reconcile(
+            ReviewLibrarySnapshot(libraryID: libID, documents: [docV1], capturedAt: t0)
+        )
+
+        let codexSession = ReviewSessionReference(
+            provider: "codex",
+            id: "11111111-2222-3333-4444-555555555555"
+        )
+        let autoMeta = ReviewSubmissionMetadata(
+            agent: "Codex",
+            session: codexSession
+        )
+
+        // 1. Automatic submission on MCP write: enters Inbox, isAutomaticSubmission == true,
+        //    isCurrentRevisionReviewRequested == false.
+        let autoOutcome = try await store.applyReviewRequest(
+            documentID: docV1.id,
+            expectedRevision: "rev-1",
+            at: t0.addingTimeInterval(1),
+            metadata: autoMeta,
+            isAutomatic: true
+        )
+        guard case .requested(let autoState) = autoOutcome else {
+            return XCTFail("Expected .requested for auto-submit, got \(autoOutcome)")
+        }
+        XCTAssertEqual(autoState.status, .unread)
+        XCTAssertTrue(autoState.isPendingInInbox)
+        XCTAssertTrue(autoState.isAutomaticSubmission)
+        XCTAssertFalse(autoState.isCurrentRevisionReviewRequested)
+        XCTAssertFalse(autoState.isModifiedSinceSubmission)
+        XCTAssertEqual(autoState.submissionMetadata, autoMeta)
+
+        // 2. Same-revision explicit `request_review` enriches auto-submit without clobbering
+        //    existing agent/session and promotes isAutomaticSubmission -> false.
+        let explicitMeta = ReviewSubmissionMetadata(
+            title: "Rollout Plan",
+            message: "Please check rollback steps."
+        )
+        let enrichOutcome = try await store.applyReviewRequest(
+            documentID: docV1.id,
+            expectedRevision: "rev-1",
+            at: t0.addingTimeInterval(2),
+            metadata: explicitMeta,
+            isAutomatic: false
+        )
+        guard case .requested(let enrichedState) = enrichOutcome else {
+            return XCTFail("Expected .requested on auto->explicit enrichment, got \(enrichOutcome)")
+        }
+        XCTAssertFalse(enrichedState.isAutomaticSubmission)
+        XCTAssertTrue(enrichedState.isCurrentRevisionReviewRequested)
+        XCTAssertEqual(enrichedState.inboxReason, .reviewRequested)
+        XCTAssertEqual(enrichedState.submissionMetadata?.title, "Rollout Plan")
+        XCTAssertEqual(enrichedState.submissionMetadata?.message, "Please check rollback steps.")
+        XCTAssertEqual(enrichedState.submissionMetadata?.agent, "Codex")
+        XCTAssertEqual(enrichedState.submissionMetadata?.session, codexSession)
+
+        // 3. Repeated identical request deduplicates cleanly with zero duplicate history.
+        let historyBeforeDup = await store.history(forLibraryID: libID).count
+        let dupOutcome = try await store.applyReviewRequest(
+            documentID: docV1.id,
+            expectedRevision: "rev-1",
+            at: t0.addingTimeInterval(3),
+            metadata: explicitMeta,
+            isAutomatic: false
+        )
+        guard case .alreadyRequested = dupOutcome else {
+            return XCTFail("Expected .alreadyRequested for identical repeat, got \(dupOutcome)")
+        }
+        let historyAfterDup = await store.history(forLibraryID: libID).count
+        XCTAssertEqual(historyAfterDup, historyBeforeDup)
+
+        // 4. Late/out-of-order automatic submission for same revision does NOT downgrade explicit
+        //    or overwrite explicit title/message.
+        let lateAutoOutcome = try await store.applyReviewRequest(
+            documentID: docV1.id,
+            expectedRevision: "rev-1",
+            at: t0.addingTimeInterval(4),
+            metadata: ReviewSubmissionMetadata(title: "Stale Auto Title", agent: "OtherAgent"),
+            isAutomatic: true
+        )
+        guard case .alreadyRequested(let afterLateAuto) = lateAutoOutcome else {
+            return XCTFail("Expected .alreadyRequested for late auto-submit with already-populated fields, got \(lateAutoOutcome)")
+        }
+        XCTAssertFalse(afterLateAuto.isAutomaticSubmission)
+        XCTAssertTrue(afterLateAuto.isCurrentRevisionReviewRequested)
+        XCTAssertEqual(afterLateAuto.submissionMetadata?.title, "Rollout Plan")
+        XCTAssertEqual(afterLateAuto.submissionMetadata?.agent, "Codex")
+
+        // 5. Same-revision explicit request supplying previously omitted data (e.g. a new message)
+        //    enriches and returns `.requested` so UI refreshes.
+        let docOmitted = makeDoc(libraryID: libID, path: "plans/Notes.md", revision: "o-1")
+        _ = try await store.reconcile(
+            ReviewLibrarySnapshot(libraryID: libID, documents: [docV1, docOmitted], capturedAt: t0.addingTimeInterval(5))
+        )
+        _ = try await store.applyReviewRequest(
+            documentID: docOmitted.id,
+            expectedRevision: "o-1",
+            at: t0.addingTimeInterval(6),
+            metadata: nil,
+            isAutomatic: false
+        )
+        let omittedEnrich = try await store.applyReviewRequest(
+            documentID: docOmitted.id,
+            expectedRevision: "o-1",
+            at: t0.addingTimeInterval(7),
+            metadata: ReviewSubmissionMetadata(title: "Added Later", message: "Context added"),
+            isAutomatic: false
+        )
+        guard case .requested(let omittedEnrichedState) = omittedEnrich else {
+            return XCTFail("Expected .requested when enriching previously omitted metadata, got \(omittedEnrich)")
+        }
+        XCTAssertEqual(omittedEnrichedState.submissionMetadata?.title, "Added Later")
+        XCTAssertEqual(omittedEnrichedState.submissionMetadata?.message, "Context added")
+
+        // 6. Further agent edit on docV1: stays ONE row, latest submission wins completely!
+        let docV2 = makeDoc(libraryID: libID, path: "plans/Rollout.md", revision: "rev-2")
+        _ = try await store.reconcile(
+            ReviewLibrarySnapshot(libraryID: libID, documents: [docV2, docOmitted], capturedAt: t0.addingTimeInterval(10))
+        )
+        let v2Meta = ReviewSubmissionMetadata(agent: "Claude")
+        let v2Outcome = try await store.applyReviewRequest(
+            documentID: docV2.id,
+            expectedRevision: "rev-2",
+            at: t0.addingTimeInterval(11),
+            metadata: v2Meta,
+            isAutomatic: true
+        )
+        guard case .requested(let v2State) = v2Outcome else {
+            return XCTFail("Expected .requested for new agent revision, got \(v2Outcome)")
+        }
+        XCTAssertTrue(v2State.isAutomaticSubmission)
+        XCTAssertFalse(v2State.isCurrentRevisionReviewRequested)
+        XCTAssertFalse(v2State.isModifiedSinceSubmission)
+        XCTAssertNil(v2State.submissionMetadata?.title, "New revision must not inherit stale prior revision title.")
+        XCTAssertEqual(v2State.submissionMetadata?.agent, "Claude")
+        let pendingDocs = await store.documents(in: libID, filter: .pending)
+        XCTAssertEqual(pendingDocs.filter { $0.id == docV2.id }.count, 1)
+
+        // 7. Review rev-2 -> repeated explicit request (even with metadata) CANNOT reopen reviewed item.
+        _ = try await store.markReviewed(documentID: docV2.id, expectedRevision: "rev-2", at: t0.addingTimeInterval(12))
+        let reopenAttempt = try await store.applyReviewRequest(
+            documentID: docV2.id,
+            expectedRevision: "rev-2",
+            at: t0.addingTimeInterval(13),
+            metadata: ReviewSubmissionMetadata(title: "Should Not Reopen"),
+            isAutomatic: false
+        )
+        guard case .alreadyReviewed(let stillReviewed) = reopenAttempt else {
+            return XCTFail("Expected .alreadyReviewed, got \(reopenAttempt)")
+        }
+        XCTAssertEqual(stillReviewed.status, .reviewed)
+        XCTAssertFalse(stillReviewed.isPendingInInbox)
+        XCTAssertEqual(stillReviewed.submissionMetadata, v2Meta)
+    }
+
+    func testNonAgentEditToPendingSubmissionPreservesMetadataAndClearsWithoutReviewingNewerBytes() async throws {
+        let storageDir = try makeTempDirectory(prefix: "ReviewModifiedPending")
+        defer { try? FileManager.default.removeItem(at: storageDir) }
+
+        let store = try ReviewInboxStore(storageDirectoryURL: storageDir)
+        let libID = UUID()
+        let t0 = Date(timeIntervalSince1970: 1_760_002_000)
+
+        let docV1 = makeDoc(libraryID: libID, path: "RFC.md", revision: "rfc-1")
+        _ = try await store.reconcile(
+            ReviewLibrarySnapshot(libraryID: libID, documents: [docV1], capturedAt: t0)
+        )
+
+        let originalMeta = ReviewSubmissionMetadata(
+            title: "Caching RFC",
+            message: "Proposed invalidation flow.",
+            agent: "Claude",
+            session: ReviewSessionReference(provider: "claude-code", id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
+        )
+        _ = try await store.applyReviewRequest(
+            documentID: docV1.id,
+            expectedRevision: "rfc-1",
+            at: t0.addingTimeInterval(1),
+            metadata: originalMeta,
+            isAutomatic: false
+        )
+
+        // Non-agent manual edit changes file to rfc-2.
+        let docV2 = makeDoc(libraryID: libID, path: "RFC.md", revision: "rfc-2")
+        _ = try await store.reconcile(
+            ReviewLibrarySnapshot(libraryID: libID, documents: [docV2], capturedAt: t0.addingTimeInterval(10))
+        )
+
+        let modifiedState = try await XCTUnwrapAsync(store.documentState(for: docV2.id))
+        XCTAssertEqual(modifiedState.status, .unread)
+        XCTAssertTrue(modifiedState.isPendingInInbox)
+        XCTAssertTrue(modifiedState.isModifiedSinceSubmission)
+        XCTAssertEqual(modifiedState.submissionMetadata, originalMeta)
+        XCTAssertFalse(modifiedState.isAutomaticSubmission)
+        XCTAssertEqual(modifiedState.lastReviewRequestedRevision, "rfc-1")
+        XCTAssertFalse(
+            modifiedState.isCurrentRevisionReviewRequested,
+            "Manual edit must not attach agent submission authorship to newer bytes."
+        )
+
+        // Reading rfc-2 moves status to .readPendingReview while staying modified since submission.
+        _ = try await store.markRead(
+            documentID: docV2.id,
+            expectedRevision: "rfc-2",
+            sourceText: "# RFC v2 (human tweak)",
+            at: t0.addingTimeInterval(15)
+        )
+        let readModified = try await XCTUnwrapAsync(store.documentState(for: docV2.id))
+        XCTAssertEqual(readModified.status, .readPendingReview)
+        XCTAssertTrue(readModified.isPendingInInbox)
+        XCTAssertTrue(readModified.isModifiedSinceSubmission)
+        XCTAssertTrue(readModified.isCurrentRevisionRead)
+
+        // Stale-action guard rejects clearing with outdated rfc-1 revision.
+        let staleClear = try await store.markReviewed(
+            documentID: docV2.id,
+            expectedRevision: "rfc-1",
+            at: t0.addingTimeInterval(20)
+        )
+        XCTAssertEqual(
+            staleClear,
+            .rejected(.staleRevision(documentID: docV2.id, expectedRevision: "rfc-1", currentRevision: "rfc-2"))
+        )
+
+        // Deliberately clearing with current disk revision rfc-2 moves item out of Needs Review
+        // WITHOUT marking newer bytes rfc-2 as reviewed!
+        let cleared = try await store.markReviewed(
+            documentID: docV2.id,
+            expectedRevision: "rfc-2",
+            at: t0.addingTimeInterval(25)
+        )
+        guard case .applied(let clearedState) = cleared else {
+            return XCTFail("Expected .applied, got \(cleared)")
+        }
+        XCTAssertEqual(clearedState.status, .reviewed)
+        XCTAssertFalse(clearedState.isPendingInInbox)
+        XCTAssertTrue(clearedState.isModifiedSinceSubmission)
+        XCTAssertEqual(clearedState.lastReviewedRevision, "rfc-1")
+        XCTAssertFalse(
+            clearedState.isCurrentRevisionReviewed,
+            "Clearing a modified-since-submission item must not imply review of newer bytes."
+        )
+
+        // Reopening via markUnreviewed returns it to Needs Review (.readPendingReview).
+        let reopened = try await store.markUnreviewed(
+            documentID: docV2.id,
+            expectedRevision: "rfc-2",
+            at: t0.addingTimeInterval(30)
+        )
+        XCTAssertEqual(reopened.documentState?.status, .readPendingReview)
+        XCTAssertEqual(reopened.documentState?.isPendingInInbox, true)
+        XCTAssertEqual(reopened.documentState?.isModifiedSinceSubmission, true)
+
+        // Clear again, then verify an agent can still explicitly submit rfc-2 because rfc-2 was never reviewed!
+        _ = try await store.markReviewed(documentID: docV2.id, expectedRevision: "rfc-2", at: t0.addingTimeInterval(35))
+        let agentSubmitV2 = try await store.applyReviewRequest(
+            documentID: docV2.id,
+            expectedRevision: "rfc-2",
+            at: t0.addingTimeInterval(40),
+            metadata: ReviewSubmissionMetadata(title: "RFC v2 Agent Submit"),
+            isAutomatic: false
+        )
+        guard case .requested(let v2State) = agentSubmitV2 else {
+            return XCTFail("Expected .requested for unreviewed rfc-2, got \(agentSubmitV2)")
+        }
+        XCTAssertEqual(v2State.status, .readPendingReview)
+        XCTAssertTrue(v2State.isPendingInInbox)
+        XCTAssertFalse(v2State.isModifiedSinceSubmission)
+        XCTAssertTrue(v2State.isCurrentRevisionReviewRequested)
+        XCTAssertEqual(v2State.submissionMetadata?.title, "RFC v2 Agent Submit")
+    }
+
+    func testManualEditToReviewedSubmissionDoesNotReopenWhileNewAgentSubmissionDoes() async throws {
+        let storageDir = try makeTempDirectory(prefix: "ReviewManualEditReviewed")
+        defer { try? FileManager.default.removeItem(at: storageDir) }
+
+        let store = try ReviewInboxStore(storageDirectoryURL: storageDir)
+        let libID = UUID()
+        let t0 = Date(timeIntervalSince1970: 1_760_003_000)
+
+        let v1 = makeDoc(libraryID: libID, path: "Guide.md", revision: "g-1")
+        _ = try await store.reconcile(ReviewLibrarySnapshot(libraryID: libID, documents: [v1], capturedAt: t0))
+        _ = try await store.applyReviewRequest(
+            documentID: v1.id,
+            expectedRevision: "g-1",
+            at: t0.addingTimeInterval(1),
+            metadata: ReviewSubmissionMetadata(title: "Guide v1", agent: "Codex"),
+            isAutomatic: false
+        )
+        _ = try await store.markReviewed(documentID: v1.id, expectedRevision: "g-1", at: t0.addingTimeInterval(2))
+
+        // Manual edit to g-2 must NOT reopen the reviewed item.
+        let v2 = makeDoc(libraryID: libID, path: "Guide.md", revision: "g-2")
+        _ = try await store.reconcile(
+            ReviewLibrarySnapshot(libraryID: libID, documents: [v2], capturedAt: t0.addingTimeInterval(10))
+        )
+
+        let afterManualEdit = try await XCTUnwrapAsync(store.documentState(for: v2.id))
+        XCTAssertEqual(afterManualEdit.status, .reviewed)
+        XCTAssertFalse(afterManualEdit.isPendingInInbox)
+        XCTAssertTrue(afterManualEdit.isModifiedSinceSubmission)
+        XCTAssertFalse(afterManualEdit.isCurrentRevisionReviewed)
+        let pendingAfterManual = await store.documents(in: libID, filter: .pending)
+        XCTAssertTrue(pendingAfterManual.isEmpty)
+
+        // New agent revision g-3 DOES reopen it into Needs Review!
+        let v3 = makeDoc(libraryID: libID, path: "Guide.md", revision: "g-3")
+        _ = try await store.reconcile(
+            ReviewLibrarySnapshot(libraryID: libID, documents: [v3], capturedAt: t0.addingTimeInterval(20))
+        )
+        let reopenOutcome = try await store.applyReviewRequest(
+            documentID: v3.id,
+            expectedRevision: "g-3",
+            at: t0.addingTimeInterval(21),
+            metadata: ReviewSubmissionMetadata(title: "Guide v3", agent: "Codex"),
+            isAutomatic: true
+        )
+        guard case .requested(let v3State) = reopenOutcome else {
+            return XCTFail("Expected .requested for new agent revision, got \(reopenOutcome)")
+        }
+        XCTAssertEqual(v3State.status, .unread)
+        XCTAssertTrue(v3State.isPendingInInbox)
+        XCTAssertFalse(v3State.isModifiedSinceSubmission)
+        XCTAssertTrue(v3State.isAutomaticSubmission)
+        XCTAssertEqual(v3State.submissionMetadata?.title, "Guide v3")
+    }
+
+    func testDeletionRecreationAndReplacementNeverLeakSubmissionMetadata() async throws {
+        let storageDir = try makeTempDirectory(prefix: "ReviewNoMetadataLeak")
+        defer { try? FileManager.default.removeItem(at: storageDir) }
+
+        let store = try ReviewInboxStore(storageDirectoryURL: storageDir)
+        let libID = UUID()
+        let t0 = Date(timeIntervalSince1970: 1_760_004_000)
+
+        let idOriginal = FilesystemIdentity(systemNumber: 7, fileNumber: 700)
+        let idReplacement = FilesystemIdentity(systemNumber: 7, fileNumber: 701)
+
+        let docA = makeDoc(libraryID: libID, path: "A.md", revision: "a-1", identity: idOriginal)
+        let docB = makeDoc(libraryID: libID, path: "B.md", revision: "b-1")
+        _ = try await store.reconcile(
+            ReviewLibrarySnapshot(libraryID: libID, documents: [docA, docB], capturedAt: t0)
+        )
+
+        let sensitiveMeta = ReviewSubmissionMetadata(
+            title: "Secret Submission",
+            message: "Confidential context",
+            agent: "Codex",
+            session: ReviewSessionReference(provider: "codex", id: "12345678-1234-1234-1234-123456789abc")
+        )
+        _ = try await store.applyReviewRequest(
+            documentID: docA.id,
+            expectedRevision: "a-1",
+            at: t0.addingTimeInterval(1),
+            metadata: sensitiveMeta,
+            isAutomatic: false
+        )
+        _ = try await store.applyReviewRequest(
+            documentID: docB.id,
+            expectedRevision: "b-1",
+            at: t0.addingTimeInterval(2),
+            metadata: sensitiveMeta,
+            isAutomatic: true
+        )
+
+        // 1. Delete B, then recreate unrelated file at B.md -> ZERO metadata or submission leaks!
+        _ = try await store.reconcile(
+            ReviewLibrarySnapshot(libraryID: libID, documents: [docA], capturedAt: t0.addingTimeInterval(5))
+        )
+        let deletedB = try await XCTUnwrapAsync(store.documentState(for: docB.id))
+        XCTAssertEqual(deletedB.presence, .deleted)
+        XCTAssertNil(deletedB.submissionMetadata)
+        XCTAssertFalse(deletedB.isAutomaticSubmission)
+        XCTAssertFalse(deletedB.isModifiedSinceSubmission)
+
+        let recreatedB = makeDoc(libraryID: libID, path: "B.md", revision: "b-new")
+        _ = try await store.reconcile(
+            ReviewLibrarySnapshot(libraryID: libID, documents: [docA, recreatedB], capturedAt: t0.addingTimeInterval(10))
+        )
+        let recreatedBState = try await XCTUnwrapAsync(store.documentState(for: recreatedB.id))
+        XCTAssertEqual(recreatedBState.status, .baseline)
+        XCTAssertFalse(recreatedBState.isPendingInInbox)
+        XCTAssertNil(recreatedBState.submissionMetadata)
+        XCTAssertNil(recreatedBState.lastReviewRequestedRevision)
+        XCTAssertFalse(recreatedBState.isAutomaticSubmission)
+        XCTAssertFalse(recreatedBState.isModifiedSinceSubmission)
+
+        // 2. Move A -> Archive/A.md and place unrelated file at A.md -> Archive/A.md keeps metadata,
+        //    new A.md starts clean with ZERO leaked metadata!
+        let movedA = makeDoc(libraryID: libID, path: "Archive/A.md", revision: "a-1", identity: idOriginal)
+        let unrelatedA = makeDoc(libraryID: libID, path: "A.md", revision: "a-unrelated", identity: idReplacement)
+        _ = try await store.reconcile(
+            ReviewLibrarySnapshot(
+                libraryID: libID,
+                documents: [movedA, unrelatedA, recreatedB],
+                capturedAt: t0.addingTimeInterval(15)
+            )
+        )
+
+        let movedAState = try await XCTUnwrapAsync(store.documentState(for: movedA.id))
+        XCTAssertEqual(movedAState.status, .unread)
+        XCTAssertEqual(movedAState.submissionMetadata, sensitiveMeta)
+        XCTAssertTrue(movedAState.isCurrentRevisionReviewRequested)
+
+        let unrelatedAState = try await XCTUnwrapAsync(store.documentState(for: unrelatedA.id))
+        XCTAssertEqual(unrelatedAState.status, .baseline)
+        XCTAssertFalse(unrelatedAState.isPendingInInbox)
+        XCTAssertNil(unrelatedAState.submissionMetadata)
+        XCTAssertNil(unrelatedAState.lastReviewRequestedRevision)
+        XCTAssertFalse(unrelatedAState.isModifiedSinceSubmission)
+    }
+
+    func testUpgradeMigrationFromLegacyStatePreservesExplicitRequestsAndDropsFilesystemBacklog() async throws {
+        let storageDir = try makeTempDirectory(prefix: "ReviewLegacyMigration")
+        defer { try? FileManager.default.removeItem(at: storageDir) }
+
+        let libID = UUID()
+        let t0: TimeInterval = 1_760_005_000
+        let snapshotFileName = "legacy-read-snap.utf8"
+        let snapshotsDir = storageDir.appendingPathComponent("snapshots", isDirectory: true)
+        try FileManager.default.createDirectory(at: snapshotsDir, withIntermediateDirectories: true)
+        try Data("# Legacy Read Text\n".utf8).write(
+            to: snapshotsDir.appendingPathComponent(snapshotFileName),
+            options: .atomic
+        )
+
+        // Construct a legacy pre-PR-#9 `state.json` containing:
+        // 1. Generic filesystem backlog doc (`hasPostBaselineActivity: true`, no explicit request, has read snapshot)
+        // 2. Pending explicit `request_review` doc
+        // 3. Reviewed explicit `request_review` doc later modified externally
+        // 4. Recreated doc carrying a stale pre-deletion `lastReviewRequestedRevision`
+        let legacyJSON = """
+        {
+          "history": [],
+          "libraries": {
+            "\(libID.uuidString)": {
+              "baselineEstablishedAt": \(t0),
+              "connectionState": { "connected": {} },
+              "documents": {
+                "backlog.md": {
+                  "baselineRevision": "b-1",
+                  "currentRevision": "b-2",
+                  "fileSize": 100,
+                  "firstSeenAt": \(t0),
+                  "format": "markdown",
+                  "hasPostBaselineActivity": true,
+                  "id": { "libraryID": "\(libID.uuidString)", "relativePath": "backlog.md" },
+                  "inboxReason": "changed",
+                  "lastChangedAt": \(t0 + 10),
+                  "lastReadAt": \(t0 + 5),
+                  "lastReadGeneration": 0,
+                  "lastReadRevision": "b-1",
+                  "lastSeenAt": \(t0 + 10),
+                  "origin": "baseline",
+                  "presence": "present",
+                  "previousRevision": "b-1",
+                  "retainedSource": {
+                    "byteCount": 19,
+                    "capturedAt": \(t0 + 5),
+                    "fileName": "\(snapshotFileName)",
+                    "revision": "b-1"
+                  },
+                  "revisionGeneration": 1,
+                  "title": "Backlog"
+                },
+                "explicit-pending.md": {
+                  "baselineRevision": "ep-1",
+                  "currentRevision": "ep-1",
+                  "fileSize": 80,
+                  "firstSeenAt": \(t0),
+                  "format": "markdown",
+                  "hasPostBaselineActivity": true,
+                  "id": { "libraryID": "\(libID.uuidString)", "relativePath": "explicit-pending.md" },
+                  "inboxReason": "reviewRequested",
+                  "lastChangedAt": \(t0 + 12),
+                  "lastReviewRequestedAt": \(t0 + 12),
+                  "lastReviewRequestedGeneration": 0,
+                  "lastReviewRequestedRevision": "ep-1",
+                  "lastSeenAt": \(t0 + 12),
+                  "origin": "baseline",
+                  "presence": "present",
+                  "revisionGeneration": 0,
+                  "title": "Explicit Pending"
+                },
+                "explicit-reviewed-edited.md": {
+                  "baselineRevision": "er-1",
+                  "currentRevision": "er-2",
+                  "fileSize": 90,
+                  "firstSeenAt": \(t0),
+                  "format": "markdown",
+                  "hasPostBaselineActivity": true,
+                  "id": { "libraryID": "\(libID.uuidString)", "relativePath": "explicit-reviewed-edited.md" },
+                  "inboxReason": "changed",
+                  "lastChangedAt": \(t0 + 30),
+                  "lastReviewRequestedAt": \(t0 + 15),
+                  "lastReviewRequestedGeneration": 0,
+                  "lastReviewRequestedRevision": "er-1",
+                  "lastReviewedAt": \(t0 + 20),
+                  "lastReviewedGeneration": 0,
+                  "lastReviewedRevision": "er-1",
+                  "lastSeenAt": \(t0 + 30),
+                  "origin": "baseline",
+                  "presence": "present",
+                  "previousRevision": "er-1",
+                  "revisionGeneration": 1,
+                  "title": "Explicit Reviewed Edited"
+                },
+                "recreated-stale.md": {
+                  "currentRevision": "rs-2",
+                  "fileSize": 50,
+                  "firstSeenAt": \(t0),
+                  "format": "markdown",
+                  "hasPostBaselineActivity": true,
+                  "id": { "libraryID": "\(libID.uuidString)", "relativePath": "recreated-stale.md" },
+                  "inboxReason": "recreated",
+                  "lastChangedAt": \(t0 + 40),
+                  "lastReviewRequestedAt": \(t0 + 10),
+                  "lastReviewRequestedGeneration": 0,
+                  "lastReviewRequestedRevision": "rs-1",
+                  "lastSeenAt": \(t0 + 40),
+                  "origin": "addedAfterBaseline",
+                  "presence": "present",
+                  "previousRevision": "rs-1",
+                  "revisionGeneration": 1,
+                  "title": "Recreated Stale"
+                }
+              },
+              "isBaselined": true,
+              "lastReconciledAt": \(t0 + 40),
+              "libraryID": "\(libID.uuidString)"
+            }
+          },
+          "schemaVersion": 1
+        }
+        """
+        try Data(legacyJSON.utf8).write(
+            to: storageDir.appendingPathComponent("state.json"),
+            options: .atomic
+        )
+
+        let store = try ReviewInboxStore(storageDirectoryURL: storageDir)
+
+        // 1. Legacy generic filesystem backlog stops counting, while reader history & retained snapshot survive!
+        let backlogID = DocumentID(libraryID: libID, relativePath: "backlog.md")
+        let backlogState = try await XCTUnwrapAsync(store.documentState(for: backlogID))
+        XCTAssertEqual(backlogState.status, .baseline)
+        XCTAssertFalse(backlogState.isPendingInInbox)
+        XCTAssertNil(backlogState.inboxReason)
+        XCTAssertEqual(backlogState.lastReadRevision, "b-1")
+        XCTAssertTrue(backlogState.canDiffSinceLastRead)
+        let backlogSnapshot = await store.retainedLastReadSource(for: backlogID)
+        XCTAssertEqual(backlogSnapshot?.text, "# Legacy Read Text\n")
+
+        // 2. Existing pending explicit request is preserved!
+        let explicitPendingID = DocumentID(libraryID: libID, relativePath: "explicit-pending.md")
+        let explicitPendingState = try await XCTUnwrapAsync(store.documentState(for: explicitPendingID))
+        XCTAssertEqual(explicitPendingState.status, .unread)
+        XCTAssertTrue(explicitPendingState.isPendingInInbox)
+        XCTAssertTrue(explicitPendingState.isCurrentRevisionReviewRequested)
+        XCTAssertFalse(explicitPendingState.isAutomaticSubmission)
+        XCTAssertFalse(explicitPendingState.isModifiedSinceSubmission)
+
+        // 3. Previously reviewed explicit request that had an external edit stays reviewed (not reopened)!
+        let reviewedEditedID = DocumentID(libraryID: libID, relativePath: "explicit-reviewed-edited.md")
+        let reviewedEditedState = try await XCTUnwrapAsync(store.documentState(for: reviewedEditedID))
+        XCTAssertEqual(reviewedEditedState.status, .reviewed)
+        XCTAssertFalse(reviewedEditedState.isPendingInInbox)
+        XCTAssertTrue(reviewedEditedState.isModifiedSinceSubmission)
+        XCTAssertFalse(reviewedEditedState.isCurrentRevisionReviewed)
+
+        // 4. Stale pre-deletion explicit request on a recreated file is dropped cleanly!
+        let recreatedStaleID = DocumentID(libraryID: libID, relativePath: "recreated-stale.md")
+        let recreatedStaleState = try await XCTUnwrapAsync(store.documentState(for: recreatedStaleID))
+        XCTAssertEqual(recreatedStaleState.status, .baseline)
+        XCTAssertFalse(recreatedStaleState.isPendingInInbox)
+        XCTAssertNil(recreatedStaleState.lastReviewRequestedRevision)
+
+        // Counts reflect ONLY the single preserved explicit pending request and the single reviewed submission.
+        let counts = await store.counts(in: libID)
+        XCTAssertEqual(counts.pending, 1)
+        XCTAssertEqual(counts.unread, 1)
+        XCTAssertEqual(counts.reviewed, 1)
+        XCTAssertEqual(counts.totalPresent, 4)
+    }
+
+    func testSubmissionMetadataAndModifiedStatePersistAcrossRestart() async throws {
+        let storageDir = try makeTempDirectory(prefix: "ReviewPersistMetadata")
+        defer { try? FileManager.default.removeItem(at: storageDir) }
+
+        let libID = UUID()
+        let t0 = Date(timeIntervalSince1970: 1_760_006_000)
+        let docV1 = makeDoc(libraryID: libID, path: "Architecture.md", revision: "arch-1")
+        let docV2 = makeDoc(libraryID: libID, path: "Architecture.md", revision: "arch-2")
+        let metadata = ReviewSubmissionMetadata(
+            title: "Architecture Update",
+            message: "Refined caching layer.",
+            agent: "Codex",
+            session: ReviewSessionReference(provider: "codex", id: "99999999-8888-7777-6666-555555555555")
+        )
+
+        do {
+            let store = try ReviewInboxStore(storageDirectoryURL: storageDir)
+            _ = try await store.reconcile(ReviewLibrarySnapshot(libraryID: libID, documents: [docV1], capturedAt: t0))
+            _ = try await store.applyReviewRequest(
+                documentID: docV1.id,
+                expectedRevision: "arch-1",
+                at: t0.addingTimeInterval(1),
+                metadata: metadata,
+                isAutomatic: true
+            )
+            _ = try await store.reconcile(
+                ReviewLibrarySnapshot(libraryID: libID, documents: [docV2], capturedAt: t0.addingTimeInterval(5))
+            )
+        }
+
+        let reloaded = try ReviewInboxStore(storageDirectoryURL: storageDir)
+        let state = try await XCTUnwrapAsync(reloaded.documentState(for: docV2.id))
+        XCTAssertEqual(state.status, .unread)
+        XCTAssertTrue(state.isPendingInInbox)
+        XCTAssertTrue(state.isAutomaticSubmission)
+        XCTAssertTrue(state.isModifiedSinceSubmission)
+        XCTAssertFalse(state.isCurrentRevisionReviewRequested)
+        XCTAssertEqual(state.submissionMetadata, metadata)
+        XCTAssertEqual(state.lastReviewRequestedRevision, "arch-1")
+    }
+
+    func testLegacyMigrationPreservesLaterReviewWithoutManufacturingSubmissionOrRewindingReceipt() async throws {
+        let storageDir = try makeTempDirectory(prefix: "ReviewLegacyLaterReview")
+        defer { try? FileManager.default.removeItem(at: storageDir) }
+
+        let libID = UUID()
+        let baseDate = Date(timeIntervalSince1970: 1_760_007_000)
+        // Legacy `ReviewPersistence` used default `JSONEncoder` date encoding (`timeIntervalSinceReferenceDate`).
+        let t0 = baseDate.timeIntervalSinceReferenceDate
+        let reviewedAt = baseDate.addingTimeInterval(30)
+
+        // Realistic 899e1aa state covering:
+        // 1. Explicit request at rev1 (gen 0), then personal edit and review of rev2 (gen 1)
+        // 2. Explicit request at r1 (gen 0), edit & review of r2 (gen 1), then personal edit to r3 (gen 2)
+        // 3. Explicit request at u1 (gen 0), then personal edit to u2 (gen 1) with no review
+        // 4. Reviewed g1 (gen 0), edited to g2 (gen 1), reverted to g1 (gen 2), explicitly requested at g1 (gen 2)
+        let legacyJSON = """
+        {
+          "history": [],
+          "libraries": {
+            "\(libID.uuidString)": {
+              "baselineEstablishedAt": \(t0),
+              "connectionState": { "connected": {} },
+              "documents": {
+                "requested-edited-reviewed.md": {
+                  "baselineRevision": "rev1",
+                  "currentRevision": "rev2",
+                  "fileSize": 120,
+                  "firstSeenAt": \(t0),
+                  "format": "markdown",
+                  "hasPostBaselineActivity": true,
+                  "id": { "libraryID": "\(libID.uuidString)", "relativePath": "requested-edited-reviewed.md" },
+                  "inboxReason": "changed",
+                  "lastChangedAt": \(t0 + 20),
+                  "lastReadAt": \(t0 + 25),
+                  "lastReadGeneration": 1,
+                  "lastReadRevision": "rev2",
+                  "lastReviewRequestedAt": \(t0 + 10),
+                  "lastReviewRequestedGeneration": 0,
+                  "lastReviewRequestedRevision": "rev1",
+                  "lastReviewedAt": \(t0 + 30),
+                  "lastReviewedGeneration": 1,
+                  "lastReviewedRevision": "rev2",
+                  "lastSeenAt": \(t0 + 20),
+                  "origin": "baseline",
+                  "presence": "present",
+                  "previousRevision": "rev1",
+                  "revisionGeneration": 1,
+                  "title": "Requested Edited Reviewed"
+                },
+                "requested-edited-reviewed-then-edited.md": {
+                  "baselineRevision": "r1",
+                  "currentRevision": "r3",
+                  "fileSize": 140,
+                  "firstSeenAt": \(t0),
+                  "format": "markdown",
+                  "hasPostBaselineActivity": true,
+                  "id": { "libraryID": "\(libID.uuidString)", "relativePath": "requested-edited-reviewed-then-edited.md" },
+                  "inboxReason": "changed",
+                  "lastChangedAt": \(t0 + 40),
+                  "lastReviewRequestedAt": \(t0 + 10),
+                  "lastReviewRequestedGeneration": 0,
+                  "lastReviewRequestedRevision": "r1",
+                  "lastReviewedAt": \(t0 + 30),
+                  "lastReviewedGeneration": 1,
+                  "lastReviewedRevision": "r2",
+                  "lastSeenAt": \(t0 + 40),
+                  "origin": "baseline",
+                  "presence": "present",
+                  "previousRevision": "r2",
+                  "revisionGeneration": 2,
+                  "title": "Requested Edited Reviewed Then Edited"
+                },
+                "requested-edited-unreviewed.md": {
+                  "baselineRevision": "u1",
+                  "currentRevision": "u2",
+                  "fileSize": 110,
+                  "firstSeenAt": \(t0),
+                  "format": "markdown",
+                  "hasPostBaselineActivity": true,
+                  "id": { "libraryID": "\(libID.uuidString)", "relativePath": "requested-edited-unreviewed.md" },
+                  "inboxReason": "changed",
+                  "lastChangedAt": \(t0 + 20),
+                  "lastReviewRequestedAt": \(t0 + 10),
+                  "lastReviewRequestedGeneration": 0,
+                  "lastReviewRequestedRevision": "u1",
+                  "lastSeenAt": \(t0 + 20),
+                  "origin": "baseline",
+                  "presence": "present",
+                  "previousRevision": "u1",
+                  "revisionGeneration": 1,
+                  "title": "Requested Edited Unreviewed"
+                },
+                "reviewed-reverted-rerequested.md": {
+                  "baselineRevision": "g1",
+                  "currentRevision": "g1",
+                  "fileSize": 95,
+                  "firstSeenAt": \(t0),
+                  "format": "markdown",
+                  "hasPostBaselineActivity": true,
+                  "id": { "libraryID": "\(libID.uuidString)", "relativePath": "reviewed-reverted-rerequested.md" },
+                  "inboxReason": "reviewRequested",
+                  "lastChangedAt": \(t0 + 50),
+                  "lastReviewRequestedAt": \(t0 + 50),
+                  "lastReviewRequestedGeneration": 2,
+                  "lastReviewRequestedRevision": "g1",
+                  "lastReviewedAt": \(t0 + 15),
+                  "lastReviewedGeneration": 0,
+                  "lastReviewedRevision": "g1",
+                  "lastSeenAt": \(t0 + 50),
+                  "origin": "baseline",
+                  "presence": "present",
+                  "previousRevision": "g2",
+                  "revisionGeneration": 2,
+                  "title": "Reviewed Reverted Rerequested"
+                }
+              },
+              "isBaselined": true,
+              "lastReconciledAt": \(t0 + 50),
+              "libraryID": "\(libID.uuidString)"
+            }
+          },
+          "schemaVersion": 1
+        }
+        """
+        try Data(legacyJSON.utf8).write(
+            to: storageDir.appendingPathComponent("state.json"),
+            options: .atomic
+        )
+
+        let doc1 = makeDoc(libraryID: libID, path: "requested-edited-reviewed.md", revision: "rev2")
+        let doc2 = makeDoc(libraryID: libID, path: "requested-edited-reviewed-then-edited.md", revision: "r3")
+        let doc3 = makeDoc(libraryID: libID, path: "requested-edited-unreviewed.md", revision: "u2")
+        let doc4 = makeDoc(libraryID: libID, path: "reviewed-reverted-rerequested.md", revision: "g1")
+
+        let store = try ReviewInboxStore(storageDirectoryURL: storageDir)
+
+        // 1. Doc 1 preserves the later gen-1 review without manufacturing an agent submission for personal rev2.
+        let doc1State = try await XCTUnwrapAsync(store.documentState(for: doc1.id))
+        XCTAssertEqual(doc1State.status, .reviewed)
+        XCTAssertFalse(doc1State.isPendingInInbox)
+        XCTAssertTrue(doc1State.isCurrentRevisionReviewed)
+        XCTAssertEqual(doc1State.lastReviewedRevision, "rev2")
+        XCTAssertEqual(doc1State.lastReviewedAt, reviewedAt)
+        XCTAssertFalse(doc1State.isCurrentRevisionReviewRequested)
+        XCTAssertTrue(doc1State.isModifiedSinceSubmission)
+        XCTAssertEqual(doc1State.lastReviewRequestedRevision, "rev1")
+
+        // Calling markReviewed on doc1 must NOT rewind the review receipt from rev2 back to rev1.
+        let historyBeforeMark = await store.history(forLibraryID: libID).count
+        let repeatedMark = try await store.markReviewed(
+            documentID: doc1.id,
+            expectedRevision: "rev2",
+            at: baseDate.addingTimeInterval(60)
+        )
+        guard case .applied(let doc1AfterMark) = repeatedMark else {
+            return XCTFail("Expected .applied, got \(repeatedMark)")
+        }
+        XCTAssertEqual(doc1AfterMark.status, .reviewed)
+        XCTAssertTrue(doc1AfterMark.isCurrentRevisionReviewed)
+        XCTAssertEqual(doc1AfterMark.lastReviewedRevision, "rev2")
+        XCTAssertEqual(doc1AfterMark.lastReviewedAt, reviewedAt)
+        XCTAssertFalse(doc1AfterMark.isCurrentRevisionReviewRequested)
+        let historyAfterMark = await store.history(forLibraryID: libID).count
+        XCTAssertEqual(historyAfterMark, historyBeforeMark)
+
+        // Requesting review on already-reviewed rev2 returns .alreadyReviewed without overwriting review state.
+        let doc1RequestAttempt = try await store.applyReviewRequest(
+            documentID: doc1.id,
+            expectedRevision: "rev2",
+            at: baseDate.addingTimeInterval(65)
+        )
+        guard case .alreadyReviewed(let doc1AfterReq) = doc1RequestAttempt else {
+            return XCTFail("Expected .alreadyReviewed for rev2, got \(doc1RequestAttempt)")
+        }
+        XCTAssertEqual(doc1AfterReq.status, .reviewed)
+        XCTAssertTrue(doc1AfterReq.isCurrentRevisionReviewed)
+        XCTAssertEqual(doc1AfterReq.lastReviewedRevision, "rev2")
+
+        // 2. Doc 2 keeps its gen-1 review receipt across a subsequent personal edit (r3) and refuses rollback to r1.
+        let doc2State = try await XCTUnwrapAsync(store.documentState(for: doc2.id))
+        XCTAssertEqual(doc2State.status, .reviewed)
+        XCTAssertFalse(doc2State.isPendingInInbox)
+        XCTAssertFalse(doc2State.isCurrentRevisionReviewed)
+        XCTAssertEqual(doc2State.lastReviewedRevision, "r2")
+        XCTAssertTrue(doc2State.isModifiedSinceSubmission)
+        XCTAssertEqual(doc2State.lastReviewRequestedRevision, "r1")
+
+        let doc2Mark = try await store.markReviewed(
+            documentID: doc2.id,
+            expectedRevision: "r3",
+            at: baseDate.addingTimeInterval(66)
+        )
+        XCTAssertEqual(doc2Mark.documentState?.lastReviewedRevision, "r2")
+        XCTAssertEqual(doc2Mark.documentState?.status, .reviewed)
+
+        // 3. Doc 3 keeps genuinely unreviewed explicit request pending.
+        let doc3State = try await XCTUnwrapAsync(store.documentState(for: doc3.id))
+        XCTAssertEqual(doc3State.status, .unread)
+        XCTAssertTrue(doc3State.isPendingInInbox)
+        XCTAssertFalse(doc3State.isCurrentRevisionReviewed)
+        XCTAssertTrue(doc3State.isModifiedSinceSubmission)
+        XCTAssertEqual(doc3State.lastReviewRequestedRevision, "u1")
+
+        // 4. Doc 4 preserves exact generation semantics: gen-0 review does not satisfy gen-2 request for g1.
+        let doc4State = try await XCTUnwrapAsync(store.documentState(for: doc4.id))
+        XCTAssertEqual(doc4State.status, .unread)
+        XCTAssertTrue(doc4State.isPendingInInbox)
+        XCTAssertTrue(doc4State.isCurrentRevisionReviewRequested)
+        XCTAssertFalse(doc4State.isCurrentRevisionReviewed)
+        XCTAssertEqual(doc4State.lastReviewedRevision, "g1")
+
+        let initialCounts = await store.counts(in: libID)
+        XCTAssertEqual(initialCounts.pending, 2)
+        XCTAssertEqual(initialCounts.unread, 2)
+        XCTAssertEqual(initialCounts.reviewed, 2)
+
+        // Persist migrated state via an unchanged reconcile, then reopen the store from disk.
+        _ = try await store.reconcile(
+            ReviewLibrarySnapshot(
+                libraryID: libID,
+                documents: [doc1, doc2, doc3, doc4],
+                capturedAt: baseDate.addingTimeInterval(70)
+            )
+        )
+
+        let reopenedStore = try ReviewInboxStore(storageDirectoryURL: storageDir)
+        let reopenedDoc1 = try await XCTUnwrapAsync(reopenedStore.documentState(for: doc1.id))
+        XCTAssertEqual(reopenedDoc1.status, .reviewed)
+        XCTAssertFalse(reopenedDoc1.isPendingInInbox)
+        XCTAssertTrue(reopenedDoc1.isCurrentRevisionReviewed)
+        XCTAssertEqual(reopenedDoc1.lastReviewedRevision, "rev2")
+        XCTAssertFalse(reopenedDoc1.isCurrentRevisionReviewRequested)
+        XCTAssertTrue(reopenedDoc1.isModifiedSinceSubmission)
+        XCTAssertEqual(reopenedDoc1.lastReviewRequestedRevision, "rev1")
+
+        let reopenedDoc3 = try await XCTUnwrapAsync(reopenedStore.documentState(for: doc3.id))
+        XCTAssertEqual(reopenedDoc3.status, .unread)
+        XCTAssertTrue(reopenedDoc3.isPendingInInbox)
+
+        let reopenedDoc4 = try await XCTUnwrapAsync(reopenedStore.documentState(for: doc4.id))
+        XCTAssertEqual(reopenedDoc4.status, .unread)
+        XCTAssertTrue(reopenedDoc4.isPendingInInbox)
+
+        // Reopening review on doc1 via markUnreviewed returns it to Needs Review (.readPendingReview)
+        // and survives another store reopen; submitting r3 on doc2 also surfaces r3 as unread.
+        let unreviewedDoc1 = try await reopenedStore.markUnreviewed(
+            documentID: doc1.id,
+            expectedRevision: "rev2",
+            at: baseDate.addingTimeInterval(75)
+        )
+        guard case .applied(let doc1ReopenedReview) = unreviewedDoc1 else {
+            return XCTFail("Expected .applied on markUnreviewed, got \(unreviewedDoc1)")
+        }
+        XCTAssertEqual(doc1ReopenedReview.status, .readPendingReview)
+        XCTAssertTrue(doc1ReopenedReview.isPendingInInbox)
+        XCTAssertFalse(doc1ReopenedReview.isCurrentRevisionReviewed)
+        XCTAssertNil(doc1ReopenedReview.lastReviewedRevision)
+        XCTAssertTrue(doc1ReopenedReview.isModifiedSinceSubmission)
+
+        let doc2NewSubmit = try await reopenedStore.applyReviewRequest(
+            documentID: doc2.id,
+            expectedRevision: "r3",
+            at: baseDate.addingTimeInterval(80)
+        )
+        guard case .requested(let doc2Submitted) = doc2NewSubmit else {
+            return XCTFail("Expected .requested for unreviewed r3, got \(doc2NewSubmit)")
+        }
+        XCTAssertEqual(doc2Submitted.status, .unread)
+        XCTAssertTrue(doc2Submitted.isPendingInInbox)
+        XCTAssertTrue(doc2Submitted.isCurrentRevisionReviewRequested)
+        XCTAssertFalse(doc2Submitted.isModifiedSinceSubmission)
+
+        let reopenedAfterActions = try ReviewInboxStore(storageDirectoryURL: storageDir)
+        let persistedDoc1 = try await XCTUnwrapAsync(reopenedAfterActions.documentState(for: doc1.id))
+        XCTAssertEqual(persistedDoc1.status, .readPendingReview)
+        XCTAssertTrue(persistedDoc1.isPendingInInbox)
+        XCTAssertNil(persistedDoc1.lastReviewedRevision)
+
+        let persistedDoc2 = try await XCTUnwrapAsync(reopenedAfterActions.documentState(for: doc2.id))
+        XCTAssertEqual(persistedDoc2.status, .unread)
+        XCTAssertTrue(persistedDoc2.isPendingInInbox)
+        XCTAssertTrue(persistedDoc2.isCurrentRevisionReviewRequested)
     }
 
     // MARK: - Async Unwrap Helper

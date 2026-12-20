@@ -17,6 +17,13 @@ public enum MCPToolName: String, CaseIterable, Codable, Equatable, Hashable, Sen
 public struct MCPInputLimits: Equatable, Sendable {
     public static let `default` = MCPInputLimits()
 
+    public static let defaultMaxMetaTitleBytes = 160
+    public static let defaultMaxMetaMessageBytes = 1000
+    public static let defaultMaxMetaAgentBytes = 80
+    public static let defaultMaxMetaSessionProviderBytes = 64
+    public static let defaultMaxMetaSessionIDBytes = 256
+    public static let defaultMaxMetaSessionURLBytes = 512
+
     public let maxMessageBytes: Int
     public let maxJSONDepth: Int
     public let maxPathBytes: Int
@@ -27,6 +34,12 @@ public struct MCPInputLimits: Equatable, Sendable {
     public let maxListOffset: Int
     public let maxSearchLimit: Int
     public let maxBacklinksLimit: Int
+    public let maxMetaTitleBytes: Int
+    public let maxMetaMessageBytes: Int
+    public let maxMetaAgentBytes: Int
+    public let maxMetaSessionProviderBytes: Int
+    public let maxMetaSessionIDBytes: Int
+    public let maxMetaSessionURLBytes: Int
 
     public init(
         maxMessageBytes: Int = 4 * 1024 * 1024,
@@ -38,7 +51,13 @@ public struct MCPInputLimits: Equatable, Sendable {
         maxListLimit: Int = 500,
         maxListOffset: Int = 100_000,
         maxSearchLimit: Int = 100,
-        maxBacklinksLimit: Int = 200
+        maxBacklinksLimit: Int = 200,
+        maxMetaTitleBytes: Int = MCPInputLimits.defaultMaxMetaTitleBytes,
+        maxMetaMessageBytes: Int = MCPInputLimits.defaultMaxMetaMessageBytes,
+        maxMetaAgentBytes: Int = MCPInputLimits.defaultMaxMetaAgentBytes,
+        maxMetaSessionProviderBytes: Int = MCPInputLimits.defaultMaxMetaSessionProviderBytes,
+        maxMetaSessionIDBytes: Int = MCPInputLimits.defaultMaxMetaSessionIDBytes,
+        maxMetaSessionURLBytes: Int = MCPInputLimits.defaultMaxMetaSessionURLBytes
     ) {
         self.maxMessageBytes = max(1024, maxMessageBytes)
         self.maxJSONDepth = max(4, maxJSONDepth)
@@ -50,6 +69,12 @@ public struct MCPInputLimits: Equatable, Sendable {
         self.maxListOffset = max(0, maxListOffset)
         self.maxSearchLimit = max(1, maxSearchLimit)
         self.maxBacklinksLimit = max(1, maxBacklinksLimit)
+        self.maxMetaTitleBytes = max(1, maxMetaTitleBytes)
+        self.maxMetaMessageBytes = max(1, maxMetaMessageBytes)
+        self.maxMetaAgentBytes = max(1, maxMetaAgentBytes)
+        self.maxMetaSessionProviderBytes = max(1, maxMetaSessionProviderBytes)
+        self.maxMetaSessionIDBytes = max(1, maxMetaSessionIDBytes)
+        self.maxMetaSessionURLBytes = max(1, maxMetaSessionURLBytes)
     }
 }
 
@@ -862,17 +887,20 @@ public struct MCPCreateDocumentRequest: Equatable, Sendable {
     public let content: String
     /// Defaults to `true`. Callers must explicitly pass `preview: false` to commit changes.
     public let preview: Bool
+    public let meta: ReviewSubmissionMetadata?
 
     public init(
         libraryID: UUID,
         path: String,
         content: String,
-        preview: Bool = true
+        preview: Bool = true,
+        meta: ReviewSubmissionMetadata? = nil
     ) {
         self.libraryID = libraryID
         self.path = path
         self.content = content
         self.preview = preview
+        self.meta = meta
     }
 }
 
@@ -884,6 +912,7 @@ public struct MCPUpdateSectionRequest: Equatable, Sendable {
     public let content: String
     /// Defaults to `true`. Callers must explicitly pass `preview: false` to commit changes.
     public let preview: Bool
+    public let meta: ReviewSubmissionMetadata?
 
     public init(
         libraryID: UUID,
@@ -891,7 +920,8 @@ public struct MCPUpdateSectionRequest: Equatable, Sendable {
         expectedRevision: String,
         sectionID: String,
         content: String,
-        preview: Bool = true
+        preview: Bool = true,
+        meta: ReviewSubmissionMetadata? = nil
     ) {
         self.libraryID = libraryID
         self.path = path
@@ -899,6 +929,7 @@ public struct MCPUpdateSectionRequest: Equatable, Sendable {
         self.sectionID = sectionID
         self.content = content
         self.preview = preview
+        self.meta = meta
     }
 }
 
@@ -909,19 +940,22 @@ public struct MCPReplaceReportRequest: Equatable, Sendable {
     public let content: String
     /// Defaults to `true`. Callers must explicitly pass `preview: false` to commit changes.
     public let preview: Bool
+    public let meta: ReviewSubmissionMetadata?
 
     public init(
         libraryID: UUID,
         path: String,
         expectedRevision: String,
         content: String,
-        preview: Bool = true
+        preview: Bool = true,
+        meta: ReviewSubmissionMetadata? = nil
     ) {
         self.libraryID = libraryID
         self.path = path
         self.expectedRevision = expectedRevision
         self.content = content
         self.preview = preview
+        self.meta = meta
     }
 }
 
@@ -935,6 +969,8 @@ public struct MCPWriteResponse: Equatable, Sendable {
     public let resultingRevision: String
     public let diff: String
     public let byteCount: Int
+    public let reviewQueued: Bool?
+    public let reviewWarning: String?
 
     public init(
         libraryID: UUID,
@@ -945,7 +981,9 @@ public struct MCPWriteResponse: Equatable, Sendable {
         previousRevision: String?,
         resultingRevision: String,
         diff: String,
-        byteCount: Int
+        byteCount: Int,
+        reviewQueued: Bool? = nil,
+        reviewWarning: String? = nil
     ) {
         self.libraryID = libraryID
         self.path = path
@@ -956,6 +994,8 @@ public struct MCPWriteResponse: Equatable, Sendable {
         self.resultingRevision = resultingRevision
         self.diff = diff
         self.byteCount = byteCount
+        self.reviewQueued = reviewQueued
+        self.reviewWarning = reviewWarning
     }
 }
 
@@ -970,6 +1010,8 @@ extension MCPWriteResponse: Codable {
         case resultingRevision = "resulting_revision"
         case diff
         case byteCount = "byte_count"
+        case reviewQueued = "review_queued"
+        case reviewWarning = "review_warning"
     }
 
     public init(from decoder: Decoder) throws {
@@ -983,6 +1025,8 @@ extension MCPWriteResponse: Codable {
         self.resultingRevision = try container.decode(String.self, forKey: .resultingRevision)
         self.diff = try container.decode(String.self, forKey: .diff)
         self.byteCount = try container.decode(Int.self, forKey: .byteCount)
+        self.reviewQueued = try container.decodeIfPresent(Bool.self, forKey: .reviewQueued)
+        self.reviewWarning = try container.decodeIfPresent(String.self, forKey: .reviewWarning)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -996,6 +1040,8 @@ extension MCPWriteResponse: Codable {
         try container.encode(resultingRevision, forKey: .resultingRevision)
         try container.encode(diff, forKey: .diff)
         try container.encode(byteCount, forKey: .byteCount)
+        try container.encodeIfPresent(reviewQueued, forKey: .reviewQueued)
+        try container.encodeIfPresent(reviewWarning, forKey: .reviewWarning)
     }
 }
 
@@ -1005,11 +1051,18 @@ public struct MCPRequestReviewRequest: Equatable, Sendable {
     public let libraryID: UUID
     public let path: String
     public let expectedRevision: String
+    public let meta: ReviewSubmissionMetadata?
 
-    public init(libraryID: UUID, path: String, expectedRevision: String) {
+    public init(
+        libraryID: UUID,
+        path: String,
+        expectedRevision: String,
+        meta: ReviewSubmissionMetadata? = nil
+    ) {
         self.libraryID = libraryID
         self.path = path
         self.expectedRevision = expectedRevision
+        self.meta = meta
     }
 }
 
@@ -1368,6 +1421,128 @@ public enum MCPArgumentValidator {
             )
         }
         return intValue
+    }
+
+    private static let allowedReviewMetadataKeys: Set<String> = [
+        "title",
+        "message",
+        "agent",
+        "session"
+    ]
+
+    private static let allowedReviewSessionKeys: Set<String> = [
+        "provider",
+        "id",
+        "url"
+    ]
+
+    /// Validates an optional top-level tool argument `meta` object (`title`, `message`, `agent`,
+    /// and nested `session` with `provider`, `id`, `url`). Enforces strict key allowlists, field
+    /// types, NUL-byte rejection, and UTF-8 byte limits, then delegates normalization/sanitization
+    /// to `ReviewSubmissionMetadata` and `ReviewSessionReference`. Never opens URLs or echoes values.
+    public static func optionalReviewMetadata(
+        _ key: String,
+        in arguments: [String: MCPJSONValue],
+        limits: MCPInputLimits = .default
+    ) throws -> ReviewSubmissionMetadata? {
+        guard let raw = arguments[key], raw != .null else {
+            return nil
+        }
+        guard case .object(let metaObject) = raw else {
+            throw MCPArgumentValidationError("Argument '\(key)' must be an object.")
+        }
+
+        let unknownMetaKeys = metaObject.keys.filter { !allowedReviewMetadataKeys.contains($0) }.sorted()
+        if let firstUnknown = unknownMetaKeys.first {
+            throw MCPArgumentValidationError("Unknown argument: '\(key).\(firstUnknown)'.")
+        }
+
+        let title = try optionalMetadataString(
+            "title",
+            qualifiedKey: "\(key).title",
+            in: metaObject,
+            maxBytes: limits.maxMetaTitleBytes
+        )
+        let message = try optionalMetadataString(
+            "message",
+            qualifiedKey: "\(key).message",
+            in: metaObject,
+            maxBytes: limits.maxMetaMessageBytes
+        )
+        let agent = try optionalMetadataString(
+            "agent",
+            qualifiedKey: "\(key).agent",
+            in: metaObject,
+            maxBytes: limits.maxMetaAgentBytes
+        )
+
+        let session: ReviewSessionReference?
+        if let rawSession = metaObject["session"], rawSession != .null {
+            guard case .object(let sessionObject) = rawSession else {
+                throw MCPArgumentValidationError("Argument '\(key).session' must be an object.")
+            }
+
+            let unknownSessionKeys = sessionObject.keys.filter { !allowedReviewSessionKeys.contains($0) }.sorted()
+            if let firstUnknown = unknownSessionKeys.first {
+                throw MCPArgumentValidationError("Unknown argument: '\(key).session.\(firstUnknown)'.")
+            }
+
+            let provider = try optionalMetadataString(
+                "provider",
+                qualifiedKey: "\(key).session.provider",
+                in: sessionObject,
+                maxBytes: limits.maxMetaSessionProviderBytes
+            )
+            let id = try optionalMetadataString(
+                "id",
+                qualifiedKey: "\(key).session.id",
+                in: sessionObject,
+                maxBytes: limits.maxMetaSessionIDBytes
+            )
+            let url = try optionalMetadataString(
+                "url",
+                qualifiedKey: "\(key).session.url",
+                in: sessionObject,
+                maxBytes: limits.maxMetaSessionURLBytes
+            )
+
+            let candidate = ReviewSessionReference(provider: provider, id: id, url: url)
+            session = candidate.isEmpty ? nil : candidate
+        } else {
+            session = nil
+        }
+
+        let metadata = ReviewSubmissionMetadata(
+            title: title,
+            message: message,
+            agent: agent,
+            session: session
+        )
+        return metadata.isEmpty ? nil : metadata
+    }
+
+    private static func optionalMetadataString(
+        _ key: String,
+        qualifiedKey: String,
+        in object: [String: MCPJSONValue],
+        maxBytes: Int
+    ) throws -> String? {
+        guard let raw = object[key], raw != .null else {
+            return nil
+        }
+        guard case .string(let value) = raw else {
+            throw MCPArgumentValidationError("Argument '\(qualifiedKey)' must be a string.")
+        }
+        if value.utf8.contains(0) {
+            throw MCPArgumentValidationError("Argument '\(qualifiedKey)' must not contain NUL bytes.")
+        }
+        if value.utf8.count > maxBytes {
+            throw MCPArgumentValidationError(
+                "Argument '\(qualifiedKey)' exceeds maximum size of \(maxBytes) UTF-8 bytes.",
+                code: .payloadTooLarge
+            )
+        }
+        return value
     }
 
     private static func validateRelativePath(

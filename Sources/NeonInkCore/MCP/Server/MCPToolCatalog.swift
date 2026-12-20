@@ -210,7 +210,7 @@ public enum MCPToolCatalog {
     private static func createDocumentTool(limits: MCPInputLimits) -> MCP.Tool {
         MCP.Tool(
             name: MCPToolName.createDocument.rawValue,
-            description: "Create a new Markdown or HTML document in a read/write shared library. Defaults to preview: true; pass preview: false to commit atomically.",
+            description: "Create a new Markdown or HTML document in a read/write shared library. Defaults to preview: true. Pass preview: false to commit atomically and add the new revision to Inbox. Include optional meta for review context and populate meta.session using known session info only. Omit if unknown and never invent session IDs or URLs.",
             inputSchema: objectSchema(
                 properties: [
                     "library_id": uuidSchema("Identifier of a read/write shared library."),
@@ -222,7 +222,8 @@ public enum MCPToolCatalog {
                         "Full UTF-8 content for the new document.",
                         maxBytes: limits.maxContentBytes
                     ),
-                    "preview": previewSchema()
+                    "preview": previewSchema(),
+                    "meta": reviewMetadataSchema(limits: limits)
                 ],
                 required: ["library_id", "path", "content"]
             ),
@@ -238,7 +239,7 @@ public enum MCPToolCatalog {
     private static func updateSectionTool(limits: MCPInputLimits) -> MCP.Tool {
         MCP.Tool(
             name: MCPToolName.updateSection.rawValue,
-            description: "Replace one Markdown section (including its heading) using expected_revision and section_id. Defaults to preview: true; pass preview: false to commit atomically.",
+            description: "Replace one Markdown section (including its heading) using expected_revision and section_id. Defaults to preview: true. Pass preview: false to commit atomically. Committed edits that change bytes add the resulting revision to Inbox. Include optional meta for review context and populate meta.session using known session info only. Omit if unknown and never invent session IDs or URLs.",
             inputSchema: objectSchema(
                 properties: [
                     "library_id": uuidSchema("Identifier of a read/write shared library."),
@@ -258,7 +259,8 @@ public enum MCPToolCatalog {
                         "Replacement Markdown for the section, including its heading line.",
                         maxBytes: limits.maxContentBytes
                     ),
-                    "preview": previewSchema()
+                    "preview": previewSchema(),
+                    "meta": reviewMetadataSchema(limits: limits)
                 ],
                 required: ["library_id", "path", "expected_revision", "section_id", "content"]
             ),
@@ -274,7 +276,7 @@ public enum MCPToolCatalog {
     private static func replaceReportTool(limits: MCPInputLimits) -> MCP.Tool {
         MCP.Tool(
             name: MCPToolName.replaceReport.rawValue,
-            description: "Atomically replace a complete standalone HTML report using expected_revision. Defaults to preview: true; pass preview: false to commit.",
+            description: "Replace a complete standalone HTML report atomically using expected_revision. Defaults to preview: true. Pass preview: false to commit. Committed replacements that change bytes add the resulting revision to Inbox. Include optional meta for review context and populate meta.session using known session info only. Omit if unknown and never invent session IDs or URLs.",
             inputSchema: objectSchema(
                 properties: [
                     "library_id": uuidSchema("Identifier of a read/write shared library."),
@@ -289,7 +291,8 @@ public enum MCPToolCatalog {
                         "Complete replacement HTML document content.",
                         maxBytes: limits.maxContentBytes
                     ),
-                    "preview": previewSchema()
+                    "preview": previewSchema(),
+                    "meta": reviewMetadataSchema(limits: limits)
                 ],
                 required: ["library_id", "path", "expected_revision", "content"]
             ),
@@ -305,7 +308,7 @@ public enum MCPToolCatalog {
     private static func requestReviewTool(limits: MCPInputLimits) -> MCP.Tool {
         MCP.Tool(
             name: MCPToolName.requestReview.rawValue,
-            description: "Submit a Markdown document or standalone HTML report in a read/write shared library to Neon Ink's durable review inbox after verifying expected_revision.",
+            description: "Submit a Markdown document or standalone HTML report in a read/write shared library to Inbox after verifying expected_revision, or enrich an already-queued revision with optional meta. Populate meta.session using known session info only. Omit if unknown and never invent session IDs or URLs.",
             inputSchema: objectSchema(
                 properties: [
                     "library_id": uuidSchema("Identifier of a read/write shared library."),
@@ -315,7 +318,8 @@ public enum MCPToolCatalog {
                     ),
                     "expected_revision": revisionSchema(
                         "Required lowercase 64-character SHA-256 revision of the bytes being submitted for review."
-                    )
+                    ),
+                    "meta": reviewMetadataSchema(limits: limits)
                 ],
                 required: ["library_id", "path", "expected_revision"]
             ),
@@ -332,17 +336,62 @@ public enum MCPToolCatalog {
 
     private static func objectSchema(
         properties: [String: MCP.Value],
-        required: [String]
+        required: [String],
+        description: String? = nil
     ) -> MCP.Value {
         var schema: [String: MCP.Value] = [
             "type": .string("object"),
             "properties": .object(properties),
             "additionalProperties": .bool(false)
         ]
+        if let description {
+            schema["description"] = .string(description)
+        }
         if !required.isEmpty {
             schema["required"] = .array(required.map { .string($0) })
         }
         return .object(schema)
+    }
+
+    private static func reviewMetadataSchema(limits: MCPInputLimits) -> MCP.Value {
+        let sessionSchema = objectSchema(
+            properties: [
+                "provider": stringSchema(
+                    "Optional session provider identifier (for example, 'codex' or 'claude-code').",
+                    maxBytes: limits.maxMetaSessionProviderBytes
+                ),
+                "id": stringSchema(
+                    "Optional true original session or thread identifier from your runtime; omit if unknown.",
+                    maxBytes: limits.maxMetaSessionIDBytes
+                ),
+                "url": stringSchema(
+                    "Optional true original session URL (Codex supports only codex://threads/<uuid>; other providers are copy-only). Omit if unknown and never invent a URL.",
+                    maxBytes: limits.maxMetaSessionURLBytes
+                )
+            ],
+            required: [],
+            description: "Optional reference to the true original agent session. Supply only when genuinely available from your runtime; omit if unknown and never invent session identifiers or URLs."
+        )
+
+        return objectSchema(
+            properties: [
+                "title": stringSchema(
+                    "Optional short title summarizing the change or review request.",
+                    maxBytes: limits.maxMetaTitleBytes
+                ),
+                "message": stringSchema(
+                    "Optional reviewer note explaining what changed or what needs attention.",
+                    maxBytes: limits.maxMetaMessageBytes
+                ),
+                "agent": stringSchema(
+                    "Optional agent name submitting the change or review request.",
+                    maxBytes: limits.maxMetaAgentBytes
+                ),
+                "session": sessionSchema
+            ],
+            required: [],
+            description: "Optional review submission metadata attached when a write commits or when requesting review. Supply a true original session reference in meta.session only when available from your runtime; omit if unknown and never invent session identifiers or URLs."
+        )
     }
 
     private static func uuidSchema(_ description: String) -> MCP.Value {

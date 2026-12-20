@@ -293,6 +293,9 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
 
     // MARK: - Writes (Preview by Default; Explicit preview: false to Commit)
 
+    private static let automaticReviewEnqueueFailureWarning =
+        "Document changes were saved at resulting_revision, but automatic review queueing failed. Call request_review with library_id, path, and expected_revision set to resulting_revision to submit this revision for review."
+
     public func createDocument(_ request: MCPCreateDocumentRequest) async throws -> MCPWriteResponse {
         try applyWrite(
             libraryID: request.libraryID,
@@ -300,7 +303,8 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
             expectedRevision: nil,
             content: request.content,
             sectionID: nil,
-            preview: request.preview
+            preview: request.preview,
+            metadata: request.meta
         )
     }
 
@@ -311,7 +315,8 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
             expectedRevision: request.expectedRevision,
             content: request.content,
             sectionID: request.sectionID,
-            preview: request.preview
+            preview: request.preview,
+            metadata: request.meta
         )
     }
 
@@ -322,7 +327,8 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
             expectedRevision: request.expectedRevision,
             content: request.content,
             sectionID: nil,
-            preview: request.preview
+            preview: request.preview,
+            metadata: request.meta
         )
     }
 
@@ -332,7 +338,8 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
         expectedRevision: String?,
         content: String,
         sectionID: String?,
-        preview: Bool
+        preview: Bool,
+        metadata: ReviewSubmissionMetadata?
     ) throws -> MCPWriteResponse {
         try execute(libraryIDForConflictCheck: libraryID, requireWriteForConflictCheck: true) {
             let library = try accessStore.authorize(libraryID: libraryID, write: true)
@@ -356,18 +363,85 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
                 }
             )
             // Re-verify write authorization before returning preview/commit diffs and revisions.
-            _ = try accessStore.authorize(libraryID: libraryID, write: true)
+            let verifiedLibrary = try accessStore.authorize(libraryID: libraryID, write: true)
+            guard verifiedLibrary.rootPath == library.rootPath else {
+                throw MCPAccessError.accessDenied
+            }
+
+            let didCreateOrChangeBytes = result.applied
+                && !result.preview
+                && (result.operation == .create
+                    || (result.diff.hasChanges && result.previousRevision != result.revision))
+
+            guard didCreateOrChangeBytes else {
+                let reviewQueued: Bool? = (result.applied && !result.preview) ? false : nil
+                return MCPWriteResponse(
+                    libraryID: result.libraryID,
+                    path: result.path,
+                    format: result.format,
+                    applied: result.applied,
+                    preview: result.preview,
+                    previousRevision: result.previousRevision,
+                    resultingRevision: result.revision,
+                    diff: result.diff.unifiedDiff,
+                    byteCount: result.byteCount,
+                    reviewQueued: reviewQueued,
+                    reviewWarning: nil
+                )
+            }
+
+            var responsePath = result.path
+            var reviewQueued = false
+            var reviewWarning: String?
+
+            do {
+                try lifetime?.check()
+                let canonicalPath = try MCPReadService.canonicalPath(
+                    library: verifiedLibrary,
+                    path: result.path
+                )
+                responsePath = canonicalPath
+
+                let normalizedMetadata = metadata.flatMap { $0.isEmpty ? nil : $0 }
+                _ = try reviewQueue.submit(
+                    library: verifiedLibrary,
+                    path: canonicalPath,
+                    revision: result.revision,
+                    requestedAt: Date(),
+                    metadata: normalizedMetadata,
+                    isAutomatic: true
+                ) {
+                    try lifetime?.check()
+                    let active = try accessStore.authorize(libraryID: libraryID, write: true)
+                    guard active.rootPath == verifiedLibrary.rootPath,
+                          active.exclusions == verifiedLibrary.exclusions else {
+                        throw MCPAccessError.accessDenied
+                    }
+                }
+                reviewQueued = true
+            } catch let cancellation as CancellationError {
+                throw cancellation
+            } catch let accessError as MCPAccessError {
+                throw accessError
+            } catch {
+                // Durable file commit already succeeded; do not falsely report the write as failed.
+                // Provide sanitized, actionable recovery guidance via request_review.
+                reviewQueued = false
+                reviewWarning = Self.automaticReviewEnqueueFailureWarning
+            }
 
             return MCPWriteResponse(
                 libraryID: result.libraryID,
-                path: result.path,
+                path: responsePath,
                 format: result.format,
                 applied: result.applied,
                 preview: result.preview,
                 previousRevision: result.previousRevision,
                 resultingRevision: result.revision,
                 diff: result.diff.unifiedDiff,
-                byteCount: result.byteCount
+                byteCount: result.byteCount,
+                reviewQueued: reviewQueued,
+                reviewWarning: reviewWarning
             )
         }
     }
@@ -411,11 +485,14 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
                 )
             }
 
+            let normalizedMetadata = request.meta.flatMap { $0.isEmpty ? nil : $0 }
             let created = try reviewQueue.submit(
                 library: verifiedLibrary,
                 path: canonicalPath,
                 revision: currentRevision,
-                requestedAt: Date()
+                requestedAt: Date(),
+                metadata: normalizedMetadata,
+                isAutomatic: false
             ) {
                 try lifetime?.check()
                 let active = try accessStore.authorize(libraryID: request.libraryID, write: true)

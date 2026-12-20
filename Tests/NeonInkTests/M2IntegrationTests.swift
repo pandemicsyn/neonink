@@ -144,8 +144,9 @@ final class M2IntegrationTests: XCTestCase {
 
         Keep backups ready before switching traffic and validate checksums.
         """
+        let newReportV1 = "<html><body><h1>New Report</h1></body></html>"
         _ = try writeUTF8(planV2, to: "plans/migration.md", in: libraryRoot)
-        _ = try writeUTF8("<html><body><h1>New Report</h1></body></html>", to: "reports/new-report.html", in: libraryRoot)
+        _ = try writeUTF8(newReportV1, to: "reports/new-report.html", in: libraryRoot)
         try FileManager.default.moveItem(
             at: libraryRoot.appendingPathComponent("reports/bench.html"),
             to: libraryRoot.appendingPathComponent("reports/bench-v1.html")
@@ -164,10 +165,12 @@ final class M2IntegrationTests: XCTestCase {
             baseline: reloadedAppState.libraryBaselines[library.id]
         ).get()
         XCTAssertFalse(coldStartOutcome.isBaseline)
+        let newReportID = DocumentID(libraryID: library.id, relativePath: "reports/new-report.html")
+        let renamedReportID = DocumentID(libraryID: library.id, relativePath: "reports/bench-v1.html")
         let reconciliation = try XCTUnwrap(coldStartOutcome.reconciliation)
         XCTAssertEqual(reconciliation.modified, [planID])
-        XCTAssertEqual(reconciliation.added, [DocumentID(libraryID: library.id, relativePath: "reports/new-report.html")])
-        XCTAssertEqual(reconciliation.renamed[reportID], DocumentID(libraryID: library.id, relativePath: "reports/bench-v1.html"))
+        XCTAssertEqual(reconciliation.added, [newReportID])
+        XCTAssertEqual(reconciliation.renamed[reportID], renamedReportID)
 
         let coldReviewSnapshot = ReviewSnapshotAdapter.makeReviewLibrarySnapshot(
             from: coldStartOutcome.snapshot,
@@ -176,16 +179,79 @@ final class M2IntegrationTests: XCTestCase {
         )
         _ = try await reviewStore2.reconcile(coldReviewSnapshot)
 
-        // Presentation adapter surfaces planV2 (unread + diff available) and new-report.html (unread).
+        let planV2Rev = try XCTUnwrap(coldStartOutcome.snapshot.documents[planID]?.revision)
+        let newReportV1Rev = try XCTUnwrap(coldStartOutcome.snapshot.documents[newReportID]?.revision)
+
+        // Ordinary offline filesystem changes must stay out of Inbox while still updating latest,
+        // retained, changed-since-read, and rename state.
+        let passiveColdDocs = await reviewStore2.documents(in: nil, filter: .allPresent)
+        let passiveColdRows = ReviewInboxPresentationAdapter.makeRowItems(
+            from: passiveColdDocs,
+            libraryNamesByID: [library.id: library.displayName]
+        )
+        XCTAssertTrue(passiveColdRows.isEmpty, "Offline filesystem changes must never create or open Inbox items.")
+        let passiveColdCounts = await reviewStore2.counts(in: library.id)
+        XCTAssertEqual(passiveColdCounts.pending, 0)
+        let passivePendingDocs = await reviewStore2.documents(in: library.id, filter: .pending)
+        XCTAssertTrue(passivePendingDocs.isEmpty)
+
+        let passivePlanStateRaw = await reviewStore2.documentState(for: planID)
+        let passivePlanState = try XCTUnwrap(passivePlanStateRaw)
+        XCTAssertEqual(passivePlanState.currentRevision, planV2Rev)
+        XCTAssertEqual(passivePlanState.previousRevision, planV1Rev)
+        XCTAssertFalse(passivePlanState.isCurrentRevisionRead)
+        XCTAssertTrue(passivePlanState.hasChangesSinceLastRead)
+        XCTAssertTrue(passivePlanState.canDiffSinceLastRead)
+        XCTAssertFalse(passivePlanState.isPendingInInbox)
+
+        let passiveNewReportStateRaw = await reviewStore2.documentState(for: newReportID)
+        let passiveNewReportState = try XCTUnwrap(passiveNewReportStateRaw)
+        XCTAssertEqual(passiveNewReportState.currentRevision, newReportV1Rev)
+        XCTAssertFalse(passiveNewReportState.isPendingInInbox)
+
+        let renamedReportStateRaw = await reviewStore2.documentState(for: renamedReportID)
+        let renamedReportState = try XCTUnwrap(renamedReportStateRaw)
+        XCTAssertEqual(renamedReportState.renamedFrom, reportID)
+        XCTAssertFalse(renamedReportState.isPendingInInbox)
+        let oldReportState = await reviewStore2.documentState(for: reportID)
+        XCTAssertNil(oldReportState)
+
+        // Intentionally submit planV2 and new-report.html for Inbox review; untouched renamed report stays out.
+        let planRequestOutcome = try await reviewStore2.applyReviewRequest(
+            documentID: planID,
+            expectedRevision: planV2Rev
+        )
+        guard case .requested(let planSubmittedState) = planRequestOutcome else {
+            return XCTFail("Expected explicit review request for planV2 to enter Inbox, got \(planRequestOutcome)")
+        }
+        XCTAssertTrue(planSubmittedState.isPendingInInbox)
+        XCTAssertFalse(planSubmittedState.isCurrentRevisionRead)
+        XCTAssertFalse(planSubmittedState.isCurrentRevisionReviewed)
+        XCTAssertFalse(planSubmittedState.isModifiedSinceSubmission)
+
+        let newReportRequestOutcome = try await reviewStore2.applyReviewRequest(
+            documentID: newReportID,
+            expectedRevision: newReportV1Rev
+        )
+        guard case .requested(let newReportSubmittedState) = newReportRequestOutcome else {
+            return XCTFail("Expected explicit review request for new-report.html to enter Inbox, got \(newReportRequestOutcome)")
+        }
+        XCTAssertTrue(newReportSubmittedState.isPendingInInbox)
+        XCTAssertFalse(newReportSubmittedState.isCurrentRevisionRead)
+        XCTAssertFalse(newReportSubmittedState.isModifiedSinceSubmission)
+
+        // Presentation adapter surfaces submitted planV2 (unread + diff available) and new-report.html (unread).
         let afterColdDocs = await reviewStore2.documents(in: nil, filter: .allPresent)
         let afterColdRows = ReviewInboxPresentationAdapter.makeRowItems(
             from: afterColdDocs,
             libraryNamesByID: [library.id: library.displayName]
         )
+        XCTAssertEqual(Set(afterColdRows.map(\.documentID)), [planID, newReportID])
         let planRowUnread = try XCTUnwrap(afterColdRows.first { $0.documentID == planID })
         XCTAssertTrue(planRowUnread.isUnread)
         XCTAssertTrue(planRowUnread.needsReview)
-        XCTAssertEqual(planRowUnread.changeKind, .modified)
+        XCTAssertTrue(planRowUnread.isReviewRequested)
+        XCTAssertFalse(planRowUnread.isModifiedSinceSubmission)
 
         // 4. Capture previous last-read source BEFORE advancing it via markRead, so diff remains viewable!
         let preAdvanceStateRaw = await reviewStore2.documentState(for: planID)
@@ -194,9 +260,10 @@ final class M2IntegrationTests: XCTestCase {
         let preAdvanceRetained = try XCTUnwrap(preAdvanceRetainedRaw)
         XCTAssertEqual(preAdvanceRetained.revision, planV1Rev)
         XCTAssertEqual(preAdvanceRetained.text, planV1)
+        XCTAssertFalse(preAdvanceRetained.matchesCurrentRevision)
+        XCTAssertTrue(preAdvanceState.hasChangesSinceLastRead)
         XCTAssertTrue(preAdvanceState.canDiffSinceLastRead)
 
-        let planV2Rev = try XCTUnwrap(coldStartOutcome.snapshot.documents[planID]?.revision)
         let comparison = DocumentChangeComparisonContext(
             documentID: planID,
             title: preAdvanceState.title,
@@ -220,6 +287,17 @@ final class M2IntegrationTests: XCTestCase {
         )
         XCTAssertTrue(readV2Result.isApplied)
 
+        let postReadPlanStateRaw = await reviewStore2.documentState(for: planID)
+        let postReadPlanState = try XCTUnwrap(postReadPlanStateRaw)
+        XCTAssertEqual(postReadPlanState.currentRevision, planV2Rev)
+        XCTAssertTrue(postReadPlanState.isCurrentRevisionRead)
+        XCTAssertFalse(postReadPlanState.hasChangesSinceLastRead)
+        let postReadRetainedRaw = await reviewStore2.retainedLastReadSource(for: planID)
+        let postReadRetained = try XCTUnwrap(postReadRetainedRaw)
+        XCTAssertEqual(postReadRetained.revision, planV2Rev)
+        XCTAssertEqual(postReadRetained.text, planV2)
+        XCTAssertTrue(postReadRetained.matchesCurrentRevision)
+
         // Captured diff still computes cleanly between planV1 and planV2 after advancing last-read!
         let diff = DocumentDiffEngine.diff(
             prior: try XCTUnwrap(comparison.priorText),
@@ -241,7 +319,7 @@ final class M2IntegrationTests: XCTestCase {
         let countsAfterRead = ReviewInboxPresentation.counts(for: rowsAfterRead)
         XCTAssertEqual(countsAfterRead.needsReview, 2)
         XCTAssertEqual(countsAfterRead.unreadNeedsReview, 1) // new-report.html only
-        XCTAssertEqual(countsAfterRead.readNeedsReview, 1)   // planV2 only
+        XCTAssertEqual(countsAfterRead.readNeedsReview, 1) // planV2 only
 
         // 5. Explicitly mark planV2 reviewed, then reopen review -> reading history MUST NOT be erased!
         let reviewedResult = try await reviewStore2.markReviewed(
@@ -249,6 +327,7 @@ final class M2IntegrationTests: XCTestCase {
             expectedRevision: planV2Rev
         )
         XCTAssertTrue(reviewedResult.isApplied)
+        XCTAssertEqual(reviewedResult.documentState?.isPendingInInbox, false)
 
         let reopenedResult = try await reviewStore2.markUnreviewed(
             documentID: planID,
@@ -264,8 +343,9 @@ final class M2IntegrationTests: XCTestCase {
         XCTAssertEqual(planRowReopened.readState, .read, "Reopening review must preserve reading history.")
         XCTAssertEqual(planRowReopened.reviewState, .needsReview)
 
-        // 6. External edit (planV3) while open: reconcile WITHOUT calling markRead!
-        //    planV3 becomes unread & needsReview, and retained source stays anchored to planV2 for diffing.
+        // 6. Later personal edit (planV3) while planID is pending in Inbox: reconcile WITHOUT calling markRead!
+        //    The pending submission stays pending with isModifiedSinceSubmission true, becomes unread,
+        //    and retained source stays anchored to planV2 for diffing.
         let planV3 = planV2 + "\n## Post-Migration Checks\n\nConfirm metrics stay green.\n"
         _ = try writeUTF8(planV3, to: "plans/migration.md", in: libraryRoot)
 
@@ -277,6 +357,17 @@ final class M2IntegrationTests: XCTestCase {
                 activeExclusions: library.exclusions
             )
         )
+
+        let planV3Rev = try XCTUnwrap(externalOutcome.snapshot.documents[planID]?.revision)
+        let planStateV3Raw = await reviewStore2.documentState(for: planID)
+        let planStateV3 = try XCTUnwrap(planStateV3Raw)
+        XCTAssertEqual(planStateV3.currentRevision, planV3Rev)
+        XCTAssertEqual(planStateV3.previousRevision, planV2Rev)
+        XCTAssertFalse(planStateV3.isCurrentRevisionRead)
+        XCTAssertTrue(planStateV3.hasChangesSinceLastRead)
+        XCTAssertTrue(planStateV3.canDiffSinceLastRead)
+        XCTAssertTrue(planStateV3.isPendingInInbox, "Pending submission must remain pending across later personal edits.")
+        XCTAssertTrue(planStateV3.isModifiedSinceSubmission, "Personal edit after submission must mark the pending item modified since submission.")
 
         let retainedAfterExternalEditRaw = await reviewStore2.retainedLastReadSource(for: planID)
         let retainedAfterExternalEdit = try XCTUnwrap(retainedAfterExternalEditRaw)
@@ -291,6 +382,91 @@ final class M2IntegrationTests: XCTestCase {
         let planRowV3 = try XCTUnwrap(rowsAfterExternalEdit.first { $0.documentID == planID })
         XCTAssertTrue(planRowV3.isUnread, "External reload must never silently mark the new revision read.")
         XCTAssertTrue(planRowV3.needsReview)
+        XCTAssertTrue(planRowV3.isModifiedSinceSubmission)
+
+        // 7. Ordinary edit to an already-reviewed document never reopens Inbox, while still updating
+        //    latest, retained, and changed-since-read states; a fresh submission then enters Inbox
+        //    and stays pending with isModifiedSinceSubmission true across a subsequent personal edit.
+        let readNewReportResult = try await reviewStore2.markRead(
+            documentID: newReportID,
+            expectedRevision: newReportV1Rev,
+            sourceText: newReportV1
+        )
+        XCTAssertTrue(readNewReportResult.isApplied)
+        let reviewNewReportResult = try await reviewStore2.markReviewed(
+            documentID: newReportID,
+            expectedRevision: newReportV1Rev
+        )
+        XCTAssertTrue(reviewNewReportResult.isApplied)
+        XCTAssertEqual(reviewNewReportResult.documentState?.isPendingInInbox, false)
+
+        let newReportV2 = "<html><body><h1>New Report v2</h1><p>Updated metrics</p></body></html>"
+        _ = try writeUTF8(newReportV2, to: "reports/new-report.html", in: libraryRoot)
+
+        let passiveReviewedEditOutcome = try await monitor2.rescan(libraryID: library.id, forceFullHash: true).get()
+        _ = try await reviewStore2.reconcile(
+            ReviewSnapshotAdapter.makeReviewLibrarySnapshot(
+                from: passiveReviewedEditOutcome.snapshot,
+                reconciliation: passiveReviewedEditOutcome.reconciliation,
+                activeExclusions: library.exclusions
+            )
+        )
+
+        let newReportV2Rev = try XCTUnwrap(passiveReviewedEditOutcome.snapshot.documents[newReportID]?.revision)
+        let reviewedThenEditedRaw = await reviewStore2.documentState(for: newReportID)
+        let reviewedThenEdited = try XCTUnwrap(reviewedThenEditedRaw)
+        XCTAssertEqual(reviewedThenEdited.currentRevision, newReportV2Rev)
+        XCTAssertEqual(reviewedThenEdited.previousRevision, newReportV1Rev)
+        XCTAssertFalse(reviewedThenEdited.isCurrentRevisionRead)
+        XCTAssertTrue(reviewedThenEdited.hasChangesSinceLastRead)
+        XCTAssertTrue(reviewedThenEdited.canDiffSinceLastRead)
+        XCTAssertFalse(
+            reviewedThenEdited.isPendingInInbox,
+            "Ordinary filesystem changes must never reopen Inbox for an already-reviewed document."
+        )
+
+        let retainedNewReportRaw = await reviewStore2.retainedLastReadSource(for: newReportID)
+        let retainedNewReport = try XCTUnwrap(retainedNewReportRaw)
+        XCTAssertEqual(retainedNewReport.revision, newReportV1Rev)
+        XCTAssertEqual(retainedNewReport.text, newReportV1)
+        XCTAssertFalse(retainedNewReport.matchesCurrentRevision)
+
+        let pendingAfterReviewedEdit = await reviewStore2.documents(in: library.id, filter: .pending)
+        XCTAssertEqual(pendingAfterReviewedEdit.map(\.id), [planID])
+
+        // Re-submit newReportV2 explicitly, then perform a personal edit to newReportV3 -> stays pending & modified.
+        let resubmitOutcome = try await reviewStore2.applyReviewRequest(
+            documentID: newReportID,
+            expectedRevision: newReportV2Rev
+        )
+        guard case .requested(let resubmittedState) = resubmitOutcome else {
+            return XCTFail("Expected explicit review request for newReportV2 to enter Inbox, got \(resubmitOutcome)")
+        }
+        XCTAssertTrue(resubmittedState.isPendingInInbox)
+        XCTAssertFalse(resubmittedState.isModifiedSinceSubmission)
+
+        let newReportV3 = "<html><body><h1>New Report v3</h1><p>Personal annotation</p></body></html>"
+        _ = try writeUTF8(newReportV3, to: "reports/new-report.html", in: libraryRoot)
+
+        let personalEditAfterSubmitOutcome = try await monitor2.rescan(libraryID: library.id, forceFullHash: true).get()
+        _ = try await reviewStore2.reconcile(
+            ReviewSnapshotAdapter.makeReviewLibrarySnapshot(
+                from: personalEditAfterSubmitOutcome.snapshot,
+                reconciliation: personalEditAfterSubmitOutcome.reconciliation,
+                activeExclusions: library.exclusions
+            )
+        )
+
+        let newReportV3Rev = try XCTUnwrap(personalEditAfterSubmitOutcome.snapshot.documents[newReportID]?.revision)
+        let personalEditedPendingRaw = await reviewStore2.documentState(for: newReportID)
+        let personalEditedPending = try XCTUnwrap(personalEditedPendingRaw)
+        XCTAssertEqual(personalEditedPending.currentRevision, newReportV3Rev)
+        XCTAssertEqual(personalEditedPending.previousRevision, newReportV2Rev)
+        XCTAssertFalse(personalEditedPending.isCurrentRevisionRead)
+        XCTAssertTrue(personalEditedPending.hasChangesSinceLastRead)
+        XCTAssertTrue(personalEditedPending.canDiffSinceLastRead)
+        XCTAssertTrue(personalEditedPending.isPendingInInbox)
+        XCTAssertTrue(personalEditedPending.isModifiedSinceSubmission)
     }
 
     // MARK: - Unavailable Library Preservation, Reconnect, and Exclusion Updates

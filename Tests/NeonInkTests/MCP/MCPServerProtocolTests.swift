@@ -332,6 +332,112 @@ final class MCPServerProtocolTests: XCTestCase {
         )
     }
 
+    func testWriteAndReviewToolSchemasExposeOptionalMetaAndSessionGuidance() async throws {
+        let server = try await NeonInkMCPTools.makeServer(handler: FakeMCPToolHandler())
+        let transport = MCP.StatelessHTTPServerTransport()
+        try await server.start(transport: transport)
+        defer { Task { await server.stop() } }
+
+        let listHTTPResp = await transport.handleRequest(
+            try makeStatelessPOST(id: 1, method: MCP.ListTools.name)
+        )
+        XCTAssertEqual(listHTTPResp.statusCode, 200)
+        let listEnvelope = try decodeHTTPJSON(listHTTPResp)
+        let listResult = try XCTUnwrap(listEnvelope["result"]?.objectValue)
+        let toolsJSON = try XCTUnwrap(listResult["tools"]?.arrayValue)
+
+        let metaEnabledTools: Set<String> = [
+            "create_document",
+            "update_section",
+            "replace_report",
+            "request_review"
+        ]
+
+        let expectedTopLevelMetaBytes: [String: Int] = [
+            "title": 160,
+            "message": 1000,
+            "agent": 80
+        ]
+        let expectedSessionBytes: [String: Int] = [
+            "provider": 64,
+            "id": 256,
+            "url": 512
+        ]
+
+        for toolValue in toolsJSON {
+            let obj = try XCTUnwrap(toolValue.objectValue)
+            let name = try XCTUnwrap(obj["name"]?.stringValue)
+            let description = try XCTUnwrap(obj["description"]?.stringValue)
+            let schema = try XCTUnwrap(obj["inputSchema"]?.objectValue)
+            let properties = try XCTUnwrap(schema["properties"]?.objectValue)
+            let required = Set((schema["required"]?.arrayValue ?? []).compactMap(\.stringValue))
+
+            if !metaEnabledTools.contains(name) {
+                XCTAssertNil(properties["meta"], "Read-only tool '\(name)' must not expose 'meta'.")
+                continue
+            }
+
+            XCTAssertFalse(required.contains("meta"), "'meta' must be optional on '\(name)'.")
+            XCTAssertTrue(
+                description.lowercased().contains("never invent"),
+                "Tool '\(name)' description must instruct agents never to invent session references."
+            )
+            XCTAssertTrue(
+                description.lowercased().contains("omit if unknown"),
+                "Tool '\(name)' description must instruct agents to omit unknown session references."
+            )
+
+            let metaSchema = try XCTUnwrap(
+                properties["meta"]?.objectValue,
+                "Tool '\(name)' must expose optional top-level 'meta' schema."
+            )
+            XCTAssertEqual(metaSchema["type"]?.stringValue, "object")
+            XCTAssertEqual(metaSchema["additionalProperties"]?.boolValue, false)
+            XCTAssertNil(metaSchema["required"])
+
+            let metaProps = try XCTUnwrap(metaSchema["properties"]?.objectValue)
+            XCTAssertEqual(Set(metaProps.keys), ["title", "message", "agent", "session"])
+
+            for (field, expectedMaxBytes) in expectedTopLevelMetaBytes {
+                let fieldSchema = try XCTUnwrap(metaProps[field]?.objectValue)
+                XCTAssertEqual(fieldSchema["type"]?.stringValue, "string")
+                XCTAssertNil(
+                    fieldSchema["maxLength"],
+                    "UTF-8-byte-bounded '\(name).meta.\(field)' must not set code-point maxLength."
+                )
+                let fieldDesc = try XCTUnwrap(fieldSchema["description"]?.stringValue)
+                XCTAssertTrue(
+                    fieldDesc.contains("Maximum \(expectedMaxBytes) UTF-8 bytes."),
+                    "Expected UTF-8 byte limit \(expectedMaxBytes) in '\(name).meta.\(field)' description: \(fieldDesc)"
+                )
+            }
+
+            let sessionSchema = try XCTUnwrap(metaProps["session"]?.objectValue)
+            XCTAssertEqual(sessionSchema["type"]?.stringValue, "object")
+            XCTAssertEqual(sessionSchema["additionalProperties"]?.boolValue, false)
+            XCTAssertNil(sessionSchema["required"])
+            let sessionDesc = try XCTUnwrap(sessionSchema["description"]?.stringValue)
+            XCTAssertTrue(sessionDesc.lowercased().contains("never invent"))
+
+            let sessionProps = try XCTUnwrap(sessionSchema["properties"]?.objectValue)
+            XCTAssertEqual(Set(sessionProps.keys), ["provider", "id", "url"])
+
+            for (field, expectedMaxBytes) in expectedSessionBytes {
+                let fieldSchema = try XCTUnwrap(sessionProps[field]?.objectValue)
+                XCTAssertEqual(fieldSchema["type"]?.stringValue, "string")
+                XCTAssertNil(
+                    fieldSchema["maxLength"],
+                    "UTF-8-byte-bounded '\(name).meta.session.\(field)' must not set code-point maxLength."
+                )
+                let fieldDesc = try XCTUnwrap(fieldSchema["description"]?.stringValue)
+                XCTAssertTrue(
+                    fieldDesc.contains("Maximum \(expectedMaxBytes) UTF-8 bytes."),
+                    "Expected UTF-8 byte limit \(expectedMaxBytes) in '\(name).meta.session.\(field)' description: \(fieldDesc)"
+                )
+            }
+        }
+    }
+
     // MARK: - Protocol Errors for Malformed RPC Requests
 
     func testMalformedRPCRequestsAndUnknownToolsReturnProtocolErrors() async throws {

@@ -764,4 +764,265 @@ final class NeonInkMCPToolsTests: XCTestCase {
         XCTAssertEqual(deniedPayload.objectValue?["error"]?.objectValue?["code"]?.stringValue, "access_denied")
         XCTAssertFalse(FileManager.default.fileExists(atPath: stateURL.path))
     }
+
+    // MARK: - Review Submission Metadata (`meta` Tool Argument)
+
+    func testReviewMetadataOmittedNullEmptyAndValidPayloadsAcrossWriteAndReviewTools() async throws {
+        let fake = FakeMCPToolHandler()
+        let (server, client) = try await connectClient(handler: fake)
+        defer { Task { await client.disconnect(); await server.stop() } }
+
+        let codexUUID = "550e8400-e29b-41d4-a716-446655440000"
+        let claudeUUID = "660e8400-e29b-41d4-a716-446655440001"
+        let codexURL = "codex://threads/\(codexUUID)"
+
+        // 1. Omitted, explicit null, empty object, and all-null/whitespace metadata collapse to nil.
+        let emptyMetaVariants: [MCP.Value?] = [
+            nil,
+            .null,
+            .object([:]),
+            .object(["title": .null, "message": .null, "agent": .null, "session": .null]),
+            .object(["session": .object([:])]),
+            .object(["title": .string("   "), "session": .object(["provider": .string("  ")])])
+        ]
+        for variant in emptyMetaVariants {
+            var args: [String: MCP.Value] = [
+                "library_id": .string(sampleLibraryID.uuidString),
+                "path": .string("plans/migration.md"),
+                "expected_revision": .string(sampleRevision)
+            ]
+            if let variant {
+                args["meta"] = variant
+            }
+            let result = try await client.callTool(name: "request_review", arguments: args)
+            _ = try assertSuccessPayloadMatchesStructured(result)
+            XCTAssertNil(fake.recordedCalls.requestReview.last?.meta)
+        }
+
+        // 2. Valid Codex metadata passes through create_document.
+        let codexMetaValue: MCP.Value = .object([
+            "title": .string("Initial rollout plan"),
+            "message": .string("Added rollback checklist and timing gates."),
+            "agent": .string("Codex"),
+            "session": .object([
+                "provider": .string("codex"),
+                "id": .string(codexUUID),
+                "url": .string(codexURL)
+            ])
+        ])
+        let createResult = try await client.callTool(name: "create_document", arguments: [
+            "library_id": .string(sampleLibraryID.uuidString),
+            "path": .string("plans/rollout.md"),
+            "content": .string("# Rollout\n"),
+            "preview": .bool(false),
+            "meta": codexMetaValue
+        ])
+        _ = try assertSuccessPayloadMatchesStructured(createResult)
+        let recordedCreateMeta = try XCTUnwrap(fake.recordedCalls.createDocument.last?.meta)
+        XCTAssertEqual(recordedCreateMeta.title, "Initial rollout plan")
+        XCTAssertEqual(recordedCreateMeta.message, "Added rollback checklist and timing gates.")
+        XCTAssertEqual(recordedCreateMeta.agent, "Codex")
+        XCTAssertEqual(recordedCreateMeta.session?.provider, "codex")
+        XCTAssertEqual(recordedCreateMeta.session?.id, codexUUID)
+        XCTAssertEqual(recordedCreateMeta.session?.url, codexURL)
+
+        // 3. Claude Code metadata (copy-only UUID, no URL) passes through update_section.
+        let claudeMetaValue: MCP.Value = .object([
+            "title": .string("Tighten rollback steps"),
+            "agent": .string("Claude Code"),
+            "session": .object([
+                "provider": .string("claude-code"),
+                "id": .string(claudeUUID)
+            ])
+        ])
+        let updateResult = try await client.callTool(name: "update_section", arguments: [
+            "library_id": .string(sampleLibraryID.uuidString),
+            "path": .string("plans/rollout.md"),
+            "expected_revision": .string(sampleRevision),
+            "section_id": .string("sec:\(sampleRevision):1"),
+            "content": .string("## Rollout\n\nStep 1.\n"),
+            "preview": .bool(false),
+            "meta": claudeMetaValue
+        ])
+        _ = try assertSuccessPayloadMatchesStructured(updateResult)
+        let recordedUpdateMeta = try XCTUnwrap(fake.recordedCalls.updateSection.last?.meta)
+        XCTAssertEqual(recordedUpdateMeta.title, "Tighten rollback steps")
+        XCTAssertEqual(recordedUpdateMeta.agent, "Claude Code")
+        XCTAssertEqual(recordedUpdateMeta.session?.provider, "claude-code")
+        XCTAssertEqual(recordedUpdateMeta.session?.id, claudeUUID)
+        XCTAssertNil(recordedUpdateMeta.session?.url)
+
+        // 4. Generic safe session ID passes through replace_report.
+        let genericMetaValue: MCP.Value = .object([
+            "title": .string("Refresh benchmark HTML"),
+            "message": .string("Re-ran on synthetic 2 MiB corpus."),
+            "session": .object([
+                "provider": .string("custom-runner"),
+                "id": .string("run-2026-12-19-01")
+            ])
+        ])
+        let replaceResult = try await client.callTool(name: "replace_report", arguments: [
+            "library_id": .string(sampleLibraryID.uuidString),
+            "path": .string("reports/bench.html"),
+            "expected_revision": .string(sampleRevision),
+            "content": .string("<!doctype html><html><body>v2</body></html>"),
+            "preview": .bool(false),
+            "meta": genericMetaValue
+        ])
+        _ = try assertSuccessPayloadMatchesStructured(replaceResult)
+        let recordedReplaceMeta = try XCTUnwrap(fake.recordedCalls.replaceReport.last?.meta)
+        XCTAssertEqual(recordedReplaceMeta.title, "Refresh benchmark HTML")
+        XCTAssertEqual(recordedReplaceMeta.session?.provider, "custom-runner")
+        XCTAssertEqual(recordedReplaceMeta.session?.id, "run-2026-12-19-01")
+
+        // 5. Explicit request_review passes metadata and shared model sanitizes unsupported URLs without opening them.
+        let unsafeURLReview = try await client.callTool(name: "request_review", arguments: [
+            "library_id": .string(sampleLibraryID.uuidString),
+            "path": .string("reports/bench.html"),
+            "expected_revision": .string(sampleRevision),
+            "meta": .object([
+                "title": .string("Ready for sign-off"),
+                "session": .object([
+                    "provider": .string("claude"),
+                    "id": .string(claudeUUID),
+                    "url": .string("javascript:alert(1)")
+                ])
+            ])
+        ])
+        _ = try assertSuccessPayloadMatchesStructured(unsafeURLReview)
+        let recordedReviewMeta = try XCTUnwrap(fake.recordedCalls.requestReview.last?.meta)
+        XCTAssertEqual(recordedReviewMeta.title, "Ready for sign-off")
+        XCTAssertEqual(recordedReviewMeta.session?.id, claudeUUID)
+        XCTAssertNil(recordedReviewMeta.session?.url)
+    }
+
+    func testReviewMetadataStrictValidationRejectsUnknownKeysTypesNULAndOversizedFields() async throws {
+        let fake = FakeMCPToolHandler()
+        let (server, client) = try await connectClient(handler: fake)
+        defer { Task { await client.disconnect(); await server.stop() } }
+
+        let baseReviewArgs: [String: MCP.Value] = [
+            "library_id": .string(sampleLibraryID.uuidString),
+            "path": .string("plans/migration.md"),
+            "expected_revision": .string(sampleRevision)
+        ]
+
+        func reviewArgs(meta: MCP.Value) -> [String: MCP.Value] {
+            var args = baseReviewArgs
+            args["meta"] = meta
+            return args
+        }
+
+        // Exact UTF-8 byte boundary values (160/1000/80 and 64/256/512) are accepted.
+        let exactBoundaryResult = try await client.callTool(
+            name: "request_review",
+            arguments: reviewArgs(meta: .object([
+                "title": .string(String(repeating: "t", count: 160)),
+                "message": .string(String(repeating: "m", count: 1000)),
+                "agent": .string(String(repeating: "a", count: 80)),
+                "session": .object([
+                    "provider": .string(String(repeating: "p", count: 64)),
+                    "id": .string(String(repeating: "i", count: 256)),
+                    "url": .string("codex://threads/" + String(repeating: "0", count: 512 - "codex://threads/".utf8.count))
+                ])
+            ]))
+        )
+        XCTAssertFalse(exactBoundaryResult.isError)
+
+        let secretMarker = "SYNTHETIC_SECRET_VALUE_MUST_NOT_ECHO"
+
+        let invalidCalls: [(String, [String: MCP.Value], String)] = [
+            // Read-only tools must reject `meta` as unknown argument
+            ("list_libraries", ["meta": .object(["title": .string("x")])], "invalid_arguments"),
+            ("list_documents", [
+                "library_id": .string(sampleLibraryID.uuidString),
+                "meta": .object(["title": .string("x")])
+            ], "invalid_arguments"),
+            ("search", [
+                "query": .string("rollback"),
+                "meta": .object(["title": .string("x")])
+            ], "invalid_arguments"),
+            ("read_document", [
+                "library_id": .string(sampleLibraryID.uuidString),
+                "path": .string("plans/migration.md"),
+                "meta": .object(["title": .string("x")])
+            ], "invalid_arguments"),
+            // MCP reserved `_meta` is not an allowed tool argument (top-level or nested inside `meta`)
+            ("request_review", [
+                "library_id": .string(sampleLibraryID.uuidString),
+                "path": .string("plans/migration.md"),
+                "expected_revision": .string(sampleRevision),
+                "_meta": .object(["title": .string("wrong")])
+            ], "invalid_arguments"),
+            ("request_review", reviewArgs(meta: .object(["_meta": .object([:])])), "invalid_arguments"),
+            // Non-object `meta` and `meta.session`
+            ("request_review", reviewArgs(meta: .string("not-an-object")), "invalid_arguments"),
+            ("request_review", reviewArgs(meta: .array([])), "invalid_arguments"),
+            ("request_review", reviewArgs(meta: .int(42)), "invalid_arguments"),
+            ("request_review", reviewArgs(meta: .object(["session": .string("codex://threads/1")])), "invalid_arguments"),
+            ("request_review", reviewArgs(meta: .object(["session": .array([])])), "invalid_arguments"),
+            // Unknown keys in `meta` and `meta.session` across write & review tools
+            ("create_document", [
+                "library_id": .string(sampleLibraryID.uuidString),
+                "path": .string("plans/new.md"),
+                "content": .string("# New\n"),
+                "meta": .object(["unexpected_key": .string("v")])
+            ], "invalid_arguments"),
+            ("update_section", [
+                "library_id": .string(sampleLibraryID.uuidString),
+                "path": .string("plans/migration.md"),
+                "expected_revision": .string(sampleRevision),
+                "section_id": .string("sec:1"),
+                "content": .string("## H\n"),
+                "meta": .object(["session": .object(["token": .string(secretMarker)])])
+            ], "invalid_arguments"),
+            ("replace_report", [
+                "library_id": .string(sampleLibraryID.uuidString),
+                "path": .string("reports/bench.html"),
+                "expected_revision": .string(sampleRevision),
+                "content": .string("<html></html>"),
+                "meta": .object(["url": .string("codex://threads/550e8400-e29b-41d4-a716-446655440000")])
+            ], "invalid_arguments"),
+            // Wrong field value types
+            ("request_review", reviewArgs(meta: .object(["title": .int(1)])), "invalid_arguments"),
+            ("request_review", reviewArgs(meta: .object(["message": .bool(true)])), "invalid_arguments"),
+            ("request_review", reviewArgs(meta: .object(["agent": .array([])])), "invalid_arguments"),
+            ("request_review", reviewArgs(meta: .object(["session": .object(["provider": .int(9)])])), "invalid_arguments"),
+            ("request_review", reviewArgs(meta: .object(["session": .object(["id": .bool(false)])])), "invalid_arguments"),
+            ("request_review", reviewArgs(meta: .object(["session": .object(["url": .object([:])])])), "invalid_arguments"),
+            // NUL bytes rejected in all 6 metadata fields
+            ("request_review", reviewArgs(meta: .object(["title": .string("a\0b")])), "invalid_arguments"),
+            ("request_review", reviewArgs(meta: .object(["message": .string("a\0b")])), "invalid_arguments"),
+            ("request_review", reviewArgs(meta: .object(["agent": .string("a\0b")])), "invalid_arguments"),
+            ("request_review", reviewArgs(meta: .object(["session": .object(["provider": .string("a\0b")])])), "invalid_arguments"),
+            ("request_review", reviewArgs(meta: .object(["session": .object(["id": .string("a\0b")])])), "invalid_arguments"),
+            ("request_review", reviewArgs(meta: .object(["session": .object(["url": .string("a\0b")])])), "invalid_arguments"),
+            // Oversized UTF-8 byte limits (ASCII + multi-byte UTF-8) for all 6 fields -> payload_too_large
+            ("request_review", reviewArgs(meta: .object(["title": .string(String(repeating: "t", count: 161))])), "payload_too_large"),
+            ("request_review", reviewArgs(meta: .object(["title": .string(String(repeating: "é", count: 81))])), "payload_too_large"),
+            ("request_review", reviewArgs(meta: .object(["message": .string(secretMarker + String(repeating: "m", count: 1000))])), "payload_too_large"),
+            ("request_review", reviewArgs(meta: .object(["agent": .string(String(repeating: "a", count: 81))])), "payload_too_large"),
+            ("request_review", reviewArgs(meta: .object(["session": .object(["provider": .string(String(repeating: "p", count: 65))])])), "payload_too_large"),
+            ("request_review", reviewArgs(meta: .object(["session": .object(["id": .string(String(repeating: "i", count: 257))])])), "payload_too_large"),
+            ("request_review", reviewArgs(meta: .object(["session": .object(["url": .string(secretMarker + String(repeating: "u", count: 512))])])), "payload_too_large")
+        ]
+
+        for (toolName, args, expectedCode) in invalidCalls {
+            let result = try await client.callTool(name: toolName, arguments: args)
+            XCTAssertTrue(result.isError, "Expected isError: true for '\(toolName)' with args \(args)")
+            XCTAssertNil(result.structuredContent)
+            let payload = try decodeToolPayloadText(result)
+            let errorBody = try XCTUnwrap(payload["error"]?.objectValue)
+            XCTAssertEqual(
+                errorBody["code"]?.stringValue,
+                expectedCode,
+                "Expected '\(expectedCode)' for '\(toolName)' with args \(args)"
+            )
+            let message = try XCTUnwrap(errorBody["message"]?.stringValue)
+            XCTAssertFalse(
+                message.contains(secretMarker),
+                "Validation error must never echo sensitive supplied values."
+            )
+        }
+    }
 }

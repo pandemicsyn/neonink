@@ -270,7 +270,7 @@ enum NeonInkMCPTools {
         case .createDocument:
             try MCPArgumentValidator.validateAllowedKeys(
                 arguments,
-                allowed: ["library_id", "path", "content", "preview"]
+                allowed: ["library_id", "path", "content", "preview", "meta"]
             )
             let request = MCPCreateDocumentRequest(
                 libraryID: try MCPArgumentValidator.requiredUUID("library_id", in: arguments),
@@ -289,6 +289,11 @@ enum NeonInkMCPTools {
                     "preview",
                     in: arguments,
                     default: true
+                ),
+                meta: try MCPArgumentValidator.optionalReviewMetadata(
+                    "meta",
+                    in: arguments,
+                    limits: limits
                 )
             )
             let response = try await handler.createDocument(request)
@@ -297,7 +302,7 @@ enum NeonInkMCPTools {
         case .updateSection:
             try MCPArgumentValidator.validateAllowedKeys(
                 arguments,
-                allowed: ["library_id", "path", "expected_revision", "section_id", "content", "preview"]
+                allowed: ["library_id", "path", "expected_revision", "section_id", "content", "preview", "meta"]
             )
             let request = MCPUpdateSectionRequest(
                 libraryID: try MCPArgumentValidator.requiredUUID("library_id", in: arguments),
@@ -325,6 +330,11 @@ enum NeonInkMCPTools {
                     "preview",
                     in: arguments,
                     default: true
+                ),
+                meta: try MCPArgumentValidator.optionalReviewMetadata(
+                    "meta",
+                    in: arguments,
+                    limits: limits
                 )
             )
             let response = try await handler.updateSection(request)
@@ -333,7 +343,7 @@ enum NeonInkMCPTools {
         case .replaceReport:
             try MCPArgumentValidator.validateAllowedKeys(
                 arguments,
-                allowed: ["library_id", "path", "expected_revision", "content", "preview"]
+                allowed: ["library_id", "path", "expected_revision", "content", "preview", "meta"]
             )
             let request = MCPReplaceReportRequest(
                 libraryID: try MCPArgumentValidator.requiredUUID("library_id", in: arguments),
@@ -356,6 +366,11 @@ enum NeonInkMCPTools {
                     "preview",
                     in: arguments,
                     default: true
+                ),
+                meta: try MCPArgumentValidator.optionalReviewMetadata(
+                    "meta",
+                    in: arguments,
+                    limits: limits
                 )
             )
             let response = try await handler.replaceReport(request)
@@ -364,7 +379,7 @@ enum NeonInkMCPTools {
         case .requestReview:
             try MCPArgumentValidator.validateAllowedKeys(
                 arguments,
-                allowed: ["library_id", "path", "expected_revision"]
+                allowed: ["library_id", "path", "expected_revision", "meta"]
             )
             let request = MCPRequestReviewRequest(
                 libraryID: try MCPArgumentValidator.requiredUUID("library_id", in: arguments),
@@ -377,6 +392,11 @@ enum NeonInkMCPTools {
                 expectedRevision: try MCPArgumentValidator.requiredRevision(
                     "expected_revision",
                     in: arguments
+                ),
+                meta: try MCPArgumentValidator.optionalReviewMetadata(
+                    "meta",
+                    in: arguments,
+                    limits: limits
                 )
             )
             let response = try await handler.requestReview(request)
