@@ -7,7 +7,8 @@ struct IsolatedHTMLPreviewView: View {
     let documentURL: URL
     let libraryRootURL: URL
     let contentRevision: String?
-    let colors: ThemePaletteColors
+    let themeSnapshot: ResolvedThemeSnapshot
+    private var colors: ThemePaletteColors { themeSnapshot.colors }
     let passageSelectionController: PassageSelectionController?
     let onBlockedNavigation: (String) -> Void
     let onViewSource: () -> Void
@@ -29,7 +30,7 @@ struct IsolatedHTMLPreviewView: View {
         documentURL: URL,
         libraryRootURL: URL,
         contentRevision: String? = nil,
-        colors: ThemePaletteColors,
+        themeSnapshot: ResolvedThemeSnapshot,
         passageSelectionController: PassageSelectionController? = nil,
         onBlockedNavigation: @escaping (String) -> Void,
         onViewSource: @escaping () -> Void,
@@ -39,7 +40,7 @@ struct IsolatedHTMLPreviewView: View {
         self.documentURL = documentURL
         self.libraryRootURL = libraryRootURL
         self.contentRevision = contentRevision
-        self.colors = colors
+        self.themeSnapshot = themeSnapshot
         self.passageSelectionController = passageSelectionController
         self.onBlockedNavigation = onBlockedNavigation
         self.onViewSource = onViewSource
@@ -55,7 +56,7 @@ struct IsolatedHTMLPreviewView: View {
     }
 
     private var isDarkSurface: Bool {
-        colors.readerBackground.relativeLuminance < 0.35
+        themeSnapshot.isDarkSurface
     }
 
     private var warningTint: Color {
@@ -74,7 +75,7 @@ struct IsolatedHTMLPreviewView: View {
                 documentURL: documentURL,
                 libraryRootURL: libraryRootURL,
                 contentRevision: contentRevision,
-                colors: colors,
+                themeSnapshot: themeSnapshot,
                 retryNonce: retryNonce,
                 policy: HTMLPreviewJavaScriptPolicy(isEnabled: javaScriptEnabled),
                 passageSelectionController: passageSelectionController,
@@ -270,7 +271,8 @@ private struct IsolatedHTMLWebViewRepresentable: NSViewRepresentable {
     let documentURL: URL
     let libraryRootURL: URL
     let contentRevision: String?
-    let colors: ThemePaletteColors
+    let themeSnapshot: ResolvedThemeSnapshot
+    private var colors: ThemePaletteColors { themeSnapshot.colors }
     let retryNonce: Int
     let policy: HTMLPreviewJavaScriptPolicy
     let passageSelectionController: PassageSelectionController?
@@ -285,7 +287,7 @@ private struct IsolatedHTMLWebViewRepresentable: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
         // Own the sibling container for the native highlight overlay.
         let container = NSView()
-        let appearance = Self.nsAppearance(for: colors)
+        let appearance = NSAppearance(named: themeSnapshot.isDarkSurface ? .darkAqua : .aqua)
         container.appearance = appearance
         let config = HTMLIsolation.makeIsolatedWebViewConfiguration(javaScriptPolicy: policy)
         let webView = IsolatedHTMLWebView(frame: container.bounds, configuration: config)
@@ -299,7 +301,7 @@ private struct IsolatedHTMLWebViewRepresentable: NSViewRepresentable {
 
     func updateNSView(_ container: NSView, context: Context) {
         context.coordinator.parent = self
-        let appearance = Self.nsAppearance(for: colors)
+        let appearance = NSAppearance(named: themeSnapshot.isDarkSurface ? .darkAqua : .aqua)
         if container.appearance?.name != appearance?.name {
             container.appearance = appearance
         }
@@ -310,10 +312,6 @@ private struct IsolatedHTMLWebViewRepresentable: NSViewRepresentable {
         )
         context.coordinator.syncPassageSelectionController(passageSelectionController, colors: colors)
         context.coordinator.sync(documentURL: documentURL, libraryRootURL: libraryRootURL, contentRevision: contentRevision)
-    }
-
-    private static func nsAppearance(for colors: ThemePaletteColors) -> NSAppearance? {
-        NSAppearance(named: colors.readerBackground.relativeLuminance < 0.35 ? .darkAqua : .aqua)
     }
 
     fileprivate static func applyAccessibility(

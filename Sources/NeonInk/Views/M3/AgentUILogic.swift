@@ -322,6 +322,18 @@ enum AppLifecyclePolicy {
 @Observable
 final class AppSceneCoordinator {
     var selectedSettingsTab: NeonInkSettingsTab
+    var requestedPaneFocus: WorkspaceMiddlePane?
+
+    func showPane(_ pane: WorkspaceMiddlePane, in store: AppStore) {
+        store.isDistractionFree = false
+        switch pane {
+        case .documents: store.middlePane = .documents
+        case .search: store.selectSearch()
+        case .reviewInbox: store.selectReviewInbox()
+        case .recentlyChanged: store.selectRecentlyChanged()
+        }
+        requestedPaneFocus = pane
+    }
 
     @ObservationIgnored private var openMainWindowAction: (() -> Void)?
     private(set) var hasStartedAgentService = false

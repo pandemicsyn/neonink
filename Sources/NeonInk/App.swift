@@ -307,7 +307,7 @@ struct NeonInkCommands: Commands {
             .keyboardShortcut("k", modifiers: .command)
 
             Button("Search Libraries…") {
-                store.selectSearch()
+                coordinator.showPane(.search, in: store)
                 openMainReaderWindow()
             }
             .keyboardShortcut("f", modifiers: [.command, .option])
@@ -389,19 +389,19 @@ struct NeonInkCommands: Commands {
             Divider()
 
             Button("Documents") {
-                Self.performShowDocumentsCommand(on: store)
+                coordinator.showPane(.documents, in: store)
                 openMainReaderWindow()
             }
             .keyboardShortcut("l", modifiers: [.command, .shift])
 
             Button("Inbox") {
-                Self.performShowInboxCommand(on: store)
+                coordinator.showPane(.reviewInbox, in: store)
                 openMainReaderWindow()
             }
             .keyboardShortcut("i", modifiers: [.command, .shift])
 
             Button("Recently Changed") {
-                Self.performShowRecentlyChangedCommand(on: store)
+                coordinator.showPane(.recentlyChanged, in: store)
                 openMainReaderWindow()
             }
             .keyboardShortcut("r", modifiers: [.command, .shift])
@@ -479,24 +479,6 @@ struct NeonInkCommands: Commands {
     }
 
     @MainActor
-    static func performShowDocumentsCommand(on store: AppStore) {
-        store.isDistractionFree = false
-        store.middlePane = .documents
-    }
-
-    @MainActor
-    static func performShowInboxCommand(on store: AppStore) {
-        store.isDistractionFree = false
-        store.selectReviewInbox()
-    }
-
-    @MainActor
-    static func performShowRecentlyChangedCommand(on store: AppStore) {
-        store.isDistractionFree = false
-        store.selectRecentlyChanged()
-    }
-
-    @MainActor
     static func performToggleInspectorCommand(on store: AppStore) {
         if store.isDistractionFree {
             store.isDistractionFree = false
@@ -538,6 +520,29 @@ struct NeonInkCommands: Commands {
         coordinator.selectedSettingsTab = tab
         NSApp.activate(ignoringOtherApps: true)
         openSettings()
+    }
+}
+
+/// Consume a command once its destination is mounted. Repeating the same
+/// command after reading a document must return focus to the same pane.
+private struct PaneFocus: ViewModifier {
+    @Environment(AppSceneCoordinator.self) private var coordinator: AppSceneCoordinator?
+    let pane: WorkspaceMiddlePane
+    let focus: FocusState<Bool>.Binding
+
+    func body(content: Content) -> some View {
+        content.focused(focus)
+            .task(id: coordinator?.requestedPaneFocus) {
+                guard let coordinator, coordinator.requestedPaneFocus == pane, !Task.isCancelled else { return }
+                focus.wrappedValue = true
+                coordinator.requestedPaneFocus = nil
+            }
+    }
+}
+
+extension View {
+    func paneFocus(_ pane: WorkspaceMiddlePane, _ focus: FocusState<Bool>.Binding) -> some View {
+        modifier(PaneFocus(pane: pane, focus: focus))
     }
 }
 
@@ -669,6 +674,7 @@ struct MainContentView: View {
                     )
                 }
                 .navigationSplitViewStyle(.balanced)
+                .environment(coordinator)
             }
         }
         .background(colors.windowBackground.swiftUIColor)

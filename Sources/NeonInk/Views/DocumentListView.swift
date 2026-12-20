@@ -3,8 +3,8 @@ import SwiftUI
 
 struct DocumentListView: View {
     @Bindable var store: AppStore
-    @State private var keyboardSelectedIndex: Int = 0
-    @State private var hasKeyboardSelection: Bool = false
+    @FocusState private var isFilterFocused: Bool
+    @State private var keyboardSelection: DocumentID?
 
     private var scopeTitle: String {
         switch store.selectedSidebar {
@@ -37,11 +37,14 @@ struct DocumentListView: View {
     var body: some View {
         let colors = store.activeColors
         let documents = store.visibleDocuments
+        let selectedID = isFilterFocused ? Self.selection(
+            in: documents, preferred: keyboardSelection
+        ) : nil
         let duplicates = store.duplicateFileNamesInVisibleList
         let isAllLibraries = (store.selectedSidebar == .allLibraries)
 
         VStack(spacing: 0) {
-            header(count: documents.count, colors: colors)
+            header(documents: documents, selectedID: selectedID, colors: colors)
 
             Rectangle()
                 .fill(colors.border.swiftUIColor)
@@ -54,15 +57,10 @@ struct DocumentListView: View {
             } else if documents.isEmpty {
                 noDocumentsEmptyState(colors: colors)
             } else {
-                let safeIndex = M2KeyboardNavigation.clampedIndex(keyboardSelectedIndex, count: documents.count) ?? 0
-                let keyboardSelectedID: DocumentID? = (hasKeyboardSelection && documents.indices.contains(safeIndex))
-                    ? documents[safeIndex].id
-                    : nil
-
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 4) {
-                            ForEach(Array(documents.enumerated()), id: \.element.id) { index, item in
+                            ForEach(documents) { item in
                                 let libraryName = store.library(for: item.libraryID)?.displayName ?? "Library"
                                 let isDuplicate = duplicates.contains(item.fileName.lowercased())
                                 let isSelected = (store.currentDocumentID == item.id)
@@ -71,13 +69,12 @@ struct DocumentListView: View {
                                     item: item,
                                     libraryName: libraryName,
                                     isSelected: isSelected,
-                                    isKeyboardFocused: keyboardSelectedID == item.id,
+                                    isKeyboardFocused: selectedID == item.id,
                                     emphasizeDisambiguation: isAllLibraries || isDuplicate,
                                     isDuplicateFileName: isDuplicate,
                                     colors: colors
                                 ) {
-                                    keyboardSelectedIndex = index
-                                    hasKeyboardSelection = false
+                                    isFilterFocused = false
                                     store.openDocument(item.id)
                                 }
                                 .id(item.id)
@@ -85,87 +82,34 @@ struct DocumentListView: View {
                         }
                         .padding(10)
                     }
-                    .onChange(of: keyboardSelectedIndex) { _, newIndex in
-                        if hasKeyboardSelection, documents.indices.contains(newIndex) {
-                            proxy.scrollTo(documents[newIndex].id, anchor: .center)
-                        }
+                    .onChange(of: selectedID, initial: true) { _, id in
+                        if let id { proxy.scrollTo(id) }
                     }
                 }
             }
         }
         .background(colors.listBackground.swiftUIColor)
-        .onAppear {
-            syncKeyboardSelection(with: documents)
-        }
-        .onChange(of: store.currentDocumentID) { _, _ in
-            syncKeyboardSelection(with: documents)
+        .onChange(of: isFilterFocused) { _, focused in
+            keyboardSelection = focused && store.listFilterQuery.isEmpty ? store.currentDocumentID : nil
         }
         .onChange(of: store.listFilterQuery) { _, _ in
-            keyboardSelectedIndex = 0
-        }
-        .onChange(of: documents.count) { _, newCount in
-            keyboardSelectedIndex = M2KeyboardNavigation.clampedIndex(keyboardSelectedIndex, count: newCount) ?? 0
-        }
-        .onKeyPress(.upArrow) {
-            guard !documents.isEmpty else { return .ignored }
-            let baseIndex = hasKeyboardSelection
-                ? keyboardSelectedIndex
-                : (documents.firstIndex(where: { $0.id == store.currentDocumentID }) ?? 0)
-            keyboardSelectedIndex = M2KeyboardNavigation.movedIndex(
-                current: baseIndex,
-                delta: -1,
-                count: documents.count
-            )
-            hasKeyboardSelection = true
-            return .handled
-        }
-        .onKeyPress(.downArrow) {
-            guard !documents.isEmpty else { return .ignored }
-            let baseIndex = hasKeyboardSelection
-                ? keyboardSelectedIndex
-                : (documents.firstIndex(where: { $0.id == store.currentDocumentID }) ?? 0)
-            keyboardSelectedIndex = M2KeyboardNavigation.movedIndex(
-                current: baseIndex,
-                delta: 1,
-                count: documents.count
-            )
-            hasKeyboardSelection = true
-            return .handled
-        }
-        .onKeyPress(.return) {
-            guard let idx = M2KeyboardNavigation.clampedIndex(keyboardSelectedIndex, count: documents.count) else {
-                return .ignored
-            }
-            hasKeyboardSelection = false
-            store.openDocument(documents[idx].id)
-            return .handled
-        }
-        .onKeyPress(.escape) {
-            if !store.listFilterQuery.isEmpty {
-                store.listFilterQuery = ""
-                return .handled
-            }
-            if hasKeyboardSelection {
-                hasKeyboardSelection = false
-                return .handled
-            }
-            return .ignored
+            keyboardSelection = nil
         }
     }
 
-    private func syncKeyboardSelection(with documents: [DocumentItem]) {
-        if let currentID = store.currentDocumentID,
-           let idx = documents.firstIndex(where: { $0.id == currentID }) {
-            keyboardSelectedIndex = idx
-        } else {
-            keyboardSelectedIndex = M2KeyboardNavigation.clampedIndex(keyboardSelectedIndex, count: documents.count) ?? 0
-        }
+    /// A filter starts at the first match. A watcher refresh keeps the highlighted
+    /// document selected by identity even if its position changes.
+    static func selection(in documents: [DocumentItem], preferred: DocumentID?, movingBy delta: Int = 0) -> DocumentID? {
+        guard !documents.isEmpty else { return nil }
+        let current = preferred.flatMap { id in documents.firstIndex { $0.id == id } } ?? 0
+        return documents[M2KeyboardNavigation.movedIndex(current: current, delta: delta, count: documents.count)].id
     }
 
     // MARK: - Header
 
-    private func header(count: Int, colors: ThemePaletteColors) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+    private func header(documents: [DocumentItem], selectedID: DocumentID?, colors: ThemePaletteColors) -> some View {
+        let count = documents.count
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 VStack(alignment: .leading, spacing: 2) {
                     if let scopeSubtitle {
@@ -201,6 +145,25 @@ struct DocumentListView: View {
                     .autocorrectionDisabled(true)
                     .font(.system(size: 12))
                     .foregroundStyle(colors.text.swiftUIColor)
+                    .paneFocus(.documents, $isFilterFocused)
+                    .onKeyPress(keys: [.upArrow, .downArrow]) { press in
+                        guard press.modifiers.intersection([.shift, .control, .option, .command]).isEmpty,
+                              !documents.isEmpty else { return .ignored }
+                        keyboardSelection = Self.selection(
+                            in: documents, preferred: selectedID, movingBy: press.key == .upArrow ? -1 : 1
+                        )
+                        return .handled
+                    }
+                    .onSubmit {
+                        guard let selectedID else { return }
+                        isFilterFocused = false
+                        store.openDocument(selectedID)
+                    }
+                    .onKeyPress(.escape) {
+                        if store.listFilterQuery.isEmpty { isFilterFocused = false }
+                        else { store.listFilterQuery = "" }
+                        return .handled
+                    }
                     .accessibilityLabel("Filter documents")
                     .accessibilityHint("Type to filter visible documents by name, path, or library")
 

@@ -108,7 +108,7 @@ public struct FullTextSearchView: View {
             keyboardSelectedIndex = M2KeyboardNavigation.clampedIndex(keyboardSelectedIndex, count: newCount) ?? 0
         }
         .onKeyPress(.upArrow) {
-            guard !currentResults.isEmpty else { return .ignored }
+            guard isQueryFocused, !currentResults.isEmpty else { return .ignored }
             keyboardSelectedIndex = M2KeyboardNavigation.movedIndex(
                 current: keyboardSelectedIndex,
                 delta: -1,
@@ -117,19 +117,12 @@ public struct FullTextSearchView: View {
             return .handled
         }
         .onKeyPress(.downArrow) {
-            guard !currentResults.isEmpty else { return .ignored }
+            guard isQueryFocused, !currentResults.isEmpty else { return .ignored }
             keyboardSelectedIndex = M2KeyboardNavigation.movedIndex(
                 current: keyboardSelectedIndex,
                 delta: 1,
                 count: currentResults.count
             )
-            return .handled
-        }
-        .onKeyPress(.return) {
-            guard let idx = M2KeyboardNavigation.clampedIndex(keyboardSelectedIndex, count: currentResults.count) else {
-                return .ignored
-            }
-            onOpenResult(currentResults[idx])
             return .handled
         }
         .onKeyPress(.escape) {
@@ -202,7 +195,7 @@ public struct FullTextSearchView: View {
                     .autocorrectionDisabled(true)
                     .font(.system(size: 13))
                     .foregroundStyle(colors.text.swiftUIColor)
-                    .focused($isQueryFocused)
+                    .paneFocus(.search, $isQueryFocused)
                     .onSubmit {
                         if let idx = M2KeyboardNavigation.clampedIndex(keyboardSelectedIndex, count: results.count) {
                             onOpenResult(results[idx])

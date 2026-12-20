@@ -546,16 +546,16 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
         let html = "<!doctype html><title>Bench</title><main><h1>Benchmark</h1><p>Latency summary</p></main>"
         try Data(html.utf8).write(to: reportURL, options: .atomic)
 
-        let lightColors = AppearancePreferences.default.snapshot(for: .light).colors
-        let darkColors = AppearancePreferences.default.snapshot(for: .dark).colors
+        let light = AppearancePreferences.default.snapshot(for: .light)
+        let dark = AppearancePreferences.default.snapshot(for: .dark)
         let passageController = PassageSelectionController()
 
-        func makePreview(colors: ThemePaletteColors) -> some View {
+        func makePreview(theme: ResolvedThemeSnapshot) -> some View {
             IsolatedHTMLPreviewView(
                 documentURL: reportURL,
                 libraryRootURL: root,
                 contentRevision: "rev-1",
-                colors: colors,
+                themeSnapshot: theme,
                 passageSelectionController: passageController,
                 onBlockedNavigation: { _ in },
                 onViewSource: {},
@@ -564,7 +564,7 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
             .defaultAppStorage(defaults)
         }
 
-        let host = NSHostingView(rootView: makePreview(colors: lightColors))
+        let host = NSHostingView(rootView: makePreview(theme: light))
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 420, height: 480),
             styleMask: [.titled, .resizable],
@@ -616,7 +616,7 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
 
         // Switch to Dark colors and disable JavaScript in preferences.
         defaults.set(false, forKey: HTMLPreviewPreferences.javaScriptEnabledKey)
-        host.rootView = makePreview(colors: darkColors)
+        host.rootView = makePreview(theme: dark)
 
         let loadedDark = await waitUntil(timeout: 5.0) {
             host.layoutSubtreeIfNeeded()
@@ -639,6 +639,22 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
     }
 
     // MARK: - 5. Navigate Commands & Keyboard Usability Across Reader -> Review
+
+    func testDocumentKeyboardSelectionFollowsFilteredRowsAndPreservesIdentityWhenReordered() {
+        let library = UUID()
+        let documents = ["Alpha.md", "Beta.md", "Gamma.md"].map { name in
+            DocumentItem(id: DocumentID(libraryID: library, relativePath: name), title: name,
+                         fileName: name, relativePath: name, directoryPath: "", format: .markdown,
+                         fileSize: 0, modifiedAt: nil)
+        }
+        let highlighted = documents[1].id
+        XCTAssertEqual(DocumentListView.selection(in: documents, preferred: nil), documents[0].id)
+        XCTAssertEqual(DocumentListView.selection(in: documents, preferred: nil, movingBy: 1), highlighted)
+        XCTAssertEqual(DocumentListView.selection(in: documents, preferred: nil, movingBy: -1), documents[2].id)
+        XCTAssertEqual(DocumentListView.selection(in: [documents[1], documents[0]], preferred: highlighted), highlighted)
+        XCTAssertEqual(DocumentListView.selection(in: [documents[0]], preferred: highlighted), documents[0].id)
+        XCTAssertNil(DocumentListView.selection(in: [], preferred: highlighted))
+    }
 
     func testNavigateCommandsExitDistractionFreeAndDoNotClashWithEditorShortcuts() throws {
         let dir = try makeTempDir(prefix: "NavCommandsA11y")
@@ -666,20 +682,14 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
         XCTAssertTrue(store.showOutline)
         XCTAssertEqual(store.selectedInspectorTab, .review)
 
-        store.isDistractionFree = true
-        NeonInkCommands.performShowInboxCommand(on: store)
-        XCTAssertFalse(store.isDistractionFree)
-        XCTAssertEqual(store.middlePane, .reviewInbox)
-
-        store.isDistractionFree = true
-        NeonInkCommands.performShowRecentlyChangedCommand(on: store)
-        XCTAssertFalse(store.isDistractionFree)
-        XCTAssertEqual(store.middlePane, .recentlyChanged)
-
-        store.isDistractionFree = true
-        NeonInkCommands.performShowDocumentsCommand(on: store)
-        XCTAssertFalse(store.isDistractionFree)
-        XCTAssertEqual(store.middlePane, .documents)
+        let coordinator = AppSceneCoordinator()
+        for pane in [WorkspaceMiddlePane.reviewInbox, .recentlyChanged, .documents, .search] {
+            store.isDistractionFree = true
+            coordinator.showPane(pane, in: store)
+            XCTAssertFalse(store.isDistractionFree)
+            XCTAssertEqual(store.middlePane, pane)
+            XCTAssertEqual(coordinator.requestedPaneFocus, pane)
+        }
 
         // New Shift+Cmd+L (Documents) and Shift+Cmd+R (Recently Changed) must not clash with editor shortcuts.
         XCTAssertNil(
@@ -733,22 +743,34 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
         XCTAssertEqual(store.dismissOnEscape(for: docID), .reattach)
         XCTAssertNil(store.bucket(for: docID).activeReattach)
 
+        // Dirty focus must not fall through to any of the empty editors.
+        store.updateReplyBody("Draft", threadID: threadID, documentID: docID)
+        let beforeEscape = store.bucket(for: docID)
+        XCTAssertNil(store.dismissOnEscape(for: docID, focusedEditor: .threadReply(threadID)))
+        XCTAssertEqual(store.bucket(for: docID), beforeEscape)
+        store.updateReplyBody("", threadID: threadID, documentID: docID)
+        store.updateComposerBody("Draft", for: docID)
+        XCTAssertNil(store.dismissOnEscape(for: docID, focusedEditor: .composer))
+        XCTAssertNotNil(store.bucket(for: docID).noteEdits[noteID])
+        XCTAssertNotNil(store.bucket(for: docID).replies[threadID])
+        store.updateComposerBody("", for: docID)
+
         // 3. Focused unmodified note edit dismisses cleanly.
         XCTAssertEqual(
-            store.dismissOnEscape(for: docID, focusedNoteEditID: noteID),
-            .noteEdit(noteID)
+            store.dismissOnEscape(for: docID, focusedEditor: .privateNoteEdit(noteID)),
+            .editor
         )
         XCTAssertNil(store.bucket(for: docID).noteEdits[noteID])
 
         // 4. Focused empty reply dismisses cleanly.
         XCTAssertEqual(
-            store.dismissOnEscape(for: docID, focusedReplyThreadID: threadID),
-            .reply(threadID)
+            store.dismissOnEscape(for: docID, focusedEditor: .threadReply(threadID)),
+            .editor
         )
         XCTAssertNil(store.bucket(for: docID).replies[threadID])
 
         // 5. Empty composer dismisses cleanly.
-        XCTAssertEqual(store.dismissOnEscape(for: docID), .composer)
+        XCTAssertEqual(store.dismissOnEscape(for: docID), .editor)
         XCTAssertFalse(store.bucket(for: docID).composer.isExpanded)
 
         // 6. Unsent edits, replies, and composer drafts are NEVER discarded by Escape.
@@ -759,13 +781,9 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
         store.openReply(for: threadID, documentID: docID)
         store.updateReplyBody("Unsent reply", threadID: threadID, documentID: docID)
 
-        XCTAssertNil(
-            store.dismissOnEscape(
-                for: docID,
-                focusedNoteEditID: noteID,
-                focusedReplyThreadID: threadID
-            )
-        )
+        for editor in [ReviewEditorFocus.privateNoteEdit(noteID), .threadReply(threadID), .composer] {
+            XCTAssertNil(store.dismissOnEscape(for: docID, focusedEditor: editor))
+        }
         XCTAssertEqual(store.bucket(for: docID).composer.body, "Unsent feedback")
         XCTAssertEqual(store.bucket(for: docID).noteEdits[noteID]?.body, "Edited text")
         XCTAssertEqual(store.bucket(for: docID).replies[threadID]?.body, "Unsent reply")

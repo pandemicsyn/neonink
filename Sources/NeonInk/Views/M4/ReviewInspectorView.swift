@@ -1048,36 +1048,12 @@ public struct ReviewInspectorView: View {
         guard let documentID = state.document?.documentID else {
             return .ignored
         }
-        let focusedNoteEditID: UUID? = if case .privateNoteEdit(let id) = activeEditor { id } else { nil }
-        let focusedReplyThreadID: UUID? = if case .threadReply(let id) = activeEditor { id } else { nil }
-
         guard let dismissed = draftStore.dismissOnEscape(
             for: documentID,
-            focusedNoteEditID: focusedNoteEditID,
-            focusedReplyThreadID: focusedReplyThreadID,
+            focusedEditor: activeEditor,
             operations: state.operations
-        ) else {
-            return .ignored
-        }
-
-        switch dismissed {
-        case .composer where activeEditor == .composer:
-            activeEditor = nil
-        case .noteEdit(let noteID) where activeEditor == .privateNoteEdit(noteID):
-            activeEditor = nil
-        case .reply(let threadID) where activeEditor == .threadReply(threadID):
-            activeEditor = nil
-        default:
-            break
-        }
+        ) else { return .ignored }
+        if dismissed == .editor { activeEditor = nil }
         return .handled
     }
-}
-
-// MARK: - Editor Focus
-
-private enum ReviewEditorFocus: Hashable {
-    case composer
-    case privateNoteEdit(UUID)
-    case threadReply(UUID)
 }

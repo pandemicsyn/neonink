@@ -1179,22 +1179,19 @@ struct ReaderContainerView: View {
         .help("Close Find (Esc)")
         .accessibilityLabel("Close Find")
 
-        return ViewThatFits(in: .horizontal) {
-            HStack(spacing: 8) {
+        // Keep the field and its AppKit field editor alive across the layout
+        // change so selection and marked text survive a window resize.
+        let compact = readerContainerWidth < 480
+        let layout = compact
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+            : AnyLayout(HStackLayout(spacing: 8))
+        return HStack(alignment: compact ? .top : .center, spacing: 8) {
+            layout {
                 searchField
                 controls
-                Spacer(minLength: 8)
-                closeButton
             }
-
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
-                    searchField
-                    Spacer(minLength: 4)
-                    closeButton
-                }
-                controls
-            }
+            Spacer(minLength: 4)
+            closeButton
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
@@ -1347,7 +1344,7 @@ struct ReaderContainerView: View {
                         documentURL: loaded.fileURL,
                         libraryRootURL: lib.rootURL,
                         contentRevision: loaded.contentRevision,
-                        colors: colors,
+                        themeSnapshot: store.activeThemeSnapshot,
                         passageSelectionController: store.passageSelection,
                         onBlockedNavigation: { message in
                             store.showBanner(message, kind: .warning)

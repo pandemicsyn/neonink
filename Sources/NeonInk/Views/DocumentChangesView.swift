@@ -100,7 +100,7 @@ public struct DocumentChangesView: View {
     }
 
     private var isDarkSurface: Bool {
-        themeSnapshot.theme.appearance == .dark || colors.readerBackground.relativeLuminance < 0.35
+        themeSnapshot.isDarkSurface
     }
 
     private var diffPalette: AdaptiveDiffPalette {
@@ -148,11 +148,6 @@ public struct DocumentChangesView: View {
         }
         .background(colors.readerBackground.swiftUIColor)
         .environment(\.colorScheme, isDarkSurface ? .dark : .light)
-        .onKeyPress(.escape) {
-            guard let onClose else { return .ignored }
-            onClose()
-            return .handled
-        }
         .task(id: diffTaskKey) {
             await recomputeIfNeeded()
         }
@@ -238,22 +233,20 @@ public struct DocumentChangesView: View {
             }
         }
 
-        return ViewThatFits(in: .horizontal) {
-            HStack(spacing: 12) {
-                titleBlock
-                Spacer(minLength: 8)
-                controls
-                closeButton
-            }
-
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
+        return HStack(alignment: .top, spacing: 12) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
                     titleBlock
                     Spacer(minLength: 8)
-                    closeButton
+                    controls
                 }
-                controls
+                VStack(alignment: .leading, spacing: 8) {
+                    titleBlock
+                    controls
+                }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            closeButton
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)

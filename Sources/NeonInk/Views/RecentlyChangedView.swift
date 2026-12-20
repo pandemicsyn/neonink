@@ -18,6 +18,7 @@ struct RecentlyChangedView: View {
     private let onRefresh: () -> Void
 
     @State private var keyboardSelectedIndex: Int = 0
+    @FocusState private var isListFocused: Bool
 
     init(
         items: [RecentlyChangedRowItem],
@@ -102,6 +103,8 @@ struct RecentlyChangedView: View {
             footer
         }
         .background(colors.listBackground.swiftUIColor)
+        .focusable()
+        .paneFocus(.recentlyChanged, $isListFocused)
         .onAppear {
             syncKeyboardSelection(with: currentItems)
         }
@@ -115,7 +118,7 @@ struct RecentlyChangedView: View {
             keyboardSelectedIndex = M2KeyboardNavigation.clampedIndex(keyboardSelectedIndex, count: newCount) ?? 0
         }
         .onKeyPress(.upArrow) {
-            guard !currentItems.isEmpty else { return .ignored }
+            guard isListFocused, !currentItems.isEmpty else { return .ignored }
             keyboardSelectedIndex = M2KeyboardNavigation.movedIndex(
                 current: keyboardSelectedIndex,
                 delta: -1,
@@ -124,7 +127,7 @@ struct RecentlyChangedView: View {
             return .handled
         }
         .onKeyPress(.downArrow) {
-            guard !currentItems.isEmpty else { return .ignored }
+            guard isListFocused, !currentItems.isEmpty else { return .ignored }
             keyboardSelectedIndex = M2KeyboardNavigation.movedIndex(
                 current: keyboardSelectedIndex,
                 delta: 1,
@@ -133,7 +136,7 @@ struct RecentlyChangedView: View {
             return .handled
         }
         .onKeyPress(.return) {
-            guard let idx = M2KeyboardNavigation.clampedIndex(keyboardSelectedIndex, count: currentItems.count) else {
+            guard isListFocused, let idx = M2KeyboardNavigation.clampedIndex(keyboardSelectedIndex, count: currentItems.count) else {
                 return .ignored
             }
             onOpenDocument(currentItems[idx])

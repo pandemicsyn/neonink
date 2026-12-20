@@ -39,6 +39,7 @@ public struct ReviewInboxView: View {
     private let referenceDate: Date?
 
     @State private var keyboardSelectedIndex: Int = 0
+    @FocusState private var isListFocused: Bool
     @State private var isRefreshHovered: Bool = false
 
     public init(
@@ -255,6 +256,8 @@ public struct ReviewInboxView: View {
             footer
         }
         .background(colors.listBackground.swiftUIColor)
+        .focusable()
+        .paneFocus(.reviewInbox, $isListFocused)
         .onChange(of: filter) { _, _ in
             keyboardSelectedIndex = 0
         }
@@ -265,7 +268,7 @@ public struct ReviewInboxView: View {
             keyboardSelectedIndex = M2KeyboardNavigation.clampedIndex(keyboardSelectedIndex, count: newCount) ?? 0
         }
         .onKeyPress(.upArrow) {
-            guard currentOfflineState == nil, !currentVisible.isEmpty else { return .ignored }
+            guard isListFocused, currentOfflineState == nil, !currentVisible.isEmpty else { return .ignored }
             keyboardSelectedIndex = M2KeyboardNavigation.movedIndex(
                 current: keyboardSelectedIndex,
                 delta: -1,
@@ -274,7 +277,7 @@ public struct ReviewInboxView: View {
             return .handled
         }
         .onKeyPress(.downArrow) {
-            guard currentOfflineState == nil, !currentVisible.isEmpty else { return .ignored }
+            guard isListFocused, currentOfflineState == nil, !currentVisible.isEmpty else { return .ignored }
             keyboardSelectedIndex = M2KeyboardNavigation.movedIndex(
                 current: keyboardSelectedIndex,
                 delta: 1,
@@ -283,7 +286,7 @@ public struct ReviewInboxView: View {
             return .handled
         }
         .onKeyPress(.return) {
-            guard currentOfflineState == nil,
+            guard isListFocused, currentOfflineState == nil,
                   let idx = M2KeyboardNavigation.clampedIndex(keyboardSelectedIndex, count: currentVisible.count) else {
                 return .ignored
             }
