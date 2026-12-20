@@ -4,9 +4,13 @@ The Neon Ink 1.0 beta requires a Mac with Apple silicon and macOS 27 or later. Y
 
 ## Install the beta
 
-1. [Download Neon Ink for Mac](https://neonink.app/download) and the [matching SHA-256 checksum](https://neonink.app/download/checksum). Keep both files together with their original names.
-2. To check the download, open Terminal, type `cd` followed by a space, drag the folder containing both files into Terminal and press Return. Type `shasum -a 256 -c` followed by a space, drag the checksum file into Terminal and press Return. Look for `OK` beside the disk image name. If the check fails, download both files again before continuing.
-3. Open the disk image, drag **Neon Ink** to **Applications** and eject the image. Open **Neon Ink** from Applications. If macOS blocks the app, stop and leave your security settings in place.
+1. [Download Neon Ink for Mac](https://neonink.app/download). You can [verify the download](#verify-the-download) before opening it.
+2. Open the disk image, drag **Neon Ink** to **Applications** and eject the image.
+3. Open **Neon Ink** from Applications. If macOS blocks the app, stop and leave your security settings in place.
+
+### Verify the download
+
+Save the [matching SHA-256 checksum](https://neonink.app/download/checksum) beside the disk image. Keep both original filenames. In Terminal, type `cd` followed by a space, drag the folder containing both files into Terminal and press Return. Type `shasum -a 256 -c` followed by a space, drag the checksum file into Terminal and press Return. Look for `OK` beside the disk image name. If the check fails, download both files again before continuing.
 
 ## Open a folder
 

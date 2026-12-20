@@ -664,6 +664,15 @@ const cardStyle = (c: Record<string, string>) =>
 		.nav-links a[href="#folders"] { display: none; }
 	}
 
+	@media (max-width: 22rem) {
+		.nav-links a[href="#themes"] { display: none; }
+		.actions {
+			display: grid;
+			grid-template-columns: minmax(0, 1fr);
+			justify-items: stretch;
+		}
+	}
+
 	.timeline li {
 		display: flex;
 		flex-direction: column;

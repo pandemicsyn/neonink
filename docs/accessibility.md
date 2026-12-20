@@ -22,7 +22,7 @@ Press **⌘K** to find a document by name or path. Use the arrow keys to select 
 | Compare changes since last read, when available | ⇧⌘D |
 | Toggle distraction-free reading | ⇧⌘F |
 
-In Documents, type part of a name or path. Use **↑** and **↓** to move the highlight and **Return** to open that row. Escape clears the filter. The pane shortcuts bring the lists back when you’re reading in distraction-free mode.
+In Documents, type part of a name or path. Use **↑** and **↓** to move the highlight and **Return** to open that row. VoiceOver announces the highlighted document and its position in the results. “Currently open” identifies the document in the reader until you press Return. Escape clears the filter. The pane shortcuts bring the lists back when you’re reading in distraction-free mode.
 
 In Inbox and Recently Changed, use **↑** and **↓** to select a row and **Return** to open it. When a button or menu has focus, press **⇧⌘I** or **⇧⌘R** again to return to the list.
 

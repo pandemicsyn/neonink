@@ -246,7 +246,7 @@ struct DocumentListView: View {
                 .foregroundStyle(colors.text.swiftUIColor)
                 .multilineTextAlignment(.center)
 
-            Text("Point Neon Ink at any folder of Markdown notes or HTML reports. Your files are opened strictly read-only.")
+            Text("Choose a folder of Markdown notes or HTML reports. Adding it leaves your files unchanged and keeps agent access off.")
                 .font(.system(size: 12))
                 .foregroundStyle(colors.mutedText.swiftUIColor)
                 .multilineTextAlignment(.center)
