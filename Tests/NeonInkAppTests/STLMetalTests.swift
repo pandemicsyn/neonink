@@ -108,23 +108,102 @@ final class STLMetalTests: XCTestCase {
             XCTFail("Unexpected error: \(error)")
         }
 
-        do {
-            _ = try await STLMetalThumbnail.render(mesh: cube, pixelSize: CGSize(width: CGFloat.greatestFiniteMagnitude, height: 10))
-            XCTFail("An unrepresentable texture dimension should be rejected")
-        } catch let error as STLMetalError {
-            XCTAssertEqual(error, .invalidSize(width: 0, height: 0))
-        } catch {
-            XCTFail("Unexpected error: \(error)")
+        let oversized = STLMetalThumbnail.maxPixelSize + 1
+        let invalid: [(CGSize, STLMetalError)] = [
+            (CGSize(width: CGFloat.greatestFiniteMagnitude, height: 10), .invalidSize(width: Int.max, height: 10)),
+            (CGSize(width: CGFloat.nan, height: 64), .invalidSize(width: 0, height: 64)),
+            (CGSize(width: -CGFloat.infinity, height: 64), .invalidSize(width: Int.min, height: 64)),
+            (CGSize(width: 0, height: 512), .invalidSize(width: 0, height: 512)),
+            (CGSize(width: oversized, height: 64), .invalidSize(width: oversized, height: 64)),
+            (CGSize(width: 64, height: oversized), .invalidSize(width: 64, height: oversized))
+        ]
+        for (size, expected) in invalid {
+            do {
+                _ = try await STLMetalThumbnail.render(mesh: cube, pixelSize: size)
+                XCTFail("Invalid dimensions accepted for \(size)")
+            } catch {
+                XCTAssertEqual(error as? STLMetalError, expected)
+            }
         }
 
-        do {
-            _ = try await unavailableRenderer.renderPNG(mesh: cube, width: 0, height: 512, appearance: .light, camera: .default)
-            XCTFail("Expected .invalidSize")
-        } catch let error as STLMetalError {
-            XCTAssertEqual(error, .invalidSize(width: 0, height: 512))
-        } catch {
-            XCTFail("Unexpected error: \(error)")
+        XCTAssertEqual(STLMetalPipeline.colorPixelFormat, .bgra8Unorm_srgb)
+        let translucent = STLMetalAppearance.custom(background: SIMD4(0.8, 0.4, 0.2, 0.5), isDark: true)
+        XCTAssertEqual(translucent.backgroundRGBA, SIMD4(0.8, 0.4, 0.2, 0.5))
+        XCTAssertEqual(translucent.clearColor.red, 0.13286832, accuracy: 1e-5)
+        XCTAssertEqual(translucent.clearColor.green, 0.03310477, accuracy: 1e-5)
+        XCTAssertEqual(translucent.clearColor.blue, 0.01002283, accuracy: 1e-5)
+        XCTAssertEqual(translucent.clearColor.alpha, 0.5, accuracy: 1e-5)
+
+        let transparent = STLMetalAppearance.custom(background: SIMD4(1.0, 0.5, 0.25, 0.0), isDark: false)
+        XCTAssertEqual(transparent.clearColor.red, 0.0, accuracy: 1e-5)
+        XCTAssertEqual(transparent.clearColor.green, 0.0, accuracy: 1e-5)
+        XCTAssertEqual(transparent.clearColor.blue, 0.0, accuracy: 1e-5)
+        XCTAssertEqual(transparent.clearColor.alpha, 0.0, accuracy: 1e-5)
+    }
+
+    func testOffscreenQueueCancelsPromptlyAndEnforcesLimit() async throws {
+        let cube = makeBoxMesh(min: SIMD3(-1, -1, -1), max: SIMD3(1, 1, 1))
+
+        // Prompt cancellation: cancelling a queued request throws immediately while the active render is still running.
+        let cancelGate = RenderGate()
+        let cancellableRenderer = STLMetalOffscreenRenderer(
+            pipelineProvider: { throw STLMetalError.metalUnavailable },
+            maxQueuedRenders: 2,
+            maxQueuedBytes: 2 * cube.vertexBufferByteCount,
+            beforeRender: { await cancelGate.enterAndWait() }
+        )
+        let activeTask = Task {
+            try await cancellableRenderer.renderPNG(mesh: cube, width: 64, height: 64, appearance: .light, camera: .default)
         }
+        defer { Task { await cancelGate.release() } }
+        await cancelGate.waitUntilEntered()
+
+        let cancelledTask = Task {
+            try await cancellableRenderer.renderPNG(mesh: cube, width: 64, height: 64, appearance: .light, camera: .default)
+        }
+        try await waitUntilQueuedCount(1, on: cancellableRenderer)
+
+        let larger = STLMesh(format: .binary, vertices: cube.vertices + cube.vertices, bounds: cube.bounds)
+        do {
+            _ = try await cancellableRenderer.renderPNG(mesh: larger, width: 64, height: 64, appearance: .light, camera: .default)
+            XCTFail("The queue admitted more vertex bytes than its budget")
+        } catch let error as STLMetalError {
+            XCTAssertEqual(error, .queueFull)
+        }
+        let trailingTask = Task {
+            try await cancellableRenderer.renderPNG(mesh: cube, width: 64, height: 64, appearance: .light, camera: .default)
+        }
+        try await waitUntilQueuedCount(2, on: cancellableRenderer)
+
+        do {
+            _ = try await cancellableRenderer.renderPNG(mesh: cube, width: 64, height: 64, appearance: .light, camera: .default)
+            XCTFail("The full queue accepted another render")
+        } catch let error as STLMetalError {
+            XCTAssertEqual(error, .queueFull)
+        }
+        cancelledTask.cancel()
+        try await waitUntilQueuedCount(1, on: cancellableRenderer)
+        do {
+            _ = try await cancelledTask.value
+            XCTFail("Expected CancellationError before the active render finished")
+        } catch is CancellationError {}
+
+        let remainingQueued = await cancellableRenderer.queuedRenderCount
+        XCTAssertEqual(remainingQueued, 1)
+
+        await cancelGate.release()
+        for task in [activeTask, trailingTask] {
+            do {
+                _ = try await task.value
+                XCTFail("Expected .metalUnavailable")
+            } catch let error as STLMetalError {
+                XCTAssertEqual(error, .metalUnavailable)
+            }
+        }
+        let drainedQueued = await cancellableRenderer.queuedRenderCount
+        let retainedAfterCancel = await cancellableRenderer.hasRetainedTargets
+        XCTAssertEqual(drainedQueued, 0)
+        XCTAssertFalse(retainedAfterCancel)
     }
 
     // MARK: - Real offscreen Metal rendering tests (gracefully skip if no GPU)
@@ -256,6 +335,164 @@ final class STLMetalTests: XCTestCase {
         }
     }
 
+    func testOffscreenCustomAppearanceDistinctQueueAndIdleRelease() async throws {
+        try XCTSkipIf(MTLCreateSystemDefaultDevice() == nil, "Metal GPU unavailable on this host")
+        let pipeline = try STLMetalPipeline.shared()
+        let renderer = STLMetalOffscreenRenderer()
+        let cube = makeBoxMesh(min: SIMD3(-1, -1, -1), max: SIMD3(1, 1, 1))
+
+        let translucent = STLMetalAppearance.custom(background: SIMD4(0.8, 0.3, 0.2, 0.5), isDark: true)
+        let translucentPNG = try await renderer.renderPNG(mesh: cube, width: 160, height: 120, appearance: translucent, camera: .default)
+        let usesDistinctQueue = await renderer.usesDistinctCommandQueue(from: pipeline)
+        let retainsTargetsWhenIdle = await renderer.hasRetainedTargets
+        XCTAssertTrue(usesDistinctQueue)
+        XCTAssertFalse(retainsTargetsWhenIdle)
+
+        let translucentImg = try decodePNG(translucentPNG)
+        XCTAssertEqual(translucentImg.width, 160)
+        XCTAssertEqual(translucentImg.height, 120)
+        let corner = cornerPixel(translucentImg)
+        XCTAssertLessThanOrEqual(corner.r, corner.a)
+        XCTAssertLessThanOrEqual(corner.g, corner.a)
+        XCTAssertLessThanOrEqual(corner.b, corner.a)
+        XCTAssertEqual(Double(corner.r), 102, accuracy: 4)
+        XCTAssertEqual(Double(corner.g), 38, accuracy: 4)
+        XCTAssertEqual(Double(corner.b), 26, accuracy: 4)
+        XCTAssertEqual(Double(corner.a), 128, accuracy: 4)
+        XCTAssertEqual(centerPixel(translucentImg).a, 255)
+        let translucentStats = analyzeImage(translucentImg)
+        XCTAssertGreaterThan(translucentStats.foregroundPixelCount, 500)
+        XCTAssertGreaterThan(translucentStats.distinctForegroundLumas, 8)
+
+        let opaqueCustom = STLMetalAppearance.custom(background: SIMD4(0.15, 0.25, 0.35, 1.0), isDark: true)
+        let opaqueImg = try await decodePNG(try renderer.renderPNG(mesh: cube, width: 128, height: 128, appearance: opaqueCustom, camera: .default))
+        let opaqueCorner = cornerPixel(opaqueImg)
+        XCTAssertEqual(Double(opaqueCorner.r), 38, accuracy: 4)
+        XCTAssertEqual(Double(opaqueCorner.g), 64, accuracy: 4)
+        XCTAssertEqual(Double(opaqueCorner.b), 89, accuracy: 4)
+        XCTAssertEqual(opaqueCorner.a, 255)
+        let stillRetainsTargets = await renderer.hasRetainedTargets
+        XCTAssertFalse(stillRetainsTargets)
+    }
+
+    func testOffscreenConcurrentMixedSizesAppearancesAndErrorHandoff() async throws {
+        try XCTSkipIf(MTLCreateSystemDefaultDevice() == nil, "Metal GPU unavailable on this host")
+        let cube = makeBoxMesh(min: SIMD3(-1, -1, -1), max: SIMD3(1, 1, 1))
+        let renderer = STLMetalOffscreenRenderer()
+
+        struct RenderCase: Sendable {
+            let id: Int
+            let width: Int
+            let height: Int
+            let appearance: STLMetalAppearance
+            let expectedCorner: (r: Double, g: Double, b: Double, a: Double)
+        }
+
+        let cases: [RenderCase] = [
+            RenderCase(id: 0, width: 128, height: 128, appearance: .light, expectedCorner: (244, 245, 247, 255)),
+            RenderCase(id: 1, width: 240, height: 120, appearance: .dark, expectedCorner: (27, 29, 34, 255)),
+            RenderCase(
+                id: 2,
+                width: 120,
+                height: 240,
+                appearance: .custom(background: SIMD4(0.2, 0.6, 0.8, 1.0), isDark: false),
+                expectedCorner: (51, 153, 204, 255)
+            ),
+            RenderCase(
+                id: 3,
+                width: 160,
+                height: 160,
+                appearance: .custom(background: SIMD4(0.8, 0.3, 0.2, 0.5), isDark: true),
+                expectedCorner: (102, 38, 26, 128)
+            )
+        ]
+
+        let rendered: [(Int, Data)] = try await withThrowingTaskGroup(of: (Int, Data).self) { group in
+            for item in cases {
+                group.addTask {
+                    let png = try await renderer.renderPNG(
+                        mesh: cube,
+                        width: item.width,
+                        height: item.height,
+                        appearance: item.appearance,
+                        camera: .default
+                    )
+                    return (item.id, png)
+                }
+            }
+            var pairs: [(Int, Data)] = []
+            for try await pair in group { pairs.append(pair) }
+            return pairs
+        }
+
+        XCTAssertEqual(rendered.count, cases.count)
+        let byID = Dictionary(uniqueKeysWithValues: rendered)
+        for item in cases {
+            let png = try XCTUnwrap(byID[item.id])
+            let img = try decodePNG(png)
+            XCTAssertEqual(img.width, item.width)
+            XCTAssertEqual(img.height, item.height)
+            let corner = cornerPixel(img)
+            XCTAssertEqual(Double(corner.r), item.expectedCorner.r, accuracy: 4)
+            XCTAssertEqual(Double(corner.g), item.expectedCorner.g, accuracy: 4)
+            XCTAssertEqual(Double(corner.b), item.expectedCorner.b, accuracy: 4)
+            XCTAssertEqual(Double(corner.a), item.expectedCorner.a, accuracy: 4)
+        }
+        let retainedAfterBatch = await renderer.hasRetainedTargets
+        XCTAssertFalse(retainedAfterBatch)
+
+        // Error and cancellation under contention: empty mesh and cancelled waiter must not stall later renders.
+        let gate = RenderGate()
+        let contendedRenderer = STLMetalOffscreenRenderer(beforeRender: { await gate.enterAndWait() })
+        let empty = STLMesh(format: .binary, vertices: [], bounds: STLBounds(min: .zero, max: .zero))
+
+        let firstTask = Task {
+            try await contendedRenderer.renderPNG(mesh: cube, width: 128, height: 128, appearance: .light, camera: .default)
+        }
+        defer { Task { await gate.release() } }
+        await gate.waitUntilEntered()
+
+        let cancelledTask = Task {
+            try await contendedRenderer.renderPNG(mesh: cube, width: 128, height: 128, appearance: .dark, camera: .default)
+        }
+        try await waitUntilQueuedCount(1, on: contendedRenderer)
+
+        let failingTask = Task {
+            try await contendedRenderer.renderPNG(mesh: empty, width: 128, height: 128, appearance: .light, camera: .default)
+        }
+        try await waitUntilQueuedCount(2, on: contendedRenderer)
+
+        let recoveryTask = Task {
+            try await contendedRenderer.renderPNG(mesh: cube, width: 128, height: 128, appearance: .light, camera: .default)
+        }
+        try await waitUntilQueuedCount(3, on: contendedRenderer)
+
+        cancelledTask.cancel()
+        try await waitUntilQueuedCount(2, on: contendedRenderer)
+        do {
+            _ = try await cancelledTask.value
+            XCTFail("Expected queued GPU render to cancel promptly")
+        } catch is CancellationError {}
+        let queuedAfterCancel = await contendedRenderer.queuedRenderCount
+        XCTAssertEqual(queuedAfterCancel, 2)
+
+        await gate.release()
+        let firstPNG = try await firstTask.value
+        do {
+            _ = try await failingTask.value
+            XCTFail("Expected .emptyMesh under contention")
+        } catch let error as STLMetalError {
+            XCTAssertEqual(error, .emptyMesh)
+        }
+        let recoveryPNG = try await recoveryTask.value
+        XCTAssertEqual(firstPNG, recoveryPNG)
+
+        let finalQueued = await contendedRenderer.queuedRenderCount
+        let finalRetained = await contendedRenderer.hasRetainedTargets
+        XCTAssertEqual(finalQueued, 0)
+        XCTAssertFalse(finalRetained)
+    }
+
     // MARK: - Synthetic geometry & PNG pixel helpers
 
     private struct DecodedImage {
@@ -358,5 +595,52 @@ final class STLMetalTests: XCTestCase {
     private func centerLuminance(_ img: DecodedImage) -> Double {
         let i = ((img.height / 2) * img.width + (img.width / 2)) * 4
         return 0.2126 * Double(img.rgba[i]) + 0.7152 * Double(img.rgba[i + 1]) + 0.0722 * Double(img.rgba[i + 2])
+    }
+
+    private func cornerPixel(_ img: DecodedImage) -> (r: UInt8, g: UInt8, b: UInt8, a: UInt8) {
+        (img.rgba[0], img.rgba[1], img.rgba[2], img.rgba[3])
+    }
+
+    private func centerPixel(_ img: DecodedImage) -> (r: UInt8, g: UInt8, b: UInt8, a: UInt8) {
+        let i = ((img.height / 2) * img.width + (img.width / 2)) * 4
+        return (img.rgba[i], img.rgba[i + 1], img.rgba[i + 2], img.rgba[i + 3])
+    }
+
+    private func waitUntilQueuedCount(_ expected: Int, on renderer: STLMetalOffscreenRenderer) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while await renderer.queuedRenderCount != expected {
+            if ContinuousClock.now >= deadline {
+                XCTFail("Timed out waiting for \(expected) queued offscreen renders")
+                throw CancellationError()
+            }
+            try await Task.sleep(for: .milliseconds(2))
+        }
+    }
+
+    private actor RenderGate {
+        private var started = false
+        private var released = false
+        private var startWaiters: [CheckedContinuation<Void, Never>] = []
+        private var releaseWaiters: [CheckedContinuation<Void, Never>] = []
+
+        func enterAndWait() async {
+            started = true
+            for waiter in startWaiters { waiter.resume() }
+            startWaiters.removeAll()
+            if !released {
+                await withCheckedContinuation { releaseWaiters.append($0) }
+            }
+        }
+
+        func waitUntilEntered() async {
+            if started { return }
+            await withCheckedContinuation { startWaiters.append($0) }
+        }
+
+        func release() {
+            released = true
+            for waiter in releaseWaiters { waiter.resume() }
+            releaseWaiters.removeAll()
+        }
     }
 }
