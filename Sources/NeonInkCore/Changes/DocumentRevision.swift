@@ -284,6 +284,12 @@ public enum DocumentRevisionHasher {
         fileDescriptor: Int32,
         chunkSize: Int = defaultChunkSize
     ) throws -> String {
+        try sha256Hex(fileDescriptor: fileDescriptor, chunkSize: chunkSize, maxBytes: Int.max)
+    }
+
+    /// Bound work even when a file grows during a read. The caller retains the descriptor.
+    static func sha256Hex(fileDescriptor: Int32, chunkSize: Int = defaultChunkSize, maxBytes: Int) throws -> String {
+        var remaining = maxBytes
         if Task.isCancelled {
             throw LibraryScanError.cancelled
         }
@@ -316,6 +322,8 @@ public enum DocumentRevisionHasher {
             if readOutcome.bytesRead == 0 {
                 break
             }
+            guard readOutcome.bytesRead <= remaining else { throw POSIXError(.EFBIG) }
+            remaining -= readOutcome.bytesRead
             buffer.withUnsafeBytes { rawBuffer in
                 hasher.update(
                     bufferPointer: UnsafeRawBufferPointer(rebasing: rawBuffer.prefix(readOutcome.bytesRead))

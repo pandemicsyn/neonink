@@ -1,6 +1,53 @@
 import Darwin
 import Foundation
 
+/// Kernel inode identity used to detect descriptor swaps and inode recycling.
+struct STLFileIdentity: Equatable, Sendable {
+    let dev: dev_t
+    let ino: ino_t
+    let gen: UInt32
+
+    static func captureRegularFile(fd: Int32) -> STLFileIdentity? {
+        var info = stat()
+        guard Darwin.fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { return nil }
+        return STLFileIdentity(dev: info.st_dev, ino: info.st_ino, gen: info.st_gen)
+    }
+
+    static func captureDirectory(fd: Int32) -> STLFileIdentity? {
+        var info = stat()
+        guard Darwin.fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR else { return nil }
+        return STLFileIdentity(dev: info.st_dev, ino: info.st_ino, gen: info.st_gen)
+    }
+}
+
+/// Point-in-time descriptor identity and data write-generation stamp.
+struct STLFileStamp: Equatable, Sendable {
+    let identity: STLFileIdentity
+    let size: Int64
+    let mtimeSec, mtimeNsec: Int
+    let writeGen: UInt32?
+
+    static func capture(fd: Int32) -> STLFileStamp? {
+        var info = stat()
+        guard Darwin.fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { return nil }
+        return STLFileStamp(
+            identity: STLFileIdentity(dev: info.st_dev, ino: info.st_ino, gen: info.st_gen),
+            size: Int64(info.st_size),
+            mtimeSec: info.st_mtimespec.tv_sec,
+            mtimeNsec: info.st_mtimespec.tv_nsec,
+            writeGen: MCPFileAccess.dataWriteGenerationCount(forFD: fd)
+        )
+    }
+
+    /// Returns `true` when data is provably unchanged, `false` when provably changed,
+    /// and `nil` when write generation is unavailable on the same inode and size.
+    func compareData(with other: STLFileStamp) -> Bool? {
+        guard identity == other.identity, size == other.size else { return false }
+        if let lhs = writeGen, let rhs = other.writeGen { return lhs == rhs }
+        return nil
+    }
+}
+
 /// Decoded STL mesh paired with its canonical path and stable SHA-256 content revision for cache invalidation.
 public struct LoadedSTLMesh: Equatable, Sendable {
     public let mesh: STLMesh
@@ -8,19 +55,81 @@ public struct LoadedSTLMesh: Equatable, Sendable {
     public let canonicalRelativePath: String?
     public let fileSizeBytes: Int64
     public let contentRevision: String
+    let fileStamp: STLFileStamp?
 
     public init(mesh: STLMesh, fileURL: URL, canonicalRelativePath: String?, fileSizeBytes: Int64, contentRevision: String) {
+        self.init(
+            mesh: mesh,
+            fileURL: fileURL,
+            canonicalRelativePath: canonicalRelativePath,
+            fileSizeBytes: fileSizeBytes,
+            contentRevision: contentRevision,
+            fileStamp: nil
+        )
+    }
+
+    init(
+        mesh: STLMesh,
+        fileURL: URL,
+        canonicalRelativePath: String?,
+        fileSizeBytes: Int64,
+        contentRevision: String,
+        fileStamp: STLFileStamp?
+    ) {
         self.mesh = mesh
         self.fileURL = fileURL
         self.canonicalRelativePath = canonicalRelativePath
         self.fileSizeBytes = fileSizeBytes
         self.contentRevision = contentRevision
+        self.fileStamp = fileStamp
+    }
+
+    public static func == (lhs: LoadedSTLMesh, rhs: LoadedSTLMesh) -> Bool {
+        lhs.mesh == rhs.mesh && lhs.fileURL == rhs.fileURL
+            && lhs.canonicalRelativePath == rhs.canonicalRelativePath
+            && lhs.fileSizeBytes == rhs.fileSizeBytes && lhs.contentRevision == rhs.contentRevision
     }
 }
 
 /// Safe, off-main STL loader for standalone user-selected URLs and library-relative files.
 public enum STLMeshLoader {
     static let readChunkBytes = 64 * 1024
+
+    struct OpenedTarget {
+        let fileFD: Int32
+        let fileRealPath: String
+        let canonicalRelativePath: String?
+        let pinnedRoot: MCPFileAccess.PinnedRoot?
+        let isCaseSensitive: Bool
+        fileprivate let library: LibraryRecord?
+        fileprivate let requestedPath: String
+        fileprivate let label: String
+
+        func revalidate() throws -> (fileURL: URL, relativePath: String?) {
+            if let pinnedRoot, let library {
+                let verified = try STLMeshLoader.verifyWithinRoot(
+                    fileFD: fileFD,
+                    requestedPath: requestedPath,
+                    pinnedRoot: pinnedRoot,
+                    library: library,
+                    isCaseSensitive: isCaseSensitive
+                )
+                _ = try STLMeshLoader.statRegularFile(fd: fileFD, label: label)
+                return (verified.fileURL, verified.relativePath)
+            }
+            let realPath = try STLMeshLoader.verifyStandaloneDescriptor(
+                fd: fileFD,
+                canonicalPath: fileRealPath,
+                label: label
+            )
+            return (URL(fileURLWithPath: realPath, isDirectory: false), nil)
+        }
+
+        func close() {
+            _ = Darwin.close(fileFD)
+            pinnedRoot?.close()
+        }
+    }
 
     /// Recognize local model links before the normal document and external URL handlers.
     public static func isLocalSTLReference(_ reference: String) -> Bool {
@@ -69,27 +178,9 @@ public enum STLMeshLoader {
     @concurrent
     public static func load(standaloneURL: URL, limits: STLMeshLimits = .default) async throws -> LoadedSTLMesh {
         try Task.checkCancellation()
-        guard standaloneURL.isFileURL, ["", "localhost"].contains(standaloneURL.host?.lowercased() ?? "") else {
-            throw STLMeshError.invalidPath("Choose a local file.")
-        }
-        let rawPath = standaloneURL.path
-        guard !rawPath.isEmpty, rawPath.utf8.count <= MCPWritePathGuard.maxPathBytes,
-              !hasControlChars(rawPath), !rawPath.hasSuffix("/") else {
-            throw STLMeshError.invalidPath("Invalid standalone STL path.")
-        }
-        guard let (canonicalPath, _) = MCPFileAccess.authorizedCanonicalRootComponents(for: rawPath) else {
-            throw STLMeshError.pathTraversal(standaloneURL.lastPathComponent)
-        }
-        let fileName = (rawPath as NSString).lastPathComponent
-        guard isSTLExtension((fileName as NSString).pathExtension) else {
-            throw STLMeshError.unsupportedFileType(fileName)
-        }
-
-        let fd = try openModel(canonicalPath, label: fileName)
-        defer { _ = Darwin.close(fd) }
-        let data = try readBoundedData(fromFD: fd, label: fileName, maxBytes: limits.maxFileBytes)
-        let url = URL(fileURLWithPath: canonicalPath, isDirectory: false)
-        return try finishLoad(data: data, fileURL: url, relativePath: nil, limits: limits)
+        let opened = try openValidatedStandalone(url: standaloneURL)
+        defer { opened.close() }
+        return try loadOpened(opened, limits: limits)
     }
 
     /// Loads and decodes a library-relative `.stl` file off the main actor, enforcing root identity,
@@ -97,12 +188,85 @@ public enum STLMeshLoader {
     @concurrent
     public static func load(relativePath: String, in library: LibraryRecord, limits: STLMeshLimits = .default) async throws -> LoadedSTLMesh {
         try Task.checkCancellation()
+        let opened = try openValidatedLibrary(relativePath: relativePath, in: library)
+        defer { opened.close() }
+        return try loadOpened(opened, limits: limits)
+    }
+
+    /// Opens and validates an STL target using the loader's descriptor, symlink, root-identity,
+    /// exclusion and package guards, closing all descriptors before returning.
+    static func withValidatedTarget<T>(_ target: STLAssetWatcher.Target, _ body: (OpenedTarget) -> T?) -> T? {
+        let opened: OpenedTarget? = switch target {
+        case .standalone(let url): try? openValidatedStandalone(url: url)
+        case .library(let library, let relativePath): try? openValidatedLibrary(relativePath: relativePath, in: library)
+        }
+        guard let opened else { return nil }
+        defer { opened.close() }
+        return body(opened)
+    }
+
+    // MARK: - Helpers
+
+    private static func loadOpened(_ opened: OpenedTarget, limits: STLMeshLimits) throws -> LoadedSTLMesh {
+        let stampBefore = STLFileStamp.capture(fd: opened.fileFD)
+        let data = try readBoundedData(fromFD: opened.fileFD, label: opened.label, maxBytes: limits.maxFileBytes)
+        let stampAfter = STLFileStamp.capture(fd: opened.fileFD)
+        let verified = try opened.revalidate()
+        let stamp = (stampBefore != nil && stampBefore == stampAfter && stampBefore?.size == Int64(data.count)) ? stampBefore : nil
+        return LoadedSTLMesh(
+            mesh: try STLMeshDecoder.decode(data, limits: limits),
+            fileURL: verified.fileURL,
+            canonicalRelativePath: verified.relativePath,
+            fileSizeBytes: Int64(data.count),
+            contentRevision: DocumentRevisionHasher.sha256Hex(data: data),
+            fileStamp: stamp
+        )
+    }
+
+    private static func openValidatedStandalone(url: URL) throws -> OpenedTarget {
+        guard url.isFileURL, ["", "localhost"].contains(url.host?.lowercased() ?? "") else {
+            throw STLMeshError.invalidPath("Choose a local file.")
+        }
+        let rawPath = url.path
+        guard !rawPath.isEmpty, rawPath.utf8.count <= MCPWritePathGuard.maxPathBytes,
+              !hasControlChars(rawPath), !rawPath.hasSuffix("/") else {
+            throw STLMeshError.invalidPath("Invalid standalone STL path.")
+        }
+        guard let (canonicalPath, _) = MCPFileAccess.authorizedCanonicalRootComponents(for: rawPath) else {
+            throw STLMeshError.pathTraversal(url.lastPathComponent)
+        }
+        let fileName = (rawPath as NSString).lastPathComponent
+        guard isSTLExtension((fileName as NSString).pathExtension) else {
+            throw STLMeshError.unsupportedFileType(fileName)
+        }
+
+        let fd = try openModel(canonicalPath, label: fileName)
+        var keepOpen = false
+        defer { if !keepOpen { _ = Darwin.close(fd) } }
+        let realPath = try verifyStandaloneDescriptor(fd: fd, canonicalPath: canonicalPath, label: fileName)
+        try clearNonBlockingFlag(on: fd)
+        let isCaseSensitive = Darwin.fpathconf(fd, _PC_CASE_SENSITIVE) == 1
+        keepOpen = true
+        return OpenedTarget(
+            fileFD: fd,
+            fileRealPath: realPath,
+            canonicalRelativePath: nil,
+            pinnedRoot: nil,
+            isCaseSensitive: isCaseSensitive,
+            library: nil,
+            requestedPath: realPath,
+            label: fileName
+        )
+    }
+
+    private static func openValidatedLibrary(relativePath: String, in library: LibraryRecord) throws -> OpenedTarget {
         let components = try validateRelativePath(relativePath)
 
         let pinnedRoot: MCPFileAccess.PinnedRoot
         do { pinnedRoot = try MCPFileAccess.openPinnedRoot(for: library) }
         catch { throw STLMeshError.libraryUnavailable(libraryID: library.id) }
-        defer { pinnedRoot.close() }
+        var keepRoot = false
+        defer { if !keepRoot { pinnedRoot.close() } }
 
         guard PinnedRootIdentityGuard.matchesBoundRootIdentity(library.rootIdentity, pinnedRootFD: pinnedRoot.fd) else {
             throw STLMeshError.rootIdentityMismatch(libraryID: library.id)
@@ -111,40 +275,67 @@ public enum STLMeshLoader {
         try enforceExclusions(relativePath: relativePath, components: components, exclusions: library.exclusions, isCaseSensitive: isCaseSensitive)
 
         let fileFD = try openModel(relativePath, under: pinnedRoot.fd, label: relativePath)
-        defer { _ = Darwin.close(fileFD) }
-
-        func verifyLocation() throws -> (relativePath: String, fileURL: URL) {
-            try verifyWithinRoot(fileFD: fileFD, requestedPath: relativePath, pinnedRoot: pinnedRoot,
-                                 library: library, isCaseSensitive: isCaseSensitive)
-        }
-        _ = try verifyLocation()
-        let data = try readBoundedData(fromFD: fileFD, label: relativePath, maxBytes: limits.maxFileBytes)
-        let verified = try verifyLocation()
-        return try finishLoad(data: data, fileURL: verified.fileURL, relativePath: verified.relativePath, limits: limits)
+        var keepFile = false
+        defer { if !keepFile { _ = Darwin.close(fileFD) } }
+        let verified = try verifyWithinRoot(
+            fileFD: fileFD,
+            requestedPath: relativePath,
+            pinnedRoot: pinnedRoot,
+            library: library,
+            isCaseSensitive: isCaseSensitive
+        )
+        _ = try statRegularFile(fd: fileFD, label: relativePath)
+        try clearNonBlockingFlag(on: fileFD)
+        keepRoot = true
+        keepFile = true
+        return OpenedTarget(
+            fileFD: fileFD,
+            fileRealPath: verified.fileURL.path,
+            canonicalRelativePath: verified.relativePath,
+            pinnedRoot: pinnedRoot,
+            isCaseSensitive: isCaseSensitive,
+            library: library,
+            requestedPath: relativePath,
+            label: relativePath
+        )
     }
 
-    // MARK: - Helpers
+    private static func verifyStandaloneDescriptor(fd: Int32, canonicalPath: String, label: String) throws -> String {
+        _ = try statRegularFile(fd: fd, label: label)
+        guard let realPath = MCPFileAccess.realPathForFD(fd) else {
+            throw STLMeshError.ioFailure("Could not verify canonical file path.")
+        }
+        let isCaseSensitive = Darwin.fpathconf(fd, _PC_CASE_SENSITIVE) == 1
+        guard MCPWritePathGuard.pathsMatch(realPath, canonicalPath, isCaseSensitive: isCaseSensitive) else {
+            throw STLMeshError.pathTraversal(label)
+        }
+        guard isSTLExtension((realPath as NSString).pathExtension) else { throw STLMeshError.unsupportedFileType(label) }
+        return realPath
+    }
 
-    private static func finishLoad(data: Data, fileURL: URL, relativePath: String?, limits: STLMeshLimits) throws -> LoadedSTLMesh {
-        LoadedSTLMesh(
-            mesh: try STLMeshDecoder.decode(data, limits: limits),
-            fileURL: fileURL,
-            canonicalRelativePath: relativePath,
-            fileSizeBytes: Int64(data.count),
-            contentRevision: DocumentRevisionHasher.sha256Hex(data: data)
-        )
+    private static func statRegularFile(fd: Int32, label: String) throws -> stat {
+        var info = stat()
+        guard Darwin.fstat(fd, &info) == 0 else {
+            let code = errno
+            throw STLMeshError.ioFailure(String(cString: strerror(code)))
+        }
+        guard (info.st_mode & S_IFMT) == S_IFREG else { throw STLMeshError.notRegularFile(label) }
+        return info
     }
 
     /// Refuse symlinks at every level, including ancestor directories, on both standalone
     /// and library loads so subsequent refreshes never follow symlinks. O_NONBLOCK lets us
     /// reject a FIFO by descriptor without waiting for a writer.
     private static func openModel(_ path: String, under directory: Int32 = AT_FDCWD, label: String) throws -> Int32 {
-        let fd = Darwin.openat(directory, path, O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC)
+        var flags: Int32 = O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC
+        if directory != AT_FDCWD { flags |= O_RESOLVE_BENEATH }
+        let fd = Darwin.openat(directory, path, flags)
         guard fd < 0 else { return fd }
         let code = errno
         switch code {
         case ELOOP: throw STLMeshError.symlinkNotAllowed(label)
         case ENOENT: throw STLMeshError.fileNotFound(label)
+        case EXDEV: throw STLMeshError.pathTraversal(label)
         case EISDIR, ENOTDIR, ENXIO, EOPNOTSUPP: throw STLMeshError.notRegularFile(label)
         default: throw STLMeshError.ioFailure(String(cString: strerror(code)))
         }
@@ -184,12 +375,7 @@ public enum STLMeshLoader {
         maxBytes: Int,
         afterReadChunk: () throws -> Void = {}
     ) throws -> Data {
-        var info = stat()
-        guard Darwin.fstat(fd, &info) == 0 else {
-            let code = errno
-            throw STLMeshError.ioFailure(String(cString: strerror(code)))
-        }
-        guard (info.st_mode & S_IFMT) == S_IFREG else { throw STLMeshError.notRegularFile(label) }
+        let info = try statRegularFile(fd: fd, label: label)
         if info.st_size > Int64(maxBytes) {
             throw STLMeshError.fileTooLarge(actualBytes: info.st_size, limitBytes: maxBytes)
         }
