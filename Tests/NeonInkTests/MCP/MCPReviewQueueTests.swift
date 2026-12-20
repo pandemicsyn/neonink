@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 @testable import NeonInkCore
 import XCTest
@@ -2662,6 +2663,409 @@ final class MCPReviewQueueTests: XCTestCase {
                 ),
                 isAutomatic: false
             )
+        )
+    }
+
+    // MARK: - PR #9 Hardening Regressions (Metadata-Only Touches, Verified Live Submit, Pre-Drain Stale Generation)
+
+    func testMetadataOnlyTouchesStayIdempotentAndPreserveExplicitMetadata() throws {
+        let workspace = try makeTempDirectory(prefix: "MCPQueueMetadataOnlyTouches")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
+        let stateURL = workspace.appendingPathComponent("AppSupport/state.json")
+        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
+
+        let library = LibraryRecord(displayName: "Repo", rootPath: libRoot.path)
+        let queue = MCPReviewQueue(stateURL: stateURL)
+        let text = "# Rollout Plan\n\nContent unchanged across metadata touches.\n"
+        let rev = sha256(text)
+        let docURL = try writeUTF8(text, to: "docs/plan.md", in: libRoot)
+        let t0 = Date(timeIntervalSince1970: 1_750_005_000)
+
+        let explicitMeta = ReviewSubmissionMetadata(
+            title: "Explicit Plan Title",
+            message: "Explicit review instructions."
+        )
+        let conflictingAutoMeta = ReviewSubmissionMetadata(
+            title: "Late Auto Title Should Not Overwrite",
+            message: "Late Auto Message Should Not Overwrite",
+            agent: "Codex"
+        )
+
+        func applyMetadataOnlyMutations(to url: URL, tagValue: String, timestamp: Date) throws {
+            try FileManager.default.setAttributes(
+                [
+                    .modificationDate: timestamp,
+                    .creationDate: timestamp
+                ],
+                ofItemAtPath: url.path
+            )
+            XCTAssertEqual(Darwin.chmod(url.path, 0o600), 0)
+            XCTAssertEqual(Darwin.chmod(url.path, 0o644), 0)
+            let tagData = Data(tagValue.utf8)
+            let xattrStatus = tagData.withUnsafeBytes { rawBuffer -> Int32 in
+                Darwin.setxattr(
+                    url.path,
+                    "com.apple.metadata:_kMDItemUserTags",
+                    rawBuffer.baseAddress,
+                    rawBuffer.count,
+                    0,
+                    0
+                )
+            }
+            XCTAssertEqual(xattrStatus, 0)
+        }
+
+        // 1. Submit explicit request, then perform touch (including backdated creation/mtime),
+        // chmod, and Finder tag xattr mutations without changing bytes.
+        let initial = try queue.submitVerified(
+            library: library,
+            path: "docs/plan.md",
+            expectedRevision: rev,
+            requestedAt: t0,
+            metadata: explicitMeta,
+            isAutomatic: false
+        ) { library }
+        XCTAssertTrue(initial.created)
+
+        let pendingBeforeTouch = try XCTUnwrap(try queue.pendingRequests(forLibraryID: library.id).first)
+        XCTAssertNotNil(pendingBeforeTouch.fileGeneration)
+
+        try applyMetadataOnlyMutations(
+            to: docURL,
+            tagValue: "Blue\n",
+            timestamp: Date(timeIntervalSince1970: 1_577_836_800)
+        )
+
+        // Pending request remains valid on disk and deduplicates exact retries.
+        XCTAssertEqual(MCPReviewQueue.validateOnDisk(pendingBeforeTouch, in: library), .matchesCurrentDisk)
+        let retryAfterTouch = try queue.submitVerified(
+            library: library,
+            path: "docs/plan.md",
+            expectedRevision: rev,
+            requestedAt: t0.addingTimeInterval(1),
+            metadata: explicitMeta,
+            isAutomatic: false
+        ) { library }
+        XCTAssertFalse(retryAfterTouch.created, "Metadata-only changes must not trigger duplicate created:true.")
+        let pendingAfterRetry = try XCTUnwrap(try queue.pendingRequests(forLibraryID: library.id).first)
+        XCTAssertEqual(pendingAfterRetry.attemptID, pendingBeforeTouch.attemptID)
+        XCTAssertEqual(pendingAfterRetry.fileGeneration, pendingBeforeTouch.fileGeneration)
+
+        // Late automatic submission after touch/chmod/tags must NOT discard explicit pending metadata;
+        // it may only fill genuinely missing context (`agent`).
+        let lateAutoPending = try queue.submitVerified(
+            library: library,
+            path: "docs/plan.md",
+            expectedRevision: rev,
+            requestedAt: t0.addingTimeInterval(2),
+            metadata: conflictingAutoMeta,
+            isAutomatic: true
+        ) { library }
+        XCTAssertTrue(lateAutoPending.created)
+        let mergedPending = try XCTUnwrap(try queue.pendingRequests(forLibraryID: library.id).first)
+        XCTAssertFalse(mergedPending.isAutomatic)
+        XCTAssertEqual(mergedPending.fileGeneration, pendingBeforeTouch.fileGeneration)
+        XCTAssertEqual(mergedPending.metadata?.title, "Explicit Plan Title")
+        XCTAssertEqual(mergedPending.metadata?.message, "Explicit review instructions.")
+        XCTAssertEqual(mergedPending.metadata?.agent, "Codex")
+
+        // 2. Acknowledge explicit request, apply another round of metadata-only mutations, and
+        // confirm retries and late automatic writes stay idempotent without discarding receipt metadata.
+        try queue.complete(mergedPending, resolution: .applied, completedAt: t0.addingTimeInterval(3))
+        XCTAssertTrue(try queue.pendingRequests(forLibraryID: library.id).isEmpty)
+
+        try applyMetadataOnlyMutations(
+            to: docURL,
+            tagValue: "Green\n",
+            timestamp: Date(timeIntervalSince1970: 1_760_000_000)
+        )
+
+        let postAckExplicitRetry = try queue.submitVerified(
+            library: library,
+            path: "docs/plan.md",
+            expectedRevision: rev,
+            requestedAt: t0.addingTimeInterval(4),
+            metadata: explicitMeta,
+            isAutomatic: false
+        ) { library }
+        XCTAssertFalse(postAckExplicitRetry.created)
+
+        let postAckLateAuto = try queue.submitVerified(
+            library: library,
+            path: "docs/plan.md",
+            expectedRevision: rev,
+            requestedAt: t0.addingTimeInterval(5),
+            metadata: conflictingAutoMeta,
+            isAutomatic: true
+        ) { library }
+        XCTAssertFalse(
+            postAckLateAuto.created,
+            "Late auto after metadata-only touches must not discard or bypass acknowledged explicit receipt."
+        )
+        XCTAssertTrue(try queue.pendingRequests(forLibraryID: library.id).isEmpty)
+    }
+
+    func testLiveSubmitVerifiesRevisionOnSameFDProtectsPendingAndWarnsOnAutoMismatch() async throws {
+        let workspace = try makeTempDirectory(prefix: "MCPQueueVerifiedLiveSubmit")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let secretRootName = "PrivateVaultRoot-7741"
+        let libRoot = workspace.appendingPathComponent(secretRootName, isDirectory: true)
+        let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
+        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: appSupport, withIntermediateDirectories: true)
+
+        let stateURL = appSupport.appendingPathComponent("state.json", isDirectory: false)
+        let library = LibraryRecord(displayName: "Project", rootPath: libRoot.path)
+        let persistence = PersistenceStore(fileURL: stateURL)
+        try persistence.save(
+            AppStateSnapshot(
+                libraries: [library],
+                selectedSidebar: .library(library.id),
+                currentDocument: nil,
+                appearance: .default,
+                libraryBaselines: [:]
+            )
+        )
+
+        let accessStore = MCPAccessStore(stateURL: stateURL)
+        try accessStore.setAccessLevel(.readWrite, for: library.id)
+        let queue = MCPReviewQueue(stateURL: stateURL)
+
+        let textA = "# Plan\n\nRevision A.\n"
+        let textB = "# Plan\n\nRevision B.\n"
+        let revA = sha256(textA)
+        let revB = sha256(textB)
+        let metaA = ReviewSubmissionMetadata(title: "Pending A Title", agent: "Codex")
+        let t0 = Date(timeIntervalSince1970: 1_750_006_000)
+
+        // 1. Enqueue verified pending A while A is on disk, then mutate disk to B.
+        _ = try writeUTF8(textA, to: "docs/plan.md", in: libRoot)
+        let firstA = try queue.submitVerified(
+            library: library,
+            path: "docs/plan.md",
+            expectedRevision: revA,
+            requestedAt: t0,
+            metadata: metaA,
+            isAutomatic: false
+        ) { library }
+        XCTAssertTrue(firstA.created)
+        let pendingA = try XCTUnwrap(try queue.pendingRequests(forLibraryID: library.id).first)
+        XCTAssertNotNil(pendingA.fileGeneration)
+
+        _ = try writeUTF8(textB, to: "docs/plan.md", in: libRoot)
+
+        // Stale live verified submissions claiming A while B is on disk must throw staleRevision
+        // and never replace pending A with B's generation.
+        for isAutomatic in [false, true] {
+            XCTAssertThrowsError(
+                try queue.submitVerified(
+                    library: library,
+                    path: "docs/plan.md",
+                    expectedRevision: revA,
+                    requestedAt: t0.addingTimeInterval(1),
+                    metadata: ReviewSubmissionMetadata(title: "Stale Overwrite"),
+                    isAutomatic: isAutomatic
+                ) { library }
+            ) { error in
+                XCTAssertEqual(
+                    error as? MCPReadError,
+                    .staleRevision(expectedRevision: revA, actualRevision: revB)
+                )
+            }
+        }
+
+        // Synthetic submit for A while B is on disk must also never attach B's generation to pending A.
+        XCTAssertFalse(
+            try queue.submit(
+                library: library,
+                path: "docs/plan.md",
+                revision: revA,
+                requestedAt: t0.addingTimeInterval(2),
+                metadata: metaA,
+                isAutomatic: false
+            )
+        )
+        let survivingPendingA = try XCTUnwrap(try queue.pendingRequests(forLibraryID: library.id).first)
+        XCTAssertEqual(survivingPendingA.attemptID, pendingA.attemptID)
+        XCTAssertEqual(survivingPendingA.fileGeneration, pendingA.fileGeneration)
+        XCTAssertEqual(survivingPendingA.metadata, metaA)
+
+        // 2. Live tool handler rejects stale explicit request_review with safe conflict and no path leakage.
+        var handler = MCPLiveToolHandler(accessStore: accessStore, reviewQueue: queue)
+        do {
+            _ = try await handler.requestReview(
+                MCPRequestReviewRequest(
+                    libraryID: library.id,
+                    path: "docs/plan.md",
+                    expectedRevision: revA,
+                    meta: ReviewSubmissionMetadata(title: "Stale Explicit")
+                )
+            )
+            XCTFail("Expected conflict when disk bytes do not match expected_revision.")
+        } catch let error as MCPToolExecutionError {
+            XCTAssertEqual(error.code, .conflict)
+            XCTAssertEqual(error.currentRevision, revB)
+            XCTAssertFalse(error.message.contains(secretRootName))
+            XCTAssertFalse(error.message.contains(libRoot.path))
+        }
+
+        // 3. Committed automatic write whose file is concurrently replaced before queue lock acquisition
+        // still returns applied=true at resultingRevision with review_queued=false and review_warning.
+        let raceURL = libRoot.appendingPathComponent("docs/race-auto.md", isDirectory: false)
+        handler.beforeAutoReviewSubmitForTesting = {
+            try? Data(textB.utf8).write(to: raceURL, options: .atomic)
+        }
+        let writeResponse = try await handler.createDocument(
+            MCPCreateDocumentRequest(
+                libraryID: library.id,
+                path: "docs/race-auto.md",
+                content: textA,
+                preview: false,
+                meta: ReviewSubmissionMetadata(title: "Auto Draft")
+            )
+        )
+        XCTAssertTrue(writeResponse.applied)
+        XCTAssertFalse(writeResponse.preview)
+        XCTAssertEqual(writeResponse.resultingRevision, revA)
+        XCTAssertEqual(writeResponse.reviewQueued, false)
+        let warning = try XCTUnwrap(writeResponse.reviewWarning)
+        XCTAssertTrue(warning.contains("request_review"))
+        XCTAssertTrue(warning.contains("resulting_revision"))
+        XCTAssertFalse(warning.contains(secretRootName))
+        XCTAssertFalse(warning.contains(libRoot.path))
+
+        let pendingRace = try queue.pendingRequests(forLibraryID: library.id)
+            .filter { $0.path == "docs/race-auto.md" }
+        XCTAssertTrue(
+            pendingRace.isEmpty,
+            "Stale post-write auto submit must not enqueue A stamped with B's file generation."
+        )
+    }
+
+    func testValidateOnDiskRejectsStalePreDeleteAndPreRevertGenerationsWhenBytesMatch() throws {
+        let workspace = try makeTempDirectory(prefix: "MCPQueueValidatePreDrainReplace")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
+        let stateURL = workspace.appendingPathComponent("AppSupport/state.json")
+        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
+
+        let library = LibraryRecord(displayName: "Repo", rootPath: libRoot.path)
+        let queue = MCPReviewQueue(stateURL: stateURL)
+        let textA = "# Pre-Drain Replacement\n\nIdentical bytes A.\n"
+        let textB = "# Pre-Drain Replacement\n\nIntermediate bytes B.\n"
+        let revA = sha256(textA)
+        let oldMeta = ReviewSubmissionMetadata(title: "Stale Pre-Replace Title")
+        let t0 = Date(timeIntervalSince1970: 1_750_007_000)
+
+        func overwriteInPlace(_ text: String, at url: URL) throws {
+            let handle = try FileHandle(forWritingTo: url)
+            defer { try? handle.close() }
+            try handle.truncate(atOffset: 0)
+            try handle.write(contentsOf: Data(text.utf8))
+        }
+
+        // 1. Pre-drain delete + recreate with identical bytes A.
+        let deleteURL = try writeUTF8(textA, to: "docs/deleted.md", in: libRoot)
+        _ = try queue.submitVerified(
+            library: library,
+            path: "docs/deleted.md",
+            expectedRevision: revA,
+            requestedAt: t0,
+            metadata: oldMeta,
+            isAutomatic: false
+        ) { library }
+        let staleDeletedReq = try XCTUnwrap(
+            try queue.pendingRequests(forLibraryID: library.id).first { $0.path == "docs/deleted.md" }
+        )
+        XCTAssertEqual(MCPReviewQueue.validateOnDisk(staleDeletedReq, in: library), .matchesCurrentDisk)
+
+        try FileManager.default.removeItem(at: deleteURL)
+        _ = try writeUTF8(textA, to: "docs/deleted.md", in: libRoot)
+        XCTAssertEqual(
+            MCPReviewQueue.validateOnDisk(staleDeletedReq, in: library),
+            .stale(currentDiskRevision: revA),
+            "Pre-delete pending generation must validate as stale even when recreated file has identical bytes."
+        )
+        try queue.complete(staleDeletedReq, resolution: .stale, completedAt: t0.addingTimeInterval(1))
+        XCTAssertFalse(queue.hasAcknowledged(libraryID: library.id, path: "docs/deleted.md", revision: revA))
+
+        let freshRecreated = try queue.submitVerified(
+            library: library,
+            path: "docs/deleted.md",
+            expectedRevision: revA,
+            requestedAt: t0.addingTimeInterval(2),
+            metadata: nil,
+            isAutomatic: false
+        ) { library }
+        XCTAssertTrue(freshRecreated.created)
+        let freshReq = try XCTUnwrap(
+            try queue.pendingRequests(forLibraryID: library.id).first { $0.path == "docs/deleted.md" }
+        )
+        XCTAssertEqual(MCPReviewQueue.validateOnDisk(freshReq, in: library), .matchesCurrentDisk)
+
+        // 2. Pre-drain atomic A -> B -> A revert.
+        _ = try writeUTF8(textA, to: "docs/atomic-revert.md", in: libRoot)
+        _ = try queue.submitVerified(
+            library: library,
+            path: "docs/atomic-revert.md",
+            expectedRevision: revA,
+            requestedAt: t0,
+            metadata: oldMeta,
+            isAutomatic: false
+        ) { library }
+        let staleAtomicReq = try XCTUnwrap(
+            try queue.pendingRequests(forLibraryID: library.id).first { $0.path == "docs/atomic-revert.md" }
+        )
+        _ = try writeUTF8(textB, to: "docs/atomic-revert.md", in: libRoot)
+        _ = try writeUTF8(textA, to: "docs/atomic-revert.md", in: libRoot)
+        XCTAssertEqual(
+            MCPReviewQueue.validateOnDisk(staleAtomicReq, in: library),
+            .stale(currentDiskRevision: revA)
+        )
+
+        // 3. Pre-drain in-place A -> B -> A overwrite (same inode, incremented ATTR_CMN_GEN_COUNT).
+        let inPlaceURL = try writeUTF8(textA, to: "docs/inplace-revert.md", in: libRoot)
+        _ = try queue.submitVerified(
+            library: library,
+            path: "docs/inplace-revert.md",
+            expectedRevision: revA,
+            requestedAt: t0,
+            metadata: oldMeta,
+            isAutomatic: false
+        ) { library }
+        let staleInPlaceReq = try XCTUnwrap(
+            try queue.pendingRequests(forLibraryID: library.id).first { $0.path == "docs/inplace-revert.md" }
+        )
+        try overwriteInPlace(textB, at: inPlaceURL)
+        try overwriteInPlace(textA, at: inPlaceURL)
+        XCTAssertEqual(
+            MCPReviewQueue.validateOnDisk(staleInPlaceReq, in: library),
+            .stale(currentDiskRevision: revA)
+        )
+
+        // 4. Pre-drain path reuse via moving another file with identical bytes into the same path.
+        let reuseURL = try writeUTF8(textA, to: "docs/reuse.md", in: libRoot)
+        _ = try queue.submitVerified(
+            library: library,
+            path: "docs/reuse.md",
+            expectedRevision: revA,
+            requestedAt: t0,
+            metadata: oldMeta,
+            isAutomatic: false
+        ) { library }
+        let staleReuseReq = try XCTUnwrap(
+            try queue.pendingRequests(forLibraryID: library.id).first { $0.path == "docs/reuse.md" }
+        )
+        let stagedCopyURL = try writeUTF8(textA, to: "docs/staged.md", in: libRoot)
+        try FileManager.default.removeItem(at: reuseURL)
+        try FileManager.default.moveItem(at: stagedCopyURL, to: reuseURL)
+        XCTAssertEqual(
+            MCPReviewQueue.validateOnDisk(staleReuseReq, in: library),
+            .stale(currentDiskRevision: revA)
         )
     }
 }

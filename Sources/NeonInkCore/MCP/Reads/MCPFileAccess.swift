@@ -475,13 +475,20 @@ enum MCPFileAccess {
         )
     }
 
+    struct FileRevisionIdentity: Equatable, Sendable {
+        let revision: String
+        let canonicalPath: String
+        let format: DocumentFormat
+        let fileGeneration: String
+    }
+
     static func hashFileUnderPinnedRoot(
         pinnedRoot: PinnedRoot,
         library: LibraryRecord,
         path: String,
         hooks: TestHooks = TestHooks()
     ) throws -> String {
-        try hashFileWithCanonicalPathUnderPinnedRoot(
+        try inspectFileUnderPinnedRoot(
             pinnedRoot: pinnedRoot,
             library: library,
             path: path,
@@ -495,6 +502,26 @@ enum MCPFileAccess {
         path: String,
         hooks: TestHooks = TestHooks()
     ) throws -> (revision: String, canonicalPath: String) {
+        let inspected = try inspectFileUnderPinnedRoot(
+            pinnedRoot: pinnedRoot,
+            library: library,
+            path: path,
+            hooks: hooks
+        )
+        return (revision: inspected.revision, canonicalPath: inspected.canonicalPath)
+    }
+
+    /// Inspects a regular document under `pinnedRoot` on a single opened file descriptor, returning
+    /// its SHA-256 content revision, canonical on-disk relative path, format, and data-only file
+    /// generation fingerprint (`dev`, `ino`, `gen`, and non-zero kernel `ATTR_CMN_GEN_COUNT` when
+    /// available). Metadata-only operations such as `touch`, `chmod`, and extended attributes/tags
+    /// leave the generation fingerprint unchanged.
+    static func inspectFileUnderPinnedRoot(
+        pinnedRoot: PinnedRoot,
+        library: LibraryRecord,
+        path: String,
+        hooks: TestHooks = TestHooks()
+    ) throws -> FileRevisionIdentity {
         let (components, _) = try validateDocumentPath(path, exclusions: library.exclusions)
         if isPathExcluded(
             relativePath: path,
@@ -523,11 +550,26 @@ enum MCPFileAccess {
             hooks: hooks
         )
 
-        let digest: String
-        do {
-            digest = try DocumentRevisionHasher.sha256Hex(fileDescriptor: opened.fd)
-        } catch {
-            throw MCPReadError.unreadableDocument(path: path)
+        let maxAttempts = 2
+        var digest = ""
+        var fileGeneration = ""
+        var attempt = 0
+        while true {
+            attempt += 1
+            let generationBefore = try fileGenerationIdentity(forFD: opened.fd, path: path)
+            do {
+                digest = try DocumentRevisionHasher.sha256Hex(fileDescriptor: opened.fd)
+            } catch {
+                throw MCPReadError.unreadableDocument(path: path)
+            }
+            let generationAfter = try fileGenerationIdentity(forFD: opened.fd, path: path)
+            if generationBefore == generationAfter {
+                fileGeneration = generationAfter
+                break
+            }
+            guard attempt < maxAttempts, Darwin.lseek(opened.fd, 0, SEEK_SET) == 0 else {
+                throw MCPReadError.unreadableDocument(path: path)
+            }
         }
 
         let canonicalPath = try verifyOpenedFileWithinRoot(
@@ -537,8 +579,79 @@ enum MCPFileAccess {
             exclusions: library.exclusions,
             hooks: hooks
         )
+        let realExt = (canonicalPath as NSString).pathExtension
+        guard let format = DocumentFormat.from(fileExtension: realExt) else {
+            throw MCPReadError.unsupportedFileType(path: path)
+        }
 
-        return (revision: digest, canonicalPath: canonicalPath)
+        return FileRevisionIdentity(
+            revision: digest,
+            canonicalPath: canonicalPath,
+            format: format,
+            fileGeneration: fileGeneration
+        )
+    }
+
+    static func fileGenerationIdentity(forFD fd: Int32, path: String) throws -> String {
+        var st = stat()
+        guard Darwin.fstat(fd, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG else {
+            throw MCPReadError.unreadableDocument(path: path)
+        }
+
+        let payload: String
+        if let writeGenCount = dataWriteGenerationCount(forFD: fd) {
+            payload = "v2:\(st.st_dev):\(st.st_ino):\(st.st_gen):g\(writeGenCount)"
+        } else {
+            payload = "v2:\(st.st_dev):\(st.st_ino):\(st.st_gen)"
+        }
+        let digest = DocumentRevisionHasher.sha256Hex(data: Data("file_gen\0\(payload)".utf8))
+        return String(digest.prefix(16))
+    }
+
+    /// Reads the volume's non-zero data write generation count (`ATTR_CMN_GEN_COUNT`) for `fd`.
+    /// Returns `nil` when the volume does not support write generation counts or the file is
+    /// currently `mmap`'d (kernel reports `0`).
+    private static func dataWriteGenerationCount(forFD fd: Int32) -> UInt32? {
+        var attrList = attrlist()
+        attrList.bitmapcount = UInt16(ATTR_BIT_MAP_COUNT)
+        attrList.commonattr = attrgroup_t(ATTR_CMN_RETURNED_ATTRS) | attrgroup_t(ATTR_CMN_GEN_COUNT)
+
+        var buffer = [UInt8](repeating: 0, count: 64)
+        let status = buffer.withUnsafeMutableBytes { rawBuffer -> Int32 in
+            guard let baseAddress = rawBuffer.baseAddress else { return -1 }
+            return Darwin.fgetattrlist(
+                fd,
+                &attrList,
+                baseAddress,
+                rawBuffer.count,
+                UInt32(FSOPT_ATTR_CMN_EXTENDED)
+            )
+        }
+        guard status == 0 else {
+            return nil
+        }
+
+        return buffer.withUnsafeBytes { rawBuffer -> UInt32? in
+            let headerSize = MemoryLayout<UInt32>.size + MemoryLayout<attribute_set_t>.size
+            let minimumSize = headerSize + MemoryLayout<UInt32>.size
+            guard rawBuffer.count >= minimumSize else {
+                return nil
+            }
+            let returnedLength = rawBuffer.loadUnaligned(fromByteOffset: 0, as: UInt32.self)
+            guard Int(returnedLength) >= minimumSize else {
+                return nil
+            }
+            let returnedCommon = rawBuffer.loadUnaligned(
+                fromByteOffset: MemoryLayout<UInt32>.size,
+                as: attrgroup_t.self
+            )
+            guard (returnedCommon & attrgroup_t(ATTR_CMN_GEN_COUNT)) != 0 else {
+                return nil
+            }
+            let genCount = rawBuffer.loadUnaligned(fromByteOffset: headerSize, as: UInt32.self)
+            return genCount == 0 ? nil : genCount
+        }
     }
 
     // MARK: - Fail-Closed Containment Verification

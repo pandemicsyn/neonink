@@ -899,20 +899,12 @@ public actor ReviewInboxStore {
 
         if record.isCurrentRevisionSubmitted {
             let promotedToExplicit = record.isAutomaticSubmission && !isAutomatic
-            let mergedMetadata: ReviewSubmissionMetadata?
-            if isAutomatic && !record.isAutomaticSubmission {
-                // Late/out-of-order automatic submission must never downgrade an explicit
-                // `request_review` or overwrite its metadata; only fill omitted fields.
-                mergedMetadata = ReviewSubmissionMetadata.merge(
-                    existing: normalizedIncoming,
-                    incoming: record.submissionMetadata
-                )
-            } else {
-                mergedMetadata = ReviewSubmissionMetadata.merge(
-                    existing: record.submissionMetadata,
-                    incoming: normalizedIncoming
-                )
-            }
+            let preserveExistingExplicit = isAutomatic && !record.isAutomaticSubmission
+            let mergedMetadata = ReviewSubmissionMetadata.merge(
+                existing: record.submissionMetadata,
+                incoming: normalizedIncoming,
+                preserveExisting: preserveExistingExplicit
+            )
 
             let metadataChanged = mergedMetadata != record.submissionMetadata
             guard promotedToExplicit || metadataChanged else {

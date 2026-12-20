@@ -128,40 +128,77 @@ public struct ReviewSessionReference: Codable, Equatable, Hashable, Sendable {
         case url
     }
 
-    // MARK: - Merge Helper (Queue Enrichment)
+    // MARK: - Merge Helper (Queue & Store Enrichment)
 
+    /// Merges an incoming session reference into an existing one without downgrading populated
+    /// identity, stripping an existing provider on same-ID follow-ups, or cross-associating
+    /// unrelated IDs and providers.
+    ///
+    /// - When `preserveExisting` is `false`: compatible provider-first + ID-only (and vice versa)
+    ///   combine canonically; same-ID follow-ups without a provider preserve the existing provider
+    ///   and derived URL/command; a new full session or provider reassignment replaces cleanly;
+    ///   a different ID without a provider replaces without inheriting the prior provider.
+    /// - When `preserveExisting` is `true` (e.g., late automatic after explicit): existing fields
+    ///   are never overwritten (including provider-only explicit sessions); only compatible missing
+    ///   provider or ID context is filled.
     static func merge(
         existing: ReviewSessionReference?,
-        incoming: ReviewSessionReference?
+        incoming: ReviewSessionReference?,
+        preserveExisting: Bool = false
     ) -> ReviewSessionReference? {
-        guard let incoming, !incoming.isEmpty else {
-            return existing.flatMap { $0.isEmpty ? nil : $0 }
+        let normalizedExisting = existing.flatMap { $0.isEmpty ? nil : $0 }
+        let normalizedIncoming = incoming.flatMap { $0.isEmpty ? nil : $0 }
+
+        guard let incoming = normalizedIncoming else {
+            return normalizedExisting
         }
-        guard let existing, !existing.isEmpty else {
+        guard let existing = normalizedExisting else {
             return incoming
         }
         if incoming == existing {
             return existing
         }
 
-        let existingHasIdentity = existing.id != nil || existing.url != nil
-        let incomingHasIdentity = incoming.id != nil || incoming.url != nil
+        if preserveExisting {
+            if let existingID = existing.id {
+                if existing.provider == nil,
+                   let incomingProvider = incoming.provider,
+                   incoming.id == nil || incoming.id == existingID {
+                    return combine(provider: incomingProvider, id: existingID) ?? existing
+                }
+                return existing
+            }
 
-        // Never downgrade a session carrying an ID/URL to a provider-only stub.
-        if existingHasIdentity && !incomingHasIdentity {
-            // If existing lacked a provider and incoming supplies only a provider, try to enrich.
+            if let incomingID = incoming.id,
+               incoming.provider == nil || incoming.provider == existing.provider {
+                return combine(provider: existing.provider, id: incomingID) ?? existing
+            }
+            return existing
+        }
+
+        if let incomingID = incoming.id {
+            if incoming.provider == nil,
+               let existingProvider = existing.provider,
+               existing.id == nil || existing.id == incomingID {
+                return combine(provider: existingProvider, id: incomingID) ?? incoming
+            }
+            return incoming
+        }
+
+        // Provider-only incoming (`incoming.id == nil`, `incoming.provider != nil`).
+        if let existingID = existing.id {
             if existing.provider == nil, let incomingProvider = incoming.provider {
-                let enriched = ReviewSessionReference(
-                    provider: incomingProvider,
-                    id: existing.id,
-                    url: existing.url
-                )
-                return enriched.isEmpty ? existing : enriched
+                return combine(provider: incomingProvider, id: existingID) ?? existing
             }
             return existing
         }
 
         return incoming
+    }
+
+    private static func combine(provider: String?, id: String?) -> ReviewSessionReference? {
+        let combined = ReviewSessionReference(provider: provider, id: id)
+        return combined.isEmpty ? nil : combined
     }
 
     // MARK: - Strict Machine Identifier & URL Parsing
@@ -401,12 +438,17 @@ public struct ReviewSubmissionMetadata: Codable, Equatable, Hashable, Sendable {
         case session
     }
 
-    // MARK: - Merge Helper (Queue Enrichment)
+    // MARK: - Merge Helper (Queue & Store Enrichment)
 
     /// Merges incoming metadata into existing metadata without replacing populated fields with `nil`.
+    ///
+    /// When `preserveExisting` is `true` (for example, when a late automatic submission arrives
+    /// after an explicit `request_review`), populated fields in `existing` are preserved and only
+    /// missing compatible context from `incoming` is filled.
     static func merge(
         existing: ReviewSubmissionMetadata?,
-        incoming: ReviewSubmissionMetadata?
+        incoming: ReviewSubmissionMetadata?,
+        preserveExisting: Bool = false
     ) -> ReviewSubmissionMetadata? {
         let normalizedExisting = existing.flatMap { $0.isEmpty ? nil : $0 }
         let normalizedIncoming = incoming.flatMap { $0.isEmpty ? nil : $0 }
@@ -419,12 +461,19 @@ public struct ReviewSubmissionMetadata: Codable, Equatable, Hashable, Sendable {
         }
 
         let merged = ReviewSubmissionMetadata(
-            title: normalizedIncoming.title ?? normalizedExisting.title,
-            message: normalizedIncoming.message ?? normalizedExisting.message,
-            agent: normalizedIncoming.agent ?? normalizedExisting.agent,
+            title: preserveExisting
+                ? (normalizedExisting.title ?? normalizedIncoming.title)
+                : (normalizedIncoming.title ?? normalizedExisting.title),
+            message: preserveExisting
+                ? (normalizedExisting.message ?? normalizedIncoming.message)
+                : (normalizedIncoming.message ?? normalizedExisting.message),
+            agent: preserveExisting
+                ? (normalizedExisting.agent ?? normalizedIncoming.agent)
+                : (normalizedIncoming.agent ?? normalizedExisting.agent),
             session: ReviewSessionReference.merge(
                 existing: normalizedExisting.session,
-                incoming: normalizedIncoming.session
+                incoming: normalizedIncoming.session,
+                preserveExisting: preserveExisting
             )
         )
         return merged.isEmpty ? nil : merged
