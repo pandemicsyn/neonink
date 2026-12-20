@@ -7,30 +7,122 @@ import XCTest
 /// are needed: the main run loop can deliver an on-time frame's callback late.
 @MainActor
 final class ReaderDisplayProbe: NSObject {
+    private static let screenNumberKey = NSDeviceDescriptionKey("NSScreenNumber")
+
     private let coordinator: SelectableReaderView.Coordinator
     private let scrollView: NSScrollView
+    private let screen: NSScreen
+    private let expectedScreenID: CGDirectDisplayID?
     private let hz: Int
+    private let expectedBackingScale: CGFloat
+    private let expectedContentSize: NSSize
+    private let documentRevision: String
     private let length: Int
+    private var verifiedScreen: NSScreen?
+    private var baselineViewportSize: NSSize?
     private var previous: (display: Double, host: Double)?
     private var intervals: [(display: Double, host: Double)] = []
-    private var visible = 0
     private var positions: [CGFloat] = []
+    private var failureReason: String?
 
-    init(scrollView: NSScrollView, coordinator: SelectableReaderView.Coordinator, length: Int, hz: Int) {
+    init(
+        scrollView: NSScrollView,
+        coordinator: SelectableReaderView.Coordinator,
+        length: Int,
+        screen: NSScreen,
+        documentRevision: String
+    ) {
         self.scrollView = scrollView
         self.coordinator = coordinator
         self.length = length
-        self.hz = hz
+        self.screen = screen
+        self.expectedScreenID = Self.screenID(for: screen)
+        self.hz = screen.maximumFramesPerSecond
+        self.expectedBackingScale = screen.backingScaleFactor
+        self.expectedContentSize = scrollView.bounds.size
+        self.documentRevision = documentRevision
+    }
+
+    static func centeredFrame(size: NSSize, in visibleFrame: NSRect) -> NSRect {
+        NSRect(
+            x: visibleFrame.origin.x + floor((visibleFrame.width - size.width) / 2),
+            y: visibleFrame.origin.y + floor((visibleFrame.height - size.height) / 2),
+            width: size.width,
+            height: size.height
+        )
+    }
+
+    private static func screenID(for screen: NSScreen) -> CGDirectDisplayID? {
+        (screen.deviceDescription[screenNumberKey] as? NSNumber)
+            .map { CGDirectDisplayID($0.uint32Value) }
+    }
+
+    private func verifyDisplayState(
+        for window: NSWindow,
+        clip: NSClipView,
+        expectedScreenID: CGDirectDisplayID
+    ) -> String? {
+        if !window.occlusionState.contains(.visible) {
+            return "panel occluded"
+        }
+        guard let actualScreen = window.screen else {
+            return "panel has no active screen"
+        }
+        // Fast-path identical NSScreen instances to avoid per-frame deviceDescription bridging.
+        if actualScreen !== verifiedScreen {
+            let actualID = Self.screenID(for: actualScreen)
+            guard actualID == expectedScreenID else {
+                return "panel screen ID \(actualID.map(String.init) ?? "nil") != expected \(expectedScreenID)"
+            }
+            verifiedScreen = actualScreen
+        }
+        let actualHz = actualScreen.maximumFramesPerSecond
+        if actualHz != hz {
+            return "refresh rate \(actualHz) Hz != expected \(hz) Hz"
+        }
+        let actualScale = window.backingScaleFactor
+        if actualScale != expectedBackingScale || actualScreen.backingScaleFactor != expectedBackingScale {
+            return "backing scale \(actualScale)/\(actualScreen.backingScaleFactor) != expected \(expectedBackingScale)"
+        }
+        let actualContentSize = scrollView.bounds.size
+        if actualContentSize != expectedContentSize {
+            return "content size \(actualContentSize.width)x\(actualContentSize.height) != expected \(expectedContentSize.width)x\(expectedContentSize.height)"
+        }
+        let actualViewport = clip.bounds.size
+        if actualViewport.width <= 0 || actualViewport.height <= 0
+            || actualViewport.width > expectedContentSize.width || actualViewport.height > expectedContentSize.height {
+            return "viewport \(actualViewport.width)x\(actualViewport.height) invalid for content \(expectedContentSize.width)x\(expectedContentSize.height)"
+        }
+        if let baselineViewportSize, actualViewport != baselineViewportSize {
+            return "viewport \(actualViewport.width)x\(actualViewport.height) != baseline \(baselineViewportSize.width)x\(baselineViewportSize.height)"
+        }
+        return nil
     }
 
     @objc private func tick(_ link: CADisplayLink) {
         let now = (display: link.timestamp, host: CACurrentMediaTime())
-        defer { previous = now }
-        guard let previous else { return }
-        intervals.append(((now.display - previous.display) * 1000, (now.host - previous.host) * 1000))
-        if scrollView.window?.occlusionState.contains(.visible) == true { visible += 1 }
-        let frame = intervals.count
+        guard failureReason == nil else {
+            link.invalidate()
+            return
+        }
         let clip = scrollView.contentView
+        guard let expectedScreenID, let window = scrollView.window else {
+            failureReason = "panel window detached"
+            link.invalidate()
+            return
+        }
+        if let reason = verifyDisplayState(for: window, clip: clip, expectedScreenID: expectedScreenID) {
+            failureReason = reason
+            link.invalidate()
+            return
+        }
+        guard let previous else {
+            self.previous = now
+            return
+        }
+        self.previous = now
+        intervals.append(((now.display - previous.display) * 1000, (now.host - previous.host) * 1000))
+        let frame = intervals.count
         if frame == 4 * hz {
             link.invalidate()
         } else if frame == 3 * hz || frame == 3 * hz + hz / 2 {
@@ -45,6 +137,11 @@ final class ReaderDisplayProbe: NSObject {
     }
 
     func run(in panel: NSPanel) async throws {
+        guard let expectedScreenID, hz > 0, expectedBackingScale > 0,
+              expectedContentSize.width > 0, expectedContentSize.height > 0,
+              !documentRevision.isEmpty else {
+            return XCTFail("Invalid baseline configuration for live display measurement.")
+        }
         // A standalone XCTest process has no NSApplication.run() loop to receive
         // visibility changes. Wait for WindowServer before sampling the panel.
         NSApp.setActivationPolicy(.accessory)
@@ -54,7 +151,7 @@ final class ReaderDisplayProbe: NSObject {
         panel.hidesOnDeactivate = false
         panel.level = .floating
         panel.collectionBehavior = [.canJoinAllSpaces, .transient]
-        panel.center()
+        panel.setFrame(Self.centeredFrame(size: panel.frame.size, in: screen.visibleFrame), display: false)
         panel.orderFrontRegardless()
         defer { panel.orderOut(nil) }
         func pumpEvents() {
@@ -64,28 +161,48 @@ final class ReaderDisplayProbe: NSObject {
             }
         }
         let settleDeadline = ContinuousClock.now + .milliseconds(500)
-        while !panel.occlusionState.contains(.visible), ContinuousClock.now < settleDeadline {
+        while ContinuousClock.now < settleDeadline {
             pumpEvents()
+            scrollView.layoutSubtreeIfNeeded()
+            if verifyDisplayState(for: panel, clip: scrollView.contentView, expectedScreenID: expectedScreenID) == nil {
+                break
+            }
             try await Task.sleep(for: .milliseconds(20))
         }
+        scrollView.layoutSubtreeIfNeeded()
+        if let baselineFailure = verifyDisplayState(for: panel, clip: scrollView.contentView, expectedScreenID: expectedScreenID) {
+            return XCTFail("Live display baseline verification failed (\(baselineFailure)).")
+        }
+        let settledViewport = scrollView.contentView.bounds.size
+        baselineViewportSize = settledViewport
+        intervals.reserveCapacity(4 * hz)
+        positions.reserveCapacity(5)
         let link = scrollView.displayLink(target: self, selector: #selector(tick))
         defer { link.invalidate() }
         let rate = Float(hz)
         link.preferredFrameRateRange = CAFrameRateRange(minimum: rate, maximum: rate, preferred: rate)
         link.add(to: .main, forMode: .common)
         let deadline = ContinuousClock.now + .seconds(12)
-        while intervals.count < 4 * hz, ContinuousClock.now < deadline {
+        while intervals.count < 4 * hz, failureReason == nil, ContinuousClock.now < deadline {
             pumpEvents()
             try await Task.sleep(for: .milliseconds(100))
         }
-        positions.append(scrollView.contentView.bounds.minY)
-        guard intervals.count == 4 * hz, visible == intervals.count, positions.count == 5 else {
+        if let failureReason {
             return XCTFail(
-                "The display changed, stopped or the reader was occluded during the measurement "
-                    + "(intervals=\(intervals.count)/\(4 * hz), visible=\(visible), positions=\(positions.count))."
+                "The display changed or the reader was occluded during the measurement "
+                    + "(\(failureReason); intervals=\(intervals.count)/\(4 * hz), positions=\(positions.count))."
             )
         }
-        XCTAssertTrue(zip(positions, positions.dropFirst()).allSatisfy(<), "Scrolls and both jumps must move forward.")
+        positions.append(scrollView.contentView.bounds.minY)
+        guard intervals.count == 4 * hz, positions.count == 5 else {
+            return XCTFail(
+                "The display changed, stopped or the reader was occluded during the measurement "
+                    + "(intervals=\(intervals.count)/\(4 * hz), positions=\(positions.count))."
+            )
+        }
+        guard zip(positions, positions.dropFirst()).allSatisfy(<) else {
+            return XCTFail("Scrolls and both jumps must move forward.")
+        }
         let budget = 1000.0 / Double(hz)
         func summary(_ values: [Double]) -> [String: Double] {
             let sorted = values.sorted()
@@ -99,8 +216,15 @@ final class ReaderDisplayProbe: NSObject {
         for (index, phase) in ["idle", "scroll", "fast_scroll", "cold_jumps"].enumerated() {
             let slice = intervals[(index * hz)..<((index + 1) * hz)]
             let result: [String: Any] = [
-                "phase": phase, "target_hz": hz, "budget_ms": budget, "backing_scale": panel.backingScaleFactor,
-                "intervals": hz, "display": summary(slice.map(\.display)), "host": summary(slice.map(\.host))
+                "phase": phase,
+                "target_hz": hz,
+                "budget_ms": budget,
+                "backing_scale": Double(expectedBackingScale),
+                "viewport_points": [Double(settledViewport.width), Double(settledViewport.height)],
+                "document_revision": documentRevision,
+                "intervals": hz,
+                "display": summary(slice.map(\.display)),
+                "host": summary(slice.map(\.host))
             ]
             let json = try JSONSerialization.data(withJSONObject: result, options: .sortedKeys)
             print("[NeonInkDisplay] " + String(decoding: json, as: UTF8.self))

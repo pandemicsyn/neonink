@@ -157,9 +157,13 @@ final class ReaderPerformanceBenchmarkTests: XCTestCase {
         )
         if let screen {
             window.setContentSize(NSSize(
-                width: min(1280, screen.visibleFrame.width - 64),
-                height: min(960, screen.visibleFrame.height - 100)
+                width: max(1, min(1280, floor(screen.visibleFrame.width - 64))),
+                height: max(1, min(960, floor(screen.visibleFrame.height - 100)))
             ))
+            window.setFrame(
+                ReaderDisplayProbe.centeredFrame(size: window.frame.size, in: screen.visibleFrame),
+                display: false
+            )
         }
         window.isReleasedWhenClosed = false
         window.appearance = NSAppearance(named: .aqua)
@@ -184,7 +188,8 @@ final class ReaderPerformanceBenchmarkTests: XCTestCase {
         if let screen {
             let probe = ReaderDisplayProbe(
                 scrollView: scroll, coordinator: coordinator,
-                length: rendered.attributedString.length, hz: screen.maximumFramesPerSecond
+                length: rendered.attributedString.length, screen: screen,
+                documentRevision: loaded.contentRevision
             )
             try await probe.run(in: window)
             return

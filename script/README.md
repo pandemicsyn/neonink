@@ -57,7 +57,7 @@ script/bench --compare .build/baseline.json .build/candidate.json
 
 **First readable content** measures loading, parsing, rendering, layout and the first offscreen draw of the actual reader. A blank viewport fails the test. **Scroll** measures 30 programmatic 240-point steps near the start, middle and end. These measure CPU work including drawing to a bitmap. They exclude hardware presentation, input latency and time spent jumping between regions.
 
-The JSON report records the input revision, viewport in points, backing scale and frame budget. A run stops if inputs or viewport geometry differ between samples. The comparison flags mismatched measurements and older reports that used a different method. Keep reports outside the corpus. The command refuses to overwrite an existing report.
+The JSON report records the input revision, viewport in points, backing scale and frame budget. With `--corpus`, the command validates all fixture files, including local assets, and records their combined workload ID. A run stops if inputs or viewport geometry differ between samples. The comparison flags mismatched measurements and older reports that used a different method. Keep reports outside the corpus. The command refuses to overwrite an existing report.
 
 **Memory** reports process footprint, peak footprint and resident memory. WebKit helper processes run separately. **Diagram cache** measures cold WebKit rendering, in-memory hits and reopening from disk with a fresh service and isolated cache. The test verifies the cache outcomes and compares the returned images.
 
@@ -72,31 +72,31 @@ NEONINK_RUN_BENCHMARKS=1 NEONINK_RUN_LIVE_DISPLAY=1 \
   --filter ReaderPerformanceBenchmarkTests/testLiveDisplayCadence
 ```
 
-The `[NeonInkDisplay]` JSON lines report display-link timestamps and main-thread callback intervals during idle, scrolling, fast scrolling and two jumps into unseen text. Compare p95, maximum and the count above 1.5 frame periods. These timings measure callback cadence and scheduling delays. They cannot establish when pixels reach the panel. The refresh target comes from the screen. Watch for lower observed rates on adaptive displays. Check the XCTest output for skipped measurements. No display settings are changed.
+The `[NeonInkDisplay]` JSON lines report display-link timestamps and main-thread callback intervals during idle, scrolling, fast scrolling and two jumps into unseen text. Compare p95, maximum and the count above 1.5 frame periods. These timings measure callback cadence and scheduling delays. They cannot establish when pixels reach the panel. The probe measures the visible text area once the panel opens and AppKit lays out its scrollbars. It discards the run if the panel becomes fully occluded, changes screens or changes viewport, backing scale or target refresh rate. The refresh target comes from the screen. Watch for lower observed rates on adaptive displays. Check the XCTest output for skipped measurements. No display settings are changed.
 
 ### December 2026 baseline
 
-The release build at `9208010` ran on an Apple M3 with 16 GiB of memory and macOS 27.3. The viewport was 780 × 700 points at 2×. The corpus ID was `a8bd3c8a6ef4679a207ccf96cc950f9edc3a6204cfa6985c0912ee8d34631219`. Each result is the median of five fresh processes after one warmup.
+The release build at `db05a62` ran on an Apple M3 with 16 GiB of memory and macOS 27.3. The viewport was 780 × 700 points at 2×. The corpus ID was `a8bd3c8a6ef4679a207ccf96cc950f9edc3a6204cfa6985c0912ee8d34631219`. Each result is the median of five fresh processes after one warmup.
 
 | Markdown input | First readable | Scroll p95 | Peak footprint |
 | --- | ---: | ---: | ---: |
-| 2 MiB, 2 headings | 107.5 ms | 1.64 ms | 64.1 MiB |
-| 2 MiB, 9,344 headings | 558.6 ms | 1.14 ms | 111.3 MiB |
+| 2 MiB, 2 headings | 116.0 ms | 1.72 ms | 64.0 MiB |
+| 2 MiB, 9,344 headings | 584.3 ms | 1.18 ms | 109.1 MiB |
 
 All 300 offscreen scroll steps finished within 6.9444 ms. Opening the dense survey spent most of its time loading and rendering the document before the first draw.
 
 | Mermaid input | First readable prose | Cold render | Memory hit | Disk reopen |
 | --- | ---: | ---: | ---: | ---: |
-| Synthetic plan, 2 diagrams | 51.4 ms | 364.4 ms | 0.096 ms | 3.039 ms |
-| Harbor guide, 1 diagram | 59.7 ms | 336.9 ms | 0.051 ms | 0.435 ms |
+| Synthetic plan, 2 diagrams | 66.9 ms | 381.0 ms | 0.098 ms | 4.413 ms |
+| Harbor guide, 1 diagram | 70.4 ms | 367.3 ms | 0.051 ms | 0.455 ms |
 
-Three separate live runs on a Mac mini used the dense survey on a 144 Hz display at 3360 × 1890 points and 2× backing scale. Each phase contributed 432 intervals across the runs. A long interval exceeded 10.42 ms (1.5 frame periods).
+Three separate live runs opened the same dense survey on a Mac mini with an M4 Pro, 64 GiB of memory and macOS 27.2.1. The XG32UCWMG ran at 144 Hz with a 3360 × 1890 point desktop and 2× backing scale. The reader viewport measured 1263 × 960 points inside a 1280 × 960 point panel. Each phase contributed 432 intervals across the runs. A long interval exceeded 10.42 ms (1.5 frame periods).
 
 | Phase | Long display-link intervals | Long main-thread intervals |
 | --- | ---: | ---: |
-| Idle | 1 | 3 |
-| Scroll | 0 | 57 |
-| Fast scroll | 2 | 55 |
-| Jump to 50% and 85% | 7 | 9 |
+| Idle | 4 | 5 |
+| Scroll | 6 | 16 |
+| Fast scroll | 1 | 13 |
+| Jump to 50% and 85% | 9 | 10 |
 
-The longest display-link interval during jumps was 27.47 ms. In separate instrumented runs, the first jump spent about 17 ms preparing previously unseen glyphs and 5 ms scrolling to the new viewport. Switching to line-fragment lookup or `scrollRangeToVisible` did not reduce that first jump. Measure this case separately when evaluating changes to large-document layout.
+The longest display-link interval during jumps was 28.42 ms. Long intervals occurred even at idle, so these counts alone cannot identify the cause of a delay. In separate instrumented runs, the first jump spent about 17 ms preparing previously unseen glyphs and 5 ms scrolling to the new viewport. Switching to line-fragment lookup or `scrollRangeToVisible` did not reduce that first jump. Measure this case separately when evaluating changes to large-document layout.
