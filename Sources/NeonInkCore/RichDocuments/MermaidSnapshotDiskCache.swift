@@ -1,0 +1,124 @@
+import CoreGraphics
+import CryptoKit
+import Darwin
+import Foundation
+
+/// Private, bounded, descriptor-pinned disk cache for Mermaid PNG snapshots stored outside user libraries.
+/// Each entry is an atomic `0o600` file (`<sha256>.mermaid`) under a `0o700` directory with an authenticated 64-byte header.
+public actor MermaidSnapshotDiskCache {
+    public let cacheDirectoryURL: URL
+    private let maxEntries: Int
+    private let maxTotalBytes: Int
+    private let maxFileBytes: Int
+
+    private static let ext = ".mermaid"
+    private static let magic: [UInt8] = [0x4E, 0x49, 0x4D, 0x43]
+    private static let version: UInt32 = 1
+    private static let headerBytes = 64
+
+    public init(
+        cacheDirectoryURL: URL = MermaidSnapshotConfiguration.defaultCacheDirectoryURL(),
+        configuration: MermaidSnapshotConfiguration = .default
+    ) {
+        self.cacheDirectoryURL = cacheDirectoryURL.standardizedFileURL
+        self.maxEntries = max(0, configuration.maxDiskEntries)
+        self.maxTotalBytes = max(0, configuration.maxDiskBytes)
+        self.maxFileBytes = min(MermaidSnapshotConfiguration.maxSingleImageBytes + Self.headerBytes, self.maxTotalBytes)
+    }
+
+    public func load(for key: MermaidCacheKey) -> MermaidSnapshot? {
+        guard maxEntries > 0, maxTotalBytes > 0, Self.isHex64(key.digest),
+              case .opened(let dirFD) = AppStateFileStorage.openExistingDirectoryChain(baseURL: cacheDirectoryURL, childNames: [])
+        else { return nil }
+        defer { _ = Darwin.close(dirFD) }
+
+        let name = "\(key.digest)\(Self.ext)"
+        let data: Data
+        do {
+            guard let read = try AppStateFileStorage.readBoundedRegularFile(
+                inDirectoryFD: dirFD, name: name, fullPath: cacheDirectoryURL.appendingPathComponent(name).path, maxBytes: maxFileBytes
+            ) else { return nil }
+            data = read.data
+        } catch AppStateFileStorageError.symlinkRefused {
+            return nil
+        } catch {
+            AppStateFileStorage.unlinkRegularFile(named: name, inDirectoryFD: dirFD)
+            return nil
+        }
+
+        guard let snap = Self.decode(data) else {
+            AppStateFileStorage.unlinkRegularFile(named: name, inDirectoryFD: dirFD)
+            return nil
+        }
+        _ = Darwin.utimensat(dirFD, name, nil, AT_SYMLINK_NOFOLLOW)
+        return snap
+    }
+
+    public func store(_ snapshot: MermaidSnapshot, for key: MermaidCacheKey) {
+        guard maxEntries > 0, maxTotalBytes > 0, Self.isHex64(key.digest),
+              let record = Self.encode(snapshot), record.count <= maxFileBytes,
+              let dirFD = try? AppStateFileStorage.openBaseDirectory(at: cacheDirectoryURL, createIfMissing: true)
+        else { return }
+        defer { _ = Darwin.close(dirFD) }
+
+        let name = "\(key.digest)\(Self.ext)"
+        guard (try? AppStateFileStorage.writeAtomically(
+            data: record, inDirectoryFD: dirFD, targetName: name,
+            targetPath: cacheDirectoryURL.appendingPathComponent(name).path, noClobber: false, operation: "write mermaid cache"
+        )) != nil else { return }
+
+        var items: [(name: String, bytes: Int, sec: Int, nsec: Int)] = []
+        var total = 0
+        for file in AppStateFileStorage.listRegularFileCandidates(inDirectoryFD: dirFD, matching: { $0.hasSuffix(Self.ext) }) {
+            var st = stat()
+            guard Darwin.fstatat(dirFD, file, &st, AT_SYMLINK_NOFOLLOW) == 0, (st.st_mode & S_IFMT) == S_IFREG else { continue }
+            let sz = max(0, Int(st.st_size))
+            total += sz
+            items.append((file, sz, st.st_mtimespec.tv_sec, st.st_mtimespec.tv_nsec))
+        }
+        var count = items.count
+        guard count > maxEntries || total > maxTotalBytes else { return }
+        for item in items.filter({ $0.name != name }).sorted(by: { ($0.sec, $0.nsec, $0.name) < ($1.sec, $1.nsec, $1.name) })
+            where count > maxEntries || total > maxTotalBytes {
+            AppStateFileStorage.unlinkRegularFile(named: item.name, inDirectoryFD: dirFD)
+            count -= 1
+            total = max(0, total - item.bytes)
+        }
+    }
+
+    public func clear() {
+        guard case .opened(let dirFD) = AppStateFileStorage.openExistingDirectoryChain(baseURL: cacheDirectoryURL, childNames: []) else { return }
+        defer { _ = Darwin.close(dirFD) }
+        for file in AppStateFileStorage.listRegularFileCandidates(inDirectoryFD: dirFD, matching: { $0.hasSuffix(Self.ext) || $0.hasSuffix(".tmp") }) {
+            AppStateFileStorage.unlinkRegularFile(named: file, inDirectoryFD: dirFD)
+        }
+    }
+
+    private static func encode(_ snap: MermaidSnapshot) -> Data? {
+        guard !snap.pngData.isEmpty else { return nil }
+        var out = Data(capacity: headerBytes + snap.pngData.count)
+        out.append(contentsOf: magic)
+        var ver = version.bigEndian
+        withUnsafeBytes(of: &ver) { out.append(contentsOf: $0) }
+        for val in [Double(snap.intrinsicSize.width), Double(snap.intrinsicSize.height), Double(snap.scale)] {
+            var bits = val.bitPattern.bigEndian
+            withUnsafeBytes(of: &bits) { out.append(contentsOf: $0) }
+        }
+        out.append(contentsOf: SHA256.hash(data: snap.pngData))
+        out.append(snap.pngData)
+        return out
+    }
+
+    private static func isHex64(_ s: String) -> Bool {
+        s.count == 64 && s.unicodeScalars.allSatisfy { ($0.value >= 48 && $0.value <= 57) || ($0.value >= 97 && $0.value <= 102) }
+    }
+
+    private static func decode(_ data: Data) -> MermaidSnapshot? {
+        guard data.count > headerBytes, Array(data[0..<4]) == magic,
+              data[4..<8].reduce(UInt32(0), { ($0 << 8) | UInt32($1) }) == version else { return nil }
+        let dbl: (Int) -> Double = { o in Double(bitPattern: data[o..<(o + 8)].reduce(0) { ($0 << 8) | UInt64($1) }) }
+        let png = Data(data[headerBytes...])
+        guard Data(SHA256.hash(data: png)) == Data(data[32..<64]) else { return nil }
+        return MermaidSnapshot(pngData: png, intrinsicSize: CGSize(width: dbl(8), height: dbl(16)), scale: CGFloat(dbl(24)))
+    }
+}
