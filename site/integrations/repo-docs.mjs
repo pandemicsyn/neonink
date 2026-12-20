@@ -56,14 +56,14 @@ const PAGES = [
 		source: 'docs/mcp.md',
 		route: 'mcp',
 		title: 'Connect an agent to Neon Ink',
-		description: 'Turn on the local MCP server, share a project folder and ask an agent to send a document for review.',
+		description: 'Turn on the local MCP server, share a project folder and let an agent submit revisions and reply to shared review comments.',
 		order: 5,
 	},
 	{
 		source: 'docs/architecture.md',
 		route: 'architecture',
 		title: 'Architecture',
-		description: 'How the Mac app runs a local MCP server and keeps documents on disk.',
+		description: 'How the Mac app, local MCP server, Markdown editor, separated review stores and isolated HTML preview keep files on disk.',
 		order: 6,
 	},
 	{

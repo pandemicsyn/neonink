@@ -1,7 +1,7 @@
 import Foundation
 
-/// Live Milestone 3 `MCPToolHandler` wired to `MCPAccessStore`, `MCPReadService`,
-/// `MCPWriteService`, and `MCPReviewQueue`.
+/// Live `MCPToolHandler` wired to `MCPAccessStore`, `MCPReadService`,
+/// `MCPWriteService`, `MCPReviewQueue`, and `MCPFeedbackService`.
 ///
 /// Enforces fail-closed per-call authorization (and post-read re-authorization before
 /// returning sensitive results), keeps all storage derived from `stateURL` outside user
@@ -12,34 +12,48 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
 
     private let accessStore: MCPAccessStore
     private let reviewQueue: MCPReviewQueue
+    private let commentStore: SharedCommentStore
     private let writeLimits: MCPWriteLimits
+    private let feedbackLimits: MCPFeedbackLimits
+    private let onFeedbackChange: (@Sendable (DocumentID) -> Void)?
     var lifetime: MCPServiceLifetime?
     var beforeAutoReviewSubmitForTesting: (@Sendable () -> Void)?
+    var feedbackHooksForTesting: MCPFeedbackHooks = .none
 
     public init(
         accessStore: MCPAccessStore,
         reviewQueue: MCPReviewQueue,
-        limits: MCPInputLimits = .default
+        commentStore: SharedCommentStore? = nil,
+        limits: MCPInputLimits = .default,
+        onFeedbackChange: (@Sendable (DocumentID) -> Void)? = nil
     ) {
-        self.stateURL = accessStore.stateURL.standardizedFileURL
+        let standardizedStateURL = accessStore.stateURL.standardizedFileURL
+        self.stateURL = standardizedStateURL
         self.limits = limits
         self.accessStore = accessStore
         self.reviewQueue = reviewQueue
+        self.commentStore = commentStore ?? SharedCommentStore(stateURL: standardizedStateURL)
         self.writeLimits = MCPWriteLimits(
             maxInputBytes: limits.maxContentBytes,
             maxFileBytes: max(4 * 1024 * 1024, limits.maxContentBytes)
         )
+        self.feedbackLimits = MCPFeedbackLimits(inputLimits: limits)
+        self.onFeedbackChange = onFeedbackChange
     }
 
     public init(
         stateURL: URL,
-        limits: MCPInputLimits = .default
+        commentStore: SharedCommentStore? = nil,
+        limits: MCPInputLimits = .default,
+        onFeedbackChange: (@Sendable (DocumentID) -> Void)? = nil
     ) {
         let standardized = stateURL.standardizedFileURL
         self.init(
             accessStore: MCPAccessStore(stateURL: standardized),
             reviewQueue: MCPReviewQueue(stateURL: standardized),
-            limits: limits
+            commentStore: commentStore,
+            limits: limits,
+            onFeedbackChange: onFeedbackChange
         )
     }
 
@@ -213,7 +227,7 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
             let finalContent: String
             let truncated: Bool
             if let requestedMax = request.maxBytes, result.content.utf8.count > requestedMax {
-                finalContent = Self.truncateUTF8(result.content, maxBytes: requestedMax)
+                finalContent = truncateUTF8Scalars(result.content, maxBytes: requestedMax).text
                 truncated = true
             } else {
                 finalContent = result.content
@@ -478,7 +492,72 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
         }
     }
 
+    // MARK: - Shared Feedback
+
+    public func getComments(_ request: MCPGetCommentsRequest) async throws -> MCPGetCommentsResponse {
+        try await executeAsync {
+            let service = makeFeedbackService()
+            return try await service.getComments(request)
+        }
+    }
+
+    public func replyToComment(_ request: MCPReplyToCommentRequest) async throws -> MCPReplyToCommentResponse {
+        try await executeAsync {
+            let service = makeFeedbackService(onReplyCommitted: onFeedbackChange)
+            return try await service.replyToComment(request)
+        }
+    }
+
+    /// Builds `MCPFeedbackService` at call time so it captures the live scoped `lifetime`
+    /// injected by `MCPHTTPService` after copying the handler.
+    private func makeFeedbackService(
+        onReplyCommitted: (@Sendable (DocumentID) -> Void)? = nil
+    ) -> MCPFeedbackService {
+        let lifetimeCheck: (@Sendable () throws -> Void)?
+        if let activeLifetime = lifetime {
+            lifetimeCheck = { @Sendable [activeLifetime] in
+                try activeLifetime.check()
+            }
+        } else {
+            lifetimeCheck = nil
+        }
+        return MCPFeedbackService(
+            accessStore: accessStore,
+            commentStore: commentStore,
+            limits: feedbackLimits,
+            lifetimeCheck: lifetimeCheck,
+            onReplyCommitted: onReplyCommitted,
+            hooks: feedbackHooksForTesting
+        )
+    }
+
     // MARK: - Error Translation & Helpers
+
+    private func executeAsync<T>(
+        _ body: () async throws -> T
+    ) async throws -> T {
+        do {
+            try lifetime?.check()
+            let result = try await body()
+            try lifetime?.check()
+            return result
+        } catch let cancellation as CancellationError {
+            throw cancellation
+        } catch where Task.isCancelled {
+            throw CancellationError()
+        } catch let executionError as MCPToolExecutionError {
+            throw executionError
+        } catch let feedbackError as MCPFeedbackError {
+            throw feedbackError.toolExecutionError
+        } catch let accessError as MCPAccessError {
+            throw Self.mapAccessError(accessError)
+        } catch {
+            throw MCPToolExecutionError(
+                code: .internalError,
+                message: "Shared comments are currently unavailable."
+            )
+        }
+    }
 
     private func execute<T>(
         libraryIDForConflictCheck: UUID? = nil,
@@ -684,24 +763,5 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
                 message: "Could not persist review request."
             )
         }
-    }
-
-    private static func truncateUTF8(_ text: String, maxBytes: Int) -> String {
-        guard maxBytes > 0 else { return "" }
-        let utf8 = text.utf8
-        guard utf8.count > maxBytes else { return text }
-
-        var byteCount = 0
-        var endIndex = text.startIndex
-        for scalarIndex in text.unicodeScalars.indices {
-            let scalar = text.unicodeScalars[scalarIndex]
-            let scalarLen = scalar.utf8.count
-            if byteCount + scalarLen > maxBytes {
-                break
-            }
-            byteCount += scalarLen
-            endIndex = text.unicodeScalars.index(after: scalarIndex)
-        }
-        return String(text[..<endIndex])
     }
 }

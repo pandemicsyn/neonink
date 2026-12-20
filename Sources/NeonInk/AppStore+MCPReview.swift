@@ -75,6 +75,12 @@ public extension AppStore {
         let generation = monitoringGeneration
 
         let queue = mcpReviewQueue
+        // Bind the queue read to registrations eligible before suspension. A replacement
+        // can finish its entire reset while the detached read is returning old requests.
+        let eligible = Dictionary(uniqueKeysWithValues: libraries.compactMap { library -> (UUID, LibraryRecord)? in
+            guard !offlineLibraryIDs.contains(library.id), library.pendingReviewReset == nil else { return nil }
+            return (library.id, library)
+        })
         let pending: [MCPReviewRequest] = await Task.detached(priority: .utility) {
             (try? queue.pendingRequests(forLibraryID: targetLibraryID)) ?? []
         }.value
@@ -86,7 +92,7 @@ public extension AppStore {
 
         for request in pending {
             guard !Task.isCancelled, monitoringGeneration == generation else { break }
-            guard let library = library(for: request.libraryID),
+            guard let library = eligible[request.libraryID],
                   isLibraryRegistrationUnchanged(library) else {
                 continue
             }
@@ -225,7 +231,9 @@ public extension AppStore {
     private func isLibraryRegistrationUnchanged(_ expected: LibraryRecord) -> Bool {
         guard let current = library(for: expected.id),
               !offlineLibraryIDs.contains(expected.id),
+              current.pendingReviewReset == nil,
               current.rootPath == expected.rootPath,
+              current.rootIdentity == expected.rootIdentity,
               current.exclusions == expected.exclusions else {
             return false
         }
@@ -241,7 +249,14 @@ extension AppStore {
     func makeMCPToolHandler() -> MCPLiveToolHandler {
         MCPLiveToolHandler(
             accessStore: mcpAccessStore,
-            reviewQueue: mcpReviewQueue
+            reviewQueue: mcpReviewQueue,
+            commentStore: sharedCommentStore,
+            onFeedbackChange: { [weak self] documentID in
+                Task { @MainActor [weak self] in
+                    guard let self, self.currentDocumentID == documentID else { return }
+                    self.documentReview.handleAgentFeedbackChange(for: documentID)
+                }
+            }
         )
     }
 }

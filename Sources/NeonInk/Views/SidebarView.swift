@@ -19,6 +19,12 @@ struct SidebarView: View {
 
     var body: some View {
         let colors = store.activeColors
+        let pendingRemovalState = libraryPendingRemoval.map { library in
+            Self.removalConfirmationState(
+                for: library,
+                blocker: store.libraryRemovalBlocker(for: library.id)
+            )
+        }
 
         VStack(spacing: 0) {
             header(colors: colors)
@@ -92,18 +98,53 @@ struct SidebarView: View {
                 get: { libraryPendingRemoval != nil },
                 set: { if !$0 { libraryPendingRemoval = nil } }
             ),
-            presenting: libraryPendingRemoval
-        ) { library in
+            presenting: pendingRemovalState
+        ) { confirmation in
             Button("Cancel", role: .cancel) {
                 libraryPendingRemoval = nil
             }
             Button("Remove", role: .destructive) {
-                store.removeLibrary(id: library.id)
+                store.removeLibrary(id: confirmation.library.id)
                 libraryPendingRemoval = nil
             }
-        } message: { library in
-            Text("Removing “\(library.displayName)” only removes it from Neon Ink. Your files and folders on disk will NOT be deleted or modified.")
+            .disabled(confirmation.isRemoveDisabled)
+        } message: { confirmation in
+            Text(confirmation.message)
         }
+    }
+
+    struct RemovalConfirmationState: Equatable, Sendable {
+        let library: LibraryRecord
+        let hasActiveEdits: Bool
+        let message: String
+
+        var isRemoveDisabled: Bool {
+            hasActiveEdits
+        }
+    }
+
+    static func removalConfirmationState(
+        for library: LibraryRecord,
+        blocker: AppEditorController.LibraryRemovalBlocker?
+    ) -> RemovalConfirmationState {
+        let hasActiveEdits = (blocker != nil)
+        return RemovalConfirmationState(
+            library: library,
+            hasActiveEdits: hasActiveEdits,
+            message: removalConfirmationMessage(
+                for: library.displayName,
+                hasActiveEdits: hasActiveEdits
+            )
+        )
+    }
+
+    static func removalConfirmationMessage(
+        for libraryName: String,
+        hasActiveEdits: Bool = false
+    ) -> String {
+        let base = "Removing “\(libraryName)” permanently deletes Neon Ink’s local data for this library, including stored drafts, private notes, shared comments, and revision approvals. Your source files and folders on disk will not be deleted or modified."
+        guard hasActiveEdits else { return base }
+        return "\(base) This library currently has active, saving, or pending editor changes — finish or close them before removing it."
     }
 
     // MARK: - Header & Footer

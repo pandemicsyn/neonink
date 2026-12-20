@@ -23,6 +23,8 @@ struct OpenedRootDirectory {
 struct VerifiedRegularFileRead {
     let data: Data
     let mode: mode_t
+    let filesystemIdentity: FilesystemIdentity
+    let modifiedAt: Date
     let canonicalRelativePath: String
     let onDiskFileName: String
 }
@@ -668,9 +670,20 @@ enum MCPWritePathGuard {
             expectedFormat: expectedFormat
         )
 
+        let filesystemIdentity = FilesystemIdentity(
+            systemNumber: UInt64(bitPattern: Int64(st.st_dev)),
+            fileNumber: UInt64(st.st_ino)
+        )
+        let modifiedAt = Date(
+            timeIntervalSince1970: Double(st.st_mtimespec.tv_sec)
+                + Double(st.st_mtimespec.tv_nsec) / 1_000_000_000.0
+        )
+
         return VerifiedRegularFileRead(
             data: result,
             mode: st.st_mode & 0o777,
+            filesystemIdentity: filesystemIdentity,
+            modifiedAt: modifiedAt,
             canonicalRelativePath: verifiedPath.canonicalRelativePath,
             onDiskFileName: verifiedPath.onDiskFileName
         )
@@ -769,7 +782,7 @@ enum MCPWritePathGuard {
         return (parentPath: parentPath, fileName: fileName)
     }
 
-    private static func pathsMatch(_ lhs: String, _ rhs: String, isCaseSensitive: Bool) -> Bool {
+    static func pathsMatch(_ lhs: String, _ rhs: String, isCaseSensitive: Bool) -> Bool {
         let normL = lhs.precomposedStringWithCanonicalMapping
         let normR = rhs.precomposedStringWithCanonicalMapping
         if isCaseSensitive {

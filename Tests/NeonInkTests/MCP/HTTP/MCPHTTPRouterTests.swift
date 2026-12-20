@@ -1376,4 +1376,161 @@ final class MCPHTTPRouterTests: XCTestCase {
         )
         XCTAssertEqual(unauthAfterStop.statusCode, 401)
     }
+
+    func testFeedbackToolsRouteOverStatelessHTTPWithZeroInputLogging() async throws {
+        struct ToolCallJSONRPCEnvelope: Decodable {
+            let result: MCP.CallTool.Result?
+            let error: MCP.Value?
+        }
+
+        let handler = FakeMCPToolHandler()
+        let recorder = EventRecorder()
+        let router = MCPHTTPRouter(handler: handler, token: Self.validToken, onEvent: recorder.observer)
+        defer { Task { await router.stop() } }
+
+        let libraryUUID = UUID(uuidString: "11111111-1111-4111-8111-111111111111")!
+        let libraryID = libraryUUID.uuidString
+        let threadID = FakeMCPToolHandler.sampleThreadID.uuidString
+        let revision = FakeMCPToolHandler.sampleRevisionA
+        let secretBodyMarker = "SYNTHETIC_REPLY_SECRET_DO_NOT_LOG_4821"
+        let secretPathMarker = "plans/secret-rollout-4821.md"
+        let secretExcessMarker = "EXCESS_PRIVATE_ARG_4821"
+
+        // 1. Valid get_comments over 2026-07-28 stateless HTTP.
+        let getResp = await router.handle(
+            try makeToolCallRequest(
+                id: 60,
+                toolName: MCPToolName.getComments.rawValue,
+                arguments: [
+                    "library_id": libraryID,
+                    "path": secretPathMarker,
+                    "include_resolved": false
+                ],
+                clientName: "codex"
+            ),
+            port: Self.testPort
+        )
+        XCTAssertEqual(getResp.statusCode, 200)
+        let getBodyData = try XCTUnwrap(getResp.bodyData)
+        let getEnvelope = try JSONDecoder().decode(ToolCallJSONRPCEnvelope.self, from: getBodyData)
+        XCTAssertNil(getEnvelope.error)
+        let getResult = try XCTUnwrap(getEnvelope.result)
+        XCTAssertFalse(getResult.isError)
+        let getStructured = try XCTUnwrap(getResult.structuredContent?.objectValue)
+        XCTAssertEqual(getStructured["library_id"]?.stringValue, libraryID.lowercased())
+        XCTAssertEqual(getStructured["path"]?.stringValue, secretPathMarker)
+        XCTAssertEqual(getStructured["revision"]?.stringValue, revision)
+        XCTAssertEqual(getStructured["total_count"]?.intValue, 1)
+        let getThreads = try XCTUnwrap(getStructured["threads"]?.arrayValue)
+        XCTAssertEqual(getThreads.count, 1)
+        XCTAssertEqual(getThreads.first?.objectValue?["thread_id"]?.stringValue, threadID.lowercased())
+        XCTAssertEqual(handler.recordedCalls.getComments.count, 1)
+        let dispatchedGet = try XCTUnwrap(handler.recordedCalls.getComments.first)
+        XCTAssertEqual(dispatchedGet.libraryID, libraryUUID)
+        XCTAssertEqual(dispatchedGet.path, secretPathMarker)
+        XCTAssertEqual(dispatchedGet.includeResolved, false)
+
+        // 2. Rejected get_comments with unknown argument -> isError: true, outcome: .failed.
+        let badGetResp = await router.handle(
+            try makeToolCallRequest(
+                id: 61,
+                toolName: MCPToolName.getComments.rawValue,
+                arguments: [
+                    "library_id": libraryID,
+                    "path": secretPathMarker,
+                    "private_notes": secretExcessMarker
+                ],
+                clientName: "codex"
+            ),
+            port: Self.testPort
+        )
+        XCTAssertEqual(badGetResp.statusCode, 200)
+        let badGetResult = try XCTUnwrap((try decodeJSON(badGetResp.bodyData))["result"] as? [String: Any])
+        XCTAssertEqual(badGetResult["isError"] as? Bool, true)
+        XCTAssertEqual(handler.recordedCalls.getComments.count, 1)
+
+        // 3. Valid reply_to_comment over 2026-07-28 stateless HTTP.
+        let replyResp = await router.handle(
+            try makeToolCallRequest(
+                id: 62,
+                toolName: MCPToolName.replyToComment.rawValue,
+                arguments: [
+                    "library_id": libraryID,
+                    "path": secretPathMarker,
+                    "expected_revision": revision,
+                    "thread_id": threadID,
+                    "body": secretBodyMarker
+                ],
+                clientName: "claude-code"
+            ),
+            port: Self.testPort
+        )
+        XCTAssertEqual(replyResp.statusCode, 200)
+        let replyBodyData = try XCTUnwrap(replyResp.bodyData)
+        let replyEnvelope = try JSONDecoder().decode(ToolCallJSONRPCEnvelope.self, from: replyBodyData)
+        XCTAssertNil(replyEnvelope.error)
+        let replyResult = try XCTUnwrap(replyEnvelope.result)
+        XCTAssertFalse(replyResult.isError)
+        let replyStructured = try XCTUnwrap(replyResult.structuredContent?.objectValue)
+        XCTAssertEqual(replyStructured["library_id"]?.stringValue, libraryID.lowercased())
+        XCTAssertEqual(replyStructured["path"]?.stringValue, secretPathMarker)
+        XCTAssertEqual(replyStructured["revision"]?.stringValue, revision)
+        XCTAssertEqual(replyStructured["thread"]?.objectValue?["thread_id"]?.stringValue, threadID.lowercased())
+        XCTAssertEqual(replyStructured["thread"]?.objectValue?["message_count"]?.intValue, 2)
+        XCTAssertEqual(
+            replyStructured["reply"]?.objectValue?["message_id"]?.stringValue,
+            FakeMCPToolHandler.sampleReplyID.uuidString.lowercased()
+        )
+        XCTAssertEqual(replyStructured["reply"]?.objectValue?["author"]?.stringValue, "agent")
+        XCTAssertEqual(replyStructured["reply"]?.objectValue?["body"]?.stringValue, secretBodyMarker)
+        XCTAssertEqual(handler.recordedCalls.replyToComment.count, 1)
+        let dispatchedReply = try XCTUnwrap(handler.recordedCalls.replyToComment.first)
+        XCTAssertEqual(dispatchedReply.libraryID, libraryUUID)
+        XCTAssertEqual(dispatchedReply.path, secretPathMarker)
+        XCTAssertEqual(dispatchedReply.expectedRevision, revision)
+        XCTAssertEqual(dispatchedReply.threadID, FakeMCPToolHandler.sampleThreadID)
+        XCTAssertEqual(dispatchedReply.body, secretBodyMarker)
+
+        // 4. Rejected reply_to_comment attempting unauthorized resolution -> isError: true, outcome: .failed.
+        let badReplyResp = await router.handle(
+            try makeToolCallRequest(
+                id: 63,
+                toolName: MCPToolName.replyToComment.rawValue,
+                arguments: [
+                    "library_id": libraryID,
+                    "path": secretPathMarker,
+                    "expected_revision": revision,
+                    "thread_id": threadID,
+                    "body": secretBodyMarker,
+                    "is_resolved": true
+                ],
+                clientName: "claude-code"
+            ),
+            port: Self.testPort
+        )
+        XCTAssertEqual(badReplyResp.statusCode, 200)
+        let badReplyResult = try XCTUnwrap((try decodeJSON(badReplyResp.bodyData))["result"] as? [String: Any])
+        XCTAssertEqual(badReplyResult["isError"] as? Bool, true)
+        XCTAssertEqual(handler.recordedCalls.replyToComment.count, 1)
+
+        // Verify exact sanitized telemetry and zero logging of any input arguments.
+        let events = recorder.recorded
+        XCTAssertEqual(
+            events,
+            [
+                .request(method: CallTool.name, tool: MCPToolName.getComments.rawValue, client: "codex", status: 200),
+                .request(method: CallTool.name, tool: MCPToolName.getComments.rawValue, client: "codex", status: 200, outcome: .failed),
+                .request(method: CallTool.name, tool: MCPToolName.replyToComment.rawValue, client: "claude-code", status: 200),
+                .request(method: CallTool.name, tool: MCPToolName.replyToComment.rawValue, client: "claude-code", status: 200, outcome: .failed)
+            ]
+        )
+
+        let serializedEvents = events.map { String(describing: $0) }.joined(separator: "\n")
+        for forbidden in [secretBodyMarker, secretPathMarker, secretExcessMarker, threadID, libraryID, revision] {
+            XCTAssertFalse(
+                serializedEvents.contains(forbidden),
+                "Router events must never log tool input '\(forbidden)': \(serializedEvents)"
+            )
+        }
+    }
 }

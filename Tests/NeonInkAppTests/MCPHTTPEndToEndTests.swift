@@ -211,7 +211,7 @@ final class MCPHTTPEndToEndTests: XCTestCase {
             let serverName = discovery["_meta"]?.objectValue?["io.modelcontextprotocol/serverInfo"]?.objectValue?["name"]?.stringValue
             XCTAssertFalse((serverName ?? "").isEmpty)
 
-            // 3. Tool catalog lists all 11 M3 tools.
+            // 3. Tool catalog lists all 13 MCP tools (M3 + M4 feedback).
             let expectedTools: Set<String> = [
                 "list_libraries",
                 "list_documents",
@@ -223,7 +223,9 @@ final class MCPHTTPEndToEndTests: XCTestCase {
                 "create_document",
                 "update_section",
                 "replace_report",
-                "request_review"
+                "request_review",
+                "get_comments",
+                "reply_to_comment"
             ]
             let listedTools = try await Set(client.listTools())
             XCTAssertEqual(listedTools, expectedTools)

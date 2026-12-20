@@ -4,11 +4,12 @@ import MCP
 import Synchronization
 import XCTest
 
-/// Focused SDK tests for `NeonInkMCPTools`: all 11 tools, strict input validation,
+/// Focused SDK tests for `NeonInkMCPTools`: all 13 tools, strict input validation,
 /// explicit null handling, input bounds, structuredContent/text parity, error sanitization,
-/// and the subscribable `neonink://libraries` resource.
+/// shared feedback integration, and the subscribable `neonink://libraries` resource.
 final class NeonInkMCPToolsTests: XCTestCase {
     private let sampleLibraryID = UUID(uuidString: "11111111-1111-4111-8111-111111111111")!
+    private let sampleThreadID = FakeMCPToolHandler.sampleThreadID
     private let sampleRevision = String(repeating: "a", count: 64)
 
     // MARK: - Helpers
@@ -57,9 +58,9 @@ final class NeonInkMCPToolsTests: XCTestCase {
         return textPayload
     }
 
-    // MARK: - All 11 Tools Dispatch & Wire Encoding
+    // MARK: - All 13 Tools Dispatch & Wire Encoding
 
-    func testAllElevenToolsDispatchAndReturnMatchingTextAndStructuredContent() async throws {
+    func testAllThirteenToolsDispatchAndReturnMatchingTextAndStructuredContent() async throws {
         let fake = FakeMCPToolHandler()
         let (server, client) = try await connectClient(handler: fake)
         defer { Task { await client.disconnect(); await server.stop() } }
@@ -216,6 +217,59 @@ final class NeonInkMCPToolsTests: XCTestCase {
         XCTAssertEqual(reviewPayload["created"]?.boolValue, true)
         XCTAssertEqual(reviewPayload["status"]?.stringValue, "pending")
         XCTAssertEqual(reviewPayload["revision"]?.stringValue, sampleRevision)
+
+        // 12. get_comments (defaults + explicit options)
+        let defaultCommentsResult = try await client.callTool(name: "get_comments", arguments: [
+            "library_id": .string(sampleLibraryID.uuidString.uppercased()),
+            "path": .string("plans/migration.md")
+        ])
+        let defaultCommentsPayload = try assertSuccessPayloadMatchesStructured(defaultCommentsResult)
+        XCTAssertEqual(defaultCommentsPayload["library_id"]?.stringValue, sampleLibraryID.uuidString.lowercased())
+        XCTAssertEqual(defaultCommentsPayload["path"]?.stringValue, "plans/migration.md")
+        XCTAssertEqual(defaultCommentsPayload["revision"]?.stringValue, sampleRevision)
+        XCTAssertEqual(defaultCommentsPayload["total_count"]?.intValue, 1)
+        XCTAssertEqual(fake.recordedCalls.getComments.last?.includeResolved, true)
+        XCTAssertEqual(fake.recordedCalls.getComments.last?.limit, MCPFeedbackLimits.default.defaultThreadsLimit)
+        XCTAssertEqual(fake.recordedCalls.getComments.last?.offset, 0)
+        XCTAssertNil(fake.recordedCalls.getComments.last?.maxMessagesPerThread)
+
+        let firstThread = try XCTUnwrap(defaultCommentsPayload["threads"]?.arrayValue?.first?.objectValue)
+        XCTAssertEqual(firstThread["thread_id"]?.stringValue, sampleThreadID.uuidString.lowercased())
+        let anchorObj = try XCTUnwrap(firstThread["anchor"]?.objectValue)
+        XCTAssertEqual(Set(anchorObj.keys), ["quote", "anchored_revision"])
+        let firstMessage = try XCTUnwrap(firstThread["messages"]?.arrayValue?.first?.objectValue)
+        XCTAssertEqual(firstMessage["created_at"]?.stringValue, "2025-12-19T10:40:00Z")
+
+        let pagedCommentsResult = try await client.callTool(name: "get_comments", arguments: [
+            "library_id": .string(sampleLibraryID.uuidString),
+            "path": .string("reports/bench.html"),
+            "include_resolved": .bool(false),
+            "limit": .int(10),
+            "offset": .int(2),
+            "max_messages_per_thread": .int(5)
+        ])
+        _ = try assertSuccessPayloadMatchesStructured(pagedCommentsResult)
+        XCTAssertEqual(fake.recordedCalls.getComments.last?.includeResolved, false)
+        XCTAssertEqual(fake.recordedCalls.getComments.last?.limit, 10)
+        XCTAssertEqual(fake.recordedCalls.getComments.last?.offset, 2)
+        XCTAssertEqual(fake.recordedCalls.getComments.last?.maxMessagesPerThread, 5)
+
+        // 13. reply_to_comment
+        let replyResult = try await client.callTool(name: "reply_to_comment", arguments: [
+            "library_id": .string(sampleLibraryID.uuidString.uppercased()),
+            "path": .string("plans/migration.md"),
+            "expected_revision": .string(sampleRevision),
+            "thread_id": .string(sampleThreadID.uuidString.uppercased()),
+            "body": .string("Added rollback steps in section 3.")
+        ])
+        let replyPayload = try assertSuccessPayloadMatchesStructured(replyResult)
+        XCTAssertEqual(replyPayload["library_id"]?.stringValue, sampleLibraryID.uuidString.lowercased())
+        XCTAssertEqual(replyPayload["revision"]?.stringValue, sampleRevision)
+        let replyMessageObj = try XCTUnwrap(replyPayload["reply"]?.objectValue)
+        XCTAssertEqual(replyMessageObj["author"]?.stringValue, "agent")
+        XCTAssertEqual(replyMessageObj["body"]?.stringValue, "Added rollback steps in section 3.")
+        XCTAssertEqual(fake.recordedCalls.replyToComment.last?.threadID, sampleThreadID)
+        XCTAssertEqual(fake.recordedCalls.replyToComment.last?.expectedRevision, sampleRevision)
     }
 
     // MARK: - Explicit Null Handling
@@ -284,6 +338,20 @@ final class NeonInkMCPToolsTests: XCTestCase {
         XCTAssertFalse(backlinksNullLimit.isError)
         XCTAssertEqual(fake.recordedCalls.getBacklinks.last?.limit, 50)
 
+        let commentsNullOpts = try await client.callTool(name: "get_comments", arguments: [
+            "library_id": .string(sampleLibraryID.uuidString),
+            "path": .string("plans/migration.md"),
+            "include_resolved": .null,
+            "limit": .null,
+            "offset": .null,
+            "max_messages_per_thread": .null
+        ])
+        XCTAssertFalse(commentsNullOpts.isError)
+        XCTAssertEqual(fake.recordedCalls.getComments.last?.includeResolved, true)
+        XCTAssertEqual(fake.recordedCalls.getComments.last?.limit, MCPFeedbackLimits.default.defaultThreadsLimit)
+        XCTAssertEqual(fake.recordedCalls.getComments.last?.offset, 0)
+        XCTAssertNil(fake.recordedCalls.getComments.last?.maxMessagesPerThread)
+
         // preview: null on all write tools defaults safely to preview: true (NEVER commits)
         let createNullPreview = try await client.callTool(name: "create_document", arguments: [
             "library_id": .string(sampleLibraryID.uuidString),
@@ -335,6 +403,49 @@ final class NeonInkMCPToolsTests: XCTestCase {
                 "library_id": .string(sampleLibraryID.uuidString),
                 "path": .string("plans/migration.md"),
                 "expected_revision": .null
+            ]),
+            ("get_comments", [
+                "library_id": .null,
+                "path": .string("plans/migration.md")
+            ]),
+            ("get_comments", [
+                "library_id": .string(sampleLibraryID.uuidString),
+                "path": .null
+            ]),
+            ("reply_to_comment", [
+                "library_id": .null,
+                "path": .string("plans/migration.md"),
+                "expected_revision": .string(sampleRevision),
+                "thread_id": .string(sampleThreadID.uuidString),
+                "body": .string("Reply")
+            ]),
+            ("reply_to_comment", [
+                "library_id": .string(sampleLibraryID.uuidString),
+                "path": .null,
+                "expected_revision": .string(sampleRevision),
+                "thread_id": .string(sampleThreadID.uuidString),
+                "body": .string("Reply")
+            ]),
+            ("reply_to_comment", [
+                "library_id": .string(sampleLibraryID.uuidString),
+                "path": .string("plans/migration.md"),
+                "expected_revision": .null,
+                "thread_id": .string(sampleThreadID.uuidString),
+                "body": .string("Reply")
+            ]),
+            ("reply_to_comment", [
+                "library_id": .string(sampleLibraryID.uuidString),
+                "path": .string("plans/migration.md"),
+                "expected_revision": .string(sampleRevision),
+                "thread_id": .null,
+                "body": .string("Reply")
+            ]),
+            ("reply_to_comment", [
+                "library_id": .string(sampleLibraryID.uuidString),
+                "path": .string("plans/migration.md"),
+                "expected_revision": .string(sampleRevision),
+                "thread_id": .string(sampleThreadID.uuidString),
+                "body": .null
             ])
         ]
         for (toolName, args) in nullRequiredCases {
@@ -362,7 +473,10 @@ final class NeonInkMCPToolsTests: XCTestCase {
             maxListLimit: 50,
             maxListOffset: 10,
             maxSearchLimit: 10,
-            maxBacklinksLimit: 10
+            maxBacklinksLimit: 10,
+            maxCommentsLimit: 10,
+            maxMessagesPerThread: 5,
+            maxReplyBodyBytes: 64
         )
         let (server, client) = try await connectClient(
             handler: FakeMCPToolHandler(),
@@ -482,7 +596,169 @@ final class NeonInkMCPToolsTests: XCTestCase {
                 "section_id": .string(String(repeating: "s", count: 33))
             ], "payload_too_large"),
             // Empty whitespace query
-            ("search", ["query": .string("   \t  ")], "invalid_arguments")
+            ("search", ["query": .string("   \t  ")], "invalid_arguments"),
+            // get_comments strict validation, unknown/excess args, and bounds
+            ("get_comments", [
+                "library_id": .string(sampleLibraryID.uuidString),
+                "path": .string("plan.md"),
+                "include_private": .bool(true)
+            ], "invalid_arguments"),
+            ("get_comments", [
+                "library_id": .string(sampleLibraryID.uuidString),
+                "path": .string("plan.md"),
+                "include_context": .bool(true)
+            ], "invalid_arguments"),
+            ("get_comments", [
+                "library_id": .string(sampleLibraryID.uuidString),
+                "path": .string("plan.md"),
+                "meta": .object(["title": .string("x")])
+            ], "invalid_arguments"),
+            ("get_comments", [
+                "library_id": .string("not-a-uuid"),
+                "path": .string("plan.md")
+            ], "invalid_arguments"),
+            ("get_comments", [
+                "library_id": .string(sampleLibraryID.uuidString),
+                "path": .string("../secret.md")
+            ], "invalid_path"),
+            ("get_comments", [
+                "library_id": .string(sampleLibraryID.uuidString),
+                "path": .string("notes.txt")
+            ], "unsupported_format"),
+            ("get_comments", [
+                "library_id": .string(sampleLibraryID.uuidString),
+                "path": .string(String(repeating: "a", count: 62) + ".md")
+            ], "payload_too_large"),
+            ("get_comments", [
+                "library_id": .string(sampleLibraryID.uuidString),
+                "path": .string("plan.md"),
+                "include_resolved": .string("false")
+            ], "invalid_arguments"),
+            ("get_comments", [
+                "library_id": .string(sampleLibraryID.uuidString),
+                "path": .string("plan.md"),
+                "limit": .int(0)
+            ], "invalid_arguments"),
+            ("get_comments", [
+                "library_id": .string(sampleLibraryID.uuidString),
+                "path": .string("plan.md"),
+                "limit": .int(11)
+            ], "invalid_arguments"),
+            ("get_comments", [
+                "library_id": .string(sampleLibraryID.uuidString),
+                "path": .string("plan.md"),
+                "offset": .int(-1)
+            ], "invalid_arguments"),
+            ("get_comments", [
+                "library_id": .string(sampleLibraryID.uuidString),
+                "path": .string("plan.md"),
+                "offset": .int(11)
+            ], "invalid_arguments"),
+            ("get_comments", [
+                "library_id": .string(sampleLibraryID.uuidString),
+                "path": .string("plan.md"),
+                "max_messages_per_thread": .int(0)
+            ], "invalid_arguments"),
+            ("get_comments", [
+                "library_id": .string(sampleLibraryID.uuidString),
+                "path": .string("plan.md"),
+                "max_messages_per_thread": .int(6)
+            ], "invalid_arguments"),
+            // reply_to_comment strict validation, unknown/excess args (no resolution/approval/author/meta), and bounds
+            ("reply_to_comment", [
+                "library_id": .string(sampleLibraryID.uuidString),
+                "path": .string("plan.md"),
+                "expected_revision": .string(sampleRevision),
+                "thread_id": .string(sampleThreadID.uuidString),
+                "body": .string("Addressed."),
+                "resolve": .bool(true)
+            ], "invalid_arguments"),
+            ("reply_to_comment", [
+                "library_id": .string(sampleLibraryID.uuidString),
+                "path": .string("plan.md"),
+                "expected_revision": .string(sampleRevision),
+                "thread_id": .string(sampleThreadID.uuidString),
+                "body": .string("Addressed."),
+                "approve": .bool(true)
+            ], "invalid_arguments"),
+            ("reply_to_comment", [
+                "library_id": .string(sampleLibraryID.uuidString),
+                "path": .string("plan.md"),
+                "expected_revision": .string(sampleRevision),
+                "thread_id": .string(sampleThreadID.uuidString),
+                "body": .string("Addressed."),
+                "author": .string("human")
+            ], "invalid_arguments"),
+            ("reply_to_comment", [
+                "library_id": .string(sampleLibraryID.uuidString),
+                "path": .string("plan.md"),
+                "expected_revision": .string(sampleRevision),
+                "thread_id": .string(sampleThreadID.uuidString),
+                "body": .string("Addressed."),
+                "meta": .object(["title": .string("x")])
+            ], "invalid_arguments"),
+            ("reply_to_comment", [
+                "library_id": .string(sampleLibraryID.uuidString),
+                "path": .string("plan.md"),
+                "thread_id": .string(sampleThreadID.uuidString),
+                "body": .string("Missing expected_revision")
+            ], "invalid_arguments"),
+            ("reply_to_comment", [
+                "library_id": .string(sampleLibraryID.uuidString),
+                "path": .string("plan.md"),
+                "expected_revision": .string(String(repeating: "A", count: 64)),
+                "thread_id": .string(sampleThreadID.uuidString),
+                "body": .string("Uppercase revision")
+            ], "invalid_arguments"),
+            ("reply_to_comment", [
+                "library_id": .string(sampleLibraryID.uuidString),
+                "path": .string("plan.md"),
+                "expected_revision": .string(sampleRevision),
+                "thread_id": .string("not-a-uuid"),
+                "body": .string("Bad thread ID")
+            ], "invalid_arguments"),
+            ("reply_to_comment", [
+                "library_id": .string(sampleLibraryID.uuidString),
+                "path": .string("../escape.md"),
+                "expected_revision": .string(sampleRevision),
+                "thread_id": .string(sampleThreadID.uuidString),
+                "body": .string("Bad path")
+            ], "invalid_path"),
+            ("reply_to_comment", [
+                "library_id": .string(sampleLibraryID.uuidString),
+                "path": .string("notes.txt"),
+                "expected_revision": .string(sampleRevision),
+                "thread_id": .string(sampleThreadID.uuidString),
+                "body": .string("Unsupported format")
+            ], "unsupported_format"),
+            ("reply_to_comment", [
+                "library_id": .string(sampleLibraryID.uuidString),
+                "path": .string("plan.md"),
+                "expected_revision": .string(sampleRevision),
+                "thread_id": .string(sampleThreadID.uuidString),
+                "body": .string("   \n\t  ")
+            ], "invalid_arguments"),
+            ("reply_to_comment", [
+                "library_id": .string(sampleLibraryID.uuidString),
+                "path": .string("plan.md"),
+                "expected_revision": .string(sampleRevision),
+                "thread_id": .string(sampleThreadID.uuidString),
+                "body": .string("bad\0body")
+            ], "invalid_arguments"),
+            ("reply_to_comment", [
+                "library_id": .string(sampleLibraryID.uuidString),
+                "path": .string("plan.md"),
+                "expected_revision": .string(sampleRevision),
+                "thread_id": .string(sampleThreadID.uuidString),
+                "body": .string("SECRET_REPLY_" + String(repeating: "r", count: 60))
+            ], "payload_too_large"),
+            ("reply_to_comment", [
+                "library_id": .string(sampleLibraryID.uuidString),
+                "path": .string("plan.md"),
+                "expected_revision": .string(sampleRevision),
+                "thread_id": .string(sampleThreadID.uuidString),
+                "body": .string(String(repeating: "é", count: 33))
+            ], "payload_too_large")
         ]
 
         for (toolName, args, expectedCode) in invalidToolCalls {
@@ -497,6 +773,11 @@ final class NeonInkMCPToolsTests: XCTestCase {
                 errorBody?["code"]?.stringValue,
                 expectedCode,
                 "Expected error code '\(expectedCode)' for tool '\(toolName)' with args \(args)"
+            )
+            let errorMessage = try XCTUnwrap(errorBody?["message"]?.stringValue)
+            XCTAssertFalse(
+                errorMessage.contains("SECRET_REPLY_"),
+                "Validation error must not echo sensitive reply input: \(errorMessage)"
             )
         }
     }
@@ -589,6 +870,8 @@ final class NeonInkMCPToolsTests: XCTestCase {
             func updateSection(_: MCPUpdateSectionRequest) async throws -> MCPWriteResponse { throw unimplemented() }
             func replaceReport(_: MCPReplaceReportRequest) async throws -> MCPWriteResponse { throw unimplemented() }
             func requestReview(_: MCPRequestReviewRequest) async throws -> MCPRequestReviewResponse { throw unimplemented() }
+            func getComments(_: MCPGetCommentsRequest) async throws -> MCPGetCommentsResponse { throw unimplemented() }
+            func replyToComment(_: MCPReplyToCommentRequest) async throws -> MCPReplyToCommentResponse { throw unimplemented() }
         }
 
         let firstLib = MCPSharedLibrarySummary(
@@ -1024,5 +1307,179 @@ final class NeonInkMCPToolsTests: XCTestCase {
                 "Validation error must never echo sensitive supplied values."
             )
         }
+    }
+
+    // MARK: - Live Shared Feedback Integration (get_comments & reply_to_comment)
+
+    func testLiveFeedbackToolsEnforceAccessPrivacyRevisionChecksAndOnFeedbackChangeWithoutInboxEvents() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("neonink-mcp-live-feedback-\(UUID().uuidString)", isDirectory: true)
+        let sharedDir = tempDir.appendingPathComponent("SharedProject", isDirectory: true)
+        let privateDir = tempDir.appendingPathComponent("PrivateDiary", isDirectory: true)
+        try FileManager.default.createDirectory(at: sharedDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: privateDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let planText = "# Migration Plan\n\nSwitch traffic over in one step.\n"
+        let planData = Data(planText.utf8)
+        let planRevision = DocumentRevisionHasher.sha256Hex(data: planData)
+        let planFileURL = sharedDir.appendingPathComponent("plans/migration.md", isDirectory: false)
+        try FileManager.default.createDirectory(
+            at: planFileURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try planData.write(to: planFileURL, options: .atomic)
+
+        let privateFileURL = privateDir.appendingPathComponent("diary.md", isDirectory: false)
+        try Data("# Private Diary\n\nTop secret entry.\n".utf8).write(to: privateFileURL, options: .atomic)
+
+        let stateURL = tempDir.appendingPathComponent("AppState/state.json", isDirectory: false)
+        let sharedLibrary = LibraryRecord(
+            displayName: "Shared Project",
+            rootPath: LibraryFileSystem.canonicalDirectoryURL(for: sharedDir).path
+        )
+        let privateLibrary = LibraryRecord(
+            displayName: "Private Diary",
+            rootPath: LibraryFileSystem.canonicalDirectoryURL(for: privateDir).path
+        )
+        try PersistenceStore(fileURL: stateURL).save(
+            AppStateSnapshot(libraries: [sharedLibrary, privateLibrary])
+        )
+
+        let accessStore = MCPAccessStore(stateURL: stateURL)
+        try accessStore.setAccessLevel(.readOnly, for: sharedLibrary.id)
+
+        let reviewQueue = MCPReviewQueue(stateURL: stateURL)
+        let commentStore = SharedCommentStore(stateURL: stateURL)
+        let privateNoteStore = PrivateNoteStore(stateURL: stateURL)
+
+        let planDocID = DocumentID(libraryID: sharedLibrary.id, relativePath: "plans/migration.md")
+        let sharedAnchor = TextQuoteAnchor(
+            quote: "Switch traffic over in one step.",
+            prefix: "PRIVATE_PREFIX_CONTEXT_NEVER_EXPOSE ",
+            suffix: " PRIVATE_SUFFIX_CONTEXT_NEVER_EXPOSE",
+            anchoredRevision: planRevision,
+            surface: .renderedMarkdown,
+            utf16Range: NSRange(location: 18, length: 32)
+        )
+        let sharedThread = try await commentStore.startThread(
+            documentID: planDocID,
+            anchor: sharedAnchor,
+            body: "How do we roll back if the migration fails?"
+        )
+        _ = try await privateNoteStore.createNote(
+            documentID: planDocID,
+            anchor: sharedAnchor,
+            body: "SYNTHETIC_PRIVATE_NOTE_MUST_NEVER_APPEAR"
+        )
+
+        let notifiedDocuments = Mutex<[DocumentID]>([])
+        let handler = MCPLiveToolHandler(
+            accessStore: accessStore,
+            reviewQueue: reviewQueue,
+            commentStore: commentStore,
+            onFeedbackChange: { documentID in
+                notifiedDocuments.withLock { $0.append(documentID) }
+            }
+        )
+        let (server, client) = try await connectClient(handler: handler)
+        defer { Task { await client.disconnect(); await server.stop() } }
+
+        // 1. Private unshared library fails closed for both get_comments and reply_to_comment.
+        let privateGet = try await client.callTool(name: "get_comments", arguments: [
+            "library_id": .string(privateLibrary.id.uuidString),
+            "path": .string("diary.md")
+        ])
+        XCTAssertTrue(privateGet.isError)
+        XCTAssertNil(privateGet.structuredContent)
+        let privateGetPayload = try decodeToolPayloadText(privateGet)
+        XCTAssertEqual(privateGetPayload["error"]?.objectValue?["code"]?.stringValue, "access_denied")
+        let privateGetMessage = try XCTUnwrap(privateGetPayload["error"]?.objectValue?["message"]?.stringValue)
+        XCTAssertFalse(privateGetMessage.contains("PrivateDiary"))
+
+        // 2. Read-only shared library allows get_comments and strips private notes & implicit anchor context.
+        let readOnlyGet = try await client.callTool(name: "get_comments", arguments: [
+            "library_id": .string(sharedLibrary.id.uuidString),
+            "path": .string("plans/migration.md")
+        ])
+        let readOnlyPayload = try assertSuccessPayloadMatchesStructured(readOnlyGet)
+        guard case .text(let rawJSON, _, _) = try XCTUnwrap(readOnlyGet.content.first) else {
+            return XCTFail("Expected text content")
+        }
+        XCTAssertFalse(rawJSON.contains("SYNTHETIC_PRIVATE_NOTE_MUST_NEVER_APPEAR"))
+        XCTAssertFalse(rawJSON.contains("PRIVATE_PREFIX_CONTEXT_NEVER_EXPOSE"))
+        XCTAssertFalse(rawJSON.contains("PRIVATE_SUFFIX_CONTEXT_NEVER_EXPOSE"))
+        XCTAssertFalse(rawJSON.contains(sharedDir.path))
+        XCTAssertEqual(readOnlyPayload["revision"]?.stringValue, planRevision)
+        let returnedThreads = try XCTUnwrap(readOnlyPayload["threads"]?.arrayValue)
+        XCTAssertEqual(returnedThreads.count, 1)
+        XCTAssertEqual(
+            returnedThreads[0].objectValue?["thread_id"]?.stringValue,
+            sharedThread.id.uuidString.lowercased()
+        )
+        XCTAssertEqual(
+            Set(try XCTUnwrap(returnedThreads[0].objectValue?["anchor"]?.objectValue).keys),
+            ["quote", "anchored_revision"]
+        )
+
+        // 3. Read-only library rejects reply_to_comment with write_access_required and fires no notification.
+        let readOnlyReply = try await client.callTool(name: "reply_to_comment", arguments: [
+            "library_id": .string(sharedLibrary.id.uuidString),
+            "path": .string("plans/migration.md"),
+            "expected_revision": .string(planRevision),
+            "thread_id": .string(sharedThread.id.uuidString),
+            "body": .string("Should fail on read-only grant.")
+        ])
+        XCTAssertTrue(readOnlyReply.isError)
+        XCTAssertNil(readOnlyReply.structuredContent)
+        XCTAssertEqual(
+            try decodeToolPayloadText(readOnlyReply)["error"]?.objectValue?["code"]?.stringValue,
+            "write_access_required"
+        )
+        XCTAssertTrue(notifiedDocuments.withLock { $0 }.isEmpty)
+
+        // 4. Upgrade to read/write: stale expected_revision returns conflict with current_revision.
+        try accessStore.setAccessLevel(.readWrite, for: sharedLibrary.id)
+        let staleRevision = String(repeating: "0", count: 64)
+        let staleReply = try await client.callTool(name: "reply_to_comment", arguments: [
+            "library_id": .string(sharedLibrary.id.uuidString),
+            "path": .string("plans/migration.md"),
+            "expected_revision": .string(staleRevision),
+            "thread_id": .string(sharedThread.id.uuidString),
+            "body": .string("Stale revision reply.")
+        ])
+        XCTAssertTrue(staleReply.isError)
+        let staleErr = try XCTUnwrap(try decodeToolPayloadText(staleReply)["error"]?.objectValue)
+        XCTAssertEqual(staleErr["code"]?.stringValue, "conflict")
+        XCTAssertEqual(staleErr["current_revision"]?.stringValue, planRevision)
+        XCTAssertTrue(notifiedDocuments.withLock { $0 }.isEmpty)
+
+        // 5. Valid reply_to_comment persists .agent reply, notifies onFeedbackChange, and creates zero Inbox events.
+        let committedReply = try await client.callTool(name: "reply_to_comment", arguments: [
+            "library_id": .string(sharedLibrary.id.uuidString),
+            "path": .string("plans/migration.md"),
+            "expected_revision": .string(planRevision),
+            "thread_id": .string(sharedThread.id.uuidString),
+            "body": .string("Added staged rollback steps in section 3.")
+        ])
+        let committedPayload = try assertSuccessPayloadMatchesStructured(committedReply)
+        XCTAssertEqual(committedPayload["reply"]?.objectValue?["author"]?.stringValue, "agent")
+        XCTAssertEqual(
+            committedPayload["reply"]?.objectValue?["body"]?.stringValue,
+            "Added staged rollback steps in section 3."
+        )
+        XCTAssertEqual(committedPayload["thread"]?.objectValue?["is_resolved"]?.boolValue, false)
+        XCTAssertEqual(notifiedDocuments.withLock { $0 }, [planDocID])
+        XCTAssertTrue(try reviewQueue.pendingRequests().isEmpty)
+
+        // 6. Default commentStore at stateURL reads the persisted reply without explicit commentStore injection.
+        let defaultStoreHandler = MCPLiveToolHandler(stateURL: stateURL)
+        let reloaded = try await defaultStoreHandler.getComments(
+            MCPGetCommentsRequest(libraryID: sharedLibrary.id, path: "plans/migration.md")
+        )
+        XCTAssertEqual(reloaded.threads.count, 1)
+        XCTAssertEqual(reloaded.threads[0].messages.count, 2)
+        XCTAssertEqual(reloaded.threads[0].messages.last?.author, .agent)
+        XCTAssertEqual(reloaded.threads[0].messages.last?.body, "Added staged rollback steps in section 3.")
     }
 }

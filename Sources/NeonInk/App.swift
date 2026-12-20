@@ -65,6 +65,8 @@ struct NeonInkApp: App {
     @NSApplicationDelegateAdaptor(NeonInkAppDelegate.self) private var appDelegate
     @State private var store: AppStore
     @State private var coordinator: AppSceneCoordinator
+    @State private var reviewDraftSession: ReviewInspectorDraftSession
+    private let quitCoordinator: ReaderWorkspaceQuitCoordinator
     private let initialSettingsTab: NeonInkSettingsTab?
 
     init() {
@@ -106,13 +108,22 @@ struct NeonInkApp: App {
         let createdCoordinator = AppSceneCoordinator(
             selectedSettingsTab: parsedInitialSettingsTab ?? .appearance
         )
+        let createdReviewDraftSession = ReviewInspectorDraftSession()
+        let createdQuitCoordinator = ReaderWorkspaceQuitCoordinator()
 
         _store = State(initialValue: createdStore)
         _coordinator = State(initialValue: createdCoordinator)
+        _reviewDraftSession = State(initialValue: createdReviewDraftSession)
+        quitCoordinator = createdQuitCoordinator
         initialSettingsTab = parsedInitialSettingsTab
 
         NeonInkAppDelegate.pendingBootstrap = { delegate in
-            Self.configureDelegate(delegate, store: createdStore, coordinator: createdCoordinator)
+            Self.configureDelegate(
+                delegate,
+                store: createdStore,
+                coordinator: createdCoordinator,
+                quitCoordinator: createdQuitCoordinator
+            )
         }
     }
 
@@ -122,8 +133,14 @@ struct NeonInkApp: App {
                 store: store,
                 coordinator: coordinator,
                 initialSettingsTab: initialSettingsTab,
+                reviewDraftSession: reviewDraftSession,
                 onEnsureDelegateConfigured: {
-                    Self.configureDelegate(appDelegate, store: store, coordinator: coordinator)
+                    Self.configureDelegate(
+                        appDelegate,
+                        store: store,
+                        coordinator: coordinator,
+                        quitCoordinator: quitCoordinator
+                    )
                 }
             )
             .preferredColorScheme(store.preferredSwiftUIColorScheme)
@@ -162,15 +179,32 @@ struct NeonInkApp: App {
     private static func configureDelegate(
         _ delegate: NeonInkAppDelegate,
         store: AppStore,
-        coordinator: AppSceneCoordinator
+        coordinator: AppSceneCoordinator,
+        quitCoordinator: ReaderWorkspaceQuitCoordinator
     ) {
         delegate.onSystemAppearanceChange = { detected in
             store.updateSystemColorScheme(detected)
         }
         delegate.shouldTerminateAfterLastWindowClosed = {
-            AppLifecyclePolicy.shouldTerminateAfterLastWindowClosed(
+            let willTerminate = AppLifecyclePolicy.shouldTerminateAfterLastWindowClosed(
                 agentServerEnabled: store.agentServer.enabled
             )
+            if !willTerminate, store.sourceEditor.needsDraftFlush {
+                quitCoordinator.scheduleWindowCloseDraftFlush(
+                    flush: {
+                        await store.sourceEditor.flushPendingDraft()
+                    },
+                    onFailure: {
+                        store.showBanner(
+                            ReaderWorkspaceCopy.draftFlushFailedWindowCloseMessage,
+                            kind: .warning
+                        )
+                        NSApp.activate(ignoringOtherApps: true)
+                        _ = coordinator.openMainWindow()
+                    }
+                )
+            }
+            return willTerminate
         }
         delegate.onReopen = { hasVisibleWindows in
             guard AppLifecyclePolicy.shouldReopenMainWindow(hasVisibleWindows: hasVisibleWindows) else {
@@ -180,24 +214,34 @@ struct NeonInkApp: App {
             return !coordinator.openMainWindow()
         }
         delegate.onShouldTerminate = {
-            if coordinator.isTerminating {
-                return coordinator.hasRepliedToTermination ? .terminateNow : .terminateLater
-            }
-            store.agentServer.prepareToQuit()
-
-            let needsLibraryCleanup = store.hasPendingLibraryRemovalCleanup
-            let busy = store.agentServer.isBusy || store.agentServer.isStopping
-            let needsAgentShutdown = store.agentServer.isRunning || busy
-            guard AppLifecyclePolicy.shouldDeferTermination(
-                hasPendingLibraryRemovalCleanup: needsLibraryCleanup,
-                agentServerIsRunning: store.agentServer.isRunning,
-                agentServerIsBusy: busy
-            ) else {
-                return .terminateNow
-            }
-            coordinator.beginBoundedTermination(
-                timeout: .seconds(3),
-                cleanup: {
+            quitCoordinator.handleApplicationShouldTerminate(
+                sceneCoordinator: coordinator,
+                needsDraftFlush: store.sourceEditor.needsDraftFlush,
+                flushDraft: {
+                    await store.sourceEditor.flushPendingDraft()
+                },
+                onDraftFlushFailed: {
+                    store.showBanner(
+                        ReaderWorkspaceCopy.draftFlushFailedQuitMessage,
+                        kind: .warning
+                    )
+                    NSApp.activate(ignoringOtherApps: true)
+                    _ = coordinator.openMainWindow()
+                },
+                prepareShutdown: {
+                    store.agentServer.prepareToQuit()
+                    let needsLibraryCleanup = store.hasPendingLibraryRemovalCleanup
+                    let busy = store.agentServer.isBusy || store.agentServer.isStopping
+                    return AppLifecyclePolicy.shouldDeferTermination(
+                        hasPendingLibraryRemovalCleanup: needsLibraryCleanup,
+                        agentServerIsRunning: store.agentServer.isRunning,
+                        agentServerIsBusy: busy
+                    )
+                },
+                runShutdownCleanup: {
+                    let needsLibraryCleanup = store.hasPendingLibraryRemovalCleanup
+                    let busy = store.agentServer.isBusy || store.agentServer.isStopping
+                    let needsAgentShutdown = store.agentServer.isRunning || busy
                     let shutdownTask: Task<Void, Never>? = needsAgentShutdown
                         ? Task { @MainActor in await store.agentServer.shutdown() }
                         : nil
@@ -207,11 +251,10 @@ struct NeonInkApp: App {
                     await shutdownTask?.value
                     await libraryTask?.value
                 },
-                reply: {
-                    NSApp.reply(toApplicationShouldTerminate: true)
+                reply: { shouldTerminate in
+                    NSApp.reply(toApplicationShouldTerminate: shouldTerminate)
                 }
             )
-            return .terminateLater
         }
         delegate.onWillTerminate = {
             store.saveImmediately()
@@ -277,6 +320,16 @@ struct NeonInkCommands: Commands {
             .disabled(store.libraries.isEmpty || store.isRebuildingSearchIndex)
         }
 
+        CommandGroup(replacing: .saveItem) {
+            Button("Save") {
+                store.sourceEditor.save()
+            }
+            .keyboardShortcut("s", modifiers: .command)
+            .disabled(
+                !(store.sourceEditor.isEditing && (store.sourceEditor.paneState?.isStandardSaveEnabled ?? false))
+            )
+        }
+
         CommandGroup(after: .textEditing) {
             Divider()
             Button("Find in Document…") {
@@ -284,18 +337,19 @@ struct NeonInkCommands: Commands {
                 store.openFind()
             }
             .keyboardShortcut("f", modifiers: .command)
+            .disabled(store.loadedDocument == nil || store.sourceEditor.isEditing)
 
             Button("Find Next") {
                 store.nextFindMatch()
             }
             .keyboardShortcut("g", modifiers: .command)
-            .disabled(store.findMatches.isEmpty)
+            .disabled(store.findMatches.isEmpty || store.sourceEditor.isEditing)
 
             Button("Find Previous") {
                 store.previousFindMatch()
             }
             .keyboardShortcut("g", modifiers: [.command, .shift])
-            .disabled(store.findMatches.isEmpty)
+            .disabled(store.findMatches.isEmpty || store.sourceEditor.isEditing)
         }
 
         CommandMenu("Navigate") {
@@ -364,12 +418,47 @@ struct NeonInkCommands: Commands {
             .keyboardShortcut("b", modifiers: [.command, .option])
             .disabled(store.currentDocumentID == nil)
 
+            Button("Show Review") {
+                openMainReaderWindow()
+                Self.performShowReviewCommand(on: store)
+            }
+            .keyboardShortcut("r", modifiers: [.command, .option])
+            .disabled(store.currentDocumentID == nil)
+
+            Button("Annotate Selection in Review") {
+                openMainReaderWindow()
+                Self.performAnnotateSelectionInReviewCommand(on: store)
+            }
+            .keyboardShortcut("n", modifiers: [.command, .option])
+            .disabled(
+                store.currentDocumentID == nil
+                    || store.sourceEditor.isEditing
+                    || !store.passageSelection.hasActionableSelection
+            )
+
+            Divider()
+
+            Button(store.sourceEditor.isEditing ? "Return to Reader" : "Edit Markdown") {
+                openMainReaderWindow()
+                if store.sourceEditor.isEditing {
+                    store.sourceEditor.returnToReader()
+                } else {
+                    store.sourceEditor.beginEditing()
+                }
+            }
+            .keyboardShortcut("e", modifiers: [.command, .option])
+            .disabled(
+                store.sourceEditor.isEditing
+                    ? !(store.sourceEditor.paneState?.canReturnToReader ?? true)
+                    : (!store.sourceEditor.canBeginEditing || store.loadedDocument?.format == .html)
+            )
+
             Button(store.showSourceView ? "Show Rendered Reader" : "Show Source View") {
                 openMainReaderWindow()
                 store.toggleSourceView()
             }
             .keyboardShortcut("u", modifiers: [.command, .option])
-            .disabled(!store.canToggleSourceView)
+            .disabled(!store.canToggleSourceView || store.sourceEditor.isEditing)
 
             Button(store.isDistractionFree ? "Exit Distraction-Free Mode" : "Distraction-Free Mode") {
                 openMainReaderWindow()
@@ -377,6 +466,21 @@ struct NeonInkCommands: Commands {
             }
             .keyboardShortcut("f", modifiers: [.command, .shift])
         }
+    }
+
+    @MainActor
+    static func performShowReviewCommand(on store: AppStore) {
+        store.isDistractionFree = false
+        store.showOutline = true
+        store.selectedInspectorTab = .review
+    }
+
+    @MainActor
+    static func performAnnotateSelectionInReviewCommand(on store: AppStore) {
+        store.isDistractionFree = false
+        store.showOutline = true
+        store.selectedInspectorTab = .review
+        _ = store.passageSelection.requestSelectionAction(.privateNote)
     }
 
     private func openMainReaderWindow() {
@@ -395,6 +499,7 @@ struct MainContentView: View {
     @Bindable var store: AppStore
     let coordinator: AppSceneCoordinator
     let initialSettingsTab: NeonInkSettingsTab?
+    let reviewDraftSession: ReviewInspectorDraftSession
     let onEnsureDelegateConfigured: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
@@ -406,7 +511,10 @@ struct MainContentView: View {
 
         Group {
             if store.isDistractionFree {
-                ReaderContainerView(store: store)
+                ReaderContainerView(
+                    store: store,
+                    reviewDraftSession: reviewDraftSession
+                )
             } else {
                 NavigationSplitView {
                     SidebarView(store: store)
@@ -509,7 +617,10 @@ struct MainContentView: View {
                             .navigationSplitViewColumnWidth(min: 230, ideal: 280, max: 380)
                     }
                 } detail: {
-                    ReaderContainerView(store: store)
+                    ReaderContainerView(
+                        store: store,
+                        reviewDraftSession: reviewDraftSession
+                    )
                 }
                 .navigationSplitViewStyle(.balanced)
             }

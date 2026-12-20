@@ -33,11 +33,11 @@ public enum MCPAccessLevel: String, Codable, Sendable, CaseIterable, Equatable, 
     public var summaryDescription: String {
         switch self {
         case .off:
-            return "Private to Neon Ink. Agents cannot discover, search, read, or modify this library."
+            return "Private through Neon Ink. MCP agents cannot discover, search, read, or edit this library or its comments."
         case .readOnly:
-            return "Agents can search, read outlines, read Markdown sections, read HTML reports, and follow backlinks inside non-excluded files."
+            return "Agents can search and read non-excluded Markdown sections, HTML reports, outlines, and backlinks. They can also see explicitly shared comments with their selected quotes."
         case .readWrite:
-            return "Agents can also create files, update Markdown sections, replace HTML reports, and request review with revision checks."
+            return "Agents can also reply to shared comments, create files, revise Markdown sections and HTML reports, and request review with revision checks."
         }
     }
 }

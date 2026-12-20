@@ -1,6 +1,7 @@
+import CoreServices
 import CryptoKit
 import Foundation
-import NeonInkCore
+@testable import NeonInkCore
 import XCTest
 
 final class LibraryChangeMonitorTests: XCTestCase {
@@ -114,12 +115,6 @@ final class LibraryChangeMonitorTests: XCTestCase {
             }
         }
 
-        func drainCurrent() -> [LibraryChangeEvent] {
-            let items = buffer
-            buffer.removeAll()
-            return items
-        }
-
         func stop() {
             pumpTask?.cancel()
             pumpTask = nil
@@ -127,12 +122,13 @@ final class LibraryChangeMonitorTests: XCTestCase {
         }
     }
 
-    private func nextEvent(
+    private func nextEventCollectingSkipped(
         from recorder: EventRecorder,
         timeout: Duration = .seconds(5),
         matching predicate: @escaping @Sendable (LibraryChangeEvent) -> Bool
-    ) async -> LibraryChangeEvent? {
+    ) async -> (event: LibraryChangeEvent?, skipped: [LibraryChangeEvent]) {
         let deadline = ContinuousClock.now + timeout
+        var skipped: [LibraryChangeEvent] = []
         while ContinuousClock.now < deadline {
             let remaining = deadline - ContinuousClock.now
             guard remaining > .zero else { break }
@@ -150,20 +146,21 @@ final class LibraryChangeMonitorTests: XCTestCase {
                 return result
             }
 
-            guard let event = next else { return nil }
+            guard let event = next else { return (nil, skipped) }
             if predicate(event) {
-                return event
+                return (event, skipped)
             }
+            skipped.append(event)
         }
-        return nil
+        return (nil, skipped)
     }
 
-    private func collectEvents(
+    private func nextEvent(
         from recorder: EventRecorder,
-        during window: Duration
-    ) async -> [LibraryChangeEvent] {
-        try? await Task.sleep(for: window)
-        return await recorder.drainCurrent()
+        timeout: Duration = .seconds(5),
+        matching predicate: @escaping @Sendable (LibraryChangeEvent) -> Bool = { _ in true }
+    ) async -> LibraryChangeEvent? {
+        await nextEventCollectingSkipped(from: recorder, timeout: timeout, matching: predicate).event
     }
 
     private func snapshotRawDirectory(at root: URL) throws -> [String: String] {
@@ -355,89 +352,128 @@ final class LibraryChangeMonitorTests: XCTestCase {
         )
         let id: @Sendable (String) -> DocumentID = { rel in DocumentID(libraryID: library.id, relativePath: rel) }
 
-        let monitor = makeFastMonitor(debounceMs: 120)
+        let monitor = makeFastMonitor(debounceMs: 150)
         let recorder = await EventRecorder.start(stream: monitor.events(for: library.id))
         _ = try await monitor.startMonitoring(library).get()
 
         // Drain initial baseline event.
-        let baselineEvent = await nextEvent(from: recorder) { _ in true }
+        let baselineEvent = await nextEvent(from: recorder)
         if case .baseline = baselineEvent {
             // ok
         } else {
             XCTFail("Expected initial .baseline event, got \(String(describing: baselineEvent))")
         }
 
-        // Allow FSEvents stream startup to settle cleanly before mutating.
-        try await Task.sleep(for: .milliseconds(100))
+        // 1. Excluded & non-document writes must be ignored by FSEvents classification and
+        // never emit `.updated` events or appear in snapshots.
+        let excludedGenerated = try writeUTF8("# Excluded\n", to: "generated/Skip.md", in: libRoot)
+        let excludedNodeModules = try writeUTF8("# Excluded\n", to: "node_modules/pkg/Skip.md", in: libRoot)
+        let nonDocumentText = try writeUTF8("plain text", to: "notes.txt", in: libRoot)
+        let canonicalRoot = FSEventsEventClassifier.realPath(of: libRoot.path)
+        let normalizedExclusions = LibraryFileSystem.normalizedExclusions(library.exclusions)
+        let fileCreatedFlags = UInt32(kFSEventStreamEventFlagItemIsFile | kFSEventStreamEventFlagItemCreated)
+        let dirCreatedFlags = UInt32(kFSEventStreamEventFlagItemIsDir | kFSEventStreamEventFlagItemCreated)
+        XCTAssertEqual(
+            FSEventsEventClassifier.classify(
+                events: [
+                    RawFileSystemEvent(
+                        path: FSEventsEventClassifier.realPath(of: libRoot.appendingPathComponent("generated").path),
+                        flags: dirCreatedFlags,
+                        eventID: 1
+                    ),
+                    RawFileSystemEvent(
+                        path: FSEventsEventClassifier.realPath(of: excludedGenerated.path),
+                        flags: fileCreatedFlags,
+                        eventID: 2
+                    ),
+                    RawFileSystemEvent(
+                        path: FSEventsEventClassifier.realPath(of: excludedNodeModules.path),
+                        flags: fileCreatedFlags,
+                        eventID: 3
+                    ),
+                    RawFileSystemEvent(
+                        path: FSEventsEventClassifier.realPath(of: nonDocumentText.path),
+                        flags: fileCreatedFlags,
+                        eventID: 4
+                    )
+                ],
+                canonicalRootPath: canonicalRoot,
+                normalizedExclusions: normalizedExclusions
+            ),
+            .ignore,
+            "Excluded/non-document FSEvents must be ignored without scheduling a rescan"
+        )
 
-        // 1. Excluded & non-document writes should produce zero `.updated` events.
-        try writeUTF8("# Excluded\n", to: "generated/Skip.md", in: libRoot)
-        try writeUTF8("# Excluded\n", to: "node_modules/pkg/Skip.md", in: libRoot)
-        try writeUTF8("plain text", to: "notes.txt", in: libRoot)
-        let noiseEvents = await collectEvents(from: recorder, during: .milliseconds(350))
-        XCTAssertTrue(noiseEvents.isEmpty, "Excluded/non-document changes must not trigger events: \(noiseEvents)")
-
-        // 2. Burst of rapid recursive edits + atomic save should debounce cleanly and report final state.
-        try writeUTF8("# Burst 1\n", to: "Root.md", in: libRoot, atomic: true)
-        try writeUTF8("# Burst 2\n", to: "Root.md", in: libRoot, atomic: true)
-        try writeUTF8("# Burst Final\n", to: "Root.md", in: libRoot, atomic: true)
+        // 2. Rapid burst of 8 atomic saves + nested create must coalesce into a single `.updated`
+        // event carrying only the final revision (no intermediate deliveries and no excluded noise).
+        for step in 1...8 {
+            try writeUTF8("# Burst \(step)\n", to: "Root.md", in: libRoot, atomic: true)
+        }
         try writeUTF8("# Deep New\n", to: "a/b/c/Deep.md", in: libRoot, atomic: true)
 
-        let burstEvent = await nextEvent(from: recorder, timeout: .seconds(5)) { event in
-            if case .updated(_, let rec) = event {
-                return rec.modified.contains(id("Root.md")) && rec.added.contains(id("a/b/c/Deep.md"))
-            }
-            return false
-        }
+        let expectedFinalRevision = DocumentRevisionHasher.sha256Hex(data: Data("# Burst 8\n".utf8))
+        let burstEvent = await nextEvent(from: recorder, timeout: .seconds(5))
         guard case .updated(let burstSnapshot, let burstRec) = burstEvent else {
-            XCTFail("Expected debounced .updated event for atomic save + nested create")
+            XCTFail("Expected single coalesced .updated event for burst + nested create, got \(String(describing: burstEvent))")
             await monitor.shutdown()
             await recorder.stop()
             return
         }
         XCTAssertEqual(burstRec.modified, [id("Root.md")])
         XCTAssertEqual(burstRec.added, [id("a/b/c/Deep.md")])
+        XCTAssertTrue(burstRec.removed.isEmpty)
+        XCTAssertTrue(burstRec.renamed.isEmpty)
+        XCTAssertEqual(burstSnapshot.documents[id("Root.md")]?.revision, expectedFinalRevision)
         XCTAssertEqual(
-            burstSnapshot.documents[id("Root.md")]?.revision,
-            DocumentRevisionHasher.sha256Hex(data: Data("# Burst Final\n".utf8))
+            Set(burstSnapshot.documents.keys),
+            [id("Root.md"), id("docs/Sub.md"), id("a/b/c/Deep.md")]
         )
 
-        // 3. Atomic rewrite with identical bytes should NOT emit a false modification.
-        try writeUTF8("# Burst Final\n", to: "Root.md", in: libRoot, atomic: true)
-        let identicalRewriteEvents = await collectEvents(from: recorder, during: .milliseconds(350))
-        XCTAssertTrue(identicalRewriteEvents.isEmpty, "Identical atomic rewrite must not emit spurious modification")
-
-        // 4. Live directory rename (`docs` -> `guides`) must report unambiguous rename.
+        // 3. Atomic rewrite with identical bytes must NOT emit a false modification, and no
+        // trailing duplicate from the rapid burst may arrive.
+        // 4. Live directory rename (`docs` -> `guides`) acts as the event barrier and must
+        // arrive as the very next event with an unambiguous rename and zero modifications.
+        try writeUTF8("# Burst 8\n", to: "Root.md", in: libRoot, atomic: true)
         try FileManager.default.moveItem(
             at: libRoot.appendingPathComponent("docs"),
             to: libRoot.appendingPathComponent("guides")
         )
-        let renameEvent = await nextEvent(from: recorder, timeout: .seconds(5)) { event in
-            if case .updated(_, let rec) = event {
-                return rec.renamed[id("docs/Sub.md")] == id("guides/Sub.md")
-            }
-            return false
-        }
-        guard case .updated(_, let renameRec) = renameEvent else {
-            XCTFail("Expected .updated event with unambiguous folder rename docs/Sub.md -> guides/Sub.md")
+        let renameEvent = await nextEvent(from: recorder, timeout: .seconds(5))
+        guard case .updated(let renameSnapshot, let renameRec) = renameEvent else {
+            XCTFail("Expected .updated event with unambiguous folder rename docs/Sub.md -> guides/Sub.md, got \(String(describing: renameEvent))")
             await monitor.shutdown()
             await recorder.stop()
             return
         }
+        XCTAssertEqual(renameRec.renamed, [id("docs/Sub.md"): id("guides/Sub.md")])
         XCTAssertTrue(renameRec.added.isEmpty)
         XCTAssertTrue(renameRec.removed.isEmpty)
+        XCTAssertTrue(renameRec.modified.isEmpty, "Identical atomic rewrite must not emit spurious modification")
+        XCTAssertEqual(renameSnapshot.documents[id("Root.md")]?.revision, expectedFinalRevision)
 
         // 5. Live file deletion.
         try FileManager.default.removeItem(at: libRoot.appendingPathComponent("a/b/c/Deep.md"))
-        let deleteEvent = await nextEvent(from: recorder, timeout: .seconds(5)) { event in
-            if case .updated(_, let rec) = event {
-                return rec.removed.contains(id("a/b/c/Deep.md"))
-            }
-            return false
+        let deleteEvent = await nextEvent(from: recorder, timeout: .seconds(5))
+        guard case .updated(_, let deleteRec) = deleteEvent else {
+            XCTFail("Expected .updated event with deleted a/b/c/Deep.md, got \(String(describing: deleteEvent))")
+            await monitor.shutdown()
+            await recorder.stop()
+            return
         }
-        XCTAssertNotNil(deleteEvent, "Expected .updated event with deleted a/b/c/Deep.md")
+        XCTAssertEqual(deleteRec.removed, [id("a/b/c/Deep.md")])
+        XCTAssertTrue(deleteRec.added.isEmpty)
+        XCTAssertTrue(deleteRec.modified.isEmpty)
+        XCTAssertTrue(deleteRec.renamed.isEmpty)
+
+        // Confirm a no-op rescan emits no event and shutdown finishes with `.stopped` and no trailing duplicates.
+        let noopRescan = try await monitor.rescan(libraryID: library.id, forceFullHash: true).get()
+        XCTAssertEqual(noopRescan.reconciliation?.isEmpty, true)
 
         await monitor.shutdown()
+        let stoppedEvent = await nextEvent(from: recorder, timeout: .seconds(2))
+        XCTAssertEqual(stoppedEvent, .stopped(libraryID: library.id))
+        let trailingEvent = await nextEvent(from: recorder, timeout: .seconds(2))
+        XCTAssertNil(trailingEvent, "No trailing events should arrive after shutdown")
         await recorder.stop()
     }
 
@@ -503,7 +539,6 @@ final class LibraryChangeMonitorTests: XCTestCase {
         XCTAssertNil(postReconnectError)
 
         // Confirm live FSEvents resumed at the reconnected folder.
-        try await Task.sleep(for: .milliseconds(100))
         try writeUTF8("# Created After Reconnect\n", to: "Gamma.md", in: movedRoot)
         let postReconnectEvent = await nextEvent(from: recorder, timeout: .seconds(5)) { event in
             if case .updated(_, let rec) = event {
@@ -644,7 +679,6 @@ final class LibraryChangeMonitorTests: XCTestCase {
         XCTAssertEqual(afterInclude.snapshot.documents.count, 2)
 
         // Confirm live FSEvents remain active after exclusion updates bump watcher generation.
-        try await Task.sleep(for: .milliseconds(100))
         try writeUTF8("# Post Exclusion Edit\n", to: "archive/Old.md", in: libRoot)
         let liveUpdate = await nextEvent(from: recorder, timeout: .seconds(5)) { event in
             if case .updated(_, let rec) = event {
@@ -684,22 +718,29 @@ final class LibraryChangeMonitorTests: XCTestCase {
         _ = await nextEvent(from: recorderA) { _ in true } // baseline A
         _ = await nextEvent(from: recorderB) { _ in true } // baseline B
 
-        // Trigger a change in A, then immediately stop monitoring A before debounce completes.
-        try writeUTF8("# A Changed\n", to: "A.md", in: rootA)
+        // Trigger a change in A and queue a pending FSEvent, then stop monitoring A before debounce completes.
+        let editedA = try writeUTF8("# A Changed\n", to: "A.md", in: rootA)
+        await monitor.ingestRawFSEventsForTesting(
+            [
+                RawFileSystemEvent(
+                    path: FSEventsEventClassifier.realPath(of: editedA.path),
+                    flags: UInt32(kFSEventStreamEventFlagItemIsFile | kFSEventStreamEventFlagItemModified),
+                    eventID: 1
+                )
+            ],
+            libraryID: libA.id
+        )
         await monitor.stopMonitoring(libraryID: libA.id)
 
-        let stoppedA = await nextEvent(from: recorderA, timeout: .seconds(2)) { event in
-            event == .stopped(libraryID: libA.id)
-        }
+        let stoppedA = await nextEvent(from: recorderA, timeout: .seconds(2))
         XCTAssertEqual(stoppedA, .stopped(libraryID: libA.id))
         let isMonitoringA = await monitor.isMonitoring(libraryID: libA.id)
         XCTAssertFalse(isMonitoringA)
 
         // Further writes to A must not produce updates, while B continues working cleanly.
+        // Waiting for B's live debounced update acts as an event barrier across a full
+        // FSEvents + debounce cycle before confirming recorderA stayed silent.
         try writeUTF8("# A After Stop\n", to: "A2.md", in: rootA)
-        let strayA = await collectEvents(from: recorderA, during: .milliseconds(300))
-        XCTAssertTrue(strayA.isEmpty)
-
         try writeUTF8("# B Changed\n", to: "B.md", in: rootB)
         let updateB = await nextEvent(from: recorderB, timeout: .seconds(5)) { event in
             if case .updated(_, let rec) = event {
@@ -710,6 +751,8 @@ final class LibraryChangeMonitorTests: XCTestCase {
         XCTAssertNotNil(updateB)
 
         await monitor.shutdown()
+        let strayA = await nextEvent(from: recorderA, timeout: .seconds(2))
+        XCTAssertNil(strayA, "Stopped library A must not emit updates after stopMonitoring")
         await recorderA.stop()
         await recorderB.stop()
     }
@@ -744,15 +787,15 @@ final class LibraryChangeMonitorTests: XCTestCase {
         XCTAssertEqual(cancelledResult, .failure(.cancelled))
     }
 
-    func testRapidBurstDebouncesIntoSingleCoalescedUpdateAndSupportsOneShotReconcile() async throws {
-        let workspace = try makeTempDirectory(prefix: "DebounceBurst")
+    func testOneShotScanAndReconcileAgainstBaseline() async throws {
+        let workspace = try makeTempDirectory(prefix: "OneShotReconcile")
         defer { try? FileManager.default.removeItem(at: workspace) }
 
-        let libRoot = workspace.appendingPathComponent("BurstLib", isDirectory: true)
+        let libRoot = workspace.appendingPathComponent("OneShotLib", isDirectory: true)
         try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
         try writeUTF8("# Initial\n", to: "Doc.md", in: libRoot)
 
-        let library = LibraryRecord(displayName: "BurstLib", rootPath: libRoot.path)
+        let library = LibraryRecord(displayName: "OneShotLib", rootPath: libRoot.path)
         let docID = DocumentID(libraryID: library.id, relativePath: "Doc.md")
 
         // Verify one-shot LibrarySnapshotScanner.scanAndReconcile cold-start API directly.
@@ -763,34 +806,6 @@ final class LibraryChangeMonitorTests: XCTestCase {
         let oneShotOutcome = try await scanner.scanAndReconcile(library, against: baseline).get()
         XCTAssertFalse(oneShotOutcome.isBaseline)
         XCTAssertEqual(oneShotOutcome.reconciliation?.modified, [docID])
-
-        // Verify live FSEvents debounce coalesces 8 rapid writes into a single `.updated` event.
-        let monitor = makeFastMonitor(debounceMs: 200)
-        let recorder = await EventRecorder.start(stream: monitor.events(for: library.id))
-        _ = try await monitor.startMonitoring(library).get()
-        _ = await nextEvent(from: recorder) { _ in true } // drain `.baseline`
-
-        try await Task.sleep(for: .milliseconds(100))
-
-        for step in 1...8 {
-            try writeUTF8("# Step \(step)\n", to: "Doc.md", in: libRoot, atomic: true)
-        }
-
-        let firstUpdate = await nextEvent(from: recorder, timeout: .seconds(5)) { event in
-            if case .updated(let snap, _) = event {
-                return snap.documents[docID]?.revision
-                    == DocumentRevisionHasher.sha256Hex(data: Data("# Step 8\n".utf8))
-            }
-            return false
-        }
-        XCTAssertNotNil(firstUpdate, "Expected coalesced update containing final Step 8 revision")
-
-        // Confirm no trailing duplicate storm arrives after the coalesced event.
-        let trailing = await collectEvents(from: recorder, during: .milliseconds(350))
-        XCTAssertTrue(trailing.isEmpty, "Rapid burst should coalesce without trailing redundant events: \(trailing)")
-
-        await monitor.shutdown()
-        await recorder.stop()
     }
 
     func testLiveRootRemovalEmitsUnavailableViaFSEventsWithoutDeletingSnapshot() async throws {
@@ -807,9 +822,7 @@ final class LibraryChangeMonitorTests: XCTestCase {
 
         let baselineOutcome = try await monitor.startMonitoring(library).get()
         XCTAssertEqual(baselineOutcome.snapshot.documents.count, 1)
-        _ = await nextEvent(from: recorder) { _ in true } // drain `.baseline`
-
-        try await Task.sleep(for: .milliseconds(100))
+        _ = await nextEvent(from: recorder) // drain `.baseline`
 
         // Delete the root directory itself while FSEvents is actively watching (no manual rescan call).
         try FileManager.default.removeItem(at: libRoot)
@@ -871,9 +884,7 @@ final class LibraryChangeMonitorTests: XCTestCase {
 
         let baselineOutcome = try await monitor.startMonitoring(library).get()
         XCTAssertEqual(Set(baselineOutcome.snapshot.documents.keys), [rootID, childID])
-        _ = await nextEvent(from: recorder) { _ in true } // drain `.baseline`
-
-        try await Task.sleep(for: .milliseconds(100))
+        _ = await nextEvent(from: recorder) // drain `.baseline`
 
         // 1. Make nested directory unreadable (0o000 -> enumerator errorHandler EACCES).
         try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: nestedDir.path)
@@ -891,13 +902,18 @@ final class LibraryChangeMonitorTests: XCTestCase {
             XCTFail("Expected monitor.rescan to fail with .unreadable, got \(lockedRescan)")
         }
 
-        let unavailEvent = await nextEvent(from: recorder, timeout: .seconds(3)) { event in
+        let lockedUnavail = await nextEventCollectingSkipped(from: recorder, timeout: .seconds(3)) { event in
             if case .unavailable(let libID, .unreadable) = event {
                 return libID == library.id
             }
             return false
         }
-        XCTAssertNotNil(unavailEvent, "Expected .unavailable(.unreadable) when nested directory is unreadable")
+        XCTAssertNotNil(lockedUnavail.event, "Expected .unavailable(.unreadable) when nested directory is unreadable")
+        for event in lockedUnavail.skipped {
+            if let rec = event.reconciliation {
+                XCTAssertTrue(rec.removed.isEmpty, "Unreadable nested folder must never emit deletion: \(event)")
+            }
+        }
 
         // Previous successful snapshot must be preserved intact (neither child nor root deleted).
         let preservedAfter000 = await monitor.snapshot(for: library.id)
@@ -922,24 +938,36 @@ final class LibraryChangeMonitorTests: XCTestCase {
         let preservedAfter444 = await monitor.snapshot(for: library.id)
         XCTAssertEqual(preservedAfter444.map { Set($0.documents.keys) }, [rootID, childID])
 
-        // Drain any buffered events and confirm no deletion was ever emitted while unreadable.
-        let eventsWhileLocked = await collectEvents(from: recorder, during: .milliseconds(250))
-        for event in eventsWhileLocked {
+        // Confirm the chmod 444 rescan emitted `.unavailable` without any prior deletion event.
+        let noSearchUnavail = await nextEventCollectingSkipped(from: recorder, timeout: .seconds(3)) { event in
+            if case .unavailable(let libID, .unreadable) = event {
+                return libID == library.id
+            }
+            return false
+        }
+        XCTAssertNotNil(noSearchUnavail.event, "Expected .unavailable(.unreadable) when nested directory is non-searchable")
+        for event in noSearchUnavail.skipped {
             if let rec = event.reconciliation {
                 XCTAssertTrue(rec.removed.isEmpty, "Unreadable nested folder must never emit deletion: \(event)")
             }
         }
 
         // 3. Restore permissions (0o755) -> monitor recovers with zero false deletions.
+        // Inspect every event delivered through recovery to confirm no deletion was ever emitted while locked.
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: nestedDir.path)
 
-        let recoveryEvent = await nextEvent(from: recorder, timeout: .seconds(5)) { event in
+        let recovery = await nextEventCollectingSkipped(from: recorder, timeout: .seconds(5)) { event in
             if case .updated(let snap, let rec) = event {
                 return Set(snap.documents.keys) == [rootID, childID] && rec.removed.isEmpty
             }
             return false
         }
-        XCTAssertNotNil(recoveryEvent, "Expected automatic recovery .updated event once nested permissions return")
+        for event in recovery.skipped {
+            if let rec = event.reconciliation {
+                XCTAssertTrue(rec.removed.isEmpty, "Unreadable nested folder must never emit deletion: \(event)")
+            }
+        }
+        XCTAssertNotNil(recovery.event, "Expected automatic recovery .updated event once nested permissions return")
 
         let recoveredError = await monitor.unavailableError(for: library.id)
         XCTAssertNil(recoveredError)

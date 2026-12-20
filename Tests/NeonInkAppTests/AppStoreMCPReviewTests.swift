@@ -526,13 +526,12 @@ final class AppStoreMCPReviewTests: XCTestCase {
         let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
         try FileManager.default.createDirectory(at: rootA, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: rootB1, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: rootB2, withIntermediateDirectories: true)
 
         let docAText = "# Race Doc A\n"
         let docB2Text = "<!doctype html><html><body><h1>Reconnected Report</h1></body></html>"
         _ = try writeUTF8(docAText, to: "race.md", in: rootA)
         _ = try writeUTF8("# Old Root\n", to: "old.md", in: rootB1)
-        _ = try writeUTF8(docB2Text, to: "report.html", in: rootB2)
+        _ = try writeUTF8(docB2Text, to: "report.html", in: rootB1)
 
         let beforeRootA = try directorySnapshot(at: rootA)
 
@@ -562,10 +561,9 @@ final class AppStoreMCPReviewTests: XCTestCase {
         XCTAssertNil(libAState)
         XCTAssertEqual(try directorySnapshot(at: rootA), beforeRootA)
 
-        // Part B: Start drain while libB points at rootB1 (missing report.html), and immediately
-        // reconnect libB to rootB2 across the await -> stale rootB1 validation must not discard
-        // the request, and rootB2's snapshot must surface report.html.
+        // A real directory move keeps the request, even if the old path disappears mid-drain.
         XCTAssertTrue(try externalQueue.submit(library: libB, path: "report.html", revision: sha256(docB2Text)))
+        try FileManager.default.moveItem(at: rootB1, to: rootB2)
         let drainTaskB = Task { await store.drainMCPReviewQueue() }
         store.reconnectLibrary(id: libB.id, to: rootB2)
         await drainTaskB.value
@@ -577,8 +575,45 @@ final class AppStoreMCPReviewTests: XCTestCase {
             let pendingEmpty = (try? externalQueue.pendingRequests(forLibraryID: libB.id).isEmpty) ?? false
             return state.isCurrentRevisionReviewRequested && state.status == .unread && pendingEmpty
         }
-        XCTAssertTrue(settled, "Reconnecting a library during a concurrent drain must not discard requests against the old root.")
+        XCTAssertTrue(settled, "A pending request should follow the original folder when it moves.")
         XCTAssertTrue(try externalQueue.pendingRequests(forLibraryID: libB.id).isEmpty)
+    }
+
+    func testConcurrentDrainCannotCarryPendingRequestIntoIdenticalReplacement() async throws {
+        let workspace = try makeTempDirectory(prefix: "MCPReplacement")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let original = workspace.appendingPathComponent("Original", isDirectory: true)
+        let replacement = workspace.appendingPathComponent("Replacement", isDirectory: true)
+        let text = "# Same bytes"
+        for root in [original, replacement] {
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            _ = try writeUTF8(text, to: "plan.md", in: root)
+        }
+        let library = LibraryRecord(displayName: "Project", rootPath: original.path)
+        let (store, persistence, review) = try makeStore(
+            appSupportDir: workspace.appendingPathComponent("Support"), libraries: [library]
+        )
+        defer { store.shutdownMonitoring() }
+        let snapshot = try await scanSnapshot(for: library)
+        await store.applySuccessfulSnapshot(snapshot, reconciliation: nil, isInitialBaseline: true)
+        let queue = MCPReviewQueue(stateURL: persistence.fileURL)
+        XCTAssertTrue(try queue.submit(library: library, path: "plan.md", revision: sha256(text)))
+        let drain = Task { await store.drainMCPReviewQueue() }
+        store.reconnectLibrary(id: library.id, to: replacement)
+        await drain.value
+        await store.lastMonitoringTask?.value
+        let id = DocumentID(libraryID: library.id, relativePath: "plan.md")
+        let settled = await waitUntil {
+            guard store.library(for: library.id)?.rootIdentity == LibraryRootIdentity.capture(at: replacement),
+                  store.cleanReplacementResetState[library.id] == nil else { return false }
+            return await review.documentState(for: id)?.status == .baseline
+        }
+        XCTAssertTrue(settled)
+        await store.drainMCPReviewQueue()
+        let state = await review.documentState(for: id)
+        XCTAssertEqual(state?.isCurrentRevisionReviewRequested, false)
+        XCTAssertTrue(try queue.pendingRequests(forLibraryID: library.id).isEmpty)
+        XCTAssertFalse(queue.hasAcknowledged(libraryID: library.id, path: "plan.md", revision: sha256(text)))
     }
 
     func testStartMCPReviewQueueMonitoringDoesNotRetainAppStoreAcrossWakeStream() async throws {

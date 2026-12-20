@@ -612,7 +612,7 @@ enum MCPFileAccess {
     /// Reads the volume's non-zero data write generation count (`ATTR_CMN_GEN_COUNT`) for `fd`.
     /// Returns `nil` when the volume does not support write generation counts or the file is
     /// currently `mmap`'d (kernel reports `0`).
-    private static func dataWriteGenerationCount(forFD fd: Int32) -> UInt32? {
+    static func dataWriteGenerationCount(forFD fd: Int32) -> UInt32? {
         var attrList = attrlist()
         attrList.bitmapcount = UInt16(ATTR_BIT_MAP_COUNT)
         attrList.commonattr = attrgroup_t(ATTR_CMN_RETURNED_ATTRS) | attrgroup_t(ATTR_CMN_GEN_COUNT)

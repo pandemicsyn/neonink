@@ -1,0 +1,192 @@
+"""Focused unit tests for script/check routing, CLI, and SwiftPM exit guards."""
+
+from __future__ import annotations
+
+import contextlib
+import importlib.machinery
+import importlib.util
+import io
+import subprocess
+import sys
+import tempfile
+import types
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+SCRIPT = Path(__file__).resolve().with_name("check")
+spec = importlib.util.spec_from_loader(
+    "neonink_check", importlib.machinery.SourceFileLoader("neonink_check", str(SCRIPT))
+)
+assert spec and spec.loader
+check = importlib.util.module_from_spec(spec)
+sys.modules["neonink_check"] = check
+spec.loader.exec_module(check)
+
+
+def fake_popen(lines: list[str], code: int = 0):
+    return types.SimpleNamespace(stdout=io.StringIO("".join(lines)), wait=lambda: code)
+
+
+class CheckTests(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self._write(
+            "Tests/NeonInkTests/ReaderAndHTMLTests.swift", "final class ReaderAndHTMLTests: XCTestCase {}\n"
+        )
+        self._write(
+            "Tests/NeonInkTests/CorpusWalkthroughTests.swift",
+            "final class CorpusWalkthroughTests: XCTestCase {}\n",
+        )
+        self._write(
+            "Tests/NeonInkTests/Search/SearchIndexTests.swift",
+            "struct SearchIndexTests {\n    @Test func ok() {}\n}\n",
+        )
+        self._write("Tests/NeonInkTests/MCP/FakeMCPToolHandler.swift", "final class FakeMCPToolHandler {}\n")
+
+    def _write(self, rel: str, text: str) -> None:
+        p = self.root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding="utf-8")
+
+    def _run(self, argv: list[str], *, git_paths=None, popen=None, run_rc: int = 0):
+        calls: list[tuple[tuple[str, ...], Path]] = []
+        out, err = io.StringIO(), io.StringIO()
+
+        def stream_command(cmd, cwd, **kwargs):
+            calls.append((tuple(cmd), Path(cwd)))
+            return popen or fake_popen(["Executed 4 tests, with 0 failures\n"])
+
+        def run_command(cmd, cwd, **kwargs):
+            calls.append((tuple(cmd), Path(cwd)))
+            return subprocess.CompletedProcess(cmd, run_rc)
+
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(patch.object(check, "git_changed_paths", return_value=git_paths))
+            stack.enter_context(patch.object(subprocess, "Popen", side_effect=stream_command))
+            stack.enter_context(patch.object(subprocess, "run", side_effect=run_command))
+            stack.enter_context(contextlib.redirect_stdout(out))
+            stack.enter_context(contextlib.redirect_stderr(err))
+            code = check.main(argv, root=self.root)
+        return code, out.getvalue(), err.getvalue(), calls
+
+    def test_areas_filter_and_cli_errors(self) -> None:
+        for area in ("reader", "editor", "review", "mcp", "search", "library"):
+            code, _, err, calls = self._run([area])
+            self.assertEqual((code, calls), (0, [(check.swift_cmd(check.AREAS[area][0]), self.root)]), err)
+        self.assertEqual(
+            self._run(["--filter", "UncheckedByParser[Regex"])[3][0][0][-1], "UncheckedByParser[Regex"
+        )
+        for bad in (["typo"], ["reader", "--filter", "X"], ["--filter", "   "]):
+            code, _, err, calls = self._run(bad)
+            self.assertEqual((code, calls, bool(err.strip())), (2, [], True))
+
+    def test_swiftpm_output_and_exit_guards(self) -> None:
+        zero = fake_popen(
+            ["Executed 0 tests, with 0 failures\n", "Test run with 0 tests in 0 suites passed.\n"], 0
+        )
+        code, _, err, _ = self._run(["--filter", "Missing"], popen=zero)
+        self.assertEqual(code, 1)
+        self.assertIn("no tests matched", err)
+        self.assertEqual(
+            self._run(
+                ["search"],
+                popen=fake_popen(["\x1b[32m✔ Test run with 3 tests in 1 suite passed.\x1b[0m\n"], 0),
+            )[0],
+            0,
+        )
+        self.assertEqual(
+            self._run(["--filter", "[bad"], popen=fake_popen(["error: invalid regex\n"], 1))[0], 1
+        )
+
+    def test_auto_git_routing_and_script_tests(self) -> None:
+        for argv, paths in (([], []), (["auto"], []), ([], ["PRODUCT.md"])):
+            self.assertEqual(self._run(argv, git_paths=paths)[3][0][0][-1], check.AREAS["reader"][0])
+        calls = self._run(
+            [],
+            git_paths=[
+                "Sources/NeonInkCore/HTMLIsolation.swift",
+                "Tests/NeonInkTests/ReaderAndHTMLTests.swift",
+                "Tests/NeonInkTests/CorpusWalkthroughTests.swift",
+            ],
+        )[3]
+        self.assertEqual(calls[0][0][-1], check.AREAS["reader"][0] + "|CorpusWalkthroughTests")
+        self.assertIn("HTMLPassageLifecycleTests", calls[0][0][-1])
+        for path, expected in (
+            ("NeonInk/Views/M4/SharedCommentRecovery.swift", "SharedCommentRecoveryTests"),
+            ("NeonInk/AppStore+M4Reconnect.swift", "M4ReplacedRootTests"),
+            ("NeonInkCore/MCP/Writes/PinnedDocumentWriteTransaction.swift", "HumanIOAndWriteTransactionTests"),
+            ("NeonInkCore/Editing/HumanMarkdownSaveService.swift", "HumanIOAndWriteTransactionTests"),
+        ):
+            selected = self._run([], git_paths=["Sources/" + path])[3][0][0]
+            self.assertRegex(expected, selected[-1])
+        self.assertEqual(
+            self._run([], git_paths=["Tests/NeonInkTests/Search/SearchIndexTests.swift"])[3][0][0][-1],
+            "SearchIndexTests",
+        )
+        self.assertEqual(
+            self._run([], git_paths=["script/check", "ROADMAP.md"])[3], [(check.SCRIPT_TEST, self.root)]
+        )
+        both = ["script/check", "Sources/NeonInkCore/Editing/SourceTextCodec.swift"]
+        self.assertEqual(
+            [c[0] for c in self._run([], git_paths=both)[3]],
+            [check.SCRIPT_TEST, check.swift_cmd(check.AREAS["editor"][0])],
+        )
+        self.assertEqual(len(self._run([], git_paths=both, run_rc=1)[3]), 1)
+
+    def test_conservative_fallbacks_to_script_test(self) -> None:
+        self._write("Tests/NeonInkTests/WrongNameTests.swift", "final class OtherTests: XCTestCase {}\n")
+        self._write(
+            "Tests/NeonInkTests/MultiTests.swift",
+            "final class MultiTests: XCTestCase {}\nfinal class ExtraTests: XCTestCase {}\n",
+        )
+        self._write(
+            "Tests/NeonInkTests/MultiSTTests.swift",
+            "struct MultiSTTests { @Test func a() {} }\nstruct OtherSTTests { @Test func b() {} }\n",
+        )
+        self._write("Tests/NeonInkTests/FreeTests.swift", "@Test func loose() {}\n")
+        self._write("Tests/NeonInkTests/ExtTests.swift", "extension SearchIndexTests { @Test func x() {} }\n")
+        full = [((str(self.root / "script" / "test"),), self.root)]
+        for paths in (
+            None,
+            ["Package.swift"],
+            ["Sources/NeonInk/AppStore.swift"],
+            ["Tests/NeonInkTests/DeletedTests.swift"],
+            ["Tests/NeonInkTests/MCP/FakeMCPToolHandler.swift"],
+            ["Tests/NeonInkTests/WrongNameTests.swift"],
+            ["Tests/NeonInkTests/MultiTests.swift"],
+            ["Tests/NeonInkTests/MultiSTTests.swift"],
+            ["Tests/NeonInkTests/FreeTests.swift"],
+            ["Tests/NeonInkTests/ExtTests.swift"],
+        ):
+            with self.subTest(paths=paths):
+                self.assertEqual(self._run([], git_paths=paths)[3], full)
+
+    def test_git_status_parsing_and_help_from_other_cwd(self) -> None:
+        raw = " M Sources/a.swift\0A  Tests/NewTests.swift\0D  Tests/OldTests.swift\0?? docs/new note.md\0MM script/check\0"
+        expected = [
+            "Sources/a.swift",
+            "Tests/NewTests.swift",
+            "Tests/OldTests.swift",
+            "docs/new note.md",
+            "script/check",
+        ]
+        self.assertEqual(check.parse_git_status_z(raw), expected)
+        with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, raw)) as m:
+            self.assertEqual(check.git_changed_paths(self.root), expected)
+            self.assertEqual(
+                m.call_args.args[0],
+                ["git", "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"],
+            )
+        with tempfile.TemporaryDirectory() as other:
+            p = subprocess.run(
+                [str(SCRIPT), "--help"], cwd=other, capture_output=True, text=True, check=False
+            )
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn("--filter REGEX", p.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

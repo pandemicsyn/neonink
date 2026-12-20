@@ -15,7 +15,9 @@ public enum MCPToolCatalog {
             createDocumentTool(limits: limits),
             updateSectionTool(limits: limits),
             replaceReportTool(limits: limits),
-            requestReviewTool(limits: limits)
+            requestReviewTool(limits: limits),
+            getCommentsTool(limits: limits),
+            replyToCommentTool(limits: limits)
         ]
     }
 
@@ -332,6 +334,82 @@ public enum MCPToolCatalog {
         )
     }
 
+    private static func getCommentsTool(limits: MCPInputLimits) -> MCP.Tool {
+        MCP.Tool(
+            name: MCPToolName.getComments.rawValue,
+            description: "Read explicitly shared comment threads anchored to a Markdown or HTML document in a shared library. Private notes, drafts, implicit anchor context, and approval state are never returned.",
+            inputSchema: objectSchema(
+                properties: [
+                    "library_id": uuidSchema("Identifier of an explicitly shared library."),
+                    "path": relativePathSchema(
+                        "Relative path to a Markdown or HTML document inside the library.",
+                        maxBytes: limits.maxPathBytes
+                    ),
+                    "include_resolved": booleanSchema(
+                        "When true (default), include resolved shared comment threads. Pass false to return only unresolved threads.",
+                        defaultValue: true
+                    ),
+                    "limit": integerSchema(
+                        "Maximum number of shared comment threads to return (default 50).",
+                        minimum: 1,
+                        maximum: limits.maxCommentsLimit
+                    ),
+                    "offset": integerSchema(
+                        "Zero-based pagination offset (default 0).",
+                        minimum: 0,
+                        maximum: limits.maxListOffset
+                    ),
+                    "max_messages_per_thread": integerSchema(
+                        "Optional maximum number of recent messages to return per thread (default 50).",
+                        minimum: 1,
+                        maximum: limits.maxMessagesPerThread
+                    )
+                ],
+                required: ["library_id", "path"]
+            ),
+            annotations: MCP.Tool.Annotations(
+                readOnlyHint: true,
+                destructiveHint: false,
+                idempotentHint: true,
+                openWorldHint: false
+            )
+        )
+    }
+
+    private static func replyToCommentTool(limits: MCPInputLimits) -> MCP.Tool {
+        MCP.Tool(
+            name: MCPToolName.replyToComment.rawValue,
+            description: "Append an agent reply to an existing explicitly shared comment thread in a read/write shared library after verifying expected_revision. Cannot create threads, resolve comments, approve revisions, or access private notes.",
+            inputSchema: objectSchema(
+                properties: [
+                    "library_id": uuidSchema("Identifier of a read/write shared library."),
+                    "path": relativePathSchema(
+                        "Relative path to the Markdown or HTML document inside the library.",
+                        maxBytes: limits.maxPathBytes
+                    ),
+                    "expected_revision": revisionSchema(
+                        "Required lowercase 64-character SHA-256 revision of the current document bytes."
+                    ),
+                    "thread_id": uuidSchema(
+                        "Identifier of an existing explicitly shared comment thread on the document."
+                    ),
+                    "body": stringSchema(
+                        "Reply message text authored by the agent.",
+                        minLength: 1,
+                        maxBytes: limits.maxReplyBodyBytes
+                    )
+                ],
+                required: ["library_id", "path", "expected_revision", "thread_id", "body"]
+            ),
+            annotations: MCP.Tool.Annotations(
+                readOnlyHint: false,
+                destructiveHint: false,
+                idempotentHint: false,
+                openWorldHint: false
+            )
+        )
+    }
+
     // MARK: - JSON Schema Builders
 
     private static func objectSchema(
@@ -458,6 +536,17 @@ public enum MCPToolCatalog {
             "type": .string("integer"),
             "minimum": .int(minimum),
             "maximum": .int(maximum),
+            "description": .string(description)
+        ])
+    }
+
+    private static func booleanSchema(
+        _ description: String,
+        defaultValue: Bool
+    ) -> MCP.Value {
+        .object([
+            "type": .string("boolean"),
+            "default": .bool(defaultValue),
             "description": .string(description)
         ])
     }

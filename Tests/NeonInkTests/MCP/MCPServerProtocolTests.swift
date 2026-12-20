@@ -246,7 +246,7 @@ final class MCPServerProtocolTests: XCTestCase {
 
     // MARK: - Tool Discovery & Schemas
 
-    func testToolsListExposesAllElevenToolsWithSchemasAnnotationsAndStatelessMetadata() async throws {
+    func testToolsListExposesAllThirteenToolsWithSchemasAnnotationsAndStatelessMetadata() async throws {
         let server = try await NeonInkMCPTools.makeServer(handler: FakeMCPToolHandler())
         let transport = MCP.StatelessHTTPServerTransport()
         try await server.start(transport: transport)
@@ -276,13 +276,25 @@ final class MCPServerProtocolTests: XCTestCase {
             "create_document",
             "update_section",
             "replace_report",
-            "request_review"
+            "request_review",
+            "get_comments",
+            "reply_to_comment"
         ])
+        XCTAssertEqual(names.count, 13)
+        XCTAssertEqual(MCPToolName.allCases.count, 13)
 
         for catalogTool in MCPToolCatalog.tools() {
             XCTAssertTrue(MCP.Tool.isValidName(catalogTool.name))
             XCTAssertTrue(try catalogTool.headerParameters().isEmpty)
         }
+
+        let writeTools: Set<String> = [
+            "create_document",
+            "update_section",
+            "replace_report",
+            "request_review",
+            "reply_to_comment"
+        ]
 
         for toolValue in toolsJSON {
             let obj = try XCTUnwrap(toolValue.objectValue)
@@ -292,6 +304,11 @@ final class MCPServerProtocolTests: XCTestCase {
             XCTAssertEqual(schema["additionalProperties"]?.boolValue, false)
 
             let annotations = try XCTUnwrap(obj["annotations"]?.objectValue)
+            XCTAssertEqual(
+                annotations["readOnlyHint"]?.boolValue,
+                !writeTools.contains(name),
+                "Unexpected readOnlyHint for tool '\(name)'"
+            )
             let expectedDestructive = name == "update_section" || name == "replace_report"
             XCTAssertEqual(
                 annotations["destructiveHint"]?.boolValue,
@@ -303,7 +320,7 @@ final class MCPServerProtocolTests: XCTestCase {
             let properties = try XCTUnwrap(schema["properties"]?.objectValue)
             for (propName, propValue) in properties {
                 let propObj = try XCTUnwrap(propValue.objectValue)
-                if ["path", "path_prefix", "query", "section_id", "content"].contains(propName) {
+                if ["path", "path_prefix", "query", "section_id", "content", "body"].contains(propName) {
                     XCTAssertNil(
                         propObj["maxLength"],
                         "UTF-8-byte-bounded property '\(name).\(propName)' must not advertise code-point maxLength."
@@ -320,6 +337,68 @@ final class MCPServerProtocolTests: XCTestCase {
                 }
             }
         }
+
+        // Verify strict bounded schemas and hints for get_comments and reply_to_comment.
+        let toolsByName = Dictionary(
+            uniqueKeysWithValues: try toolsJSON.map { value -> (String, [String: MCP.Value]) in
+                let obj = try XCTUnwrap(value.objectValue)
+                return (try XCTUnwrap(obj["name"]?.stringValue), obj)
+            }
+        )
+
+        let getCommentsTool = try XCTUnwrap(toolsByName["get_comments"])
+        let getCommentsAnnotations = try XCTUnwrap(getCommentsTool["annotations"]?.objectValue)
+        XCTAssertEqual(getCommentsAnnotations["readOnlyHint"]?.boolValue, true)
+        XCTAssertEqual(getCommentsAnnotations["destructiveHint"]?.boolValue, false)
+        XCTAssertEqual(getCommentsAnnotations["idempotentHint"]?.boolValue, true)
+        let getCommentsSchema = try XCTUnwrap(getCommentsTool["inputSchema"]?.objectValue)
+        XCTAssertEqual(getCommentsSchema["additionalProperties"]?.boolValue, false)
+        XCTAssertEqual(
+            Set((getCommentsSchema["required"]?.arrayValue ?? []).compactMap(\.stringValue)),
+            ["library_id", "path"]
+        )
+        let getCommentsProps = try XCTUnwrap(getCommentsSchema["properties"]?.objectValue)
+        XCTAssertEqual(
+            Set(getCommentsProps.keys),
+            ["library_id", "path", "include_resolved", "limit", "offset", "max_messages_per_thread"]
+        )
+        XCTAssertEqual(getCommentsProps["include_resolved"]?.objectValue?["default"]?.boolValue, true)
+        XCTAssertEqual(getCommentsProps["limit"]?.objectValue?["minimum"]?.intValue, 1)
+        XCTAssertEqual(
+            getCommentsProps["limit"]?.objectValue?["maximum"]?.intValue,
+            MCPFeedbackLimits.default.maxThreadsLimit
+        )
+        XCTAssertEqual(getCommentsProps["offset"]?.objectValue?["minimum"]?.intValue, 0)
+        XCTAssertEqual(
+            getCommentsProps["offset"]?.objectValue?["maximum"]?.intValue,
+            MCPFeedbackLimits.default.maxOffset
+        )
+        XCTAssertEqual(getCommentsProps["max_messages_per_thread"]?.objectValue?["minimum"]?.intValue, 1)
+        XCTAssertEqual(
+            getCommentsProps["max_messages_per_thread"]?.objectValue?["maximum"]?.intValue,
+            MCPFeedbackLimits.default.maxMessagesPerThread
+        )
+
+        let replyTool = try XCTUnwrap(toolsByName["reply_to_comment"])
+        let replyAnnotations = try XCTUnwrap(replyTool["annotations"]?.objectValue)
+        XCTAssertEqual(replyAnnotations["readOnlyHint"]?.boolValue, false)
+        XCTAssertEqual(replyAnnotations["destructiveHint"]?.boolValue, false)
+        XCTAssertEqual(replyAnnotations["idempotentHint"]?.boolValue, false)
+        let replySchema = try XCTUnwrap(replyTool["inputSchema"]?.objectValue)
+        XCTAssertEqual(replySchema["additionalProperties"]?.boolValue, false)
+        XCTAssertEqual(
+            Set((replySchema["required"]?.arrayValue ?? []).compactMap(\.stringValue)),
+            ["library_id", "path", "expected_revision", "thread_id", "body"]
+        )
+        let replyProps = try XCTUnwrap(replySchema["properties"]?.objectValue)
+        XCTAssertEqual(
+            Set(replyProps.keys),
+            ["library_id", "path", "expected_revision", "thread_id", "body"]
+        )
+        XCTAssertEqual(replyProps["thread_id"]?.objectValue?["format"]?.stringValue, "uuid")
+        XCTAssertEqual(replyProps["body"]?.objectValue?["minLength"]?.intValue, 1)
+        let bodyDesc = try XCTUnwrap(replyProps["body"]?.objectValue?["description"]?.stringValue)
+        XCTAssertTrue(bodyDesc.contains("Maximum \(MCPFeedbackLimits.default.maxReplyBodyBytes) UTF-8 bytes."))
 
         // Unsupported pagination cursor returns -32602
         let cursorResp = await transport.handleRequest(
@@ -373,7 +452,7 @@ final class MCPServerProtocolTests: XCTestCase {
             let required = Set((schema["required"]?.arrayValue ?? []).compactMap(\.stringValue))
 
             if !metaEnabledTools.contains(name) {
-                XCTAssertNil(properties["meta"], "Read-only tool '\(name)' must not expose 'meta'.")
+                XCTAssertNil(properties["meta"], "Tool '\(name)' must not expose 'meta'.")
                 continue
             }
 

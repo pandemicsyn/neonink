@@ -76,8 +76,9 @@ public struct MCPWriteDiff: Codable, Equatable, Hashable, Sendable {
     }
 }
 
-/// Result returned by `MCPWriteService.apply(...)`.
-/// Contains only library UUID and relative path — never host filesystem paths or private root metadata.
+/// Result returned by `MCPWriteService.apply(...)` and `HumanMarkdownSaveService.save(...)`.
+/// Encoded wire JSON contains only library UUID and relative path — never host filesystem paths,
+/// inode/device identifiers, or private root metadata.
 public struct MCPWriteResult: Codable, Equatable, Hashable, Sendable {
     public let libraryID: UUID
     public let path: String
@@ -89,6 +90,10 @@ public struct MCPWriteResult: Codable, Equatable, Hashable, Sendable {
     public let revision: String
     public let byteCount: Int
     public let diff: MCPWriteDiff
+    /// Exact `(st_dev, st_ino)` identity of the committed regular file captured directly from its
+    /// open descriptor inside the write transaction (`nil` for previews or JSON-decoded wire results).
+    /// Omitted from `Codable` encoding so host filesystem identifiers are never exposed over MCP.
+    public let filesystemIdentity: FilesystemIdentity?
 
     public init(
         libraryID: UUID,
@@ -100,7 +105,8 @@ public struct MCPWriteResult: Codable, Equatable, Hashable, Sendable {
         previousRevision: String?,
         revision: String,
         byteCount: Int,
-        diff: MCPWriteDiff
+        diff: MCPWriteDiff,
+        filesystemIdentity: FilesystemIdentity? = nil
     ) {
         self.libraryID = libraryID
         self.path = path
@@ -112,6 +118,7 @@ public struct MCPWriteResult: Codable, Equatable, Hashable, Sendable {
         self.revision = revision
         self.byteCount = byteCount
         self.diff = diff
+        self.filesystemIdentity = filesystemIdentity
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -125,6 +132,35 @@ public struct MCPWriteResult: Codable, Equatable, Hashable, Sendable {
         case revision
         case byteCount = "byte_count"
         case diff
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.libraryID = try container.decode(UUID.self, forKey: .libraryID)
+        self.path = try container.decode(String.self, forKey: .path)
+        self.format = try container.decode(DocumentFormat.self, forKey: .format)
+        self.operation = try container.decode(MCPWriteOperation.self, forKey: .operation)
+        self.preview = try container.decode(Bool.self, forKey: .preview)
+        self.applied = try container.decode(Bool.self, forKey: .applied)
+        self.previousRevision = try container.decodeIfPresent(String.self, forKey: .previousRevision)
+        self.revision = try container.decode(String.self, forKey: .revision)
+        self.byteCount = try container.decode(Int.self, forKey: .byteCount)
+        self.diff = try container.decode(MCPWriteDiff.self, forKey: .diff)
+        self.filesystemIdentity = nil
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(libraryID, forKey: .libraryID)
+        try container.encode(path, forKey: .path)
+        try container.encode(format, forKey: .format)
+        try container.encode(operation, forKey: .operation)
+        try container.encode(preview, forKey: .preview)
+        try container.encode(applied, forKey: .applied)
+        try container.encodeIfPresent(previousRevision, forKey: .previousRevision)
+        try container.encode(revision, forKey: .revision)
+        try container.encode(byteCount, forKey: .byteCount)
+        try container.encode(diff, forKey: .diff)
     }
 }
 

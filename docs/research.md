@@ -58,4 +58,4 @@ We then repeated and varied the long reference to produce **one synthetic 2 MiB 
 
 **STL.** Model I/O loaded both ASCII and binary test meshes. A 97.2 KiB gutter hook with 1,988 triangles took a median 76.8 ms to produce a 512 × 512 PNG across ten processes. A loaded redraw took 2.7 ms and decoding a recently cached PNG took 2.1 ms. Across 1,800 offscreen 1024 × 1024 rotations, the median was 0.36 ms and p95 was 0.69 ms through GPU completion. The HTML report uses 36 exported angles. Live input latency, display presentation and larger meshes remain open questions.
 
-See the [proposed architecture](architecture.md) and [roadmap](../ROADMAP.md) for how these findings shape the first release.
+See the [architecture](architecture.md) and [roadmap](../ROADMAP.md) for how these findings shape the first release.

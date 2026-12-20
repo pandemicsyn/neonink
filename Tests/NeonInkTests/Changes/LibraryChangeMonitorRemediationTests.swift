@@ -187,17 +187,29 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
         XCTAssertEqual(replayedSingle, .baseline(emptyOutcome.snapshot))
 
         // Explicit replayLatest: false receives no past events, only future ones.
+        let noReplayGlobalStream = await monitor.events(replayLatest: false)
         let noReplayStream = await monitor.events(for: emptyLib.id, replayLatest: false)
-        let immediateNoReplay = await readNextEvent(from: noReplayStream, timeout: .milliseconds(150))
-        XCTAssertNil(immediateNoReplay, "replayLatest: false must not replay prior events")
 
-        // Stopping a library removes it from future late-subscriber replays.
+        // Stopping a library delivers `.stopped` as the first event on both non-replaying streams
+        // (proving no prior replay was buffered) and removes it from future late-subscriber replays.
         await monitor.stopMonitoring(libraryID: emptyLib.id)
-        let postStopStream = await monitor.events(for: emptyLib.id)
-        let postStopEvent = await readNextEvent(from: postStopStream, timeout: .milliseconds(150))
-        XCTAssertNil(postStopEvent, "Stopped library must not replay to new late subscribers")
+        let firstNoReplayGlobalEvent = await readNextEvent(from: noReplayGlobalStream, timeout: .seconds(2))
+        XCTAssertEqual(
+            firstNoReplayGlobalEvent,
+            .stopped(libraryID: emptyLib.id),
+            "Global replayLatest: false must not replay prior events and must deliver future events"
+        )
+        let firstNoReplayEvent = await readNextEvent(from: noReplayStream, timeout: .seconds(2))
+        XCTAssertEqual(
+            firstNoReplayEvent,
+            .stopped(libraryID: emptyLib.id),
+            "Per-library replayLatest: false must not replay prior events and must deliver future events"
+        )
 
+        let postStopStream = await monitor.events(for: emptyLib.id)
         await monitor.shutdown()
+        let postStopEvent = await readNextEvent(from: postStopStream, timeout: .seconds(2))
+        XCTAssertNil(postStopEvent, "Stopped library must not replay to new late subscribers")
     }
 
     func testConcurrentStartupAndSubscriptionNeverDropsOrDuplicatesBaselineAcross25Iterations() async throws {

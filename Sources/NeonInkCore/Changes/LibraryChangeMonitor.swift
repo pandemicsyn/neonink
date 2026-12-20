@@ -87,6 +87,7 @@ public actor LibraryChangeMonitor {
     public let configuration: LibraryChangeMonitorConfiguration
 
     private let scanner: LibrarySnapshotScanner
+    private let deliverLiveEvents: Bool
     private var states: [UUID: LibraryMonitorState] = [:]
     private var subscribers: [UUID: Subscriber] = [:]
     private var nextEventSequence: UInt64 = 0
@@ -122,14 +123,17 @@ public actor LibraryChangeMonitor {
     public init(configuration: LibraryChangeMonitorConfiguration = LibraryChangeMonitorConfiguration()) {
         self.configuration = configuration
         self.scanner = LibrarySnapshotScanner(chunkSize: configuration.hashChunkSize)
+        self.deliverLiveEvents = true
     }
 
     init(
         configuration: LibraryChangeMonitorConfiguration = LibraryChangeMonitorConfiguration(),
-        scanner: LibrarySnapshotScanner
+        scanner: LibrarySnapshotScanner,
+        deliverLiveEvents: Bool = true
     ) {
         self.configuration = configuration
         self.scanner = scanner
+        self.deliverLiveEvents = deliverLiveEvents
     }
 
     deinit {
@@ -321,7 +325,8 @@ public actor LibraryChangeMonitor {
     @discardableResult
     public func rescan(
         libraryID: UUID,
-        forceFullHash: Bool = true
+        forceFullHash: Bool = true,
+        dirtyRelativePaths: Set<String> = []
     ) async -> Result<LibraryScanOutcome, LibraryScanError> {
         guard var state = states[libraryID] else {
             return .failure(.folderUnavailable("Library \(libraryID.uuidString) is not monitored."))
@@ -335,6 +340,7 @@ public actor LibraryChangeMonitor {
         if state.isScanning && !state.activeScanNeedsFullScan {
             preservedDirtyPaths.formUnion(state.activeScanDirtyPaths)
         }
+        preservedDirtyPaths.formUnion(dirtyRelativePaths)
 
         state.debounceTask?.cancel()
         state.debounceTask = nil
@@ -762,7 +768,8 @@ public actor LibraryChangeMonitor {
             libraryID: libraryID,
             sinceEventID: startEventID,
             latency: configuration.fsEventsLatency,
-            onEvents: { [weak self] events in
+            onEvents: { [weak self, deliverLiveEvents] events in
+                guard deliverLiveEvents else { return }
                 Task { [weak self] in
                     await self?.handleRawFSEvents(events, libraryID: libraryID, generation: generation)
                 }

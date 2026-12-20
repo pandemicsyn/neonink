@@ -1,0 +1,786 @@
+import AppKit
+import Foundation
+@testable import NeonInk
+@testable import NeonInkCore
+import SwiftUI
+import XCTest
+
+@MainActor
+final class ReviewInspectorTests: XCTestCase {
+    // MARK: - Compact Fixtures
+
+    private static let rev1 = ReviewRevisionToken(revision: "a1b2c3d4e5f6", revisionGeneration: 1)
+    private static let rev2 = ReviewRevisionToken(revision: "9f8e7d6c5b4a", revisionGeneration: 2)
+    private static let rev1Reverted = ReviewRevisionToken(revision: "a1b2c3d4e5f6", revisionGeneration: 3)
+
+    private func makeDocument(
+        id: String = "doc-a",
+        format: DocumentFormat = .markdown,
+        availability: ReviewDocumentAvailability = .available,
+        version: ReviewVersionSummary? = nil,
+        items: [ReviewAnnotationItem] = [],
+        canCreatePrivateNote: Bool = true,
+        canCreateSharedComment: Bool = true
+    ) -> ReviewDocumentContext {
+        ReviewDocumentContext(
+            documentID: id,
+            title: "Migration Plan",
+            format: format,
+            availability: availability,
+            version: version ?? ReviewVersionSummary(currentRevision: Self.rev1),
+            items: items,
+            canCreatePrivateNote: canCreatePrivateNote,
+            canCreateSharedComment: canCreateSharedComment
+        )
+    }
+
+    private func makeSelection(
+        id: String = "sel-1",
+        documentID: String = "doc-a",
+        revision: ReviewRevisionToken = ReviewInspectorTests.rev1,
+        quote: String = "Roll out in two phases."
+    ) -> ReviewSelectionContext {
+        ReviewSelectionContext(
+            selectionID: id,
+            documentID: documentID,
+            revision: revision,
+            quote: quote,
+            sectionHeading: "Rollout"
+        )
+    }
+
+    // MARK: - Composer: Private by Default & Explicit Sharing
+
+    func testSelectionChangeRequiresExplicitRetargeting() {
+        let doc = makeDocument()
+        let original = makeSelection()
+        let other = makeSelection(id: "other", quote: "Another paragraph")
+        let state = ReviewInspectorState(document: doc, currentSelection: other)
+        var store = ReviewInspectorDraftStore()
+        store.openComposer(for: doc.documentID, selection: original)
+        store.updateComposerBody("Private question", for: doc.documentID)
+        store.openComposer(for: doc.documentID, selection: other, audience: .sharedComment)
+        XCTAssertNil(store.prepareCreateAnnotationAction(state: state))
+        XCTAssertEqual(store.bucket(for: doc.documentID).composer.capturedSelection, original)
+        store.useCurrentSelection(state: state)
+        guard case .createAnnotation(let request) = store.prepareCreateAnnotationAction(state: state) else {
+            return XCTFail("Expected retargeted note")
+        }
+        XCTAssertEqual(request.selectionID, other.selectionID)
+        XCTAssertEqual(request.audience, .privateNote)
+        XCTAssertEqual(request.body, "Private question")
+    }
+
+    func testComposerDefaultsToPrivateAndAllowsHighlightOnly() {
+        let doc = makeDocument()
+        let selection = makeSelection()
+        let state = ReviewInspectorState(document: doc, currentSelection: selection)
+        var store = ReviewInspectorDraftStore()
+
+        store.openComposer(for: doc.documentID, selection: selection)
+
+        let draft = store.bucket(for: doc.documentID).composer
+        XCTAssertTrue(draft.isExpanded)
+        XCTAssertEqual(draft.audience, .privateNote)
+        XCTAssertEqual(store.composerSubmitTitle(for: doc.documentID), "Save Highlight")
+        XCTAssertTrue(store.canSubmitComposer(state: state))
+
+        let opID = UUID()
+        let action = store.prepareCreateAnnotationAction(state: state, operationID: opID)
+        XCTAssertEqual(
+            action,
+            .createAnnotation(
+                ReviewCreateAnnotationRequest(
+                    operationID: opID,
+                    documentID: doc.documentID,
+                    revision: Self.rev1,
+                    selectionID: selection.selectionID,
+                    audience: .privateNote,
+                    body: ""
+                )
+            )
+        )
+
+        store.updateComposerBody("Check staging metrics", for: doc.documentID)
+        XCTAssertEqual(store.composerSubmitTitle(for: doc.documentID), "Save Private Note")
+    }
+
+    func testSharedCommentRequiresExplicitAudienceNonEmptyTextAndPermission() {
+        let doc = makeDocument()
+        let selection = makeSelection()
+        let state = ReviewInspectorState(document: doc, currentSelection: selection)
+        var store = ReviewInspectorDraftStore()
+
+        store.openComposer(for: doc.documentID, selection: selection)
+        store.setComposerAudience(.sharedComment, for: doc.documentID)
+
+        XCTAssertEqual(store.composerSubmitTitle(for: doc.documentID), "Share Comment")
+        XCTAssertFalse(store.canSubmitComposer(state: state))
+
+        store.updateComposerBody("   \n  ", for: doc.documentID)
+        XCTAssertFalse(store.canSubmitComposer(state: state))
+
+        store.updateComposerBody("How do we roll back if the migration fails?", for: doc.documentID)
+        XCTAssertTrue(store.canSubmitComposer(state: state))
+
+        let sharingDisabledState = ReviewInspectorState(
+            document: makeDocument(canCreateSharedComment: false),
+            currentSelection: selection
+        )
+        XCTAssertFalse(store.canSubmitComposer(state: sharingDisabledState))
+    }
+
+    // MARK: - Draft Preservation Across Failure & Completion
+
+    func testFailedComposerSubmissionPreservesDraftAndAudienceUntilSuccess() {
+        let doc = makeDocument()
+        let selection = makeSelection()
+        let baseState = ReviewInspectorState(document: doc, currentSelection: selection)
+        var store = ReviewInspectorDraftStore()
+
+        store.openComposer(for: doc.documentID, selection: selection, audience: .sharedComment)
+        store.updateComposerBody("Add rollback checkpoints before cutover.", for: doc.documentID)
+
+        let op1 = UUID()
+        let action = store.prepareCreateAnnotationAction(state: baseState, operationID: op1)
+        XCTAssertNotNil(action)
+
+        // Draft must remain intact while in flight and duplicate submit must be disabled.
+        let inFlightState = ReviewInspectorState(
+            document: doc,
+            currentSelection: selection,
+            operations: ReviewInspectorOperationState(inFlightOperationIDs: [op1])
+        )
+        XCTAssertFalse(store.canSubmitComposer(state: inFlightState))
+        XCTAssertEqual(
+            store.bucket(for: doc.documentID).composer.body,
+            "Add rollback checkpoints before cutover."
+        )
+
+        // Failed submission releases in-flight lock without erasing entered text or audience.
+        let failedState = ReviewInspectorState(
+            document: doc,
+            currentSelection: selection,
+            operations: ReviewInspectorOperationState(
+                failure: ReviewInspectorFailure(
+                    operationID: op1,
+                    documentID: doc.documentID,
+                    scope: .composer,
+                    message: "Could not save shared comment."
+                )
+            )
+        )
+        store.reconcile(with: failedState)
+
+        let afterFailure = store.bucket(for: doc.documentID).composer
+        XCTAssertTrue(afterFailure.isExpanded)
+        XCTAssertEqual(afterFailure.audience, .sharedComment)
+        XCTAssertEqual(afterFailure.body, "Add rollback checkpoints before cutover.")
+        XCTAssertNil(afterFailure.pendingOperationID)
+        XCTAssertTrue(store.canSubmitComposer(state: failedState))
+
+        // Retrying and succeeding clears draft and resets default audience back to private.
+        let op2 = UUID()
+        XCTAssertNotNil(store.prepareCreateAnnotationAction(state: failedState, operationID: op2))
+        let completedState = ReviewInspectorState(
+            document: doc,
+            currentSelection: selection,
+            operations: ReviewInspectorOperationState(completedOperationIDs: [op2])
+        )
+        store.reconcile(with: completedState)
+
+        let afterSuccess = store.bucket(for: doc.documentID).composer
+        XCTAssertFalse(afterSuccess.isExpanded)
+        XCTAssertEqual(afterSuccess.audience, .privateNote)
+        XCTAssertEqual(afterSuccess.body, "")
+    }
+
+    func testThreadReplyAndNoteEditPreserveDraftsOnFailureAndClearOnCompletion() {
+        let noteID = UUID()
+        let threadID = UUID()
+        let note = ReviewPrivateNoteItem(
+            id: noteID,
+            quote: "Phase 1",
+            body: "Original note",
+            timestampLabel: "2m ago"
+        )
+        let thread = ReviewSharedThreadItem(
+            id: threadID,
+            quote: "Phase 2",
+            messages: [
+                ReviewThreadMessageItem(
+                    id: UUID(),
+                    author: .agent,
+                    body: "Added rollback section.",
+                    timestampLabel: "1m ago"
+                )
+            ],
+            updatedAtLabel: "1m ago"
+        )
+        let doc = makeDocument(items: [.privateNote(note), .sharedThread(thread)])
+        let state = ReviewInspectorState(document: doc)
+        var store = ReviewInspectorDraftStore()
+
+        // Private note edit requires actual change.
+        store.beginEditingNote(note, documentID: doc.documentID)
+        XCTAssertFalse(store.canSubmitNoteEdit(note: note, state: state))
+        store.updateNoteEditBody("Updated private reminder", noteID: noteID, documentID: doc.documentID)
+        XCTAssertTrue(store.canSubmitNoteEdit(note: note, state: state))
+
+        let editOp = UUID()
+        XCTAssertEqual(
+            store.prepareEditPrivateNoteAction(note: note, state: state, operationID: editOp),
+            .editPrivateNote(
+                ReviewEditPrivateNoteRequest(
+                    operationID: editOp,
+                    documentID: doc.documentID,
+                    noteID: noteID,
+                    body: "Updated private reminder"
+                )
+            )
+        )
+
+        // Reply requires non-empty text.
+        store.openReply(for: threadID, documentID: doc.documentID)
+        XCTAssertFalse(store.canSubmitReply(thread: thread, state: state))
+        store.updateReplyBody("Verified rollback command.", threadID: threadID, documentID: doc.documentID)
+        XCTAssertTrue(store.canSubmitReply(thread: thread, state: state))
+
+        let replyOp = UUID()
+        XCTAssertEqual(
+            store.prepareReplyAction(thread: thread, state: state, operationID: replyOp),
+            .replyToThread(
+                ReviewReplyRequest(
+                    operationID: replyOp,
+                    documentID: doc.documentID,
+                    threadID: threadID,
+                    body: "Verified rollback command."
+                )
+            )
+        )
+
+        // Failure keeps reply draft intact while edit succeeds and clears.
+        let partialState = ReviewInspectorState(
+            document: doc,
+            operations: ReviewInspectorOperationState(
+                completedOperationIDs: [editOp],
+                failure: ReviewInspectorFailure(
+                    operationID: replyOp,
+                    documentID: doc.documentID,
+                    scope: .sharedThread(threadID),
+                    message: "Disk full"
+                )
+            )
+        )
+        store.reconcile(with: partialState)
+
+        XCTAssertNil(store.bucket(for: doc.documentID).noteEdits[noteID])
+        XCTAssertEqual(store.bucket(for: doc.documentID).replies[threadID]?.body, "Verified rollback command.")
+        XCTAssertNil(store.bucket(for: doc.documentID).replies[threadID]?.pendingOperationID)
+    }
+
+    // MARK: - Cross-Document Isolation & Exact Revision Selection Guard
+
+    func testDraftsAndSelectionsNeverLeakAcrossDocumentsOrRevisions() {
+        let docA = makeDocument(id: "doc-a")
+        let docB = makeDocument(id: "doc-b")
+        let selA = makeSelection(id: "sel-a", documentID: "doc-a", revision: Self.rev1)
+        let selB = makeSelection(id: "sel-b", documentID: "doc-b", revision: Self.rev1)
+
+        var store = ReviewInspectorDraftStore()
+        store.openComposer(for: docA.documentID, selection: selA, audience: .sharedComment)
+        store.updateComposerBody("Only for doc A", for: docA.documentID)
+
+        let noteTarget = ReviewAnnotationTarget(id: UUID(), kind: .privateNote)
+        store.requestDeleteConfirmation(target: noteTarget, documentID: docA.documentID)
+
+        // Switch from doc A to doc B.
+        store.handleDocumentChange(from: docA.documentID, to: docB.documentID)
+
+        // Doc B sees a clean default composer and no confirmation from doc A.
+        let bucketB = store.bucket(for: docB.documentID)
+        XCTAssertFalse(bucketB.composer.isExpanded)
+        XCTAssertEqual(bucketB.composer.audience, .privateNote)
+        XCTAssertEqual(bucketB.composer.body, "")
+        XCTAssertNil(bucketB.pendingDelete)
+
+        // Doc A retains its unsent draft safely, but its transient delete confirmation was cleared.
+        let bucketA = store.bucket(for: docA.documentID)
+        XCTAssertEqual(bucketA.composer.body, "Only for doc A")
+        XCTAssertNil(bucketA.pendingDelete)
+
+        // Stale selection from doc A cannot be used on doc B.
+        let crossDocState = ReviewInspectorState(document: docB, currentSelection: selA)
+        XCTAssertNil(crossDocState.activeSelectionForCurrentDocument)
+
+        // Reverted-content selection with earlier revisionGeneration cannot bind to newer generation.
+        let revertedDoc = makeDocument(
+            id: "doc-a",
+            version: ReviewVersionSummary(currentRevision: Self.rev1Reverted)
+        )
+        let staleGenState = ReviewInspectorState(document: revertedDoc, currentSelection: selA)
+        XCTAssertNil(staleGenState.activeSelectionForCurrentDocument)
+
+        // Valid selection on doc B works independently of doc A's draft.
+        let stateB = ReviewInspectorState(document: docB, currentSelection: selB)
+        XCTAssertEqual(stateB.activeSelectionForCurrentDocument, selB)
+    }
+
+    // MARK: - Reattachment & Delete Confirmation
+
+    func testExplicitReattachmentRequiresMatchingSelectionAndClearsOnlyOnSuccess() {
+        let threadID = UUID()
+        let thread = ReviewSharedThreadItem(
+            id: threadID,
+            quote: "Old missing passage",
+            messages: [
+                ReviewThreadMessageItem(
+                    id: UUID(),
+                    author: .human,
+                    body: "Please clarify timeout.",
+                    timestampLabel: "10m ago"
+                )
+            ],
+            anchorStatus: .missing(),
+            updatedAtLabel: "10m ago"
+        )
+        let doc = makeDocument(items: [.sharedThread(thread)])
+        var store = ReviewInspectorDraftStore()
+
+        store.beginReattach(target: thread.target, documentID: doc.documentID)
+        XCTAssertTrue(store.isReattaching(target: thread.target, documentID: doc.documentID))
+
+        // Without selection, confirm is disabled.
+        let noSelectionState = ReviewInspectorState(document: doc, currentSelection: nil)
+        XCTAssertFalse(store.canConfirmReattach(target: thread.target, state: noSelectionState))
+        XCTAssertNil(store.prepareReattachAction(target: thread.target, state: noSelectionState))
+
+        // With valid selection, emits explicit reattach request.
+        let selection = makeSelection(id: "sel-new", documentID: doc.documentID, revision: Self.rev1)
+        let readyState = ReviewInspectorState(document: doc, currentSelection: selection)
+        XCTAssertTrue(store.canConfirmReattach(target: thread.target, state: readyState))
+
+        let opID = UUID()
+        XCTAssertEqual(
+            store.prepareReattachAction(target: thread.target, state: readyState, operationID: opID),
+            .reattachAnnotation(
+                ReviewReattachRequest(
+                    operationID: opID,
+                    documentID: doc.documentID,
+                    target: thread.target,
+                    selectionID: "sel-new",
+                    revision: Self.rev1
+                )
+            )
+        )
+
+        // While in flight, duplicate confirmation is locked while reattach draft remains active.
+        let inFlightState = ReviewInspectorState(
+            document: doc,
+            currentSelection: selection,
+            operations: ReviewInspectorOperationState(inFlightOperationIDs: [opID])
+        )
+        XCTAssertTrue(store.isReattaching(target: thread.target, documentID: doc.documentID))
+        XCTAssertFalse(store.canConfirmReattach(target: thread.target, state: inFlightState))
+        XCTAssertNil(store.prepareReattachAction(target: thread.target, state: inFlightState))
+
+        // Failure keeps reattach draft active and releases retry lock.
+        let failedState = ReviewInspectorState(
+            document: doc,
+            currentSelection: selection,
+            operations: ReviewInspectorOperationState(
+                failure: ReviewInspectorFailure(
+                    operationID: opID,
+                    documentID: doc.documentID,
+                    scope: .sharedThread(threadID),
+                    message: "Reattach failed"
+                )
+            )
+        )
+        store.reconcile(with: failedState)
+        XCTAssertTrue(store.isReattaching(target: thread.target, documentID: doc.documentID))
+        XCTAssertNil(store.bucket(for: doc.documentID).activeReattach?.pendingOperationID)
+        XCTAssertTrue(store.canConfirmReattach(target: thread.target, state: failedState))
+
+        // Stale completion for the failed operation cannot clear the active reattach draft.
+        let staleCompletedState = ReviewInspectorState(
+            document: doc,
+            currentSelection: selection,
+            operations: ReviewInspectorOperationState(completedOperationIDs: [opID])
+        )
+        store.reconcile(with: staleCompletedState)
+        XCTAssertTrue(store.isReattaching(target: thread.target, documentID: doc.documentID))
+        XCTAssertNil(store.bucket(for: doc.documentID).activeReattach?.pendingOperationID)
+
+        // Retrying submits a fresh operation ID; stale completion cannot clear the retry,
+        // and only completion of the retry operation clears the reattach draft.
+        let retryOpID = UUID()
+        XCTAssertEqual(
+            store.prepareReattachAction(target: thread.target, state: failedState, operationID: retryOpID),
+            .reattachAnnotation(
+                ReviewReattachRequest(
+                    operationID: retryOpID,
+                    documentID: doc.documentID,
+                    target: thread.target,
+                    selectionID: "sel-new",
+                    revision: Self.rev1
+                )
+            )
+        )
+        XCTAssertEqual(store.bucket(for: doc.documentID).activeReattach?.pendingOperationID, retryOpID)
+
+        let staleCompletedDuringRetryState = ReviewInspectorState(
+            document: doc,
+            currentSelection: selection,
+            operations: ReviewInspectorOperationState(
+                inFlightOperationIDs: [retryOpID],
+                completedOperationIDs: [opID]
+            )
+        )
+        store.reconcile(with: staleCompletedDuringRetryState)
+        XCTAssertTrue(store.isReattaching(target: thread.target, documentID: doc.documentID))
+        XCTAssertEqual(store.bucket(for: doc.documentID).activeReattach?.pendingOperationID, retryOpID)
+        XCTAssertFalse(store.canConfirmReattach(target: thread.target, state: staleCompletedDuringRetryState))
+
+        let completedRetryState = ReviewInspectorState(
+            document: doc,
+            currentSelection: selection,
+            operations: ReviewInspectorOperationState(completedOperationIDs: [retryOpID])
+        )
+        store.reconcile(with: completedRetryState)
+        XCTAssertFalse(store.isReattaching(target: thread.target, documentID: doc.documentID))
+        XCTAssertNil(store.bucket(for: doc.documentID).activeReattach)
+    }
+
+    func testDeleteRequiresConfirmationAndCancelsConflictingReattach() {
+        let noteID = UUID()
+        let note = ReviewPrivateNoteItem(id: noteID, quote: "Key metric", body: "Private", timestampLabel: "Now")
+        let doc = makeDocument(items: [.privateNote(note)])
+        let state = ReviewInspectorState(document: doc)
+        var store = ReviewInspectorDraftStore()
+
+        // Cannot confirm delete before explicit confirmation request.
+        XCTAssertFalse(store.canConfirmDelete(target: note.target, state: state))
+        XCTAssertNil(store.prepareConfirmDeleteAction(target: note.target, state: state))
+
+        store.beginReattach(target: note.target, documentID: doc.documentID)
+        store.requestDeleteConfirmation(target: note.target, documentID: doc.documentID)
+        XCTAssertFalse(store.isReattaching(target: note.target, documentID: doc.documentID))
+        XCTAssertTrue(store.isAwaitingDeleteConfirmation(target: note.target, documentID: doc.documentID))
+        XCTAssertTrue(store.canConfirmDelete(target: note.target, state: state))
+
+        let deleteOp = UUID()
+        XCTAssertEqual(
+            store.prepareConfirmDeleteAction(target: note.target, state: state, operationID: deleteOp),
+            .deleteAnnotation(
+                operationID: deleteOp,
+                documentID: doc.documentID,
+                target: note.target
+            )
+        )
+
+        let doneState = ReviewInspectorState(
+            document: doc,
+            operations: ReviewInspectorOperationState(completedOperationIDs: [deleteOp])
+        )
+        store.reconcile(with: doneState)
+        XCTAssertFalse(store.isAwaitingDeleteConfirmation(target: note.target, documentID: doc.documentID))
+    }
+
+    // MARK: - Version Header: Exact Approval, Invalidation & Separate Read/Reviewed
+
+    func testApprovalEnforcesExactCurrentRevisionAndClearInvalidation() {
+        var store = ReviewInspectorDraftStore()
+
+        let invalidatedVersion = ReviewVersionSummary(
+            currentRevision: Self.rev2,
+            baseline: ReviewBaselineSummary(
+                id: "comment-baseline",
+                label: "Commented",
+                revision: Self.rev1,
+                hasChangesSinceBaseline: true,
+                canCompare: true
+            ),
+            baselineOptions: [
+                ReviewBaselineOption(id: "comment-baseline", title: "Commented", revision: Self.rev1, isSelected: true),
+                ReviewBaselineOption(id: "last-read", title: "Last Read", revision: Self.rev1, isSelected: false)
+            ],
+            canAdvanceBaselineToCurrent: true,
+            approval: .invalidatedByChange(
+                previousRevisionLabel: Self.rev1.displayLabel,
+                approvedAtLabel: "Yesterday",
+                detail: nil
+            ),
+            canApproveCurrentRevision: true,
+            readingStatus: .unread,
+            inboxReviewStatus: .pendingReview,
+            canMarkRead: true,
+            canMarkInboxReviewed: true
+        )
+        let doc = makeDocument(version: invalidatedVersion)
+        let state = ReviewInspectorState(document: doc)
+
+        XCTAssertTrue(
+            ReviewInspectorPresentation.canApproveCurrentRevision(
+                document: doc,
+                operations: state.operations,
+                pendingVersionOperationID: nil
+            )
+        )
+        XCTAssertTrue(ReviewInspectorPresentation.canCompareWithBaseline(document: doc))
+
+        // Separate read / inbox review actions never approve the revision.
+        let readOp = UUID()
+        XCTAssertEqual(
+            store.prepareMarkReadAction(state: state, operationID: readOp),
+            .markRevisionRead(operationID: readOp, documentID: doc.documentID, revision: Self.rev2)
+        )
+        XCTAssertEqual(store.bucket(for: doc.documentID).pendingVersionAction, .markRead)
+        let reviewedOp = UUID()
+        XCTAssertEqual(
+            store.prepareMarkInboxReviewedAction(state: state, operationID: reviewedOp),
+            .markInboxReviewed(operationID: reviewedOp, documentID: doc.documentID, revision: Self.rev2)
+        )
+
+        // Explicit approval binds to exact current revision token.
+        let approveOp = UUID()
+        XCTAssertEqual(
+            store.prepareApproveCurrentRevisionAction(state: state, operationID: approveOp),
+            .approveCurrentRevision(operationID: approveOp, documentID: doc.documentID, revision: Self.rev2)
+        )
+
+        XCTAssertEqual(store.bucket(for: doc.documentID).pendingVersionAction, .approve)
+
+        // Stale revision or already approved revision disallows fresh approval.
+        let staleDoc = makeDocument(
+            version: ReviewVersionSummary(
+                currentRevision: Self.rev2,
+                approval: .staleRevision(detail: "Newer revision on disk.")
+            )
+        )
+        XCTAssertFalse(
+            ReviewInspectorPresentation.canApproveCurrentRevision(
+                document: staleDoc,
+                operations: .idle,
+                pendingVersionOperationID: nil
+            )
+        )
+
+        let approvedDoc = makeDocument(
+            version: ReviewVersionSummary(
+                currentRevision: Self.rev2,
+                approval: .approved(revision: Self.rev2, approvedAtLabel: "Just now", canRevoke: true)
+            )
+        )
+        XCTAssertFalse(
+            ReviewInspectorPresentation.canApproveCurrentRevision(
+                document: approvedDoc,
+                operations: .idle,
+                pendingVersionOperationID: nil
+            )
+        )
+        XCTAssertTrue(
+            ReviewInspectorPresentation.canRevokeApproval(
+                document: approvedDoc,
+                operations: .idle,
+                pendingVersionOperationID: nil
+            )
+        )
+    }
+
+    func testVersionHeaderPrepareActionsPreservePredicatesInFlightLockAndAvailability() {
+        var store = ReviewInspectorDraftStore()
+        let selectedOption = ReviewBaselineOption(
+            id: "comment-baseline",
+            title: "Commented",
+            revision: Self.rev1,
+            isSelected: true
+        )
+        let selectableOption = ReviewBaselineOption(
+            id: "last-read",
+            title: "Last Read",
+            revision: Self.rev1,
+            isSelected: false
+        )
+
+        let approvedVersion = ReviewVersionSummary(
+            currentRevision: Self.rev2,
+            baselineOptions: [selectedOption, selectableOption],
+            canAdvanceBaselineToCurrent: true,
+            approval: .approved(revision: Self.rev2, approvedAtLabel: "Just now", canRevoke: true),
+            canApproveCurrentRevision: false,
+            readingStatus: .read,
+            inboxReviewStatus: .reviewed,
+            canMarkRead: false,
+            canMarkInboxReviewed: false,
+            canReopenInboxReview: true
+        )
+        let approvedDoc = makeDocument(version: approvedVersion)
+        let approvedState = ReviewInspectorState(document: approvedDoc)
+
+        // Revoke, select non-selected baseline, advance baseline, and reopen inbox review all succeed.
+        let revokeOp = UUID()
+        XCTAssertEqual(
+            store.prepareRevokeApprovalAction(state: approvedState, operationID: revokeOp),
+            .revokeApproval(operationID: revokeOp, documentID: approvedDoc.documentID, revision: Self.rev2)
+        )
+        XCTAssertEqual(store.bucket(for: approvedDoc.documentID).pendingVersionOperationID, revokeOp)
+        XCTAssertEqual(store.bucket(for: approvedDoc.documentID).pendingVersionAction, .revoke)
+
+        // While that version operation is in flight, every version action is blocked.
+        let inFlightState = ReviewInspectorState(
+            document: approvedDoc,
+            operations: ReviewInspectorOperationState(inFlightOperationIDs: [revokeOp])
+        )
+        XCTAssertNil(store.prepareRevokeApprovalAction(state: inFlightState))
+        XCTAssertNil(store.prepareSelectBaselineAction(option: selectableOption, state: inFlightState))
+        XCTAssertNil(store.prepareAdvanceBaselineAction(state: inFlightState))
+        XCTAssertNil(store.prepareReopenInboxReviewAction(state: inFlightState))
+
+        // Reconciling completion unlocks version actions again.
+        store.reconcile(
+            with: ReviewInspectorState(
+                document: approvedDoc,
+                operations: ReviewInspectorOperationState(completedOperationIDs: [revokeOp])
+            )
+        )
+        XCTAssertNil(store.bucket(for: approvedDoc.documentID).pendingVersionOperationID)
+
+        // Already-selected baseline option stays disallowed; unselected option emits .selectBaseline.
+        XCTAssertNil(store.prepareSelectBaselineAction(option: selectedOption, state: approvedState))
+        let selectOp = UUID()
+        XCTAssertEqual(
+            store.prepareSelectBaselineAction(option: selectableOption, state: approvedState, operationID: selectOp),
+            .selectBaseline(operationID: selectOp, documentID: approvedDoc.documentID, baselineID: selectableOption.id)
+        )
+
+        let advanceOp = UUID()
+        XCTAssertEqual(
+            store.prepareAdvanceBaselineAction(state: approvedState, operationID: advanceOp),
+            .advanceBaselineToCurrent(operationID: advanceOp, documentID: approvedDoc.documentID, revision: Self.rev2)
+        )
+
+        let reopenOp = UUID()
+        XCTAssertEqual(
+            store.prepareReopenInboxReviewAction(state: approvedState, operationID: reopenOp),
+            .reopenInboxReview(operationID: reopenOp, documentID: approvedDoc.documentID, revision: Self.rev2)
+        )
+
+        // Unavailable document blocks every version action.
+        let unavailableState = ReviewInspectorState(
+            document: makeDocument(availability: .unavailable(reason: "The file was deleted."), version: approvedVersion)
+        )
+        XCTAssertNil(store.prepareRevokeApprovalAction(state: unavailableState))
+        XCTAssertNil(store.prepareSelectBaselineAction(option: selectableOption, state: unavailableState))
+        XCTAssertNil(store.prepareAdvanceBaselineAction(state: unavailableState))
+        XCTAssertNil(store.prepareReopenInboxReviewAction(state: unavailableState))
+    }
+
+    // MARK: - Partitioning, Filtering, Quote Bounding & Hosted Layout
+
+    func testPartitionSeparatesPrivateSharedResolvedAndAttentionItems() {
+        let privateNote = ReviewPrivateNoteItem(
+            id: UUID(),
+            quote: "Private excerpt",
+            body: "Keep private",
+            anchorStatus: .ambiguous(matchCount: 2),
+            timestampLabel: "5m ago"
+        )
+        let openThread = ReviewSharedThreadItem(
+            id: UUID(),
+            quote: "Open question",
+            messages: [
+                ReviewThreadMessageItem(id: UUID(), author: .human, body: "Why?", timestampLabel: "4m ago")
+            ],
+            isResolved: false,
+            updatedAtLabel: "4m ago"
+        )
+        let resolvedThread = ReviewSharedThreadItem(
+            id: UUID(),
+            quote: "Resolved passage",
+            messages: [
+                ReviewThreadMessageItem(id: UUID(), author: .human, body: "Fix typo", timestampLabel: "1h ago"),
+                ReviewThreadMessageItem(id: UUID(), author: .agent, body: "Fixed.", timestampLabel: "30m ago")
+            ],
+            anchorStatus: .missing(),
+            isResolved: true,
+            updatedAtLabel: "30m ago"
+        )
+
+        let doc = makeDocument(
+            items: [.privateNote(privateNote), .sharedThread(openThread), .sharedThread(resolvedThread)]
+        )
+
+        let allPartition = ReviewInspectorPresentation.partition(document: doc, filter: .all)
+        XCTAssertEqual(allPartition.activeItems.count, 2)
+        XCTAssertEqual(allPartition.resolvedThreads.map(\.id), [resolvedThread.id])
+
+        let privatePartition = ReviewInspectorPresentation.partition(document: doc, filter: .privateNotes)
+        XCTAssertEqual(privatePartition.activeItems.map(\.id), [privateNote.target])
+        XCTAssertTrue(privatePartition.resolvedThreads.isEmpty)
+
+        let sharedPartition = ReviewInspectorPresentation.partition(document: doc, filter: .shared)
+        XCTAssertEqual(sharedPartition.activeItems.map(\.id), [openThread.target])
+        XCTAssertEqual(sharedPartition.resolvedThreads.map(\.id), [resolvedThread.id])
+
+        // Attention filter surfaces every broken anchor, including resolved threads.
+        let attentionPartition = ReviewInspectorPresentation.partition(document: doc, filter: .needsAttention)
+        XCTAssertEqual(attentionPartition.activeItems.map(\.id), [privateNote.target, resolvedThread.target])
+        XCTAssertTrue(attentionPartition.resolvedThreads.isEmpty)
+
+        // When no anchors need attention, attention filter falls back cleanly to `.all`.
+        let cleanDoc = makeDocument(items: [.sharedThread(openThread)])
+        XCTAssertEqual(ReviewInspectorPresentation.effectiveFilter(.needsAttention, for: cleanDoc), .all)
+    }
+
+    func testBoundedQuoteCollapsesWhitespaceAndTruncatesLongText() {
+        XCTAssertEqual(
+            ReviewInspectorPresentation.boundedQuote("  First line\n\n  second\tline  ", maxCharacters: 40),
+            "First line second line"
+        )
+        XCTAssertEqual(
+            ReviewInspectorPresentation.boundedQuote("One two three four five", maxCharacters: 12),
+            "One two thr…"
+        )
+        // Exact-length string with trailing whitespace must not truncate.
+        XCTAssertEqual(
+            ReviewInspectorPresentation.boundedQuote("One two three   \r\n", maxCharacters: 13),
+            "One two three"
+        )
+        // Truncation landing on a space trims trailing space before ellipsis.
+        XCTAssertEqual(
+            ReviewInspectorPresentation.boundedQuote("1234567890 abc", maxCharacters: 12),
+            "1234567890…"
+        )
+        // Large input with leading whitespace still produces exact truncated output without full split.
+        let huge = String(repeating: " \n\t", count: 500) + String(repeating: "word ", count: 2000)
+        XCTAssertEqual(
+            ReviewInspectorPresentation.boundedQuote(huge, maxCharacters: 20),
+            "word word word word…"
+        )
+        // Grapheme-safe truncation on multi-scalar Unicode characters.
+        XCTAssertEqual(
+            ReviewInspectorPresentation.boundedQuote("🔥🚀✨🎉👍", maxCharacters: 4),
+            "🔥🚀✨…"
+        )
+        // Empty / whitespace-only returns empty string.
+        XCTAssertEqual(ReviewInspectorPresentation.boundedQuote("  \r\n\t "), "")
+    }
+
+    func testReviewInspectorViewHostsHTMLReportWithBoundedRailLayout() {
+        let colors = AppearancePreferences.default.resolvedColors(for: .light)
+        let state = ReviewInspectorState(
+            document: makeDocument(format: .html),
+            currentSelection: makeSelection()
+        )
+        let host = NSHostingView(rootView: ReviewInspectorView(colors: colors, state: state, draftSession: ReviewInspectorDraftSession()) { _ in })
+        XCTAssertTrue(host.sizingOptions.contains(.minSize))
+        host.frame = NSRect(x: 0, y: 0, width: 320, height: 640)
+        host.layoutSubtreeIfNeeded()
+
+        let fitting = host.fittingSize
+        XCTAssertGreaterThan(fitting.width, 0)
+        XCTAssertGreaterThan(fitting.height, 0)
+        XCTAssertLessThan(fitting.height, 640)
+    }
+}

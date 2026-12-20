@@ -24,6 +24,10 @@ const milestones = roadmap.milestones.map((m, i) => {
 	};
 });
 
+const m4 = milestones.find((m) => m.number === 4);
+const m4Ready = m4?.state === 'done';
+const m4Status = m4Ready ? null : m4 && m4.done > 0 ? 'In progress' : 'Up next';
+
 const rows = (['light', 'dark'] as const).map((appearance) => ({
 	appearance,
 	label: appearance === 'light' ? 'By day' : 'By night',
@@ -95,28 +99,28 @@ const cardStyle = (c: Record<string, string>) =>
 					<span class="md" aria-hidden="true">##</span>Review what your agents write.
 				</h2>
 				<p class="section-lede">
-					New Markdown and HTML from connected agents go straight to your Inbox today, ready to read with an optional connection back to the original chat. Inline annotations, agent responses and approvals are planned next.
+					An agent can finish a proposal and supporting report while you’re away. Follow the work from first read to sign-off right inside the document.
 				</p>
 				<ol class="timeline">
 					<li>
-						<span class="when accent">01 · Inbox · Ready now</span>
-						<p>Your agent sends the Markdown plan and an HTML benchmark report to your Inbox.</p>
+						<span class="when accent">01 · Inbox</span>
+						<p>Your agent submits a Markdown migration plan and a read-only HTML benchmark report to your Inbox.</p>
 					</li>
 					<li>
-						<span class="when">02 · Annotate · Planned</span>
-						<p>You highlight the rollout step and ask, “How do we roll back if the migration fails?”</p>
+						<span class:list={['when', { accent: m4Ready }]}>02 · Annotate{m4Status && ` · ${m4Status}`}</span>
+						<p>You select the rollout paragraph and ask in a shared comment, “How do we roll back if the migration fails?” Your private notes stay on your Mac.</p>
 					</li>
 					<li>
-						<span class="when">03 · Respond · Planned</span>
-						<p>Your agent reads the shared comment, responds and adds a rollback procedure to the plan.</p>
+						<span class:list={['when', { accent: m4Ready }]}>03 · Reply{m4Status && ` · ${m4Status}`}</span>
+						<p>Your agent reads the plan and your shared comment, replies in the thread and submits a revision with rollback steps.</p>
 					</li>
 					<li>
-						<span class="when">04 · Approve · Planned</span>
-						<p>You compare the two versions, check the new steps and approve the revision.</p>
+						<span class:list={['when', { accent: m4Ready }]}>04 · Approve{m4Status && ` · ${m4Status}`}</span>
+						<p>You compare against the version under review, resolve the thread and approve that revision. A later edit requires fresh approval while resolved threads stay resolved.</p>
 					</li>
 				</ol>
 				<p class="more">
-					Turn on the local opt-in server to share a project folder and receive agent submissions in your Inbox while the reader window is closed.
+					Agent access is optional and starts off. Turn on the local MCP server to share a project folder and receive submissions while the reader window is closed.
 					<a href="/mcp/">Connect an agent with MCP →</a>
 				</p>
 			</div>
@@ -131,8 +135,9 @@ const cardStyle = (c: Record<string, string>) =>
 						<div>
 							<h3>Open a folder. That’s your library.</h3>
 							<p>
-								Add your notes, a Git repository or one project’s docs. Ordinary notes stay quiet and personal
-								edits stay out of your Inbox. Removing a library leaves every file in place.
+								Add your notes, a Git repository or one project’s docs with no agent setup required. Ordinary notes stay quiet
+								and personal edits stay out of your Inbox. Removing a library leaves the source folder intact and clears Neon Ink’s
+								local drafts, notes, comments and approvals.
 							</p>
 						</div>
 					</li>
@@ -141,8 +146,8 @@ const cardStyle = (c: Record<string, string>) =>
 						<div>
 							<h3>Read notes and reports together</h3>
 							<p>
-								Open Markdown notes and HTML reports in the same app. Follow a relative link, copy a table
-								or jump straight to a heading in a long document.
+								Open Markdown notes alongside standalone HTML reports in an isolated, read-only preview with scripts disabled.
+								Follow a relative link, copy a table or jump straight to a heading in a long document.
 							</p>
 						</div>
 					</li>
@@ -151,8 +156,19 @@ const cardStyle = (c: Record<string, string>) =>
 						<div>
 							<h3>Catch up and keep your place</h3>
 							<p>
-								Search or use Quick Open across your folders, browse edits from any source in Recently Changed
+								Search or use Quick Open across your folders, browse personal and external edits in Recently Changed
 								and return to each library at the paragraph you were reading.
+							</p>
+						</div>
+					</li>
+					<li>
+						<span class="num">04</span>
+						<div>
+							<h3>Edit Markdown without losing work{m4Status && <span class="when"> · {m4Status}</span>}</h3>
+							<p>
+								Edit Markdown in place while untouched lines keep their formatting. If an agent or another editor saves that file first,
+								your unsaved changes stay in a recoverable draft and open side by side with the version on disk so you choose what to keep.
+								HTML reports remain read-only previews.
 							</p>
 						</div>
 					</li>
@@ -228,7 +244,7 @@ const cardStyle = (c: Record<string, string>) =>
 				<div class="section-head">
 					<h2 class="section-title"><span class="md" aria-hidden="true">##</span>Where things stand.</h2>
 					<p>
-						Build Neon Ink from source on macOS 27+ to read your notes, connect an agent and review submissions in your Inbox. Annotations, agent responses, approvals and in-app editing are next.
+						Build Neon Ink from source on macOS 27+ to read your folders, follow personal edits in Recently Changed and optionally connect an agent over MCP.{m4Status ? ` Review threads, approvals and Markdown editing are ${m4Status.toLowerCase()}.` : ' Review threads, approvals and Markdown editing are included.'} Rich formats including Mermaid diagrams, opt-in interactive HTML and 3D models, along with a first public release, remain planned.
 					</p>
 				</div>
 				<ol class="milestones">

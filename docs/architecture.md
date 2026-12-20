@@ -1,24 +1,45 @@
-# Proposed architecture
+# Architecture
 
-Neon Ink opens multiple directories in place. Each directory is a library. External editors can update files at any time. Agents using MCP can work while the reader window is closed as long as Neon Ink is running and access is enabled. The files on disk remain authoritative.
+Neon Ink targets macOS 27.0 and opens multiple directories in place. Each directory is a library. External editors can update files at any time. Agents using MCP can work while the reader window is closed as long as Neon Ink is running and access is enabled. The files on disk remain authoritative.
 
 ## Components
 
 | Component | Responsibility |
 |---|---|
-| Mac app | SwiftUI library navigation, AppKit reader, TextKit 2 source editor and review UI |
-| Shared Swift package | Root permissions, relative paths, file revisions, Markdown structure, search and writes |
-| Local MCP server | An opt-in Streamable HTTP endpoint in the Mac app, sharing its access store and review queue |
-| Local SQLite index | Rebuildable titles, headings, text search, outgoing links and backlinks |
-| Preview services | Mermaid snapshots through WebKit, HTML previews in a separate web view and STL rendering through Model I/O and Metal |
+| Mac app | SwiftUI library navigation, AppKit MarkdownKit reader, TextKit 2 Markdown source editor, review inspector and conflict merge UI |
+| Shared Swift package | Root permissions, relative paths, file revisions, Markdown structure, search, annotations, review baselines, human approval, recoverable drafts and atomic writes |
+| Local MCP server | Opt-in Streamable HTTP endpoint in the Mac app sharing its access store, write locks, review queue and shared comment store |
+| Local SQLite index | Disposable, rebuildable FTS5 index for titles, headings, text search, outgoing links and backlinks |
+| Isolated HTML preview | Non-persistent `WKWebView` with page JavaScript disabled, fail-closed remote blocking and a private `WKContentWorld` bridge for passage selection and highlights |
+
+Async Mermaid snapshots, automatic JavaScript in isolated HTML previews (on by default in Settings) and Metal STL rendering belong to planned later milestones in the [roadmap](../ROADMAP.md).
+
+## Local data and permissions
+
+Neon Ink keeps all app state, indexes, review data, annotations, baselines and drafts outside user library folders under `Application Support/NeonInk`.
+
+| Path | Contents and storage guarantees |
+|---|---|
+| `state.json` | Registered libraries, folder references, root directory identities (`LibraryRootIdentity` pairing `(st_dev, st_ino)` with persistent volume UUID when available), display names, sidebar order, exclusions, theme preferences, reading positions and cold-start library baselines (`PersistenceStore`) |
+| `search.sqlite` | Disposable, rebuildable SQLite FTS5 index for search and backlinks |
+| `Review/` | Agent-only **Inbox** state and bounded last-read source snapshots (`ReviewInboxStore`) |
+| `MCP/` | Explicit library grants (`access.json`), durable agent review queue (`ReviewQueue/`) and per-document write locks (`locks/`) using `0o700` directories, `0o600` files and `O_NOFOLLOW` where enforced |
+| `Annotations/Private/notes.json` | Human-only private notes and highlight marks (`PrivateNoteStore`) using a private lock file, `0o700` directories, `0o600` files, `O_NOFOLLOW` and atomic replacement with `F_FULLFSYNC` and a fallback to `fsync` |
+| `Annotations/Shared/threads.json` | Explicitly shared review comment threads (`SharedCommentStore`) physically separated from private notes with the same lock, permission, `O_NOFOLLOW` and atomic replacement guarantees |
+| `RevisionReview/` | Pinned review baseline metadata and human-only approval records (`state.json`) plus bounded SHA-256-verified canonical UUID `.utf8` baseline snapshots (`snapshots/`) stored by `RevisionReviewStorageEngine` with pinned directory descriptors (`O_DIRECTORY`, `O_NOFOLLOW`), `0o700` directories, `0o600` regular files, bounded reads (32 MiB cap), `fsync`-backed atomic replacement (no-clobber `RENAME_EXCL` for snapshots) and orphan snapshot pruning |
+| `Drafts/` | Per-document recoverable Markdown drafts (`EditorDraftStore`) using a `0o700` directory, `0o600` files, `O_NOFOLLOW`, `fsync`-backed atomic replacement and monotonic version gating |
+
+The MCP bearer token lives in the macOS Keychain. Mac app access stays independent of MCP grants. Local reading, annotation, baseline comparison, human approval and Markdown editing operate on private libraries with no MCP grant. Removing a library leaves the source folder intact, revokes any MCP grant and permanently clears its local records, drafts, private notes, shared comments, baselines, revision approvals, queued submissions and index rows.
 
 ## Server lifecycle
 
-The app owns one server across all reader windows. The server is off by default. When enabled it stays available in the menu bar after the last window closes. Pause, token changes and Quit close open HTTP and subscription streams. Launch at login is a separate choice for an installed app.
+The app owns one MCP server across all reader windows. The server is off by default. When enabled, it stays available in the menu bar after the last window closes. Pause, token changes and Quit close open HTTP and subscription streams. Launch at login is a separate choice for an installed app.
 
-SwiftNIO listens only on IPv4 loopback. Requests pass through host, origin and bearer-token checks before the [Swift MCP SDK](https://github.com/modelcontextprotocol/swift-sdk) handles the stateless `2026-07-28` protocol. Each POST supplies its own protocol metadata. A `subscriptions/listen` POST can stay open to receive server-sent events about changes to `neonink://libraries`. Grant changes affect the next read. Only shared catalog changes wake subscribers. A pending write rechecks the endpoint lifetime when it takes the document lock and before the atomic rename. The review queue rechecks that lifetime and the current grant after acquiring its lock.
+SwiftNIO listens only on IPv4 loopback. Requests pass through host, origin and bearer-token checks before the [Swift MCP SDK](https://github.com/modelcontextprotocol/swift-sdk) handles the stateless `2026-07-28` protocol. Each POST supplies its own protocol metadata. A `subscriptions/listen` POST can stay open to receive server-sent events about changes to `neonink://libraries`. Grant changes affect the next read. Only shared catalog changes wake subscribers. Shared comment activity and revision approvals emit no subscription events.
 
-The app and tools use the same grant store and review queue. MCP reads use the live filesystem within each authorized root. The reader maintains a separate rebuildable search index. A review request wakes the app in process and is also saved outside the library so an interrupted scan can resume on relaunch. See the [setup and transport guide](mcp.md).
+A pending write rechecks endpoint lifetime when taking the document lock and again before the atomic rename. The review queue rechecks endpoint lifetime and current grants after acquiring its lock. Shared comment reads and agent replies recheck endpoint lifetime, grants, root filesystem identity, exclusions and canonical on-disk paths before querying or committing.
+
+The app and MCP tools use the same grant store, write locks, review queue and shared comment store. MCP reads use the live filesystem within each authorized root. The reader maintains its separate rebuildable search index. A review request wakes the app in process and persists outside the library so an interrupted scan can resume on relaunch. See the [setup and transport guide](mcp.md).
 
 ## Library boundaries
 
@@ -27,45 +48,77 @@ The app and tools use the same grant store and review queue. MCP reads use the l
 - Persist a stable library ID, folder reference, display name, sidebar order, exclusions and last reading location outside the source tree. Renaming a sidebar entry changes only its label.
 - Scan recursively for supported documents. Skip version control internals, dependency trees and build output by default. Let people adjust exclusions per library. Establish a baseline on first scan so existing notes do not flood change tracking, keep ordinary filesystem edits out of your **Inbox**, and surface recent file updates from any source in **Recently Changed**.
 - Scope document paths, index queries and watch events by library ID. Show the library and relative path in search results. Resolve relative links from the containing document.
-- Detect duplicate folders by filesystem identity. For the first build, explain overlapping roots and offer to navigate to the existing subtree instead of indexing it twice.
-- If a folder becomes unavailable, retain its registration and offer Reconnect. On removal, stop watching it, revoke agent access and remove it from search. Never delete or move source files as part of library management.
-- Keep Mac app access independent of MCP grants. Only explicitly shared libraries are visible to an agent. Enforce scope for search, backlinks, assets and resolved paths as well as writes. A link in a shared document cannot grant access to another library.
+- Detect duplicate and overlapping folders by canonical path and filesystem identity, explaining the overlap and navigating to the existing library to prevent double indexing.
+- If a folder moves or becomes unavailable, retain its registration and offer **Reconnect Folder…** (or **Reconnect** when offline). Reconnecting revokes any active MCP grant. `LibraryRootIdentity` matches directories by inode (`st_ino`) and persistent volume UUID when both identities include one (falling back to `(st_dev, st_ino)`), with file-ID bookmark resolution for legacy records without a persisted identity. Reconnects, automatic snapshots, MCP grants and document loads share the same root checks. If there is local review or editing work or the stores cannot be verified, Neon Ink requires the original directory. Add a different folder as its own library. Human reads, saves and review verification also check the pinned directory descriptor (`PinnedRootIdentityGuard`).
+- When a library without local work is replaced, Neon Ink records the pending review reset alongside the new identity. It clears old queued requests and Inbox history before using the replacement. A relaunch resumes an interrupted reset.
+- Removing a library through **Remove from Neon Ink…** asks for confirmation and blocks removal while the library has active, saving or pending editor changes (`libraryRemovalBlocker`). Once confirmed, Neon Ink stops watching the folder, revokes any MCP grant and permanently clears its local drafts, private notes, shared comments, review baselines, revision approvals, queued submissions and search index rows. Source folders and files on disk remain intact during library management.
+- Keep Mac app access independent of MCP grants. Only explicitly shared libraries are visible to an agent. Enforce scope for search, backlinks, shared comments, assets and resolved paths as well as writes. A link in a shared document grants no access to another library.
 
 ## Opening and reading a document
 
-1. Resolve the document within an authorized root. Inspect file size before allocating a full buffer and check the decoded UTF-8 byte count before handing text to MarkdownKit.
-2. Use selectable MarkdownKit with an explicit parser budget. Begin by supporting the tested 2 MiB case. For oversized input or failed rendering, explain the issue and offer a bounded source preview with access to the original file. Never save a partial preview over a document.
+1. Resolve the document within an authorized root. Inspect file size before allocating a full buffer and enforce the 2 MiB decoded UTF-8 byte budget before handing text to MarkdownKit.
+2. Render Markdown with selectable MarkdownKit under that explicit 2 MiB parser budget. For oversized input or failed rendering, explain the issue and offer a bounded source preview with access to the original file. Never save a partial preview over a document.
 3. Restore the last heading and nearby text anchor. Use the heading path and surrounding text to recover after edits above the viewport.
-4. Reuse prepared content by revision, width, typography and appearance. Cancel obsolete work when switching documents. Measure actual presented frames before choosing a separate large-file strategy.
+4. Reuse prepared content by revision, width, typography and appearance. Cancel obsolete work when switching documents.
 
-## Appearance from the first build
+## Appearance
 
-Use one app-level theme store for [appearance settings](themes.md). Resolve the active light or dark selection into named colors shared by SwiftUI, AppKit, MarkdownKit and the editor. Use the same resolver for preview cards and documents. Store preferences and imported themes outside the library.
+One app-level theme store manages [appearance settings](themes.md). The active light or dark selection resolves into named colors shared by SwiftUI, AppKit, MarkdownKit and the source editor. Preview cards and documents use the same resolver. Preferences and imported themes live outside user libraries.
 
-Keep layout metrics separate from palette values. Reuse parsed content on color changes, refresh styled text and key color-dependent snapshots by the resolved colors they use. Changing a sidebar accent alone should leave diagram snapshots valid. When typography changes, remeasure and restore the reading anchor.
+Layout metrics stay separate from palette values. Color changes reuse parsed content, refresh styled text and key color-dependent caches by resolved colors. Typography changes remeasure and restore the reading anchor.
 
-## An agent updates a section
+## Annotations, anchoring and shared feedback
 
-The MCP interface exposes search, outlines, section reads and backlinks. An outline returns section identifiers scoped to the document revision. Reads return the current revision and enough context to distinguish repeated headings.
+Private notes, highlight-only marks and shared comment threads attach to rendered Markdown, Markdown source and HTML visible text through immutable W3C-style `TextQuoteAnchor` records. Each anchor stores the selected quote, prefix and suffix context (64 UTF-16 code units per side by default, expanding to 512 to disambiguate repeated passages), the anchored revision, the surface kind and the exact UTF-16 range.
 
-For a write, the agent supplies the expected revision and a replacement range identified by section. The shared package checks that the target remains inside a writable root, rereads the file and prepares a diff. Preserve all bytes outside the selected range. Coordinate cooperating writers, recheck the revision before replacing the file atomically and return the resulting revision. On conflict, return a fresh revision and require a new read. Atomic replacement alone cannot prevent a race with an uncoordinated external writer.
+`AnchorResolver` verifies exact same-revision ranges directly and resolves anchors across revisions with bounded linear-time Knuth-Morris-Pratt search across exact full context, whitespace-normalized full context, single-side context and bare quotes. A document batch shares the UTF-16 text and its normalized form. Short quotes with fewer than 24 normalized UTF-16 code units require some of their original context to survive when they had context at capture. The inspector flags missing and ambiguous passages for manual reattachment.
 
-The app coalesces filesystem events and rereads changed files. If a human has an unsaved draft, keep it and offer a comparison. Otherwise refresh the reader, preserve its anchor and mark changes since the last read. Reconcile the index when reopening the library and validate search results against disk before edits.
+Within-library document renames, including chains and swaps, migrate private notes, shared comment threads, review baselines and recoverable drafts across the local stores. When a document disappears, Neon Ink keeps the draft and archives annotations against its last revision. A matching nonempty revision at the original path can restore private notes. Archived shared threads stay hidden until a reviewer confirms restoration. The store checks the live file under the write lock before sharing the threads again. File deletion invalidates approval and clears the pinned baseline.
 
-Keep personal reading state and recovery drafts separate from disposable caches. A revision hash detects a change. Showing a historical diff also requires a previous snapshot or available version history. Define snapshot retention and clearing controls before shipping change review.
+Private notes, shared comment threads and local drafts stay in separate stores. `MCPFeedbackService` queries `SharedCommentStore` exclusively and returns an explicit wire allow-list containing thread IDs, bounded quotes, anchored revisions, resolution state and bounded messages. Private notes, drafts, implicit anchor prefix and suffix context, UTF-16 ranges and approval state remain inaccessible over MCP even with read/write library access.
 
-## An agent submits a report
+Authorized agents read shared threads with `get_comments` under read-only or read/write grants and append agent replies with `reply_to_comment` under a read/write grant and matching `expected_revision`. Inside the comment store write lock immediately before atomic persistence, Neon Ink rechecks endpoint lifetime, write grant, root identity, exclusions, canonical path and live file revision. Starting threads, editing private notes, resolving or reopening threads and approving revisions remain human actions.
 
-Your **Inbox** is dedicated to agent submissions, covering both Markdown documents and standalone HTML reports. When an agent creates or revises a document through Neon Ink, that submission enters your **Inbox** automatically. Previews, unchanged or failed writes, and ordinary filesystem edits stay out of your **Inbox**. An agent with write access can also write a file directly to an authorized library and submit it through `request_review` using its relative path and current revision. One example is a benchmark report with interactive charts in a single HTML file. No companion Markdown file is required.
+## Review baselines and human approval
 
-Treat HTML as a complete file for replacement. Apply the same root checks and revision safeguards as Markdown edits. Store submissions and any optional self-reported submission metadata durably in local app storage, outside user documents and outside the disposable search index, so the app can pick them up after launch. Treat those fields as unverified context and never launch external applications or run shell commands from them. Keep one pending entry per document in your **Inbox**. A follow-up `request_review` call can add submission details to an existing automatic entry without creating a duplicate. If a person later edits a pending submission, keep the entry in your **Inbox** and mark it **Modified since submission**. Edits from any source across libraries appear in **Recently Changed**, sorted by file modification time. Opening a file marks it read, an explicit review action marks that revision reviewed, and planned human approval remains separate. A replacement can never inherit review or script permissions from its predecessor.
+The app opens `RevisionReviewStore` asynchronously and reads snapshot text on demand. It retains up to 1,000 deleted-document records for up to 30 days to reject stale operations. This limit applies to revision metadata, separate from archived notes and threads.
 
-Show the report in the isolated preview. An agent’s review request grants no permission to run scripts. Keep feedback separate from the HTML so the agent can regenerate the report without overwriting comments.
+`RevisionReviewStore` pins one review baseline per document when review begins or when the reviewer leaves a comment, keeping that original version under review across later revisions until explicitly advanced or cleared. Baseline snapshots live outside user libraries, pass SHA-256 verification on read and obey bounded retention limits (default 512 KiB per document, 32 MiB total and 500 snapshots across libraries) with oldest-first eviction and explicit unavailable reasons when a snapshot exceeds limits, is evicted, expires or fails verification. `DocumentDiffEngine` compares the current Markdown or HTML source against the pinned baseline separately from last-read change tracking in `ReviewInboxStore`.
 
-## Rich content
+Human approval binds a human-only `RevisionApprovalRecord` to the exact `DocumentRevisionAuthority` pairing the file’s SHA-256 content revision with its monotonic `revisionGeneration`. Opening a document (read state), marking an **Inbox** submission reviewed, resolving a shared thread and approving a revision stay four separate decisions.
 
-- **Mermaid** — Return a cached image or a sized placeholder immediately. Prioritize visible misses, then prepare recently changed diagrams while idle. Use bundled Mermaid.js in a dedicated reusable WKWebView. Keep WebKit calls on the main actor and await completion outside document layout. Cache by source, renderer version, theme, scale and width. Discard stale results, preserve the reading anchor and show source on failure.
-- **HTML** — Start with scripts and remote requests disabled. Allow an explicit trusted mode in a separate nonpersistent WKWebView. Restrict local assets, navigation and network access. Expose no native filesystem or MCP bridge to page scripts.
-- **STL** — Support standalone files and relative links in Markdown. Generate thumbnails asynchronously using a shared Metal pipeline. Open a live viewer on demand. Ask for scale before presenting physical dimensions because STL has no unit metadata.
+Any subsequent observed content change advances `revisionGeneration` and invalidates prior approval, including reverting file bytes back to a previously approved revision. Fresh human approval is required after every change, and resolved threads stay resolved. MCP tools expose no approval action, and replacements never inherit prior review or approval.
 
-Store generated previews outside the library with bounded memory and disk usage. The reader reconciles external changes on the next launch. No renderer or MCP server runs after Quit.
+## Editing, conflict resolution and agent writes
+
+The MCP interface exposes library and document discovery, search, outlines, document and section reads, backlinks and shared comments. Outlines return opaque section identifiers scoped to the document revision. Reads return the current SHA-256 revision and context to distinguish repeated headings.
+
+Write tools (`create_document`, `update_section`, `replace_report`) default to preview mode and commit only when `preview` is set to `false`. For a section update, the shared package verifies the target remains inside a writable root, rereads the file, preserves all bytes outside the selected range, acquires the per-document `MCPWriteFileLock` (`NSLock` plus kernel `flock` under `MCP/locks/`), rechecks endpoint lifetime and revision, and replaces the file atomically. On conflict, the server returns the current revision and requires a fresh read. Atomic replacement alone cannot prevent a race with an uncoordinated external writer.
+
+Local Markdown editing uses a native macOS 27 TextKit 2 plain-text `NSTextView` (`usingTextLayoutManager` enabled) with smart substitutions disabled, native undo, Markdown formatting shortcuts and paragraph-level jump back to the rendered view via `PassageParagraphResolver`. `SourceTextCodec` strictly validates UTF-8, normalizes line endings to LF during editing and re-encodes untouched lines byte-for-byte on save while preserving any UTF-8 BOM, uniform or mixed line endings (`LF`, `CRLF`, `CR`), trailing spaces and trailing newline presence. Opening and closing a document without edits leaves its bytes unchanged.
+
+Unsaved edits debounce into `EditorDraftStore` (`Drafts/`) with monotonic version gating and flush on document switch, window close, return to reader and bounded two-phase quit, where `ReaderWorkspaceQuitCoordinator` flushes pending drafts before shutting down the MCP server. `HumanMarkdownSaveService` and `MCPWriteService` both use `PinnedDocumentWriteTransaction` for descriptor-based path checks, canonical filename preservation and atomic replacement. They serialize writes on the same per-document `MCPWriteFileLock`. Human saves reauthorize against live library registration in `PersistenceStore` independently of MCP grants and add no automatic **Inbox** entries.
+
+Every human save requires the base SHA-256 revision. When disk bytes change externally or through an agent write, the save conflicts, the draft remains recoverable and `EditorConflictView` opens a side-by-side merge and diff workspace comparing the draft against disk. Saving after conflict review passes the compared on-disk revision so a further disk edit still triggers a conflict. Choosing the on-disk version requires explicit confirmation before reloading and discarding the draft. When no unsaved draft is open, the app coalesces filesystem events, refreshes the reader, preserves its anchor and tracks changes since the last read.
+
+## Agent submissions and Inbox
+
+Your **Inbox** is dedicated to agent submissions, covering both Markdown documents and standalone HTML reports. When an agent creates or revises a document through Neon Ink with `preview` set to `false`, that byte-changing submission enters your **Inbox** automatically. Previews, unchanged or failed writes, and human or ordinary filesystem edits stay out of your **Inbox**. An agent with read/write access can also write a file directly to an authorized library and submit it through `request_review` using its relative path and current `expected_revision`. One example is a benchmark report with interactive charts in a single HTML file. No companion Markdown file is required.
+
+HTML reports are replaced as complete files under the same root checks and revision safeguards as Markdown edits. Submissions and optional self-reported submission metadata persist durably in local app storage outside user documents and outside `search.sqlite` so the app can pick them up after launch. Neon Ink treats those fields as unverified context and never launches external applications or executes shell commands from them. **Inbox** keeps one pending entry per document. A follow-up `request_review` call can add submission details to an existing entry without creating a duplicate. If a person later edits a pending submission, the entry stays in **Inbox** marked **Modified since submission**. Edits from any source across libraries appear in **Recently Changed**, sorted by file modification time. Opening a file marks it read, an explicit Inbox action marks that submission reviewed, and human revision approval remains separate. A replacement never inherits review or approval from its predecessor.
+
+HTML reports open in the isolated preview. An agent’s review request grants no permission to run scripts. Feedback stays outside the HTML file so the agent can regenerate the report while leaving comments intact.
+
+## HTML isolation and planned rich content
+
+Standalone HTML reports load in a non-persistent `WKWebView` configured with `allowsContentJavaScript` set to `false` and `javaScriptCanOpenWindowsAutomatically` set to `false`. Before loading any file, `IsolatedHTMLPreviewController` compiles and installs a `WKContentRuleList` blocking `http`, `https`, `ws` and `wss` requests, failing closed into a source-view fallback if compilation fails or the rule store is unavailable. The controller loads the on-disk file through `loadFileURL` scoped to the library root, restricts navigation to `about:blank` or the canonical document URL inside the root and re-enforces `allowsContentJavaScript` set to `false` on every navigation. `HTMLIsolation.prepareIsolatedHTML` exists in `NeonInkCore` as a sanitization helper, while the live preview loads the on-disk file directly under those fail-closed WebKit policies.
+
+To support passage selection, visible-text UTF-16 range capture, non-mutating highlights (CSS Custom Highlight API or overlay rectangles, degrading to scroll-only when a document Content Security Policy blocks injected styles) and passage navigation inside isolated HTML previews, `PassageHTMLWebViewBridge` runs compile-time static scripts and a single generation-token-gated `WKScriptMessageHandler` strictly inside a private named `WKContentWorld` (`app.neonink.m4.passage-bridge`). Page JavaScript stays disabled, page markup has no access to that private content world or message handler, and the WebView exposes no native filesystem or MCP bridge.
+
+Later milestones in the [roadmap](../ROADMAP.md) track planned rich-content work outside current source.
+
+- **Mermaid (planned)** — Async snapshots from bundled Mermaid.js in a dedicated reusable `WKWebView`, prioritizing visible misses, caching by source, renderer version, theme, scale and width, preserving the reading anchor and falling back to source on failure.
+- **Interactive HTML previews (planned)** — Current previews keep JavaScript disabled. A planned Settings toggle, on by default, will run JavaScript automatically in isolated previews, including changed reports, with no repeated trust prompts. Turning the setting off blocks it. Previews keep the non-persistent `WKWebView`, blocked network access, restricted local assets and navigation, private passage bridge, no native filesystem or MCP bridge, and separate human approval.
+- **STL (planned)** — Background thumbnail generation and an on-demand live Metal viewer for standalone files and relative Markdown links, asking for scale before presenting physical dimensions.
+
+Generated previews will live outside user libraries with bounded memory and disk usage. No renderer or MCP server runs after Quit.

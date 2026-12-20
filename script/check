@@ -1,0 +1,238 @@
+#!/usr/bin/env python3
+"""Fast incremental targeted test loop for Neon Ink."""
+
+from __future__ import annotations
+
+import argparse
+import re
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT_TEST = ("python3", "-B", "-m", "unittest", "discover", "-s", "script")
+MANIFESTS = frozenset({"Package.swift", "Package.resolved"})
+
+AREAS = {
+    "reader": (
+        "ReaderAndHTMLTests|ReaderRenderFreshnessTests|ReaderSidebarAndPassageActionTests|HTMLPassageLifecycleTests",
+        "Markdown reader and isolated HTML preview",
+    ),
+    "editor": (
+        "Editor|SourceTextCodecTests|HumanMarkdownSaveServiceTests|HumanRootIdentityTests|HumanSaveRescanTests|HumanIOAndWriteTransactionTests",
+        "TextKit 2 editor, drafts, conflicts, and source codec",
+    ),
+    "review": (
+        "Review|Annotation|Anchor|PrivateNote|SharedComment|Passage|MCPFeedback|DocumentDiffEngineTests|ReadingAnchorRemapperTests|ReaderWorkspaceTests|AppStoreM4LifecycleTests|M4ReconnectTests|M4ReplacedRootTests",
+        "Annotations, review inbox, diffing, and M4 review lifecycle",
+    ),
+    "mcp": (
+        "MCP|AgentServerModelTests|AgentUILogicTests|ReviewMetadataMergeAndReceiptConsistencyTests|ReviewSubmissionMetadataTests|HumanIOAndWriteTransactionTests",
+        "Embedded MCP server, HTTP transport, tools, and agent UI",
+    ),
+    "search": ("Search", "SQLite FTS search index, sync, and backlinks"),
+    "library": (
+        "Library|RecentlyChangedTests|M2|M4ReconnectTests|M4ReplacedRootTests|AppStoreM4LifecycleTests",
+        "Library scanning, change monitoring, navigation, and folder recovery",
+    ),
+}
+
+SOURCE_AREAS = {
+    "mcp": (
+        "Sources/NeonInkCore/MCP/",
+        "Sources/NeonInk/Views/M3/",
+        "Sources/NeonInk/AgentServerModel.swift",
+        "Sources/NeonInk/AppStore+MCP",
+    ),
+    "editor": (
+        "Sources/NeonInkCore/Editing/",
+        "Sources/NeonInk/M4/AppEditor",
+        "Sources/NeonInk/M4/MarkdownEditor",
+        "Sources/NeonInk/Views/M4/Editor",
+    ),
+    "review": (
+        "Sources/NeonInkCore/Annotations/",
+        "Sources/NeonInkCore/Review/",
+        "Sources/NeonInkCore/RevisionReview/",
+        "Sources/NeonInk/M4/DocumentReview",
+        "Sources/NeonInk/Views/M4/Review",
+        "Sources/NeonInk/Views/M4/SharedCommentRecovery",
+        "Sources/NeonInk/Views/M4/Passage",
+    ),
+    "library": ("Sources/NeonInk/AppStore+M4Reconnect.swift",),
+    "search": ("Sources/NeonInkCore/Search/",),
+    "reader": (
+        "Sources/NeonInkCore/MarkdownDocumentRenderer.swift",
+        "Sources/NeonInkCore/HTMLIsolation.swift",
+        "Sources/NeonInk/Views/SelectableReaderView.swift",
+        "Sources/NeonInk/Views/ReaderContainerView.swift",
+        "Sources/NeonInk/Views/IsolatedHTMLPreviewView.swift",
+    ),
+}
+
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+EXECUTED_RE = re.compile(r"\b(?:Executed|Test run with)\s+([1-9]\d*)\s+tests?\b")
+XCTEST_RE = re.compile(
+    r"^(?:@\w+(?:\([^)]*\))?\s+)*(?:(?:public|internal|private|fileprivate|open|final|nonisolated)\s+)*class\s+([A-Za-z_]\w*)\s*:[^{]*\bXCTestCase\b",
+    re.MULTILINE,
+)
+TOP_TYPE_RE = re.compile(
+    r"^(?:@\w+(?:\([^)]*\))?\s+)*(?:(?:public|internal|open|final|indirect|nonisolated)\s+)*(?:struct|class|actor|enum)\s+([A-Za-z_]\w*)\b",
+    re.MULTILINE,
+)
+ST_ATTR_RE = re.compile(r"^\s*@(?:Test|Suite)\b", re.MULTILINE)
+UNSAFE_TEST_RE = re.compile(r"^(?:@Test\b|extension\b)", re.MULTILINE)
+
+
+def swift_cmd(flt: str) -> tuple[str, ...]:
+    return ("swift", "test", "-Xswiftc", "-warnings-as-errors", "--filter", flt)
+
+
+def fail(msg: str, code: int = 2) -> int:
+    print(f"error: {msg}", file=sys.stderr)
+    return code
+
+
+def suite_for_test_file(path: Path) -> str | None:
+    if not path.name.endswith("Tests.swift") or not path.is_file():
+        return None
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    if UNSAFE_TEST_RE.search(text):
+        return None
+    xc, has_st = XCTEST_RE.findall(text), bool(ST_ATTR_RE.search(text))
+    if xc:
+        return path.stem if xc == [path.stem] and not has_st else None
+    return path.stem if has_st and TOP_TYPE_RE.findall(text) == [path.stem] else None
+
+
+def parse_git_status_z(raw: str) -> list[str]:
+    return list(dict.fromkeys(e[3:] for e in raw.split("\0") if len(e) > 3))
+
+
+def git_changed_paths(root: Path) -> list[str] | None:
+    try:
+        p = subprocess.run(
+            ["git", "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return None
+    return parse_git_status_z(p.stdout) if p.returncode == 0 else None
+
+
+def plan_from_git(root: Path, paths: list[str] | None) -> list[tuple[tuple[str, ...], str, str | None]]:
+    full, smoke = (str(root / "script" / "test"),), AREAS["reader"][0]
+    if paths is None:
+        return [(full, "Could not read git status; falling back to script/test", None)]
+    if not paths:
+        return [(swift_cmd(smoke), "Working tree is clean; running 'reader' smoke check", smoke)]
+
+    scripts, areas, suites, fallback = [], [], [], []
+    for path in (p.replace("\\", "/") for p in paths):
+        if path in MANIFESTS:
+            fallback.append(path)
+        elif path.startswith("script/"):
+            scripts.append(path)
+        elif path.startswith("Tests/"):
+            suite = suite_for_test_file(root / path)
+            (suites if suite else fallback).append(suite or path)
+        elif path.startswith("Sources/"):
+            area = next((a for a, ps in SOURCE_AREAS.items() if path.startswith(ps)), None)
+            (areas if area else fallback).append(area or path)
+        elif path.endswith(".swift"):
+            fallback.append(path)
+
+    areas, suites = list(dict.fromkeys(areas)), list(dict.fromkeys(suites))
+    steps = (
+        [(SCRIPT_TEST, f"Script files changed ({len(scripts)}); running Python script tests", None)]
+        if scripts
+        else []
+    )
+    if fallback:
+        more = f" (+{len(fallback) - 1} more)" if len(fallback) > 1 else ""
+        return steps + [(full, f"Fallback for {fallback[0]}{more}; running script/test", None)]
+    if areas or suites:
+        area_rxs = [re.compile(AREAS[a][0]) for a in areas]
+        extra = [re.escape(s) for s in suites if not any(rx.search(s) for rx in area_rxs)]
+        flt = "|".join([AREAS[a][0] for a in areas] + extra)
+        return steps + [(swift_cmd(flt), f"Inferred from git ({', '.join(areas + suites)})", flt)]
+    return steps or [(swift_cmd(smoke), "Only non-code files changed; running 'reader' smoke check", smoke)]
+
+
+def run_step(argv: tuple[str, ...], reason: str, swift_filter: str | None, root: Path) -> int:
+    print(f"==> {reason}\n$ {shlex.join(argv)}", flush=True)
+    try:
+        if swift_filter is None:
+            return subprocess.run(argv, cwd=root, check=False).returncode
+        proc = subprocess.Popen(
+            argv, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1
+        )
+    except OSError as exc:
+        return fail(
+            f"failed to run {argv[0]}: {exc.strerror or exc}",
+            127 if isinstance(exc, FileNotFoundError) else 126,
+        )
+    executed = False
+    assert proc.stdout is not None
+    try:
+        for line in proc.stdout:
+            sys.stdout.write(line)
+            sys.stdout.flush()
+            executed = executed or bool(EXECUTED_RE.search(ANSI_RE.sub("", line)))
+        code = proc.wait()
+    except KeyboardInterrupt:
+        proc.terminate()
+        proc.wait()
+        return 130
+    return (
+        fail(f"no tests matched --filter {swift_filter!r} (swift test ran 0 tests)", 1)
+        if code == 0 and not executed
+        else code
+    )
+
+
+def main(argv: list[str] | None = None, root: Path = ROOT) -> int:
+    epilog = "areas:\n  auto     Infer from git changes (default)\n" + "\n".join(
+        f"  {k:<8} {d}" for k, (_, d) in AREAS.items()
+    )
+    parser = argparse.ArgumentParser(
+        prog="script/check",
+        description="Fast incremental targeted checks for Neon Ink.",
+        epilog=epilog,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("area", nargs="?", help=f"Area: auto, {', '.join(AREAS)} (default: auto)")
+    parser.add_argument(
+        "--filter", metavar="REGEX", help="Run incremental swift test with a custom --filter regex."
+    )
+    args = parser.parse_args(argv)
+
+    if args.area is not None and args.filter is not None:
+        return fail("cannot combine an area with --filter")
+    if args.filter is not None:
+        if not args.filter.strip():
+            return fail("--filter requires a non-empty regular expression")
+        steps = [(swift_cmd(args.filter), f"Custom --filter {args.filter!r}", args.filter)]
+    elif args.area in (None, "auto"):
+        steps = plan_from_git(root, git_changed_paths(root))
+    elif args.area in AREAS:
+        flt, desc = AREAS[args.area]
+        steps = [(swift_cmd(flt), f"Area '{args.area}': {desc}", flt)]
+    else:
+        return fail(f"unknown area {args.area!r}. Valid areas: auto, {', '.join(AREAS)}")
+
+    for cmd, reason, flt in steps:
+        if (code := run_step(cmd, reason, flt, root)) != 0:
+            return code
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
