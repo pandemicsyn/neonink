@@ -1,41 +1,8 @@
+import AppKit
 import Foundation
 import NeonInkCore
 import Observation
-
-// MARK: - Review Baseline Comparison Sheet Model
-
-/// Standalone comparison payload for presenting a document's pinned review baseline against
-/// its current revision, strictly independent of M2's last-read comparison state.
-public struct ReviewBaselineSheet: Identifiable, Equatable, Sendable {
-    public let id: UUID
-    public let title: String
-    public let relativePath: String
-    public let format: DocumentFormat
-    public let priorText: String
-    public let currentText: String
-    public let priorLabel: String
-    public let currentLabel: String
-
-    public init(
-        id: UUID = UUID(),
-        title: String,
-        relativePath: String,
-        format: DocumentFormat,
-        priorText: String,
-        currentText: String,
-        priorLabel: String,
-        currentLabel: String
-    ) {
-        self.id = id
-        self.title = title
-        self.relativePath = relativePath
-        self.format = format
-        self.priorText = priorText
-        self.currentText = currentText
-        self.priorLabel = priorLabel
-        self.currentLabel = currentLabel
-    }
-}
+import OSLog
 
 // MARK: - DocumentReviewController
 
@@ -67,7 +34,12 @@ public final class DocumentReviewController {
     @ObservationIgnored private var activeDocumentKey: String?
     @ObservationIgnored private var activeRevisionToken: ReviewRevisionToken?
     @ObservationIgnored private var lastVerifiedDiskRevision: VerifiedDiskRevision?
+    @ObservationIgnored private var wasReviewVisible = false
     @ObservationIgnored private var awaitingRenderedMarkdownRefresh = false
+
+    @ObservationIgnored var agentFeedbackDebounceDuration: Duration = .milliseconds(50)
+    @ObservationIgnored var onPerformRefreshForTesting: (@MainActor () -> Void)?
+    @ObservationIgnored var afterCommitBeforeSessionCheckForTesting: (@MainActor (UUID) async -> Void)?
 
     @ObservationIgnored var diskVerifier: @Sendable (
         DocumentID,
@@ -82,6 +54,25 @@ public final class DocumentReviewController {
     }
 
     @ObservationIgnored private var selectedAnnotation: ReviewAnnotationTarget?
+
+    /// Keep only the last successful surface and anchors still in the current document.
+    private struct ResolutionSurface: Equatable {
+        let documentID: DocumentID
+        let revision: String
+        let surface: AnchorSurfaceKind?
+        let generation: UInt64
+        let truncated: Bool
+        let rendered: NSAttributedString?
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.documentID == rhs.documentID && lhs.revision == rhs.revision &&
+                lhs.surface == rhs.surface && lhs.generation == rhs.generation &&
+                lhs.truncated == rhs.truncated && lhs.rendered === rhs.rendered
+        }
+    }
+
+    @ObservationIgnored private var resolutionSurface: ResolutionSurface?
+    @ObservationIgnored private var resolvedInputs: [ReviewAnnotationTarget: TextQuoteAnchor] = [:]
     @ObservationIgnored private var resolvedAnchors: [ReviewAnnotationTarget: ResolvedAnnotationAnchor] = [:]
     @ObservationIgnored private var cachedPrivateNotes: [PrivateNote] = []
     @ObservationIgnored private var cachedSharedThreads: [SharedCommentThread] = []
@@ -91,6 +82,7 @@ public final class DocumentReviewController {
     @ObservationIgnored private var inFlightOperationIDs: Set<UUID> = []
     @ObservationIgnored private var completedOperationOrder: [UUID] = []
     @ObservationIgnored private var completedOperationIDs: Set<UUID> = []
+    @ObservationIgnored private var commentBaselineWarning: String?
     @ObservationIgnored private var activeFailure: ReviewInspectorFailure?
 
     @ObservationIgnored private var trackedSelectionOrder: [String] = []
@@ -104,12 +96,6 @@ public final class DocumentReviewController {
     private struct VerifiedDiskRevision: Equatable {
         let documentID: DocumentID
         let revision: String
-    }
-
-    private enum RefreshMode {
-        case explicit
-        case coalescedSurfaceReady
-        case coalescedRenderReady
     }
 
     private struct TrackedSelection: Equatable {
@@ -153,25 +139,36 @@ public final class DocumentReviewController {
         if let id = passageEventHandlerID {
             observedPassageController?.removeEventHandler(id)
         }
-        cancelAllTasks()
+        cancelTasks(includeActiveRefreshTask: true)
+        actionTasks.removeAll()
     }
 
     // MARK: - Public Fixed Contract
 
     public func send(_ action: ReviewInspectorAction) {
         switch action {
+        case .showCorruptedFile(let recovery):
+            launchUnkeyedAction { [weak self] in
+                guard let self, let store, state.recoveryByWarning.values.contains(recovery) else { return }
+                let url = switch recovery {
+                case .privateNotes: await store.privateNoteStore.corruptedFileForFinder()
+                case .sharedComments: await store.sharedCommentStore.corruptedFileForFinder()
+                }
+                guard let url, !Task.isCancelled, state.recoveryByWarning.values.contains(recovery) else { return }
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            }
+
         case .dismissError(let failureID):
             if activeFailure?.id == failureID {
                 activeFailure = nil
-                publishUpdatedOperationState()
+                publish()
             }
 
-        case .compareWithBaseline(let documentID, _, let currentRevision):
+        case .compareWithBaseline(let documentID, let baselineID, let currentRevision):
             launchUnkeyedAction { [weak self] in
-                await self?.performCompareWithBaseline(
-                    documentKey: documentID,
-                    expectedRevision: currentRevision
-                )
+                await self?.performCompareWithBaseline(baselineID: baselineID,
+                                                       documentKey: documentID,
+                                                       expectedRevision: currentRevision)
             }
 
         case .selectBaseline(let operationID, let documentID, let baselineID):
@@ -185,56 +182,50 @@ public final class DocumentReviewController {
 
         case .advanceBaselineToCurrent(let operationID, let documentID, let revision):
             launchOperation(operationID) { [weak self] in
-                await self?.performAdvanceBaseline(
-                    operationID: operationID,
-                    documentKey: documentID,
-                    expectedRevision: revision
-                )
+                await self?.runVersionAction(.advance,
+                                             operationID: operationID,
+                                             documentKey: documentID,
+                                             expectedRevision: revision)
             }
 
         case .approveCurrentRevision(let operationID, let documentID, let revision):
             launchOperation(operationID) { [weak self] in
-                await self?.performApproveCurrentRevision(
-                    operationID: operationID,
-                    documentKey: documentID,
-                    expectedRevision: revision
-                )
+                await self?.runVersionAction(.approve,
+                                             operationID: operationID,
+                                             documentKey: documentID,
+                                             expectedRevision: revision)
             }
 
         case .revokeApproval(let operationID, let documentID, let revision):
             launchOperation(operationID) { [weak self] in
-                await self?.performRevokeApproval(
-                    operationID: operationID,
-                    documentKey: documentID,
-                    expectedRevision: revision
-                )
+                await self?.runVersionAction(.revoke,
+                                             operationID: operationID,
+                                             documentKey: documentID,
+                                             expectedRevision: revision)
             }
 
         case .markRevisionRead(let operationID, let documentID, let revision):
             launchOperation(operationID) { [weak self] in
-                await self?.performMarkRevisionRead(
-                    operationID: operationID,
-                    documentKey: documentID,
-                    expectedRevision: revision
-                )
+                await self?.runVersionAction(.read,
+                                             operationID: operationID,
+                                             documentKey: documentID,
+                                             expectedRevision: revision)
             }
 
         case .markInboxReviewed(let operationID, let documentID, let revision):
             launchOperation(operationID) { [weak self] in
-                await self?.performMarkInboxReviewed(
-                    operationID: operationID,
-                    documentKey: documentID,
-                    expectedRevision: revision
-                )
+                await self?.runVersionAction(.review,
+                                             operationID: operationID,
+                                             documentKey: documentID,
+                                             expectedRevision: revision)
             }
 
         case .reopenInboxReview(let operationID, let documentID, let revision):
             launchOperation(operationID) { [weak self] in
-                await self?.performReopenInboxReview(
-                    operationID: operationID,
-                    documentKey: documentID,
-                    expectedRevision: revision
-                )
+                await self?.runVersionAction(.reopen,
+                                             operationID: operationID,
+                                             documentKey: documentID,
+                                             expectedRevision: revision)
             }
 
         case .createAnnotation(let request):
@@ -290,11 +281,17 @@ public final class DocumentReviewController {
         await refresh(forceLiveDiskVerification: false)
     }
 
+    /// The inspector can be hidden and shown without a snapshot or a controller refresh
+    /// in between. An edit while hidden must invalidate the previous verification.
+    func reviewDidBecomeVisible() async {
+        await refresh(forceLiveDiskVerification: true)
+    }
+
     private func refresh(forceLiveDiskVerification: Bool) async {
         activeRefreshTaskID &+= 1
         activeRefreshTask?.cancel()
         activeRefreshTask = nil
-        await performRefresh(mode: .explicit, forceLiveDiskVerification: forceLiveDiskVerification)
+        await performRefresh(forceLiveDiskVerification: forceLiveDiskVerification)
     }
 
     func handleRenderedMarkdownReady(
@@ -318,11 +315,32 @@ public final class DocumentReviewController {
         }
 
         awaitingRenderedMarkdownRefresh = false
-        scheduleCoalescedRefresh(mode: .coalescedRenderReady)
+        scheduleCoalescedRefresh()
+    }
+
+    func handleAgentFeedbackChange(for documentID: DocumentID) {
+        guard let store,
+              store.currentDocumentID == documentID else {
+            return
+        }
+        scheduleCoalescedRefresh(
+            debounce: agentFeedbackDebounceDuration
+        )
+    }
+
+    private func revisionWarning(_ message: String, action: () async throws -> RevisionReviewRejection?) async -> String? {
+        let detail: String
+        do {
+            guard let rejection = try await action() else { return nil }
+            detail = DocumentReviewFormatting.rejectionMessage(rejection)
+        } catch {
+            detail = error.localizedDescription
+        }
+        Logger(subsystem: "NeonInk", category: "Review").error("\(message, privacy: .public) \(detail, privacy: .private)")
+        return "\(message). \(detail)"
     }
 
     private func performRefresh(
-        mode: RefreshMode,
         forceLiveDiskVerification: Bool = false
     ) async {
         guard let store else {
@@ -336,29 +354,30 @@ public final class DocumentReviewController {
         }
 
         if activeDocumentID != nil && activeDocumentID != docID {
-            reset()
+            resetSessionState(cancelActiveRefreshTask: false)
         }
 
         guard let loaded = store.loadedDocument, loaded.id == docID else {
             activeDocumentID = docID
             activeDocumentKey = DocumentReviewFormatting.documentKey(for: docID)
+            refreshGeneration &+= 1
             activeRevisionToken = nil
             lastVerifiedDiskRevision = nil
+            resolutionSurface = nil
+            resolvedInputs = [:]
+            resolvedAnchors = [:]
             awaitingRenderedMarkdownRefresh = false
             clearTrackedSelections()
-            state = ReviewInspectorState(
-                document: nil,
-                currentSelection: nil,
-                selectedAnnotation: nil,
-                isLoading: store.isLoadingDocument,
-                operations: makeOperationState()
-            )
+            selectedAnnotation = nil
+            publish { $0 = ReviewInspectorState(isLoading: store.isLoadingDocument) }
             return
         }
 
         let previousRevision = activeRevisionToken?.revision
         if previousRevision != nil && previousRevision != loaded.contentRevision {
             clearTrackedSelections()
+            resolutionSurface = nil
+            resolvedInputs = [:]
             resolvedAnchors = [:]
             lastAppliedHighlights = []
             lastAppliedHighlightPassageGeneration = nil
@@ -371,22 +390,23 @@ public final class DocumentReviewController {
         awaitingRenderedMarkdownRefresh = false
 
         refreshGeneration &+= 1
+        onPerformRefreshForTesting?()
         let expectedSession = sessionGeneration
         let expectedRefresh = refreshGeneration
         let loadedRevision = loaded.contentRevision
+        func stillCurrent() -> Bool {
+            isRefreshCurrent(session: expectedSession, refresh: expectedRefresh, documentID: docID, loadedRevision: loadedRevision)
+        }
         let hadNonAvailableStateForSameRevision =
             state.document?.documentID == docKey
                 && activeRevisionToken?.revision == loadedRevision
                 && state.document?.availability.isAvailable == false
 
         // Show loading indicator without erasing an already displayed context for the same document.
-        state = ReviewInspectorState(
-            document: state.document?.documentID == docKey ? state.document : nil,
-            currentSelection: state.document?.documentID == docKey ? state.currentSelection : nil,
-            selectedAnnotation: selectedAnnotation,
-            isLoading: true,
-            operations: makeOperationState()
-        )
+        publish {
+            if $0.document?.documentID != docKey { $0 = .empty }
+            $0.isLoading = true
+        }
 
         let library = store.library(for: docID.libraryID)
         let isOffline = store.offlineLibraryIDs.contains(docID.libraryID)
@@ -405,46 +425,25 @@ public final class DocumentReviewController {
             freshReviewState = nil
         }
 
-        guard isRefreshCurrent(
-            session: expectedSession,
-            refresh: expectedRefresh,
-            documentID: docID,
-            loadedRevision: loadedRevision
-        ) else {
-            return
-        }
+        guard stillCurrent() else { return }
 
         // 2. Verify live disk bytes off MainActor during active review or explicit recovery,
-        // avoiding redundant full-disk hashing on passive reads and already-verified coalesced refreshes.
-        let isReviewActive = isReviewInspectorVisible(store: store)
+        // reusing a verified revision only for refreshes. Mutations always verify independently.
+        let visible = isReviewInspectorVisible(store: store)
+        let isReviewActive = visible
             || (freshReviewState?.isPendingInInbox == true)
         let alreadyVerifiedThisRevision =
             lastVerifiedDiskRevision == VerifiedDiskRevision(documentID: docID, revision: loadedRevision)
-        let shouldVerifyLiveDisk: Bool = {
-            if forceLiveDiskVerification || hadNonAvailableStateForSameRevision {
-                return true
-            }
-            guard isReviewActive else { return false }
-            switch mode {
-            case .explicit:
-                return true
-            case .coalescedSurfaceReady, .coalescedRenderReady:
-                return !alreadyVerifiedThisRevision
-            }
-        }()
+        let generationChanged = activeRevisionToken?.revisionGeneration != (freshReviewState?.revisionGeneration ?? 0)
+        let shouldVerifyLiveDisk = forceLiveDiskVerification || hadNonAvailableStateForSameRevision
+            || (isReviewActive && (!alreadyVerifiedThisRevision || generationChanged))
+            || (visible && !wasReviewVisible)
 
         let diskVerification: LiveDiskVerificationResult
         if let library, !isOffline {
             if shouldVerifyLiveDisk {
                 let verified = await diskVerifier(docID, library, loadedRevision)
-                guard isRefreshCurrent(
-                    session: expectedSession,
-                    refresh: expectedRefresh,
-                    documentID: docID,
-                    loadedRevision: loadedRevision
-                ) else {
-                    return
-                }
+                guard stillCurrent() else { return }
                 if case .matches(let liveRevision) = verified {
                     lastVerifiedDiskRevision = VerifiedDiskRevision(documentID: docID, revision: liveRevision)
                 } else {
@@ -463,8 +462,9 @@ public final class DocumentReviewController {
             diskVerification = .unavailable(reason: "This document’s library is no longer registered.")
         }
 
+        wasReviewVisible = visible
         // Determine document availability and whether ReviewInboxStore authority matches live disk bytes.
-        let (availability, authoritySynced, revisionToken, currentAuthority) = evaluateDocumentAvailability(
+        let (availability, authoritySynced, revisionToken, currentAuthority) = ReviewPresentationMapper.evaluateDocumentAvailability(
             diskVerification: diskVerification,
             loadedRevision: loadedRevision,
             reviewState: freshReviewState
@@ -474,19 +474,13 @@ public final class DocumentReviewController {
 
         // 3. Synchronize RevisionReviewStore observation for tracked docs only, and pin baseline
         // on actual review start without persisting untracked passive reads or prewriting twice.
+        var warnings: [String] = []
         var revisionSnapshot: DocumentRevisionReviewSnapshot?
         if let revisionReviewStore = store.revisionReviewStore,
            let freshReviewState {
             let isTracked = await revisionReviewStore.hasTrackedRecord(for: docID)
 
-            guard isRefreshCurrent(
-                session: expectedSession,
-                refresh: expectedRefresh,
-                documentID: docID,
-                loadedRevision: loadedRevision
-            ) else {
-                return
-            }
+            guard stillCurrent() else { return }
 
             let shouldPinBaseline = availability.isAvailable
                 && authoritySynced
@@ -497,27 +491,15 @@ public final class DocumentReviewController {
 
             if isTracked {
                 if freshReviewState.presence != .present {
-                    _ = try? await revisionReviewStore.observeDocumentState(freshReviewState)
+                    if let warning = await revisionWarning("Could not update revision history", action: {
+                        try await revisionReviewStore.observeDocumentState(freshReviewState).rejection
+                    }) { warnings.append(warning) }
 
-                    guard isRefreshCurrent(
-                        session: expectedSession,
-                        refresh: expectedRefresh,
-                        documentID: docID,
-                        loadedRevision: loadedRevision
-                    ) else {
-                        return
-                    }
+                    guard stillCurrent() else { return }
                 } else if authoritySynced {
                     let existingSnapshot = await revisionReviewStore.reviewSnapshot(for: freshReviewState)
 
-                    guard isRefreshCurrent(
-                        session: expectedSession,
-                        refresh: expectedRefresh,
-                        documentID: docID,
-                        loadedRevision: loadedRevision
-                    ) else {
-                        return
-                    }
+                    guard stillCurrent() else { return }
 
                     let isDeletedTombstone: Bool = {
                         if case .documentUnavailable(.deleted) = existingSnapshot.approvalStatus {
@@ -528,79 +510,134 @@ public final class DocumentReviewController {
                     hasExistingBaseline = !isDeletedTombstone && existingSnapshot.baseline != nil
 
                     if isDeletedTombstone || !shouldPinBaseline || hasExistingBaseline {
-                        _ = try? await revisionReviewStore.observeDocumentState(freshReviewState)
+                        if let warning = await revisionWarning("Could not update revision history", action: {
+                            try await revisionReviewStore.observeDocumentState(freshReviewState).rejection
+                        }) { warnings.append(warning) }
 
-                        guard isRefreshCurrent(
-                            session: expectedSession,
-                            refresh: expectedRefresh,
-                            documentID: docID,
-                            loadedRevision: loadedRevision
-                        ) else {
-                            return
-                        }
+                        guard stillCurrent() else { return }
                     }
                 }
             }
 
             if shouldPinBaseline, !hasExistingBaseline, let currentAuthority {
                 let baselineSource: String? = loaded.isTruncatedExcerpt ? nil : loaded.sourceText
-                _ = try? await revisionReviewStore.captureBaselineIfNeeded(
-                    for: freshReviewState,
-                    expected: currentAuthority,
-                    sourceText: baselineSource,
-                    trigger: .reviewStarted
-                )
+                if let warning = await revisionWarning("Could not pin the review baseline", action: {
+                    try await revisionReviewStore.captureBaselineIfNeeded(
+                        for: freshReviewState,
+                        expected: currentAuthority,
+                        sourceText: baselineSource,
+                        trigger: .reviewStarted
+                    ).rejection
+                }) { warnings.append(warning) }
 
-                guard isRefreshCurrent(
-                    session: expectedSession,
-                    refresh: expectedRefresh,
-                    documentID: docID,
-                    loadedRevision: loadedRevision
-                ) else {
-                    return
-                }
+                guard stillCurrent() else { return }
             }
 
             revisionSnapshot = await revisionReviewStore.reviewSnapshot(for: freshReviewState)
         }
 
-        guard isRefreshCurrent(
-            session: expectedSession,
-            refresh: expectedRefresh,
-            documentID: docID,
-            loadedRevision: loadedRevision
-        ) else {
-            return
-        }
+        guard stillCurrent() else { return }
 
         // 4. Load private notes and shared threads strictly for this single documentID (off MainActor actors).
-        var storageLoadWarning: String?
+        var recoveryByWarning: [Int: ReviewStorageRecovery] = [:]
         let privateNotes: [PrivateNote]
         do {
             privateNotes = try await store.privateNoteStore.notes(for: docID)
         } catch {
-            privateNotes = []
-            storageLoadWarning = "Could not load private notes: \(error.localizedDescription)"
+            privateNotes = cachedPrivateNotes
+            if error as? AnnotationStoreError == .corruptedStorage,
+               await store.privateNoteStore.hasRegularStorageFile {
+                recoveryByWarning[warnings.count] = .privateNotes
+                warnings.append("Could not read private notes.")
+            } else {
+                warnings.append("Could not load private notes. \(error.localizedDescription)")
+            }
         }
 
         let sharedThreads: [SharedCommentThread]
         do {
             sharedThreads = try await store.sharedCommentStore.threads(for: docID)
         } catch {
-            sharedThreads = []
-            let msg = "Could not load shared comments: \(error.localizedDescription)"
-            storageLoadWarning = storageLoadWarning.map { "\($0) \(msg)" } ?? msg
+            sharedThreads = cachedSharedThreads
+            if error as? AnnotationStoreError == .corruptedStorage,
+               await store.sharedCommentStore.hasRegularStorageFile {
+                recoveryByWarning[warnings.count] = .sharedComments
+                warnings.append("Could not read shared comments.")
+            } else {
+                warnings.append("Could not load shared comments. \(error.localizedDescription)")
+            }
         }
 
-        guard isRefreshCurrent(
-            session: expectedSession,
-            refresh: expectedRefresh,
-            documentID: docID,
-            loadedRevision: loadedRevision
-        ) else {
-            return
+        guard stillCurrent() else { return }
+
+        // 5. Gather visible text and resolve anchors off MainActor only when annotations exist.
+        let inputs: [AnnotationResolutionInput] =
+            privateNotes.map {
+                AnnotationResolutionInput(
+                    target: ReviewAnnotationTarget(id: $0.id, kind: .privateNote),
+                    anchor: $0.anchor
+                )
+            }
+            + sharedThreads.map {
+                AnnotationResolutionInput(
+                    target: ReviewAnnotationTarget(id: $0.id, kind: .sharedComment),
+                    anchor: $0.anchor
+                )
+            }
+
+        let bridge = store.passageSelection
+        let surfaceKey = ResolutionSurface(documentID: docID, revision: loadedRevision, surface: anchorSurface,
+                                           generation: bridge.documentGeneration, truncated: loaded.isTruncatedExcerpt,
+                                           rendered: currentRenderedDocument(for: loaded, in: store)?.attributedString)
+        let canReuse = resolutionSurface == surfaceKey &&
+            (expectedSurface != .isolatedHTML || (bridge.isReady && bridge.activeSurface == .isolatedHTML))
+        var resolutions: [ReviewAnnotationTarget: ResolvedAnnotationAnchor] = [:]
+        var isSurfacePending = false
+        var cacheable = !inputs.isEmpty
+        let unresolved = inputs.filter { input in
+            guard canReuse, resolvedInputs[input.target] == input.anchor, let result = resolvedAnchors[input.target] else { return true }
+            resolutions[input.target] = result
+            return false
+        }
+        if !unresolved.isEmpty {
+            let visibleTextResolution = await resolveVisibleTextForActiveSurface(
+                store: store,
+                loaded: loaded,
+                expectedSurface: expectedSurface,
+                anchorSurface: anchorSurface,
+                privateNotes: privateNotes,
+                sharedThreads: sharedThreads
+            )
+
+            guard stillCurrent() else { return }
+
+            switch visibleTextResolution {
+            case .ready(let surface, let visibleText, let fallbackSurface, let fallbackText, let headings):
+                let fresh = await DocumentReviewAnchorEngine.resolveBatchOffMain(
+                    inputs: unresolved,
+                    activeSurface: surface,
+                    visibleText: visibleText,
+                    fallbackSurface: fallbackSurface,
+                    fallbackVisibleText: fallbackText,
+                    revision: loadedRevision,
+                    headings: headings
+                )
+                resolutions.merge(fresh) { _, new in new }
+            case .pendingSurface:
+                resolutions = [:]
+                isSurfacePending = true
+                cacheable = false
+            case .unavailable(let detail):
+                cacheable = false
+                for input in inputs {
+                    resolutions[input.target] = ResolvedAnnotationAnchor(resolution: .missing, status: .missing(detail: detail), navigableRange: nil)
+                }
+            }
+            guard stillCurrent() else { return }
         }
 
+        resolutionSurface = cacheable ? surfaceKey : nil
+        resolvedInputs = cacheable ? Dictionary(inputs.map { ($0.target, $0.anchor) }, uniquingKeysWith: { _, new in new }) : [:]
         cachedPrivateNotes = privateNotes
         cachedSharedThreads = sharedThreads
 
@@ -612,107 +649,18 @@ public final class DocumentReviewController {
             }
         }
 
-        // 5. Gather visible text and resolve anchors off MainActor only when annotations exist.
-        let hasAnnotations = !privateNotes.isEmpty || !sharedThreads.isEmpty
-        let resolutions: [ReviewAnnotationTarget: ResolvedAnnotationAnchor]
-        let isSurfacePending: Bool
-
-        if hasAnnotations {
-            let visibleTextResolution = await resolveVisibleTextForActiveSurface(
-                store: store,
-                loaded: loaded,
-                expectedSurface: expectedSurface,
-                anchorSurface: anchorSurface,
-                privateNotes: privateNotes,
-                sharedThreads: sharedThreads
-            )
-
-            guard isRefreshCurrent(
-                session: expectedSession,
-                refresh: expectedRefresh,
-                documentID: docID,
-                loadedRevision: loadedRevision
-            ) else {
-                return
-            }
-
-            switch visibleTextResolution {
-            case .ready(let surface, let visibleText, let fallbackSurface, let fallbackText, let headings):
-                let inputs: [AnnotationResolutionInput] =
-                    privateNotes.map {
-                        AnnotationResolutionInput(
-                            target: ReviewAnnotationTarget(id: $0.id, kind: .privateNote),
-                            anchor: $0.anchor
-                        )
-                    }
-                    + sharedThreads.map {
-                        AnnotationResolutionInput(
-                            target: ReviewAnnotationTarget(id: $0.id, kind: .sharedComment),
-                            anchor: $0.anchor
-                        )
-                    }
-                resolutions = await DocumentReviewAnchorEngine.resolveBatchOffMain(
-                    inputs: inputs,
-                    activeSurface: surface,
-                    visibleText: visibleText,
-                    fallbackSurface: fallbackSurface,
-                    fallbackVisibleText: fallbackText,
-                    revision: loadedRevision,
-                    headings: headings
-                )
-                isSurfacePending = false
-
-            case .pendingSurface:
-                resolutions = [:]
-                isSurfacePending = true
-
-            case .unavailable(let detail):
-                var unavailableMap: [ReviewAnnotationTarget: ResolvedAnnotationAnchor] = [:]
-                for note in privateNotes {
-                    let target = ReviewAnnotationTarget(id: note.id, kind: .privateNote)
-                    unavailableMap[target] = ResolvedAnnotationAnchor(
-                        resolution: .missing,
-                        status: .missing(detail: detail),
-                        navigableRange: nil
-                    )
-                }
-                for thread in sharedThreads {
-                    let target = ReviewAnnotationTarget(id: thread.id, kind: .sharedComment)
-                    unavailableMap[target] = ResolvedAnnotationAnchor(
-                        resolution: .missing,
-                        status: .missing(detail: detail),
-                        navigableRange: nil
-                    )
-                }
-                resolutions = unavailableMap
-                isSurfacePending = false
-            }
-
-            guard isRefreshCurrent(
-                session: expectedSession,
-                refresh: expectedRefresh,
-                documentID: docID,
-                loadedRevision: loadedRevision
-            ) else {
-                return
-            }
-        } else {
-            resolutions = [:]
-            isSurfacePending = false
+        resolvedAnchors = resolutions
+        if let first = resolutions.values.first, case .unavailable(let detail) = first.status {
+            warnings.append(detail)
         }
 
-        resolvedAnchors = resolutions
-
-        if let storageLoadWarning, activeFailure == nil {
-            activeFailure = ReviewInspectorFailure(
-                documentID: docKey,
-                scope: .general,
-                message: storageLoadWarning
-            )
+        if revisionSnapshot?.baseline != nil { commentBaselineWarning = nil }
+        if let commentBaselineWarning, !warnings.contains(commentBaselineWarning) {
+            warnings.append(commentBaselineWarning)
         }
 
         // 6. Build immutable presentation state and publish.
-        let documentContext = buildDocumentContext(
+        let documentContext = ReviewPresentationMapper.buildDocumentContext(
             store: store,
             docID: docID,
             docKey: docKey,
@@ -741,24 +689,30 @@ public final class DocumentReviewController {
             anchorSurface: anchorSurface
         )
 
-        state = ReviewInspectorState(
-            document: documentContext,
-            currentSelection: syncedSelection,
-            selectedAnnotation: selectedAnnotation,
-            isLoading: isSurfacePending,
-            operations: makeOperationState()
-        )
+        publish {
+            $0.document = documentContext
+            $0.currentSelection = syncedSelection
+            $0.isLoading = isSurfacePending
+            $0.storageWarnings = warnings
+            $0.recoveryByWarning = recoveryByWarning
+        }
 
         // 7. Sync highlights on the active reader surface (skipping redundant repaints).
         syncHighlightsIfReady(store: store, loaded: loaded, expectedSurface: expectedSurface)
     }
 
     public func reset() {
+        resetSessionState(cancelActiveRefreshTask: true)
+    }
+
+    private func resetSessionState(cancelActiveRefreshTask: Bool) {
         sessionGeneration &+= 1
         refreshGeneration &+= 1
         highlightGeneration &+= 1
-        cancelAllTasks()
+        cancelTasks(includeActiveRefreshTask: cancelActiveRefreshTask)
 
+        commentBaselineWarning = nil
+        wasReviewVisible = false
         activeDocumentID = nil
         activeDocumentKey = nil
         activeRevisionToken = nil
@@ -766,6 +720,8 @@ public final class DocumentReviewController {
         awaitingRenderedMarkdownRefresh = false
 
         selectedAnnotation = nil
+        resolutionSurface = nil
+        resolvedInputs = [:]
         resolvedAnchors = [:]
         cachedPrivateNotes = []
         cachedSharedThreads = []
@@ -773,13 +729,11 @@ public final class DocumentReviewController {
         lastAppliedHighlightPassageGeneration = nil
 
         inFlightOperationIDs.removeAll()
-        completedOperationOrder.removeAll()
-        completedOperationIDs.removeAll()
         activeFailure = nil
         clearTrackedSelections()
 
         comparison = nil
-        state = .empty
+        publish { $0 = .empty }
     }
 
     public func dismissComparison() {
@@ -815,27 +769,16 @@ public final class DocumentReviewController {
         case .selectionCleared(let generation):
             pruneTrackedSelections(olderThanOrEqualTo: generation)
             if state.currentSelection != nil {
-                state = ReviewInspectorState(
-                    document: state.document,
-                    currentSelection: nil,
-                    selectedAnnotation: state.selectedAnnotation,
-                    isLoading: state.isLoading,
-                    operations: state.operations
-                )
+                publish { $0.currentSelection = nil }
             }
 
         case .surfaceReset(let generation, _):
             pruneTrackedSelections(olderThanOrEqualTo: generation)
+            resolutionSurface = nil
             lastAppliedHighlights = []
             lastAppliedHighlightPassageGeneration = nil
             if state.currentSelection != nil {
-                state = ReviewInspectorState(
-                    document: state.document,
-                    currentSelection: nil,
-                    selectedAnnotation: state.selectedAnnotation,
-                    isLoading: state.isLoading,
-                    operations: state.operations
-                )
+                publish { $0.currentSelection = nil }
             }
 
         case .surfaceReady(let surface, _, let documentURL, let contentRevision):
@@ -858,7 +801,7 @@ public final class DocumentReviewController {
             }
             lastAppliedHighlights = []
             lastAppliedHighlightPassageGeneration = nil
-            scheduleCoalescedRefresh(mode: .coalescedSurfaceReady)
+            scheduleCoalescedRefresh()
 
         case .selectionActionRequested(_, let summary):
             updateSelectionFromSummary(summary, store: store)
@@ -903,13 +846,7 @@ public final class DocumentReviewController {
         )
 
         if state.currentSelection != selection {
-            state = ReviewInspectorState(
-                document: state.document,
-                currentSelection: selection,
-                selectedAnnotation: state.selectedAnnotation,
-                isLoading: state.isLoading,
-                operations: state.operations
-            )
+            publish { $0.currentSelection = selection }
         }
     }
 
@@ -990,10 +927,9 @@ public final class DocumentReviewController {
 
     // MARK: - Baseline & Comparison Actions
 
-    private func performCompareWithBaseline(
-        documentKey: String,
-        expectedRevision: ReviewRevisionToken
-    ) async {
+    private func performCompareWithBaseline(baselineID: String?,
+                                            documentKey: String,
+                                            expectedRevision: ReviewRevisionToken) async {
         let session = sessionGeneration
         guard let store else { return }
 
@@ -1050,6 +986,12 @@ public final class DocumentReviewController {
                 return
             }
 
+            if let baselineID, result.baseline.map({ ReviewPresentationMapper.baselineID(for: $0.authority) }) != baselineID {
+                recordFailure(operationID: nil, documentKey: documentKey, scope: .version,
+                              message: "The selected baseline is no longer available.")
+                return
+            }
+
             if let unavailable = result.unavailableReason {
                 recordFailure(
                     operationID: nil,
@@ -1089,13 +1031,14 @@ public final class DocumentReviewController {
         }
     }
 
+    /// Only the pinned baseline is available today. Validate picker requests without changing it.
     private func performSelectBaseline(
         operationID: UUID,
         documentKey: String,
         baselineID: String
     ) async {
         let session = sessionGeneration
-        guard let currentBaseline = state.document?.version.baseline,
+        guard let docID = activeDocumentID, let currentBaseline = state.document?.version.baseline,
               state.document?.documentID == documentKey else {
             failOperation(
                 operationID,
@@ -1106,8 +1049,10 @@ public final class DocumentReviewController {
             return
         }
 
+        let pinned = await store?.revisionReviewStore?.baseline(for: docID)
         guard session == sessionGeneration else { return }
-        if currentBaseline.id == baselineID {
+        if currentBaseline.id == baselineID, let pinned,
+           ReviewPresentationMapper.baselineID(for: pinned.authority) == baselineID {
             completeOperation(operationID)
         } else {
             failOperation(
@@ -1119,371 +1064,96 @@ public final class DocumentReviewController {
         }
     }
 
-    private func performAdvanceBaseline(
+    private enum VersionAction: String {
+        case advance = "advance review baseline"
+        case approve = "save revision approval"
+        case revoke = "revoke revision approval"
+        case read = "mark revision read"
+        case review = "mark Inbox item reviewed"
+        case reopen = "reopen Inbox review"
+    }
+
+    private func runVersionAction(
+        _ action: VersionAction,
         operationID: UUID,
         documentKey: String,
         expectedRevision: ReviewRevisionToken
     ) async {
         let session = sessionGeneration
+        func fail(_ message: String) {
+            failOperation(operationID, documentKey: documentKey, scope: .version, message: message)
+        }
         guard let store else {
-            failOperation(operationID, documentKey: documentKey, scope: .version, message: "Workspace is unavailable.")
+            fail("Workspace is unavailable.")
             return
         }
-        guard let revisionReviewStore = store.revisionReviewStore else {
-            failOperation(
-                operationID,
-                documentKey: documentKey,
-                scope: .version,
-                message: "Revision review storage is unavailable."
-            )
-            return
-        }
-
-        switch await verifyAuthoritativeContext(
+        let verified = await verifyAuthoritativeContext(
             expectedDocumentKey: documentKey,
             expectedRevision: expectedRevision,
             requireReviewAuthority: true
-        ) {
+        )
+        guard !Task.isCancelled, session == sessionGeneration else { return }
+        let context: VerifiedContext
+        switch verified {
         case .failure(let message):
-            guard session == sessionGeneration else { return }
-            failOperation(operationID, documentKey: documentKey, scope: .version, message: message)
+            fail(message)
             await refresh(forceLiveDiskVerification: true)
-
-        case .success(let context):
-            guard let reviewState = context.reviewState,
-                  let authority = context.authority else {
-                failOperation(
-                    operationID,
-                    documentKey: documentKey,
-                    scope: .version,
-                    message: "Review authority is unavailable for this revision."
-                )
+            return
+        case .success(let value):
+            context = value
+        }
+        guard let reviewState = context.reviewState, let authority = context.authority else {
+            fail("Review authority is unavailable for this revision.")
+            return
+        }
+        let source = context.loaded.isTruncatedExcerpt ? nil : context.loaded.sourceText
+        do {
+            let rejection: RevisionReviewRejection?
+            switch action {
+            case .advance, .approve, .revoke:
+                guard let revisions = store.revisionReviewStore else {
+                    fail("Revision review storage is unavailable.")
+                    return
+                }
+                if action == .advance {
+                    rejection = try await revisions.advanceBaseline(for: reviewState, expected: authority, sourceText: source).rejection
+                } else if action == .approve {
+                    rejection = try await revisions.approveByHuman(for: reviewState, expected: authority).rejection
+                } else {
+                    rejection = try await revisions.revokeApprovalByHuman(for: reviewState, expected: authority).rejection
+                }
+            case .read, .review, .reopen:
+                guard let inbox = store.reviewInboxStore else {
+                    fail("Review store is unavailable.")
+                    return
+                }
+                let result: ReviewActionResult
+                if action == .read {
+                    result = try await inbox.markRead(documentID: context.documentID, expectedRevision: context.liveRevision, sourceText: source)
+                } else if action == .review {
+                    result = try await inbox.markReviewed(documentID: context.documentID, expectedRevision: context.liveRevision)
+                } else {
+                    result = try await inbox.markUnreviewed(documentID: context.documentID, expectedRevision: context.liveRevision)
+                }
+                await handleInboxActionResult(result, operationID: operationID, documentID: context.documentID, documentKey: documentKey, expectedSession: session)
                 return
             }
-
-            let sourceText: String? = context.loaded.isTruncatedExcerpt ? nil : context.loaded.sourceText
-            do {
-                let result = try await revisionReviewStore.advanceBaseline(
-                    for: reviewState,
-                    expected: authority,
-                    sourceText: sourceText
-                )
+            if let rejection {
                 guard session == sessionGeneration else { return }
-                switch result {
-                case .advanced:
-                    completeOperation(operationID)
-                    await refresh()
-                case .rejected(let rejection):
-                    triggerRescanIfStale(rejection: rejection, libraryID: context.documentID.libraryID)
-                    failOperation(
-                        operationID,
-                        documentKey: documentKey,
-                        scope: .version,
-                        message: DocumentReviewFormatting.rejectionMessage(rejection)
-                    )
-                    await refresh()
+                triggerRescanIfStale(rejection: rejection, libraryID: context.documentID.libraryID)
+                fail(DocumentReviewFormatting.rejectionMessage(rejection))
+            } else {
+                await afterCommitBeforeSessionCheckForTesting?(operationID)
+                guard session == sessionGeneration else {
+                    reconcileCommittedOperationAcrossReset(operationID, for: context.documentID)
+                    return
                 }
-            } catch {
-                guard session == sessionGeneration else { return }
-                failOperation(
-                    operationID,
-                    documentKey: documentKey,
-                    scope: .version,
-                    message: "Could not advance review baseline: \(error.localizedDescription)"
-                )
+                completeOperation(operationID)
             }
-        }
-    }
-
-    // MARK: - Human Approval Actions (Distinct from Reading, Inbox & Thread Resolution)
-
-    private func performApproveCurrentRevision(
-        operationID: UUID,
-        documentKey: String,
-        expectedRevision: ReviewRevisionToken
-    ) async {
-        let session = sessionGeneration
-        guard let store else {
-            failOperation(operationID, documentKey: documentKey, scope: .version, message: "Workspace is unavailable.")
-            return
-        }
-        guard let revisionReviewStore = store.revisionReviewStore else {
-            failOperation(
-                operationID,
-                documentKey: documentKey,
-                scope: .version,
-                message: "Revision approval storage is unavailable."
-            )
-            return
-        }
-
-        switch await verifyAuthoritativeContext(
-            expectedDocumentKey: documentKey,
-            expectedRevision: expectedRevision,
-            requireReviewAuthority: true
-        ) {
-        case .failure(let message):
+            await refresh()
+        } catch {
             guard session == sessionGeneration else { return }
-            failOperation(operationID, documentKey: documentKey, scope: .version, message: message)
-            await refresh(forceLiveDiskVerification: true)
-
-        case .success(let context):
-            guard let reviewState = context.reviewState,
-                  let authority = context.authority else {
-                failOperation(
-                    operationID,
-                    documentKey: documentKey,
-                    scope: .version,
-                    message: "Cannot approve until this revision is tracked in the review store."
-                )
-                return
-            }
-
-            do {
-                let result = try await revisionReviewStore.approveByHuman(
-                    for: reviewState,
-                    expected: authority
-                )
-                guard session == sessionGeneration else { return }
-                switch result {
-                case .approved:
-                    completeOperation(operationID)
-                    await refresh()
-                case .rejected(let rejection):
-                    triggerRescanIfStale(rejection: rejection, libraryID: context.documentID.libraryID)
-                    failOperation(
-                        operationID,
-                        documentKey: documentKey,
-                        scope: .version,
-                        message: DocumentReviewFormatting.rejectionMessage(rejection)
-                    )
-                    await refresh()
-                }
-            } catch {
-                guard session == sessionGeneration else { return }
-                failOperation(
-                    operationID,
-                    documentKey: documentKey,
-                    scope: .version,
-                    message: "Could not save revision approval: \(error.localizedDescription)"
-                )
-            }
-        }
-    }
-
-    private func performRevokeApproval(
-        operationID: UUID,
-        documentKey: String,
-        expectedRevision: ReviewRevisionToken
-    ) async {
-        let session = sessionGeneration
-        guard let store else {
-            failOperation(operationID, documentKey: documentKey, scope: .version, message: "Workspace is unavailable.")
-            return
-        }
-        guard let revisionReviewStore = store.revisionReviewStore else {
-            failOperation(
-                operationID,
-                documentKey: documentKey,
-                scope: .version,
-                message: "Revision approval storage is unavailable."
-            )
-            return
-        }
-
-        switch await verifyAuthoritativeContext(
-            expectedDocumentKey: documentKey,
-            expectedRevision: expectedRevision,
-            requireReviewAuthority: true
-        ) {
-        case .failure(let message):
-            guard session == sessionGeneration else { return }
-            failOperation(operationID, documentKey: documentKey, scope: .version, message: message)
-            await refresh(forceLiveDiskVerification: true)
-
-        case .success(let context):
-            guard let reviewState = context.reviewState,
-                  let authority = context.authority else {
-                failOperation(
-                    operationID,
-                    documentKey: documentKey,
-                    scope: .version,
-                    message: "Review authority is unavailable for this revision."
-                )
-                return
-            }
-
-            do {
-                let result = try await revisionReviewStore.revokeApprovalByHuman(
-                    for: reviewState,
-                    expected: authority
-                )
-                guard session == sessionGeneration else { return }
-                switch result {
-                case .revoked, .notCurrentlyApproved:
-                    completeOperation(operationID)
-                    await refresh()
-                case .rejected(let rejection):
-                    triggerRescanIfStale(rejection: rejection, libraryID: context.documentID.libraryID)
-                    failOperation(
-                        operationID,
-                        documentKey: documentKey,
-                        scope: .version,
-                        message: DocumentReviewFormatting.rejectionMessage(rejection)
-                    )
-                    await refresh()
-                }
-            } catch {
-                guard session == sessionGeneration else { return }
-                failOperation(
-                    operationID,
-                    documentKey: documentKey,
-                    scope: .version,
-                    message: "Could not revoke revision approval: \(error.localizedDescription)"
-                )
-            }
-        }
-    }
-
-    // MARK: - Reading & Inbox Actions (Distinct from Human Approval & Thread Resolution)
-
-    private func performMarkRevisionRead(
-        operationID: UUID,
-        documentKey: String,
-        expectedRevision: ReviewRevisionToken
-    ) async {
-        let session = sessionGeneration
-        guard let store, let reviewInboxStore = store.reviewInboxStore else {
-            failOperation(operationID, documentKey: documentKey, scope: .version, message: "Review store is unavailable.")
-            return
-        }
-
-        switch await verifyAuthoritativeContext(
-            expectedDocumentKey: documentKey,
-            expectedRevision: expectedRevision,
-            requireReviewAuthority: true
-        ) {
-        case .failure(let message):
-            guard session == sessionGeneration else { return }
-            failOperation(operationID, documentKey: documentKey, scope: .version, message: message)
-            await refresh(forceLiveDiskVerification: true)
-
-        case .success(let context):
-            let sourceText: String? = context.loaded.isTruncatedExcerpt ? nil : context.loaded.sourceText
-            do {
-                let result = try await reviewInboxStore.markRead(
-                    documentID: context.documentID,
-                    expectedRevision: context.liveRevision,
-                    sourceText: sourceText
-                )
-                guard session == sessionGeneration else { return }
-                await handleInboxActionResult(
-                    result,
-                    operationID: operationID,
-                    documentID: context.documentID,
-                    documentKey: documentKey
-                )
-            } catch {
-                guard session == sessionGeneration else { return }
-                failOperation(
-                    operationID,
-                    documentKey: documentKey,
-                    scope: .version,
-                    message: "Could not mark revision read: \(error.localizedDescription)"
-                )
-            }
-        }
-    }
-
-    private func performMarkInboxReviewed(
-        operationID: UUID,
-        documentKey: String,
-        expectedRevision: ReviewRevisionToken
-    ) async {
-        let session = sessionGeneration
-        guard let store, let reviewInboxStore = store.reviewInboxStore else {
-            failOperation(operationID, documentKey: documentKey, scope: .version, message: "Review store is unavailable.")
-            return
-        }
-
-        switch await verifyAuthoritativeContext(
-            expectedDocumentKey: documentKey,
-            expectedRevision: expectedRevision,
-            requireReviewAuthority: true
-        ) {
-        case .failure(let message):
-            guard session == sessionGeneration else { return }
-            failOperation(operationID, documentKey: documentKey, scope: .version, message: message)
-            await refresh(forceLiveDiskVerification: true)
-
-        case .success(let context):
-            do {
-                let result = try await reviewInboxStore.markReviewed(
-                    documentID: context.documentID,
-                    expectedRevision: context.liveRevision
-                )
-                guard session == sessionGeneration else { return }
-                await handleInboxActionResult(
-                    result,
-                    operationID: operationID,
-                    documentID: context.documentID,
-                    documentKey: documentKey
-                )
-            } catch {
-                guard session == sessionGeneration else { return }
-                failOperation(
-                    operationID,
-                    documentKey: documentKey,
-                    scope: .version,
-                    message: "Could not mark Inbox item reviewed: \(error.localizedDescription)"
-                )
-            }
-        }
-    }
-
-    private func performReopenInboxReview(
-        operationID: UUID,
-        documentKey: String,
-        expectedRevision: ReviewRevisionToken
-    ) async {
-        let session = sessionGeneration
-        guard let store, let reviewInboxStore = store.reviewInboxStore else {
-            failOperation(operationID, documentKey: documentKey, scope: .version, message: "Review store is unavailable.")
-            return
-        }
-
-        switch await verifyAuthoritativeContext(
-            expectedDocumentKey: documentKey,
-            expectedRevision: expectedRevision,
-            requireReviewAuthority: true
-        ) {
-        case .failure(let message):
-            guard session == sessionGeneration else { return }
-            failOperation(operationID, documentKey: documentKey, scope: .version, message: message)
-            await refresh(forceLiveDiskVerification: true)
-
-        case .success(let context):
-            do {
-                let result = try await reviewInboxStore.markUnreviewed(
-                    documentID: context.documentID,
-                    expectedRevision: context.liveRevision
-                )
-                guard session == sessionGeneration else { return }
-                await handleInboxActionResult(
-                    result,
-                    operationID: operationID,
-                    documentID: context.documentID,
-                    documentKey: documentKey
-                )
-            } catch {
-                guard session == sessionGeneration else { return }
-                failOperation(
-                    operationID,
-                    documentKey: documentKey,
-                    scope: .version,
-                    message: "Could not reopen Inbox review: \(error.localizedDescription)"
-                )
-            }
+            fail("Could not \(action.rawValue): \(error.localizedDescription)")
         }
     }
 
@@ -1491,14 +1161,33 @@ public final class DocumentReviewController {
         _ result: ReviewActionResult,
         operationID: UUID,
         documentID: DocumentID,
-        documentKey: String
+        documentKey: String,
+        expectedSession: UInt64
     ) async {
         switch result {
         case .applied:
+            if let hook = afterCommitBeforeSessionCheckForTesting {
+                await hook(operationID)
+            }
+            guard sessionGeneration == expectedSession else {
+                reconcileCommittedOperationAcrossReset(operationID, for: documentID)
+                if let store {
+                    Task { @MainActor [weak store] in
+                        await store?.refreshReviewInboxFromStore()
+                    }
+                }
+                return
+            }
+            let previousRefresh = refreshGeneration
             await store?.refreshReviewInboxFromStore()
+            guard sessionGeneration == expectedSession else {
+                reconcileCommittedOperationAcrossReset(operationID, for: documentID)
+                return
+            }
             completeOperation(operationID)
-            await refresh()
+            if refreshGeneration == previousRefresh { await refresh() }
         case .rejected(let rejection):
+            guard sessionGeneration == expectedSession else { return }
             if case .staleRevision = rejection {
                 scheduleLibraryRescan(libraryID: documentID.libraryID)
             }
@@ -1581,7 +1270,7 @@ public final class DocumentReviewController {
             anchor = captured
         }
 
-        guard session == sessionGeneration else {
+        guard !Task.isCancelled, session == sessionGeneration else {
             return
         }
         guard activeDocumentID == context.documentID,
@@ -1617,22 +1306,35 @@ public final class DocumentReviewController {
                 createdTarget = ReviewAnnotationTarget(id: thread.id, kind: .sharedComment)
             }
 
-            guard session == sessionGeneration else { return }
+            if let hook = afterCommitBeforeSessionCheckForTesting {
+                await hook(request.operationID)
+            }
+
+            guard session == sessionGeneration else {
+                reconcileCommittedOperationAcrossReset(request.operationID, for: context.documentID)
+                return
+            }
 
             // Pin baseline on first comment without overwriting any existing baseline.
             if let revisionReviewStore = store.revisionReviewStore,
                let reviewState = context.reviewState,
                let authority = context.authority {
                 let sourceText: String? = context.loaded.isTruncatedExcerpt ? nil : context.loaded.sourceText
-                _ = try? await revisionReviewStore.captureBaselineIfNeeded(
-                    for: reviewState,
-                    expected: authority,
-                    sourceText: sourceText,
-                    trigger: .commentCreated
-                )
+                let warning = await revisionWarning("Could not pin the review baseline", action: {
+                    try await revisionReviewStore.captureBaselineIfNeeded(
+                        for: reviewState,
+                        expected: authority,
+                        sourceText: sourceText,
+                        trigger: .commentCreated
+                    ).rejection
+                })
+                if session == sessionGeneration { commentBaselineWarning = warning }
             }
 
-            guard session == sessionGeneration else { return }
+            guard session == sessionGeneration else {
+                reconcileCommittedOperationAcrossReset(request.operationID, for: context.documentID)
+                return
+            }
             selectedAnnotation = createdTarget
             completeOperation(request.operationID)
             await refresh()
@@ -1652,7 +1354,7 @@ public final class DocumentReviewController {
         let scope = ReviewInspectorErrorScope.privateNote(request.noteID)
 
         guard let store,
-              let docID = verifyMutableDocument(documentKey: request.documentID, operationID: request.operationID, scope: scope) else {
+              let docID = await verifyMutableDocument(documentKey: request.documentID, operationID: request.operationID, scope: scope) else {
             return
         }
 
@@ -1662,7 +1364,13 @@ public final class DocumentReviewController {
                 noteID: request.noteID,
                 body: request.body
             )
-            guard session == sessionGeneration else { return }
+            if let hook = afterCommitBeforeSessionCheckForTesting {
+                await hook(request.operationID)
+            }
+            guard session == sessionGeneration else {
+                reconcileCommittedOperationAcrossReset(request.operationID, for: docID)
+                return
+            }
             completeOperation(request.operationID)
             await refresh()
         } catch {
@@ -1692,7 +1400,7 @@ public final class DocumentReviewController {
         }
 
         guard let store,
-              let docID = verifyMutableDocument(documentKey: request.documentID, operationID: request.operationID, scope: scope) else {
+              let docID = await verifyMutableDocument(documentKey: request.documentID, operationID: request.operationID, scope: scope) else {
             return
         }
 
@@ -1703,7 +1411,13 @@ public final class DocumentReviewController {
                 body: trimmed,
                 author: .human
             )
-            guard session == sessionGeneration else { return }
+            if let hook = afterCommitBeforeSessionCheckForTesting {
+                await hook(request.operationID)
+            }
+            guard session == sessionGeneration else {
+                reconcileCommittedOperationAcrossReset(request.operationID, for: docID)
+                return
+            }
             completeOperation(request.operationID)
             await refresh()
         } catch {
@@ -1727,7 +1441,7 @@ public final class DocumentReviewController {
         let scope = ReviewInspectorErrorScope.sharedThread(threadID)
 
         guard let store,
-              let docID = verifyMutableDocument(documentKey: documentKey, operationID: operationID, scope: scope) else {
+              let docID = await verifyMutableDocument(documentKey: documentKey, operationID: operationID, scope: scope) else {
             return
         }
 
@@ -1743,7 +1457,13 @@ public final class DocumentReviewController {
                     threadID: threadID
                 )
             }
-            guard session == sessionGeneration else { return }
+            if let hook = afterCommitBeforeSessionCheckForTesting {
+                await hook(operationID)
+            }
+            guard session == sessionGeneration else {
+                reconcileCommittedOperationAcrossReset(operationID, for: docID)
+                return
+            }
             completeOperation(operationID)
             await refresh()
         } catch {
@@ -1869,7 +1589,7 @@ public final class DocumentReviewController {
             anchor = captured
         }
 
-        guard session == sessionGeneration else {
+        guard !Task.isCancelled, session == sessionGeneration else {
             return
         }
         guard activeDocumentID == context.documentID,
@@ -1901,7 +1621,13 @@ public final class DocumentReviewController {
                     anchor: anchor
                 )
             }
-            guard session == sessionGeneration else { return }
+            if let hook = afterCommitBeforeSessionCheckForTesting {
+                await hook(request.operationID)
+            }
+            guard session == sessionGeneration else {
+                reconcileCommittedOperationAcrossReset(request.operationID, for: context.documentID)
+                return
+            }
             selectedAnnotation = request.target
             completeOperation(request.operationID)
             await refresh()
@@ -1925,7 +1651,7 @@ public final class DocumentReviewController {
         let targetScope = scope(for: target)
 
         guard let store,
-              let docID = verifyMutableDocument(documentKey: documentKey, operationID: operationID, scope: targetScope) else {
+              let docID = await verifyMutableDocument(documentKey: documentKey, operationID: operationID, scope: targetScope) else {
             return
         }
 
@@ -1942,7 +1668,13 @@ public final class DocumentReviewController {
                     threadID: target.id
                 )
             }
-            guard session == sessionGeneration else { return }
+            if let hook = afterCommitBeforeSessionCheckForTesting {
+                await hook(operationID)
+            }
+            guard session == sessionGeneration else {
+                reconcileCommittedOperationAcrossReset(operationID, for: docID)
+                return
+            }
             if selectedAnnotation == target {
                 selectedAnnotation = nil
             }
@@ -2076,7 +1808,7 @@ public final class DocumentReviewController {
         documentKey: String,
         operationID: UUID,
         scope: ReviewInspectorErrorScope
-    ) -> DocumentID? {
+    ) async -> DocumentID? {
         guard let store,
               let docID = activeDocumentID,
               activeDocumentKey == documentKey,
@@ -2102,18 +1834,21 @@ public final class DocumentReviewController {
             return nil
         }
 
-        guard store.library(for: docID.libraryID) != nil,
-              !store.offlineLibraryIDs.contains(docID.libraryID) else {
-            failOperation(
-                operationID,
-                documentKey: documentKey,
-                scope: scope,
-                message: "This document’s library is currently unavailable."
-            )
+        let session = sessionGeneration
+        let verification = await verifyAuthoritativeContext(
+            expectedDocumentKey: documentKey,
+            expectedRevision: document.version.currentRevision,
+            requireReviewAuthority: false
+        )
+        guard session == sessionGeneration, !Task.isCancelled else { return nil }
+        switch verification {
+        case .success(let context):
+            return context.documentID
+        case .failure(let message):
+            failOperation(operationID, documentKey: documentKey, scope: scope, message: message)
+            await refresh(forceLiveDiskVerification: true)
             return nil
         }
-
-        return docID
     }
 
     // MARK: - On-Demand Selection Snapshot & Anchor Capture
@@ -2450,518 +2185,12 @@ public final class DocumentReviewController {
     }
 
     private func publishSelectionHighlightUpdate(store: AppStore, loaded: LoadedDocument) {
-        state = ReviewInspectorState(
-            document: state.document,
-            currentSelection: state.currentSelection,
-            selectedAnnotation: selectedAnnotation,
-            isLoading: state.isLoading,
-            operations: state.operations
-        )
+        publish()
         let expectedSurface = DocumentReviewFormatting.expectedPassageSurface(
             presentationMode: store.presentationMode,
             format: loaded.format
         )
         syncHighlightsIfReady(store: store, loaded: loaded, expectedSurface: expectedSurface)
-    }
-
-    // MARK: - Presentation State Mapping
-
-    private func evaluateDocumentAvailability(
-        diskVerification: LiveDiskVerificationResult,
-        loadedRevision: String,
-        reviewState: ReviewDocumentState?
-    ) -> (
-        availability: ReviewDocumentAvailability,
-        authoritySynced: Bool,
-        revisionToken: ReviewRevisionToken,
-        authority: DocumentRevisionAuthority?
-    ) {
-        switch diskVerification {
-        case .unavailable(let reason):
-            let generation = reviewState?.revisionGeneration ?? 0
-            return (
-                .unavailable(reason: reason),
-                false,
-                ReviewRevisionToken(revision: loadedRevision, revisionGeneration: generation),
-                nil
-            )
-
-        case .staleOnDisk(let liveDiskRevision):
-            let generation = reviewState?.revisionGeneration ?? 0
-            let shortLive = DocumentReviewFormatting.shortRevision(liveDiskRevision)
-            return (
-                .staleOnDisk(
-                    detail: "This file changed on disk (now \(shortLive)). Wait for reload before approving or changing review state."
-                ),
-                false,
-                ReviewRevisionToken(revision: loadedRevision, revisionGeneration: generation),
-                nil
-            )
-
-        case .matches(let liveRevision):
-            guard let reviewState else {
-                return (
-                    .available,
-                    false,
-                    ReviewRevisionToken(revision: liveRevision, revisionGeneration: 0),
-                    nil
-                )
-            }
-
-            if reviewState.presence != .present {
-                return (
-                    .unavailable(reason: DocumentReviewFormatting.presenceMessage(reviewState.presence)),
-                    false,
-                    ReviewRevisionToken(revision: liveRevision, revisionGeneration: reviewState.revisionGeneration),
-                    nil
-                )
-            }
-
-            if reviewState.currentRevision != liveRevision {
-                return (
-                    .staleOnDisk(detail: "Review state is still syncing with the latest revision on disk."),
-                    false,
-                    ReviewRevisionToken(revision: liveRevision, revisionGeneration: reviewState.revisionGeneration),
-                    nil
-                )
-            }
-
-            let authority = DocumentRevisionAuthority(reviewState: reviewState)
-            return (
-                .available,
-                true,
-                ReviewRevisionToken(revision: authority.revision, revisionGeneration: authority.revisionGeneration),
-                authority
-            )
-        }
-    }
-
-    private func buildDocumentContext(
-        store: AppStore,
-        docID: DocumentID,
-        docKey: String,
-        loaded: LoadedDocument,
-        availability: ReviewDocumentAvailability,
-        authoritySynced: Bool,
-        revisionToken: ReviewRevisionToken,
-        reviewState: ReviewDocumentState?,
-        revisionSnapshot: DocumentRevisionReviewSnapshot?,
-        privateNotes: [PrivateNote],
-        sharedThreads: [SharedCommentThread],
-        resolutions: [ReviewAnnotationTarget: ResolvedAnnotationAnchor],
-        isSurfacePending: Bool,
-        anchorSurface: AnchorSurfaceKind?
-    ) -> ReviewDocumentContext {
-        let now = Date()
-        let title = (reviewState?.title.isEmpty == false ? reviewState?.title : nil)
-            ?? loaded.outline.first?.title
-            ?? docID.fileName
-
-        let version = buildVersionSummary(
-            store: store,
-            loaded: loaded,
-            availability: availability,
-            authoritySynced: authoritySynced,
-            revisionToken: revisionToken,
-            reviewState: reviewState,
-            revisionSnapshot: revisionSnapshot,
-            now: now
-        )
-
-        let surfaceAllowsAnnotations = availability.isAvailable && anchorSurface != nil && !loaded.isTruncatedExcerpt
-
-        let items = buildAnnotationItems(
-            privateNotes: privateNotes,
-            sharedThreads: sharedThreads,
-            resolutions: resolutions,
-            isSurfacePending: isSurfacePending,
-            availability: availability,
-            canReattachOnSurface: surfaceAllowsAnnotations,
-            now: now
-        )
-
-        let sharedNotice = buildSharedAudienceNotice(
-            store: store,
-            libraryID: docID.libraryID,
-            loaded: loaded,
-            anchorSurface: anchorSurface
-        )
-
-        return ReviewDocumentContext(
-            documentID: docKey,
-            title: title,
-            format: loaded.format,
-            availability: availability,
-            version: version,
-            items: items,
-            canCreatePrivateNote: surfaceAllowsAnnotations,
-            canCreateSharedComment: surfaceAllowsAnnotations,
-            sharedAudienceNotice: sharedNotice
-        )
-    }
-
-    private func buildVersionSummary(
-        store: AppStore,
-        loaded: LoadedDocument,
-        availability: ReviewDocumentAvailability,
-        authoritySynced: Bool,
-        revisionToken: ReviewRevisionToken,
-        reviewState: ReviewDocumentState?,
-        revisionSnapshot: DocumentRevisionReviewSnapshot?,
-        now: Date
-    ) -> ReviewVersionSummary {
-        // 1. Human approval presentation (strictly distinct from reading, inbox review, and resolution).
-        let approval: ReviewApprovalPresentation
-        let canApprove: Bool
-
-        switch availability {
-        case .staleOnDisk(let detail):
-            approval = .staleRevision(detail: detail)
-            canApprove = false
-        case .unavailable(let reason):
-            approval = .unavailable(reason: reason)
-            canApprove = false
-        case .available:
-            if store.revisionReviewStore == nil {
-                approval = .unavailable(reason: "Revision approval storage is unavailable.")
-                canApprove = false
-            } else if store.reviewInboxStore == nil {
-                approval = .unavailable(reason: "Review store is unavailable.")
-                canApprove = false
-            } else if reviewState == nil {
-                approval = .unavailable(reason: "Waiting for review store to index this document’s revision.")
-                canApprove = false
-            } else if !authoritySynced {
-                approval = .staleRevision(detail: "Review store is still syncing with the latest revision on disk.")
-                canApprove = false
-            } else if let snapshot = revisionSnapshot {
-                switch snapshot.approvalStatus {
-                case .approved(let record):
-                    let approvedToken = ReviewRevisionToken(
-                        revision: record.authority.revision,
-                        revisionGeneration: record.authority.revisionGeneration
-                    )
-                    approval = .approved(
-                        revision: approvedToken,
-                        approvedAtLabel: DocumentReviewFormatting.formatTimestamp(record.approvedAt, relativeTo: now),
-                        canRevoke: true
-                    )
-                    canApprove = false
-
-                case .notApproved:
-                    approval = .notApproved
-                    canApprove = true
-
-                case .invalidatedByChange(let previousApproval, let current):
-                    let prevToken = ReviewRevisionToken(
-                        revision: previousApproval.authority.revision,
-                        revisionGeneration: previousApproval.authority.revisionGeneration
-                    )
-                    let detail: String? = previousApproval.authority.revision == current.revision
-                        ? "Content reverted to \(prevToken.displayLabel) in a newer revision; fresh human approval is required."
-                        : nil
-                    approval = .invalidatedByChange(
-                        previousRevisionLabel: prevToken.displayLabel,
-                        approvedAtLabel: DocumentReviewFormatting.formatTimestamp(
-                            previousApproval.approvedAt,
-                            relativeTo: now
-                        ),
-                        detail: detail
-                    )
-                    canApprove = true
-
-                case .staleAuthority(_, let lastObserved):
-                    approval = .staleRevision(
-                        detail: "A newer revision (\(DocumentReviewFormatting.shortRevision(lastObserved.revision))) has already been observed."
-                    )
-                    canApprove = false
-
-                case .documentUnavailable(let presence):
-                    approval = .unavailable(reason: DocumentReviewFormatting.presenceMessage(presence))
-                    canApprove = false
-                }
-            } else {
-                approval = .notApproved
-                canApprove = true
-            }
-        }
-
-        // 2. Pinned review baseline (independent of M2 last-read diff).
-        let isStaleInRevisionStore: Bool
-        if case .staleAuthority = revisionSnapshot?.approvalStatus {
-            isStaleInRevisionStore = true
-        } else {
-            isStaleInRevisionStore = false
-        }
-
-        let baselineSummary: ReviewBaselineSummary?
-        let baselineOptions: [ReviewBaselineOption]
-        let canAdvanceBaseline: Bool
-
-        if let baselineMeta = revisionSnapshot?.baseline, let snapshot = revisionSnapshot {
-            let baselineToken = ReviewRevisionToken(
-                revision: baselineMeta.authority.revision,
-                revisionGeneration: baselineMeta.authority.revisionGeneration
-            )
-            let baselineID = "\(baselineMeta.authority.revision):\(baselineMeta.authority.revisionGeneration)"
-            let label = DocumentReviewFormatting.baselineLabel(for: baselineMeta.trigger)
-            let capturedLabel = DocumentReviewFormatting.formatTimestamp(baselineMeta.capturedAt, relativeTo: now)
-
-            let comparisonUnavailableReason: String?
-            if !availability.isAvailable {
-                comparisonUnavailableReason = availability.bannerMessage
-            } else if !authoritySynced {
-                comparisonUnavailableReason = "Review store is syncing with the latest revision on disk."
-            } else if isStaleInRevisionStore {
-                comparisonUnavailableReason = "A newer revision has already been observed."
-            } else if loaded.isTruncatedExcerpt {
-                comparisonUnavailableReason = "Baseline comparison is unavailable for truncated preview files."
-            } else if let reason = baselineMeta.snapshotUnavailableReason {
-                comparisonUnavailableReason = DocumentReviewFormatting.unavailableComparisonMessage(for: reason)
-            } else if !baselineMeta.hasRetainedSnapshot {
-                comparisonUnavailableReason = "Baseline source snapshot was not retained."
-            } else {
-                comparisonUnavailableReason = nil
-            }
-
-            let canCompare = (comparisonUnavailableReason == nil)
-            baselineSummary = ReviewBaselineSummary(
-                id: baselineID,
-                label: label,
-                revision: baselineToken,
-                capturedAtLabel: capturedLabel,
-                hasChangesSinceBaseline: snapshot.hasChangesSinceBaseline,
-                revertedToBaselineContent: snapshot.hasRevertedToBaselineContent,
-                canCompare: canCompare,
-                comparisonUnavailableReason: comparisonUnavailableReason
-            )
-            baselineOptions = [
-                ReviewBaselineOption(
-                    id: baselineID,
-                    title: label,
-                    revision: baselineToken,
-                    detail: capturedLabel,
-                    isSelected: true,
-                    canSelect: false
-                )
-            ]
-            canAdvanceBaseline = availability.isAvailable
-                && authoritySynced
-                && !isStaleInRevisionStore
-                && store.revisionReviewStore != nil
-                && snapshot.hasChangesSinceBaseline
-        } else {
-            baselineSummary = nil
-            baselineOptions = []
-            canAdvanceBaseline = availability.isAvailable
-                && authoritySynced
-                && !isStaleInRevisionStore
-                && store.revisionReviewStore != nil
-        }
-
-        // 3. Per-revision reading status (distinct from inbox review & approval).
-        let readingStatus: ReviewReadingStatus
-        let canMarkRead: Bool
-        if let reviewState, reviewState.presence == .present, authoritySynced {
-            if reviewState.isCurrentRevisionRead {
-                readingStatus = .read
-                canMarkRead = false
-            } else {
-                readingStatus = .unread
-                canMarkRead = availability.isAvailable
-            }
-        } else {
-            readingStatus = .untracked
-            canMarkRead = false
-        }
-
-        // 4. Inbox review status (distinct from reading status, thread resolution & approval).
-        let inboxStatus: ReviewInboxStatus
-        let canMarkInboxReviewed: Bool
-        let canReopenInboxReview: Bool
-        if let reviewState, reviewState.presence == .present, authoritySynced {
-            switch reviewState.status {
-            case .baseline:
-                inboxStatus = .untracked
-                canMarkInboxReviewed = false
-                canReopenInboxReview = false
-            case .unread, .readPendingReview:
-                inboxStatus = .pendingReview
-                canMarkInboxReviewed = availability.isAvailable
-                canReopenInboxReview = false
-            case .reviewed:
-                inboxStatus = .reviewed
-                canMarkInboxReviewed = false
-                canReopenInboxReview = availability.isAvailable
-            }
-        } else {
-            inboxStatus = .untracked
-            canMarkInboxReviewed = false
-            canReopenInboxReview = false
-        }
-
-        return ReviewVersionSummary(
-            currentRevision: revisionToken,
-            baseline: baselineSummary,
-            baselineOptions: baselineOptions,
-            canAdvanceBaselineToCurrent: canAdvanceBaseline,
-            approval: approval,
-            canApproveCurrentRevision: canApprove,
-            readingStatus: readingStatus,
-            inboxReviewStatus: inboxStatus,
-            canMarkRead: canMarkRead,
-            canMarkInboxReviewed: canMarkInboxReviewed,
-            canReopenInboxReview: canReopenInboxReview
-        )
-    }
-
-    private func buildAnnotationItems(
-        privateNotes: [PrivateNote],
-        sharedThreads: [SharedCommentThread],
-        resolutions: [ReviewAnnotationTarget: ResolvedAnnotationAnchor],
-        isSurfacePending: Bool,
-        availability: ReviewDocumentAvailability,
-        canReattachOnSurface: Bool,
-        now: Date
-    ) -> [ReviewAnnotationItem] {
-        struct SortableEntry {
-            let location: Int
-            let createdAt: Date
-            let idString: String
-            let item: ReviewAnnotationItem
-        }
-
-        var entries: [SortableEntry] = []
-        entries.reserveCapacity(privateNotes.count + sharedThreads.count)
-
-        for note in privateNotes {
-            let target = ReviewAnnotationTarget(id: note.id, kind: .privateNote)
-            let resolved = resolutions[target]
-            let anchorStatus: ReviewAnchorStatus
-            let canNavigate: Bool
-            if let resolved {
-                anchorStatus = resolved.status
-                canNavigate = resolved.navigableRange != nil
-            } else if isSurfacePending {
-                anchorStatus = .attached(locationLabel: "Locating…")
-                canNavigate = false
-            } else {
-                anchorStatus = .missing(detail: "Quoted passage was not found in this revision.")
-                canNavigate = false
-            }
-
-            let item = ReviewPrivateNoteItem(
-                id: note.id,
-                quote: note.anchor.quote,
-                body: note.body,
-                anchorStatus: anchorStatus,
-                anchoredRevisionLabel: DocumentReviewFormatting.shortRevision(note.anchor.anchoredRevision),
-                timestampLabel: DocumentReviewFormatting.formatTimestamp(note.updatedAt, relativeTo: now),
-                canNavigate: canNavigate,
-                canEdit: availability.isAvailable,
-                canReattach: canReattachOnSurface,
-                canDelete: availability.isAvailable
-            )
-
-            entries.append(
-                SortableEntry(
-                    location: resolved?.navigableRange?.location ?? note.anchor.utf16Range.location,
-                    createdAt: note.createdAt,
-                    idString: note.id.uuidString,
-                    item: .privateNote(item)
-                )
-            )
-        }
-
-        for thread in sharedThreads {
-            let target = ReviewAnnotationTarget(id: thread.id, kind: .sharedComment)
-            let resolved = resolutions[target]
-            let anchorStatus: ReviewAnchorStatus
-            let canNavigate: Bool
-            if let resolved {
-                anchorStatus = resolved.status
-                canNavigate = resolved.navigableRange != nil
-            } else if isSurfacePending {
-                anchorStatus = .attached(locationLabel: "Locating…")
-                canNavigate = false
-            } else {
-                anchorStatus = .missing(detail: "Quoted passage was not found in this revision.")
-                canNavigate = false
-            }
-
-            let messages = thread.messages.map { message in
-                ReviewThreadMessageItem(
-                    id: message.id,
-                    author: message.author == .human ? .human : .agent,
-                    body: message.body,
-                    timestampLabel: DocumentReviewFormatting.formatTimestamp(message.createdAt, relativeTo: now)
-                )
-            }
-
-            let item = ReviewSharedThreadItem(
-                id: thread.id,
-                quote: thread.anchor.quote,
-                messages: messages,
-                anchorStatus: anchorStatus,
-                anchoredRevisionLabel: DocumentReviewFormatting.shortRevision(thread.anchor.anchoredRevision),
-                isResolved: thread.isResolved,
-                resolvedAtLabel: thread.resolvedAt.map {
-                    DocumentReviewFormatting.formatTimestamp($0, relativeTo: now)
-                },
-                updatedAtLabel: DocumentReviewFormatting.formatTimestamp(thread.updatedAt, relativeTo: now),
-                canNavigate: canNavigate,
-                canReply: availability.isAvailable,
-                canToggleResolution: availability.isAvailable,
-                canReattach: canReattachOnSurface,
-                canDelete: availability.isAvailable
-            )
-
-            entries.append(
-                SortableEntry(
-                    location: resolved?.navigableRange?.location ?? thread.anchor.utf16Range.location,
-                    createdAt: thread.createdAt,
-                    idString: thread.id.uuidString,
-                    item: .sharedThread(item)
-                )
-            )
-        }
-
-        entries.sort { lhs, rhs in
-            if lhs.location != rhs.location {
-                return lhs.location < rhs.location
-            }
-            if lhs.createdAt != rhs.createdAt {
-                return lhs.createdAt < rhs.createdAt
-            }
-            return lhs.idString < rhs.idString
-        }
-
-        return entries.map(\.item)
-    }
-
-    private func buildSharedAudienceNotice(
-        store: AppStore,
-        libraryID: UUID,
-        loaded: LoadedDocument,
-        anchorSurface: AnchorSurfaceKind?
-    ) -> String? {
-        if loaded.isTruncatedExcerpt {
-            return "Annotations are unavailable for truncated preview excerpts."
-        }
-        if anchorSurface == nil {
-            return "Switch to HTML Preview to anchor notes or comments to visible passages."
-        }
-        if store.mcpAccessStoreError != nil {
-            return "Agent sharing settings are locked. Shared comments stay local until sharing is reset."
-        }
-        switch store.mcpAccessLevel(for: libraryID) {
-        case .off:
-            return "Library sharing is Off. Saved as shared feedback, visible to agents only if you share this library."
-        case .readOnly:
-            return "Visible to authorized agents with read-only access on this library."
-        case .readWrite:
-            return "Shared with authorized agents on this library (agents can read and reply)."
-        }
     }
 
     // MARK: - Helpers
@@ -3047,38 +2276,43 @@ public final class DocumentReviewController {
     ) {
         guard !inFlightOperationIDs.contains(operationID) else { return }
         inFlightOperationIDs.insert(operationID)
-        publishUpdatedOperationState()
+        publish()
 
         let session = sessionGeneration
-        let taskID = operationID
+        let taskKey = UUID()
         let task = Task { @MainActor [weak self] in
             defer {
                 if let self {
-                    self.actionTasks.removeValue(forKey: taskID)
-                    if self.sessionGeneration == session, self.inFlightOperationIDs.remove(taskID) != nil {
-                        self.publishUpdatedOperationState()
+                    self.actionTasks.removeValue(forKey: taskKey)
+                    if self.sessionGeneration == session, self.inFlightOperationIDs.remove(operationID) != nil {
+                        self.publish()
                     }
                 }
             }
+            guard let self, !Task.isCancelled, self.sessionGeneration == session else { return }
             await body()
         }
-        actionTasks[taskID] = task
+        actionTasks[taskKey] = task
     }
 
     private func launchUnkeyedAction(
         body: @escaping @MainActor () async -> Void
     ) {
+        let session = sessionGeneration
         let taskID = UUID()
         let task = Task { @MainActor [weak self] in
             defer {
                 self?.actionTasks.removeValue(forKey: taskID)
             }
+            guard let self, !Task.isCancelled, self.sessionGeneration == session else { return }
             await body()
         }
         actionTasks[taskID] = task
     }
 
-    private func scheduleCoalescedRefresh(mode: RefreshMode) {
+    private func scheduleCoalescedRefresh(
+        debounce: Duration? = nil
+    ) {
         activeRefreshTaskID &+= 1
         let taskID = activeRefreshTaskID
         activeRefreshTask?.cancel()
@@ -3088,8 +2322,25 @@ public final class DocumentReviewController {
                     self?.activeRefreshTask = nil
                 }
             }
+            if let debounce, debounce > .zero {
+                do {
+                    try await Task.sleep(for: debounce)
+                } catch {
+                    return
+                }
+            }
             guard !Task.isCancelled else { return }
-            await self?.performRefresh(mode: mode)
+            await self?.performRefresh()
+        }
+    }
+
+    private func reconcileCommittedOperationAcrossReset(
+        _ operationID: UUID,
+        for documentID: DocumentID
+    ) {
+        completeOperation(operationID)
+        if store?.currentDocumentID == documentID {
+            scheduleCoalescedRefresh()
         }
     }
 
@@ -3105,7 +2356,7 @@ public final class DocumentReviewController {
         if activeFailure?.operationID == operationID {
             activeFailure = nil
         }
-        publishUpdatedOperationState()
+        publish()
     }
 
     private func failOperation(
@@ -3121,7 +2372,7 @@ public final class DocumentReviewController {
             scope: scope,
             message: message
         )
-        publishUpdatedOperationState()
+        publish()
     }
 
     private func recordFailure(
@@ -3136,7 +2387,7 @@ public final class DocumentReviewController {
             scope: scope,
             message: message
         )
-        publishUpdatedOperationState()
+        publish()
     }
 
     private func clearVersionFailureIfPresent(documentKey: String) {
@@ -3144,7 +2395,7 @@ public final class DocumentReviewController {
            failure.scope == .version,
            failure.documentID == nil || failure.documentID == documentKey {
             activeFailure = nil
-            publishUpdatedOperationState()
+            publish()
         }
     }
 
@@ -3156,25 +2407,17 @@ public final class DocumentReviewController {
         )
     }
 
-    private func publishUpdatedOperationState() {
-        state = ReviewInspectorState(
-            document: state.document,
-            currentSelection: state.currentSelection,
-            selectedAnnotation: state.selectedAnnotation,
-            isLoading: state.isLoading,
-            operations: makeOperationState()
-        )
+    private func publish(_ update: (inout ReviewInspectorState) -> Void = { _ in }) {
+        var next = state
+        update(&next)
+        next.selectedAnnotation = selectedAnnotation
+        next.operations = makeOperationState()
+        state = next
     }
 
     private func clearSelectionInState() {
         guard state.currentSelection != nil else { return }
-        state = ReviewInspectorState(
-            document: state.document,
-            currentSelection: nil,
-            selectedAnnotation: state.selectedAnnotation,
-            isLoading: state.isLoading,
-            operations: state.operations
-        )
+        publish { $0.currentSelection = nil }
     }
 
     private func recordTrackedSelection(_ selection: TrackedSelection) {
@@ -3224,16 +2467,17 @@ public final class DocumentReviewController {
         }
     }
 
-    private func cancelAllTasks() {
-        activeRefreshTaskID &+= 1
-        activeRefreshTask?.cancel()
-        activeRefreshTask = nil
+    private func cancelTasks(includeActiveRefreshTask: Bool) {
+        if includeActiveRefreshTask {
+            activeRefreshTaskID &+= 1
+            activeRefreshTask?.cancel()
+            activeRefreshTask = nil
+        }
         highlightSyncTask?.cancel()
         highlightSyncTask = nil
         for task in actionTasks.values {
             task.cancel()
         }
-        actionTasks.removeAll()
     }
 
     private func selectionPreviewMatches(

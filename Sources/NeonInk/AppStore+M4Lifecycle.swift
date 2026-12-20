@@ -91,6 +91,20 @@ extension AppStore {
         }
     }
 
+    private struct AnnotationReconciliationPlan {
+        var tombstones: [DocumentID: String]
+        var restores: [DocumentID: String]
+        var recreated: Set<DocumentID>
+        var renames: [DocumentID: DocumentID]
+
+        var isEmpty: Bool {
+            tombstones.isEmpty
+                && restores.isEmpty
+                && recreated.isEmpty
+                && renames.isEmpty
+        }
+    }
+
     func handleAgentFeedbackChange(for documentID: DocumentID) async {
         guard currentDocumentID == documentID else { return }
         await documentReview.refresh()
@@ -109,14 +123,12 @@ extension AppStore {
         generation: UInt64
     ) async -> Bool {
         let libraryID = snapshot.libraryID
-        guard !isInitialBaseline, reviewSummary?.wasInitialBaseline != true else {
-            return false
-        }
-
+        // The monitor and Inbox baselines can be lost independently. Ignore only
+        // each authority's own initial inventory, keeping the other's real changes.
         let delta = Self.buildM4SnapshotDelta(
             libraryID: libraryID,
-            reconciliation: reconciliation,
-            reviewSummary: reviewSummary,
+            reconciliation: isInitialBaseline ? nil : reconciliation,
+            reviewSummary: reviewSummary?.wasInitialBaseline == true ? nil : reviewSummary,
             activeExclusions: activeExclusions
         )
         guard !delta.isEmpty else {
@@ -130,11 +142,12 @@ extension AppStore {
         let renameDestinations = Set(delta.renames.values)
         var didMutate = false
 
-        // Identify recreated documents in `delta.added` BEFORE mutating `RevisionReviewStore` so
-        // pre-existing deleted tombstones remain observable for annotation cleanup.
-        let recreatedForAnnotations = await resolveRecreatedAnnotationDocumentIDs(
-            added: delta.added,
+        // Build the annotation reconciliation plan BEFORE mutating `RevisionReviewStore` so
+        // pre-existing revision metadata and deleted tombstones remain observable.
+        let annotationPlan = await buildAnnotationReconciliationPlan(
+            delta: delta,
             renameSources: renameSources,
+            renameDestinations: renameDestinations,
             snapshot: snapshot
         )
         guard monitoringGeneration == generation, library(for: libraryID) != nil else {
@@ -157,20 +170,21 @@ extension AppStore {
             return didMutate
         }
 
-        let deletedOrRecreatedForAnnotations = delta.deleted
-            .union(recreatedForAnnotations)
-            .subtracting(renameSources)
-
         // 2. PrivateNoteStore & 3. SharedCommentStore (single locked read, in-memory batch remap,
-        //    and one atomic write per store; skip completely on content-only changes).
-        if !deletedOrRecreatedForAnnotations.isEmpty || !delta.renames.isEmpty {
+        //    scoped temporary-deletion tombstoning / exact-revision restoration, and one atomic
+        //    write per store; skip completely on content-only changes).
+        if !annotationPlan.isEmpty {
             let mutatedNotes = await reconcileAnnotationStore(
-                deletes: deletedOrRecreatedForAnnotations,
-                renames: delta.renames,
+                plan: annotationPlan,
                 operation: "private_note_store.reconcile",
                 errorPrefix: "Could not update private notes after library changes"
-            ) { [privateNoteStore] deletes, renames in
-                try await privateNoteStore.applyReconciliation(deletes: deletes, renames: renames)
+            ) { [privateNoteStore] plan in
+                try await privateNoteStore.applyReconciliation(
+                    tombstones: plan.tombstones,
+                    restores: plan.restores,
+                    recreated: plan.recreated,
+                    renames: plan.renames
+                )
             }
             didMutate = didMutate || mutatedNotes
             guard monitoringGeneration == generation, library(for: libraryID) != nil else {
@@ -178,12 +192,16 @@ extension AppStore {
             }
 
             let mutatedThreads = await reconcileAnnotationStore(
-                deletes: deletedOrRecreatedForAnnotations,
-                renames: delta.renames,
+                plan: annotationPlan,
                 operation: "shared_comment_store.reconcile",
                 errorPrefix: "Could not update shared comments after library changes"
-            ) { [sharedCommentStore] deletes, renames in
-                try await sharedCommentStore.applyReconciliation(deletes: deletes, renames: renames)
+            ) { [sharedCommentStore] plan in
+                // A file returning is not consent to republish a hidden thread to MCP.
+                try await sharedCommentStore.applyReconciliation(
+                    tombstones: plan.tombstones,
+                    recreated: plan.recreated,
+                    renames: plan.renames
+                )
             }
             didMutate = didMutate || mutatedThreads
             guard monitoringGeneration == generation, library(for: libraryID) != nil else {
@@ -195,9 +213,14 @@ extension AppStore {
         //    on file deletion, recreation, exclusion, or external modification). Route one full batch
         //    through `sourceEditor` so active sessions flush/serialize and relocate once, while passive
         //    moves run directly through `EditorDraftStore.applyRenames` without decoding all drafts.
-        if !delta.renames.isEmpty {
+        // Draft paths cannot contain backslashes. Leave such drafts at their original
+        // location so an unsupported move cannot block independent relocations.
+        let draftRenames = delta.renames.filter { source, destination in
+            !source.relativePath.unicodeScalars.contains("\\") && !destination.relativePath.unicodeScalars.contains("\\")
+        }
+        if !draftRenames.isEmpty {
             let relocatedDrafts = await sourceEditor.reconcileExternalRenames(
-                delta.renames,
+                draftRenames,
                 forLibraryID: libraryID
             )
             guard monitoringGeneration == generation, library(for: libraryID) != nil else {
@@ -277,12 +300,7 @@ extension AppStore {
         guard !Task.isCancelled, monitoringGeneration == generation else { return }
 
         do {
-            let notes = try await privateNoteStore.allNotes(in: nil)
-            let orphanIDs = Set(notes.map(\.documentID.libraryID)).subtracting(keepIDs)
-            for orphanID in orphanIDs.sorted(by: { $0.uuidString < $1.uuidString }) {
-                guard !Task.isCancelled, monitoringGeneration == generation else { return }
-                _ = try await privateNoteStore.purgeLibrary(orphanID)
-            }
+            _ = try await privateNoteStore.pruneLibraries(keeping: keepIDs)
         } catch {
             guard !Task.isCancelled, monitoringGeneration == generation else { return }
             CrashReporting.record(error, operation: "private_note_store.prune_libraries")
@@ -294,12 +312,7 @@ extension AppStore {
         guard !Task.isCancelled, monitoringGeneration == generation else { return }
 
         do {
-            let threads = try await sharedCommentStore.allThreads(in: nil)
-            let orphanIDs = Set(threads.map(\.documentID.libraryID)).subtracting(keepIDs)
-            for orphanID in orphanIDs.sorted(by: { $0.uuidString < $1.uuidString }) {
-                guard !Task.isCancelled, monitoringGeneration == generation else { return }
-                _ = try await sharedCommentStore.purgeLibrary(orphanID)
-            }
+            _ = try await sharedCommentStore.pruneLibraries(keeping: keepIDs)
         } catch {
             guard !Task.isCancelled, monitoringGeneration == generation else { return }
             CrashReporting.record(error, operation: "shared_comment_store.prune_libraries")
@@ -402,6 +415,112 @@ extension AppStore {
         return LibraryFileSystem.isPathExcluded(relativePath: relativePath, exclusions: exclusions, isDirectory: false)
     }
 
+    private func buildAnnotationReconciliationPlan(
+        delta: M4SnapshotDelta,
+        renameSources: Set<DocumentID>,
+        renameDestinations: Set<DocumentID>,
+        snapshot: LibrarySnapshot
+    ) async -> AnnotationReconciliationPlan {
+        var recreated = await resolveRecreatedAnnotationDocumentIDs(
+            added: delta.added,
+            renameSources: renameSources,
+            snapshot: snapshot
+        )
+
+        var tombstones: [DocumentID: String] = [:]
+        var restores: [DocumentID: String] = [:]
+
+        for docID in Self.sortedDocumentIDs(delta.deleted.subtracting(renameSources)) {
+            guard AnnotationLimits.isSupportedRelativePath(docID.relativePath) else {
+                continue
+            }
+            if let formerRevision = await resolveDeletedDocumentFormerRevision(for: docID) {
+                tombstones[docID] = formerRevision
+            } else {
+                // Without a last-seen revision, retain each record under its own anchor.
+                recreated.insert(docID)
+            }
+        }
+
+        // Preserve exact former revision for any valid document renamed to an unsupported path
+        // so the store can tombstone its annotations safely instead of aborting or losing them.
+        for source in Self.sortedDocumentIDs(delta.renames.keys) {
+            guard let destination = delta.renames[source],
+                  AnnotationLimits.isSupportedRelativePath(source.relativePath),
+                  !AnnotationLimits.isSupportedRelativePath(destination.relativePath) else {
+                continue
+            }
+            if !delta.changed.contains(destination),
+               let unchangedRev = snapshot.documents[destination]?.revision,
+               !unchangedRev.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                tombstones[source] = unchangedRev
+            } else if let reviewInboxStore,
+                      let state = await reviewInboxStore.documentState(for: destination),
+                      let previousRev = state.previousRevision,
+                      !previousRev.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                tombstones[source] = previousRev
+            }
+        }
+
+        // Moving back from an unsupported filename can be reported as a rename
+        // instead of an addition. Only an exact private tombstone can match it.
+        var candidates = delta.added.subtracting(renameDestinations)
+        for (source, destination) in delta.renames where !AnnotationLimits.isSupportedRelativePath(source.relativePath) {
+            candidates.insert(destination)
+        }
+        for docID in Self.sortedDocumentIDs(candidates) {
+            guard AnnotationLimits.isSupportedRelativePath(docID.relativePath),
+                  let incomingRevision = snapshot.documents[docID]?.revision,
+                  !incomingRevision.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  incomingRevision != DocumentRevisionHasher.emptyContentRevision else {
+                continue
+            }
+            restores[docID] = incomingRevision
+        }
+
+        return AnnotationReconciliationPlan(
+            tombstones: tombstones,
+            restores: restores,
+            recreated: recreated,
+            renames: delta.renames
+        )
+    }
+
+    private func resolveDeletedDocumentFormerRevision(for documentID: DocumentID) async -> String? {
+        if let reviewInboxStore,
+           let state = await reviewInboxStore.documentState(for: documentID) {
+            let trimmed = state.currentRevision.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty, trimmed == state.currentRevision {
+                return state.currentRevision
+            }
+        }
+
+        if let revisionReviewStore {
+            let probeRevision = "__neonink_former_revision_probe__"
+            let probe = await revisionReviewStore.currentApprovalStatus(
+                for: documentID,
+                current: DocumentRevisionAuthority(revision: probeRevision, revisionGeneration: 0)
+            )
+            let candidate: String?
+            switch probe {
+            case .staleAuthority(_, let lastObserved):
+                candidate = lastObserved.revision
+            case .approved(let record), .invalidatedByChange(let record, _):
+                candidate = record.authority.revision
+            case .notApproved, .documentUnavailable:
+                candidate = await revisionReviewStore.baseline(for: documentID)?.authority.revision
+            }
+            if let candidate {
+                let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty, trimmed == candidate, candidate != probeRevision {
+                    return candidate
+                }
+            }
+        }
+
+        return nil
+    }
+
     private func resolveRecreatedAnnotationDocumentIDs(
         added: Set<DocumentID>,
         renameSources: Set<DocumentID>,
@@ -412,6 +531,9 @@ extension AppStore {
 
         var recreated = Set<DocumentID>()
         for docID in Self.sortedDocumentIDs(candidates) {
+            guard AnnotationLimits.isSupportedRelativePath(docID.relativePath) else {
+                continue
+            }
             if let reviewInboxStore,
                let state = await reviewInboxStore.documentState(for: docID),
                state.revisionGeneration > 0 {
@@ -596,18 +718,18 @@ extension AppStore {
         return maxObserved == UInt64.max ? UInt64.max : maxObserved + 1
     }
 
-    /// Applies batch deletions, destination overwrite protection, acyclic rename chains, and
-    /// disjoint rename cycles/swaps (`A <-> B`) to `PrivateNoteStore` or `SharedCommentStore`
-    /// atomically without temporary staging paths or intermediate on-disk states.
+    /// Applies batch deletions, temporary-deletion tombstones, exact-revision restorations,
+    /// destination overwrite protection, acyclic rename chains, and disjoint rename cycles/swaps
+    /// (`A <-> B`) to `PrivateNoteStore` or `SharedCommentStore` atomically without temporary
+    /// staging paths or intermediate on-disk states.
     private func reconcileAnnotationStore(
-        deletes: Set<DocumentID>,
-        renames: [DocumentID: DocumentID],
+        plan: AnnotationReconciliationPlan,
         operation: String,
         errorPrefix: String,
-        apply: (Set<DocumentID>, [DocumentID: DocumentID]) async throws -> AnnotationReconciliationResult
+        apply: (AnnotationReconciliationPlan) async throws -> AnnotationReconciliationResult
     ) async -> Bool {
         do {
-            let result = try await apply(deletes, renames)
+            let result = try await apply(plan)
             return result.didMutate
         } catch {
             CrashReporting.record(error, operation: operation)

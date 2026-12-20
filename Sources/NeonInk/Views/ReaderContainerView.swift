@@ -4,25 +4,15 @@ import SwiftUI
 
 struct ReaderContainerView: View {
     @Bindable var store: AppStore
-    private let externalReviewDraftSession: ReviewInspectorDraftSession?
-    @State private var localReviewDraftSession: ReviewInspectorDraftSession
+    let reviewDraftSession: ReviewInspectorDraftSession
     @FocusState private var isFindFieldFocused: Bool
     @State private var isolatedHTMLState: IsolatedHTMLPreviewState = .idle
     @State private var readerContainerWidth: CGFloat = 720
+    @State private var passageActionHandlerID: UUID?
 
-    init(
-        store: AppStore,
-        reviewDraftSession: ReviewInspectorDraftSession? = nil
-    ) {
+    init(store: AppStore, reviewDraftSession: ReviewInspectorDraftSession) {
         self.store = store
-        self.externalReviewDraftSession = reviewDraftSession
-        _localReviewDraftSession = State(
-            initialValue: reviewDraftSession ?? ReviewInspectorDraftSession()
-        )
-    }
-
-    private var reviewDraftSession: ReviewInspectorDraftSession {
-        externalReviewDraftSession ?? localReviewDraftSession
+        self.reviewDraftSession = reviewDraftSession
     }
 
     private var currentLibrary: LibraryRecord? {
@@ -43,11 +33,11 @@ struct ReaderContainerView: View {
         ReaderWorkspaceLayout.isCompactToolbar(containerWidth: readerContainerWidth)
     }
 
-    private var reviewSummary: ReaderWorkspaceReviewSummary {
+    private func makeReviewSummary() -> ReaderWorkspaceReviewSummary {
         ReaderWorkspaceReviewSummary(state: store.documentReview.state)
     }
 
-    private var workspaceCapabilities: ReaderWorkspaceCapabilities {
+    private func makeWorkspaceCapabilities() -> ReaderWorkspaceCapabilities {
         ReaderWorkspaceCapabilities(
             hasDocument: store.currentDocumentID != nil && store.loadedDocument != nil,
             documentFormat: store.loadedDocument?.format,
@@ -101,9 +91,17 @@ struct ReaderContainerView: View {
 
     var body: some View {
         let colors = store.activeColors
+        let capabilities = makeWorkspaceCapabilities()
+        let reviewSummary = makeReviewSummary()
+        let isCompactToolbar = self.isCompactToolbar
 
         VStack(spacing: 0) {
-            toolbar(colors: colors)
+            toolbar(
+                colors: colors,
+                capabilities: capabilities,
+                reviewSummary: reviewSummary,
+                isCompactToolbar: isCompactToolbar
+            )
 
             Rectangle()
                 .fill(colors.border.swiftUIColor)
@@ -123,7 +121,7 @@ struct ReaderContainerView: View {
                     .frame(height: 1)
             }
 
-            if !workspaceCapabilities.shouldDisplayEditorPane,
+            if !capabilities.shouldDisplayEditorPane,
                let loaded = store.loadedDocument,
                let fallbackReason = loaded.fallbackReason {
                 fallbackBanner(loaded: loaded, reason: fallbackReason, colors: colors)
@@ -132,7 +130,7 @@ struct ReaderContainerView: View {
                     .frame(height: 1)
             }
 
-            if workspaceCapabilities.showsRecoverableDraftCue {
+            if capabilities.showsRecoverableDraftCue {
                 ReaderRecoverableDraftBanner(
                     colors: colors,
                     isCompact: isCompactToolbar,
@@ -145,7 +143,7 @@ struct ReaderContainerView: View {
                     .frame(height: 1)
             }
 
-            if !workspaceCapabilities.shouldDisplayEditorPane,
+            if !capabilities.shouldDisplayEditorPane,
                let comparison = store.currentDocumentComparison {
                 changesSinceLastReadBanner(comparison: comparison, colors: colors)
                 Rectangle()
@@ -153,7 +151,7 @@ struct ReaderContainerView: View {
                     .frame(height: 1)
             }
 
-            if !workspaceCapabilities.shouldDisplayEditorPane, store.isFindPresented {
+            if !capabilities.shouldDisplayEditorPane, store.isFindPresented {
                 findBar(colors: colors)
                 Rectangle()
                     .fill(colors.border.swiftUIColor)
@@ -161,7 +159,7 @@ struct ReaderContainerView: View {
             }
 
             HStack(spacing: 0) {
-                if workspaceCapabilities.shouldDisplayEditorPane {
+                if capabilities.shouldDisplayEditorPane {
                     editorWorkspaceBody(colors: colors)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
@@ -169,7 +167,7 @@ struct ReaderContainerView: View {
                         readerBody(colors: colors)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                        if workspaceCapabilities.showsPassageCaptureBar {
+                        if capabilities.showsPassageCaptureBar {
                             Rectangle()
                                 .fill(colors.border.swiftUIColor)
                                 .frame(height: 1)
@@ -190,7 +188,7 @@ struct ReaderContainerView: View {
                         .fill(colors.border.swiftUIColor)
                         .frame(width: 1)
 
-                    inspectorPanel(colors: colors)
+                    inspectorPanel(colors: colors, reviewSummary: reviewSummary)
                         .frame(width: inspectorWidth)
                 }
             }
@@ -263,7 +261,27 @@ struct ReaderContainerView: View {
                   store.loadedDocument?.id == store.currentDocumentID else {
                 return
             }
-            await store.documentReview.refresh()
+            await store.documentReview.reviewDidBecomeVisible()
+        }
+        .onAppear {
+            guard passageActionHandlerID == nil else { return }
+            let store = self.store
+            let controller = store.passageSelection
+            let draftSession = reviewDraftSession
+            passageActionHandlerID = controller.addEventHandler { [weak store, weak draftSession] event in
+                guard let store, let draftSession else { return }
+                Self.handlePassageSelectionActionEvent(
+                    event,
+                    store: store,
+                    draftSession: draftSession
+                )
+            }
+        }
+        .onDisappear {
+            if let handlerID = passageActionHandlerID {
+                store.passageSelection.removeEventHandler(handlerID)
+                passageActionHandlerID = nil
+            }
         }
         .onAppear {
             reviewDraftSession.sync(with: store.documentReview.state)
@@ -278,7 +296,12 @@ struct ReaderContainerView: View {
 
     // MARK: - Top Toolbar
 
-    private func toolbar(colors: ThemePaletteColors) -> some View {
+    private func toolbar(
+        colors: ThemePaletteColors,
+        capabilities: ReaderWorkspaceCapabilities,
+        reviewSummary: ReaderWorkspaceReviewSummary,
+        isCompactToolbar: Bool
+    ) -> some View {
         HStack(spacing: 10) {
             HStack(spacing: 4) {
                 toolbarIconButton(
@@ -306,25 +329,29 @@ struct ReaderContainerView: View {
                 }
             }
 
-            breadcrumb(colors: colors)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            breadcrumb(
+                colors: colors,
+                capabilities: capabilities,
+                isCompactToolbar: isCompactToolbar
+            )
+            .frame(maxWidth: .infinity, alignment: .leading)
 
             HStack(spacing: 4) {
-                if workspaceCapabilities.showsReaderOnlyToolbarControls {
+                if capabilities.showsReaderOnlyToolbarControls {
                     toolbarActionButton(
                         title: isCompactToolbar ? nil : "Edit",
                         systemImage: "pencil",
                         isActive: false,
-                        isDisabled: !workspaceCapabilities.canStartEditing,
-                        showsDot: workspaceCapabilities.showsRecoverableDraftCue,
+                        isDisabled: !capabilities.canStartEditing,
+                        showsDot: capabilities.showsRecoverableDraftCue,
                         dotTint: colors.accent.swiftUIColor,
                         badgeCount: nil,
-                        help: ReaderWorkspaceCopy.editButtonHelp(capabilities: workspaceCapabilities),
+                        help: ReaderWorkspaceCopy.editButtonHelp(capabilities: capabilities),
                         accessibilityLabel: ReaderWorkspaceCopy.editButtonAccessibilityLabel(
-                            capabilities: workspaceCapabilities
+                            capabilities: capabilities
                         ),
                         accessibilityHint: ReaderWorkspaceCopy.editButtonAccessibilityHint(
-                            capabilities: workspaceCapabilities
+                            capabilities: capabilities
                         ),
                         colors: colors
                     ) {
@@ -347,7 +374,7 @@ struct ReaderContainerView: View {
                     toolbarIconButton(
                         systemImage: "magnifyingglass",
                         isActive: store.isFindPresented,
-                        isDisabled: !workspaceCapabilities.canFindInDocument,
+                        isDisabled: !capabilities.canFindInDocument,
                         help: "Find in Document (⌘F)",
                         accessibilityLabel: "Find in Document",
                         accessibilityHint: "Search text in the current document",
@@ -363,7 +390,7 @@ struct ReaderContainerView: View {
                     toolbarIconButton(
                         systemImage: "chevron.left.forwardslash.chevron.right",
                         isActive: store.showSourceView,
-                        isDisabled: !workspaceCapabilities.canToggleSourceView(
+                        isDisabled: !capabilities.canToggleSourceView(
                             storeCanToggleSourceView: store.canToggleSourceView
                         ),
                         help: sourceToggleHelpText,
@@ -413,13 +440,13 @@ struct ReaderContainerView: View {
                 toolbarActionButton(
                     title: isCompactToolbar ? nil : "Review",
                     systemImage: "text.bubble",
-                    isActive: workspaceCapabilities.isReviewInspectorVisible,
+                    isActive: capabilities.isReviewInspectorVisible,
                     isDisabled: store.currentDocumentID == nil || store.isDistractionFree,
                     showsDot: reviewSummary.hasAttentionNeeded,
                     dotTint: .orange,
                     badgeCount: (!isCompactToolbar && reviewSummary.itemCount > 0) ? reviewSummary.itemCount : nil,
                     help: ReaderWorkspaceCopy.reviewButtonHelp(
-                        isActive: workspaceCapabilities.isReviewInspectorVisible,
+                        isActive: capabilities.isReviewInspectorVisible,
                         summary: reviewSummary
                     ),
                     accessibilityLabel: ReaderWorkspaceCopy.reviewAccessibilityLabel(summary: reviewSummary),
@@ -468,7 +495,11 @@ struct ReaderContainerView: View {
     }
 
     @ViewBuilder
-    private func breadcrumb(colors: ThemePaletteColors) -> some View {
+    private func breadcrumb(
+        colors: ThemePaletteColors,
+        capabilities: ReaderWorkspaceCapabilities,
+        isCompactToolbar: Bool
+    ) -> some View {
         if let docID = store.currentDocumentID {
             let libraryName = currentLibrary?.displayName ?? "Library"
 
@@ -483,7 +514,7 @@ struct ReaderContainerView: View {
                     .foregroundStyle(colors.mutedText.swiftUIColor)
                     .accessibilityHidden(true)
 
-                if workspaceCapabilities.shouldDisplayEditorPane {
+                if capabilities.shouldDisplayEditorPane {
                     Text("Editing Markdown")
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(colors.mutedText.swiftUIColor)
@@ -1136,12 +1167,85 @@ struct ReaderContainerView: View {
         }
     }
 
+    enum PrivateComposerOpenOutcome: Equatable {
+        case opened
+        case alreadyOpenWithUnsentDraft
+        case unavailable
+        case awaitingSelection
+    }
+
+    @MainActor
+    static func openPrivateNoteComposerIfEligible(
+        in draftSession: ReviewInspectorDraftSession,
+        state: ReviewInspectorState
+    ) -> PrivateComposerOpenOutcome {
+        guard let document = state.document else {
+            return .awaitingSelection
+        }
+        guard document.canCreatePrivateNote else {
+            return .unavailable
+        }
+        guard let selection = state.activeSelectionForCurrentDocument,
+              selection.documentID == document.documentID,
+              selection.hasNonEmptyQuote else {
+            return .awaitingSelection
+        }
+        guard !draftSession.draftStore.isComposerInFlight(
+            for: document.documentID,
+            operations: state.operations
+        ) else {
+            return .unavailable
+        }
+
+        var updated = draftSession.draftStore
+        let existingComposer = updated.bucket(for: document.documentID).composer
+        if existingComposer.isExpanded && existingComposer.hasUnsentText {
+            return .alreadyOpenWithUnsentDraft
+        }
+
+        updated.openComposer(
+            for: document.documentID,
+            selection: selection,
+            audience: .privateNote
+        )
+        if updated != draftSession.draftStore {
+            draftSession.draftStore = updated
+        }
+        return .opened
+    }
+
+    @MainActor
+    static func handlePassageSelectionActionEvent(
+        _ event: PassageBridgeEvent,
+        store: AppStore,
+        draftSession: ReviewInspectorDraftSession
+    ) {
+        guard !store.sourceEditor.isEditing,
+              case .selectionActionRequested(let intent, _) = event,
+              intent == .privateNote else {
+            return
+        }
+        if openPrivateNoteComposerIfEligible(
+            in: draftSession,
+            state: store.documentReview.state
+        ) == .awaitingSelection {
+            Task { @MainActor [weak store, weak draftSession] in
+                guard let store, let draftSession, !store.sourceEditor.isEditing else { return }
+                _ = openPrivateNoteComposerIfEligible(
+                    in: draftSession,
+                    state: store.documentReview.state
+                )
+            }
+        }
+    }
+
     func captureCurrentPassageForReview() {
-        guard workspaceCapabilities.canCapturePassageForReview else { return }
-        store.isDistractionFree = false
-        store.selectedInspectorTab = .review
-        store.showOutline = true
-        _ = store.passageSelection.requestSelectionAction(.privateNote)
+        guard makeWorkspaceCapabilities().canCapturePassageForReview else { return }
+        NeonInkCommands.performAnnotateSelectionInReviewCommand(on: store)
+        _ = Self.openPrivateNoteComposerIfEligible(
+            in: reviewDraftSession,
+            state: store.documentReview.state
+        )
     }
 
     // MARK: - Reader Body
@@ -1383,10 +1487,12 @@ struct ReaderContainerView: View {
 
     // MARK: - Right Inspector (Outline + Backlinks + Review)
 
-    private func inspectorPanel(colors: ThemePaletteColors) -> some View {
+    private func inspectorPanel(
+        colors: ThemePaletteColors,
+        reviewSummary summary: ReaderWorkspaceReviewSummary
+    ) -> some View {
         let headings = (store.showSourceView ? [] : (store.loadedDocument?.outline ?? []))
         let backlinkCount = store.backlinksCount
-        let summary = reviewSummary
 
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 4) {
@@ -1440,6 +1546,10 @@ struct ReaderContainerView: View {
                     }
                 )
             case .review:
+                if let session = SharedCommentRecovery.Session(store: store) {
+                    SharedCommentRecovery(store: store, session: session)
+                        .id(session)
+                }
                 ReviewInspectorView(
                     colors: colors,
                     state: store.documentReview.state,

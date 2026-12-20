@@ -191,7 +191,7 @@ enum ReaderWorkspaceCopy {
     }
 
     static func reviewButtonHelp(isActive: Bool, summary: ReaderWorkspaceReviewSummary) -> String {
-        let base = isActive ? "Hide Review (⌥⌘R)" : "Show Review (⌥⌘R)"
+        let base = isActive ? "Hide Review" : "Show Review (⌥⌘R)"
         if summary.needsAttentionCount > 0 {
             let suffix = summary.needsAttentionCount == 1
                 ? "1 passage needs attention"
@@ -214,21 +214,8 @@ enum ReaderWorkspaceCopy {
     }
 
     static func boundedSelectionPreview(_ raw: String, maxCharacters: Int = 110) -> String {
-        let collapsed = raw
-            .components(separatedBy: .whitespacesAndNewlines)
-            .filter { !$0.isEmpty }
-            .joined(separator: " ")
-
-        guard !collapsed.isEmpty else {
-            return "Selected passage"
-        }
-        guard maxCharacters > 1, collapsed.count > maxCharacters else {
-            return collapsed
-        }
-
-        let endIndex = collapsed.index(collapsed.startIndex, offsetBy: maxCharacters - 1)
-        let prefix = collapsed[..<endIndex].trimmingCharacters(in: .whitespaces)
-        return "\(prefix)…"
+        let bounded = ReviewInspectorPresentation.boundedQuote(raw, maxCharacters: maxCharacters)
+        return bounded.isEmpty ? "Selected passage" : bounded
     }
 
     static let passageCaptureHelp =

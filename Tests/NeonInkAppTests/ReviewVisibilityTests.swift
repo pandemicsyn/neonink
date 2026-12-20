@@ -679,6 +679,8 @@ final class ReviewVisibilityTests: XCTestCase {
             quote: "Preserve private note"
         )
         let readyV2State = ReviewInspectorState(document: docV2, currentSelection: v2Selection)
+        XCTAssertFalse(fixture.draftSession.draftStore.canSubmitComposer(state: readyV2State))
+        fixture.draftSession.draftStore.useCurrentSelection(state: readyV2State)
         XCTAssertNotNil(
             fixture.draftSession.draftStore.prepareCreateAnnotationAction(state: readyV2State, operationID: failedOp)
         )
@@ -699,5 +701,180 @@ final class ReviewVisibilityTests: XCTestCase {
         XCTAssertEqual(afterFailure.audience, .privateNote)
         XCTAssertEqual(afterFailure.body, "Keep this private note safe across rev2")
         XCTAssertNil(afterFailure.pendingOperationID)
+    }
+
+    func testAppLifetimeDraftSessionSurvivesMainWindowCloseReopenWithoutCrossLibraryLeakage() async throws {
+        let tempRoot = try makeTempDirectory(prefix: "ReviewDraftWindowReopen")
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let libraryADir = tempRoot.appendingPathComponent("LibraryA", isDirectory: true)
+        let libraryBDir = tempRoot.appendingPathComponent("LibraryB", isDirectory: true)
+        let appSupportDir = tempRoot.appendingPathComponent("AppSupport", isDirectory: true)
+        try FileManager.default.createDirectory(at: libraryADir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: libraryBDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: appSupportDir, withIntermediateDirectories: true)
+
+        // Identical relative path ("plan.md") across two libraries to verify strict per-library isolation.
+        _ = try writeUTF8("# Library A Plan\n\nAlpha rollback checklist.\n", to: "plan.md", in: libraryADir)
+        _ = try writeUTF8("# Library B Plan\n\nBeta rollback checklist.\n", to: "plan.md", in: libraryBDir)
+
+        let libraryA = LibraryRecord(displayName: "Library A", rootPath: libraryADir.path)
+        let libraryB = LibraryRecord(displayName: "Library B", rootPath: libraryBDir.path)
+        let docA = DocumentID(libraryID: libraryA.id, relativePath: "plan.md")
+        let docB = DocumentID(libraryID: libraryB.id, relativePath: "plan.md")
+        let docAKey = DocumentReviewFormatting.documentKey(for: docA)
+        let docBKey = DocumentReviewFormatting.documentKey(for: docB)
+
+        let (store, _) = try makeStore(appSupportDir: appSupportDir, libraries: [libraryA, libraryB])
+        _ = try await reconcileLibrary(libraryA, into: store)
+        _ = try await reconcileLibrary(libraryB, into: store)
+        store.selectedInspectorTab = .review
+        store.showOutline = true
+        store.isDistractionFree = false
+        store.openDocument(docA, recordHistory: false, userInitiated: true)
+        await flushDocumentWork(store)
+        await store.documentReview.waitForPendingTasks()
+
+        // Shared app-lifetime session & scene coordinator matching NeonInkApp ownership.
+        let appDraftSession = ReviewInspectorDraftSession()
+        let coordinator = AppSceneCoordinator()
+        let size = NSSize(width: 1200, height: 760)
+
+        func mountMainWindow() -> (NSWindow, NSHostingView<MainContentView>) {
+            let rootView = MainContentView(
+                store: store,
+                coordinator: coordinator,
+                initialSettingsTab: nil,
+                reviewDraftSession: appDraftSession,
+                onEnsureDelegateConfigured: {}
+            )
+            let window = NSWindow(
+                contentRect: NSRect(origin: .zero, size: size),
+                styleMask: [.titled, .resizable],
+                backing: .buffered,
+                defer: false
+            )
+            window.isReleasedWhenClosed = false
+            let hostingView = NSHostingView(rootView: rootView)
+            hostingView.frame = NSRect(origin: .zero, size: size)
+            window.contentView = hostingView
+            hostingView.layoutSubtreeIfNeeded()
+            return (window, hostingView)
+        }
+
+        func settleHostingView(_ hostingView: NSHostingView<MainContentView>) async {
+            for _ in 0..<2 {
+                hostingView.layoutSubtreeIfNeeded()
+                await Task.yield()
+                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                    DispatchQueue.main.async {
+                        continuation.resume()
+                    }
+                }
+                await store.documentReview.waitForPendingTasks()
+            }
+            hostingView.layoutSubtreeIfNeeded()
+        }
+
+        // 1. Open initial main window and create unsent drafts in Library A and Library B.
+        let (firstWindow, firstHostingView) = mountMainWindow()
+        await settleHostingView(firstHostingView)
+
+        let docAContext = try XCTUnwrap(store.documentReview.state.document)
+        XCTAssertEqual(docAContext.documentID, docAKey)
+
+        let selA = ReviewSelectionContext(
+            selectionID: "sel-a",
+            documentID: docAKey,
+            revision: docAContext.version.currentRevision,
+            quote: "Alpha rollback checklist."
+        )
+        let noteID = UUID()
+        let threadID = UUID()
+        let existingNote = ReviewPrivateNoteItem(
+            id: noteID,
+            quote: "Alpha rollback checklist.",
+            body: "Original private note",
+            timestampLabel: "1m ago"
+        )
+
+        appDraftSession.draftStore.openComposer(for: docAKey, selection: selA)
+        appDraftSession.draftStore.updateComposerBody("Unsent private draft in Library A", for: docAKey)
+        appDraftSession.draftStore.beginEditingNote(existingNote, documentID: docAKey)
+        appDraftSession.draftStore.updateNoteEditBody("Edited private note in Library A", noteID: noteID, documentID: docAKey)
+        appDraftSession.draftStore.openReply(for: threadID, documentID: docAKey)
+        appDraftSession.draftStore.updateReplyBody("Unsent reply in Library A", threadID: threadID, documentID: docAKey)
+
+        // Open identically named document in Library B and record a separate shared draft.
+        store.openDocument(docB, recordHistory: false, userInitiated: true)
+        await flushDocumentWork(store)
+        await settleHostingView(firstHostingView)
+
+        let docBContext = try XCTUnwrap(store.documentReview.state.document)
+        XCTAssertEqual(docBContext.documentID, docBKey)
+        let selB = ReviewSelectionContext(
+            selectionID: "sel-b",
+            documentID: docBKey,
+            revision: docBContext.version.currentRevision,
+            quote: "Beta rollback checklist."
+        )
+        appDraftSession.draftStore.openComposer(for: docBKey, selection: selB, audience: .sharedComment)
+        appDraftSession.draftStore.updateComposerBody("Unsent shared draft in Library B", for: docBKey)
+
+        // Queue a pending transient confirmation on Library B to verify document-switch cleanup after reopen.
+        let transientTarget = ReviewAnnotationTarget(id: UUID(), kind: .privateNote)
+        appDraftSession.draftStore.requestDeleteConfirmation(target: transientTarget, documentID: docBKey)
+
+        // 2. Close and tear down the first main window (app stays running in menu bar).
+        firstWindow.contentView = nil
+        firstWindow.close()
+
+        // Switch document back to Library A while the window is closed (e.g. menu bar / agent flow).
+        store.openDocument(docA, recordHistory: false, userInitiated: true)
+        await flushDocumentWork(store)
+        await store.documentReview.waitForPendingTasks()
+
+        // 3. Reopen a brand-new MainContentView window sharing the app-lifetime draft session.
+        let (reopenedWindow, reopenedHostingView) = mountMainWindow()
+        defer {
+            reopenedWindow.contentView = nil
+            reopenedWindow.close()
+        }
+        await settleHostingView(reopenedHostingView)
+
+        // Library A drafts survived window close/reopen intact and remained private (never auto-shared).
+        let restoredBucketA = appDraftSession.draftStore.bucket(for: docAKey)
+        XCTAssertTrue(restoredBucketA.composer.isExpanded)
+        XCTAssertEqual(restoredBucketA.composer.audience, .privateNote)
+        XCTAssertEqual(restoredBucketA.composer.body, "Unsent private draft in Library A")
+        XCTAssertEqual(restoredBucketA.noteEdits[noteID]?.body, "Edited private note in Library A")
+        XCTAssertEqual(restoredBucketA.replies[threadID]?.body, "Unsent reply in Library A")
+
+        // Library B drafts stayed strictly isolated under Library B's key, and its transient delete confirmation cleared.
+        let restoredBucketB = appDraftSession.draftStore.bucket(for: docBKey)
+        XCTAssertTrue(restoredBucketB.composer.isExpanded)
+        XCTAssertEqual(restoredBucketB.composer.audience, .sharedComment)
+        XCTAssertEqual(restoredBucketB.composer.body, "Unsent shared draft in Library B")
+        XCTAssertNil(restoredBucketB.pendingDelete)
+        XCTAssertNil(restoredBucketB.noteEdits[noteID])
+        XCTAssertNil(restoredBucketB.replies[threadID])
+
+        // No review draft persistence files written to either library or app support.
+        XCTAssertEqual(
+            Set(try FileManager.default.contentsOfDirectory(atPath: libraryADir.path)),
+            Set(["plan.md"])
+        )
+        XCTAssertEqual(
+            Set(try FileManager.default.contentsOfDirectory(atPath: libraryBDir.path)),
+            Set(["plan.md"])
+        )
+        let enumerator = FileManager.default.enumerator(atPath: appSupportDir.path)
+        var draftFilesOnDisk: [String] = []
+        while let path = enumerator?.nextObject() as? String {
+            if path.localizedCaseInsensitiveContains("reviewdraft") {
+                draftFilesOnDisk.append(path)
+            }
+        }
+        XCTAssertTrue(draftFilesOnDisk.isEmpty)
     }
 }

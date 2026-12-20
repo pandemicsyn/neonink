@@ -473,16 +473,23 @@ final class M4ReplacedRootTests: XCTestCase {
         store.openDocument(otherDocID, recordHistory: false, userInitiated: false)
         await store.loadTask?.value
         XCTAssertEqual(store.loadedDocument?.id, otherDocID)
+        let scanner = LibrarySnapshotScanner()
+        let liveLib = try XCTUnwrap(store.library(for: lib.id))
+        let delayedB = try await scanner.scanSnapshot(for: liveLib).get()
+        XCTAssertEqual(delayedB.scannedRootIdentity, identityB.filesystemIdentity)
 
         try FileManager.default.moveItem(at: dirPath, to: backupB)
         try FileManager.default.createDirectory(at: dirPath, withIntermediateDirectories: true)
         _ = try writeUTF8(docCText, to: "third.md", in: dirPath)
         let identityC = try XCTUnwrap(LibraryRootIdentity.capture(at: dirPath))
 
-        let scanner = LibrarySnapshotScanner()
-        let liveLib = try XCTUnwrap(store.library(for: lib.id))
         let snapC = try await scanner.scanSnapshot(for: liveLib).get()
+        XCTAssertEqual(snapC.scannedRootIdentity, identityC.filesystemIdentity)
         await store.applySuccessfulSnapshot(snapC, reconciliation: nil, isInitialBaseline: false)
+        XCTAssertEqual(store.documentsByLibrary[lib.id]?.map(\.relativePath), ["third.md"])
+
+        // A watcher callback queued before the swap arrives after C has been applied.
+        await store.applySuccessfulSnapshot(delayedB, reconciliation: nil, isInitialBaseline: false)
 
         XCTAssertEqual(store.library(for: lib.id)?.rootIdentity, identityC)
         XCTAssertNil(store.loadedDocument, "Stale loaded document from DirB must be cleared on clean replacement snapshot.")
@@ -587,6 +594,443 @@ final class M4ReplacedRootTests: XCTestCase {
 
             let draft = await store.editorDraftStore.loadDraft(for: docID)
             XCTAssertEqual(draft?.editedText, "# Drafted Plan\n\nUnpublished local edit.\n")
+        }
+    }
+
+    // MARK: - 6. Missing/Unmounted Root Routes Offline Without Losing Sidebar or M4 Data
+
+    func testMissingRootRoutesOfflineWithoutLosingSidebarOrShowingMismatchWarningWhileUnverifiableStillBlocks() async throws {
+        let workspace = try makeTempDirectory(prefix: "M4MissingRootOffline")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let dirPath = workspace.appendingPathComponent("ExternalDriveNotes", isDirectory: true)
+        let unpluggedBackup = workspace.appendingPathComponent("ExternalDriveUnplugged", isDirectory: true)
+        let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
+        try FileManager.default.createDirectory(at: dirPath, withIntermediateDirectories: true)
+
+        let planText = "# External Drive Plan\n\nImportant notes on external volume.\n"
+        _ = try writeUTF8(planText, to: "plan.md", in: dirPath)
+
+        let (store, persistence, reviewStore) = try makeStore(appSupportDir: appSupport)
+        defer { store.shutdownMonitoring() }
+
+        let lib = try XCTUnwrap(store.addLibrary(url: dirPath))
+        let planDocID = DocumentID(libraryID: lib.id, relativePath: "plan.md")
+        await store.lastMonitoringTask?.value
+        let indexed = await waitUntil {
+            await reviewStore.documentState(for: planDocID) != nil
+                && store.documentsByLibrary[lib.id]?.contains(where: { $0.id == planDocID }) == true
+        }
+        XCTAssertTrue(indexed)
+
+        // Seed M4 data and open plan.md so sidebar cache, baseline, and active selection exist.
+        let anchor = try makeAnchor(quote: "Important notes", in: planText, revision: sha256(planText))
+        _ = try await store.privateNoteStore.createNote(documentID: planDocID, anchor: anchor, body: "External drive private note")
+        _ = try await store.sharedCommentStore.startThread(documentID: planDocID, anchor: anchor, body: "External drive shared note")
+        _ = try await store.editorDraftStore.save(
+            EditorDraft(
+                documentID: planDocID,
+                baseRawData: Data(planText.utf8),
+                editedText: "# External Drive Plan\n\nLocal draft.\n",
+                version: 1
+            )
+        )
+
+        store.openDocument(planDocID, recordHistory: false, userInitiated: false)
+        await store.loadTask?.value
+        XCTAssertEqual(store.currentDocumentID, planDocID)
+
+        let cachedDocsBeforeUnplug = try XCTUnwrap(store.documentsByLibrary[lib.id])
+        let cachedTreeBeforeUnplug = try XCTUnwrap(store.folderTreesByLibrary[lib.id])
+        let baselineBeforeUnplug = try XCTUnwrap(store.libraryBaselines[lib.id])
+
+        // Simulate unplugging the external drive by moving the folder away so dirPath does not exist.
+        try FileManager.default.moveItem(at: dirPath, to: unpluggedBackup)
+
+        let liveLib = try XCTUnwrap(store.library(for: lib.id))
+        XCTAssertEqual(
+            LibraryRootIdentity.evaluateReconnect(for: liveLib, candidateURL: dirPath).match,
+            .missing
+        )
+
+        // A failed restore must not switch selection or persist the requested path.
+        store.dismissBanner()
+        let otherDocID = DocumentID(libraryID: lib.id, relativePath: "other.md")
+        store.openDocument(otherDocID, recordHistory: false, userInitiated: false)
+        XCTAssertEqual(store.currentDocumentID, planDocID)
+        await store.loadTask?.value
+        XCTAssertEqual(store.library(for: lib.id)?.lastDocumentID, planDocID)
+        XCTAssertTrue(store.offlineLibraryIDs.contains(lib.id))
+        XCTAssertNil(store.statusBanner)
+        XCTAssertEqual(store.documentsByLibrary[lib.id], cachedDocsBeforeUnplug)
+        XCTAssertEqual(store.folderTreesByLibrary[lib.id], cachedTreeBeforeUnplug)
+        XCTAssertEqual(store.libraryBaselines[lib.id], baselineBeforeUnplug)
+        XCTAssertEqual(store.currentDocumentID, planDocID)
+        XCTAssertNil(store.loadedDocument)
+
+        // User-initiated openDocument shows an unavailable banner (not a different-directory mismatch).
+        store.openDocument(planDocID, recordHistory: false, userInitiated: true)
+        await store.loadTask?.value
+        XCTAssertEqual(store.statusBanner?.kind, .warning)
+        XCTAssertTrue(store.statusBanner?.message.contains("unavailable") == true)
+        XCTAssertFalse(store.statusBanner?.message.contains("different directory") == true)
+        XCTAssertFalse(store.statusBanner?.message.contains("original directory") == true)
+        XCTAssertEqual(store.documentsByLibrary[lib.id], cachedDocsBeforeUnplug)
+
+        // Attempting a non-off MCP grant while the drive is missing fails closed without wiping sidebar or claiming mismatch.
+        XCTAssertFalse(store.setMCPAccessLevel(.readOnly, for: lib.id))
+        XCTAssertEqual(store.statusBanner?.kind, .warning)
+        XCTAssertTrue(store.statusBanner?.message.contains("unavailable") == true)
+        XCTAssertFalse(store.statusBanner?.message.contains("different directory") == true)
+        XCTAssertFalse(store.statusBanner?.message.contains("original directory") == true)
+        XCTAssertEqual(store.documentsByLibrary[lib.id], cachedDocsBeforeUnplug)
+        XCTAssertEqual(store.folderTreesByLibrary[lib.id], cachedTreeBeforeUnplug)
+        XCTAssertEqual(store.libraryBaselines[lib.id], baselineBeforeUnplug)
+        XCTAssertEqual(store.currentDocumentID, planDocID)
+
+        let serverView = MCPAccessStore(stateURL: persistence.fileURL)
+        XCTAssertThrowsError(try serverView.authorize(libraryID: lib.id, write: false)) {
+            XCTAssertEqual($0 as? MCPAccessError, .accessDenied)
+        }
+
+        // Present-but-unverifiable cases (regular file or dangling leaf symlink at dirPath) stay `.unverifiable`.
+        try Data("not a directory".utf8).write(to: dirPath, options: .atomic)
+        XCTAssertEqual(
+            LibraryRootIdentity.evaluateReconnect(for: liveLib, candidateURL: dirPath).match,
+            .unverifiable
+        )
+        try FileManager.default.removeItem(at: dirPath)
+
+        try FileManager.default.createSymbolicLink(
+            atPath: dirPath.path,
+            withDestinationPath: workspace.appendingPathComponent("DoesNotExist").path
+        )
+        XCTAssertEqual(
+            LibraryRootIdentity.evaluateReconnect(for: liveLib, candidateURL: dirPath).match,
+            .unverifiable
+        )
+        try FileManager.default.removeItem(at: dirPath)
+
+        // Remounting the original drive recovers cleanly with all M4 data preserved.
+        try FileManager.default.moveItem(at: unpluggedBackup, to: dirPath)
+        let scanner = LibrarySnapshotScanner()
+        let remountedSnap = try await scanner.scanSnapshot(for: liveLib).get()
+        await store.applySuccessfulSnapshot(remountedSnap, reconciliation: .empty(libraryID: lib.id), isInitialBaseline: false)
+        XCTAssertFalse(store.offlineLibraryIDs.contains(lib.id))
+
+        let retainedNotes = try await store.privateNoteStore.notes(for: planDocID)
+        let retainedThreads = try await store.sharedCommentStore.threads(for: planDocID)
+        let retainedDraft = await store.editorDraftStore.loadDraft(for: planDocID)
+        XCTAssertEqual(retainedNotes.map(\.body), ["External drive private note"])
+        XCTAssertEqual(retainedThreads.first?.messages.first?.body, "External drive shared note")
+        XCTAssertEqual(retainedDraft?.editedText, "# External Drive Plan\n\nLocal draft.\n")
+    }
+
+    // MARK: - 7. Blocked Replaced Root Stops Monitoring & Suppresses Repeat Snapshots/Writes
+
+    func testBlockedReplacedRootStopsMonitoringAndSuppressesRepeatSnapshotsAndWrites() async throws {
+        let workspace = try makeTempDirectory(prefix: "M4BlockedRepeatSuppression")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let dirPath = workspace.appendingPathComponent("Repo", isDirectory: true)
+        let backupOriginal = workspace.appendingPathComponent("RepoOriginal", isDirectory: true)
+        let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
+        try FileManager.default.createDirectory(at: dirPath, withIntermediateDirectories: true)
+
+        let planAText = "# Original Repo\n\nPinned paragraph.\n"
+        _ = try writeUTF8(planAText, to: "plan.md", in: dirPath)
+
+        let (store, _, reviewStore) = try makeStore(appSupportDir: appSupport)
+        defer { store.shutdownMonitoring() }
+
+        let lib = try XCTUnwrap(store.addLibrary(url: dirPath))
+        let planDocID = DocumentID(libraryID: lib.id, relativePath: "plan.md")
+        await store.lastMonitoringTask?.value
+        let indexed = await waitUntil {
+            await reviewStore.documentState(for: planDocID) != nil
+        }
+        XCTAssertTrue(indexed)
+        let isMonitoringBeforeSwap = await store.changeMonitor.isMonitoring(libraryID: lib.id)
+        XCTAssertTrue(isMonitoringBeforeSwap)
+
+        let anchor = try makeAnchor(quote: "Pinned paragraph", in: planAText, revision: sha256(planAText))
+        _ = try await store.privateNoteStore.createNote(documentID: planDocID, anchor: anchor, body: "Protected note")
+
+        // Swap in-place with an unrelated directory.
+        try FileManager.default.moveItem(at: dirPath, to: backupOriginal)
+        try FileManager.default.createDirectory(at: dirPath, withIntermediateDirectories: true)
+        _ = try writeUTF8("# Replacement v1\n", to: "plan.md", in: dirPath)
+
+        let scanner = LibrarySnapshotScanner()
+        let snap1 = try await scanner.scanSnapshot(for: lib).get()
+        await store.applySuccessfulSnapshot(snap1, reconciliation: nil, isInitialBaseline: false)
+
+        XCTAssertTrue(store.offlineLibraryIDs.contains(lib.id))
+        XCTAssertEqual(store.statusBanner?.kind, .warning)
+        let isMonitoringAfterBlock = await store.changeMonitor.isMonitoring(libraryID: lib.id)
+        XCTAssertFalse(isMonitoringAfterBlock, "Monitoring must stop once a replaced root is blocked.")
+
+        // Record durable review store state file identity after the initial block.
+        store.dismissBanner()
+        let stateFileIdentityAfterFirstBlock = try XCTUnwrap(
+            LibraryFileSystem.fileIdentity(of: reviewStore.stateFileURL)
+        )
+
+        // Subsequent snapshots from the same blocked replacement must be suppressed (no store re-parse,
+        // no redundant durable markLibraryDisconnected write, no repeat banner).
+        _ = try writeUTF8("# Replacement v2\n", to: "plan.md", in: dirPath)
+        let liveLib = try XCTUnwrap(store.library(for: lib.id))
+        XCTAssertEqual(
+            store.evaluateM4RootGuard(for: liveLib, candidateURL: dirPath, context: .automaticSnapshot),
+            .alreadyBlocked
+        )
+
+        let snap2 = try await scanner.scanSnapshot(for: liveLib).get()
+        await store.applySuccessfulSnapshot(snap2, reconciliation: nil, isInitialBaseline: false)
+
+        XCTAssertNil(store.statusBanner, "Repeat snapshot for an already-blocked root must not re-show banner.")
+        XCTAssertEqual(
+            LibraryFileSystem.fileIdentity(of: reviewStore.stateFileURL),
+            stateFileIdentityAfterFirstBlock,
+            "Repeat snapshot for an already-blocked root must not rewrite ReviewInboxStore."
+        )
+        let stillStoppedAfterRepeat = await store.changeMonitor.isMonitoring(libraryID: lib.id)
+        XCTAssertFalse(stillStoppedAfterRepeat)
+
+        // Inbox refresh must not restart monitoring on a blocked library.
+        store.refreshReviewInbox()
+        await store.refreshReviewInboxTask?.value
+        let stillStoppedAfterInboxRefresh = await store.changeMonitor.isMonitoring(libraryID: lib.id)
+        XCTAssertFalse(stillStoppedAfterInboxRefresh)
+
+        // Explicit reconnect to the original folder resumes monitoring and keeps M4 data intact.
+        store.reconnectLibrary(id: lib.id, to: backupOriginal)
+        await store.lastMonitoringTask?.value
+        let resumedAfterReconnect = await store.changeMonitor.isMonitoring(libraryID: lib.id)
+        XCTAssertTrue(resumedAfterReconnect)
+        let notes = try await store.privateNoteStore.notes(for: planDocID)
+        XCTAssertEqual(notes.map(\.body), ["Protected note"])
+    }
+
+    // MARK: - 8. Clean Root Replacement Clears Old ReviewInboxStore & Monitor Baselines Across All Paths
+
+    func testCleanRootReplacementResetsReviewInboxStoreAndMonitorBaselinesAcrossAllPaths() async throws {
+        enum ObservationPath: CaseIterable {
+            case automaticSnapshot
+            case mcpGrant
+            case openDocument
+            case reconnectLibrary
+        }
+
+        for path in ObservationPath.allCases {
+            let workspace = try makeTempDirectory(prefix: "M4CleanReset-\(path)")
+            defer { try? FileManager.default.removeItem(at: workspace) }
+
+            let dirPath = workspace.appendingPathComponent("CleanWorkspace", isDirectory: true)
+            let backupA = workspace.appendingPathComponent("CleanWorkspaceBackupA", isDirectory: true)
+            let separateB = workspace.appendingPathComponent("CleanWorkspaceSeparateB", isDirectory: true)
+            let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
+            try FileManager.default.createDirectory(at: dirPath, withIntermediateDirectories: true)
+
+            let planAText = "# Old Directory Plan\n\nOld retained content that must not leak.\n"
+            let oldOnlyText = "# Old Only\n\nExists only in DirA.\n"
+            let planBText = "# Replacement Directory Plan\n\nFresh unrelated content.\n"
+            let newOnlyText = "# New Only\n\nExists only in DirB.\n"
+            _ = try writeUTF8(planAText, to: "plan.md", in: dirPath)
+            _ = try writeUTF8(oldOnlyText, to: "old-only.md", in: dirPath)
+
+            let (store, _, reviewStore) = try makeStore(appSupportDir: appSupport)
+            defer { store.shutdownMonitoring() }
+
+            let lib = try XCTUnwrap(store.addLibrary(url: dirPath))
+            let planDocID = DocumentID(libraryID: lib.id, relativePath: "plan.md")
+            let oldOnlyDocID = DocumentID(libraryID: lib.id, relativePath: "old-only.md")
+            let newOnlyDocID = DocumentID(libraryID: lib.id, relativePath: "new-only.md")
+            await store.lastMonitoringTask?.value
+            let indexed = await waitUntil {
+                guard await reviewStore.documentState(for: planDocID) != nil else { return false }
+                return await reviewStore.documentState(for: oldOnlyDocID) != nil
+            }
+            XCTAssertTrue(indexed, "Path \(path): initial baseline should index DirA.")
+
+            // Populate ReviewInboxStore (retained last-read source + Inbox submission) with NO M4 data.
+            let planARev = sha256(planAText)
+            _ = try await reviewStore.markRead(
+                documentID: planDocID,
+                expectedRevision: planARev,
+                sourceText: planAText
+            )
+            _ = try await reviewStore.applyReviewRequest(
+                documentID: planDocID,
+                expectedRevision: planARev
+            )
+            await store.refreshReviewInboxFromStore()
+            let retainedBefore = await reviewStore.retainedLastReadSource(for: planDocID)
+            XCTAssertEqual(retainedBefore?.text, planAText)
+            XCTAssertEqual(store.reviewInboxEntries.map(\.documentID), [planDocID])
+
+            let scanner = LibrarySnapshotScanner()
+            let snapA = try await scanner.scanSnapshot(for: lib).get()
+
+            // Prepare unrelated DirB with overlapping `plan.md` and distinct `new-only.md`.
+            let targetDirB: URL
+            if path == .reconnectLibrary {
+                try FileManager.default.createDirectory(at: separateB, withIntermediateDirectories: true)
+                _ = try writeUTF8(planBText, to: "plan.md", in: separateB)
+                _ = try writeUTF8(newOnlyText, to: "new-only.md", in: separateB)
+                targetDirB = separateB
+            } else {
+                try FileManager.default.moveItem(at: dirPath, to: backupA)
+                try FileManager.default.createDirectory(at: dirPath, withIntermediateDirectories: true)
+                _ = try writeUTF8(planBText, to: "plan.md", in: dirPath)
+                _ = try writeUTF8(newOnlyText, to: "new-only.md", in: dirPath)
+                targetDirB = dirPath
+            }
+
+            let expectedIdentityB = try XCTUnwrap(LibraryRootIdentity.capture(at: targetDirB))
+
+            switch path {
+            case .automaticSnapshot:
+                let snapB = try await scanner.scanSnapshot(for: lib).get()
+                let recAB = LibraryReconciler.reconcile(previous: snapA, current: snapB)
+                await store.applySuccessfulSnapshot(snapB, reconciliation: recAB, isInitialBaseline: false)
+
+            case .mcpGrant:
+                XCTAssertTrue(store.setMCPAccessLevel(.readOnly, for: lib.id))
+                await store.cleanReplacementResetTasks[lib.id]?.value
+
+            case .openDocument:
+                store.openDocument(planDocID, recordHistory: false, userInitiated: true)
+                await store.loadTask?.value
+                await store.cleanReplacementResetTasks[lib.id]?.value
+
+            case .reconnectLibrary:
+                store.reconnectLibrary(id: lib.id, to: separateB)
+                await store.lastMonitoringTask?.value
+            }
+
+            let expectedPlanBRev = sha256(planBText)
+            let rebaselined = await waitUntil {
+                let state = await reviewStore.documentState(for: planDocID)
+                guard state?.currentRevision == expectedPlanBRev else { return false }
+                return await reviewStore.documentState(for: newOnlyDocID) != nil
+            }
+            XCTAssertTrue(rebaselined, "Path \(path): replacement folder should establish a fresh baseline.")
+
+            XCTAssertEqual(store.library(for: lib.id)?.rootIdentity, expectedIdentityB)
+            XCTAssertTrue(store.reviewInboxEntries.isEmpty, "Path \(path): old Inbox entries must be cleared.")
+
+            let oldOnlyState = await reviewStore.documentState(for: oldOnlyDocID)
+            XCTAssertNil(oldOnlyState, "Path \(path): old directory files must not linger as deleted tombstones.")
+
+            let retainedAfter = await reviewStore.retainedLastReadSource(for: planDocID)
+            XCTAssertNil(retainedAfter, "Path \(path): old retained last-read source must not leak into DirB.")
+
+            let rawPlanBState = await reviewStore.documentState(for: planDocID)
+            let planBState = try XCTUnwrap(rawPlanBState)
+            XCTAssertEqual(planBState.origin, .baseline, "Path \(path): DirB plan.md must start as fresh baseline.")
+            XCTAssertEqual(planBState.status, .baseline)
+            XCTAssertEqual(planBState.revisionGeneration, 0)
+            XCTAssertNil(planBState.lastReadRevision)
+            XCTAssertNil(planBState.lastReviewRequestedRevision)
+            XCTAssertFalse(planBState.isPendingInInbox)
+            XCTAssertFalse(planBState.hasChangesSinceLastRead)
+        }
+    }
+
+    func testInterruptedReplacementRetriesFailedQueueResetBeforeIdenticalFileCanBeReviewed() async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let support = workspace.appendingPathComponent("Support")
+        let original = workspace.appendingPathComponent("Original", isDirectory: true)
+        let replacement = workspace.appendingPathComponent("Replacement", isDirectory: true)
+        let text = "# Identical\n"
+        try writeUTF8(text, to: "plan.md", in: original)
+        try writeUTF8(text, to: "plan.md", in: replacement)
+        let library = LibraryRecord(displayName: "Plans", rootPath: original.path,
+                                    rootIdentity: try XCTUnwrap(LibraryRootIdentity.capture(at: original)))
+        let id = DocumentID(libraryID: library.id, relativePath: "plan.md")
+        let revision = sha256(text)
+        let scanner = LibrarySnapshotScanner()
+        let (store, persistence, inbox) = try makeStore(appSupportDir: support, libraries: [library])
+        let initial = try await scanner.scanSnapshot(for: library).get()
+        await store.applySuccessfulSnapshot(initial, reconciliation: nil, isInitialBaseline: true)
+        _ = try await inbox.markRead(documentID: id, expectedRevision: revision, sourceText: text)
+        _ = try await inbox.applyReviewRequest(documentID: id, expectedRevision: revision)
+        let queue = MCPReviewQueue(stateURL: persistence.fileURL)
+        XCTAssertTrue(try queue.submit(library: library, path: id.relativePath, revision: revision))
+
+        // No suspension between reconnect and shutdown. The reset task cannot have run yet.
+        store.reconnectLibrary(id: library.id, to: replacement)
+        store.shutdownMonitoring()
+        XCTAssertEqual(persistence.load().libraries.first?.pendingReviewReset, .queueAndInbox)
+        try FileManager.default.removeItem(at: queue.lockFileURL)
+        try FileManager.default.createDirectory(at: queue.lockFileURL, withIntermediateDirectories: false)
+        let failed = try makeStore(appSupportDir: support).store
+        await failed.cleanReplacementResetTasks[library.id]?.value
+        XCTAssertTrue(failed.offlineLibraryIDs.contains(library.id))
+        XCTAssertFalse(failed.setMCPAccessLevel(.readWrite, for: library.id))
+        try FileManager.default.removeItem(at: queue.lockFileURL)
+        await failed.drainMCPReviewQueue()
+        await failed.refreshReviewInboxFromStore()
+        XCTAssertTrue(failed.reviewInboxEntries.isEmpty)
+        XCTAssertEqual(try queue.pendingRequests().count, 1)
+        XCTAssertEqual(persistence.load().libraries.first?.pendingReviewReset, .queueAndInbox)
+        failed.shutdownMonitoring()
+
+        let (reopened, _, recoveredInbox) = try makeStore(appSupportDir: support)
+        defer { reopened.shutdownMonitoring() }
+        await reopened.cleanReplacementResetTasks[library.id]?.value
+        let current = try XCTUnwrap(reopened.library(for: library.id))
+        let snapshot = try await scanner.scanSnapshot(for: current).get()
+        await reopened.applySuccessfulSnapshot(snapshot, reconciliation: nil, isInitialBaseline: true)
+        await reopened.drainMCPReviewQueue()
+        XCTAssertNil(persistence.load().libraries.first?.pendingReviewReset)
+        XCTAssertTrue(try queue.pendingRequests().isEmpty)
+        let state = await recoveredInbox.documentState(for: id)
+        XCTAssertEqual(state?.status, .baseline)
+        XCTAssertNil(state?.lastReadRevision)
+        XCTAssertTrue(reopened.reviewInboxEntries.isEmpty)
+    }
+
+    func testDeletionWhileClosedHidesSharedCommentsWithEitherBaselineMissing() async throws {
+        for missingMonitor in [true, false] {
+            let workspace = try makeTempDirectory()
+            defer { try? FileManager.default.removeItem(at: workspace) }
+            let support = workspace.appendingPathComponent("Support")
+            let root = workspace.appendingPathComponent("Plans", isDirectory: true)
+            let text = "# Rollback\n"
+            let file = try writeUTF8(text, to: "plan.md", in: root)
+            let library = LibraryRecord(displayName: "Plans", rootPath: root.path,
+                                        rootIdentity: try XCTUnwrap(LibraryRootIdentity.capture(at: root)))
+            let id = DocumentID(libraryID: library.id, relativePath: "plan.md")
+            let scanner = LibrarySnapshotScanner()
+            let before = try await scanner.scanSnapshot(for: library).get()
+            let (store, _, inbox) = try makeStore(appSupportDir: support, libraries: [library])
+            await store.applySuccessfulSnapshot(before, reconciliation: nil, isInitialBaseline: true)
+            let anchor = try makeAnchor(quote: "Rollback", in: text, revision: sha256(text))
+            _ = try await store.sharedCommentStore.startThread(documentID: id, anchor: anchor, body: "Old feedback")
+            store.saveImmediately()
+            store.shutdownMonitoring()
+            if !missingMonitor { try await inbox.removeLibrary(library.id) }
+            try FileManager.default.removeItem(at: file)
+
+            let reopened = try makeStore(appSupportDir: support, libraries: [library],
+                                         baselines: missingMonitor ? [:] : [library.id: before.baseline]).store
+            defer { reopened.shutdownMonitoring() }
+            let absent = try await scanner.scanSnapshot(for: library).get()
+            await reopened.applySuccessfulSnapshot(absent,
+                                                   reconciliation: missingMonitor ? nil : LibraryReconciler.reconcile(previous: before, current: absent),
+                                                   isInitialBaseline: missingMonitor)
+            let hidden = try await reopened.sharedCommentStore.threads(for: id)
+            XCTAssertTrue(hidden.isEmpty)
+            try writeUTF8(text, to: "plan.md", in: root)
+            let returned = try await scanner.scanSnapshot(for: library).get()
+            await reopened.applySuccessfulSnapshot(returned,
+                                                   reconciliation: LibraryReconciler.reconcile(previous: absent, current: returned),
+                                                   isInitialBaseline: false)
+            let visible = try await reopened.sharedCommentStore.threads(for: id)
+            XCTAssertTrue(visible.isEmpty)
         }
     }
 }

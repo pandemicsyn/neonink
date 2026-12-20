@@ -444,6 +444,11 @@ final class DocumentReviewControllerRegressionTests: XCTestCase {
         XCTAssertEqual(adapter.captureVisibleTextCalls, 1)
         XCTAssertEqual(adapter.appliedHighlightsHistory.last?.count, 1)
 
+        await controller.refresh()
+        let verifyCountAfterRefresh = await diskCounter.count
+        XCTAssertEqual(verifyCountAfterRefresh, verifyCountAfterCreate)
+        XCTAssertEqual(adapter.captureVisibleTextCalls, 1)
+
         // Deleting the last annotation clears existing highlights once, then subsequent refreshes skip HTML IPC.
         let threadsBeforeDelete = try await store.sharedCommentStore.threads(for: docID)
         let threadID = try XCTUnwrap(threadsBeforeDelete.first?.id)

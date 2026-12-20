@@ -20,23 +20,35 @@ final class ReaderWorkspaceQuitCoordinator {
         case completedTermination
     }
 
+    private struct ActiveFlush {
+        let id: UInt64
+        let task: Task<Bool, Never>
+        let isWindowCloseOrigin: Bool
+        var adoptedByQuit: Bool
+    }
+
     private(set) var phase: Phase = .idle
     private(set) var hasInFlightWindowCloseFlush: Bool = false
     private(set) var lastWindowCloseFlushFailed: Bool = false
 
+    private var activeFlushIDSequence: UInt64 = 0
+    private var activeFlush: ActiveFlush?
     private var flushAttemptToken: UInt64 = 0
-    private var flushTask: Task<Void, Never>?
+    private var flushAttemptTask: Task<Void, Never>?
     private var flushTimeoutTask: Task<Void, Never>?
-    private var windowCloseFlushTask: Task<Void, Never>?
+
+    var hasInFlightDraftFlush: Bool {
+        activeFlush != nil
+    }
 
     var hasPendingOrFailedWindowCloseFlush: Bool {
         hasInFlightWindowCloseFlush || lastWindowCloseFlushFailed
     }
 
     isolated deinit {
-        flushTask?.cancel()
+        activeFlush?.task.cancel()
+        flushAttemptTask?.cancel()
         flushTimeoutTask?.cancel()
-        windowCloseFlushTask?.cancel()
     }
 
     /// Triggers a best-effort draft flush when the last window closes while the app stays alive
@@ -45,24 +57,28 @@ final class ReaderWorkspaceQuitCoordinator {
         flush: @escaping @MainActor () async -> Bool,
         onFailure: @escaping @MainActor () -> Void
     ) {
-        guard phase == .idle, !hasInFlightWindowCloseFlush else {
+        guard phase == .idle, activeFlush == nil else {
             return
         }
         hasInFlightWindowCloseFlush = true
         lastWindowCloseFlushFailed = false
 
-        windowCloseFlushTask = Task { @MainActor [weak self] in
+        let flushID = nextFlushID()
+        let task = Task<Bool, Never> { @MainActor [weak self] in
             let succeeded = await flush()
-            guard let self else { return }
-            self.hasInFlightWindowCloseFlush = false
-            self.windowCloseFlushTask = nil
-            if !succeeded {
-                self.lastWindowCloseFlushFailed = true
-                if self.phase == .idle {
-                    onFailure()
-                }
-            }
+            self?.finishActiveFlush(
+                id: flushID,
+                succeeded: succeeded,
+                onWindowCloseFailure: onFailure
+            )
+            return succeeded
         }
+        activeFlush = ActiveFlush(
+            id: flushID,
+            task: task,
+            isWindowCloseOrigin: true,
+            adoptedByQuit: false
+        )
     }
 
     /// Handles `NSApplicationDelegate.applicationShouldTerminate(_:)` with draft-flush protection
@@ -91,7 +107,7 @@ final class ReaderWorkspaceQuitCoordinator {
             return sceneCoordinator.hasRepliedToTermination ? .terminateNow : .terminateLater
         }
 
-        let requiresFlush = needsDraftFlush || hasPendingOrFailedWindowCloseFlush
+        let requiresFlush = needsDraftFlush || hasPendingOrFailedWindowCloseFlush || activeFlush != nil
         guard requiresFlush else {
             return beginShutdownPhase(
                 sceneCoordinator: sceneCoordinator,
@@ -107,8 +123,34 @@ final class ReaderWorkspaceQuitCoordinator {
         flushAttemptToken &+= 1
         let token = flushAttemptToken
 
-        flushTask = Task { @MainActor [weak self] in
-            let succeeded = await flushDraft()
+        let sharedFlushTask: Task<Bool, Never>
+        if var existing = activeFlush {
+            existing.adoptedByQuit = true
+            activeFlush = existing
+            sharedFlushTask = existing.task
+        } else {
+            let flushID = nextFlushID()
+            let task = Task<Bool, Never> { @MainActor [weak self] in
+                let succeeded = await flushDraft()
+                self?.finishActiveFlush(
+                    id: flushID,
+                    succeeded: succeeded,
+                    onWindowCloseFailure: nil
+                )
+                return succeeded
+            }
+            activeFlush = ActiveFlush(
+                id: flushID,
+                task: task,
+                isWindowCloseOrigin: false,
+                adoptedByQuit: true
+            )
+            sharedFlushTask = task
+        }
+
+        flushAttemptTask = Task { @MainActor [weak self] in
+            let succeeded = await sharedFlushTask.value
+            guard !Task.isCancelled else { return }
             self?.completeDraftFlushAttempt(
                 token: token,
                 succeeded: succeeded,
@@ -123,6 +165,7 @@ final class ReaderWorkspaceQuitCoordinator {
 
         flushTimeoutTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: draftFlushTimeout)
+            guard !Task.isCancelled else { return }
             self?.completeDraftFlushAttempt(
                 token: token,
                 succeeded: false,
@@ -136,6 +179,31 @@ final class ReaderWorkspaceQuitCoordinator {
         }
 
         return .terminateLater
+    }
+
+    private func nextFlushID() -> UInt64 {
+        activeFlushIDSequence &+= 1
+        return activeFlushIDSequence
+    }
+
+    private func finishActiveFlush(
+        id: UInt64,
+        succeeded: Bool,
+        onWindowCloseFailure: (@MainActor () -> Void)?
+    ) {
+        guard let current = activeFlush, current.id == id else {
+            return
+        }
+        activeFlush = nil
+        if current.isWindowCloseOrigin {
+            hasInFlightWindowCloseFlush = false
+            if !succeeded, !current.adoptedByQuit {
+                lastWindowCloseFlushFailed = true
+                if phase == .idle {
+                    onWindowCloseFailure?()
+                }
+            }
+        }
     }
 
     private func completeDraftFlushAttempt(
@@ -152,9 +220,9 @@ final class ReaderWorkspaceQuitCoordinator {
             return
         }
         flushAttemptToken &+= 1
-        flushTask?.cancel()
+        flushAttemptTask?.cancel()
         flushTimeoutTask?.cancel()
-        flushTask = nil
+        flushAttemptTask = nil
         flushTimeoutTask = nil
 
         if !succeeded {

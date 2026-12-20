@@ -882,4 +882,36 @@ final class M4ReconnectTests: XCTestCase {
             LibraryFileSystem.canonicalDirectoryURL(for: dirAMoved).path
         )
     }
+
+    // MARK: - 9. Deferred Legacy Root Identity Capture on Launch
+
+    func testLegacyRootIdentityCaptureDeferredFromInitToRestoreOnLaunch() async throws {
+        let workspace = try makeTempDirectory(prefix: "M4DeferredLegacyIdentity")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
+        let dir = workspace.appendingPathComponent("LegacyDir", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        _ = try writeUTF8("# Legacy\n\nBody.\n", to: "doc.md", in: dir)
+
+        let canonicalDir = LibraryFileSystem.canonicalDirectoryURL(for: dir)
+        let expectedIdentity = try XCTUnwrap(LibraryRootIdentity.capture(at: canonicalDir))
+        let legacyLib = LibraryRecord(
+            displayName: "LegacyLib",
+            rootPath: canonicalDir.path,
+            bookmarkData: nil,
+            rootIdentity: nil
+        )
+
+        let (store, _, _) = try makeStore(appSupportDir: appSupport, libraries: [legacyLib])
+        defer { store.shutdownMonitoring() }
+
+        // AppStore.init must not synchronously stat/resolve legacy library roots on the main thread.
+        XCTAssertNil(store.library(for: legacyLib.id)?.rootIdentity)
+
+        // restoreOnLaunch captures missing legacy identities off-main before monitoring settles.
+        store.restoreOnLaunch()
+        await store.restoreOnLaunchTask?.value
+        XCTAssertEqual(store.library(for: legacyLib.id)?.rootIdentity, expectedIdentity)
+    }
 }

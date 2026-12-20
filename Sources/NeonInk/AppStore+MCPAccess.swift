@@ -48,6 +48,10 @@ public extension AppStore {
         var didMutateLibraryState = false
 
         if level != .off {
+            guard targetLibrary.pendingReviewReset == nil else {
+                showBanner("Agent access is unavailable until review history has been reset.", kind: .warning)
+                return false
+            }
             switch evaluateM4RootGuard(
                 for: targetLibrary,
                 candidateURL: targetLibrary.rootURL,
@@ -56,19 +60,32 @@ public extension AppStore {
             case .allowed(let candidateIdentity, let replacedRoot):
                 didReplaceRoot = replacedRoot
                 if replacedRoot {
-                    if let candidateIdentity {
-                        libraries[targetIndex].rootIdentity = candidateIdentity
-                    }
+                    libraries[targetIndex].rootIdentity = candidateIdentity
+                    libraries[targetIndex].pendingReviewReset = .queueAndInbox
                     libraries[targetIndex].lastDocumentPath = nil
                     libraries[targetIndex].readingPositions = [:]
                     libraryBaselines[libraryID] = nil
                     didMutateLibraryState = true
-                } else if libraries[targetIndex].rootIdentity == nil, let candidateIdentity {
+                } else if libraries[targetIndex].rootIdentity == nil {
                     libraries[targetIndex].rootIdentity = candidateIdentity
                     didMutateLibraryState = true
                 }
-            case .blocked(let message):
-                blockLibraryForMismatchedRootSynchronously(libraryID: libraryID, message: message)
+            case .missing(let message):
+                markLibraryOfflineForMissingRootSynchronously(libraryID: libraryID, message: message)
+                return false
+            case .alreadyBlocked:
+                if let message = blockedMismatchedRootByLibrary[libraryID]?.message {
+                    showBanner(message, kind: .warning)
+                }
+                scheduleStopMonitoringBlockedLibrary(for: libraryID)
+                return false
+            case .blocked(let fingerprint, let message):
+                blockLibraryForMismatchedRootSynchronously(
+                    libraryID: libraryID,
+                    fingerprint: fingerprint,
+                    message: message,
+                    stopMonitoring: true
+                )
                 return false
             }
 
@@ -76,6 +93,7 @@ public extension AppStore {
                 try persistCurrentState()
             } catch {
                 if didMutateLibraryState, let idx = libraries.firstIndex(where: { $0.id == libraryID }) {
+                    libraries[idx].pendingReviewReset = targetLibrary.pendingReviewReset
                     libraries[idx].rootIdentity = previousRootIdentity
                     libraries[idx].lastDocumentPath = previousLastDocumentPath
                     libraries[idx].readingPositions = previousReadingPositions
@@ -93,13 +111,23 @@ public extension AppStore {
         let liveTargetLibrary = libraries.first(where: { $0.id == libraryID }) ?? targetLibrary
 
         do {
+            // Finish purging the old queue before the new grant can accept submissions.
+            if didReplaceRoot {
+                try Self.resetReplacementQueue(mcpReviewQueue, for: libraryID)
+                // Requests accepted under the new grant must survive an interrupted Inbox reset.
+                libraries[targetIndex].pendingReviewReset = .inboxOnly
+                try persistCurrentState()
+            }
             try mcpAccessStore.setAccessLevel(
                 level,
                 for: libraryID,
                 matching: level == .off ? nil : liveTargetLibrary
             )
+            if level != .off {
+                clearBlockedMismatchedRootState(for: libraryID)
+            }
             if didReplaceRoot {
-                clearStaleStateAfterCleanRootReplacement(for: libraryID)
+                clearStaleStateAfterCleanRootReplacement(for: libraryID, restartMonitor: true, queueAlreadyReset: true)
                 try? persistCurrentState()
             }
             refreshMCPAccessState()
@@ -114,6 +142,7 @@ public extension AppStore {
             return true
         } catch {
             if didMutateLibraryState, let idx = libraries.firstIndex(where: { $0.id == libraryID }) {
+                libraries[idx].pendingReviewReset = targetLibrary.pendingReviewReset
                 libraries[idx].rootIdentity = previousRootIdentity
                 libraries[idx].lastDocumentPath = previousLastDocumentPath
                 libraries[idx].readingPositions = previousReadingPositions

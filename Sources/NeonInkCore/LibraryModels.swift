@@ -128,6 +128,11 @@ public struct ReadingAnchor: Codable, Equatable, Hashable, Sendable {
 }
 
 public struct LibraryRecord: Codable, Identifiable, Equatable, Hashable, Sendable {
+    public enum PendingReviewReset: String, Codable, Sendable {
+        case queueAndInbox
+        case inboxOnly
+    }
+
     public static let defaultExclusions: [String] = [
         ".git", ".hg", ".svn",
         "node_modules", "vendor",
@@ -139,6 +144,8 @@ public struct LibraryRecord: Codable, Identifiable, Equatable, Hashable, Sendabl
     public var displayName: String
     public var rootPath: String
     public var bookmarkData: Data?
+    /// Saved atomically with a replacement identity. Older registrations have no pending reset.
+    public var pendingReviewReset: PendingReviewReset?
     public var rootIdentity: LibraryRootIdentity?
     public var exclusions: [String]
     public var lastDocumentPath: String?

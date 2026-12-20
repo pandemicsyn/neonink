@@ -51,6 +51,26 @@ final class ReviewInspectorTests: XCTestCase {
 
     // MARK: - Composer: Private by Default & Explicit Sharing
 
+    func testSelectionChangeRequiresExplicitRetargeting() {
+        let doc = makeDocument()
+        let original = makeSelection()
+        let other = makeSelection(id: "other", quote: "Another paragraph")
+        let state = ReviewInspectorState(document: doc, currentSelection: other)
+        var store = ReviewInspectorDraftStore()
+        store.openComposer(for: doc.documentID, selection: original)
+        store.updateComposerBody("Private question", for: doc.documentID)
+        store.openComposer(for: doc.documentID, selection: other, audience: .sharedComment)
+        XCTAssertNil(store.prepareCreateAnnotationAction(state: state))
+        XCTAssertEqual(store.bucket(for: doc.documentID).composer.capturedSelection, original)
+        store.useCurrentSelection(state: state)
+        guard case .createAnnotation(let request) = store.prepareCreateAnnotationAction(state: state) else {
+            return XCTFail("Expected retargeted note")
+        }
+        XCTAssertEqual(request.selectionID, other.selectionID)
+        XCTAssertEqual(request.audience, .privateNote)
+        XCTAssertEqual(request.body, "Private question")
+    }
+
     func testComposerDefaultsToPrivateAndAllowsHighlightOnly() {
         let doc = makeDocument()
         let selection = makeSelection()
@@ -515,6 +535,7 @@ final class ReviewInspectorTests: XCTestCase {
             store.prepareMarkReadAction(state: state, operationID: readOp),
             .markRevisionRead(operationID: readOp, documentID: doc.documentID, revision: Self.rev2)
         )
+        XCTAssertEqual(store.bucket(for: doc.documentID).pendingVersionAction, .markRead)
         let reviewedOp = UUID()
         XCTAssertEqual(
             store.prepareMarkInboxReviewedAction(state: state, operationID: reviewedOp),
@@ -527,6 +548,8 @@ final class ReviewInspectorTests: XCTestCase {
             store.prepareApproveCurrentRevisionAction(state: state, operationID: approveOp),
             .approveCurrentRevision(operationID: approveOp, documentID: doc.documentID, revision: Self.rev2)
         )
+
+        XCTAssertEqual(store.bucket(for: doc.documentID).pendingVersionAction, .approve)
 
         // Stale revision or already approved revision disallows fresh approval.
         let staleDoc = makeDocument(
@@ -563,6 +586,94 @@ final class ReviewInspectorTests: XCTestCase {
                 pendingVersionOperationID: nil
             )
         )
+    }
+
+    func testVersionHeaderPrepareActionsPreservePredicatesInFlightLockAndAvailability() {
+        var store = ReviewInspectorDraftStore()
+        let selectedOption = ReviewBaselineOption(
+            id: "comment-baseline",
+            title: "Commented",
+            revision: Self.rev1,
+            isSelected: true
+        )
+        let selectableOption = ReviewBaselineOption(
+            id: "last-read",
+            title: "Last Read",
+            revision: Self.rev1,
+            isSelected: false
+        )
+
+        let approvedVersion = ReviewVersionSummary(
+            currentRevision: Self.rev2,
+            baselineOptions: [selectedOption, selectableOption],
+            canAdvanceBaselineToCurrent: true,
+            approval: .approved(revision: Self.rev2, approvedAtLabel: "Just now", canRevoke: true),
+            canApproveCurrentRevision: false,
+            readingStatus: .read,
+            inboxReviewStatus: .reviewed,
+            canMarkRead: false,
+            canMarkInboxReviewed: false,
+            canReopenInboxReview: true
+        )
+        let approvedDoc = makeDocument(version: approvedVersion)
+        let approvedState = ReviewInspectorState(document: approvedDoc)
+
+        // Revoke, select non-selected baseline, advance baseline, and reopen inbox review all succeed.
+        let revokeOp = UUID()
+        XCTAssertEqual(
+            store.prepareRevokeApprovalAction(state: approvedState, operationID: revokeOp),
+            .revokeApproval(operationID: revokeOp, documentID: approvedDoc.documentID, revision: Self.rev2)
+        )
+        XCTAssertEqual(store.bucket(for: approvedDoc.documentID).pendingVersionOperationID, revokeOp)
+        XCTAssertEqual(store.bucket(for: approvedDoc.documentID).pendingVersionAction, .revoke)
+
+        // While that version operation is in flight, every version action is blocked.
+        let inFlightState = ReviewInspectorState(
+            document: approvedDoc,
+            operations: ReviewInspectorOperationState(inFlightOperationIDs: [revokeOp])
+        )
+        XCTAssertNil(store.prepareRevokeApprovalAction(state: inFlightState))
+        XCTAssertNil(store.prepareSelectBaselineAction(option: selectableOption, state: inFlightState))
+        XCTAssertNil(store.prepareAdvanceBaselineAction(state: inFlightState))
+        XCTAssertNil(store.prepareReopenInboxReviewAction(state: inFlightState))
+
+        // Reconciling completion unlocks version actions again.
+        store.reconcile(
+            with: ReviewInspectorState(
+                document: approvedDoc,
+                operations: ReviewInspectorOperationState(completedOperationIDs: [revokeOp])
+            )
+        )
+        XCTAssertNil(store.bucket(for: approvedDoc.documentID).pendingVersionOperationID)
+
+        // Already-selected baseline option stays disallowed; unselected option emits .selectBaseline.
+        XCTAssertNil(store.prepareSelectBaselineAction(option: selectedOption, state: approvedState))
+        let selectOp = UUID()
+        XCTAssertEqual(
+            store.prepareSelectBaselineAction(option: selectableOption, state: approvedState, operationID: selectOp),
+            .selectBaseline(operationID: selectOp, documentID: approvedDoc.documentID, baselineID: selectableOption.id)
+        )
+
+        let advanceOp = UUID()
+        XCTAssertEqual(
+            store.prepareAdvanceBaselineAction(state: approvedState, operationID: advanceOp),
+            .advanceBaselineToCurrent(operationID: advanceOp, documentID: approvedDoc.documentID, revision: Self.rev2)
+        )
+
+        let reopenOp = UUID()
+        XCTAssertEqual(
+            store.prepareReopenInboxReviewAction(state: approvedState, operationID: reopenOp),
+            .reopenInboxReview(operationID: reopenOp, documentID: approvedDoc.documentID, revision: Self.rev2)
+        )
+
+        // Unavailable document blocks every version action.
+        let unavailableState = ReviewInspectorState(
+            document: makeDocument(availability: .unavailable(reason: "The file was deleted."), version: approvedVersion)
+        )
+        XCTAssertNil(store.prepareRevokeApprovalAction(state: unavailableState))
+        XCTAssertNil(store.prepareSelectBaselineAction(option: selectableOption, state: unavailableState))
+        XCTAssertNil(store.prepareAdvanceBaselineAction(state: unavailableState))
+        XCTAssertNil(store.prepareReopenInboxReviewAction(state: unavailableState))
     }
 
     // MARK: - Partitioning, Filtering, Quote Bounding & Hosted Layout
@@ -631,6 +742,29 @@ final class ReviewInspectorTests: XCTestCase {
             ReviewInspectorPresentation.boundedQuote("One two three four five", maxCharacters: 12),
             "One two thr…"
         )
+        // Exact-length string with trailing whitespace must not truncate.
+        XCTAssertEqual(
+            ReviewInspectorPresentation.boundedQuote("One two three   \r\n", maxCharacters: 13),
+            "One two three"
+        )
+        // Truncation landing on a space trims trailing space before ellipsis.
+        XCTAssertEqual(
+            ReviewInspectorPresentation.boundedQuote("1234567890 abc", maxCharacters: 12),
+            "1234567890…"
+        )
+        // Large input with leading whitespace still produces exact truncated output without full split.
+        let huge = String(repeating: " \n\t", count: 500) + String(repeating: "word ", count: 2000)
+        XCTAssertEqual(
+            ReviewInspectorPresentation.boundedQuote(huge, maxCharacters: 20),
+            "word word word word…"
+        )
+        // Grapheme-safe truncation on multi-scalar Unicode characters.
+        XCTAssertEqual(
+            ReviewInspectorPresentation.boundedQuote("🔥🚀✨🎉👍", maxCharacters: 4),
+            "🔥🚀✨…"
+        )
+        // Empty / whitespace-only returns empty string.
+        XCTAssertEqual(ReviewInspectorPresentation.boundedQuote("  \r\n\t "), "")
     }
 
     func testReviewInspectorViewHostsHTMLReportWithBoundedRailLayout() {
@@ -639,7 +773,7 @@ final class ReviewInspectorTests: XCTestCase {
             document: makeDocument(format: .html),
             currentSelection: makeSelection()
         )
-        let host = NSHostingView(rootView: ReviewInspectorView(colors: colors, state: state) { _ in })
+        let host = NSHostingView(rootView: ReviewInspectorView(colors: colors, state: state, draftSession: ReviewInspectorDraftSession()) { _ in })
         XCTAssertTrue(host.sizingOptions.contains(.minSize))
         host.frame = NSRect(x: 0, y: 0, width: 320, height: 640)
         host.layoutSubtreeIfNeeded()

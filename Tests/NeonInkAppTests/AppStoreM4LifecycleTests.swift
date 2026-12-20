@@ -151,16 +151,53 @@ final class AppStoreM4LifecycleTests: XCTestCase {
             options: .atomic
         )
 
-        let (brokenStore, _, _) = try makeStore(appSupportDir: brokenAppSupport)
+        let (manual, persistence, _) = try makeStore(appSupportDir: brokenAppSupport)
+        XCTAssertNil(manual.revisionReviewStore)
+        XCTAssertNotNil(manual.revisionReviewStoreErrorMessage)
+        manual.shutdownMonitoring()
+
+        let brokenStore = AppStore(persistence: persistence)
         defer { brokenStore.shutdownMonitoring() }
 
         XCTAssertNil(brokenStore.revisionReviewStore)
-        XCTAssertNotNil(brokenStore.revisionReviewStoreErrorMessage)
-
-        brokenStore.restoreOnLaunch()
+        XCTAssertNil(brokenStore.revisionReviewStoreErrorMessage)
         await brokenStore.restoreOnLaunchTask?.value
+        XCTAssertNil(brokenStore.revisionReviewStore)
+        XCTAssertNotNil(brokenStore.revisionReviewStoreErrorMessage)
         XCTAssertEqual(brokenStore.statusBanner?.kind, .warning)
         XCTAssertTrue(brokenStore.statusBanner?.message.contains("revision review store") == true)
+    }
+
+    func testAutomaticLaunchReopensApprovalsAndFinishesEarlyRemovalDuringShutdown() async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let library = LibraryRecord(displayName: "Offline", rootPath: workspace.appendingPathComponent("Offline").path)
+        let doc = DocumentID(libraryID: library.id, relativePath: "plan.md")
+        let authority = DocumentRevisionAuthority(revision: sha256("Plan"), revisionGeneration: 1)
+        let (seed, persistence, _) = try makeStore(appSupportDir: workspace, libraries: [library])
+        let revisions = try XCTUnwrap(seed.revisionReviewStore)
+        _ = try await revisions.approveByHuman(documentID: doc, expected: authority, current: authority)
+        let orphan = DocumentID(libraryID: UUID(), relativePath: "orphan.md")
+        _ = try await revisions.approveByHuman(documentID: orphan, expected: authority, current: authority)
+        seed.shutdownMonitoring()
+
+        let store = AppStore(persistence: persistence)
+        XCTAssertNil(store.revisionReviewStore)
+        store.restoreOnLaunch()
+        await store.restoreOnLaunchTask?.value
+        XCTAssertNil(store.revisionReviewStoreErrorMessage)
+        let reopened = try XCTUnwrap(store.revisionReviewStore)
+        let approved = await reopened.isRevisionApproved(documentID: doc, current: authority)
+        XCTAssertTrue(approved)
+        XCTAssertFalse(try reopened.hasRecords(forLibraryID: orphan.libraryID))
+        store.shutdownMonitoring()
+
+        let removing = AppStore(persistence: persistence)
+        removing.removeLibrary(id: library.id)
+        removing.shutdownMonitoring()
+        await removing.flushPendingLibraryRemovalCleanup()
+        let afterRemoval = try await RevisionReviewStore.open(stateURL: persistence.fileURL)
+        XCTAssertFalse(try afterRemoval.hasRecords(forLibraryID: library.id))
     }
 
     // MARK: - 2. Batch Swaps, Chains & Overwrite Protection Across All M4 Stores
@@ -830,5 +867,360 @@ final class AppStoreM4LifecycleTests: XCTestCase {
             store.statusBanner,
             "Content-only edits with no renames, deletions, or recreations must not read annotation stores."
         )
+    }
+
+    // MARK: - 7. Temporary Deletion Tombstoning, Exact-Revision Return, MCP Isolation & Unsupported Paths
+
+    func testTemporaryDeletionPreservesAnnotationsForSameRevisionReturnAndIsolatesUnrelatedReuseAndMCP() async throws {
+        let workspace = try makeTempDirectory(prefix: "M4TemporaryDeletionReturn")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let libRoot = workspace.appendingPathComponent("Repo", isDirectory: true)
+        let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
+        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
+
+        let planV1 = "# Migration Plan\n\nStep 1: drain connections before rollback.\n"
+        let planV2 = "# Migration Plan\n\nStep 1: drain connections before rollback.\n\nStep 2: verify canary metrics.\n"
+        let unrelatedPlan = "# Completely Unrelated Document\n\nDifferent content reusing the same path.\n"
+        let planV1Rev = sha256(planV1)
+        let unrelatedRev = sha256(unrelatedPlan)
+
+        let planURL = try writeUTF8(planV1, to: "docs/plan.md", in: libRoot)
+        let library = LibraryRecord(displayName: "Repo", rootPath: libRoot.path)
+        let planID = DocumentID(libraryID: library.id, relativePath: "docs/plan.md")
+
+        let (store, _, reviewStore) = try makeStore(appSupportDir: appSupport, libraries: [library])
+        defer { store.shutdownMonitoring() }
+        let revisionStore = try XCTUnwrap(store.revisionReviewStore)
+        XCTAssertTrue(store.setMCPAccessLevel(.readWrite, for: library.id))
+
+        let snapV1 = try await scanSnapshot(for: library)
+        await store.applySuccessfulSnapshot(snapV1, reconciliation: nil, isInitialBaseline: true)
+
+        // Seed private note, shared thread (with agent reply + resolved state), and human approval on v1.
+        let anchorV1 = try makeAnchor(quote: "drain connections", in: planV1, revision: planV1Rev)
+        let privateNote = try await store.privateNoteStore.createNote(
+            documentID: planID,
+            anchor: anchorV1,
+            body: "Private reminder: check shadow traffic."
+        )
+        var sharedThread = try await store.sharedCommentStore.startThread(
+            documentID: planID,
+            anchor: anchorV1,
+            body: "How do we roll back if draining stalls?"
+        )
+        sharedThread = try await store.sharedCommentStore.reply(
+            documentID: planID,
+            threadID: sharedThread.id,
+            body: "Added a timeout and fallback step.",
+            author: .agent
+        )
+        sharedThread = try await store.sharedCommentStore.resolveThread(
+            documentID: planID,
+            threadID: sharedThread.id
+        )
+
+        // Edit in place to v2 (annotations remain attached; deletion will later capture exact last revision v2).
+        _ = try writeUTF8(planV2, to: "docs/plan.md", in: libRoot)
+        let snapV2 = try await scanSnapshot(for: library)
+        let recV1ToV2 = LibraryReconciler.reconcile(previous: snapV1, current: snapV2)
+        await store.applySuccessfulSnapshot(snapV2, reconciliation: recV1ToV2, isInitialBaseline: false)
+
+        let rawStateV2 = await reviewStore.documentState(for: planID)
+        let stateV2 = try XCTUnwrap(rawStateV2)
+        let authV2 = DocumentRevisionAuthority(reviewState: stateV2)
+        _ = try await revisionStore.approveByHuman(for: stateV2, expected: authV2)
+
+        // 1. Simulate `git checkout main` (docs/plan.md disappears temporarily).
+        try FileManager.default.removeItem(at: planURL)
+        let snapDeleted = try await scanSnapshot(for: library)
+        let recDeleted = LibraryReconciler.reconcile(previous: snapV2, current: snapDeleted)
+        await store.applySuccessfulSnapshot(snapDeleted, reconciliation: recDeleted, isInitialBaseline: false)
+
+        // Active queries hide tombstoned annotations while per-library presence probes still report data.
+        let notesWhileDeleted = try await store.privateNoteStore.notes(for: planID)
+        let threadsWhileDeleted = try await store.sharedCommentStore.threads(for: planID)
+        let hasPrivateWhileDeleted = try await store.privateNoteStore.hasRecords(forLibrary: library.id)
+        let hasSharedWhileDeleted = try await store.sharedCommentStore.hasRecords(forLibrary: library.id)
+        XCTAssertTrue(notesWhileDeleted.isEmpty)
+        XCTAssertTrue(threadsWhileDeleted.isEmpty)
+        XCTAssertTrue(hasPrivateWhileDeleted)
+        XCTAssertTrue(hasSharedWhileDeleted)
+        XCTAssertTrue(try store.privateNoteStore.hasRecords(forLibraryID: library.id))
+        XCTAssertTrue(try store.sharedCommentStore.hasRecords(forLibraryID: library.id))
+
+        // 2. Simulate unrelated file created at the same path (`git checkout other-branch`):
+        //    neither local reads nor MCP may attach or disclose tombstoned annotations.
+        _ = try writeUTF8(unrelatedPlan, to: "docs/plan.md", in: libRoot)
+        let snapUnrelated = try await scanSnapshot(for: library)
+        let recUnrelated = LibraryReconciler.reconcile(previous: snapDeleted, current: snapUnrelated)
+        await store.applySuccessfulSnapshot(snapUnrelated, reconciliation: recUnrelated, isInitialBaseline: false)
+
+        let notesOnUnrelated = try await store.privateNoteStore.notes(for: planID)
+        let threadsOnUnrelated = try await store.sharedCommentStore.threads(for: planID)
+        XCTAssertTrue(notesOnUnrelated.isEmpty)
+        XCTAssertTrue(threadsOnUnrelated.isEmpty)
+
+        let mcpHandler = store.makeMCPToolHandler()
+        let mcpCommentsUnrelated = try await mcpHandler.getComments(
+            MCPGetCommentsRequest(libraryID: library.id, path: "docs/plan.md")
+        )
+        XCTAssertTrue(mcpCommentsUnrelated.threads.isEmpty)
+        do {
+            _ = try await mcpHandler.replyToComment(
+                MCPReplyToCommentRequest(
+                    libraryID: library.id,
+                    path: "docs/plan.md",
+                    expectedRevision: unrelatedRev,
+                    threadID: sharedThread.id,
+                    body: "Should not reply to tombstoned thread"
+                )
+            )
+            XCTFail("Expected threadNotFound on unrelated file at reused path")
+        } catch let error as MCPToolExecutionError {
+            XCTAssertEqual(error, MCPFeedbackError.threadNotFound(threadID: sharedThread.id).toolExecutionError)
+        }
+
+        // 3. Simulate switching back via main + app relaunch + returning exact v2 bytes (fresh inode).
+        try FileManager.default.removeItem(at: planURL)
+        let snapDeletedAgain = try await scanSnapshot(for: library)
+        let recDeletedAgain = LibraryReconciler.reconcile(previous: snapUnrelated, current: snapDeletedAgain)
+        await store.applySuccessfulSnapshot(snapDeletedAgain, reconciliation: recDeletedAgain, isInitialBaseline: false)
+        store.saveImmediately()
+
+        let (relaunched, _, relaunchedReviewStore) = try makeStore(appSupportDir: appSupport)
+        defer { relaunched.shutdownMonitoring() }
+        let relaunchedRevisionStore = try XCTUnwrap(relaunched.revisionReviewStore)
+
+        _ = try writeUTF8(planV2, to: "docs/plan.md", in: libRoot)
+        let snapReturnedV2 = try await scanSnapshot(for: library)
+        let recReturnedV2 = LibraryReconciler.reconcile(previous: snapDeletedAgain, current: snapReturnedV2)
+        await relaunched.applySuccessfulSnapshot(snapReturnedV2, reconciliation: recReturnedV2, isInitialBaseline: false)
+
+        // Exact content restores private notes. Reappearing files cannot republish feedback.
+        let restoredNotes = try await relaunched.privateNoteStore.notes(for: planID)
+        let restoredThreads = try await relaunched.sharedCommentStore.threads(for: planID)
+        XCTAssertEqual(restoredNotes, [privateNote])
+        XCTAssertTrue(restoredThreads.isEmpty)
+
+        // Approval still requires a fresh human decision after deletion/recreation.
+        let rawReturnedState = await relaunchedReviewStore.documentState(for: planID)
+        let returnedState = try XCTUnwrap(rawReturnedState)
+        let approvalAfterReturn = await relaunchedRevisionStore.currentApprovalStatus(for: returnedState)
+        XCTAssertEqual(approvalAfterReturn, .notApproved)
+
+        let returnedComments = try await relaunched.makeMCPToolHandler().getComments(
+            MCPGetCommentsRequest(libraryID: library.id, path: "docs/plan.md", includeResolved: true)
+        )
+        XCTAssertTrue(returnedComments.threads.isEmpty)
+        XCTAssertTrue(try relaunched.sharedCommentStore.hasRecords(forLibraryID: library.id))
+
+        // Only confirmation for the still-visible, byte-identical document may republish the thread.
+        relaunched.selectedInspectorTab = .review
+        relaunched.showOutline = true
+        relaunched.openDocument(planID, userInitiated: true)
+        await flushDocumentWork(relaunched)
+        await relaunched.documentReview.reviewDidBecomeVisible()
+        let session = try XCTUnwrap(SharedCommentRecovery.Session(store: relaunched))
+        let available = try await relaunched.sharedCommentStore.hasRecoverableThreads(
+            for: planID, revision: session.version.revision
+        )
+        XCTAssertTrue(available)
+        relaunched.showOutline = false
+        let staleConfirmation = try await session.restoreAfterConfirmation(in: relaunched)
+        XCTAssertFalse(staleConfirmation)
+        relaunched.showOutline = true
+        let confirmed = try await session.restoreAfterConfirmation(in: relaunched)
+        XCTAssertTrue(confirmed)
+        let sharedAgain = try await relaunched.makeMCPToolHandler().getComments(
+            MCPGetCommentsRequest(libraryID: library.id, path: "docs/plan.md", includeResolved: true)
+        )
+        XCTAssertEqual(sharedAgain.threads.map(\.threadID), [sharedThread.id])
+        XCTAssertEqual(sharedAgain.threads.first?.messages.count, 2)
+
+        // Explicit library removal purges active and tombstoned annotations completely.
+        try FileManager.default.removeItem(at: planURL)
+        let snapDeletedBeforeRemove = try await scanSnapshot(for: library)
+        let recDeletedBeforeRemove = LibraryReconciler.reconcile(previous: snapReturnedV2, current: snapDeletedBeforeRemove)
+        await relaunched.applySuccessfulSnapshot(snapDeletedBeforeRemove, reconciliation: recDeletedBeforeRemove, isInitialBaseline: false)
+        XCTAssertTrue(try relaunched.privateNoteStore.hasRecords(forLibraryID: library.id))
+        XCTAssertTrue(try relaunched.sharedCommentStore.hasRecords(forLibraryID: library.id))
+
+        relaunched.removeLibrary(id: library.id)
+        await relaunched.flushPendingLibraryRemovalCleanup()
+        XCTAssertFalse(try relaunched.privateNoteStore.hasRecords(forLibraryID: library.id))
+        XCTAssertFalse(try relaunched.sharedCommentStore.hasRecords(forLibraryID: library.id))
+    }
+
+    func testUnsupportedFilesystemPathInSnapshotDoesNotAbortValidAnnotationReconciliation() async throws {
+        let workspace = try makeTempDirectory(prefix: "M4UnsupportedPathSnapshot")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
+        let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
+        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
+
+        let textA = "# Alpha\n\nAlpha content.\n"
+        let textB = "# Beta\n\nBeta content.\n"
+        let textTarget = "# Target\n\nStale target content.\n"
+        let textSource = "# Moving\n\nMoving content.\n"
+        let textWeird = "# Weird\n\nValid macOS filename with backslash.\n"
+
+        let urlA = try writeUTF8(textA, to: "a.md", in: libRoot)
+        let urlB = try writeUTF8(textB, to: "b.md", in: libRoot)
+        let urlTarget = try writeUTF8(textTarget, to: "target.md", in: libRoot)
+        let urlSource = try writeUTF8(textSource, to: "src.md", in: libRoot)
+        let urlWeirdDelete = try writeUTF8(textWeird, to: "delete\\me.md", in: libRoot)
+        let urlWeirdOverwrite = try writeUTF8("# Overwrite\n\nIncoming weird file.\n", to: "incoming\\weird.md", in: libRoot)
+
+        let library = LibraryRecord(displayName: "WeirdPaths", rootPath: libRoot.path)
+        let docA = DocumentID(libraryID: library.id, relativePath: "a.md")
+        let docB = DocumentID(libraryID: library.id, relativePath: "b.md")
+        let docTarget = DocumentID(libraryID: library.id, relativePath: "target.md")
+        let docSource = DocumentID(libraryID: library.id, relativePath: "src.md")
+
+        let (store, _, _) = try makeStore(appSupportDir: appSupport, libraries: [library])
+        defer { store.shutdownMonitoring() }
+
+        let snap1 = try await scanSnapshot(for: library)
+        await store.applySuccessfulSnapshot(snap1, reconciliation: nil, isInitialBaseline: true)
+
+        let anchorA = try makeAnchor(quote: "Alpha content", in: textA, revision: sha256(textA))
+        let anchorB = try makeAnchor(quote: "Beta content", in: textB, revision: sha256(textB))
+        let anchorTarget = try makeAnchor(quote: "Stale target content", in: textTarget, revision: sha256(textTarget))
+        let anchorSource = try makeAnchor(quote: "Moving content", in: textSource, revision: sha256(textSource))
+
+        let noteA = try await store.privateNoteStore.createNote(documentID: docA, anchor: anchorA, body: "Note A")
+        let noteB = try await store.privateNoteStore.createNote(documentID: docB, anchor: anchorB, body: "Note B")
+        _ = try await store.privateNoteStore.createNote(documentID: docTarget, anchor: anchorTarget, body: "Stale target note")
+        let noteSource = try await store.privateNoteStore.createNote(documentID: docSource, anchor: anchorSource, body: "Note Source")
+
+        let threadA = try await store.sharedCommentStore.startThread(documentID: docA, anchor: anchorA, body: "Thread A")
+        let threadB = try await store.sharedCommentStore.startThread(documentID: docB, anchor: anchorB, body: "Thread B")
+        _ = try await store.sharedCommentStore.startThread(documentID: docTarget, anchor: anchorTarget, body: "Stale target thread")
+        _ = try await store.sharedCommentStore.startThread(documentID: docSource, anchor: anchorSource, body: "Thread Source")
+
+        _ = try await store.editorDraftStore.save(
+            EditorDraft(documentID: docA, baseRawData: Data(textA.utf8), editedText: "Draft A", version: 1)
+        )
+        _ = try await store.editorDraftStore.save(
+            EditorDraft(documentID: docSource, baseRawData: Data(textSource.utf8), editedText: "Draft Source", version: 1)
+        )
+
+        // In one snapshot batch:
+        // - delete `delete\me.md` (unsupported path)
+        // - swap `a.md` <-> `b.md`
+        // - overwrite `target.md` with `incoming\weird.md`
+        // - rename `src.md` -> `moved\weird.md`
+        try FileManager.default.removeItem(at: urlWeirdDelete)
+        let tmpSwap = libRoot.appendingPathComponent(".tmp-swap-\(UUID().uuidString)", isDirectory: false)
+        try FileManager.default.moveItem(at: urlA, to: tmpSwap)
+        try FileManager.default.moveItem(at: urlB, to: urlA)
+        try FileManager.default.moveItem(at: tmpSwap, to: urlB)
+        try FileManager.default.removeItem(at: urlTarget)
+        try FileManager.default.moveItem(at: urlWeirdOverwrite, to: urlTarget)
+        let urlMovedWeird = libRoot.appendingPathComponent("moved\\weird.md", isDirectory: false)
+        try FileManager.default.moveItem(at: urlSource, to: urlMovedWeird)
+
+        let snap2 = try await scanSnapshot(for: library)
+        let rec1To2 = LibraryReconciler.reconcile(previous: snap1, current: snap2)
+        await store.applySuccessfulSnapshot(snap2, reconciliation: rec1To2, isInitialBaseline: false)
+
+        XCTAssertNil(store.statusBanner, "Unsupported filesystem paths must not abort reconciliation or surface errors.")
+
+        let relocatedDraft = await store.editorDraftStore.loadDraft(for: docB)
+        let preservedDraft = await store.editorDraftStore.loadDraft(for: docSource)
+        XCTAssertEqual(relocatedDraft?.editedText, "Draft A")
+        XCTAssertEqual(preservedDraft?.editedText, "Draft Source")
+
+        let notesAtA = try await store.privateNoteStore.notes(for: docA)
+        let notesAtB = try await store.privateNoteStore.notes(for: docB)
+        let threadsAtA = try await store.sharedCommentStore.threads(for: docA)
+        let threadsAtB = try await store.sharedCommentStore.threads(for: docB)
+        XCTAssertEqual(notesAtA.map(\.id), [noteB.id])
+        XCTAssertEqual(notesAtB.map(\.id), [noteA.id])
+        XCTAssertEqual(threadsAtA.map(\.id), [threadB.id])
+        XCTAssertEqual(threadsAtB.map(\.id), [threadA.id])
+
+        // Overwritten target.md dropped stale annotations even though incoming source had an unsupported path.
+        let targetNotes = try await store.privateNoteStore.notes(for: docTarget)
+        let targetThreads = try await store.sharedCommentStore.threads(for: docTarget)
+        XCTAssertTrue(targetNotes.isEmpty)
+        XCTAssertTrue(targetThreads.isEmpty)
+
+        // src.md is hidden while parked at moved\weird.md, and restores if moved back to src.md at the same revision.
+        let hiddenSrcNotes = try await store.privateNoteStore.notes(for: docSource)
+        let hiddenSrcThreads = try await store.sharedCommentStore.threads(for: docSource)
+        XCTAssertTrue(hiddenSrcNotes.isEmpty)
+        XCTAssertTrue(hiddenSrcThreads.isEmpty)
+
+        try FileManager.default.removeItem(at: urlMovedWeird)
+        _ = try writeUTF8(textSource, to: "src.md", in: libRoot)
+        let snap3 = try await scanSnapshot(for: library)
+        let rec2To3 = LibraryReconciler.reconcile(previous: snap2, current: snap3)
+        await store.applySuccessfulSnapshot(snap3, reconciliation: rec2To3, isInitialBaseline: false)
+
+        let restoredSrcNotes = try await store.privateNoteStore.notes(for: docSource)
+        let restoredSrcThreads = try await store.sharedCommentStore.threads(for: docSource)
+        XCTAssertEqual(restoredSrcNotes.map(\.id), [noteSource.id])
+        XCTAssertTrue(restoredSrcThreads.isEmpty)
+    }
+
+    func testLaunchPruningRemovesOrphanedLibraryWithOnlyTombstonedAnnotationsAndKeepsOfflineTombstones() async throws {
+        let workspace = try makeTempDirectory(prefix: "M4PruneTombstones")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let rootOrphan = workspace.appendingPathComponent("Orphan", isDirectory: true)
+        let rootOffline = workspace.appendingPathComponent("Offline", isDirectory: true)
+        let rootOfflineMoved = workspace.appendingPathComponent("OfflineMoved", isDirectory: true)
+        let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
+        try FileManager.default.createDirectory(at: rootOrphan, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: rootOffline, withIntermediateDirectories: true)
+
+        let orphanText = "# Orphan\n\nOrphan passage.\n"
+        let offlineText = "# Offline\n\nOffline passage.\n"
+        _ = try writeUTF8(orphanText, to: "orphan.md", in: rootOrphan)
+        let offlineURL = try writeUTF8(offlineText, to: "offline.md", in: rootOffline)
+
+        let orphanLib = LibraryRecord(displayName: "Orphan", rootPath: rootOrphan.path)
+        let offlineLib = LibraryRecord(displayName: "Offline", rootPath: rootOffline.path)
+        let orphanDoc = DocumentID(libraryID: orphanLib.id, relativePath: "orphan.md")
+        let offlineDoc = DocumentID(libraryID: offlineLib.id, relativePath: "offline.md")
+
+        let (store, _, _) = try makeStore(appSupportDir: appSupport, libraries: [offlineLib])
+        defer { store.shutdownMonitoring() }
+
+        let snapOffline = try await scanSnapshot(for: offlineLib)
+        await store.applySuccessfulSnapshot(snapOffline, reconciliation: nil, isInitialBaseline: true)
+
+        let orphanAnchor = try makeAnchor(quote: "Orphan passage", in: orphanText, revision: sha256(orphanText))
+        let offlineAnchor = try makeAnchor(quote: "Offline passage", in: offlineText, revision: sha256(offlineText))
+
+        // Seed tombstoned-only records for both an unregistered orphan library and a registered offline library.
+        _ = try await store.privateNoteStore.createNote(documentID: orphanDoc, anchor: orphanAnchor, body: "Orphan private")
+        _ = try await store.sharedCommentStore.startThread(documentID: orphanDoc, anchor: orphanAnchor, body: "Orphan shared")
+        _ = try await store.privateNoteStore.applyReconciliation(tombstones: [orphanDoc: sha256(orphanText)])
+        _ = try await store.sharedCommentStore.applyReconciliation(tombstones: [orphanDoc: sha256(orphanText)])
+
+        _ = try await store.privateNoteStore.createNote(documentID: offlineDoc, anchor: offlineAnchor, body: "Offline private")
+        _ = try await store.sharedCommentStore.startThread(documentID: offlineDoc, anchor: offlineAnchor, body: "Offline shared")
+        try FileManager.default.removeItem(at: offlineURL)
+        let snapOfflineDeleted = try await scanSnapshot(for: offlineLib)
+        let recOfflineDeleted = LibraryReconciler.reconcile(previous: snapOffline, current: snapOfflineDeleted)
+        await store.applySuccessfulSnapshot(snapOfflineDeleted, reconciliation: recOfflineDeleted, isInitialBaseline: false)
+        store.saveImmediately()
+
+        try FileManager.default.moveItem(at: rootOffline, to: rootOfflineMoved)
+
+        let (relaunched, _, _) = try makeStore(appSupportDir: appSupport)
+        defer { relaunched.shutdownMonitoring() }
+        relaunched.restoreOnLaunch()
+        await relaunched.restoreOnLaunchTask?.value
+
+        // Orphaned library's tombstoned-only annotations are purged; registered offline library's tombstones survive.
+        XCTAssertFalse(try relaunched.privateNoteStore.hasRecords(forLibraryID: orphanLib.id))
+        XCTAssertFalse(try relaunched.sharedCommentStore.hasRecords(forLibraryID: orphanLib.id))
+        XCTAssertTrue(try relaunched.privateNoteStore.hasRecords(forLibraryID: offlineLib.id))
+        XCTAssertTrue(try relaunched.sharedCommentStore.hasRecords(forLibraryID: offlineLib.id))
     }
 }

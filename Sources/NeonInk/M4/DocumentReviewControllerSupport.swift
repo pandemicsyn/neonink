@@ -185,13 +185,21 @@ enum DocumentReviewDiskVerifier {
         in library: LibraryRecord,
         expectedRevision: String
     ) async -> LiveDiskVerificationResult {
-        await Task.detached(priority: .userInitiated) {
+        if Task.isCancelled {
+            return .unavailable(reason: failureMessage(for: .cancelled, libraryDisplayName: library.displayName))
+        }
+        let worker = Task.detached(priority: .userInitiated) {
             verifySync(
                 documentID: documentID,
                 in: library,
                 expectedRevision: expectedRevision
             )
-        }.value
+        }
+        return await withTaskCancellationHandler {
+            await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
     }
 
     static func verifySync(
@@ -268,6 +276,12 @@ enum AnchorCaptureOutcome: Sendable {
 }
 
 enum DocumentReviewAnchorEngine {
+    static let sizeLimitMessage = "This document is too large for passage anchoring."
+
+    private static func exceedsLimit(_ text: String) -> Bool {
+        text.utf16.count > TextQuoteAnchor.maxDocumentUTF16Length
+    }
+
     /// Captures an immutable `TextQuoteAnchor` for `selectionRange` in `visibleText`, expanding
     /// prefix/suffix context up to `TextQuoteAnchor.maxContextUTF16Length` when needed so the
     /// captured anchor resolves unambiguously even across future revisions.
@@ -277,6 +291,7 @@ enum DocumentReviewAnchorEngine {
         surface: AnchorSurfaceKind,
         revision: String
     ) -> AnchorCaptureOutcome {
+        guard !exceedsLimit(visibleText) else { return .rejected(sizeLimitMessage) }
         guard let base = TextQuoteAnchor.capture(
             in: visibleText,
             range: selectionRange,
@@ -286,37 +301,42 @@ enum DocumentReviewAnchorEngine {
             return .rejected("Could not anchor the selected passage. Select visible text and try again.")
         }
 
+        var resolver = TextQuoteAnchorBatchResolver(text: visibleText, revision: revision)
+
         // Verify the base anchor attaches unambiguously on this exact revision.
-        guard case .attached(let exactRange) = base.resolve(in: visibleText, revision: revision),
+        guard case .attached(let exactRange) = resolver.resolve(base),
               exactRange == selectionRange else {
             return .rejected("Selected passage could not be uniquely anchored in the current revision.")
         }
 
-        // Probe cross-revision contextual uniqueness (bypassing the same-revision offset fast path).
-        let probeRevision = revision == "__probe__" ? "__probe_alt__" : "__probe__"
-        if case .attached(let probedRange) = base.resolve(in: visibleText, revision: probeRevision),
+        // Probe cross-revision contextual uniqueness (explicitly bypassing the same-revision range fast path).
+        if case .attached(let probedRange) = resolver.resolve(base, ignoringRangeHint: true),
            probedRange == selectionRange {
             return .captured(base)
         }
 
         // Context of 64 UTF-16 units was not unique; widen context cleanly up to 512 UTF-16 units.
-        let nsString = visibleText as NSString
         var bestAnchor = base
         for contextLength in [128, 256, TextQuoteAnchor.maxContextUTF16Length] {
-            if let expanded = makeAnchorWithContext(
-                in: nsString,
-                range: selectionRange,
-                contextLength: contextLength,
-                surface: surface,
-                revision: revision
-            ) {
-                if case .attached(let verified) = expanded.resolve(in: visibleText, revision: revision),
-                   verified == selectionRange {
-                    bestAnchor = expanded
-                    if case .attached(let probed) = expanded.resolve(in: visibleText, revision: probeRevision),
-                       probed == selectionRange {
-                        return .captured(expanded)
-                    }
+            guard let expanded = TextQuoteAnchor.capture(
+                      in: visibleText,
+                      range: selectionRange,
+                      surface: surface,
+                      revision: revision,
+                      contextLength: contextLength
+                  ),
+                  !expanded.quote.contains("\0"),
+                  !expanded.prefix.contains("\0"),
+                  !expanded.suffix.contains("\0") else {
+                continue
+            }
+
+            if case .attached(let verified) = resolver.resolve(expanded),
+               verified == selectionRange {
+                bestAnchor = expanded
+                if case .attached(let probed) = resolver.resolve(expanded, ignoringRangeHint: true),
+                   probed == selectionRange {
+                    return .captured(expanded)
                 }
             }
         }
@@ -339,6 +359,12 @@ enum DocumentReviewAnchorEngine {
         let worker = Task.detached(priority: .userInitiated) {
             if Task.isCancelled {
                 return [ReviewAnnotationTarget: ResolvedAnnotationAnchor]()
+            }
+
+            if exceedsLimit(visibleText) {
+                return Dictionary(inputs.map {
+                    ($0.target, ResolvedAnnotationAnchor(resolution: .missing, status: .unavailable(detail: sizeLimitMessage), navigableRange: nil))
+                }, uniquingKeysWith: { first, _ in first })
             }
 
             var primaryResolver = TextQuoteAnchorBatchResolver(text: visibleText, revision: revision)
@@ -446,102 +472,5 @@ enum DocumentReviewAnchorEngine {
             }
         }
         return matched
-    }
-
-    private static func makeAnchorWithContext(
-        in nsString: NSString,
-        range: NSRange,
-        contextLength: Int,
-        surface: AnchorSurfaceKind,
-        revision: String
-    ) -> TextQuoteAnchor? {
-        let totalLength = nsString.length
-        guard range.location != NSNotFound,
-              range.location >= 0,
-              range.length > 0,
-              range.location + range.length <= totalLength else {
-            return nil
-        }
-
-        let start = range.location
-        let end = start + range.length
-        let clampedContext = min(max(0, contextLength), TextQuoteAnchor.maxContextUTF16Length)
-
-        let prefixStart = snapContextStart(max(0, start - clampedContext), upperBound: start, in: nsString)
-        let suffixEnd = snapContextEnd(min(totalLength, end + clampedContext), lowerBound: end, in: nsString)
-
-        let quote = nsString.substring(with: range)
-        let prefix = prefixStart < start
-            ? nsString.substring(with: NSRange(location: prefixStart, length: start - prefixStart))
-            : ""
-        let suffix = end < suffixEnd
-            ? nsString.substring(with: NSRange(location: end, length: suffixEnd - end))
-            : ""
-
-        guard !quote.contains("\0"), !prefix.contains("\0"), !suffix.contains("\0") else {
-            return nil
-        }
-
-        return TextQuoteAnchor(
-            quote: quote,
-            prefix: prefix,
-            suffix: suffix,
-            anchoredRevision: revision,
-            surface: surface,
-            utf16Range: range
-        )
-    }
-
-    private static func isSplittingCRLF(at offset: Int, in nsString: NSString) -> Bool {
-        offset > 0
-            && offset < nsString.length
-            && nsString.character(at: offset - 1) == 0x0D
-            && nsString.character(at: offset) == 0x0A
-    }
-
-    private static func isValidBoundary(_ offset: Int, in nsString: NSString) -> Bool {
-        let totalLength = nsString.length
-        guard offset >= 0 && offset <= totalLength else { return false }
-        if offset == 0 || offset == totalLength { return true }
-        if isSplittingCRLF(at: offset, in: nsString) { return false }
-        let composed = nsString.rangeOfComposedCharacterSequence(at: offset)
-        return composed.location == offset
-    }
-
-    private static func snapContextStart(_ rawStart: Int, upperBound: Int, in nsString: NSString) -> Int {
-        var offset = min(max(0, rawStart), upperBound)
-        if offset == 0 || offset == upperBound || isValidBoundary(offset, in: nsString) {
-            return offset
-        }
-        if isSplittingCRLF(at: offset, in: nsString) {
-            return min(upperBound, offset + 1)
-        }
-        let composed = nsString.rangeOfComposedCharacterSequence(at: offset)
-        if composed.location != NSNotFound {
-            offset = min(upperBound, composed.location + composed.length)
-        }
-        if offset < upperBound && isSplittingCRLF(at: offset, in: nsString) {
-            offset = min(upperBound, offset + 1)
-        }
-        return offset
-    }
-
-    private static func snapContextEnd(_ rawEnd: Int, lowerBound: Int, in nsString: NSString) -> Int {
-        let totalLength = nsString.length
-        var offset = min(max(lowerBound, rawEnd), totalLength)
-        if offset == totalLength || offset == lowerBound || isValidBoundary(offset, in: nsString) {
-            return offset
-        }
-        if isSplittingCRLF(at: offset, in: nsString) {
-            return max(lowerBound, offset - 1)
-        }
-        let composed = nsString.rangeOfComposedCharacterSequence(at: offset)
-        if composed.location != NSNotFound {
-            offset = max(lowerBound, composed.location)
-        }
-        if offset > lowerBound && isSplittingCRLF(at: offset, in: nsString) {
-            offset = max(lowerBound, offset - 1)
-        }
-        return offset
     }
 }

@@ -1,6 +1,41 @@
 import Foundation
 import NeonInkCore
 
+// MARK: - Review Baseline Comparison Sheet Model
+
+/// Standalone comparison payload for presenting a document's pinned review baseline against
+/// its current revision, strictly independent of M2's last-read comparison state.
+public struct ReviewBaselineSheet: Identifiable, Equatable, Sendable {
+    public let id: UUID
+    public let title: String
+    public let relativePath: String
+    public let format: DocumentFormat
+    public let priorText: String
+    public let currentText: String
+    public let priorLabel: String
+    public let currentLabel: String
+
+    public init(
+        id: UUID = UUID(),
+        title: String,
+        relativePath: String,
+        format: DocumentFormat,
+        priorText: String,
+        currentText: String,
+        priorLabel: String,
+        currentLabel: String
+    ) {
+        self.id = id
+        self.title = title
+        self.relativePath = relativePath
+        self.format = format
+        self.priorText = priorText
+        self.currentText = currentText
+        self.priorLabel = priorLabel
+        self.currentLabel = currentLabel
+    }
+}
+
 // MARK: - Revision Identity & Document Availability
 
 /// Exact document revision coordinates pairing content revision hash with monotonic generation.
@@ -285,6 +320,7 @@ public enum ReviewAnchorStatus: Equatable, Hashable, Sendable {
     case attached(locationLabel: String? = nil)
     case ambiguous(matchCount: Int, detail: String? = nil)
     case missing(detail: String? = nil)
+    case unavailable(detail: String)
 
     public var isMissing: Bool {
         if case .missing = self {
@@ -310,6 +346,8 @@ public enum ReviewAnchorStatus: Equatable, Hashable, Sendable {
             return nil
         case .ambiguous(let matchCount, _):
             return matchCount > 1 ? "Ambiguous (\(matchCount))" : "Ambiguous"
+        case .unavailable:
+            return "Unavailable"
         case .missing:
             return "Missing"
         }
@@ -326,6 +364,8 @@ public enum ReviewAnchorStatus: Equatable, Hashable, Sendable {
             return matchCount > 1
                 ? "Passage matches \(matchCount) places in this revision."
                 : "Passage has multiple plausible matches in this revision."
+        case .unavailable(let detail):
+            return detail
         case .missing(let detail):
             if let detail, !detail.isEmpty {
                 return detail
@@ -634,13 +674,29 @@ public struct ReviewInspectorOperationState: Equatable, Hashable, Sendable {
     }
 }
 
+public enum ReviewStorageRecovery: Hashable, Sendable {
+    case privateNotes
+    case sharedComments
+
+    var guidance: String {
+        let scope = switch self {
+        case .privateNotes: "notes.json holds private notes and highlights across all libraries."
+        case .sharedComments: "threads.json holds shared comments across all libraries. Pause agent access before recovery and review any backup before sharing again."
+        }
+        return scope + " If a newer Neon Ink wrote this file, update first. To start empty, quit Neon Ink, move only this file to a private folder outside your libraries, then reopen the app. Keep the original for recovery."
+    }
+}
+
 /// Immutable root presentation state passed into `ReviewInspectorView`.
 public struct ReviewInspectorState: Equatable, Hashable, Sendable {
-    public let document: ReviewDocumentContext?
-    public let currentSelection: ReviewSelectionContext?
-    public let selectedAnnotation: ReviewAnnotationTarget?
-    public let isLoading: Bool
-    public let operations: ReviewInspectorOperationState
+    public internal(set) var document: ReviewDocumentContext?
+    public internal(set) var currentSelection: ReviewSelectionContext?
+    public internal(set) var selectedAnnotation: ReviewAnnotationTarget?
+    public internal(set) var isLoading: Bool
+    public internal(set) var operations: ReviewInspectorOperationState
+
+    public internal(set) var storageWarnings: [String]
+    var recoveryByWarning: [Int: ReviewStorageRecovery] = [:]
 
     public static let empty = ReviewInspectorState()
 
@@ -649,13 +705,15 @@ public struct ReviewInspectorState: Equatable, Hashable, Sendable {
         currentSelection: ReviewSelectionContext? = nil,
         selectedAnnotation: ReviewAnnotationTarget? = nil,
         isLoading: Bool = false,
-        operations: ReviewInspectorOperationState = .idle
+        operations: ReviewInspectorOperationState = .idle,
+        storageWarnings: [String] = []
     ) {
         self.document = document
         self.currentSelection = currentSelection
         self.selectedAnnotation = selectedAnnotation
         self.isLoading = isLoading
         self.operations = operations
+        self.storageWarnings = storageWarnings
     }
 
     /// Returns `currentSelection` strictly when it belongs to the active document's exact current revision.
@@ -764,6 +822,7 @@ public struct ReviewReattachRequest: Equatable, Hashable, Sendable {
 /// No action carries whole document models or filesystem contents, and every mutation is
 /// scoped to an explicit `documentID` (and `ReviewRevisionToken` where revision-bound).
 public enum ReviewInspectorAction: Equatable, Hashable, Sendable {
+    case showCorruptedFile(ReviewStorageRecovery)
     case compareWithBaseline(documentID: String, baselineID: String?, currentRevision: ReviewRevisionToken)
     case selectBaseline(operationID: UUID, documentID: String, baselineID: String)
     case advanceBaselineToCurrent(operationID: UUID, documentID: String, revision: ReviewRevisionToken)

@@ -65,6 +65,7 @@ struct NeonInkApp: App {
     @NSApplicationDelegateAdaptor(NeonInkAppDelegate.self) private var appDelegate
     @State private var store: AppStore
     @State private var coordinator: AppSceneCoordinator
+    @State private var reviewDraftSession: ReviewInspectorDraftSession
     private let quitCoordinator: ReaderWorkspaceQuitCoordinator
     private let initialSettingsTab: NeonInkSettingsTab?
 
@@ -107,10 +108,12 @@ struct NeonInkApp: App {
         let createdCoordinator = AppSceneCoordinator(
             selectedSettingsTab: parsedInitialSettingsTab ?? .appearance
         )
+        let createdReviewDraftSession = ReviewInspectorDraftSession()
         let createdQuitCoordinator = ReaderWorkspaceQuitCoordinator()
 
         _store = State(initialValue: createdStore)
         _coordinator = State(initialValue: createdCoordinator)
+        _reviewDraftSession = State(initialValue: createdReviewDraftSession)
         quitCoordinator = createdQuitCoordinator
         initialSettingsTab = parsedInitialSettingsTab
 
@@ -130,6 +133,7 @@ struct NeonInkApp: App {
                 store: store,
                 coordinator: coordinator,
                 initialSettingsTab: initialSettingsTab,
+                reviewDraftSession: reviewDraftSession,
                 onEnsureDelegateConfigured: {
                     Self.configureDelegate(
                         appDelegate,
@@ -495,34 +499,12 @@ struct MainContentView: View {
     @Bindable var store: AppStore
     let coordinator: AppSceneCoordinator
     let initialSettingsTab: NeonInkSettingsTab?
-    private let externalReviewDraftSession: ReviewInspectorDraftSession?
+    let reviewDraftSession: ReviewInspectorDraftSession
     let onEnsureDelegateConfigured: () -> Void
 
-    @State private var localReviewDraftSession: ReviewInspectorDraftSession
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
-
-    init(
-        store: AppStore,
-        coordinator: AppSceneCoordinator,
-        initialSettingsTab: NeonInkSettingsTab?,
-        reviewDraftSession: ReviewInspectorDraftSession? = nil,
-        onEnsureDelegateConfigured: @escaping () -> Void
-    ) {
-        self.store = store
-        self.coordinator = coordinator
-        self.initialSettingsTab = initialSettingsTab
-        self.externalReviewDraftSession = reviewDraftSession
-        _localReviewDraftSession = State(
-            initialValue: reviewDraftSession ?? ReviewInspectorDraftSession()
-        )
-        self.onEnsureDelegateConfigured = onEnsureDelegateConfigured
-    }
-
-    private var reviewDraftSession: ReviewInspectorDraftSession {
-        externalReviewDraftSession ?? localReviewDraftSession
-    }
 
     var body: some View {
         let colors = store.activeColors

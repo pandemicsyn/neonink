@@ -100,31 +100,74 @@ public enum ReviewInspectorPresentation {
 
     /// Normalizes whitespace and caps long quotes so the 310–360pt inspector never overflows.
     public static func boundedQuote(_ raw: String, maxCharacters: Int = 200) -> String {
-        let collapsed = raw
-            .components(separatedBy: .whitespacesAndNewlines)
-            .filter { !$0.isEmpty }
-            .joined(separator: " ")
+        let shouldTruncate = maxCharacters > 1
+        var result = ""
+        if shouldTruncate {
+            result.reserveCapacity(min(raw.utf8.count, maxCharacters))
+        }
+        var count = 0
+        var pendingSpace = false
+        var truncated = false
 
-        guard maxCharacters > 1, collapsed.count > maxCharacters else {
-            return collapsed
+        for character in raw {
+            if character.isWhitespace || character.isNewline {
+                if count > 0 {
+                    pendingSpace = true
+                }
+                continue
+            }
+
+            if pendingSpace {
+                if shouldTruncate, count == maxCharacters {
+                    truncated = true
+                    break
+                }
+                result.append(" ")
+                count += 1
+                pendingSpace = false
+            }
+
+            if shouldTruncate, count == maxCharacters {
+                truncated = true
+                break
+            }
+            result.append(character)
+            count += 1
         }
 
-        let endIndex = collapsed.index(collapsed.startIndex, offsetBy: maxCharacters - 1)
-        let prefix = collapsed[..<endIndex].trimmingCharacters(in: .whitespaces)
+        guard truncated else {
+            return result
+        }
+
+        let endIndex = result.index(result.startIndex, offsetBy: maxCharacters - 1)
+        let prefix = result[..<endIndex].trimmingCharacters(in: .whitespaces)
         return "\(prefix)…"
     }
 
     // MARK: - Version Header Capabilities
+
+    private static func canPerformVersionAction(
+        document: ReviewDocumentContext,
+        operations: ReviewInspectorOperationState,
+        pendingVersionOperationID: UUID?,
+        condition: Bool
+    ) -> Bool {
+        document.availability.isAvailable
+            && condition
+            && !operations.isInFlight(pendingVersionOperationID)
+    }
 
     public static func canApproveCurrentRevision(
         document: ReviewDocumentContext,
         operations: ReviewInspectorOperationState,
         pendingVersionOperationID: UUID?
     ) -> Bool {
-        document.availability.isAvailable
-            && document.version.canApproveCurrentRevision
-            && document.version.approval.allowsFreshApproval
-            && !operations.isInFlight(pendingVersionOperationID)
+        canPerformVersionAction(
+            document: document,
+            operations: operations,
+            pendingVersionOperationID: pendingVersionOperationID,
+            condition: document.version.canApproveCurrentRevision && document.version.approval.allowsFreshApproval
+        )
     }
 
     public static func canRevokeApproval(
@@ -132,12 +175,17 @@ public enum ReviewInspectorPresentation {
         operations: ReviewInspectorOperationState,
         pendingVersionOperationID: UUID?
     ) -> Bool {
-        guard document.availability.isAvailable,
-              !operations.isInFlight(pendingVersionOperationID),
-              case .approved(_, _, let canRevoke) = document.version.approval else {
-            return false
+        let canRevoke: Bool = if case .approved(_, _, let revocable) = document.version.approval {
+            revocable
+        } else {
+            false
         }
-        return canRevoke
+        return canPerformVersionAction(
+            document: document,
+            operations: operations,
+            pendingVersionOperationID: pendingVersionOperationID,
+            condition: canRevoke
+        )
     }
 
     public static func canCompareWithBaseline(document: ReviewDocumentContext) -> Bool {
@@ -153,9 +201,12 @@ public enum ReviewInspectorPresentation {
         operations: ReviewInspectorOperationState,
         pendingVersionOperationID: UUID?
     ) -> Bool {
-        document.availability.isAvailable
-            && document.version.canAdvanceBaselineToCurrent
-            && !operations.isInFlight(pendingVersionOperationID)
+        canPerformVersionAction(
+            document: document,
+            operations: operations,
+            pendingVersionOperationID: pendingVersionOperationID,
+            condition: document.version.canAdvanceBaselineToCurrent
+        )
     }
 
     public static func canSelectBaselineOption(
@@ -164,10 +215,12 @@ public enum ReviewInspectorPresentation {
         operations: ReviewInspectorOperationState,
         pendingVersionOperationID: UUID?
     ) -> Bool {
-        document.availability.isAvailable
-            && option.canSelect
-            && !option.isSelected
-            && !operations.isInFlight(pendingVersionOperationID)
+        canPerformVersionAction(
+            document: document,
+            operations: operations,
+            pendingVersionOperationID: pendingVersionOperationID,
+            condition: option.canSelect && !option.isSelected
+        )
     }
 
     public static func canMarkRead(
@@ -175,10 +228,12 @@ public enum ReviewInspectorPresentation {
         operations: ReviewInspectorOperationState,
         pendingVersionOperationID: UUID?
     ) -> Bool {
-        document.availability.isAvailable
-            && document.version.canMarkRead
-            && document.version.readingStatus == .unread
-            && !operations.isInFlight(pendingVersionOperationID)
+        canPerformVersionAction(
+            document: document,
+            operations: operations,
+            pendingVersionOperationID: pendingVersionOperationID,
+            condition: document.version.canMarkRead && document.version.readingStatus == .unread
+        )
     }
 
     public static func canMarkInboxReviewed(
@@ -186,10 +241,12 @@ public enum ReviewInspectorPresentation {
         operations: ReviewInspectorOperationState,
         pendingVersionOperationID: UUID?
     ) -> Bool {
-        document.availability.isAvailable
-            && document.version.canMarkInboxReviewed
-            && document.version.inboxReviewStatus == .pendingReview
-            && !operations.isInFlight(pendingVersionOperationID)
+        canPerformVersionAction(
+            document: document,
+            operations: operations,
+            pendingVersionOperationID: pendingVersionOperationID,
+            condition: document.version.canMarkInboxReviewed && document.version.inboxReviewStatus == .pendingReview
+        )
     }
 
     public static func canReopenInboxReview(
@@ -197,10 +254,12 @@ public enum ReviewInspectorPresentation {
         operations: ReviewInspectorOperationState,
         pendingVersionOperationID: UUID?
     ) -> Bool {
-        document.availability.isAvailable
-            && document.version.canReopenInboxReview
-            && document.version.inboxReviewStatus == .reviewed
-            && !operations.isInFlight(pendingVersionOperationID)
+        canPerformVersionAction(
+            document: document,
+            operations: operations,
+            pendingVersionOperationID: pendingVersionOperationID,
+            condition: document.version.canReopenInboxReview && document.version.inboxReviewStatus == .reviewed
+        )
     }
 
     public static func approvalHelpText(
@@ -251,6 +310,7 @@ public struct ReviewComposerDraft: Equatable, Sendable {
     public var isExpanded: Bool
     public var audience: ReviewAnnotationAudience
     public var body: String
+    public var capturedSelection: ReviewSelectionContext?
     public var capturedQuote: String?
     public var capturedLocationLabel: String?
     public var pendingOperationID: UUID?
@@ -269,6 +329,12 @@ public struct ReviewComposerDraft: Equatable, Sendable {
         self.capturedQuote = capturedQuote
         self.capturedLocationLabel = capturedLocationLabel
         self.pendingOperationID = pendingOperationID
+    }
+
+    fileprivate mutating func capture(_ selection: ReviewSelectionContext) {
+        capturedSelection = selection
+        capturedQuote = selection.quote
+        capturedLocationLabel = selection.sectionHeading ?? selection.locationLabel
     }
 
     public var hasUnsentText: Bool {
@@ -336,6 +402,10 @@ public struct ReviewDeleteConfirmation: Equatable, Sendable {
     }
 }
 
+public enum ReviewVersionActionKind: Sendable, Equatable {
+    case approve, revoke, selectBaseline, advanceBaseline, markRead, markReviewed, reopen
+}
+
 /// Per-document draft isolation container.
 public struct ReviewDocumentDraftBucket: Equatable, Sendable {
     public var composer: ReviewComposerDraft
@@ -345,6 +415,7 @@ public struct ReviewDocumentDraftBucket: Equatable, Sendable {
     public var pendingDelete: ReviewDeleteConfirmation?
     public var pendingResolutionOperationIDs: [UUID: UUID]
     public var pendingVersionOperationID: UUID?
+    public var pendingVersionAction: ReviewVersionActionKind?
 
     public init(
         composer: ReviewComposerDraft = ReviewComposerDraft(),
@@ -430,6 +501,10 @@ public struct ReviewInspectorDraftStore: Equatable, Sendable {
             return
         }
         var current = bucket(for: documentID)
+        guard current.composer.pendingOperationID == nil else { return }
+        if !current.composer.isExpanded || !current.composer.hasUnsentText {
+            current.composer.capture(selection)
+        }
         let preserveExistingPrivateDraft = current.composer.isExpanded
             && current.composer.audience == .privateNote
             && current.composer.hasUnsentText
@@ -438,9 +513,16 @@ public struct ReviewInspectorDraftStore: Equatable, Sendable {
         if !preserveExistingPrivateDraft {
             current.composer.audience = audience
         }
-        current.composer.capturedQuote = selection.quote
-        current.composer.capturedLocationLabel = selection.sectionHeading ?? selection.locationLabel
+
         storeBucket(current, for: documentID)
+    }
+
+    mutating func useCurrentSelection(state: ReviewInspectorState) {
+        guard let selection = state.activeSelectionForCurrentDocument,
+              var current = buckets[selection.documentID],
+              current.composer.isExpanded, current.composer.pendingOperationID == nil else { return }
+        current.composer.capture(selection)
+        storeBucket(current, for: selection.documentID)
     }
 
     public mutating func setComposerAudience(_ audience: ReviewAnnotationAudience, for documentID: String) {
@@ -491,7 +573,7 @@ public struct ReviewInspectorDraftStore: Equatable, Sendable {
             return false
         }
         let draft = bucket(for: document.documentID).composer
-        guard draft.isExpanded, !state.operations.isInFlight(draft.pendingOperationID) else {
+        guard draft.isExpanded, draft.capturedSelection == state.activeSelectionForCurrentDocument, !state.operations.isInFlight(draft.pendingOperationID) else {
             return false
         }
         switch draft.audience {
@@ -514,8 +596,7 @@ public struct ReviewInspectorDraftStore: Equatable, Sendable {
 
         var current = bucket(for: document.documentID)
         current.composer.pendingOperationID = operationID
-        current.composer.capturedQuote = selection.quote
-        current.composer.capturedLocationLabel = selection.sectionHeading ?? selection.locationLabel
+
         storeBucket(current, for: document.documentID)
 
         let trimmedBody = current.composer.body.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -873,52 +954,63 @@ public struct ReviewInspectorDraftStore: Equatable, Sendable {
 
     // MARK: - Version Header Actions (Explicit, Non-Automatic)
 
-    public mutating func recordVersionOperation(_ operationID: UUID, for documentID: String) {
+    public mutating func recordVersionOperation(_ operationID: UUID, for documentID: String, kind: ReviewVersionActionKind? = nil) {
         var current = bucket(for: documentID)
         current.pendingVersionOperationID = operationID
+        current.pendingVersionAction = kind
         storeBucket(current, for: documentID)
+    }
+
+    private mutating func prepareVersionAction(
+        state: ReviewInspectorState,
+        operationID: UUID,
+        kind: ReviewVersionActionKind,
+        isAllowed: (ReviewDocumentContext, ReviewInspectorOperationState, UUID?) -> Bool,
+        make: (ReviewDocumentContext, UUID) -> ReviewInspectorAction
+    ) -> ReviewInspectorAction? {
+        guard let document = state.document else { return nil }
+        let pendingOp = bucket(for: document.documentID).pendingVersionOperationID
+        guard isAllowed(document, state.operations, pendingOp) else {
+            return nil
+        }
+        recordVersionOperation(operationID, for: document.documentID, kind: kind)
+        return make(document, operationID)
     }
 
     public mutating func prepareApproveCurrentRevisionAction(
         state: ReviewInspectorState,
         operationID: UUID = UUID()
     ) -> ReviewInspectorAction? {
-        guard let document = state.document else { return nil }
-        let pendingOp = bucket(for: document.documentID).pendingVersionOperationID
-        guard ReviewInspectorPresentation.canApproveCurrentRevision(
-            document: document,
-            operations: state.operations,
-            pendingVersionOperationID: pendingOp
-        ) else {
-            return nil
-        }
-        recordVersionOperation(operationID, for: document.documentID)
-        return .approveCurrentRevision(
+        prepareVersionAction(
+            state: state,
             operationID: operationID,
-            documentID: document.documentID,
-            revision: document.version.currentRevision
-        )
+            kind: .approve,
+            isAllowed: ReviewInspectorPresentation.canApproveCurrentRevision
+        ) { document, opID in
+            .approveCurrentRevision(
+                operationID: opID,
+                documentID: document.documentID,
+                revision: document.version.currentRevision
+            )
+        }
     }
 
     public mutating func prepareRevokeApprovalAction(
         state: ReviewInspectorState,
         operationID: UUID = UUID()
     ) -> ReviewInspectorAction? {
-        guard let document = state.document else { return nil }
-        let pendingOp = bucket(for: document.documentID).pendingVersionOperationID
-        guard ReviewInspectorPresentation.canRevokeApproval(
-            document: document,
-            operations: state.operations,
-            pendingVersionOperationID: pendingOp
-        ) else {
-            return nil
-        }
-        recordVersionOperation(operationID, for: document.documentID)
-        return .revokeApproval(
+        prepareVersionAction(
+            state: state,
             operationID: operationID,
-            documentID: document.documentID,
-            revision: document.version.currentRevision
-        )
+            kind: .revoke,
+            isAllowed: ReviewInspectorPresentation.canRevokeApproval
+        ) { document, opID in
+            .revokeApproval(
+                operationID: opID,
+                documentID: document.documentID,
+                revision: document.version.currentRevision
+            )
+        }
     }
 
     public mutating func prepareSelectBaselineAction(
@@ -926,106 +1018,97 @@ public struct ReviewInspectorDraftStore: Equatable, Sendable {
         state: ReviewInspectorState,
         operationID: UUID = UUID()
     ) -> ReviewInspectorAction? {
-        guard let document = state.document else { return nil }
-        let pendingOp = bucket(for: document.documentID).pendingVersionOperationID
-        guard ReviewInspectorPresentation.canSelectBaselineOption(
-            option,
-            document: document,
-            operations: state.operations,
-            pendingVersionOperationID: pendingOp
-        ) else {
-            return nil
-        }
-        recordVersionOperation(operationID, for: document.documentID)
-        return .selectBaseline(
+        prepareVersionAction(
+            state: state,
             operationID: operationID,
-            documentID: document.documentID,
-            baselineID: option.id
-        )
+            kind: .selectBaseline,
+            isAllowed: { document, operations, pendingOp in
+                ReviewInspectorPresentation.canSelectBaselineOption(
+                    option,
+                    document: document,
+                    operations: operations,
+                    pendingVersionOperationID: pendingOp
+                )
+            }
+        ) { document, opID in
+            .selectBaseline(
+                operationID: opID,
+                documentID: document.documentID,
+                baselineID: option.id
+            )
+        }
     }
 
     public mutating func prepareAdvanceBaselineAction(
         state: ReviewInspectorState,
         operationID: UUID = UUID()
     ) -> ReviewInspectorAction? {
-        guard let document = state.document else { return nil }
-        let pendingOp = bucket(for: document.documentID).pendingVersionOperationID
-        guard ReviewInspectorPresentation.canAdvanceBaselineToCurrent(
-            document: document,
-            operations: state.operations,
-            pendingVersionOperationID: pendingOp
-        ) else {
-            return nil
-        }
-        recordVersionOperation(operationID, for: document.documentID)
-        return .advanceBaselineToCurrent(
+        prepareVersionAction(
+            state: state,
             operationID: operationID,
-            documentID: document.documentID,
-            revision: document.version.currentRevision
-        )
+            kind: .advanceBaseline,
+            isAllowed: ReviewInspectorPresentation.canAdvanceBaselineToCurrent
+        ) { document, opID in
+            .advanceBaselineToCurrent(
+                operationID: opID,
+                documentID: document.documentID,
+                revision: document.version.currentRevision
+            )
+        }
     }
 
     public mutating func prepareMarkReadAction(
         state: ReviewInspectorState,
         operationID: UUID = UUID()
     ) -> ReviewInspectorAction? {
-        guard let document = state.document else { return nil }
-        let pendingOp = bucket(for: document.documentID).pendingVersionOperationID
-        guard ReviewInspectorPresentation.canMarkRead(
-            document: document,
-            operations: state.operations,
-            pendingVersionOperationID: pendingOp
-        ) else {
-            return nil
-        }
-        recordVersionOperation(operationID, for: document.documentID)
-        return .markRevisionRead(
+        prepareVersionAction(
+            state: state,
             operationID: operationID,
-            documentID: document.documentID,
-            revision: document.version.currentRevision
-        )
+            kind: .markRead,
+            isAllowed: ReviewInspectorPresentation.canMarkRead
+        ) { document, opID in
+            .markRevisionRead(
+                operationID: opID,
+                documentID: document.documentID,
+                revision: document.version.currentRevision
+            )
+        }
     }
 
     public mutating func prepareMarkInboxReviewedAction(
         state: ReviewInspectorState,
         operationID: UUID = UUID()
     ) -> ReviewInspectorAction? {
-        guard let document = state.document else { return nil }
-        let pendingOp = bucket(for: document.documentID).pendingVersionOperationID
-        guard ReviewInspectorPresentation.canMarkInboxReviewed(
-            document: document,
-            operations: state.operations,
-            pendingVersionOperationID: pendingOp
-        ) else {
-            return nil
-        }
-        recordVersionOperation(operationID, for: document.documentID)
-        return .markInboxReviewed(
+        prepareVersionAction(
+            state: state,
             operationID: operationID,
-            documentID: document.documentID,
-            revision: document.version.currentRevision
-        )
+            kind: .markReviewed,
+            isAllowed: ReviewInspectorPresentation.canMarkInboxReviewed
+        ) { document, opID in
+            .markInboxReviewed(
+                operationID: opID,
+                documentID: document.documentID,
+                revision: document.version.currentRevision
+            )
+        }
     }
 
     public mutating func prepareReopenInboxReviewAction(
         state: ReviewInspectorState,
         operationID: UUID = UUID()
     ) -> ReviewInspectorAction? {
-        guard let document = state.document else { return nil }
-        let pendingOp = bucket(for: document.documentID).pendingVersionOperationID
-        guard ReviewInspectorPresentation.canReopenInboxReview(
-            document: document,
-            operations: state.operations,
-            pendingVersionOperationID: pendingOp
-        ) else {
-            return nil
-        }
-        recordVersionOperation(operationID, for: document.documentID)
-        return .reopenInboxReview(
+        prepareVersionAction(
+            state: state,
             operationID: operationID,
-            documentID: document.documentID,
-            revision: document.version.currentRevision
-        )
+            kind: .reopen,
+            isAllowed: ReviewInspectorPresentation.canReopenInboxReview
+        ) { document, opID in
+            .reopenInboxReview(
+                operationID: opID,
+                documentID: document.documentID,
+                revision: document.version.currentRevision
+            )
+        }
     }
 
     // MARK: - Reconciliation Against Controller Operations
@@ -1113,6 +1196,7 @@ public struct ReviewInspectorDraftStore: Equatable, Sendable {
             if let opID = current.pendingVersionOperationID {
                 if completed.contains(opID) || failedOpID == opID {
                     current.pendingVersionOperationID = nil
+                    current.pendingVersionAction = nil
                 }
             }
 
@@ -1151,21 +1235,46 @@ public struct ReviewInspectorDraftStore: Equatable, Sendable {
     }
 }
 
-// MARK: - Window-Scoped Observable Draft Session
+// MARK: - App-Lifetime Observable Draft Session
 
-/// Window-scoped, in-memory owner for `ReviewInspectorDraftStore`.
+/// App-lifetime, in-memory owner for `ReviewInspectorDraftStore`.
 ///
 /// Keeps unsent per-document private note, shared comment, reply, and edit drafts alive across
-/// inspector tab switches, inspector hiding, and distraction-free transitions within the same
-/// window without persisting draft text to disk.
+/// inspector tab switches, inspector hiding, distraction-free transitions, and main window
+/// close/reopen cycles while the app stays running in the menu bar without persisting draft text
+/// to disk.
 @MainActor
 @Observable
 public final class ReviewInspectorDraftSession {
-    public var draftStore: ReviewInspectorDraftStore
+    @ObservationIgnored private var storage: ReviewInspectorDraftStore
+
+    /// The shell observes structural changes. Open editors also observe in-place text writes,
+    /// so every keystroke survives unmounting without invalidating the feed or version header.
+    var layoutStore: ReviewInspectorDraftStore {
+        access(keyPath: \.layoutStore)
+        return storage
+    }
+
+    public var draftStore: ReviewInspectorDraftStore {
+        get {
+            access(keyPath: \.draftStore)
+            return storage
+        }
+        set {
+            withMutation(keyPath: \.layoutStore) {
+                withMutation(keyPath: \.draftStore) { storage = newValue }
+            }
+        }
+    }
+
+    func updateText(_ update: (inout ReviewInspectorDraftStore) -> Void) {
+        withMutation(keyPath: \.draftStore) { update(&storage) }
+    }
+
     @ObservationIgnored private var lastObservedDocumentID: String?
 
     public init(draftStore: ReviewInspectorDraftStore = ReviewInspectorDraftStore()) {
-        self.draftStore = draftStore
+        storage = draftStore
     }
 
     /// Synchronizes document transitions and operation completions even while `ReviewInspectorView`
