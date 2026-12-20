@@ -51,7 +51,7 @@ Passage annotations and shared feedback work in rendered Markdown and isolated H
 
 Open a standalone HTML report to use its charts and filters. JavaScript runs automatically, including when a report is updated. To read reports without running their scripts, turn off **Settings → Appearance → Run JavaScript in HTML Previews**. The change also applies to the open preview.
 
-Reports stay read-only and network access stays blocked. You can select text, add private notes and share comments with either setting. Choose **Approve** in Review to approve the current revision.
+Reports stay read-only and network access stays blocked. You can select text, add private notes and share comments with either setting. Text inside a web component’s shadow tree can’t be annotated. Choose **Approve** in Review to approve the current revision.
 
 ## Rich documents and embeds
 

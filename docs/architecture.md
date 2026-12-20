@@ -117,6 +117,8 @@ Before loading a report, `IsolatedHTMLPreviewController` installs WebKit content
 
 Selection, passage navigation and highlights use a private `WKContentWorld` with a generation-checked message handler. The bridge runs even when page scripts are off. When scripts are on, a native AppKit overlay draws passage highlights outside the page. Each preview owns its web view and overlay. It never sends note bodies, comments or approval records into the page. The page has no filesystem or MCP bridge. Search and MCP text extraction read the saved HTML without running JavaScript.
 
+On interactive pages, the bridge accepts new selections during trusted input and checks the captured text again before jumping or highlighting. It excludes text inside shadow roots. The overlay clips text rectangles to the viewport and scroll containers. Complex clipping paths and overlapping elements can still affect placement.
+
 Later milestones in the [roadmap](../ROADMAP.md) track planned rich-content work outside current source.
 
 - **Mermaid (planned)** — Async snapshots from bundled Mermaid.js in a dedicated reusable `WKWebView`, prioritizing visible misses, caching by source, renderer version, theme, scale and width, preserving the reading anchor and falling back to source on failure.

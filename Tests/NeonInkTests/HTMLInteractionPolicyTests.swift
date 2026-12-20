@@ -670,7 +670,11 @@ final class HTMLInteractionPolicyTests: XCTestCase {
         controller.load(documentURL: missingURL, libraryRootURL: libraryRoot, contentRevision: "rev-missing")
         let enteredMissingFailure = await waitUntil { controller.state == .failed(.loadFailed) && failureCallbacks >= 1 }
         XCTAssertTrue(enteredMissingFailure, "Missing authorized document must transition to .failed(.loadFailed).")
-        let unloadedAfterMissing = await waitUntil { webView.url?.absoluteString.lowercased() == "about:blank" }
+        // WebKit publishes the provisional about:blank URL before committing
+        // teardown. Wait for the old report to finish unloading before retrying.
+        let unloadedAfterMissing = await waitUntil {
+            webView.url?.absoluteString.lowercased() == "about:blank" && !webView.isLoading
+        }
         XCTAssertTrue(unloadedAfterMissing, "Failed load must unload prior active page to about:blank.")
         XCTAssertFalse(IsolatedHTMLPreviewFailure.loadFailed.message.contains(libraryRoot.path))
         XCTAssertFalse(IsolatedHTMLPreviewFailure.loadFailed.message.contains("deleted-report.html"))
@@ -681,6 +685,7 @@ final class HTMLInteractionPolicyTests: XCTestCase {
         await waitForOut("recovered", in: webView, "Retrying after recreating the report must recover cleanly.")
         let finishedRetry = await waitUntil { finishedURLs.last == missingURL }
         XCTAssertTrue(finishedRetry)
+        XCTAssertEqual(failureCallbacks, 1, "The recreated report should load without a second navigation failure.")
         XCTAssertEqual(controller.state, .loaded(missingURL))
 
         // 2. Navigation response cancellation (unshowable MIME type) also transitions to .failed(.loadFailed) and recovers.
