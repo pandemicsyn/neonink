@@ -10,6 +10,71 @@ struct MCPWriteHooks: Sendable {
     static let none = MCPWriteHooks()
 }
 
+enum ExistingDocumentMutation: Sendable {
+    case replaceMarkdownSection(
+        sectionID: String,
+        content: String
+    )
+    case replaceHTMLDocument(content: String)
+    case replaceExactMarkdownBytes(data: Data)
+
+    var operation: MCPWriteOperation {
+        switch self {
+        case .replaceMarkdownSection:
+            return .replaceSection
+        case .replaceHTMLDocument, .replaceExactMarkdownBytes:
+            return .replaceDocument
+        }
+    }
+
+    var inputByteCount: Int {
+        switch self {
+        case .replaceMarkdownSection(_, let content),
+             .replaceHTMLDocument(let content):
+            return content.utf8.count
+        case .replaceExactMarkdownBytes(let data):
+            return data.count
+        }
+    }
+}
+
+enum WriteMutationPlan: Sendable {
+    case create(content: String)
+    case replaceExisting(expectedRevision: String, mutation: ExistingDocumentMutation)
+
+    var operation: MCPWriteOperation {
+        switch self {
+        case .create:
+            return .create
+        case .replaceExisting(_, let mutation):
+            return mutation.operation
+        }
+    }
+
+    var isCreate: Bool {
+        if case .create = self { return true }
+        return false
+    }
+
+    var expectedRevision: String? {
+        switch self {
+        case .create:
+            return nil
+        case .replaceExisting(let expectedRevision, _):
+            return expectedRevision
+        }
+    }
+
+    var inputByteCount: Int {
+        switch self {
+        case .create(let content):
+            return content.utf8.count
+        case .replaceExisting(_, let mutation):
+            return mutation.inputByteCount
+        }
+    }
+}
+
 /// Safe, atomic, revision-checked write service for Neon Ink's MCP server.
 ///
 /// Write contract:
@@ -122,6 +187,78 @@ public enum MCPWriteService {
             sectionID: sectionID
         )
 
+        let plan: WriteMutationPlan
+        switch operation {
+        case .create:
+            plan = .create(content: content)
+        case .replaceSection:
+            guard let expectedRevision, let sectionID else {
+                throw MCPWriteError.invalidOperation(reason: "Markdown edits require expected_revision and section_id.")
+            }
+            plan = .replaceExisting(
+                expectedRevision: expectedRevision,
+                mutation: .replaceMarkdownSection(
+                    sectionID: sectionID,
+                    content: content
+                )
+            )
+        case .replaceDocument:
+            guard let expectedRevision, target.format == .html else {
+                throw MCPWriteError.invalidOperation(
+                    reason: "Markdown edits require section_id; full-file replacement is only supported for HTML."
+                )
+            }
+            plan = .replaceExisting(
+                expectedRevision: expectedRevision,
+                mutation: .replaceHTMLDocument(content: content)
+            )
+        }
+
+        return try executeMutation(
+            library: library,
+            target: target,
+            plan: plan,
+            preview: preview,
+            stateURL: stateURL,
+            limits: limits,
+            hooks: hooks,
+            resolveSection: resolveSection,
+            reauthorize: reauthorize
+        )
+    }
+
+    /// Shared pinned-descriptor, lock-serialized, atomic write transaction used by both
+    /// `MCPWriteService` and `HumanMarkdownSaveService`.
+    static func executeMutation(
+        library: LibraryRecord,
+        target: ValidatedWriteTarget,
+        plan: WriteMutationPlan,
+        preview: Bool,
+        stateURL: URL?,
+        limits: MCPWriteLimits,
+        hooks: MCPWriteHooks,
+        resolveSection: @Sendable (Data, String) throws -> Range<Int> = { _, _ in
+            throw MCPWriteError.invalidOperation(reason: "Section resolver is required for Markdown section edits.")
+        },
+        reauthorize: @Sendable () throws -> LibraryRecord
+    ) throws -> MCPWriteResult {
+        let inputByteCount = plan.inputByteCount
+        if inputByteCount > limits.maxInputBytes {
+            throw MCPWriteError.inputTooLarge(actualBytes: inputByteCount, limitBytes: limits.maxInputBytes)
+        }
+
+        if case .replaceExisting(_, .replaceExactMarkdownBytes) = plan {
+            guard !preview else {
+                throw MCPWriteError.invalidOperation(reason: "Human Markdown save does not support preview mode.")
+            }
+            guard target.format == .markdown else {
+                throw MCPWriteError.invalidOperation(reason: "Human Markdown save only supports Markdown files.")
+            }
+        }
+
+        let operation = plan.operation
+        let expectedRevision = plan.expectedRevision
+
         // 2. Authorize BEFORE inspecting library exclusions or probing the root directory
         // so private/revoked roots never leak exclusions or filesystem metadata.
         let initialAuthorizedLibrary = try reauthorize()
@@ -162,10 +299,7 @@ public enum MCPWriteService {
                 exclusions: initialAuthorizedLibrary.exclusions,
                 caseInsensitive: rootCaseInsensitive,
                 target: target,
-                operation: operation,
-                expectedRevision: expectedRevision,
-                content: content,
-                sectionID: sectionID,
+                plan: plan,
                 limits: limits,
                 resolveSection: resolveSection
             )
@@ -212,17 +346,14 @@ public enum MCPWriteService {
             exclusions: lockedAuthorizedLibrary.exclusions,
             caseInsensitive: lockedCaseInsensitive,
             target: target,
-            operation: operation,
-            expectedRevision: expectedRevision,
-            content: content,
-            sectionID: sectionID,
+            plan: plan,
             limits: limits,
             resolveSection: resolveSection
         )
 
         // 7. Walk to the staging parent directory and stage + fsync + close the temp file BEFORE
         // final reauthorization and byte revalidation so slow staging I/O cannot widen the commit race.
-        let isCreate = (operation == .create)
+        let isCreate = plan.isCreate
         let isNoOpEdit = (!isCreate && prepared.priorBytes == prepared.proposedBytes)
 
         guard let stagingParentDir = try MCPWritePathGuard.walkToParentDirectory(
@@ -504,10 +635,7 @@ public enum MCPWriteService {
         exclusions: [String],
         caseInsensitive: Bool,
         target: ValidatedWriteTarget,
-        operation: MCPWriteOperation,
-        expectedRevision: String?,
-        content: String,
-        sectionID: String?,
+        plan: WriteMutationPlan,
         limits: MCPWriteLimits,
         resolveSection: @Sendable (Data, String) throws -> Range<Int>
     ) throws -> MCPWriteResult {
@@ -517,10 +645,7 @@ public enum MCPWriteService {
             exclusions: exclusions,
             caseInsensitive: caseInsensitive,
             target: target,
-            operation: operation,
-            expectedRevision: expectedRevision,
-            content: content,
-            sectionID: sectionID,
+            plan: plan,
             limits: limits,
             resolveSection: resolveSection
         )
@@ -528,10 +653,10 @@ public enum MCPWriteService {
             libraryID: libraryID,
             path: prepared.canonicalRelativePath,
             format: target.format,
-            operation: operation,
+            operation: plan.operation,
             preview: true,
             applied: false,
-            previousRevision: expectedRevision,
+            previousRevision: plan.expectedRevision,
             revision: prepared.newRevision,
             byteCount: prepared.proposedBytes.count,
             diff: prepared.diff
@@ -544,15 +669,12 @@ public enum MCPWriteService {
         exclusions: [String],
         caseInsensitive: Bool,
         target: ValidatedWriteTarget,
-        operation: MCPWriteOperation,
-        expectedRevision: String?,
-        content: String,
-        sectionID: String?,
+        plan: WriteMutationPlan,
         limits: MCPWriteLimits,
         resolveSection: @Sendable (Data, String) throws -> Range<Int>
     ) throws -> PreparedWrite {
-        switch operation {
-        case .create:
+        switch plan {
+        case .create(let content):
             if let parentDir = try MCPWritePathGuard.walkToParentDirectory(
                 rootFD: root.fd,
                 target: target,
@@ -608,7 +730,7 @@ public enum MCPWriteService {
                 diff: diff
             )
 
-        case .replaceSection, .replaceDocument:
+        case .replaceExisting(let expectedRevision, let mutation):
             guard let parentDir = try MCPWritePathGuard.walkToParentDirectory(
                 rootFD: root.fd,
                 target: target,
@@ -647,11 +769,8 @@ public enum MCPWriteService {
             }
 
             let proposedBytes: Data
-            switch operation {
-            case .replaceSection:
-                guard let sectionID else {
-                    throw MCPWriteError.invalidOperation(reason: "Markdown edits require section_id.")
-                }
+            switch mutation {
+            case .replaceMarkdownSection(let sectionID, let content):
                 let range = try resolveSection(existingData, sectionID)
                 proposedBytes = try MCPWriteContentBuilder.buildMarkdownSectionReplacement(
                     existingData: existingData,
@@ -660,14 +779,14 @@ public enum MCPWriteService {
                     replacementContent: content
                 )
 
-            case .replaceDocument:
+            case .replaceHTMLDocument(let content):
                 proposedBytes = MCPWriteContentBuilder.buildHTMLReplacement(
                     existingData: existingData,
                     replacementContent: content
                 )
 
-            case .create:
-                proposedBytes = Data(content.utf8)
+            case .replaceExactMarkdownBytes(let data):
+                proposedBytes = data
             }
 
             if proposedBytes.count > limits.maxFileBytes {
