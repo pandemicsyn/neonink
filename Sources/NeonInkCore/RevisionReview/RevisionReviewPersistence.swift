@@ -1,6 +1,284 @@
 import Darwin
 import Foundation
 
+// MARK: - Explicit Persisted Schema Enums (Schema v1)
+
+/// Persisted document format decoupled from `DocumentFormat` so future public enum cases cannot
+/// silently break or fail-close the entire v1 `RevisionReview/state.json` file.
+enum PersistedDocumentFormat: Codable, Equatable, Hashable, Sendable {
+    case markdown
+    case html
+    case unknown(String)
+
+    init(format: DocumentFormat) {
+        switch format {
+        case .markdown:
+            self = .markdown
+        case .html:
+            self = .html
+        }
+    }
+
+    func resolved(fallback: DocumentFormat) -> DocumentFormat {
+        switch self {
+        case .markdown:
+            return .markdown
+        case .html:
+            return .html
+        case .unknown:
+            return fallback
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = try container.decode(String.self)
+        switch raw {
+        case "markdown":
+            self = .markdown
+        case "html":
+            self = .html
+        default:
+            self = .unknown(raw)
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case .markdown:
+            try container.encode("markdown")
+        case .html:
+            try container.encode("html")
+        case .unknown(let raw):
+            try container.encode(raw)
+        }
+    }
+}
+
+/// Persisted baseline trigger decoupled from `RevisionBaselineTrigger` so unknown values degrade
+/// per record instead of failing the entire store decode.
+enum PersistedBaselineTrigger: Codable, Equatable, Hashable, Sendable {
+    case reviewStarted
+    case commentCreated
+    case explicitAdvance
+    case unknown(String)
+
+    init(trigger: RevisionBaselineTrigger) {
+        switch trigger {
+        case .reviewStarted:
+            self = .reviewStarted
+        case .commentCreated:
+            self = .commentCreated
+        case .explicitAdvance:
+            self = .explicitAdvance
+        }
+    }
+
+    var publicTrigger: RevisionBaselineTrigger {
+        switch self {
+        case .reviewStarted, .unknown:
+            return .reviewStarted
+        case .commentCreated:
+            return .commentCreated
+        case .explicitAdvance:
+            return .explicitAdvance
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = try container.decode(String.self)
+        switch raw {
+        case "reviewStarted":
+            self = .reviewStarted
+        case "commentCreated":
+            self = .commentCreated
+        case "explicitAdvance":
+            self = .explicitAdvance
+        default:
+            self = .unknown(raw)
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case .reviewStarted:
+            try container.encode("reviewStarted")
+        case .commentCreated:
+            try container.encode("commentCreated")
+        case .explicitAdvance:
+            try container.encode("explicitAdvance")
+        case .unknown(let raw):
+            try container.encode(raw)
+        }
+    }
+}
+
+/// Persisted subset of `RevisionBaselineSnapshotUnavailableReason` containing only storable cases.
+///
+/// Encoding preserves exact schema v1 JSON wire compatibility (`{"evictedForBudget":{}}`,
+/// `{"exceedsPerDocumentLimit":{"actualBytes":...,"limitBytes":...}}`) without relying on Swift's
+/// synthesized `Codable` for the public API enum. Decoding accepts both the v1 keyed-object wire
+/// format and compact string raw values, degrading unknown future cases to `.unknown` (surfaced
+/// per record as `.notCaptured`) rather than throwing `corruptedStateFile` for the whole store.
+enum PersistedSnapshotUnavailableReason: Codable, Equatable, Hashable, Sendable {
+    case notCaptured
+    case exceedsPerDocumentLimit(actualBytes: Int, limitBytes: Int)
+    case exceedsTotalBudget(actualBytes: Int, budgetBytes: Int)
+    case evictedForBudget
+    case expired
+    case clearedByUser
+    case missingFromStorage
+    case corruptedSnapshot
+    case unknown
+
+    private struct DynamicKey: CodingKey {
+        let stringValue: String
+        let intValue: Int?
+
+        init(stringValue: String) {
+            self.stringValue = stringValue
+            self.intValue = nil
+        }
+
+        init?(intValue: Int) {
+            self.stringValue = String(intValue)
+            self.intValue = intValue
+        }
+    }
+
+    private struct EmptyPayload: Codable {}
+
+    private struct PerDocumentLimitPayload: Codable {
+        let actualBytes: Int
+        let limitBytes: Int
+    }
+
+    private struct TotalBudgetPayload: Codable {
+        let actualBytes: Int
+        let budgetBytes: Int
+    }
+
+    var publicReason: RevisionBaselineSnapshotUnavailableReason {
+        switch self {
+        case .notCaptured, .unknown:
+            return .notCaptured
+        case .exceedsPerDocumentLimit(let actualBytes, let limitBytes):
+            return .exceedsPerDocumentLimit(actualBytes: actualBytes, limitBytes: limitBytes)
+        case .exceedsTotalBudget(let actualBytes, let budgetBytes):
+            return .exceedsTotalBudget(actualBytes: actualBytes, budgetBytes: budgetBytes)
+        case .evictedForBudget:
+            return .evictedForBudget
+        case .expired:
+            return .expired
+        case .clearedByUser:
+            return .clearedByUser
+        case .missingFromStorage:
+            return .missingFromStorage
+        case .corruptedSnapshot:
+            return .corruptedSnapshot
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        if let single = try? decoder.singleValueContainer(),
+           let raw = try? single.decode(String.self) {
+            self = Self.decodeRawName(raw)
+            return
+        }
+
+        let container = try decoder.container(keyedBy: DynamicKey.self)
+        guard container.allKeys.count == 1, let key = container.allKeys.first else {
+            self = .unknown
+            return
+        }
+
+        switch key.stringValue {
+        case "notCaptured":
+            self = .notCaptured
+        case "evictedForBudget":
+            self = .evictedForBudget
+        case "expired":
+            self = .expired
+        case "clearedByUser":
+            self = .clearedByUser
+        case "missingFromStorage":
+            self = .missingFromStorage
+        case "corruptedSnapshot":
+            self = .corruptedSnapshot
+        case "exceedsPerDocumentLimit":
+            if let payload = try? container.decode(PerDocumentLimitPayload.self, forKey: key) {
+                self = .exceedsPerDocumentLimit(
+                    actualBytes: payload.actualBytes,
+                    limitBytes: payload.limitBytes
+                )
+            } else {
+                self = .corruptedSnapshot
+            }
+        case "exceedsTotalBudget":
+            if let payload = try? container.decode(TotalBudgetPayload.self, forKey: key) {
+                self = .exceedsTotalBudget(
+                    actualBytes: payload.actualBytes,
+                    budgetBytes: payload.budgetBytes
+                )
+            } else {
+                self = .corruptedSnapshot
+            }
+        default:
+            self = .unknown
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: DynamicKey.self)
+        switch self {
+        case .notCaptured, .unknown:
+            try container.encode(EmptyPayload(), forKey: DynamicKey(stringValue: "notCaptured"))
+        case .exceedsPerDocumentLimit(let actualBytes, let limitBytes):
+            try container.encode(
+                PerDocumentLimitPayload(actualBytes: actualBytes, limitBytes: limitBytes),
+                forKey: DynamicKey(stringValue: "exceedsPerDocumentLimit")
+            )
+        case .exceedsTotalBudget(let actualBytes, let budgetBytes):
+            try container.encode(
+                TotalBudgetPayload(actualBytes: actualBytes, budgetBytes: budgetBytes),
+                forKey: DynamicKey(stringValue: "exceedsTotalBudget")
+            )
+        case .evictedForBudget:
+            try container.encode(EmptyPayload(), forKey: DynamicKey(stringValue: "evictedForBudget"))
+        case .expired:
+            try container.encode(EmptyPayload(), forKey: DynamicKey(stringValue: "expired"))
+        case .clearedByUser:
+            try container.encode(EmptyPayload(), forKey: DynamicKey(stringValue: "clearedByUser"))
+        case .missingFromStorage:
+            try container.encode(EmptyPayload(), forKey: DynamicKey(stringValue: "missingFromStorage"))
+        case .corruptedSnapshot:
+            try container.encode(EmptyPayload(), forKey: DynamicKey(stringValue: "corruptedSnapshot"))
+        }
+    }
+
+    private static func decodeRawName(_ raw: String) -> PersistedSnapshotUnavailableReason {
+        switch raw {
+        case "notCaptured":
+            return .notCaptured
+        case "evictedForBudget":
+            return .evictedForBudget
+        case "expired":
+            return .expired
+        case "clearedByUser":
+            return .clearedByUser
+        case "missingFromStorage":
+            return .missingFromStorage
+        case "corruptedSnapshot":
+            return .corruptedSnapshot
+        default:
+            return .unknown
+        }
+    }
+}
+
 // MARK: - Internal Codable Schema
 
 struct PersistedBaselineSnapshot: Codable, Equatable, Hashable, Sendable {
@@ -12,21 +290,51 @@ struct PersistedBaselineSnapshot: Codable, Equatable, Hashable, Sendable {
 
 struct PersistedReviewBaseline: Codable, Equatable, Hashable, Sendable {
     var authority: DocumentRevisionAuthority
-    var format: DocumentFormat
-    var trigger: RevisionBaselineTrigger
+    var format: PersistedDocumentFormat
+    var trigger: PersistedBaselineTrigger
     var capturedAt: Date
     var snapshot: PersistedBaselineSnapshot?
-    var snapshotUnavailableReason: RevisionBaselineSnapshotUnavailableReason?
+    var snapshotUnavailableReason: PersistedSnapshotUnavailableReason?
 
-    func metadata(for documentID: DocumentID) -> RevisionBaselineMetadata {
-        RevisionBaselineMetadata(
+    init(
+        authority: DocumentRevisionAuthority,
+        format: DocumentFormat,
+        trigger: RevisionBaselineTrigger,
+        capturedAt: Date,
+        snapshot: PersistedBaselineSnapshot?,
+        snapshotUnavailableReason: PersistedSnapshotUnavailableReason?
+    ) {
+        self.authority = authority
+        self.format = PersistedDocumentFormat(format: format)
+        self.trigger = PersistedBaselineTrigger(trigger: trigger)
+        self.capturedAt = capturedAt
+        self.snapshot = snapshot
+        self.snapshotUnavailableReason = snapshotUnavailableReason
+    }
+
+    func metadata(
+        for documentID: DocumentID,
+        overrideUnavailableReason: RevisionBaselineSnapshotUnavailableReason? = nil
+    ) -> RevisionBaselineMetadata {
+        if let overrideUnavailableReason {
+            return RevisionBaselineMetadata(
+                documentID: documentID,
+                format: format.resolved(fallback: documentID.format),
+                authority: authority,
+                trigger: trigger.publicTrigger,
+                capturedAt: capturedAt,
+                snapshotByteCount: nil,
+                snapshotUnavailableReason: overrideUnavailableReason
+            )
+        }
+        return RevisionBaselineMetadata(
             documentID: documentID,
-            format: format,
+            format: format.resolved(fallback: documentID.format),
             authority: authority,
-            trigger: trigger,
+            trigger: trigger.publicTrigger,
             capturedAt: capturedAt,
             snapshotByteCount: snapshot?.byteCount,
-            snapshotUnavailableReason: snapshotUnavailableReason
+            snapshotUnavailableReason: snapshotUnavailableReason?.publicReason
         )
     }
 }
@@ -48,7 +356,7 @@ struct PersistedDocumentApproval: Codable, Equatable, Hashable, Sendable {
 
 struct PersistedDocumentReviewRecord: Codable, Equatable, Sendable {
     var documentID: DocumentID
-    var format: DocumentFormat
+    var format: PersistedDocumentFormat
     var lastObservedAuthority: DocumentRevisionAuthority?
     var isDeleted: Bool
     var deletedAt: Date?
@@ -65,7 +373,7 @@ struct PersistedDocumentReviewRecord: Codable, Equatable, Sendable {
         approval: PersistedDocumentApproval? = nil
     ) {
         self.documentID = documentID
-        self.format = format ?? documentID.format
+        self.format = PersistedDocumentFormat(format: format ?? documentID.format)
         self.lastObservedAuthority = lastObservedAuthority
         self.isDeleted = isDeleted
         self.deletedAt = deletedAt
@@ -148,15 +456,66 @@ struct RevisionReviewStorageEngine: Sendable {
             return false
         }
         let stem = String(fileName.dropLast(5))
-        guard stem.count == 36,
-              let parsed = UUID(uuidString: stem),
-              parsed.uuidString == stem else {
+        return AppStateFileStorage.isCanonicalUUIDString(stem)
+    }
+
+    static func isCanonicalStateTempFileName(_ fileName: String) -> Bool {
+        let prefix = ".\(Self.stateFileName)."
+        let suffix = ".tmp"
+        guard fileName.hasPrefix(prefix), fileName.hasSuffix(suffix) else {
             return false
+        }
+        let uuidPart = String(fileName.dropFirst(prefix.count).dropLast(suffix.count))
+        return AppStateFileStorage.isCanonicalUUIDString(uuidPart)
+    }
+
+    static func isCanonicalSnapshotTempFileName(_ fileName: String) -> Bool {
+        guard fileName.hasPrefix("."), fileName.hasSuffix(".tmp") else {
+            return false
+        }
+        let inner = fileName.dropFirst().dropLast(4)
+        // Canonical snapshot name (36 + 5 = 41) + "." (1) + canonical temp UUID (36) = 78.
+        guard inner.count == 78 else {
+            return false
+        }
+        let separatorIndex = inner.index(inner.startIndex, offsetBy: 41)
+        guard inner[separatorIndex] == "." else {
+            return false
+        }
+        let snapshotName = String(inner[..<separatorIndex])
+        let tempUUID = String(inner[inner.index(after: separatorIndex)...])
+        return isCanonicalSnapshotFileName(snapshotName)
+            && AppStateFileStorage.isCanonicalUUIDString(tempUUID)
+    }
+
+    static func isValidLowercaseSHA256Hex(_ value: String) -> Bool {
+        let utf8 = value.utf8
+        guard utf8.count == 64 else {
+            return false
+        }
+        for byte in utf8 {
+            let isDigit = byte >= 48 && byte <= 57
+            let isLowerHex = byte >= 97 && byte <= 102
+            if !isDigit && !isLowerHex {
+                return false
+            }
         }
         return true
     }
 
-    func loadState() throws -> PersistedRevisionReviewStore {
+    func hasRecords(forLibraryID libraryID: UUID) throws -> Bool {
+        let state = try loadState(reconcileSnapshots: false)
+        return state.libraries[state.libraryKey(for: libraryID)]?.documents.isEmpty == false
+    }
+
+    /// Loads `RevisionReview/state.json` from its pinned storage directory.
+    ///
+    /// Performs lightweight non-following `fstatat` checks (existence, regular-file type, and
+    /// expected byte count) for referenced baseline snapshots so app launch avoids eagerly reading,
+    /// UTF-8 decoding, and SHA-256 hashing up to 32 MiB of snapshot files. Full cryptographic
+    /// content verification runs on demand when a document's baseline metadata, snapshot text,
+    /// or diff is accessed.
+    func loadState(reconcileSnapshots: Bool = true) throws -> PersistedRevisionReviewStore {
         guard let baseFD = try openBaseDirectory(createIfMissing: false) else {
             return PersistedRevisionReviewStore()
         }
@@ -172,77 +531,52 @@ struct RevisionReviewStorageEngine: Sendable {
         }
         defer { _ = Darwin.close(storageDirFD) }
 
-        let snapshotsDirFD = try openChildDirectory(
+        let snapshotsDirFD = reconcileSnapshots ? try openChildDirectory(
             parentFD: storageDirFD,
             name: Self.snapshotsDirectoryName,
             fullPath: snapshotsDirectoryURL.path,
             createIfMissing: false
-        )
+        ) : nil
         defer {
             if let snapshotsDirFD {
                 _ = Darwin.close(snapshotsDirFD)
             }
         }
 
-        let stateFD = Darwin.openat(
-            storageDirFD,
-            Self.stateFileName,
-            O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC
-        )
-        if stateFD < 0 {
-            let err = errno
-            if err == ENOENT {
-                return PersistedRevisionReviewStore()
-            }
-            if err == ELOOP {
-                throw RevisionReviewStoreError.corruptedStateFile(
-                    path: storeFileURL.path,
-                    underlyingDescription: "State path is a symbolic link."
-                )
-            }
-            throw RevisionReviewStoreError.storageIOFailure(
-                operation: "open state",
-                path: storeFileURL.path,
-                underlyingDescription: Self.posixErrorDescription(err)
-            )
-        }
-        defer { _ = Darwin.close(stateFD) }
+        if reconcileSnapshots { sweepStaleStateTempFiles(inStorageDirFD: storageDirFD) }
 
-        let data: Data
-        switch Self.readBoundedRegularFile(fd: stateFD, maxBytes: Self.maxStateFileBytes) {
-        case .success(let bytes):
-            data = bytes
-        case .failure(.notRegularFile):
-            throw RevisionReviewStoreError.corruptedStateFile(
-                path: storeFileURL.path,
-                underlyingDescription: "State path is not a regular file."
+        let readResult: (data: Data, stat: PinnedRegularFileStat)?
+        do {
+            readResult = try AppStateFileStorage.readBoundedRegularFile(
+                inDirectoryFD: storageDirFD,
+                name: Self.stateFileName,
+                fullPath: storeFileURL.path,
+                maxBytes: Self.maxStateFileBytes
             )
-        case .failure(.exceedsLimit):
-            throw RevisionReviewStoreError.corruptedStateFile(
-                path: storeFileURL.path,
-                underlyingDescription: "State file exceeds maximum size limit (\(Self.maxStateFileBytes) bytes)."
-            )
-        case .failure(.ioFailure(let err)):
-            throw RevisionReviewStoreError.storageIOFailure(
-                operation: "read state",
-                path: storeFileURL.path,
-                underlyingDescription: Self.posixErrorDescription(err)
-            )
+        } catch let error as AppStateFileStorageError {
+            throw mapStateReadError(error)
+        }
+
+        guard let data = readResult?.data else {
+            if let snapshotsDirFD {
+                sweepStaleSnapshotTempFiles(inSnapshotsDirFD: snapshotsDirFD)
+            }
+            return PersistedRevisionReviewStore()
         }
 
         let decoder = JSONDecoder()
-        if let probe = try? decoder.decode(RevisionReviewSchemaProbe.self, from: data),
-           probe.schemaVersion > PersistedRevisionReviewStore.currentSchemaVersion || probe.schemaVersion < 1 {
-            throw RevisionReviewStoreError.unsupportedSchemaVersion(
-                found: probe.schemaVersion,
-                supported: PersistedRevisionReviewStore.currentSchemaVersion
-            )
-        }
-
         var decoded: PersistedRevisionReviewStore
         do {
             decoded = try decoder.decode(PersistedRevisionReviewStore.self, from: data)
         } catch {
+            // Probe only after a decoding failure so valid stores are parsed once.
+            if let probe = try? decoder.decode(RevisionReviewSchemaProbe.self, from: data),
+               probe.schemaVersion > PersistedRevisionReviewStore.currentSchemaVersion || probe.schemaVersion < 1 {
+                throw RevisionReviewStoreError.unsupportedSchemaVersion(
+                    found: probe.schemaVersion,
+                    supported: PersistedRevisionReviewStore.currentSchemaVersion
+                )
+            }
             throw RevisionReviewStoreError.corruptedStateFile(
                 path: storeFileURL.path,
                 underlyingDescription: error.localizedDescription
@@ -256,11 +590,18 @@ struct RevisionReviewStorageEngine: Sendable {
             )
         }
 
-        // Validate integrity of persisted authorities and verify referenced baseline snapshots.
+        // Validate persisted authorities and check referenced snapshots with stat-only metadata
+        // checks (existence, regular-file type, expected byte count) without eager content hashing.
         var referencedFiles = Set<String>()
         for (libKey, var library) in decoded.libraries {
+            guard libKey == decoded.libraryKey(for: library.libraryID) else {
+                throw RevisionReviewStoreError.corruptedStateFile(path: storeFileURL.path, underlyingDescription: "Library identity mismatch.")
+            }
             var changed = false
             for (relPath, var doc) in library.documents {
+                guard doc.documentID == DocumentID(libraryID: library.libraryID, relativePath: relPath) else {
+                    throw RevisionReviewStoreError.corruptedStateFile(path: storeFileURL.path, underlyingDescription: "Document identity mismatch.")
+                }
                 if let observed = doc.lastObservedAuthority, !observed.isValidRevision {
                     throw RevisionReviewStoreError.corruptedStateFile(
                         path: storeFileURL.path,
@@ -280,45 +621,30 @@ struct RevisionReviewStorageEngine: Sendable {
                             underlyingDescription: "Invalid persisted baseline revision for \(relPath)."
                         )
                     }
-                    if let snapshot = baseline.snapshot {
-                        if !Self.isCanonicalSnapshotFileName(snapshot.fileName)
-                            || snapshot.byteCount < 0
-                            || snapshot.byteCount > Self.maxSnapshotFileBytes {
-                            baseline.snapshot = nil
-                            baseline.snapshotUnavailableReason = .corruptedSnapshot
-                            doc.baseline = baseline
-                            library.documents[relPath] = doc
-                            changed = true
-                        } else if let snapshotsDirFD {
-                            switch readVerifiedSnapshotText(
-                                inSnapshotsDirFD: snapshotsDirFD,
-                                fileName: snapshot.fileName,
-                                expectedSHA256: snapshot.contentSHA256,
-                                maxBytes: snapshot.byteCount
-                            ) {
-                            case .success:
-                                referencedFiles.insert(snapshot.fileName)
-                            case .failure(.missing):
-                                baseline.snapshot = nil
-                                baseline.snapshotUnavailableReason = .missingFromStorage
-                                doc.baseline = baseline
-                                library.documents[relPath] = doc
-                                changed = true
-                            case .failure(.corrupted):
-                                baseline.snapshot = nil
-                                baseline.snapshotUnavailableReason = .corruptedSnapshot
-                                doc.baseline = baseline
-                                library.documents[relPath] = doc
-                                changed = true
+                    guard reconcileSnapshots, let snapshot = baseline.snapshot else { continue }
+                    let failure: PersistedSnapshotUnavailableReason
+                    if !Self.isCanonicalSnapshotFileName(snapshot.fileName)
+                        || !(0...Self.maxSnapshotFileBytes).contains(snapshot.byteCount)
+                        || !Self.isValidLowercaseSHA256Hex(snapshot.contentSHA256) {
+                        failure = .corruptedSnapshot
+                    } else if let snapshotsDirFD {
+                        switch AppStateFileStorage.inspectRegularFile(inDirectoryFD: snapshotsDirFD, name: snapshot.fileName) {
+                        case .regularFile(let stat) where stat.size == Int64(snapshot.byteCount):
+                            guard referencedFiles.insert(snapshot.fileName).inserted else {
+                                throw RevisionReviewStoreError.corruptedStateFile(path: storeFileURL.path, underlyingDescription: "Duplicate snapshot reference.")
                             }
-                        } else {
-                            baseline.snapshot = nil
-                            baseline.snapshotUnavailableReason = .missingFromStorage
-                            doc.baseline = baseline
-                            library.documents[relPath] = doc
-                            changed = true
+                            continue
+                        case .missing: failure = .missingFromStorage
+                        case .regularFile, .invalidOrSymlink: failure = .corruptedSnapshot
                         }
+                    } else {
+                        failure = .missingFromStorage
                     }
+                    baseline.snapshot = nil
+                    baseline.snapshotUnavailableReason = failure
+                    doc.baseline = baseline
+                    library.documents[relPath] = doc
+                    changed = true
                 }
             }
             if changed {
@@ -351,13 +677,13 @@ struct RevisionReviewStorageEngine: Sendable {
             throw RevisionReviewStoreError.storageIOFailure(
                 operation: "create storage directory",
                 path: storageDirectoryURL.path,
-                underlyingDescription: "Storage directory could not be opened."
+                underlyingDescription: "Revision review storage directory could not be opened."
             )
         }
         defer { _ = Darwin.close(storageDirFD) }
 
         let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.outputFormatting = [.sortedKeys]
 
         let data: Data
         do {
@@ -374,18 +700,22 @@ struct RevisionReviewStorageEngine: Sendable {
             throw RevisionReviewStoreError.storageIOFailure(
                 operation: "write state",
                 path: storeFileURL.path,
-                underlyingDescription: "Encoded state exceeds maximum size limit (\(Self.maxStateFileBytes) bytes)."
+                underlyingDescription: "Encoded revision review state (\(data.count) bytes) exceeds the maximum size limit of \(Self.maxStateFileBytes) bytes."
             )
         }
 
-        try Self.writeAtomically(
-            data: data,
-            inDirectoryFD: storageDirFD,
-            targetName: Self.stateFileName,
-            targetPath: storeFileURL.path,
-            noClobber: false,
-            operation: "write state"
-        )
+        do {
+            try AppStateFileStorage.writeAtomically(
+                data: data,
+                inDirectoryFD: storageDirFD,
+                targetName: Self.stateFileName,
+                targetPath: storeFileURL.path,
+                noClobber: false,
+                operation: "write state"
+            )
+        } catch let error as AppStateFileStorageError {
+            throw mapStorageError(error, defaultOperation: "write state")
+        }
     }
 
     func writeSnapshotText(_ text: String) throws -> (fileName: String, byteCount: Int, contentSHA256: String) {
@@ -407,7 +737,7 @@ struct RevisionReviewStorageEngine: Sendable {
             throw RevisionReviewStoreError.storageIOFailure(
                 operation: "create storage directory",
                 path: storageDirectoryURL.path,
-                underlyingDescription: "Storage directory could not be opened."
+                underlyingDescription: "Revision review storage directory could not be opened."
             )
         }
         defer { _ = Darwin.close(storageDirFD) }
@@ -421,7 +751,7 @@ struct RevisionReviewStorageEngine: Sendable {
             throw RevisionReviewStoreError.storageIOFailure(
                 operation: "create snapshots directory",
                 path: snapshotsDirectoryURL.path,
-                underlyingDescription: "Snapshots directory could not be opened."
+                underlyingDescription: "Revision review snapshots directory could not be opened."
             )
         }
         defer { _ = Darwin.close(snapshotsDirFD) }
@@ -431,22 +761,36 @@ struct RevisionReviewStorageEngine: Sendable {
         let data = Data(text.utf8)
         let contentSHA256 = DocumentRevisionHasher.sha256Hex(data: data)
 
-        try Self.writeAtomically(
-            data: data,
-            inDirectoryFD: snapshotsDirFD,
-            targetName: fileName,
-            targetPath: targetPath,
-            noClobber: true,
-            operation: "write snapshot"
-        )
+        do {
+            try AppStateFileStorage.writeAtomically(
+                data: data,
+                inDirectoryFD: snapshotsDirFD,
+                targetName: fileName,
+                targetPath: targetPath,
+                noClobber: true,
+                operation: "write snapshot"
+            )
+        } catch let error as AppStateFileStorageError {
+            throw mapStorageError(error, defaultOperation: "write snapshot")
+        }
 
         return (fileName: fileName, byteCount: data.count, contentSHA256: contentSHA256)
+    }
+
+    func readVerifiedSnapshotText(_ snapshot: PersistedBaselineSnapshot) -> Result<String, SnapshotReadFailure> {
+        readVerifiedSnapshotText(
+            fileName: snapshot.fileName,
+            expectedSHA256: snapshot.contentSHA256,
+            maxBytes: snapshot.byteCount,
+            expectedBytes: snapshot.byteCount
+        )
     }
 
     func readVerifiedSnapshotText(
         fileName: String,
         expectedSHA256: String,
-        maxBytes: Int = RevisionReviewStorageEngine.maxSnapshotFileBytes
+        maxBytes: Int = RevisionReviewStorageEngine.maxSnapshotFileBytes,
+        expectedBytes: Int? = nil
     ) -> Result<String, SnapshotReadFailure> {
         guard Self.isCanonicalSnapshotFileName(fileName) else {
             return .failure(.corrupted)
@@ -459,12 +803,32 @@ struct RevisionReviewStorageEngine: Sendable {
             return .failure(.corrupted)
         case .opened(let snapshotsDirFD):
             defer { _ = Darwin.close(snapshotsDirFD) }
-            return readVerifiedSnapshotText(
-                inSnapshotsDirFD: snapshotsDirFD,
-                fileName: fileName,
-                expectedSHA256: expectedSHA256,
-                maxBytes: maxBytes
-            )
+            let targetPath = snapshotsDirectoryURL.appendingPathComponent(fileName, isDirectory: false).path
+            do {
+                guard let result = try AppStateFileStorage.readBoundedRegularFile(
+                    inDirectoryFD: snapshotsDirFD,
+                    name: fileName,
+                    fullPath: targetPath,
+                    maxBytes: maxBytes
+                ) else {
+                    return .failure(.missing)
+                }
+
+                if let expectedBytes, result.data.count != expectedBytes {
+                    return .failure(.corrupted)
+                }
+                let actualSHA256 = DocumentRevisionHasher.sha256Hex(data: result.data)
+                guard actualSHA256 == expectedSHA256 else {
+                    return .failure(.corrupted)
+                }
+
+                guard let text = String(data: result.data, encoding: .utf8) else {
+                    return .failure(.corrupted)
+                }
+                return .success(text)
+            } catch {
+                return .failure(.corrupted)
+            }
         }
     }
 
@@ -479,7 +843,7 @@ struct RevisionReviewStorageEngine: Sendable {
         defer { _ = Darwin.close(snapshotsDirFD) }
 
         for fileName in canonicalNames {
-            unlinkCanonicalRegularSnapshot(named: fileName, inSnapshotsDirFD: snapshotsDirFD)
+            AppStateFileStorage.unlinkRegularFile(named: fileName, inDirectoryFD: snapshotsDirFD)
         }
     }
 
@@ -492,60 +856,17 @@ struct RevisionReviewStorageEngine: Sendable {
         pruneOrphanSnapshots(inSnapshotsDirFD: snapshotsDirFD, keeping: referencedFileNames)
     }
 
-    // MARK: - Pinned Directory & File Primitives
-
-    private enum PinnedDirectoryLookup {
-        case opened(Int32)
-        case missing
-        case rejected
-    }
-
-    private enum BoundedFileReadError: Error {
-        case notRegularFile
-        case exceedsLimit
-        case ioFailure(Int32)
-    }
+    // MARK: - Pinned Directory & Cleanup Helpers
 
     private func openBaseDirectory(createIfMissing: Bool) throws -> Int32? {
-        var fd = Darwin.open(stateDirectoryURL.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
-        if fd >= 0 {
-            return fd
-        }
-
-        let openErr = errno
-        if openErr == ENOENT {
-            guard createIfMissing else {
-                return nil
-            }
-            do {
-                try FileManager.default.createDirectory(
-                    at: stateDirectoryURL,
-                    withIntermediateDirectories: true,
-                    attributes: [.posixPermissions: 0o700]
-                )
-            } catch {
-                throw RevisionReviewStoreError.storageIOFailure(
-                    operation: "create state directory",
-                    path: stateDirectoryURL.path,
-                    underlyingDescription: error.localizedDescription
-                )
-            }
-            fd = Darwin.open(stateDirectoryURL.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
-            if fd >= 0 {
-                return fd
-            }
-            throw RevisionReviewStoreError.storageIOFailure(
-                operation: "open state directory",
-                path: stateDirectoryURL.path,
-                underlyingDescription: Self.posixErrorDescription(errno)
+        do {
+            return try AppStateFileStorage.openBaseDirectory(
+                at: stateDirectoryURL,
+                createIfMissing: createIfMissing
             )
+        } catch let error as AppStateFileStorageError {
+            throw mapStorageError(error, defaultOperation: "open state directory")
         }
-
-        throw RevisionReviewStoreError.storageIOFailure(
-            operation: "open state directory",
-            path: stateDirectoryURL.path,
-            underlyingDescription: Self.posixErrorDescription(openErr)
-        )
     }
 
     private func openChildDirectory(
@@ -554,430 +875,118 @@ struct RevisionReviewStorageEngine: Sendable {
         fullPath: String,
         createIfMissing: Bool
     ) throws -> Int32? {
-        let fd = Darwin.openat(
-            parentFD,
-            name,
-            O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
-        )
-        if fd >= 0 {
-            return fd
-        }
-
-        let openErr = errno
-        if openErr == ENOENT {
-            guard createIfMissing else {
-                return nil
-            }
-
-            let mkdirResult = Darwin.mkdirat(parentFD, name, mode_t(0o700))
-            let mkdirErr = mkdirResult == 0 ? 0 : errno
-            let createdByUs = (mkdirResult == 0)
-            if !createdByUs && mkdirErr != EEXIST {
-                throw RevisionReviewStoreError.storageIOFailure(
-                    operation: "create directory",
-                    path: fullPath,
-                    underlyingDescription: Self.posixErrorDescription(mkdirErr)
-                )
-            }
-
-            let openedFD = Darwin.openat(
-                parentFD,
-                name,
-                O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
+        do {
+            return try AppStateFileStorage.openChildDirectory(
+                parentFD: parentFD,
+                name: name,
+                fullPath: fullPath,
+                createIfMissing: createIfMissing
             )
-            guard openedFD >= 0 else {
-                throw Self.directoryOpenError(
-                    parentFD: parentFD,
-                    name: name,
-                    fullPath: fullPath,
-                    errnoValue: errno
-                )
-            }
-
-            if createdByUs {
-                guard Darwin.fchmod(openedFD, mode_t(0o700)) == 0 else {
-                    let chmodErr = errno
-                    _ = Darwin.close(openedFD)
-                    throw RevisionReviewStoreError.storageIOFailure(
-                        operation: "chmod directory",
-                        path: fullPath,
-                        underlyingDescription: Self.posixErrorDescription(chmodErr)
-                    )
-                }
-            }
-            return openedFD
+        } catch let error as AppStateFileStorageError {
+            throw mapStorageError(error, defaultOperation: "open directory")
         }
-
-        throw Self.directoryOpenError(
-            parentFD: parentFD,
-            name: name,
-            fullPath: fullPath,
-            errnoValue: openErr
-        )
     }
 
     private func openExistingSnapshotsDirectory() -> PinnedDirectoryLookup {
-        let baseFD = Darwin.open(stateDirectoryURL.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
-        if baseFD < 0 {
-            return errno == ENOENT ? .missing : .rejected
-        }
-        defer { _ = Darwin.close(baseFD) }
-
-        let storageDirFD = Darwin.openat(
-            baseFD,
-            Self.storageDirectoryName,
-            O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
+        AppStateFileStorage.openExistingDirectoryChain(
+            baseURL: stateDirectoryURL,
+            childNames: [Self.storageDirectoryName, Self.snapshotsDirectoryName]
         )
-        if storageDirFD < 0 {
-            return errno == ENOENT ? .missing : .rejected
-        }
-        defer { _ = Darwin.close(storageDirFD) }
-
-        let snapshotsDirFD = Darwin.openat(
-            storageDirFD,
-            Self.snapshotsDirectoryName,
-            O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
-        )
-        if snapshotsDirFD < 0 {
-            return errno == ENOENT ? .missing : .rejected
-        }
-        return .opened(snapshotsDirFD)
-    }
-
-    private func readVerifiedSnapshotText(
-        inSnapshotsDirFD snapshotsDirFD: Int32,
-        fileName: String,
-        expectedSHA256: String,
-        maxBytes: Int
-    ) -> Result<String, SnapshotReadFailure> {
-        guard Self.isCanonicalSnapshotFileName(fileName) else {
-            return .failure(.corrupted)
-        }
-
-        let fd = Darwin.openat(
-            snapshotsDirFD,
-            fileName,
-            O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC
-        )
-        if fd < 0 {
-            let err = errno
-            if err == ENOENT {
-                return .failure(.missing)
-            }
-            return .failure(.corrupted)
-        }
-        defer { _ = Darwin.close(fd) }
-
-        let data: Data
-        switch Self.readBoundedRegularFile(fd: fd, maxBytes: maxBytes) {
-        case .success(let bytes):
-            data = bytes
-        case .failure:
-            return .failure(.corrupted)
-        }
-
-        let actualSHA256 = DocumentRevisionHasher.sha256Hex(data: data)
-        guard actualSHA256 == expectedSHA256 else {
-            return .failure(.corrupted)
-        }
-
-        guard let text = String(data: data, encoding: .utf8) else {
-            return .failure(.corrupted)
-        }
-        return .success(text)
     }
 
     private func pruneOrphanSnapshots(
         inSnapshotsDirFD snapshotsDirFD: Int32,
         keeping referencedFileNames: Set<String>
     ) {
-        let dupFD = Darwin.fcntl(snapshotsDirFD, F_DUPFD_CLOEXEC, 0)
-        guard dupFD >= 0 else {
-            return
-        }
-        guard let dirStream = Darwin.fdopendir(dupFD) else {
-            _ = Darwin.close(dupFD)
-            return
-        }
-        defer { _ = Darwin.closedir(dirStream) }
-
-        var candidates: [String] = []
-        while let entryPtr = Darwin.readdir(dirStream) {
-            let name = withUnsafePointer(to: &entryPtr.pointee.d_name) { ptr -> String in
-                let capacity = MemoryLayout.size(ofValue: entryPtr.pointee.d_name)
-                return ptr.withMemoryRebound(to: CChar.self, capacity: capacity) {
-                    String(cString: $0)
-                }
+        let candidates = AppStateFileStorage.listRegularFileCandidates(
+            inDirectoryFD: snapshotsDirFD
+        ) { name in
+            if Self.isCanonicalSnapshotFileName(name) {
+                return !referencedFileNames.contains(name)
             }
-            guard Self.isCanonicalSnapshotFileName(name),
-                  !referencedFileNames.contains(name) else {
-                continue
-            }
-            let dType = Int32(entryPtr.pointee.d_type)
-            if dType != DT_UNKNOWN && dType != DT_REG {
-                continue
-            }
-            candidates.append(name)
+            return Self.isCanonicalSnapshotTempFileName(name)
         }
 
         for fileName in candidates {
-            unlinkCanonicalRegularSnapshot(named: fileName, inSnapshotsDirFD: snapshotsDirFD)
+            AppStateFileStorage.unlinkRegularFile(named: fileName, inDirectoryFD: snapshotsDirFD)
         }
     }
 
-    private func unlinkCanonicalRegularSnapshot(
-        named fileName: String,
-        inSnapshotsDirFD snapshotsDirFD: Int32
-    ) {
-        guard Self.isCanonicalSnapshotFileName(fileName) else {
-            return
-        }
-        var st = stat()
-        guard Darwin.fstatat(snapshotsDirFD, fileName, &st, AT_SYMLINK_NOFOLLOW) == 0 else {
-            return
-        }
-        guard (st.st_mode & S_IFMT) == S_IFREG else {
-            return
-        }
-        _ = Darwin.unlinkat(snapshotsDirFD, fileName, 0)
-    }
-
-    private static func readBoundedRegularFile(
-        fd: Int32,
-        maxBytes: Int
-    ) -> Result<Data, BoundedFileReadError> {
-        guard maxBytes >= 0 else {
-            return .failure(.exceedsLimit)
-        }
-
-        var st = stat()
-        guard Darwin.fstat(fd, &st) == 0 else {
-            return .failure(.ioFailure(errno))
-        }
-        guard (st.st_mode & S_IFMT) == S_IFREG else {
-            return .failure(.notRegularFile)
-        }
-        guard st.st_size >= 0, st.st_size <= Int64(maxBytes) else {
-            return .failure(.exceedsLimit)
-        }
-
-        var data = Data()
-        if st.st_size > 0 {
-            data.reserveCapacity(Int(st.st_size))
-        }
-
-        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
-        while true {
-            let readResult: (count: Int, err: Int32) = buffer.withUnsafeMutableBytes { rawBuffer in
-                guard let baseAddress = rawBuffer.baseAddress else { return (0, 0) }
-                while true {
-                    let result = Darwin.read(fd, baseAddress, rawBuffer.count)
-                    if result < 0 {
-                        let err = errno
-                        if err == EINTR {
-                            continue
-                        }
-                        return (-1, err)
-                    }
-                    return (result, 0)
-                }
-            }
-            if readResult.count < 0 {
-                return .failure(.ioFailure(readResult.err))
-            }
-            if readResult.count == 0 {
-                break
-            }
-            if readResult.count > maxBytes - data.count {
-                return .failure(.exceedsLimit)
-            }
-            data.append(buffer, count: readResult.count)
-        }
-
-        return .success(data)
-    }
-
-    private static func writeAtomically(
-        data: Data,
-        inDirectoryFD dirFD: Int32,
-        targetName: String,
-        targetPath: String,
-        noClobber: Bool,
-        operation: String
-    ) throws {
-        if !noClobber {
-            var existingStat = stat()
-            if Darwin.fstatat(dirFD, targetName, &existingStat, AT_SYMLINK_NOFOLLOW) == 0 {
-                guard (existingStat.st_mode & S_IFMT) == S_IFREG else {
-                    throw RevisionReviewStoreError.storageIOFailure(
-                        operation: operation,
-                        path: targetPath,
-                        underlyingDescription: "Target path is a symbolic link or not a regular file."
-                    )
-                }
-            } else {
-                let statErr = errno
-                if statErr != ENOENT {
-                    throw RevisionReviewStoreError.storageIOFailure(
-                        operation: operation,
-                        path: targetPath,
-                        underlyingDescription: posixErrorDescription(statErr)
-                    )
-                }
-            }
-        }
-
-        let tempName = ".\(targetName).\(UUID().uuidString).tmp"
-        var tempFD = Darwin.openat(
-            dirFD,
-            tempName,
-            O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
-            mode_t(0o600)
+    private func sweepStaleStateTempFiles(inStorageDirFD storageDirFD: Int32) {
+        let candidates = AppStateFileStorage.listRegularFileCandidates(
+            inDirectoryFD: storageDirFD,
+            matching: Self.isCanonicalStateTempFileName
         )
-        guard tempFD >= 0 else {
-            throw RevisionReviewStoreError.storageIOFailure(
-                operation: operation,
-                path: targetPath,
-                underlyingDescription: posixErrorDescription(errno)
-            )
-        }
-
-        var committed = false
-        defer {
-            if tempFD >= 0 {
-                _ = Darwin.close(tempFD)
-            }
-            if !committed {
-                _ = Darwin.unlinkat(dirFD, tempName, 0)
-            }
-        }
-
-        guard Darwin.fchmod(tempFD, mode_t(0o600)) == 0 else {
-            throw RevisionReviewStoreError.storageIOFailure(
-                operation: operation,
-                path: targetPath,
-                underlyingDescription: posixErrorDescription(errno)
-            )
-        }
-
-        if let writeErr = writeAllBytes(data, to: tempFD) {
-            throw RevisionReviewStoreError.storageIOFailure(
-                operation: operation,
-                path: targetPath,
-                underlyingDescription: posixErrorDescription(writeErr)
-            )
-        }
-
-        guard Darwin.fsync(tempFD) == 0 else {
-            throw RevisionReviewStoreError.storageIOFailure(
-                operation: operation,
-                path: targetPath,
-                underlyingDescription: posixErrorDescription(errno)
-            )
-        }
-
-        let closeResult = Darwin.close(tempFD)
-        tempFD = -1
-        guard closeResult == 0 else {
-            throw RevisionReviewStoreError.storageIOFailure(
-                operation: operation,
-                path: targetPath,
-                underlyingDescription: posixErrorDescription(errno)
-            )
-        }
-
-        if noClobber {
-            let renameResult = Darwin.renameatx_np(
-                dirFD,
-                tempName,
-                dirFD,
-                targetName,
-                UInt32(RENAME_EXCL)
-            )
-            if renameResult != 0 {
-                let err = errno
-                if err == ENOTSUP {
-                    guard Darwin.linkat(dirFD, tempName, dirFD, targetName, 0) == 0 else {
-                        throw RevisionReviewStoreError.storageIOFailure(
-                            operation: operation,
-                            path: targetPath,
-                            underlyingDescription: posixErrorDescription(errno)
-                        )
-                    }
-                    _ = Darwin.unlinkat(dirFD, tempName, 0)
-                } else {
-                    throw RevisionReviewStoreError.storageIOFailure(
-                        operation: operation,
-                        path: targetPath,
-                        underlyingDescription: posixErrorDescription(err)
-                    )
-                }
-            }
-        } else {
-            guard Darwin.renameat(dirFD, tempName, dirFD, targetName) == 0 else {
-                throw RevisionReviewStoreError.storageIOFailure(
-                    operation: operation,
-                    path: targetPath,
-                    underlyingDescription: posixErrorDescription(errno)
-                )
-            }
-        }
-
-        committed = true
-        _ = Darwin.fsync(dirFD)
-    }
-
-    private static func writeAllBytes(_ data: Data, to fd: Int32) -> Int32? {
-        data.withUnsafeBytes { rawBuffer in
-            guard let baseAddress = rawBuffer.baseAddress else { return nil }
-            var offset = 0
-            while offset < rawBuffer.count {
-                let written = Darwin.write(
-                    fd,
-                    baseAddress.advanced(by: offset),
-                    rawBuffer.count - offset
-                )
-                if written < 0 {
-                    let err = errno
-                    if err == EINTR {
-                        continue
-                    }
-                    return err
-                }
-                if written == 0 {
-                    return EIO
-                }
-                offset += written
-            }
-            return nil
+        for fileName in candidates {
+            AppStateFileStorage.unlinkRegularFile(named: fileName, inDirectoryFD: storageDirFD)
         }
     }
 
-    private static func directoryOpenError(
-        parentFD: Int32,
-        name: String,
-        fullPath: String,
-        errnoValue: Int32
-    ) -> RevisionReviewStoreError {
-        var st = stat()
-        if errnoValue == ELOOP
-            || (errnoValue == ENOTDIR
-                && Darwin.fstatat(parentFD, name, &st, AT_SYMLINK_NOFOLLOW) == 0
-                && (st.st_mode & S_IFMT) == S_IFLNK) {
+    private func sweepStaleSnapshotTempFiles(inSnapshotsDirFD snapshotsDirFD: Int32) {
+        let candidates = AppStateFileStorage.listRegularFileCandidates(
+            inDirectoryFD: snapshotsDirFD,
+            matching: Self.isCanonicalSnapshotTempFileName
+        )
+        for fileName in candidates {
+            AppStateFileStorage.unlinkRegularFile(named: fileName, inDirectoryFD: snapshotsDirFD)
+        }
+    }
+
+    private func mapStateReadError(_ error: AppStateFileStorageError) -> RevisionReviewStoreError {
+        switch error {
+        case .symlinkRefused(let path):
+            return .corruptedStateFile(
+                path: path,
+                underlyingDescription: "Revision review state path is a symbolic link."
+            )
+        case .notRegularFile(let path):
+            return .corruptedStateFile(
+                path: path,
+                underlyingDescription: "Revision review state path is not a regular file."
+            )
+        case .exceedsLimit(let path, let maxBytes):
+            return .corruptedStateFile(
+                path: path,
+                underlyingDescription: "Revision review state file exceeds the maximum size limit of \(maxBytes) bytes."
+            )
+        case .ioFailure(_, let path, _, let detail):
             return .storageIOFailure(
-                operation: "open directory",
-                path: fullPath,
+                operation: "read state",
+                path: path,
+                underlyingDescription: detail
+            )
+        }
+    }
+
+    private func mapStorageError(
+        _ error: AppStateFileStorageError,
+        defaultOperation: String
+    ) -> RevisionReviewStoreError {
+        switch error {
+        case .symlinkRefused(let path):
+            return .storageIOFailure(
+                operation: defaultOperation,
+                path: path,
                 underlyingDescription: "Refused to follow symbolic link at app-owned storage directory."
             )
+        case .notRegularFile(let path):
+            return .storageIOFailure(
+                operation: defaultOperation,
+                path: path,
+                underlyingDescription: "Target path is a symbolic link or not a regular file."
+            )
+        case .exceedsLimit(let path, let maxBytes):
+            return .storageIOFailure(
+                operation: defaultOperation,
+                path: path,
+                underlyingDescription: "File exceeds maximum size limit of \(maxBytes) bytes."
+            )
+        case .ioFailure(let operation, let path, _, let detail):
+            return .storageIOFailure(
+                operation: operation,
+                path: path,
+                underlyingDescription: detail
+            )
         }
-        return .storageIOFailure(
-            operation: "open directory",
-            path: fullPath,
-            underlyingDescription: posixErrorDescription(errnoValue)
-        )
-    }
-
-    private static func posixErrorDescription(_ err: Int32) -> String {
-        String(cString: strerror(err))
     }
 }

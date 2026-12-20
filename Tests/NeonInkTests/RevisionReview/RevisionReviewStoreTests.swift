@@ -374,7 +374,7 @@ final class RevisionReviewStoreTests: XCTestCase {
         XCTAssertFalse(nilMeta.hasRetainedSnapshot)
         XCTAssertEqual(nilMeta.snapshotUnavailableReason, .notCaptured)
 
-        // Test tight bounded retention policy (per-document limit, LRU eviction & age expiry)
+        // Test tight bounded retention policy (per-document limit, oldest-captured-first eviction & age expiry)
         let boundedDir = try makeTempDirectory(prefix: "RevisionReviewBounded")
         defer { try? FileManager.default.removeItem(at: boundedDir) }
         let boundedStateURL = boundedDir.appendingPathComponent("state.json")
@@ -444,6 +444,12 @@ final class RevisionReviewStoreTests: XCTestCase {
             trigger: .reviewStarted,
             at: t0.addingTimeInterval(2)
         )
+
+        // Comparing A after capturing B must not change their eviction order.
+        let recentComparison = await boundedStore.compareAgainstBaseline(
+            documentID: docA, current: authA, currentSourceText: text60
+        )
+        XCTAssertEqual(recentComparison.baselineText, text60)
 
         // Store C (70B) -> evicts oldest (A) to satisfy maxTotalBytes (150B) and maxSnapshotCount (2).
         _ = try await boundedStore.captureBaselineIfNeeded(

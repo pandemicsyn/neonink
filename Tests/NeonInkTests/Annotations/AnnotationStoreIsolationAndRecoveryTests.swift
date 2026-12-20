@@ -340,6 +340,104 @@ final class AnnotationStoreIsolationAndRecoveryTests: XCTestCase {
         }
     }
 
+    // MARK: - Corrupted Tombstones & Fail-Closed Presence Probes
+
+    func testCorruptedTombstonesAndPresenceProbesFailClosedWhilePreservingPhysicalSeparation() async throws {
+        let (workspace, stateURL) = try makeWorkspace(prefix: "TombstoneCorruption")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let libID = UUID()
+        let docID = DocumentID(libraryID: libID, relativePath: "docs/plan.md")
+        let rev = DocumentRevisionHasher.sha256Hex(data: Data("Plan content".utf8))
+        let anchor = try captureAnchor(in: "Plan content rollback.", substring: "rollback", revision: rev)
+
+        let privateStore = PrivateNoteStore(stateURL: stateURL)
+        let sharedStore = SharedCommentStore(stateURL: stateURL)
+
+        let secretBody = "PRIVATE-TOMBSTONE-SECRET-42"
+        let sharedBody = "SHARED-TOMBSTONE-QUESTION-99"
+        _ = try await privateStore.createNote(documentID: docID, anchor: anchor, body: secretBody)
+        _ = try await sharedStore.startThread(documentID: docID, anchor: anchor, body: sharedBody)
+        _ = try await privateStore.applyReconciliation(tombstones: [docID: rev])
+        _ = try await sharedStore.applyReconciliation(tombstones: [docID: rev])
+
+        // Physical separation holds for tombstones as well.
+        let rawPrivate = try String(contentsOf: privateStore.storageFileURL, encoding: .utf8)
+        let rawShared = try String(contentsOf: sharedStore.storageFileURL, encoding: .utf8)
+        XCTAssertTrue(rawPrivate.contains(secretBody))
+        XCTAssertFalse(rawPrivate.contains(sharedBody))
+        XCTAssertTrue(rawShared.contains(sharedBody))
+        XCTAssertFalse(rawShared.contains(secretBody))
+
+        let validPrivateData = try Data(contentsOf: privateStore.storageFileURL)
+        let validSharedData = try Data(contentsOf: sharedStore.storageFileURL)
+
+        // 1. Invalid "tombstones" container type fails closed on both reads and presence probes.
+        for badTombstones in ["\"not-an-array\"", "null", "{}"] {
+            let badPrivate = Data("{\"schemaVersion\": 1, \"notes\": [], \"tombstones\": \(badTombstones)}".utf8)
+            try badPrivate.write(to: privateStore.storageFileURL, options: .atomic)
+            await assertThrowsCorrupted { _ = try await privateStore.notes(for: docID) }
+            await assertThrowsCorrupted { _ = try await privateStore.hasRecords(forLibrary: libID) }
+            XCTAssertThrowsError(try privateStore.hasRecords(forLibraryID: libID)) {
+                XCTAssertEqual($0 as? AnnotationStoreError, .corruptedStorage)
+            }
+
+            let badShared = Data("{\"schemaVersion\": 1, \"threads\": [], \"tombstones\": \(badTombstones)}".utf8)
+            try badShared.write(to: sharedStore.storageFileURL, options: .atomic)
+            await assertThrowsCorrupted { _ = try await sharedStore.threads(for: docID) }
+            await assertThrowsCorrupted { _ = try await sharedStore.hasRecords(forLibrary: libID) }
+            XCTAssertThrowsError(try sharedStore.hasRecords(forLibraryID: libID)) {
+                XCTAssertEqual($0 as? AnnotationStoreError, .corruptedStorage)
+            }
+        }
+
+        // 2. Duplicate UUID across active and tombstones fails closed.
+        if var root = try JSONSerialization.jsonObject(with: validPrivateData) as? [String: Any],
+           let tombstones = root["tombstones"] as? [[String: Any]],
+           let record = tombstones.first?["record"] {
+            root["notes"] = [record]
+            let tampered = try JSONSerialization.data(withJSONObject: root)
+            try tampered.write(to: privateStore.storageFileURL, options: .atomic)
+            await assertThrowsCorrupted { _ = try await privateStore.notes(for: docID) }
+            XCTAssertThrowsError(try privateStore.hasRecords(forLibraryID: libID)) {
+                XCTAssertEqual($0 as? AnnotationStoreError, .corruptedStorage)
+            }
+        } else {
+            XCTFail("Expected tombstones array in private storage")
+        }
+
+        // 3. Untrusted author or invalid deletedRevision inside a tombstoned shared thread fails closed.
+        if var root = try JSONSerialization.jsonObject(with: validSharedData) as? [String: Any],
+           var tombstones = root["tombstones"] as? [[String: Any]],
+           var record = tombstones[0]["record"] as? [String: Any],
+           var messages = record["messages"] as? [[String: Any]] {
+            messages[0]["author"] = "system"
+            record["messages"] = messages
+            tombstones[0]["record"] = record
+            root["tombstones"] = tombstones
+            let tampered = try JSONSerialization.data(withJSONObject: root)
+            try tampered.write(to: sharedStore.storageFileURL, options: .atomic)
+            await assertThrowsCorrupted { _ = try await sharedStore.threads(for: docID) }
+            XCTAssertThrowsError(try sharedStore.hasRecords(forLibraryID: libID)) {
+                XCTAssertEqual($0 as? AnnotationStoreError, .corruptedStorage)
+            }
+        } else {
+            XCTFail("Expected tombstones array in shared storage")
+        }
+
+        if var root = try JSONSerialization.jsonObject(with: validSharedData) as? [String: Any],
+           var tombstones = root["tombstones"] as? [[String: Any]] {
+            tombstones[0]["deletedRevision"] = "   "
+            root["tombstones"] = tombstones
+            let tampered = try JSONSerialization.data(withJSONObject: root)
+            try tampered.write(to: sharedStore.storageFileURL, options: .atomic)
+            await assertThrowsCorrupted { _ = try await sharedStore.threads(for: docID) }
+            XCTAssertThrowsError(try sharedStore.hasRecords(forLibraryID: libID)) {
+                XCTAssertEqual($0 as? AnnotationStoreError, .corruptedStorage)
+            }
+        }
+    }
+
     // MARK: - Helper Assertion
 
     private func assertThrowsCorrupted(

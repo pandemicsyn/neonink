@@ -336,25 +336,42 @@ final class AnchorTests: XCTestCase {
         // "cafe\u{0301}" has UTF-16 length 5; bare "cafe" must not match its first 4 code units
         let v1 = "Visit cafe\u{0301} first, then the plain cafe later."
         let cafeRange = try rangeOf("cafe", in: v1, occurrence: 1)
-        let anchor = try XCTUnwrap(
+        let contextualAnchor = try XCTUnwrap(
             TextQuoteAnchor.capture(in: v1, range: cafeRange, surface: .renderedMarkdown, revision: "rev-1")
         )
-        XCTAssertEqual(anchor.quote, "cafe")
-        assertValidUTF16Range(anchor.utf16Range, in: v1)
+        let bareAnchor = try XCTUnwrap(
+            TextQuoteAnchor.capture(
+                in: v1,
+                range: cafeRange,
+                surface: .renderedMarkdown,
+                revision: "rev-1",
+                contextLength: 0
+            )
+        )
+        XCTAssertEqual(contextualAnchor.quote, "cafe")
+        assertValidUTF16Range(contextualAnchor.utf16Range, in: v1)
 
-        // Rewrite surrounding words so only bare quote matching runs; must still ignore "cafe\u{0301}"
-        let v2 = "🚀 👨‍👩‍👧‍👦 cafe\u{0301} menu and plain cafe here."
-        let expectedV2Range = try rangeOf("cafe", in: v2, occurrence: 1)
-        let resolution = anchor.resolve(in: v2, revision: "rev-2")
-        XCTAssertEqual(resolution, .attached(expectedV2Range))
-        if case .attached(let resolved) = resolution {
-            assertValidUTF16Range(resolved, in: v2)
-            XCTAssertEqual((v2 as NSString).substring(with: resolved), "cafe")
+        // When both surrounding contexts vanish on a short quote, do not silently reattach to an unrelated hit.
+        let v2Rewritten = "🚀 👨‍👩‍👧‍👦 cafe\u{0301} menu and plain cafe here."
+        XCTAssertEqual(contextualAnchor.resolve(in: v2Rewritten, revision: "rev-2"), .missing)
+
+        // Bare quote matching (no original context) and context-preserved matching must still ignore "cafe\u{0301}".
+        let expectedV2Range = try rangeOf("cafe", in: v2Rewritten, occurrence: 1)
+        let bareResolution = bareAnchor.resolve(in: v2Rewritten, revision: "rev-2")
+        XCTAssertEqual(bareResolution, .attached(expectedV2Range))
+        if case .attached(let resolved) = bareResolution {
+            assertValidUTF16Range(resolved, in: v2Rewritten)
+            XCTAssertEqual((v2Rewritten as NSString).substring(with: resolved), "cafe")
         }
+
+        let v2WithSuffix = "🚀 👨‍👩‍👧‍👦 cafe\u{0301} menu and plain cafe later."
+        let expectedV2SuffixRange = try rangeOf("cafe", in: v2WithSuffix, occurrence: 1)
+        XCTAssertEqual(contextualAnchor.resolve(in: v2WithSuffix, revision: "rev-2"), .attached(expectedV2SuffixRange))
 
         // If only "cafe\u{0301}" remains, bare "cafe" anchor must report .missing rather than splitting e+\u{0301}
         let v3 = "Only cafe\u{0301} remains."
-        XCTAssertEqual(anchor.resolve(in: v3, revision: "rev-3"), .missing)
+        XCTAssertEqual(contextualAnchor.resolve(in: v3, revision: "rev-3"), .missing)
+        XCTAssertEqual(bareAnchor.resolve(in: v3, revision: "rev-3"), .missing)
     }
 
     func testContextSlicingSnapsCleanlyAroundMultiUnitUnicode() throws {
@@ -599,6 +616,21 @@ final class AnchorTests: XCTestCase {
         }
     }
 
+    func testLateNormalizedContextSurvivesQuoteCandidateOverflow() throws {
+        let original = "Before beta gamma after"
+        let anchor = try XCTUnwrap(TextQuoteAnchor.capture(
+            in: original,
+            range: try rangeOf("beta gamma", in: original),
+            surface: .htmlVisibleText,
+            revision: "rev-1"
+        ))
+        let distractors = String(repeating: "other beta gamma text\n", count: TextQuoteAnchor.maxAmbiguousMatches + 1)
+        let revised = distractors + "Before\tbeta\r\ngamma changed"
+        let expected = AnchorResolution.attached(try rangeOf("beta\r\ngamma", in: revised))
+        XCTAssertEqual(anchor.resolve(in: revised, revision: "rev-2"), expected)
+        XCTAssertEqual(TextQuoteAnchor.resolveBatch([anchor, anchor], in: revised, revision: "rev-2"), [expected, expected])
+    }
+
     func testAdversarialRepeatedPatternResolvesInLinearTime() {
         let doc = String(repeating: "a", count: 200_000)
         let needle = String(repeating: "a", count: 4_000) + "b"
@@ -647,6 +679,15 @@ final class AnchorTests: XCTestCase {
                 revision: "rev-1"
             )
         )
+        let bareCombiningAnchor = try XCTUnwrap(
+            TextQuoteAnchor.capture(
+                in: v1,
+                range: try rangeOf("cafe", in: v1, occurrence: 1),
+                surface: .renderedMarkdown,
+                revision: "rev-1",
+                contextLength: 0
+            )
+        )
         let singleSideAnchor = try XCTUnwrap(
             TextQuoteAnchor.capture(
                 in: v1,
@@ -668,7 +709,8 @@ final class AnchorTests: XCTestCase {
                 in: v1,
                 range: try rangeOf(" beta\ngamma ", in: v1),
                 surface: .htmlVisibleText,
-                revision: "rev-1"
+                revision: "rev-1",
+                contextLength: 6 // "Alpha " and " delta" survive normalization.
             )
         )
         let missingAnchor = try XCTUnwrap(
@@ -708,6 +750,7 @@ final class AnchorTests: XCTestCase {
             missingAnchor,
             exactAnchor,
             combiningAnchor,
+            bareCombiningAnchor,
             singleSideAnchor,
             overlappingAnchor,
             whitespaceAnchor,
@@ -725,16 +768,20 @@ final class AnchorTests: XCTestCase {
         // Verify explicit outcomes as well as single-vs-batch parity.
         XCTAssertEqual(actualV2[0], .missing)
         XCTAssertEqual(actualV2[1], .attached(try rangeOf("Drain canary workers for 120 seconds.", in: v2)))
-        XCTAssertEqual(actualV2[2], .attached(try rangeOf("cafe", in: v2, occurrence: 1)))
-        XCTAssertEqual(actualV2[3], .attached(try rangeOf("Verify checksums before continuing.", in: v2, occurrence: 1)))
-        if case .ambiguous(let overlapMatches) = actualV2[4] {
+        XCTAssertEqual(actualV2[2], .missing)
+        XCTAssertEqual(actualV2[3], .attached(try rangeOf("cafe", in: v2, occurrence: 1)))
+        XCTAssertEqual(actualV2[4], .attached(try rangeOf("Verify checksums before continuing.", in: v2, occurrence: 1)))
+        if case .ambiguous(let overlapMatches) = actualV2[5] {
             XCTAssertEqual(overlapMatches.count, 2)
         } else {
-            XCTFail("Expected ambiguous overlapping resolution, got \(actualV2[4])")
+            XCTFail("Expected ambiguous overlapping resolution, got \(actualV2[5])")
         }
-        XCTAssertEqual(actualV2[5], .attached(try rangeOf("beta\r\n\r\ngamma", in: v2)))
-        XCTAssertEqual(actualV2[6], .missing)
+        XCTAssertEqual(actualV2[6], .attached(try rangeOf("beta\r\n\r\ngamma", in: v2)))
+        let unrelated = "Elsewhere beta\r\n\r\ngamma today"
+        XCTAssertEqual(whitespaceAnchor.resolve(in: unrelated, revision: "rev-2"), .missing)
+        XCTAssertEqual(TextQuoteAnchor.resolveBatch([whitespaceAnchor], in: unrelated, revision: "rev-2"), [.missing])
         XCTAssertEqual(actualV2[7], .missing)
+        XCTAssertEqual(actualV2[8], .missing)
 
         // Same-revision fast path and stale same-revision defense match single resolution.
         XCTAssertEqual(
@@ -786,5 +833,186 @@ final class AnchorTests: XCTestCase {
         } else {
             XCTFail("Expected ambiguous normalized matches, got \(actual[1])")
         }
+    }
+
+    // MARK: - Contextless Fallback Guard & Custom Context / Range-Hint Controls
+
+    func testShortContextlessQuoteRejectsFalseHitWhileRetainingLongFallbackAndContextPaths() throws {
+        // 1. Short quote ("rollback") inside a paragraph that later disappears while an unrelated mention remains.
+        let v1 = """
+        # Plan
+
+        How do we rollback if the migration fails?
+
+        Unrelated appendix section.
+        """
+        let shortRange = try rangeOf("rollback", in: v1)
+        let shortAnchor = try XCTUnwrap(
+            TextQuoteAnchor.capture(in: v1, range: shortRange, surface: .renderedMarkdown, revision: "rev-1")
+        )
+
+        // Same-revision fast path still attaches immediately.
+        XCTAssertEqual(shortAnchor.resolve(in: v1, revision: "rev-1"), .attached(shortRange))
+
+        // Original paragraph deleted; single unrelated mention of "rollback" must NOT silently reattach.
+        let v2SingleUnrelated = """
+        # Plan
+
+        Automated rollback scripts live under scripts/ops.
+        """
+        XCTAssertEqual(shortAnchor.resolve(in: v2SingleUnrelated, revision: "rev-2"), .missing)
+        XCTAssertEqual(
+            TextQuoteAnchor.resolveBatch([shortAnchor], in: v2SingleUnrelated, revision: "rev-2"),
+            [.missing]
+        )
+
+        // Multiple unrelated mentions of a short quote still report deterministic .ambiguous (never silently attach).
+        let v2MultipleUnrelated = """
+        # Plan
+
+        Automated rollback scripts live under scripts/ops.
+        Manual rollback procedures live under docs/ops.
+        """
+        let r0 = try rangeOf("rollback", in: v2MultipleUnrelated, occurrence: 0)
+        let r1 = try rangeOf("rollback", in: v2MultipleUnrelated, occurrence: 1)
+        XCTAssertEqual(shortAnchor.resolve(in: v2MultipleUnrelated, revision: "rev-2"), .ambiguous([r0, r1]))
+
+        // Single-side context (even whitespace-normalized) still attaches short quotes cleanly.
+        let v2SuffixMatch = """
+        # Plan
+
+        Can we\trollback  if the migration fails?
+
+        Unrelated appendix section.
+        """
+        let expectedSuffixRange = try rangeOf("rollback", in: v2SuffixMatch)
+        XCTAssertEqual(shortAnchor.resolve(in: v2SuffixMatch, revision: "rev-2"), .attached(expectedSuffixRange))
+
+        // Whitespace padding inside a short quote cannot bypass the normalized minimum length threshold.
+        let paddedShort = TextQuoteAnchor(
+            quote: "          rollback          ",
+            prefix: "Before paragraph ",
+            suffix: " after paragraph",
+            anchoredRevision: "rev-1",
+            surface: .markdownSource,
+            utf16Range: NSRange(location: 17, length: 28)
+        )
+        XCTAssertGreaterThanOrEqual(paddedShort.quote.utf16.count, TextQuoteAnchor.minContextlessFallbackQuoteUTF16Length)
+        XCTAssertEqual(paddedShort.resolve(in: v2SingleUnrelated, revision: "rev-2"), .missing)
+
+        // 2. Long quote (>= minContextlessFallbackQuoteUTF16Length) still falls back when unique, and reports .ambiguous when repeated.
+        let longQuote = "Drain canary workers for 120 seconds before reversing."
+        XCTAssertGreaterThanOrEqual(longQuote.utf16.count, TextQuoteAnchor.minContextlessFallbackQuoteUTF16Length)
+        let longV1 = "Old intro paragraph.\n\(longQuote)\nOld outro paragraph."
+        let longAnchor = try XCTUnwrap(
+            TextQuoteAnchor.capture(
+                in: longV1,
+                range: try rangeOf(longQuote, in: longV1),
+                surface: .renderedMarkdown,
+                revision: "rev-1"
+            )
+        )
+
+        let longV2Exact = "Completely new preamble.\n\(longQuote)\nCompletely new ending."
+        XCTAssertEqual(
+            longAnchor.resolve(in: longV2Exact, revision: "rev-2"),
+            .attached(try rangeOf(longQuote, in: longV2Exact))
+        )
+
+        let longV2Normalized = "Brand new header.\r\nDrain  canary\tworkers\r\nfor 120 seconds before reversing.\r\nBrand new footer."
+        XCTAssertEqual(
+            longAnchor.resolve(in: longV2Normalized, revision: "rev-2"),
+            .attached(try rangeOf("Drain  canary\tworkers\r\nfor 120 seconds before reversing.", in: longV2Normalized))
+        )
+
+        let longV2Duplicate = "First block.\n\(longQuote)\nMiddle.\n\(longQuote)\nEnd."
+        let l0 = try rangeOf(longQuote, in: longV2Duplicate, occurrence: 0)
+        let l1 = try rangeOf(longQuote, in: longV2Duplicate, occurrence: 1)
+        XCTAssertEqual(longAnchor.resolve(in: longV2Duplicate, revision: "rev-2"), .ambiguous([l0, l1]))
+
+        // 3. Originally contextless short quote (entire document) still attaches when unique.
+        let entireDocAnchor = try XCTUnwrap(
+            TextQuoteAnchor.capture(
+                in: "rollback",
+                range: NSRange(location: 0, length: 8),
+                surface: .markdownSource,
+                revision: "rev-1"
+            )
+        )
+        XCTAssertEqual(
+            entireDocAnchor.resolve(in: v2SingleUnrelated, revision: "rev-2"),
+            .attached(try rangeOf("rollback", in: v2SingleUnrelated))
+        )
+    }
+
+    func testCaptureCustomContextLengthAndIgnoringRangeHint() throws {
+        // Build two blocks whose immediate 80-char surroundings are identical, distinguished only beyond 80 chars.
+        let sharedPad = String(repeating: "x", count: 80)
+        let target = "Check latency budget carefully."
+        let block1 = "UNIQUE_SECTION_ALPHA " + sharedPad + target + sharedPad + " TAIL_ALPHA"
+        let block2 = "UNIQUE_SECTION_BETA  " + sharedPad + target + sharedPad + " TAIL_BETA"
+        let doc = block1 + "\n\n" + block2
+
+        let target2Range = try rangeOf(target, in: doc, occurrence: 1)
+        let defaultAnchor = try XCTUnwrap(
+            TextQuoteAnchor.capture(in: doc, range: target2Range, surface: .renderedMarkdown, revision: "rev-1")
+        )
+        XCTAssertEqual(defaultAnchor.prefix.utf16.count, TextQuoteAnchor.defaultContextUTF16Length)
+        XCTAssertEqual(defaultAnchor.suffix.utf16.count, TextQuoteAnchor.defaultContextUTF16Length)
+
+        // Same-revision fast path attaches by range hint, while ignoringRangeHint exposes contextual ambiguity.
+        XCTAssertEqual(defaultAnchor.resolve(in: doc, revision: "rev-1"), .attached(target2Range))
+        let target1Range = try rangeOf(target, in: doc, occurrence: 0)
+        XCTAssertEqual(
+            defaultAnchor.resolve(in: doc, revision: "rev-1", ignoringRangeHint: true),
+            .ambiguous([target1Range, target2Range])
+        )
+
+        // Expanding contextLength to 128 captures UNIQUE_SECTION_BETA and resolves uniquely without the range hint.
+        let expandedAnchor = try XCTUnwrap(
+            TextQuoteAnchor.capture(
+                in: doc,
+                range: target2Range,
+                surface: .renderedMarkdown,
+                revision: "rev-1",
+                contextLength: 128
+            )
+        )
+        XCTAssertGreaterThan(expandedAnchor.prefix.utf16.count, 80)
+        XCTAssertTrue(expandedAnchor.prefix.contains("UNIQUE_SECTION_BETA"))
+
+        var batchResolver = TextQuoteAnchorBatchResolver(text: doc, revision: "rev-1")
+        XCTAssertEqual(batchResolver.resolve(defaultAnchor), .attached(target2Range))
+        XCTAssertEqual(
+            batchResolver.resolve(defaultAnchor, ignoringRangeHint: true),
+            .ambiguous([target1Range, target2Range])
+        )
+        XCTAssertEqual(batchResolver.resolve(expandedAnchor, ignoringRangeHint: true), .attached(target2Range))
+
+        // Out-of-bounds contextLength clamps safely to 0...maxContextUTF16Length.
+        let zeroContext = try XCTUnwrap(
+            TextQuoteAnchor.capture(
+                in: doc,
+                range: target2Range,
+                surface: .renderedMarkdown,
+                revision: "rev-1",
+                contextLength: -10
+            )
+        )
+        XCTAssertEqual(zeroContext.prefix, "")
+        XCTAssertEqual(zeroContext.suffix, "")
+
+        let hugeText = String(repeating: "a", count: 700) + "TARGET" + String(repeating: "b", count: 700)
+        let clampedContext = try XCTUnwrap(
+            TextQuoteAnchor.capture(
+                in: hugeText,
+                range: try rangeOf("TARGET", in: hugeText),
+                surface: .renderedMarkdown,
+                revision: "rev-1",
+                contextLength: 10_000
+            )
+        )
+        XCTAssertEqual(clampedContext.prefix.utf16.count, TextQuoteAnchor.maxContextUTF16Length)
+        XCTAssertEqual(clampedContext.suffix.utf16.count, TextQuoteAnchor.maxContextUTF16Length)
     }
 }

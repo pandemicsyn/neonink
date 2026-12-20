@@ -4,9 +4,6 @@ import Foundation
 /// Bounded input and storage limits enforced by `PrivateNoteStore` and `SharedCommentStore`.
 public enum AnnotationLimits {
     public static let maxBodyCharacters = 16_384
-    public static let maxQuoteCharacters = 16_384
-    public static let maxContextCharacters = 512
-    public static let maxRevisionCharacters = 512
     public static let maxRelativePathCharacters = 2_048
     public static let maxNotesPerDocument = 1_000
     public static let maxThreadsPerDocument = 500
@@ -14,6 +11,13 @@ public enum AnnotationLimits {
     public static let maxTotalNotes = 20_000
     public static let maxTotalThreads = 10_000
     public static let maxStorageFileBytes = 32 * 1024 * 1024
+
+    /// Returns `true` when `relativePath` satisfies annotation storage document-path rules
+    /// (non-empty relative forward-slash path with no traversal segments, NUL, CR/LF,
+    /// backslash, or length exceeding `maxRelativePathCharacters`).
+    public static func isSupportedRelativePath(_ relativePath: String) -> Bool {
+        AnnotationValidation.classifyRelativePath(relativePath) == .valid
+    }
 }
 
 /// Fail-closed errors returned by `PrivateNoteStore` and `SharedCommentStore`.
@@ -53,67 +57,125 @@ public enum AnnotationStoreError: Error, LocalizedError, Equatable, Sendable {
         case .threadNotFound:
             return "The requested shared comment thread was not found for this document."
         case .corruptedStorage:
-            return "Annotation storage is unreadable or invalid."
+            return "Annotation storage is unreadable or invalid. Quit Neon Ink and preserve the affected file in Application Support before attempting recovery. Keep shared feedback offline until reviewed."
         case .persistenceFailed:
             return "Could not save annotations to disk."
         }
     }
 }
 
-/// Summary of mutations applied by an atomic `applyReconciliation(deletes:renames:)` batch.
+/// Summary of mutations applied by an atomic `applyReconciliation(...)` batch.
 public struct AnnotationReconciliationResult: Equatable, Sendable {
     public let deletedCount: Int
     public let renamedCount: Int
+    public let tombstonedCount: Int
+    public let restoredCount: Int
 
     public var didMutate: Bool {
-        deletedCount > 0 || renamedCount > 0
+        deletedCount > 0 || renamedCount > 0 || tombstonedCount > 0 || restoredCount > 0
     }
 
-    public static let empty = AnnotationReconciliationResult(deletedCount: 0, renamedCount: 0)
+    public static let empty = AnnotationReconciliationResult(
+        deletedCount: 0,
+        renamedCount: 0,
+        tombstonedCount: 0,
+        restoredCount: 0
+    )
 
-    public init(deletedCount: Int, renamedCount: Int) {
+    public init(
+        deletedCount: Int,
+        renamedCount: Int,
+        tombstonedCount: Int = 0,
+        restoredCount: Int = 0
+    ) {
         self.deletedCount = deletedCount
         self.renamedCount = renamedCount
+        self.tombstonedCount = tombstonedCount
+        self.restoredCount = restoredCount
     }
+}
+
+/// Durable tombstone wrapping a temporarily deleted annotation record scoped to the exact
+/// former document identity (`record.documentID`) and content revision (`deletedRevision`).
+struct PersistedAnnotationTombstone<Record: Codable & Equatable & Sendable>: Codable, Equatable, Sendable {
+    var record: Record
+    var deletedRevision: String
+}
+
+struct AnnotationTombstoneBucketKey: Hashable, Sendable {
+    let documentID: DocumentID
+    let deletedRevision: String
 }
 
 // MARK: - Internal Input Validation
 
 enum AnnotationValidation {
-    static func validateDocumentID(_ documentID: DocumentID) throws {
-        let rawPath = documentID.relativePath
+    enum DocumentIDClassification: Equatable, Sendable {
+        case valid
+        /// Structurally safe relative POSIX path that exceeds store path rules
+        /// (e.g. contains `\`, `\r`, `\n`, or exceeds `AnnotationLimits.maxRelativePathCharacters`).
+        case unsupportedFilesystemPath
+        /// Structurally malformed or unsafe path (empty, NUL, leading/trailing `/`, empty segment,
+        /// or `.` / `..` traversal segment).
+        case malformed
+    }
+
+    static func classifyRelativePath(_ rawPath: String) -> DocumentIDClassification {
         guard !rawPath.isEmpty,
-              rawPath.count <= AnnotationLimits.maxRelativePathCharacters,
               !rawPath.contains("\0"),
-              !rawPath.contains("\r"),
-              !rawPath.contains("\n"),
-              !rawPath.contains("\\"),
               !rawPath.hasPrefix("/"),
               !rawPath.hasSuffix("/") else {
-            throw AnnotationStoreError.invalidDocumentPath
+            return .malformed
         }
 
         let components = rawPath.split(separator: "/", omittingEmptySubsequences: false)
         guard !components.isEmpty else {
-            throw AnnotationStoreError.invalidDocumentPath
+            return .malformed
         }
         for component in components {
             if component.isEmpty || component == "." || component == ".." {
-                throw AnnotationStoreError.invalidDocumentPath
+                return .malformed
             }
+        }
+
+        guard rawPath.count <= AnnotationLimits.maxRelativePathCharacters,
+              !rawPath.unicodeScalars.contains(where: { $0 == "\r" || $0 == "\n" || $0 == "\\" }) else {
+            return .unsupportedFilesystemPath
+        }
+
+        return .valid
+    }
+
+    static func classifyDocumentID(_ documentID: DocumentID) -> DocumentIDClassification {
+        classifyRelativePath(documentID.relativePath)
+    }
+
+    static func validateDocumentID(_ documentID: DocumentID) throws {
+        guard classifyDocumentID(documentID) == .valid else {
+            throw AnnotationStoreError.invalidDocumentPath
+        }
+    }
+
+    static func validateRevision(_ revision: String) throws {
+        let trimmed = revision.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !revision.contains("\0"),
+              revision.utf16.count <= TextQuoteAnchor.maxRevisionUTF16Length,
+              !trimmed.isEmpty,
+              trimmed == revision else {
+            throw AnnotationStoreError.invalidAnchor
         }
     }
 
     static func validateAnchor(_ anchor: TextQuoteAnchor) throws {
         guard !anchor.quote.contains("\0"),
-              anchor.quote.utf16.count <= AnnotationLimits.maxQuoteCharacters,
+              anchor.quote.utf16.count <= TextQuoteAnchor.maxQuoteUTF16Length,
               !anchor.quote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               !anchor.prefix.contains("\0"),
-              anchor.prefix.utf16.count <= AnnotationLimits.maxContextCharacters,
+              anchor.prefix.utf16.count <= TextQuoteAnchor.maxContextUTF16Length,
               !anchor.suffix.contains("\0"),
-              anchor.suffix.utf16.count <= AnnotationLimits.maxContextCharacters,
+              anchor.suffix.utf16.count <= TextQuoteAnchor.maxContextUTF16Length,
               !anchor.anchoredRevision.contains("\0"),
-              anchor.anchoredRevision.utf16.count <= AnnotationLimits.maxRevisionCharacters,
+              anchor.anchoredRevision.utf16.count <= TextQuoteAnchor.maxRevisionUTF16Length,
               !anchor.anchoredRevision.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw AnnotationStoreError.invalidAnchor
         }
@@ -149,74 +211,277 @@ enum AnnotationValidation {
 
 struct ValidatedAnnotationReconciliation: Sendable {
     let deletes: Set<DocumentID>
+    let tombstones: [DocumentID: String]
+    let restores: [DocumentID: String]
+    let recreated: Set<DocumentID>
     let renames: [DocumentID: DocumentID]
-    let renameDestinations: Set<DocumentID>
+    let validRenameDestinations: Set<DocumentID>
+    let overwrittenDestinations: Set<DocumentID>
+    let tombstonedUnsupportedRenames: [DocumentID: String?]
 
     var isEmpty: Bool {
-        deletes.isEmpty && renames.isEmpty
+        deletes.isEmpty
+            && tombstones.isEmpty
+            && restores.isEmpty
+            && recreated.isEmpty
+            && renames.isEmpty
+            && overwrittenDestinations.isEmpty
+            && tombstonedUnsupportedRenames.isEmpty
+    }
+
+    var isRestoreOnly: Bool {
+        !restores.isEmpty
+            && deletes.isEmpty
+            && tombstones.isEmpty
+            && recreated.isEmpty
+            && renames.isEmpty
+            && overwrittenDestinations.isEmpty
+            && tombstonedUnsupportedRenames.isEmpty
     }
 
     static func validate(
         deletes: Set<DocumentID>,
+        tombstones: [DocumentID: String] = [:],
+        restores: [DocumentID: String] = [:],
+        recreated: Set<DocumentID> = [],
         renames: [DocumentID: DocumentID]
     ) throws -> ValidatedAnnotationReconciliation {
+        var validDeletes = Set<DocumentID>()
+        validDeletes.reserveCapacity(deletes.count)
         for documentID in deletes {
-            try AnnotationValidation.validateDocumentID(documentID)
+            switch AnnotationValidation.classifyDocumentID(documentID) {
+            case .valid:
+                validDeletes.insert(documentID)
+            case .unsupportedFilesystemPath:
+                continue
+            case .malformed:
+                throw AnnotationStoreError.invalidDocumentPath
+            }
+        }
+
+        var validTombstones: [DocumentID: String] = [:]
+        validTombstones.reserveCapacity(tombstones.count)
+        for (documentID, revision) in tombstones {
+            switch AnnotationValidation.classifyDocumentID(documentID) {
+            case .valid:
+                try AnnotationValidation.validateRevision(revision)
+                validTombstones[documentID] = revision
+            case .unsupportedFilesystemPath:
+                continue
+            case .malformed:
+                throw AnnotationStoreError.invalidDocumentPath
+            }
+        }
+
+        var validRestores: [DocumentID: String] = [:]
+        validRestores.reserveCapacity(restores.count)
+        for (documentID, revision) in restores {
+            switch AnnotationValidation.classifyDocumentID(documentID) {
+            case .valid:
+                try AnnotationValidation.validateRevision(revision)
+                if revision != DocumentRevisionHasher.emptyContentRevision {
+                    validRestores[documentID] = revision
+                }
+            case .unsupportedFilesystemPath:
+                continue
+            case .malformed:
+                throw AnnotationStoreError.invalidDocumentPath
+            }
+        }
+
+        var validRecreated = Set<DocumentID>()
+        validRecreated.reserveCapacity(recreated.count)
+        for documentID in recreated {
+            switch AnnotationValidation.classifyDocumentID(documentID) {
+            case .valid:
+                validRecreated.insert(documentID)
+            case .unsupportedFilesystemPath:
+                continue
+            case .malformed:
+                throw AnnotationStoreError.invalidDocumentPath
+            }
         }
 
         var effectiveRenames: [DocumentID: DocumentID] = [:]
         effectiveRenames.reserveCapacity(renames.count)
+        var validRenameDestinations = Set<DocumentID>()
+        validRenameDestinations.reserveCapacity(renames.count)
+        var overwrittenDestinations = Set<DocumentID>()
+        overwrittenDestinations.reserveCapacity(renames.count)
+        var tombstonedUnsupportedRenames: [DocumentID: String?] = [:]
         var seenDestinations = Set<DocumentID>()
         seenDestinations.reserveCapacity(renames.count)
 
         for (source, destination) in renames {
-            try AnnotationValidation.validateDocumentID(source)
-            try AnnotationValidation.validateDocumentID(destination)
+            let sourceClass = AnnotationValidation.classifyDocumentID(source)
+            let destClass = AnnotationValidation.classifyDocumentID(destination)
+            if sourceClass == .malformed || destClass == .malformed {
+                throw AnnotationStoreError.invalidDocumentPath
+            }
             guard source.libraryID == destination.libraryID else {
                 throw AnnotationStoreError.invalidDocumentRename
             }
             guard seenDestinations.insert(destination).inserted else {
                 throw AnnotationStoreError.invalidDocumentRename
             }
-            if source != destination {
+            guard source != destination else {
+                continue
+            }
+
+            switch (sourceClass, destClass) {
+            case (.valid, .valid):
                 effectiveRenames[source] = destination
+                validRenameDestinations.insert(destination)
+                overwrittenDestinations.insert(destination)
+            case (.unsupportedFilesystemPath, .valid):
+                // An unsupported source cannot hold annotations, but it still overwrote
+                // `destination` on disk, so stale active annotations on `destination` must not linger.
+                overwrittenDestinations.insert(destination)
+            case (.valid, .unsupportedFilesystemPath):
+                // `source` moved to a path the store cannot persist; tombstone its annotations
+                // under `source` so they are neither silently lost nor left active at the vacated path.
+                tombstonedUnsupportedRenames.updateValue(validTombstones[source], forKey: source)
+            case (.unsupportedFilesystemPath, .unsupportedFilesystemPath):
+                continue
+            case (.malformed, _), (_, .malformed):
+                throw AnnotationStoreError.invalidDocumentPath
             }
         }
 
         return ValidatedAnnotationReconciliation(
-            deletes: deletes,
+            deletes: validDeletes,
+            tombstones: validTombstones,
+            restores: validRestores,
+            recreated: validRecreated,
             renames: effectiveRenames,
-            renameDestinations: Set(effectiveRenames.values)
+            validRenameDestinations: validRenameDestinations,
+            overwrittenDestinations: overwrittenDestinations,
+            tombstonedUnsupportedRenames: tombstonedUnsupportedRenames
         )
     }
 
-    func apply<Record>(
-        to records: [Record],
-        documentID keyPath: WritableKeyPath<Record, DocumentID>
-    ) -> (records: [Record], result: AnnotationReconciliationResult) {
-        var updated: [Record] = []
-        updated.reserveCapacity(records.count)
+    func apply<Record: Codable & Equatable & Sendable>(
+        activeRecords: [Record],
+        existingTombstones: [PersistedAnnotationTombstone<Record>],
+        documentID keyPath: WritableKeyPath<Record, DocumentID>,
+        anchoredRevision: (Record) -> String,
+        maxPerDocument: Int
+    ) throws -> (
+        activeRecords: [Record],
+        tombstones: [PersistedAnnotationTombstone<Record>],
+        result: AnnotationReconciliationResult
+    ) {
+        var updatedActive: [Record] = []
+        updatedActive.reserveCapacity(activeRecords.count)
+        var newlyCreatedTombstones: [PersistedAnnotationTombstone<Record>] = []
+        var overwrittenActiveDocumentIDs = Set<DocumentID>()
         var deletedCount = 0
         var renamedCount = 0
+        var tombstonedCount = 0
 
-        for var record in records {
+        for var record in activeRecords {
             let currentID = record[keyPath: keyPath]
             if let destination = renames[currentID] {
                 record[keyPath: keyPath] = destination
-                updated.append(record)
+                updatedActive.append(record)
                 renamedCount += 1
-            } else if deletes.contains(currentID) || renameDestinations.contains(currentID) {
+            } else if let maybeRevision = tombstonedUnsupportedRenames[currentID] {
+                let revision = maybeRevision ?? anchoredRevision(record)
+                newlyCreatedTombstones.append(
+                    PersistedAnnotationTombstone(record: record, deletedRevision: revision)
+                )
+                tombstonedCount += 1
+            } else if let deletedRevision = tombstones[currentID] {
+                newlyCreatedTombstones.append(
+                    PersistedAnnotationTombstone(record: record, deletedRevision: deletedRevision)
+                )
+                tombstonedCount += 1
+            } else if deletes.contains(currentID) || overwrittenDestinations.contains(currentID) {
+                if overwrittenDestinations.contains(currentID) {
+                    overwrittenActiveDocumentIDs.insert(currentID)
+                }
                 deletedCount += 1
+            } else if recreated.contains(currentID) {
+                let recordAnchorRevision = anchoredRevision(record)
+                if let incomingRevision = restores[currentID],
+                   incomingRevision != DocumentRevisionHasher.emptyContentRevision,
+                   recordAnchorRevision == incomingRevision {
+                    updatedActive.append(record)
+                } else {
+                    newlyCreatedTombstones.append(
+                        PersistedAnnotationTombstone(record: record, deletedRevision: recordAnchorRevision)
+                    )
+                    tombstonedCount += 1
+                }
             } else {
-                updated.append(record)
+                updatedActive.append(record)
+            }
+        }
+
+        // Only restore from tombstones that already existed before this batch, never from
+        // tombstones created in this same batch, and never onto valid rename destinations,
+        // destinations whose active annotations were just overwritten, or paths with active records.
+        var restoredCount = 0
+        var survivingTombstones: [PersistedAnnotationTombstone<Record>] = []
+        survivingTombstones.reserveCapacity(existingTombstones.count + newlyCreatedTombstones.count)
+
+        if !restores.isEmpty && !existingTombstones.isEmpty {
+            var activeDocumentIDs = Set<DocumentID>()
+            activeDocumentIDs.reserveCapacity(updatedActive.count)
+            for record in updatedActive {
+                activeDocumentIDs.insert(record[keyPath: keyPath])
+            }
+
+            var restoredCountsByDocument: [DocumentID: Int] = [:]
+            for tombstone in existingTombstones {
+                let docID = tombstone.record[keyPath: keyPath]
+                if let incomingRevision = restores[docID],
+                   incomingRevision != DocumentRevisionHasher.emptyContentRevision,
+                   tombstone.deletedRevision == incomingRevision,
+                   !validRenameDestinations.contains(docID),
+                   !overwrittenActiveDocumentIDs.contains(docID),
+                   !activeDocumentIDs.contains(docID) {
+                    let nextCount = (restoredCountsByDocument[docID] ?? 0) + 1
+                    guard nextCount <= maxPerDocument else {
+                        throw AnnotationStoreError.capacityExceeded(limit: maxPerDocument)
+                    }
+                    restoredCountsByDocument[docID] = nextCount
+                    updatedActive.append(tombstone.record)
+                    restoredCount += 1
+                } else {
+                    survivingTombstones.append(tombstone)
+                }
+            }
+        } else {
+            survivingTombstones.append(contentsOf: existingTombstones)
+        }
+
+        survivingTombstones.append(contentsOf: newlyCreatedTombstones)
+
+        if tombstonedCount > 0 {
+            var tombstoneCounts: [AnnotationTombstoneBucketKey: Int] = [:]
+            tombstoneCounts.reserveCapacity(survivingTombstones.count)
+            for tombstone in survivingTombstones {
+                let key = AnnotationTombstoneBucketKey(
+                    documentID: tombstone.record[keyPath: keyPath],
+                    deletedRevision: tombstone.deletedRevision
+                )
+                let nextCount = (tombstoneCounts[key] ?? 0) + 1
+                guard nextCount <= maxPerDocument else {
+                    throw AnnotationStoreError.capacityExceeded(limit: maxPerDocument)
+                }
+                tombstoneCounts[key] = nextCount
             }
         }
 
         return (
-            records: updated,
+            activeRecords: updatedActive,
+            tombstones: survivingTombstones,
             result: AnnotationReconciliationResult(
                 deletedCount: deletedCount,
-                renamedCount: renamedCount
+                renamedCount: renamedCount,
+                tombstonedCount: tombstonedCount,
+                restoredCount: restoredCount
             )
         )
     }
@@ -252,205 +517,107 @@ struct AnnotationFileStorage: Sendable {
             .standardizedFileURL
     }
 
-    func fileExists() throws -> Bool {
-        try validateExistingDirectoriesIfPresent()
-
-        var st = stat()
-        if Darwin.lstat(fileURL.path, &st) != 0 {
-            if errno == ENOENT {
-                return false
+    private func withDirectory<T>(create: Bool, missing: T, _ body: (Int32) throws -> T) throws -> T {
+        do {
+            guard let base = try AppStateFileStorage.openBaseDirectory(
+                at: stateURL.deletingLastPathComponent(), createIfMissing: create
+            ) else { return missing }
+            defer { _ = Darwin.close(base) }
+            guard let root = try AppStateFileStorage.openChildDirectory(
+                parentFD: base, name: annotationsRootURL.lastPathComponent,
+                fullPath: annotationsRootURL.path, createIfMissing: create
+            ) else { return missing }
+            defer { _ = Darwin.close(root) }
+            guard let directory = try AppStateFileStorage.openChildDirectory(
+                parentFD: root, name: directoryURL.lastPathComponent,
+                fullPath: directoryURL.path, createIfMissing: create
+            ) else { return missing }
+            defer { _ = Darwin.close(directory) }
+            return try body(directory)
+        } catch let error as AppStateFileStorageError {
+            // Never propagate app-state paths to callers or crash reports.
+            switch error {
+            case .ioFailure: throw AnnotationStoreError.persistenceFailed
+            case .symlinkRefused, .notRegularFile, .exceedsLimit: throw AnnotationStoreError.corruptedStorage
             }
-            throw AnnotationStoreError.persistenceFailed
         }
-        guard (st.st_mode & S_IFMT) == S_IFREG else {
-            throw AnnotationStoreError.corruptedStorage
+    }
+
+    func corruptedFileForFinder(validate: () throws -> Void) -> URL? {
+        do {
+            try validate()
+        } catch AnnotationStoreError.corruptedStorage {
+            // Corruption also covers unsafe paths. Only reveal a regular file.
+            return (try? fileExists()) == true ? fileURL : nil
+        } catch {}
+        return nil
+    }
+
+    func fileExists() throws -> Bool {
+        try withDirectory(create: false, missing: false) { directory in
+            switch AppStateFileStorage.inspectRegularFile(inDirectoryFD: directory, name: fileURL.lastPathComponent) {
+            case .regularFile: return true
+            case .missing: return false
+            case .invalidOrSymlink: throw AnnotationStoreError.corruptedStorage
+            }
         }
-        return true
     }
 
     func readDataIfExists() throws -> Data? {
-        try validateExistingDirectoriesIfPresent()
-
-        var st = stat()
-        if Darwin.lstat(fileURL.path, &st) != 0 {
-            if errno == ENOENT {
-                return nil
+        try withDirectory(create: false, missing: nil) { directory in
+            let name = fileURL.lastPathComponent
+            switch AppStateFileStorage.inspectRegularFile(inDirectoryFD: directory, name: name) {
+            case .missing: return nil
+            case .invalidOrSymlink: throw AnnotationStoreError.corruptedStorage
+            case .regularFile: break
             }
-            throw AnnotationStoreError.persistenceFailed
+            return try AppStateFileStorage.readBoundedRegularFile(
+                inDirectoryFD: directory, name: name, fullPath: fileURL.path,
+                maxBytes: AnnotationLimits.maxStorageFileBytes
+            )?.data
         }
-        guard (st.st_mode & S_IFMT) == S_IFREG else {
-            throw AnnotationStoreError.corruptedStorage
-        }
-        guard st.st_size >= 0, st.st_size <= Int64(AnnotationLimits.maxStorageFileBytes) else {
-            throw AnnotationStoreError.corruptedStorage
-        }
-
-        let fd = Darwin.open(fileURL.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
-        guard fd >= 0 else {
-            if errno == ENOENT {
-                return nil
-            }
-            if errno == ELOOP {
-                throw AnnotationStoreError.corruptedStorage
-            }
-            throw AnnotationStoreError.persistenceFailed
-        }
-        defer {
-            _ = Darwin.close(fd)
-        }
-
-        var fst = stat()
-        guard Darwin.fstat(fd, &fst) == 0 else {
-            throw AnnotationStoreError.persistenceFailed
-        }
-        guard (fst.st_mode & S_IFMT) == S_IFREG,
-              fst.st_size >= 0,
-              fst.st_size <= Int64(AnnotationLimits.maxStorageFileBytes) else {
-            throw AnnotationStoreError.corruptedStorage
-        }
-
-        let maxBytes = AnnotationLimits.maxStorageFileBytes
-        var result = Data()
-        if fst.st_size > 0 {
-            result.reserveCapacity(Int(fst.st_size))
-        }
-
-        var buffer = [UInt8](repeating: 0, count: 65_536)
-        while true {
-            let bytesRead = buffer.withUnsafeMutableBytes { rawBuffer -> Int in
-                guard let baseAddress = rawBuffer.baseAddress else { return 0 }
-                return Darwin.read(fd, baseAddress, rawBuffer.count)
-            }
-            if bytesRead < 0 {
-                if errno == EINTR {
-                    continue
-                }
-                throw AnnotationStoreError.persistenceFailed
-            }
-            if bytesRead == 0 {
-                break
-            }
-            if result.count + bytesRead > maxBytes {
-                throw AnnotationStoreError.corruptedStorage
-            }
-            result.append(contentsOf: buffer[0..<bytesRead])
-        }
-
-        return result
     }
 
     func withWriteLock<T>(_ body: () throws -> T) throws -> T {
-        try ensureSecureDirectoriesExist()
-
-        var lockFD: Int32 = -1
-        while true {
-            lockFD = Darwin.open(
-                lockFileURL.path,
-                O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_EXLOCK,
-                mode_t(0o600)
-            )
-            if lockFD >= 0 {
-                break
+        guard let result: T = try withDirectory(create: true, missing: nil, { directory -> T? in
+            var lockFD: Int32
+            repeat {
+                lockFD = Darwin.openat(directory, lockFileURL.lastPathComponent,
+                                       O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_EXLOCK, mode_t(0o600))
+            } while lockFD < 0 && errno == EINTR
+            guard lockFD >= 0 else {
+                throw errno == ELOOP ? AnnotationStoreError.corruptedStorage : AnnotationStoreError.persistenceFailed
             }
-            if errno == EINTR {
-                continue
-            }
-            if errno == ELOOP {
+            defer { _ = Darwin.close(lockFD) }
+            var info = stat()
+            guard Darwin.fstat(lockFD, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
                 throw AnnotationStoreError.corruptedStorage
             }
-            throw AnnotationStoreError.persistenceFailed
-        }
-        defer {
-            _ = Darwin.close(lockFD)
-        }
-
-        return try body()
+            return try body()
+        }) else { throw AnnotationStoreError.persistenceFailed }
+        return result
     }
 
-    func writeDataAtomically(_ data: Data) throws {
+    func writeDataAtomically(_ data: Data, resetting: Bool) throws {
         guard data.count <= AnnotationLimits.maxStorageFileBytes else {
             throw AnnotationStoreError.persistenceFailed
         }
-
-        try ensureSecureDirectoriesExist()
-
-        let tempURL = directoryURL.appendingPathComponent(
-            ".\(fileURL.lastPathComponent).\(UUID().uuidString).tmp",
-            isDirectory: false
-        )
-
-        var fd = Darwin.open(
-            tempURL.path,
-            O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
-            mode_t(0o600)
-        )
-        guard fd >= 0 else {
-            throw AnnotationStoreError.persistenceFailed
-        }
-
-        var committed = false
-        defer {
-            if fd >= 0 {
-                _ = Darwin.close(fd)
-            }
-            if !committed {
-                _ = Darwin.unlink(tempURL.path)
-            }
-        }
-
-        let wroteAll: Bool = data.withUnsafeBytes { rawBuffer in
-            guard let baseAddress = rawBuffer.baseAddress else { return true }
-            var offset = 0
-            while offset < rawBuffer.count {
-                let written = Darwin.write(
-                    fd,
-                    baseAddress.advanced(by: offset),
-                    rawBuffer.count - offset
-                )
-                if written < 0 {
-                    if errno == EINTR {
-                        continue
-                    }
-                    return false
+        let written = try withDirectory(create: false, missing: false) { directory in
+            let name = fileURL.lastPathComponent
+            // Only a deliberate reset may remove a broken link. Never open its target.
+            if resetting {
+                var info = stat()
+                if Darwin.fstatat(directory, name, &info, AT_SYMLINK_NOFOLLOW) == 0,
+                   (info.st_mode & S_IFMT) == S_IFLNK,
+                   Darwin.unlinkat(directory, name, 0) != 0 {
+                    throw AnnotationStoreError.persistenceFailed
                 }
-                if written == 0 {
-                    return false
-                }
-                offset += written
             }
+            try AppStateFileStorage.writeAtomically(data: data, inDirectoryFD: directory,
+                                                    targetName: name, targetPath: fileURL.path, noClobber: false, operation: "save annotations")
             return true
         }
-
-        guard wroteAll, Darwin.fsync(fd) == 0 else {
-            throw AnnotationStoreError.persistenceFailed
-        }
-
-        let closed = Darwin.close(fd)
-        fd = -1
-        guard closed == 0 else {
-            throw AnnotationStoreError.persistenceFailed
-        }
-
-        guard Darwin.rename(tempURL.path, fileURL.path) == 0 else {
-            throw AnnotationStoreError.persistenceFailed
-        }
-
-        committed = true
-    }
-
-    static func validateSchemaHeader(
-        data: Data,
-        expectedVersion: Int,
-        collectionKey: String
-    ) throws {
-        guard let rawObject = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let versionNumber = rawObject["schemaVersion"] as? NSNumber,
-              CFGetTypeID(versionNumber) != CFBooleanGetTypeID(),
-              versionNumber.doubleValue == Double(expectedVersion),
-              versionNumber.intValue == expectedVersion,
-              rawObject[collectionKey] is [Any] else {
-            throw AnnotationStoreError.corruptedStorage
-        }
+        guard written else { throw AnnotationStoreError.persistenceFailed }
     }
 
     static func makeEncoder() -> JSONEncoder {
@@ -462,76 +629,37 @@ struct AnnotationFileStorage: Sendable {
     static func makeDecoder() -> JSONDecoder {
         JSONDecoder()
     }
-
-    // MARK: - Directory Validation
-
-    private func validateExistingDirectoriesIfPresent() throws {
-        for url in [annotationsRootURL, directoryURL] {
-            var st = stat()
-            if Darwin.lstat(url.path, &st) != 0 {
-                if errno == ENOENT {
-                    continue
-                }
-                throw AnnotationStoreError.persistenceFailed
-            }
-            guard (st.st_mode & S_IFMT) == S_IFDIR else {
-                throw AnnotationStoreError.corruptedStorage
-            }
-        }
-    }
-
-    private func ensureSecureDirectoriesExist() throws {
-        try validateExistingDirectoriesIfPresent()
-
-        let fm = FileManager.default
-        let stateDir = stateURL.deletingLastPathComponent()
-        do {
-            try fm.createDirectory(at: stateDir, withIntermediateDirectories: true)
-            try fm.createDirectory(
-                at: annotationsRootURL,
-                withIntermediateDirectories: true,
-                attributes: [.posixPermissions: 0o700]
-            )
-            try fm.createDirectory(
-                at: directoryURL,
-                withIntermediateDirectories: true,
-                attributes: [.posixPermissions: 0o700]
-            )
-        } catch {
-            throw AnnotationStoreError.persistenceFailed
-        }
-
-        for url in [annotationsRootURL, directoryURL] {
-            var st = stat()
-            guard Darwin.lstat(url.path, &st) == 0 else {
-                throw AnnotationStoreError.persistenceFailed
-            }
-            guard (st.st_mode & S_IFMT) == S_IFDIR else {
-                throw AnnotationStoreError.corruptedStorage
-            }
-        }
-    }
 }
 
 // MARK: - Internal Bounded Per-Actor Read Cache
 
-struct AnnotationReadSnapshot<Record: Sendable>: Sendable {
+struct AnnotationReadSnapshot<Record: Codable & Equatable & Sendable>: Sendable {
     let records: [Record]
+    let tombstones: [PersistedAnnotationTombstone<Record>]
     private let recordsByDocument: [DocumentID: [Record]]?
+    private let libraryIDsWithRecords: Set<UUID>?
 
     static var empty: Self {
-        Self(records: [], recordsByDocument: [:])
+        Self(records: [], tombstones: [], recordsByDocument: [:], libraryIDsWithRecords: [])
     }
 
     init(
         records: [Record],
+        tombstones: [PersistedAnnotationTombstone<Record>] = [],
         documentID: (Record) -> DocumentID,
         sortForDisplay: ([Record]) -> [Record]
     ) {
         self.records = records
+        self.tombstones = tombstones
         var grouped: [DocumentID: [Record]] = [:]
+        var libraryIDs = Set<UUID>()
         for record in records {
-            grouped[documentID(record), default: []].append(record)
+            let docID = documentID(record)
+            grouped[docID, default: []].append(record)
+            libraryIDs.insert(docID.libraryID)
+        }
+        for tombstone in tombstones {
+            libraryIDs.insert(documentID(tombstone.record).libraryID)
         }
         for key in grouped.keys {
             if let bucket = grouped[key], bucket.count > 1 {
@@ -539,16 +667,29 @@ struct AnnotationReadSnapshot<Record: Sendable>: Sendable {
             }
         }
         self.recordsByDocument = grouped
+        self.libraryIDsWithRecords = libraryIDs
     }
 
-    init(uncachedRecords records: [Record]) {
+    init(
+        uncachedRecords records: [Record],
+        tombstones: [PersistedAnnotationTombstone<Record>] = []
+    ) {
         self.records = records
+        self.tombstones = tombstones
         self.recordsByDocument = nil
+        self.libraryIDsWithRecords = nil
     }
 
-    private init(records: [Record], recordsByDocument: [DocumentID: [Record]]?) {
+    private init(
+        records: [Record],
+        tombstones: [PersistedAnnotationTombstone<Record>],
+        recordsByDocument: [DocumentID: [Record]]?,
+        libraryIDsWithRecords: Set<UUID>?
+    ) {
         self.records = records
+        self.tombstones = tombstones
         self.recordsByDocument = recordsByDocument
+        self.libraryIDsWithRecords = libraryIDsWithRecords
     }
 
     func records(
@@ -572,9 +713,20 @@ struct AnnotationReadSnapshot<Record: Sendable>: Sendable {
         }
         return records.first { $0[keyPath: keyPath] == documentID && predicate($0) }
     }
+
+    func hasRecords(
+        forLibrary libraryID: UUID,
+        documentID keyPath: KeyPath<Record, DocumentID>
+    ) -> Bool {
+        if let libraryIDsWithRecords {
+            return libraryIDsWithRecords.contains(libraryID)
+        }
+        return records.contains(where: { $0[keyPath: keyPath].libraryID == libraryID })
+            || tombstones.contains(where: { $0.record[keyPath: keyPath].libraryID == libraryID })
+    }
 }
 
-struct AnnotationReadCache<Record: Sendable>: Sendable {
+struct AnnotationReadCache<Record: Codable & Equatable & Sendable>: Sendable {
     static var defaultMaxCachedBytes: Int { 4 * 1024 * 1024 }
 
     private struct Entry: Sendable {
@@ -592,6 +744,56 @@ struct AnnotationReadCache<Record: Sendable>: Sendable {
 
     var cachedByteCount: Int {
         entry?.rawData.count ?? 0
+    }
+
+    /// Recheck bytes through a fresh, validated descriptor on every read. Metadata
+    /// alone cannot distinguish equal-length edits with restored timestamps.
+    mutating func load(
+        from storage: AnnotationFileStorage,
+        documentID: (Record) -> DocumentID,
+        sortForDisplay: ([Record]) -> [Record],
+        decode: (Data) throws -> ([Record], [PersistedAnnotationTombstone<Record>])
+    ) throws -> AnnotationReadSnapshot<Record> {
+        do {
+            guard let data = try storage.readDataIfExists() else {
+                clear()
+                return .empty
+            }
+            if let cached = snapshot(matching: data) { return cached }
+            clear()
+            recordDecode()
+            let (records, tombstones) = try decode(data)
+            guard data.count <= maxCachedBytes else {
+                return AnnotationReadSnapshot(uncachedRecords: records, tombstones: tombstones)
+            }
+            let result = AnnotationReadSnapshot(records: records, tombstones: tombstones, documentID: documentID, sortForDisplay: sortForDisplay)
+            store(rawData: data, snapshot: result)
+            return result
+        } catch {
+            clear()
+            throw error
+        }
+    }
+
+    mutating func save(
+        _ payload: some Encodable,
+        to storage: AnnotationFileStorage,
+        resetting: Bool,
+        records: [Record],
+        tombstones: [PersistedAnnotationTombstone<Record>],
+        documentID: (Record) -> DocumentID,
+        sortForDisplay: ([Record]) -> [Record]
+    ) throws {
+        clear()
+        guard let data = try? AnnotationFileStorage.makeEncoder().encode(payload) else {
+            throw AnnotationStoreError.persistenceFailed
+        }
+        try storage.writeDataAtomically(data, resetting: resetting)
+        guard data.count <= maxCachedBytes else { return }
+        let snapshot = AnnotationReadSnapshot(
+            records: records, tombstones: tombstones, documentID: documentID, sortForDisplay: sortForDisplay
+        )
+        store(rawData: data, snapshot: snapshot)
     }
 
     func snapshot(matching rawData: Data) -> AnnotationReadSnapshot<Record>? {

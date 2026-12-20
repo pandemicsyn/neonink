@@ -479,4 +479,335 @@ final class AnnotationReconciliationTests: XCTestCase {
         let agentReplies = finalU[0].messages.dropFirst().map(\.body)
         XCTAssertEqual(Set(agentReplies), Set((0..<replyCount).map { "Agent reply #\($0)" }))
     }
+
+    // MARK: - Durable Scoped Tombstoning & Exact-Revision Restoration
+
+    func testTombstoneAndExactRevisionRestorePreservesMetadataAndIsolatesMismatches() async throws {
+        let (workspace, stateURL) = try makeWorkspace(prefix: "TombstoneAndRestore")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let libA = UUID()
+        let libB = UUID()
+        let libEmpty = UUID()
+        let docA = DocumentID(libraryID: libA, relativePath: "docs/plan.md")
+        let docSibling = DocumentID(libraryID: libA, relativePath: "docs/sibling.md")
+        let docOtherLib = DocumentID(libraryID: libB, relativePath: "docs/plan.md")
+        let docIncoming = DocumentID(libraryID: libA, relativePath: "docs/incoming.md")
+
+        let revA1 = DocumentRevisionHasher.sha256Hex(data: Data("Plan v1".utf8))
+        let revA2 = DocumentRevisionHasher.sha256Hex(data: Data("Plan v2".utf8))
+        let revB = DocumentRevisionHasher.sha256Hex(data: Data("Unrelated branch B".utf8))
+
+        let anchorA = try captureAnchor(in: "Plan v1 rollback paragraph.", substring: "rollback paragraph", revision: revA1)
+        let anchorB = try captureAnchor(in: "Unrelated branch B passage.", substring: "branch B passage", revision: revB)
+
+        let t1 = Date(timeIntervalSince1970: 1_700_200_000)
+        let t2 = Date(timeIntervalSince1970: 1_700_200_020)
+        let t3 = Date(timeIntervalSince1970: 1_700_200_040)
+
+        let privateStore = PrivateNoteStore(stateURL: stateURL)
+        let sharedStore = SharedCommentStore(stateURL: stateURL)
+
+        let note1 = try await privateStore.createNote(documentID: docA, anchor: anchorA, body: "Private rollback note", createdAt: t1)
+        let note2 = try await privateStore.createNote(documentID: docA, anchor: anchorA, body: "", createdAt: t2)
+        var thread1 = try await sharedStore.startThread(documentID: docA, anchor: anchorA, body: "Shared rollback question", createdAt: t1)
+        thread1 = try await sharedStore.reply(documentID: docA, threadID: thread1.id, body: "Agent reply", author: .agent, createdAt: t2)
+        thread1 = try await sharedStore.resolveThread(documentID: docA, threadID: thread1.id, resolvedAt: t3)
+
+        // Tombstone docA under revA2 (simulating edit v1 -> v2 before temporary git checkout delete).
+        let tombstonePrivate = try await privateStore.applyReconciliation(tombstones: [docA: revA2])
+        let tombstoneShared = try await sharedStore.applyReconciliation(tombstones: [docA: revA2])
+        XCTAssertEqual(tombstonePrivate, AnnotationReconciliationResult(deletedCount: 0, renamedCount: 0, tombstonedCount: 2, restoredCount: 0))
+        XCTAssertEqual(tombstoneShared, AnnotationReconciliationResult(deletedCount: 0, renamedCount: 0, tombstonedCount: 1, restoredCount: 0))
+
+        // Active queries and direct mutations must hide tombstoned records completely.
+        let hiddenNotes = try await privateStore.notes(for: docA)
+        let hiddenNote = try await privateStore.note(documentID: docA, noteID: note1.id)
+        let hiddenAllNotes = try await privateStore.allNotes(in: libA)
+        XCTAssertTrue(hiddenNotes.isEmpty)
+        XCTAssertNil(hiddenNote)
+        XCTAssertTrue(hiddenAllNotes.isEmpty)
+
+        let hiddenThreads = try await sharedStore.threads(for: docA)
+        let hiddenThread = try await sharedStore.thread(documentID: docA, threadID: thread1.id)
+        let hiddenAllThreads = try await sharedStore.allThreads(in: libA)
+        XCTAssertTrue(hiddenThreads.isEmpty)
+        XCTAssertNil(hiddenThread)
+        XCTAssertTrue(hiddenAllThreads.isEmpty)
+
+        do {
+            _ = try await sharedStore.reply(documentID: docA, threadID: thread1.id, body: "Should fail", author: .agent)
+            XCTFail("Expected threadNotFound for tombstoned thread")
+        } catch {
+            XCTAssertEqual(error as? AnnotationStoreError, .threadNotFound(thread1.id))
+        }
+
+        // Per-library presence probes must still detect tombstoned data (both async and synchronous).
+        let hasPrivateLibA = try await privateStore.hasRecords(forLibrary: libA)
+        let hasSharedLibA = try await sharedStore.hasRecords(forLibrary: libA)
+        let hasPrivateEmpty = try await privateStore.hasRecords(forLibrary: libEmpty)
+        let hasSharedEmpty = try await sharedStore.hasRecords(forLibrary: libEmpty)
+        XCTAssertTrue(hasPrivateLibA)
+        XCTAssertTrue(hasSharedLibA)
+        XCTAssertTrue(try privateStore.hasRecords(forLibraryID: libA))
+        XCTAssertTrue(try sharedStore.hasRecords(forLibraryID: libA))
+        XCTAssertFalse(hasPrivateEmpty)
+        XCTAssertFalse(hasSharedEmpty)
+        XCTAssertFalse(try privateStore.hasRecords(forLibraryID: libEmpty))
+        XCTAssertFalse(try sharedStore.hasRecords(forLibraryID: libEmpty))
+
+        // Fresh store instances (relaunch simulation) observe the same durable tombstones.
+        let relaunchedPrivate = PrivateNoteStore(stateURL: stateURL)
+        let relaunchedShared = SharedCommentStore(stateURL: stateURL)
+
+        // Mismatched restores (wrong rev, empty content rev, wrong path, wrong library, rename destination)
+        // must NEVER restore or drop tombstones.
+        let mismatchRestores: [(restores: [DocumentID: String], renames: [DocumentID: DocumentID])] = [
+            (restores: [docA: revB], renames: [:]),
+            (restores: [docA: revA1], renames: [:]),
+            (restores: [docA: DocumentRevisionHasher.emptyContentRevision], renames: [:]),
+            (restores: [docSibling: revA2], renames: [:]),
+            (restores: [docOtherLib: revA2], renames: [:]),
+            (restores: [docA: revA2], renames: [docIncoming: docA])
+        ]
+        for mismatch in mismatchRestores {
+            let privRes = try await relaunchedPrivate.applyReconciliation(restores: mismatch.restores, renames: mismatch.renames)
+            let sharedRes = try await relaunchedShared.applyReconciliation(restores: mismatch.restores, renames: mismatch.renames)
+            XCTAssertEqual(privRes, .empty)
+            XCTAssertEqual(sharedRes, .empty)
+        }
+
+        // Branch B creates its own annotations on docA@revB, then switches away (tombstoned separately).
+        let branchBNote = try await relaunchedPrivate.createNote(documentID: docA, anchor: anchorB, body: "Branch B private")
+        let branchBThread = try await relaunchedShared.startThread(documentID: docA, anchor: anchorB, body: "Branch B shared")
+        let tombstoneBPrivate = try await relaunchedPrivate.applyReconciliation(tombstones: [docA: revB])
+        let tombstoneBShared = try await relaunchedShared.applyReconciliation(tombstones: [docA: revB])
+        XCTAssertEqual(tombstoneBPrivate.tombstonedCount, 1)
+        XCTAssertEqual(tombstoneBShared.tombstonedCount, 1)
+
+        // Exact (docA, revA2) returns -> restores ONLY revA2 notes & threads with exact metadata.
+        let restoreAPrivate = try await relaunchedPrivate.applyReconciliation(restores: [docA: revA2])
+        let restoreAShared = try await relaunchedShared.applyReconciliation(restores: [docA: revA2])
+        XCTAssertEqual(restoreAPrivate, AnnotationReconciliationResult(deletedCount: 0, renamedCount: 0, tombstonedCount: 0, restoredCount: 2))
+        XCTAssertEqual(restoreAShared, AnnotationReconciliationResult(deletedCount: 0, renamedCount: 0, tombstonedCount: 0, restoredCount: 1))
+
+        let restoredNotesA = try await relaunchedPrivate.notes(for: docA)
+        let restoredThreadsA = try await relaunchedShared.threads(for: docA)
+        XCTAssertEqual(restoredNotesA, [note1, note2])
+        XCTAssertEqual(restoredThreadsA, [thread1])
+
+        // Switching back to branch B restores ONLY revB without leaking revA2.
+        _ = try await relaunchedPrivate.applyReconciliation(tombstones: [docA: revA2])
+        _ = try await relaunchedShared.applyReconciliation(tombstones: [docA: revA2])
+        let restoreBPrivate = try await relaunchedPrivate.applyReconciliation(restores: [docA: revB])
+        let restoreBShared = try await relaunchedShared.applyReconciliation(restores: [docA: revB])
+        XCTAssertEqual(restoreBPrivate.restoredCount, 1)
+        XCTAssertEqual(restoreBShared.restoredCount, 1)
+        let restoredNotesB = try await relaunchedPrivate.notes(for: docA)
+        let restoredThreadsB = try await relaunchedShared.threads(for: docA)
+        XCTAssertEqual(restoredNotesB, [branchBNote])
+        XCTAssertEqual(restoredThreadsB, [branchBThread])
+
+        // Explicit pruneLibraries removes both active and tombstoned records for omitted libraries.
+        let prunedPrivate = try await relaunchedPrivate.pruneLibraries(keeping: [libB])
+        let prunedShared = try await relaunchedShared.pruneLibraries(keeping: [libB])
+        XCTAssertEqual(prunedPrivate, 3)
+        XCTAssertEqual(prunedShared, 2)
+        let hasPrivateAfterPrune = try await relaunchedPrivate.hasRecords(forLibrary: libA)
+        let hasSharedAfterPrune = try await relaunchedShared.hasRecords(forLibrary: libA)
+        XCTAssertFalse(hasPrivateAfterPrune)
+        XCTAssertFalse(hasSharedAfterPrune)
+    }
+
+    func testSameBatchTombstoneIsNotImmediatelyRestoredAndOtherMutationsPreserveTombstones() async throws {
+        let (workspace, stateURL) = try makeWorkspace(prefix: "SameBatchAndPreserveTombstones")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let libID = UUID()
+        let docA = DocumentID(libraryID: libID, relativePath: "a.md")
+        let docB = DocumentID(libraryID: libID, relativePath: "b.md")
+        let docC = DocumentID(libraryID: libID, relativePath: "c.md")
+        let revA = DocumentRevisionHasher.sha256Hex(data: Data("Alpha".utf8))
+        let revB = DocumentRevisionHasher.sha256Hex(data: Data("Beta".utf8))
+
+        let anchorA = try captureAnchor(in: "Alpha text.", substring: "Alpha", revision: revA)
+        let anchorB = try captureAnchor(in: "Beta text.", substring: "Beta", revision: revB)
+
+        let privateStore = PrivateNoteStore(stateURL: stateURL)
+        let sharedStore = SharedCommentStore(stateURL: stateURL)
+
+        let noteA = try await privateStore.createNote(documentID: docA, anchor: anchorA, body: "Keep tombstoned A")
+        let noteB = try await privateStore.createNote(documentID: docB, anchor: anchorB, body: "Active B")
+        let threadA = try await sharedStore.startThread(documentID: docA, anchor: anchorA, body: "Keep tombstoned thread A")
+        let threadB = try await sharedStore.startThread(documentID: docB, anchor: anchorB, body: "Active thread B")
+
+        // Tombstoning docA while also passing restores:[docA: revA] in the SAME batch must keep docA tombstoned.
+        let sameBatchPrivate = try await privateStore.applyReconciliation(tombstones: [docA: revA], restores: [docA: revA])
+        let sameBatchShared = try await sharedStore.applyReconciliation(tombstones: [docA: revA], restores: [docA: revA])
+        XCTAssertEqual(sameBatchPrivate, AnnotationReconciliationResult(deletedCount: 0, renamedCount: 0, tombstonedCount: 1, restoredCount: 0))
+        XCTAssertEqual(sameBatchShared, AnnotationReconciliationResult(deletedCount: 0, renamedCount: 0, tombstonedCount: 1, restoredCount: 0))
+
+        // Unrelated mutations on docB must preserve docA's tombstones intact.
+        _ = try await privateStore.updateNote(documentID: docB, noteID: noteB.id, body: "Updated B")
+        _ = try await privateStore.renameDocument(from: docB, to: docC)
+        _ = try await sharedStore.reply(documentID: docB, threadID: threadB.id, body: "Reply on B", author: .agent)
+        _ = try await sharedStore.resolveThread(documentID: docB, threadID: threadB.id)
+        _ = try await sharedStore.renameDocument(from: docB, to: docC)
+
+        // Restoring docA in a subsequent batch brings back both records intact.
+        let restoredPriv = try await privateStore.applyReconciliation(restores: [docA: revA])
+        let restoredShared = try await sharedStore.applyReconciliation(restores: [docA: revA])
+        XCTAssertEqual(restoredPriv.restoredCount, 1)
+        XCTAssertEqual(restoredShared.restoredCount, 1)
+        let finalNotesA = try await privateStore.notes(for: docA)
+        let finalThreadsA = try await sharedStore.threads(for: docA)
+        XCTAssertEqual(finalNotesA.map(\.id), [noteA.id])
+        XCTAssertEqual(finalThreadsA.map(\.id), [threadA.id])
+
+        // Explicit document deletion removes both active and tombstoned records for docA.
+        _ = try await privateStore.applyReconciliation(tombstones: [docA: revA])
+        _ = try await sharedStore.applyReconciliation(tombstones: [docA: revA])
+        let deletedPriv = try await privateStore.deleteNotes(for: docA)
+        let deletedShared = try await sharedStore.deleteThreads(for: docA)
+        XCTAssertEqual(deletedPriv, 1)
+        XCTAssertEqual(deletedShared, 1)
+        let afterExplicitDeletePriv = try await privateStore.applyReconciliation(restores: [docA: revA])
+        let afterExplicitDeleteShared = try await sharedStore.applyReconciliation(restores: [docA: revA])
+        XCTAssertEqual(afterExplicitDeletePriv, .empty)
+        XCTAssertEqual(afterExplicitDeleteShared, .empty)
+    }
+
+    // MARK: - Unsupported Filesystem Paths Isolation
+
+    func testUnsupportedFilesystemPathsDoNotAbortValidBatchAndPreserveIsolation() async throws {
+        let (workspace, stateURL) = try makeWorkspace(prefix: "UnsupportedPathsReconcile")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let libID = UUID()
+        let otherLibID = UUID()
+        let docA = DocumentID(libraryID: libID, relativePath: "a.md")
+        let docB = DocumentID(libraryID: libID, relativePath: "b.md")
+        let docOverwritten = DocumentID(libraryID: libID, relativePath: "target.md")
+        let docMovedToUnsupported = DocumentID(libraryID: libID, relativePath: "moving.md")
+
+        let backslashDoc = DocumentID(libraryID: libID, relativePath: "notes\\draft.md")
+        XCTAssertFalse(AnnotationLimits.isSupportedRelativePath("line\r\nbreak.md"))
+        let newlineDoc = DocumentID(libraryID: libID, relativePath: "line\nbreak.md")
+        let oversizedDoc = DocumentID(
+            libraryID: libID,
+            relativePath: String(repeating: "nested/", count: 310) + "deep.md"
+        )
+        let unsupportedDest = DocumentID(libraryID: libID, relativePath: "archive\\moved.md")
+        let malformedWithBackslash = DocumentID(libraryID: libID, relativePath: "../weird\\escape.md")
+        let otherLibUnsupported = DocumentID(libraryID: otherLibID, relativePath: "notes\\other.md")
+
+        let revA = DocumentRevisionHasher.sha256Hex(data: Data("Alpha".utf8))
+        let revB = DocumentRevisionHasher.sha256Hex(data: Data("Beta".utf8))
+        let revTarget = DocumentRevisionHasher.sha256Hex(data: Data("Target".utf8))
+        let revMoving = DocumentRevisionHasher.sha256Hex(data: Data("Moving".utf8))
+
+        let anchorA = try captureAnchor(in: "Alpha content.", substring: "Alpha", revision: revA)
+        let anchorB = try captureAnchor(in: "Beta content.", substring: "Beta", revision: revB)
+        let anchorTarget = try captureAnchor(in: "Target content.", substring: "Target", revision: revTarget)
+        let anchorMoving = try captureAnchor(in: "Moving content.", substring: "Moving", revision: revMoving)
+
+        let privateStore = PrivateNoteStore(stateURL: stateURL)
+        let sharedStore = SharedCommentStore(stateURL: stateURL)
+
+        let noteA = try await privateStore.createNote(documentID: docA, anchor: anchorA, body: "Note A")
+        let noteB = try await privateStore.createNote(documentID: docB, anchor: anchorB, body: "Note B")
+        _ = try await privateStore.createNote(documentID: docOverwritten, anchor: anchorTarget, body: "Stale target note")
+        let noteMoving = try await privateStore.createNote(documentID: docMovedToUnsupported, anchor: anchorMoving, body: "Moving note")
+
+        let threadA = try await sharedStore.startThread(documentID: docA, anchor: anchorA, body: "Thread A")
+        let threadB = try await sharedStore.startThread(documentID: docB, anchor: anchorB, body: "Thread B")
+        _ = try await sharedStore.startThread(documentID: docOverwritten, anchor: anchorTarget, body: "Stale target thread")
+        let threadMoving = try await sharedStore.startThread(documentID: docMovedToUnsupported, anchor: anchorMoving, body: "Moving thread")
+
+        // Mixed batch:
+        // - valid swap a.md <-> b.md
+        // - unsupported paths in deletes/tombstones/restores (must not abort batch)
+        // - unsupported source overwriting valid destination (must clear target.md's stale annotations)
+        // - valid source moving to unsupported destination (must tombstone moving.md without silent loss or active leak)
+        let privRes = try await privateStore.applyReconciliation(
+            deletes: [newlineDoc],
+            tombstones: [oversizedDoc: revA],
+            restores: [oversizedDoc: revA],
+            renames: [
+                docA: docB,
+                docB: docA,
+                backslashDoc: docOverwritten,
+                docMovedToUnsupported: unsupportedDest
+            ]
+        )
+        let sharedRes = try await sharedStore.applyReconciliation(
+            deletes: [newlineDoc],
+            tombstones: [oversizedDoc: revA, docMovedToUnsupported: revMoving],
+            restores: [oversizedDoc: revA],
+            renames: [
+                docA: docB,
+                docB: docA,
+                backslashDoc: docOverwritten,
+                docMovedToUnsupported: unsupportedDest
+            ]
+        )
+
+        XCTAssertEqual(privRes, AnnotationReconciliationResult(deletedCount: 1, renamedCount: 2, tombstonedCount: 1, restoredCount: 0))
+        XCTAssertEqual(sharedRes, AnnotationReconciliationResult(deletedCount: 1, renamedCount: 2, tombstonedCount: 1, restoredCount: 0))
+
+        // Valid swap succeeded.
+        let swappedPrivA = try await privateStore.notes(for: docA)
+        let swappedPrivB = try await privateStore.notes(for: docB)
+        let swappedSharedA = try await sharedStore.threads(for: docA)
+        let swappedSharedB = try await sharedStore.threads(for: docB)
+        XCTAssertEqual(swappedPrivA.map(\.id), [noteB.id])
+        XCTAssertEqual(swappedPrivB.map(\.id), [noteA.id])
+        XCTAssertEqual(swappedSharedA.map(\.id), [threadB.id])
+        XCTAssertEqual(swappedSharedB.map(\.id), [threadA.id])
+
+        // Overwritten target.md was cleared so unsupported source does not inherit stale annotations.
+        let targetNotes = try await privateStore.notes(for: docOverwritten)
+        let targetThreads = try await sharedStore.threads(for: docOverwritten)
+        XCTAssertTrue(targetNotes.isEmpty)
+        XCTAssertTrue(targetThreads.isEmpty)
+
+        // moving.md is hidden from active reads while moved to unsupportedDest, and restores cleanly if returned.
+        let movingHiddenNotes = try await privateStore.notes(for: docMovedToUnsupported)
+        let movingHiddenThreads = try await sharedStore.threads(for: docMovedToUnsupported)
+        XCTAssertTrue(movingHiddenNotes.isEmpty)
+        XCTAssertTrue(movingHiddenThreads.isEmpty)
+
+        let restoredMovingPriv = try await privateStore.applyReconciliation(restores: [docMovedToUnsupported: revMoving])
+        let restoredMovingShared = try await sharedStore.applyReconciliation(restores: [docMovedToUnsupported: revMoving])
+        XCTAssertEqual(restoredMovingPriv.restoredCount, 1)
+        XCTAssertEqual(restoredMovingShared.restoredCount, 1)
+        let movingRestoredNotes = try await privateStore.notes(for: docMovedToUnsupported)
+        let movingRestoredThreads = try await sharedStore.threads(for: docMovedToUnsupported)
+        XCTAssertEqual(movingRestoredNotes.map(\.id), [noteMoving.id])
+        XCTAssertEqual(movingRestoredThreads.map(\.id), [threadMoving.id])
+
+        // Single-document renames use the batch overwrite policy even at an occupied destination.
+        let movedNotes = try await privateStore.renameDocument(from: docMovedToUnsupported, to: docA)
+        let movedThreads = try await sharedStore.renameDocument(from: docMovedToUnsupported, to: docA)
+        XCTAssertEqual(movedNotes, 1)
+        XCTAssertEqual(movedThreads, 1)
+        let replacedNotes = try await privateStore.notes(for: docA)
+        let replacedThreads = try await sharedStore.threads(for: docA)
+        XCTAssertEqual(replacedNotes.map(\.id), [noteMoving.id])
+        XCTAssertEqual(replacedThreads.map(\.id), [threadMoving.id])
+
+        // Structurally malformed paths (even with backslashes) and cross-library renames still fail closed.
+        do {
+            _ = try await privateStore.applyReconciliation(deletes: [malformedWithBackslash])
+            XCTFail("Expected invalidDocumentPath for malformed traversal path with backslash")
+        } catch {
+            XCTAssertEqual(error as? AnnotationStoreError, .invalidDocumentPath)
+        }
+        do {
+            _ = try await sharedStore.applyReconciliation(renames: [backslashDoc: otherLibUnsupported])
+            XCTFail("Expected invalidDocumentRename for cross-library unsupported rename")
+        } catch {
+            XCTAssertEqual(error as? AnnotationStoreError, .invalidDocumentRename)
+        }
+    }
 }

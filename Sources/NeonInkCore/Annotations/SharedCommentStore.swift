@@ -5,14 +5,32 @@ private struct PersistedSharedCommentsFile: Codable, Equatable, Sendable {
 
     var schemaVersion: Int
     var threads: [SharedCommentThread]
+    var tombstones: [PersistedAnnotationTombstone<SharedCommentThread>]?
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try container.decode(Int.self, forKey: .schemaVersion)
+        threads = try container.decode([SharedCommentThread].self, forKey: .threads)
+        // Older files omit this key. An explicit null indicates malformed storage.
+        tombstones = container.contains(.tombstones)
+            ? try container.decode([PersistedAnnotationTombstone<SharedCommentThread>].self, forKey: .tombstones)
+            : nil
+    }
 
     init(
         schemaVersion: Int = PersistedSharedCommentsFile.currentSchemaVersion,
-        threads: [SharedCommentThread] = []
+        threads: [SharedCommentThread] = [],
+        tombstones: [PersistedAnnotationTombstone<SharedCommentThread>] = []
     ) {
         self.schemaVersion = schemaVersion
         self.threads = threads
+        self.tombstones = tombstones.isEmpty ? nil : tombstones
     }
+}
+
+private struct SharedCommentsPayload: Sendable {
+    var threads: [SharedCommentThread]
+    var tombstones: [PersistedAnnotationTombstone<SharedCommentThread>]
 }
 
 /// Durable, actor-isolated store for explicitly shared review comment threads.
@@ -89,7 +107,7 @@ public actor SharedCommentStore {
         return snapshot.record(for: documentID, documentID: \.documentID) { $0.id == threadID }
     }
 
-    /// Returns all persisted shared comment threads, optionally scoped to `libraryID`.
+    /// Returns all active persisted shared comment threads, optionally scoped to `libraryID`.
     public func allThreads(in libraryID: UUID? = nil) throws -> [SharedCommentThread] {
         let persisted = try loadSnapshot().records
         let filtered: [SharedCommentThread]
@@ -99,6 +117,46 @@ public actor SharedCommentStore {
             filtered = persisted
         }
         return Self.sortForDisplay(filtered)
+    }
+
+    /// Returns `true` when this store contains any active or tombstoned shared comment threads
+    /// for `libraryID`.
+    ///
+    /// Fails closed (throwing `AnnotationStoreError`) if persisted storage is unreadable or invalid,
+    /// and returns `false` without creating files when no storage file exists yet.
+    public func hasRecords(forLibrary libraryID: UUID) throws -> Bool {
+        let snapshot = try loadSnapshot()
+        return snapshot.hasRecords(forLibrary: libraryID, documentID: \.documentID)
+    }
+
+    /// Synchronously inspects persisted shared-comment storage for any active or tombstoned records
+    /// belonging to `libraryID` using this store's own schema validation.
+    ///
+    /// Fails closed (throwing `AnnotationStoreError`) if persisted storage is unreadable or invalid,
+    /// and returns `false` without creating files when no storage file exists yet.
+    public nonisolated func hasRecords(forLibraryID libraryID: UUID) throws -> Bool {
+        guard let data = try storage.readDataIfExists() else {
+            return false
+        }
+        let decoded = try Self.decodeAndValidatePayload(
+            from: data,
+            maxThreadsPerDocument: maxThreadsPerDocument,
+            maxMessagesPerThread: maxMessagesPerThread,
+            maxTotalThreads: maxTotalThreads
+        )
+        return decoded.threads.contains(where: { $0.documentID.libraryID == libraryID })
+            || decoded.tombstones.contains(where: { $0.record.documentID.libraryID == libraryID })
+    }
+
+    /// Mirrors restore-only reconciliation without exposing archived messages to the reader.
+    public func hasRecoverableThreads(for documentID: DocumentID, revision: String) throws -> Bool {
+        try AnnotationValidation.validateDocumentID(documentID)
+        guard !revision.isEmpty, revision != DocumentRevisionHasher.emptyContentRevision else { return false }
+        let snapshot = try loadSnapshot()
+        guard snapshot.tombstones.contains(where: {
+            $0.record.documentID == documentID && $0.deletedRevision == revision
+        }) else { return false }
+        return snapshot.record(for: documentID, documentID: \.documentID, where: { _ in true }) == nil
     }
 
     // MARK: - Mutations
@@ -116,12 +174,12 @@ public actor SharedCommentStore {
         let validatedBody = try AnnotationValidation.validateBody(body, allowEmpty: false)
 
         return try storage.withWriteLock {
-            var threads = try loadThreads()
-            guard threads.count < maxTotalThreads else {
+            var payload = try loadPayload()
+            guard payload.threads.count + payload.tombstones.count < maxTotalThreads else {
                 throw AnnotationStoreError.capacityExceeded(limit: maxTotalThreads)
             }
 
-            let documentCount = threads.reduce(into: 0) { count, existing in
+            let documentCount = payload.threads.reduce(into: 0) { count, existing in
                 if existing.documentID == documentID {
                     count += 1
                 }
@@ -144,8 +202,8 @@ public actor SharedCommentStore {
                 isResolved: false,
                 resolvedAt: nil
             )
-            threads.append(thread)
-            try saveThreads(threads)
+            payload.threads.append(thread)
+            try savePayload(threads: payload.threads, tombstones: payload.tombstones)
             return thread
         }
     }
@@ -208,12 +266,12 @@ public actor SharedCommentStore {
         let validatedBody = try AnnotationValidation.validateBody(body, allowEmpty: false)
 
         return try storage.withWriteLock {
-            var threads = try loadThreads()
-            guard let index = threads.firstIndex(where: { $0.id == threadID && $0.documentID == documentID }) else {
+            var payload = try loadPayload()
+            guard let index = payload.threads.firstIndex(where: { $0.id == threadID && $0.documentID == documentID }) else {
                 throw AnnotationStoreError.threadNotFound(threadID)
             }
 
-            guard threads[index].messages.count < maxMessagesPerThread else {
+            guard payload.threads[index].messages.count < maxMessagesPerThread else {
                 throw AnnotationStoreError.capacityExceeded(limit: maxMessagesPerThread)
             }
 
@@ -222,11 +280,11 @@ public actor SharedCommentStore {
                 author: author,
                 createdAt: createdAt
             )
-            threads[index].messages.append(message)
-            threads[index].updatedAt = createdAt
-            let updated = threads[index]
+            payload.threads[index].messages.append(message)
+            payload.threads[index].updatedAt = createdAt
+            let updated = payload.threads[index]
             try beforePersist()
-            try saveThreads(threads)
+            try savePayload(threads: payload.threads, tombstones: payload.tombstones)
             return updated
         }
     }
@@ -241,18 +299,18 @@ public actor SharedCommentStore {
         try AnnotationValidation.validateDocumentID(documentID)
 
         return try storage.withWriteLock {
-            var threads = try loadThreads()
-            guard let index = threads.firstIndex(where: { $0.id == threadID && $0.documentID == documentID }) else {
+            var payload = try loadPayload()
+            guard let index = payload.threads.firstIndex(where: { $0.id == threadID && $0.documentID == documentID }) else {
                 throw AnnotationStoreError.threadNotFound(threadID)
             }
 
-            if !threads[index].isResolved {
-                threads[index].isResolved = true
-                threads[index].resolvedAt = resolvedAt
-                threads[index].updatedAt = resolvedAt
-                try saveThreads(threads)
+            if !payload.threads[index].isResolved {
+                payload.threads[index].isResolved = true
+                payload.threads[index].resolvedAt = resolvedAt
+                payload.threads[index].updatedAt = resolvedAt
+                try savePayload(threads: payload.threads, tombstones: payload.tombstones)
             }
-            return threads[index]
+            return payload.threads[index]
         }
     }
 
@@ -266,18 +324,18 @@ public actor SharedCommentStore {
         try AnnotationValidation.validateDocumentID(documentID)
 
         return try storage.withWriteLock {
-            var threads = try loadThreads()
-            guard let index = threads.firstIndex(where: { $0.id == threadID && $0.documentID == documentID }) else {
+            var payload = try loadPayload()
+            guard let index = payload.threads.firstIndex(where: { $0.id == threadID && $0.documentID == documentID }) else {
                 throw AnnotationStoreError.threadNotFound(threadID)
             }
 
-            if threads[index].isResolved || threads[index].resolvedAt != nil {
-                threads[index].isResolved = false
-                threads[index].resolvedAt = nil
-                threads[index].updatedAt = updatedAt
-                try saveThreads(threads)
+            if payload.threads[index].isResolved || payload.threads[index].resolvedAt != nil {
+                payload.threads[index].isResolved = false
+                payload.threads[index].resolvedAt = nil
+                payload.threads[index].updatedAt = updatedAt
+                try savePayload(threads: payload.threads, tombstones: payload.tombstones)
             }
-            return threads[index]
+            return payload.threads[index]
         }
     }
 
@@ -293,15 +351,15 @@ public actor SharedCommentStore {
         try AnnotationValidation.validateAnchor(anchor)
 
         return try storage.withWriteLock {
-            var threads = try loadThreads()
-            guard let index = threads.firstIndex(where: { $0.id == threadID && $0.documentID == documentID }) else {
+            var payload = try loadPayload()
+            guard let index = payload.threads.firstIndex(where: { $0.id == threadID && $0.documentID == documentID }) else {
                 throw AnnotationStoreError.threadNotFound(threadID)
             }
 
-            threads[index].anchor = anchor
-            threads[index].updatedAt = updatedAt
-            let updated = threads[index]
-            try saveThreads(threads)
+            payload.threads[index].anchor = anchor
+            payload.threads[index].updatedAt = updatedAt
+            let updated = payload.threads[index]
+            try savePayload(threads: payload.threads, tombstones: payload.tombstones)
             return updated
         }
     }
@@ -311,17 +369,18 @@ public actor SharedCommentStore {
         try AnnotationValidation.validateDocumentID(documentID)
 
         try storage.withWriteLock {
-            var threads = try loadThreads()
-            guard let index = threads.firstIndex(where: { $0.id == threadID && $0.documentID == documentID }) else {
+            var payload = try loadPayload()
+            guard let index = payload.threads.firstIndex(where: { $0.id == threadID && $0.documentID == documentID }) else {
                 throw AnnotationStoreError.threadNotFound(threadID)
             }
 
-            threads.remove(at: index)
-            try saveThreads(threads)
+            payload.threads.remove(at: index)
+            try savePayload(threads: payload.threads, tombstones: payload.tombstones)
         }
     }
 
-    /// Deletes all shared comment threads attached to `documentID` and returns the number removed.
+    /// Explicitly deletes all active and tombstoned shared comment threads attached to `documentID`
+    /// and returns the number removed.
     @discardableResult
     public func deleteThreads(for documentID: DocumentID) throws -> Int {
         try AnnotationValidation.validateDocumentID(documentID)
@@ -330,91 +389,84 @@ public actor SharedCommentStore {
         }
 
         return try storage.withWriteLock {
-            var threads = try loadThreads()
-            let beforeCount = threads.count
-            threads.removeAll { $0.documentID == documentID }
-            let removedCount = beforeCount - threads.count
+            var payload = try loadPayload()
+            let beforeCount = payload.threads.count + payload.tombstones.count
+            payload.threads.removeAll { $0.documentID == documentID }
+            payload.tombstones.removeAll { $0.record.documentID == documentID }
+            let removedCount = beforeCount - (payload.threads.count + payload.tombstones.count)
             if removedCount > 0 {
-                try saveThreads(threads)
+                try savePayload(threads: payload.threads, tombstones: payload.tombstones)
             }
             return removedCount
         }
     }
 
-    /// Moves all shared comment threads from `oldDocumentID` to `newDocumentID` within the same library.
+    /// Applies the same overwrite semantics as a single filesystem rename in a batch.
     @discardableResult
-    public func renameDocument(
-        from oldDocumentID: DocumentID,
-        to newDocumentID: DocumentID
-    ) throws -> Int {
+    public func renameDocument(from oldDocumentID: DocumentID, to newDocumentID: DocumentID) throws -> Int {
         try AnnotationValidation.validateDocumentID(oldDocumentID)
         try AnnotationValidation.validateDocumentID(newDocumentID)
-        guard oldDocumentID.libraryID == newDocumentID.libraryID else {
-            throw AnnotationStoreError.invalidDocumentRename
-        }
-
-        guard try storageFileExists() else {
-            return 0
-        }
-
-        if oldDocumentID == newDocumentID {
-            _ = try loadThreads()
-            return 0
-        }
-
-        return try storage.withWriteLock {
-            var threads = try loadThreads()
-            var movingCount = 0
-            var existingTargetCount = 0
-            for thread in threads {
-                if thread.documentID == oldDocumentID {
-                    movingCount += 1
-                } else if thread.documentID == newDocumentID {
-                    existingTargetCount += 1
-                }
-            }
-
-            guard movingCount > 0 else {
-                return 0
-            }
-            guard existingTargetCount + movingCount <= maxThreadsPerDocument else {
-                throw AnnotationStoreError.capacityExceeded(limit: maxThreadsPerDocument)
-            }
-
-            for index in threads.indices where threads[index].documentID == oldDocumentID {
-                threads[index].documentID = newDocumentID
-            }
-            try saveThreads(threads)
-            return movingCount
-        }
+        return try applyReconciliation(renames: [oldDocumentID: newDocumentID]).renamedCount
     }
 
-    /// Atomically applies a batch of document deletions and within-library renames (including
-    /// swaps, chains, and overwritten destinations) under a single write lock and atomic write.
+    /// Atomically applies a batch of document deletions, temporary-deletion tombstones,
+    /// exact-revision tombstone restorations, and within-library renames (including swaps,
+    /// chains, and overwritten destinations) under a single write lock and atomic write.
+    ///
+    /// Tombstoned threads remain durably stored for exact-revision restoration while stay hidden
+    /// from active reads and MCP queries (`threads(for:)` / `reply(...)`).
+    ///
+    /// Unsupported filesystem paths (such as valid POSIX paths with backslashes, CR/LF, or
+    /// lengths above `AnnotationLimits.maxRelativePathCharacters`) do not abort unrelated valid
+    /// changes in the batch; structurally malformed paths and invalid renames still fail closed.
     @discardableResult
     public func applyReconciliation(
         deletes: Set<DocumentID> = [],
-        renames: [DocumentID: DocumentID] = [:]
+        tombstones: [DocumentID: String] = [:],
+        restores: [DocumentID: String] = [:],
+        recreated: Set<DocumentID> = [],
+        renames: [DocumentID: DocumentID] = [:],
+        beforePersist: @Sendable () throws -> Void = {}
     ) throws -> AnnotationReconciliationResult {
-        let plan = try ValidatedAnnotationReconciliation.validate(deletes: deletes, renames: renames)
+        let plan = try ValidatedAnnotationReconciliation.validate(
+            deletes: deletes,
+            tombstones: tombstones,
+            restores: restores,
+            recreated: recreated,
+            renames: renames
+        )
         guard !plan.isEmpty else {
             return .empty
         }
         guard try storageFileExists() else {
             return .empty
         }
+        if plan.isRestoreOnly {
+            let snapshot = try loadSnapshot()
+            guard !snapshot.tombstones.isEmpty else {
+                return .empty
+            }
+        }
 
         return try storage.withWriteLock {
-            let threads = try loadThreads()
-            let (updatedThreads, result) = plan.apply(to: threads, documentID: \.documentID)
+            let payload = try loadPayload()
+            let (updatedThreads, updatedTombstones, result) = try plan.apply(
+                activeRecords: payload.threads,
+                existingTombstones: payload.tombstones,
+                documentID: \.documentID,
+                anchoredRevision: \.anchor.anchoredRevision,
+                maxPerDocument: maxThreadsPerDocument
+            )
             if result.didMutate {
-                try saveThreads(updatedThreads)
+                try beforePersist()
+                try savePayload(threads: updatedThreads, tombstones: updatedTombstones)
             }
             return result
         }
     }
 
-    /// Removes all shared comment threads belonging to `libraryID` without accessing any library folder.
+    /// Explicitly removes all active and tombstoned shared comment threads belonging to
+    /// `libraryID` without accessing any library folder.
     @discardableResult
     public func purgeLibrary(_ libraryID: UUID) throws -> Int {
         guard try storageFileExists() else {
@@ -422,12 +474,34 @@ public actor SharedCommentStore {
         }
 
         return try storage.withWriteLock {
-            var threads = try loadThreads()
-            let beforeCount = threads.count
-            threads.removeAll { $0.documentID.libraryID == libraryID }
-            let removedCount = beforeCount - threads.count
+            var payload = try loadPayload()
+            let beforeCount = payload.threads.count + payload.tombstones.count
+            payload.threads.removeAll { $0.documentID.libraryID == libraryID }
+            payload.tombstones.removeAll { $0.record.documentID.libraryID == libraryID }
+            let removedCount = beforeCount - (payload.threads.count + payload.tombstones.count)
             if removedCount > 0 {
-                try saveThreads(threads)
+                try savePayload(threads: payload.threads, tombstones: payload.tombstones)
+            }
+            return removedCount
+        }
+    }
+
+    /// Explicitly removes all active and tombstoned shared comment threads whose library ID is
+    /// not in `keepIDs` under a single write lock and atomic write.
+    @discardableResult
+    public func pruneLibraries(keeping keepIDs: Set<UUID>) throws -> Int {
+        guard try storageFileExists() else {
+            return 0
+        }
+
+        return try storage.withWriteLock {
+            var payload = try loadPayload()
+            let beforeCount = payload.threads.count + payload.tombstones.count
+            payload.threads.removeAll { !keepIDs.contains($0.documentID.libraryID) }
+            payload.tombstones.removeAll { !keepIDs.contains($0.record.documentID.libraryID) }
+            let removedCount = beforeCount - (payload.threads.count + payload.tombstones.count)
+            if removedCount > 0 {
+                try savePayload(threads: payload.threads, tombstones: payload.tombstones)
             }
             return removedCount
         }
@@ -436,11 +510,20 @@ public actor SharedCommentStore {
     /// Explicitly resets shared comment storage to an empty valid file for corruption recovery.
     public func resetStorage() throws {
         try storage.withWriteLock {
-            try saveThreads([])
+            try savePayload(threads: [], tombstones: [], resetting: true)
         }
     }
 
     // MARK: - Persistence
+
+    public var hasRegularStorageFile: Bool {
+        (try? storage.fileExists()) == true
+    }
+
+    /// Recheck corruption and the file type when the user requests a Finder reveal.
+    public func corruptedFileForFinder() -> URL? {
+        storage.corruptedFileForFinder { _ = try loadSnapshot() }
+    }
 
     private func storageFileExists() throws -> Bool {
         do {
@@ -455,52 +538,29 @@ public actor SharedCommentStore {
         }
     }
 
-    private func loadThreads() throws -> [SharedCommentThread] {
-        try loadSnapshot().records
+    private func loadPayload() throws -> SharedCommentsPayload {
+        let snapshot = try loadSnapshot()
+        return SharedCommentsPayload(threads: snapshot.records, tombstones: snapshot.tombstones)
     }
 
     private func loadSnapshot() throws -> AnnotationReadSnapshot<SharedCommentThread> {
-        let data: Data?
-        do {
-            data = try storage.readDataIfExists()
-        } catch {
-            readCache.clear()
-            throw error
-        }
-
-        guard let data else {
-            readCache.clear()
-            return .empty
-        }
-
-        if let cached = readCache.snapshot(matching: data) {
-            return cached
-        }
-
-        readCache.clear()
-        readCache.recordDecode()
-
-        let threads = try decodeAndValidateThreads(from: data)
-        if data.count <= readCache.maxCachedBytes {
-            let snapshot = AnnotationReadSnapshot(
-                records: threads,
-                documentID: \.documentID,
-                sortForDisplay: Self.sortForDisplay
+        try readCache.load(from: storage, documentID: \.documentID, sortForDisplay: Self.sortForDisplay) { data in
+            let payload = try Self.decodeAndValidatePayload(
+                from: data,
+                maxThreadsPerDocument: maxThreadsPerDocument,
+                maxMessagesPerThread: maxMessagesPerThread,
+                maxTotalThreads: maxTotalThreads
             )
-            readCache.store(rawData: data, snapshot: snapshot)
-            return snapshot
+            return (payload.threads, payload.tombstones)
         }
-
-        return AnnotationReadSnapshot(uncachedRecords: threads)
     }
 
-    private func decodeAndValidateThreads(from data: Data) throws -> [SharedCommentThread] {
-        try AnnotationFileStorage.validateSchemaHeader(
-            data: data,
-            expectedVersion: PersistedSharedCommentsFile.currentSchemaVersion,
-            collectionKey: "threads"
-        )
-
+    private static func decodeAndValidatePayload(
+        from data: Data,
+        maxThreadsPerDocument: Int,
+        maxMessagesPerThread: Int,
+        maxTotalThreads: Int
+    ) throws -> SharedCommentsPayload {
         let decoded: PersistedSharedCommentsFile
         do {
             decoded = try AnnotationFileStorage.makeDecoder().decode(PersistedSharedCommentsFile.self, from: data)
@@ -508,40 +568,24 @@ public actor SharedCommentStore {
             throw AnnotationStoreError.corruptedStorage
         }
 
+        let tombstones = decoded.tombstones ?? []
         guard decoded.schemaVersion == PersistedSharedCommentsFile.currentSchemaVersion,
-              decoded.threads.count <= maxTotalThreads else {
+              decoded.threads.count + tombstones.count <= maxTotalThreads else {
             throw AnnotationStoreError.corruptedStorage
         }
 
         var seenThreadIDs = Set<UUID>()
-        seenThreadIDs.reserveCapacity(decoded.threads.count)
+        seenThreadIDs.reserveCapacity(decoded.threads.count + tombstones.count)
         var seenMessageIDs = Set<UUID>()
         var countsByDocument: [DocumentID: Int] = [:]
 
         for thread in decoded.threads {
-            guard seenThreadIDs.insert(thread.id).inserted else {
-                throw AnnotationStoreError.corruptedStorage
-            }
-            do {
-                try AnnotationValidation.validateDocumentID(thread.documentID)
-                try AnnotationValidation.validateAnchor(thread.anchor)
-            } catch {
-                throw AnnotationStoreError.corruptedStorage
-            }
-            guard !thread.messages.isEmpty,
-                  thread.messages.count <= maxMessagesPerThread else {
-                throw AnnotationStoreError.corruptedStorage
-            }
-            if !thread.isResolved && thread.resolvedAt != nil {
-                throw AnnotationStoreError.corruptedStorage
-            }
-
-            for message in thread.messages {
-                guard seenMessageIDs.insert(message.id).inserted,
-                      AnnotationValidation.validatePersistedBody(message.body, allowEmpty: false) else {
-                    throw AnnotationStoreError.corruptedStorage
-                }
-            }
+            try validatePersistedThread(
+                thread,
+                maxMessagesPerThread: maxMessagesPerThread,
+                seenThreadIDs: &seenThreadIDs,
+                seenMessageIDs: &seenMessageIDs
+            )
 
             let nextCount = (countsByDocument[thread.documentID] ?? 0) + 1
             guard nextCount <= maxThreadsPerDocument else {
@@ -550,40 +594,82 @@ public actor SharedCommentStore {
             countsByDocument[thread.documentID] = nextCount
         }
 
-        return decoded.threads
+        var tombstoneCounts: [AnnotationTombstoneBucketKey: Int] = [:]
+        for tombstone in tombstones {
+            do {
+                try AnnotationValidation.validateRevision(tombstone.deletedRevision)
+            } catch {
+                throw AnnotationStoreError.corruptedStorage
+            }
+            try validatePersistedThread(
+                tombstone.record,
+                maxMessagesPerThread: maxMessagesPerThread,
+                seenThreadIDs: &seenThreadIDs,
+                seenMessageIDs: &seenMessageIDs
+            )
+
+            let bucketKey = AnnotationTombstoneBucketKey(
+                documentID: tombstone.record.documentID,
+                deletedRevision: tombstone.deletedRevision
+            )
+            let nextCount = (tombstoneCounts[bucketKey] ?? 0) + 1
+            guard nextCount <= maxThreadsPerDocument else {
+                throw AnnotationStoreError.corruptedStorage
+            }
+            tombstoneCounts[bucketKey] = nextCount
+        }
+
+        return SharedCommentsPayload(threads: decoded.threads, tombstones: tombstones)
     }
 
-    private func saveThreads(_ threads: [SharedCommentThread]) throws {
+    private static func validatePersistedThread(
+        _ thread: SharedCommentThread,
+        maxMessagesPerThread: Int,
+        seenThreadIDs: inout Set<UUID>,
+        seenMessageIDs: inout Set<UUID>
+    ) throws {
+        guard seenThreadIDs.insert(thread.id).inserted else {
+            throw AnnotationStoreError.corruptedStorage
+        }
+        do {
+            try AnnotationValidation.validateDocumentID(thread.documentID)
+            try AnnotationValidation.validateAnchor(thread.anchor)
+        } catch {
+            throw AnnotationStoreError.corruptedStorage
+        }
+        guard !thread.messages.isEmpty,
+              thread.messages.count <= maxMessagesPerThread else {
+            throw AnnotationStoreError.corruptedStorage
+        }
+        if !thread.isResolved && thread.resolvedAt != nil {
+            throw AnnotationStoreError.corruptedStorage
+        }
+
+        for message in thread.messages {
+            guard seenMessageIDs.insert(message.id).inserted,
+                  AnnotationValidation.validatePersistedBody(message.body, allowEmpty: false) else {
+                throw AnnotationStoreError.corruptedStorage
+            }
+        }
+    }
+
+    private func savePayload(
+        threads: [SharedCommentThread],
+        tombstones: [PersistedAnnotationTombstone<SharedCommentThread>],
+        resetting: Bool = false
+    ) throws {
         let sorted = Self.sortForStorage(threads)
+        let sortedTombstones = Self.sortTombstonesForStorage(tombstones)
         let payload = PersistedSharedCommentsFile(
             schemaVersion: PersistedSharedCommentsFile.currentSchemaVersion,
-            threads: sorted
+            threads: sorted,
+            tombstones: sortedTombstones
         )
 
-        let data: Data
-        do {
-            data = try AnnotationFileStorage.makeEncoder().encode(payload)
-        } catch {
-            throw AnnotationStoreError.persistenceFailed
-        }
-
-        do {
-            try storage.writeDataAtomically(data)
-        } catch {
-            readCache.clear()
-            throw error
-        }
-
-        if data.count <= readCache.maxCachedBytes {
-            let snapshot = AnnotationReadSnapshot(
-                records: sorted,
-                documentID: \.documentID,
-                sortForDisplay: Self.sortForDisplay
-            )
-            readCache.store(rawData: data, snapshot: snapshot)
-        } else {
-            readCache.clear()
-        }
+        try readCache.save(
+            payload, to: storage, resetting: resetting, records: sorted, tombstones: sortedTombstones,
+            documentID: \.documentID, sortForDisplay: Self.sortForDisplay
+        )
     }
 
     private static func sortForDisplay(_ threads: [SharedCommentThread]) -> [SharedCommentThread] {
@@ -607,6 +693,26 @@ public actor SharedCommentStore {
                 return lhs.createdAt < rhs.createdAt
             }
             return lhs.id.uuidString < rhs.id.uuidString
+        }
+    }
+
+    private static func sortTombstonesForStorage(
+        _ tombstones: [PersistedAnnotationTombstone<SharedCommentThread>]
+    ) -> [PersistedAnnotationTombstone<SharedCommentThread>] {
+        tombstones.sorted { lhs, rhs in
+            if lhs.record.documentID.libraryID.uuidString != rhs.record.documentID.libraryID.uuidString {
+                return lhs.record.documentID.libraryID.uuidString < rhs.record.documentID.libraryID.uuidString
+            }
+            if lhs.record.documentID.relativePath != rhs.record.documentID.relativePath {
+                return lhs.record.documentID.relativePath < rhs.record.documentID.relativePath
+            }
+            if lhs.deletedRevision != rhs.deletedRevision {
+                return lhs.deletedRevision < rhs.deletedRevision
+            }
+            if lhs.record.createdAt != rhs.record.createdAt {
+                return lhs.record.createdAt < rhs.record.createdAt
+            }
+            return lhs.record.id.uuidString < rhs.record.id.uuidString
         }
     }
 }

@@ -28,6 +28,9 @@ public struct TextQuoteAnchor: Codable, Hashable, Sendable {
     public static let maxRevisionUTF16Length = 512
     /// Maximum number of candidate ranges reported for `.ambiguous`.
     public static let maxAmbiguousMatches = 64
+    /// Minimum whitespace-normalized UTF-16 quote length required before trusting a contextless
+    /// quote-only fallback when original prefix and suffix context have both disappeared.
+    public static let minContextlessFallbackQuoteUTF16Length = 24
 
     public let quote: String
     public let prefix: String
@@ -54,30 +57,36 @@ public struct TextQuoteAnchor: Codable, Hashable, Sendable {
 
     /// Captures a new immutable anchor from visible `text` at an exact UTF-16 `range`.
     /// Returns `nil` when `revision`, `text`, or `range` fails bounds, visibility, or UTF-16 boundary validation.
+    /// `contextLength` controls the maximum UTF-16 context window captured on each side (clamped to `0...maxContextUTF16Length`).
     public static func capture(
         in text: String,
         range: NSRange,
         surface: AnchorSurfaceKind,
-        revision: String
+        revision: String,
+        contextLength: Int = TextQuoteAnchor.defaultContextUTF16Length
     ) -> TextQuoteAnchor? {
         AnchorResolver.capture(
             in: text,
             range: range,
             surface: surface,
-            revision: revision
+            revision: revision,
+            contextLength: contextLength
         )
     }
 
     /// Resolves this immutable anchor against `text` at `revision`.
     /// Uses exact contextual uniqueness and returns `.ambiguous` rather than guessing when multiple plausible matches exist.
+    /// Pass `ignoringRangeHint: true` to bypass the same-revision UTF-16 offset fast path and verify contextual uniqueness directly.
     public func resolve(
         in text: String,
-        revision: String
+        revision: String,
+        ignoringRangeHint: Bool = false
     ) -> AnchorResolution {
         AnchorResolver.resolve(
             anchor: self,
             in: text,
-            revision: revision
+            revision: revision,
+            ignoringRangeHint: ignoringRangeHint
         )
     }
 
@@ -120,8 +129,12 @@ public struct TextQuoteAnchorBatchResolver {
     }
 
     /// Resolves a single immutable anchor against this resolver's document text and revision.
-    public mutating func resolve(_ anchor: TextQuoteAnchor) -> AnchorResolution {
-        session.resolve(anchor)
+    /// Pass `ignoringRangeHint: true` to bypass the same-revision UTF-16 offset fast path.
+    public mutating func resolve(
+        _ anchor: TextQuoteAnchor,
+        ignoringRangeHint: Bool = false
+    ) -> AnchorResolution {
+        session.resolve(anchor, ignoringRangeHint: ignoringRangeHint)
     }
 
     /// Resolves multiple immutable anchors in order against this resolver's document text and revision.

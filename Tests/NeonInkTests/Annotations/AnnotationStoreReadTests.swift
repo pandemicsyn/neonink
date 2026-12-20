@@ -489,6 +489,80 @@ final class AnnotationStoreReadTests: XCTestCase {
         XCTAssertEqual(loaded, [thread])
     }
 
+    func testTombstoneAndRestoreInvalidateInterleavedMCPReadersAndPresenceProbeHitsCache() async throws {
+        let (workspace, stateURL) = try makeWorkspace(prefix: "TombstoneCacheAndMCP")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let libraryID = UUID()
+        let otherLibraryID = UUID()
+        let docA = DocumentID(libraryID: libraryID, relativePath: "docs/plan.md")
+        let revA = DocumentRevisionHasher.sha256Hex(data: Data("Plan content".utf8))
+        let anchor = try captureAnchor(
+            in: "Plan content with rollback details.",
+            substring: "rollback details",
+            revision: revA
+        )
+
+        let appShared = SharedCommentStore(stateURL: stateURL)
+        let mcpShared = SharedCommentStore(stateURL: stateURL)
+
+        let thread = try await appShared.startThread(documentID: docA, anchor: anchor, body: "Explain rollback.")
+        let initialMCPThreads = try await mcpShared.threads(for: docA)
+        XCTAssertEqual(initialMCPThreads, [thread])
+        let decodesBeforeTombstone = await mcpShared.debugDecodeCount
+        XCTAssertEqual(decodesBeforeTombstone, 1)
+
+        // Tombstone via app actor -> MCP actor immediately hides the thread on read and rejects reply.
+        let tombstoneRes = try await appShared.applyReconciliation(tombstones: [docA: revA])
+        XCTAssertEqual(tombstoneRes.tombstonedCount, 1)
+
+        let mcpHiddenThreads = try await mcpShared.threads(for: docA)
+        let mcpHiddenSingle = try await mcpShared.thread(documentID: docA, threadID: thread.id)
+        let mcpHiddenAll = try await mcpShared.allThreads(in: libraryID)
+        XCTAssertTrue(mcpHiddenThreads.isEmpty)
+        XCTAssertNil(mcpHiddenSingle)
+        XCTAssertTrue(mcpHiddenAll.isEmpty)
+
+        let decodesAfterTombstone = await mcpShared.debugDecodeCount
+        XCTAssertEqual(decodesAfterTombstone, 2)
+
+        // Presence probe detects tombstoned data and reuses the warm read cache without extra decodes.
+        for _ in 0..<3 {
+            let hasLib = try await mcpShared.hasRecords(forLibrary: libraryID)
+            let hasOther = try await mcpShared.hasRecords(forLibrary: otherLibraryID)
+            XCTAssertTrue(hasLib)
+            XCTAssertFalse(hasOther)
+        }
+        let decodesAfterPresenceProbes = await mcpShared.debugDecodeCount
+        XCTAssertEqual(decodesAfterPresenceProbes, 2)
+
+        do {
+            _ = try await mcpShared.reply(
+                documentID: docA,
+                threadID: thread.id,
+                body: "Must not attach while tombstoned",
+                author: .agent
+            )
+            XCTFail("Expected threadNotFound for tombstoned thread")
+        } catch {
+            XCTAssertEqual(error as? AnnotationStoreError, .threadNotFound(thread.id))
+        }
+
+        // Restore exact revision -> MCP actor immediately sees the thread again and can reply.
+        let restoreRes = try await appShared.applyReconciliation(restores: [docA: revA])
+        XCTAssertEqual(restoreRes.restoredCount, 1)
+
+        let mcpRestoredThreads = try await mcpShared.threads(for: docA)
+        XCTAssertEqual(mcpRestoredThreads, [thread])
+        let replied = try await mcpShared.reply(
+            documentID: docA,
+            threadID: thread.id,
+            body: "Added rollback steps.",
+            author: .agent
+        )
+        XCTAssertEqual(replied.messages.count, 2)
+    }
+
     // MARK: - Helper Assertion
 
     private func assertThrowsError(
