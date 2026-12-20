@@ -102,8 +102,22 @@ struct SidebarView: View {
                 libraryPendingRemoval = nil
             }
         } message: { library in
-            Text("Removing “\(library.displayName)” only removes it from Neon Ink. Your files and folders on disk will NOT be deleted or modified.")
+            Text(
+                Self.removalConfirmationMessage(
+                    for: library.displayName,
+                    hasActiveEdits: store.libraryRemovalBlocker(for: library.id) != nil
+                )
+            )
         }
+    }
+
+    static func removalConfirmationMessage(
+        for libraryName: String,
+        hasActiveEdits: Bool = false
+    ) -> String {
+        let base = "Removing “\(libraryName)” permanently deletes Neon Ink’s local data for this library, including stored drafts, private notes, shared comments, and revision approvals. Your source files and folders on disk will not be deleted or modified."
+        guard hasActiveEdits else { return base }
+        return "\(base) This library currently has active, saving, or pending editor changes — finish or close them before removing it."
     }
 
     // MARK: - Header & Footer
