@@ -647,6 +647,13 @@ struct AgentSettingsView: View {
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .strokeBorder(Color.primary.opacity(0.10), lineWidth: 1)
                 )
+
+                if let setupNote = selectedClient.setupNote {
+                    Text(setupNote)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
     }

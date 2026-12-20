@@ -64,6 +64,7 @@ struct IsolatedHTMLPreviewView: View {
                     onDocumentNavigationDidFinish?(url, revision)
                 }
             )
+            .id(libraryRootURL)
             .opacity(isFailed ? 0 : 1)
             .allowsHitTesting(!isFailed)
             .accessibilityHidden(isFailed)
@@ -218,7 +219,7 @@ private struct IsolatedHTMLWebViewRepresentable: NSViewRepresentable {
 
     func makeNSView(context: Context) -> WKWebView {
         let config = HTMLIsolation.makeIsolatedWebViewConfiguration()
-        let webView = WKWebView(frame: .zero, configuration: config)
+        let webView = IsolatedHTMLWebView(frame: .zero, configuration: config)
         webView.allowsBackForwardNavigationGestures = false
         webView.setAccessibilityLabel("Isolated HTML report preview")
 
