@@ -41,12 +41,11 @@ final class HTMLPassageActiveScriptBridgeTests: XCTestCase {
         policy: HTMLPreviewJavaScriptPolicy,
         ruleDir: URL,
         selection: PassageSelectionController = PassageSelectionController()
-    ) throws -> (WKWebView, IsolatedHTMLPreviewController, PassageHTMLWebViewBridge, PassageSelectionController) {
+    ) throws -> (NSView, WKWebView, IsolatedHTMLPreviewController, PassageHTMLWebViewBridge, PassageSelectionController) {
         let ruleStore = try XCTUnwrap(WKContentRuleListStore(url: ruleDir))
-        let webView = WKWebView(
-            frame: NSRect(x: 0, y: 0, width: 680, height: 360),
-            configuration: HTMLIsolation.makeIsolatedWebViewConfiguration(javaScriptPolicy: policy)
-        )
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 680, height: 360))
+        let webView = WKWebView(frame: container.bounds, configuration: HTMLIsolation.makeIsolatedWebViewConfiguration(javaScriptPolicy: policy))
+        container.addSubview(webView)
         let preview = IsolatedHTMLPreviewController(
             ruleListIdentifier: "neonink-active-bridge-\(UUID().uuidString)",
             ruleCompiler: HTMLIsolation.makeContentRuleCompiler(storeProvider: { ruleStore }),
@@ -65,10 +64,8 @@ final class HTMLPassageActiveScriptBridgeTests: XCTestCase {
         ))
         preview.attach(webView: webView)
         bridge.attach(webView: webView, selectionController: selection, themeColors: colors)
-        preview.onDocumentNavigationDidFinish = { url, rev in
-            bridge.handleDocumentNavigationDidFinish(documentURL: url, contentRevision: rev)
-        }
-        return (webView, preview, bridge, selection)
+        preview.onDocumentNavigationDidFinish = { url, rev in bridge.handleDocumentNavigationDidFinish(documentURL: url, contentRevision: rev) }
+        return (container, webView, preview, bridge, selection)
     }
 
     private func load(
@@ -84,6 +81,16 @@ final class HTMLPassageActiveScriptBridgeTests: XCTestCase {
         preview.load(documentURL: url, libraryRootURL: root, contentRevision: revision, forceReload: nonce > 0)
         let ready = await waitUntil { selection.isReady && selection.activeDocumentIdentity?.contentRevision == revision }
         XCTAssertTrue(ready)
+    }
+
+    private func nativeOverlay(in container: NSView) -> PassageHTMLHighlightOverlayView? {
+        container.subviews.compactMap { $0 as? PassageHTMLHighlightOverlayView }.first
+    }
+
+    private func assertPositiveNativeRects(_ overlay: PassageHTMLHighlightOverlayView, minCount: Int = 1) {
+        XCTAssertFalse(overlay.isHidden)
+        XCTAssertGreaterThanOrEqual(overlay.highlightRects.count, minCount)
+        XCTAssertTrue(overlay.highlightRects.allSatisfy { $0.rect.width > 0 && $0.rect.height > 0 && overlay.bounds.contains($0.rect) })
     }
 
     private func finishTestGesture(in webView: WKWebView, bridge: PassageHTMLWebViewBridge) async throws {
@@ -129,12 +136,135 @@ final class HTMLPassageActiveScriptBridgeTests: XCTestCase {
         return try XCTUnwrap(raw as? [String: Any])
     }
 
-    private func highlightCounts(in webView: WKWebView, bridge: PassageHTMLWebViewBridge) async throws -> (css: Int, overlay: Int) {
-        let dict = try await diagnostics(in: webView, bridge: bridge)
-        return (
-            (dict["cssCount"] as? NSNumber)?.intValue ?? 0,
-            (dict["overlayCount"] as? NSNumber)?.intValue ?? 0
-        )
+    private func highlightCounts(in webView: WKWebView, bridge: PassageHTMLWebViewBridge) async throws -> (css: Int, overlay: Int, style: Int) {
+        let raw = try await webView.callAsyncJavaScript("return globalThis.__neonInkPassageBridge ? globalThis.__neonInkPassageBridge.inspectDiagnostics() : null;", arguments: [:], in: nil, contentWorld: bridge.contentWorld)
+        let dict = try XCTUnwrap(raw as? [String: Any])
+        return ((dict["cssCount"] as? NSNumber)?.intValue ?? 0, (dict["overlayCount"] as? NSNumber)?.intValue ?? 0, (dict["styleCount"] as? NSNumber)?.intValue ?? 0)
+    }
+
+    func testActivePageJSKeepsBridgeTokensPrivateNotesApprovalAndRoleMetadataOutOfPageWorld() async throws {
+        let dirs = try makeWorkspace("HTMLActiveJSIsolation")
+        defer { try? FileManager.default.removeItem(at: dirs.workspace) }
+
+        let reportPath = "reports/interactive.html"
+        let privateQuote = "Internal reviewer check for private eyes."
+        let privateBody = "PRIVATE_HTML_NOTE_419 never expose to page JS."
+        let sharedQuote = "Canary rollback latency held at 11ms across shards."
+        let sharedBody = "SHARED_HTML_COMMENT_528 confirm threshold."
+
+        func reportHTML(_ v: String) -> String {
+            """
+            <!doctype html><html><head><meta charset="utf-8"></head><body>
+            <img name="createElement" alt=""><img name="contains" alt="">
+            <p id="js">Static \(v)</p><p id="priv">\(privateQuote)</p><p id="sh">\(sharedQuote)</p>
+            <form><input type="hidden" name="hidden" value="1"><input type="hidden" name="tagName" value="X"><p id="clobber">Clobbered form copy readable.</p></form>
+            <script>
+              document.getElementById('js').textContent='Interactive \(v)';
+              Element.prototype.hasAttribute=()=>true;
+              const initEls=document.querySelectorAll('*').length;
+              let muts=0;new MutationObserver(()=>{muts+=1;}).observe(document.documentElement,{childList:true,subtree:true,attributes:true});
+              window.__probe=()=>{
+                const styles=Array.from(document.querySelectorAll('style')).map(s=>s.textContent||'').join('\\n');
+                const keys=(typeof CSS!=='undefined'&&CSS.highlights)?Array.from(CSS.highlights.keys()).join(','):'';
+                const winKeys=Object.getOwnPropertyNames(window).filter(k=>/neonink|passage/i.test(k)).join(',');
+                let store='';try{store+=JSON.stringify(localStorage);}catch(_){}try{store+=JSON.stringify(sessionStorage);}catch(_){}
+                return {bridge:typeof globalThis.__neonInkPassageBridge,handler:!!(window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.neonInkPassageSelection),winKeys,styleCount:document.querySelectorAll('style').length,sheetCount:document.styleSheets.length,highlightSize:(typeof CSS!=='undefined'&&CSS.highlights)?CSS.highlights.size:0,addedElements:document.querySelectorAll('*').length-initEls,mutations:muts,surface:[styles,keys,document.documentElement.outerHTML,store,document.cookie||''].join('\\n')};
+              };
+            </script></body></html>
+            """
+        }
+
+        _ = try writeUTF8(reportHTML("v1"), to: reportPath, in: dirs.root)
+        let library = LibraryRecord(displayName: "Reports", rootPath: dirs.root.path)
+        let docID = DocumentID(libraryID: library.id, relativePath: reportPath)
+        let persistence = PersistenceStore(fileURL: dirs.appSupport.appendingPathComponent("state.json"))
+        try persistence.save(AppStateSnapshot(libraries: [library], selectedSidebar: .library(library.id)))
+        let store = AppStore(persistence: persistence, changeMonitor: LibraryChangeMonitor(), reviewInboxStore: try ReviewInboxStore(storageDirectoryURL: persistence.reviewStorageDirectoryURL), autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+
+        let scanner = LibrarySnapshotScanner()
+        let snap1 = try await scanner.scanSnapshot(for: library).get()
+        await store.applySuccessfulSnapshot(snap1, reconciliation: nil, isInitialBaseline: true)
+        store.selectedInspectorTab = .review
+        store.openDocument(docID, recordHistory: false, userInitiated: false)
+        await store.loadTask?.value
+        let loaded1 = try XCTUnwrap(store.loadedDocument)
+
+        let (container, webView, preview, bridge, selection) = try makePreview(policy: .enabled, ruleDir: dirs.ruleDir, selection: store.passageSelection)
+        defer { bridge.invalidate(); preview.invalidate() }
+
+        await load(loaded1.fileURL, root: dirs.root, revision: loaded1.contentRevision, preview: preview, bridge: bridge, selection: selection)
+        await store.documentReview.refresh()
+        await store.documentReview.waitForPendingTasks()
+
+        guard case .success(let vis1) = await selection.captureVisibleDocumentText() else { return XCTFail("Visible capture failed") }
+        XCTAssertTrue(vis1.visibleText.contains("Interactive v1"))
+        XCTAssertTrue(vis1.visibleText.contains("Clobbered form copy readable."))
+
+        // Changing the default after navigation cannot change how a live page is protected.
+        webView.configuration.defaultWebpagePreferences.allowsContentJavaScript = false
+        let doc1 = try XCTUnwrap(store.documentReview.state.document)
+        for (id, quote, audience, body) in [("priv", privateQuote, ReviewAnnotationAudience.privateNote, privateBody), ("sh", sharedQuote, ReviewAnnotationAudience.sharedComment, sharedBody)] {
+            try await selectElement(id, in: webView, bridge: bridge, selection: selection)
+            let synced = await waitUntil { store.documentReview.state.activeSelectionForCurrentDocument?.quote == quote }
+            XCTAssertTrue(synced)
+            let sel = try XCTUnwrap(store.documentReview.state.activeSelectionForCurrentDocument)
+            let opID = UUID()
+            store.documentReview.send(.createAnnotation(ReviewCreateAnnotationRequest(operationID: opID, documentID: doc1.documentID, revision: doc1.version.currentRevision, selectionID: sel.selectionID, audience: audience, body: body)))
+            await store.documentReview.waitForPendingTasks()
+            XCTAssertTrue(store.documentReview.state.operations.isCompleted(opID))
+        }
+
+        store.documentReview.send(.approveCurrentRevision(operationID: UUID(), documentID: doc1.documentID, revision: doc1.version.currentRevision))
+        await store.documentReview.waitForPendingTasks()
+        XCTAssertEqual(store.documentReview.state.document?.version.approval.isApproved, true)
+
+        let notes = try await store.privateNoteStore.notes(for: docID)
+        let threads = try await store.sharedCommentStore.threads(for: docID)
+        let noteID = try XCTUnwrap(notes.first?.id.uuidString.lowercased())
+        let threadID = try XCTUnwrap(threads.first?.id.uuidString.lowercased())
+
+        let hasNativeHighlights = await waitUntil { (self.nativeOverlay(in: container)?.highlightRects.count ?? 0) >= 2 }
+        XCTAssertTrue(hasNativeHighlights)
+        let overlay = try XCTUnwrap(nativeOverlay(in: container))
+        XCTAssertTrue(container.subviews.last === overlay)
+        XCTAssertNil(overlay.hitTest(NSPoint(x: 10, y: 10)))
+        XCTAssertFalse(overlay.isAccessibilityElement())
+        assertPositiveNativeRects(overlay, minCount: 2)
+
+        let probeRaw = try await webView.callAsyncJavaScript("return window.__probe();", arguments: [:], in: nil, contentWorld: .page)
+        let probe = try XCTUnwrap(probeRaw as? [String: Any])
+        XCTAssertEqual(probe["bridge"] as? String, "undefined")
+        XCTAssertEqual(probe["handler"] as? Bool, false)
+        XCTAssertEqual(probe["winKeys"] as? String, "")
+        XCTAssertEqual((probe["styleCount"] as? NSNumber)?.intValue, 0)
+        XCTAssertEqual((probe["sheetCount"] as? NSNumber)?.intValue, 0)
+        XCTAssertEqual((probe["highlightSize"] as? NSNumber)?.intValue, 0)
+        XCTAssertEqual((probe["addedElements"] as? NSNumber)?.intValue, 0)
+        XCTAssertEqual((probe["mutations"] as? NSNumber)?.intValue, 0)
+        let surface = probe["surface"] as? String ?? ""
+        for forbidden in ["neonink-gen-", "neonink-passage-", "privateNote", "sharedComment", "reattachCandidate", "jumpTarget", "activeSelection", privateBody, sharedBody, noteID, threadID] {
+            XCTAssertFalse(surface.contains(forbidden), "Page world must not see '\(forbidden)'.")
+        }
+        let diag = try await highlightCounts(in: webView, bridge: bridge)
+        XCTAssertEqual(diag.css + diag.overlay + diag.style, 0)
+        XCTAssertFalse(webView.configuration.websiteDataStore.isPersistent)
+        XCTAssertTrue(preview.hasInstalledContentRules)
+
+        // Changed report runs page JS automatically, clears prior approval, and advances generation.
+        let gen1 = selection.documentGeneration
+        _ = try writeUTF8(reportHTML("v2"), to: reportPath, in: dirs.root)
+        let snap2 = try await scanner.scanSnapshot(for: library).get()
+        await store.applySuccessfulSnapshot(snap2, reconciliation: LibraryReconciler.reconcile(previous: snap1, current: snap2), isInitialBaseline: false)
+        await store.loadTask?.value
+        let loaded2 = try XCTUnwrap(store.loadedDocument)
+        await load(loaded2.fileURL, root: dirs.root, revision: loaded2.contentRevision, preview: preview, bridge: bridge, selection: selection)
+        await store.documentReview.refresh()
+        await store.documentReview.waitForPendingTasks()
+        XCTAssertGreaterThan(selection.documentGeneration, gen1)
+        XCTAssertEqual(store.documentReview.state.document?.version.approval.isApproved, false)
+        guard case .success(let vis2) = await selection.captureVisibleDocumentText() else { return XCTFail("V2 capture failed") }
+        XCTAssertTrue(vis2.visibleText.contains("Interactive v2"))
     }
 
     func testActivePageDOMMutationsReconcileSelectionHighlightsAndStaleJumps() async throws {
@@ -147,7 +277,7 @@ final class HTMLPassageActiveScriptBridgeTests: XCTestCase {
         <p id="alpha">Alpha telemetry latency held at 11ms across shards.</p>
         <p id="beta">Beta rollback trigger threshold confirmed at 25ms.</p>
         <p id="gamma">Gamma steady baseline throughput verified.</p>
-        <p id="clock">10:00</p>
+        <p id="clock">10:00</p><div style="height:600px"></div>
         <script>
           window.mutateClock=()=>{document.getElementById('clock').textContent='10:01';};
           window.removeAlpha=()=>{document.getElementById('alpha')?.remove();};
@@ -157,7 +287,7 @@ final class HTMLPassageActiveScriptBridgeTests: XCTestCase {
         </script></body></html>
         """
         let url = try writeUTF8(html, to: "reports/dynamic.html", in: dirs.root)
-        let (webView, preview, bridge, selection) = try makePreview(policy: .enabled, ruleDir: dirs.ruleDir)
+        let (container, webView, preview, bridge, selection) = try makePreview(policy: .enabled, ruleDir: dirs.ruleDir)
         defer { bridge.invalidate(); preview.invalidate() }
 
         func selectAndPreserve(_ id: String) async throws {
@@ -211,37 +341,44 @@ final class HTMLPassageActiveScriptBridgeTests: XCTestCase {
         guard case .success(let okJump) = await selection.jump(to: betaRange2) else { return XCTFail("Refreshed jump failed") }
         XCTAssertEqual(okJump.resolvedRange, betaRange2)
 
-        guard case .success(let cssHL) = await selection.setHighlights([
+        guard case .success(let activeHL) = await selection.setHighlights([
             PassageHighlight(id: "a", utf16Range: alphaRange2, role: .privateNote),
             PassageHighlight(id: "b", utf16Range: betaRange2, role: .sharedComment)
-        ]) else { return XCTFail("CSS highlight apply failed") }
-        XCTAssertEqual(cssHL.appliedCount, 2)
-        _ = try await webView.callAsyncJavaScript("window.removeAlpha();", arguments: [:], in: nil, contentWorld: .page)
-        let afterAlpha = try await highlightCounts(in: webView, bridge: bridge)
-        XCTAssertEqual(cssHL.mode == .cssCustomHighlight ? afterAlpha.css : (afterAlpha.overlay > 0 ? 1 : 0), 1)
-        _ = try await webView.callAsyncJavaScript("window.rewriteBeta();", arguments: [:], in: nil, contentWorld: .page)
-        let afterBeta = try await highlightCounts(in: webView, bridge: bridge)
-        XCTAssertEqual(afterBeta.css + afterBeta.overlay, 0)
+        ]) else { return XCTFail("Native highlight apply failed") }
+        XCTAssertEqual(activeHL.appliedCount, 2)
+        XCTAssertEqual(activeHL.mode, .overlayRects)
+        let overlay = try XCTUnwrap(nativeOverlay(in: container))
+        assertPositiveNativeRects(overlay, minCount: 2)
+        let diagActive = try await highlightCounts(in: webView, bridge: bridge)
+        XCTAssertEqual(diagActive.css + diagActive.overlay + diagActive.style, 0)
 
-        _ = try await webView.callAsyncJavaScript(
-            "globalThis.__savedHL=globalThis.Highlight;globalThis.Highlight=undefined;",
-            arguments: [:],
-            in: nil,
-            contentWorld: bridge.contentWorld
-        )
-        guard case .success(let vis3) = await selection.captureVisibleDocumentText() else { return XCTFail("Overlay capture failed") }
+        let initialMinY = try XCTUnwrap(overlay.highlightRects.map(\.rect.minY).min())
+        _ = try await webView.callAsyncJavaScript("window.prependBanner();", arguments: [:], in: nil, contentWorld: .page)
+        let shiftedDown = await waitUntil { (overlay.highlightRects.map(\.rect.minY).min() ?? 0) > initialMinY }
+        XCTAssertTrue(shiftedDown)
+        let shiftedMinY = try XCTUnwrap(overlay.highlightRects.map(\.rect.minY).min())
+        _ = try await webView.callAsyncJavaScript("window.scrollTo(0, 30);", arguments: [:], in: nil, contentWorld: .page)
+        let scrolledUp = await waitUntil { (overlay.highlightRects.map(\.rect.minY).min() ?? shiftedMinY) < shiftedMinY }
+        XCTAssertTrue(scrolledUp)
+
+        let countBeforeRemove = overlay.highlightRects.count
+        _ = try await webView.callAsyncJavaScript("window.removeAlpha();", arguments: [:], in: nil, contentWorld: .page)
+        let shrunk = await waitUntil { !overlay.highlightRects.isEmpty && overlay.highlightRects.count < countBeforeRemove }
+        XCTAssertTrue(shrunk)
+        _ = try await webView.callAsyncJavaScript("window.rewriteBeta();", arguments: [:], in: nil, contentWorld: .page)
+        let clearedBeta = await waitUntil { overlay.highlightRects.isEmpty && overlay.isHidden }
+        XCTAssertTrue(clearedBeta)
+
+        guard case .success(let vis3) = await selection.captureVisibleDocumentText() else { return XCTFail("Gamma capture failed") }
         let gammaRange = (vis3.visibleText as NSString).range(of: "Gamma steady baseline throughput verified.")
-        guard case .success(let overlayHL) = await selection.setHighlights([PassageHighlight(id: "g", utf16Range: gammaRange, role: .sharedComment)]) else { return XCTFail("Overlay apply failed") }
-        XCTAssertEqual(overlayHL.mode, .overlayRects)
+        guard case .success(let gammaHL) = await selection.setHighlights([PassageHighlight(id: "g", utf16Range: gammaRange, role: .sharedComment)]) else { return XCTFail("Gamma highlight apply failed") }
+        XCTAssertEqual(gammaHL.mode, .overlayRects)
+        assertPositiveNativeRects(overlay, minCount: 1)
         _ = try await webView.callAsyncJavaScript("window.hideGamma();", arguments: [:], in: nil, contentWorld: .page)
-        let afterGamma = try await highlightCounts(in: webView, bridge: bridge)
-        XCTAssertEqual(afterGamma.overlay, 0)
-        _ = try await webView.callAsyncJavaScript(
-            "if('__savedHL' in globalThis){globalThis.Highlight=globalThis.__savedHL;delete globalThis.__savedHL;}",
-            arguments: [:],
-            in: nil,
-            contentWorld: bridge.contentWorld
-        )
+        let clearedGamma = await waitUntil { overlay.highlightRects.isEmpty && overlay.isHidden }
+        XCTAssertTrue(clearedGamma)
+        let diagAfter = try await highlightCounts(in: webView, bridge: bridge)
+        XCTAssertEqual(diagAfter.css + diagAfter.overlay + diagAfter.style, 0)
     }
 
     func testChangingAnExistingStyleRuleRejectsOldOffsets() async throws {
@@ -255,7 +392,7 @@ final class HTMLPassageActiveScriptBridgeTests: XCTestCase {
             to: "style.html",
             in: dirs.root
         )
-        let (webView, preview, bridge, selection) = try makePreview(policy: .enabled, ruleDir: dirs.ruleDir)
+        let (_, webView, preview, bridge, selection) = try makePreview(policy: .enabled, ruleDir: dirs.ruleDir)
         defer { bridge.invalidate(); preview.invalidate() }
         await load(url, root: dirs.root, revision: "1", preview: preview, bridge: bridge, selection: selection)
         let initial = try await selection.captureVisibleDocumentText().get()
@@ -289,7 +426,7 @@ final class HTMLPassageActiveScriptBridgeTests: XCTestCase {
         </script></body></html>
         """
         let url = try writeUTF8(html, to: "reports/baseline.html", in: dirs.root)
-        let (webView, preview, bridge, selection) = try makePreview(policy: .enabled, ruleDir: dirs.ruleDir)
+        let (_, webView, preview, bridge, selection) = try makePreview(policy: .enabled, ruleDir: dirs.ruleDir)
         defer { bridge.invalidate(); preview.invalidate() }
 
         // Case A: Applied highlight from capture A re-applied after a newer captureVisibleDocumentText.
@@ -344,7 +481,7 @@ final class HTMLPassageActiveScriptBridgeTests: XCTestCase {
         </script></body></html>
         """
         let url = try writeUTF8(html, to: "reports/clock.html", in: dirs.root)
-        let (webView, preview, bridge, selection) = try makePreview(policy: .enabled, ruleDir: dirs.ruleDir)
+        let (_, webView, preview, bridge, selection) = try makePreview(policy: .enabled, ruleDir: dirs.ruleDir)
         defer { bridge.invalidate(); preview.invalidate() }
 
         await load(url, root: dirs.root, revision: "rev-1", preview: preview, bridge: bridge, selection: selection)
@@ -388,7 +525,7 @@ final class HTMLPassageActiveScriptBridgeTests: XCTestCase {
         </script></body></html>
         """
         let url = try writeUTF8(html, to: "reports/restore.html", in: dirs.root)
-        let (webView, preview, bridge, selection) = try makePreview(policy: .enabled, ruleDir: dirs.ruleDir)
+        let (host, webView, preview, bridge, selection) = try makePreview(policy: .enabled, ruleDir: dirs.ruleDir)
         defer { bridge.invalidate(); preview.invalidate() }
 
         await load(url, root: dirs.root, revision: "rev-1", preview: preview, bridge: bridge, selection: selection)
@@ -396,49 +533,27 @@ final class HTMLPassageActiveScriptBridgeTests: XCTestCase {
         let alphaRange = (vis.visibleText as NSString).range(of: "Alpha steady card text.")
         let gammaRange = (vis.visibleText as NSString).range(of: "Gamma collapsible section text.")
 
-        let cssHL = try await selection.setHighlights([
+        let nativeHL = try await selection.setHighlights([
             PassageHighlight(id: "a", utf16Range: alphaRange, role: .privateNote),
             PassageHighlight(id: "g", utf16Range: gammaRange, role: .sharedComment)
         ]).get()
-        XCTAssertEqual(cssHL.appliedCount, 2)
+        XCTAssertEqual(nativeHL.appliedCount, 2)
 
         // Identical-text innerHTML re-render collapses the original Range; highlight must remap.
         _ = try await webView.callAsyncJavaScript("window.rerenderCard();", arguments: [:], in: nil, contentWorld: .page)
-        let afterRerender = try await highlightCounts(in: webView, bridge: bridge)
-        XCTAssertEqual(cssHL.mode == .cssCustomHighlight ? afterRerender.css : (afterRerender.overlay > 0 ? 2 : 0), 2)
+        let overlay = try XCTUnwrap(nativeOverlay(in: host))
+        _ = try await diagnostics(in: webView, bridge: bridge)
+        let restored = await waitUntil { overlay.highlightRects.count == 2 }
+        XCTAssertTrue(restored)
 
-        // Hide then show must drop the highlight while hidden and restore it on show.
         _ = try await webView.callAsyncJavaScript("window.hideGamma();", arguments: [:], in: nil, contentWorld: .page)
-        let whileHidden = try await highlightCounts(in: webView, bridge: bridge)
-        XCTAssertEqual(cssHL.mode == .cssCustomHighlight ? whileHidden.css : (whileHidden.overlay > 0 ? 1 : 0), 1)
-
+        let hidden = await waitUntil { overlay.highlightRects.count == 1 }
+        XCTAssertTrue(hidden)
         _ = try await webView.callAsyncJavaScript("window.showGamma();", arguments: [:], in: nil, contentWorld: .page)
-        let afterShow = try await highlightCounts(in: webView, bridge: bridge)
-        XCTAssertEqual(cssHL.mode == .cssCustomHighlight ? afterShow.css : (afterShow.overlay > 0 ? 2 : 0), 2)
-
-        // Repeat hide -> show and identical re-render in overlay fallback mode.
-        _ = try await webView.callAsyncJavaScript(
-            "globalThis.__savedHL=globalThis.Highlight;globalThis.Highlight=undefined;",
-            arguments: [:],
-            in: nil,
-            contentWorld: bridge.contentWorld
-        )
-        let overlayHL = try await selection.setHighlights([
-            PassageHighlight(id: "g", utf16Range: gammaRange, role: .sharedComment)
-        ]).get()
-        XCTAssertEqual(overlayHL.mode, .overlayRects)
-        _ = try await webView.callAsyncJavaScript("window.hideGamma();", arguments: [:], in: nil, contentWorld: .page)
-        let overlayHidden = try await highlightCounts(in: webView, bridge: bridge)
-        XCTAssertEqual(overlayHidden.overlay, 0)
-        _ = try await webView.callAsyncJavaScript("window.showGamma();", arguments: [:], in: nil, contentWorld: .page)
-        let overlayRestored = try await highlightCounts(in: webView, bridge: bridge)
-        XCTAssertGreaterThan(overlayRestored.overlay, 0)
-        _ = try await webView.callAsyncJavaScript(
-            "if('__savedHL' in globalThis){globalThis.Highlight=globalThis.__savedHL;delete globalThis.__savedHL;}",
-            arguments: [:],
-            in: nil,
-            contentWorld: bridge.contentWorld
-        )
+        let shown = await waitUntil { overlay.highlightRects.count == 2 }
+        XCTAssertTrue(shown)
+        let counts = try await highlightCounts(in: webView, bridge: bridge)
+        XCTAssertEqual(counts.css + counts.overlay + counts.style, 0)
     }
 
     func testMutationStormAnimationBoundsReconcileAndWalkCounts() async throws {
@@ -451,7 +566,7 @@ final class HTMLPassageActiveScriptBridgeTests: XCTestCase {
         </body></html>
         """
         let url = try writeUTF8(html, to: "reports/storm.html", in: dirs.root)
-        let (webView, preview, bridge, selection) = try makePreview(policy: .enabled, ruleDir: dirs.ruleDir)
+        let (host, webView, preview, bridge, selection) = try makePreview(policy: .enabled, ruleDir: dirs.ruleDir)
         defer { bridge.invalidate(); preview.invalidate() }
 
         await load(url, root: dirs.root, revision: "rev-1", preview: preview, bridge: bridge, selection: selection)
@@ -494,7 +609,8 @@ final class HTMLPassageActiveScriptBridgeTests: XCTestCase {
             "Trailing debounce must coalesce rapid animation mutations instead of firing per frame."
         )
         let counts = try await highlightCounts(in: webView, bridge: bridge)
-        XCTAssertGreaterThan(counts.css + counts.overlay, 0)
+        XCTAssertEqual(counts.css + counts.overlay + counts.style, 0)
+        assertPositiveNativeRects(try XCTUnwrap(nativeOverlay(in: host)))
     }
 
     func testPageScriptCannotSpoofSelectionWithoutTrustedGesture() async throws {
@@ -527,7 +643,7 @@ final class HTMLPassageActiveScriptBridgeTests: XCTestCase {
         </script></body></html>
         """
         let url = try writeUTF8(html, to: "reports/spoof.html", in: dirs.root)
-        let (webView, preview, bridge, selection) = try makePreview(policy: .enabled, ruleDir: dirs.ruleDir)
+        let (_, webView, preview, bridge, selection) = try makePreview(policy: .enabled, ruleDir: dirs.ruleDir)
         defer { bridge.invalidate(); preview.invalidate() }
 
         await load(url, root: dirs.root, revision: "rev-1", preview: preview, bridge: bridge, selection: selection)
@@ -565,7 +681,7 @@ final class HTMLPassageActiveScriptBridgeTests: XCTestCase {
         </body></html>
         """
         let url = try writeUTF8(html, to: "reports/guards.html", in: dirs.root)
-        let (webView, preview, bridge, selection) = try makePreview(policy: .enabled, ruleDir: dirs.ruleDir)
+        let (_, webView, preview, bridge, selection) = try makePreview(policy: .enabled, ruleDir: dirs.ruleDir)
         defer { bridge.invalidate(); preview.invalidate() }
 
         await load(url, root: dirs.root, revision: "rev-1", preview: preview, bridge: bridge, selection: selection)
@@ -682,7 +798,7 @@ final class HTMLPassageActiveScriptBridgeTests: XCTestCase {
         </script></body></html>
         """
         let url = try writeUTF8(html, to: "reports/shadow.html", in: dirs.root)
-        let (webView, preview, bridge, selection) = try makePreview(policy: .enabled, ruleDir: dirs.ruleDir)
+        let (_, webView, preview, bridge, selection) = try makePreview(policy: .enabled, ruleDir: dirs.ruleDir)
         defer { bridge.invalidate(); preview.invalidate() }
 
         await load(url, root: dirs.root, revision: "rev-1", preview: preview, bridge: bridge, selection: selection)
@@ -732,12 +848,8 @@ final class HTMLPassageActiveScriptBridgeTests: XCTestCase {
     func testPageJSDisabledBlocksPageScriptsWhilePrivateBridgeStillWorks() async throws {
         let dirs = try makeWorkspace("HTMLJSOffBridge")
         defer { try? FileManager.default.removeItem(at: dirs.workspace) }
-        let url = try writeUTF8(
-            "<!doctype html><html><body><p id=\"status\">Script blocked</p><p id=\"target\">Offline selectable passage.</p><script>document.getElementById('status').textContent='SCRIPT_RAN';</script></body></html>",
-            to: "reports/static.html",
-            in: dirs.root
-        )
-        let (webView, preview, bridge, selection) = try makePreview(policy: .disabled, ruleDir: dirs.ruleDir)
+        let url = try writeUTF8("<!doctype html><html><body><p id=\"status\">Script blocked</p><p id=\"target\">Offline selectable passage.</p><script>document.getElementById('status').textContent='SCRIPT_RAN';</script></body></html>", to: "reports/static.html", in: dirs.root)
+        let (container, webView, preview, bridge, selection) = try makePreview(policy: .disabled, ruleDir: dirs.ruleDir)
         defer { bridge.invalidate(); preview.invalidate() }
 
         await load(url, root: dirs.root, revision: "rev-static", preview: preview, bridge: bridge, selection: selection)
@@ -750,7 +862,29 @@ final class HTMLPassageActiveScriptBridgeTests: XCTestCase {
         XCTAssertEqual(snap.selectedText, "Offline selectable passage.")
         guard case .success(let hl) = await selection.setHighlights([PassageHighlight(id: "s", utf16Range: range, role: .privateNote)]) else { return XCTFail("Highlight failed") }
         XCTAssertEqual(hl.appliedCount, 1)
+        XCTAssertNil(nativeOverlay(in: container))
         guard case .success(let nav) = await selection.jump(to: range) else { return XCTFail("Jump failed") }
         XCTAssertEqual(nav.resolvedRange, range)
+
+        // The reader switches policies by replacing the entire WebView and bridge.
+        bridge.invalidate()
+        preview.invalidate()
+        let (activeHost, activeWeb, activePreview, activeBridge, _) = try makePreview(
+            policy: .enabled, ruleDir: dirs.ruleDir, selection: selection
+        )
+        defer { activeBridge.invalidate(); activePreview.invalidate() }
+        await load(url, root: dirs.root, revision: "rev-on", preview: activePreview, bridge: activeBridge, selection: selection)
+        let vis = try await selection.captureVisibleDocumentText().get()
+        XCTAssertTrue(vis.visibleText.contains("SCRIPT_RAN"))
+        let target = (vis.visibleText as NSString).range(of: "Offline selectable passage.")
+        let highlight = try await selection.setHighlights([PassageHighlight(id: "on", utf16Range: target, role: .privateNote)]).get()
+        XCTAssertEqual(highlight.mode, .overlayRects)
+        let overlay = try XCTUnwrap(nativeOverlay(in: activeHost))
+        assertPositiveNativeRects(overlay)
+        let diag = try await highlightCounts(in: activeWeb, bridge: activeBridge)
+        XCTAssertEqual(diag.css + diag.overlay + diag.style, 0)
+        activeBridge.invalidate()
+        XCTAssertNil(overlay.superview)
+        XCTAssertTrue(overlay.highlightRects.isEmpty)
     }
 }

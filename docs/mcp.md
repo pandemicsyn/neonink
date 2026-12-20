@@ -28,7 +28,7 @@ Committed writes saved through Neon Ink appear in your **Inbox** automatically. 
 
 If an agent writes a Markdown file or standalone HTML report directly to disk inside a `read_write` library, it can call `request_review` with the current `expected_revision` to submit that revision. Neon Ink keeps one pending entry per document in your **Inbox**. Calling `request_review` after saving can add optional `meta` details without creating a duplicate item. If you later edit a pending submission yourself, the entry stays in your **Inbox** labeled **Modified since submission**.
 
-Open your **Inbox** (`⇧⌘I`) from the sidebar or menu bar. Standalone HTML reports saved with `create_document` or `replace_report` follow the same loop, and their previews keep scripts disabled.
+Open your **Inbox** (`⇧⌘I`) from the sidebar or menu bar. Standalone HTML reports saved with `create_document` or `replace_report` follow the same loop. Keep reports self-contained. The preview blocks network access. JavaScript runs by default when a person opens the report or its revision. Only the person using Neon Ink can change the setting or approve a revision.
 
 1. **Annotate a passage.** Select text in `plans/migration.md` or an isolated report such as `reports/benchmark.html`, click **Annotate in Review** (`⌥⌘N`) or open the **Review** inspector (`⌥⌘R`), and choose **Private** (default, stays on your Mac) or **Shared** to ask for rollback steps or a latency breakdown. Shared comments expose only the shared quote and thread messages, never private notes or surrounding context.
 2. **Let the agent reply.** The agent calls `get_comments` to read shared threads on the document and answers with `reply_to_comment` using the current `expected_revision`.

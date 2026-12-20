@@ -14,6 +14,14 @@ struct IsolatedHTMLPreviewView: View {
     let onStateChange: (IsolatedHTMLPreviewState) -> Void
     let onDocumentNavigationDidFinish: ((URL, String?) -> Void)?
 
+    private struct PreviewScope: Hashable {
+        let root: URL
+        let javaScriptEnabled: Bool
+        let retry: Int
+    }
+
+    @AppStorage(HTMLPreviewPreferences.javaScriptEnabledKey)
+    private var javaScriptEnabled = HTMLPreviewPreferences.defaultJavaScriptEnabled
     @State private var previewState: IsolatedHTMLPreviewState = .preparing
     @State private var retryNonce: Int = 0
 
@@ -54,6 +62,7 @@ struct IsolatedHTMLPreviewView: View {
                 contentRevision: contentRevision,
                 colors: colors,
                 retryNonce: retryNonce,
+                policy: HTMLPreviewJavaScriptPolicy(isEnabled: javaScriptEnabled),
                 passageSelectionController: passageSelectionController,
                 onBlockedNavigation: onBlockedNavigation,
                 onStateChange: { newState in
@@ -64,7 +73,9 @@ struct IsolatedHTMLPreviewView: View {
                     onDocumentNavigationDidFinish?(url, revision)
                 }
             )
-            .id(libraryRootURL)
+            // A new identity retires both the page and its data store. Revisions of
+            // the same report can still use the existing view and compiled rules.
+            .id(PreviewScope(root: libraryRootURL, javaScriptEnabled: javaScriptEnabled, retry: retryNonce))
             .opacity(isFailed ? 0 : 1)
             .allowsHitTesting(!isFailed)
             .accessibilityHidden(isFailed)
@@ -208,6 +219,7 @@ private struct IsolatedHTMLWebViewRepresentable: NSViewRepresentable {
     let contentRevision: String?
     let colors: ThemePaletteColors
     let retryNonce: Int
+    let policy: HTMLPreviewJavaScriptPolicy
     let passageSelectionController: PassageSelectionController?
     let onBlockedNavigation: (String) -> Void
     let onStateChange: (IsolatedHTMLPreviewState) -> Void
@@ -217,41 +229,25 @@ private struct IsolatedHTMLWebViewRepresentable: NSViewRepresentable {
         Coordinator(self)
     }
 
-    func makeNSView(context: Context) -> WKWebView {
-        let config = HTMLIsolation.makeIsolatedWebViewConfiguration()
-        let webView = IsolatedHTMLWebView(frame: .zero, configuration: config)
-        webView.allowsBackForwardNavigationGestures = false
+    func makeNSView(context: Context) -> NSView {
+        // Own the sibling container for the native highlight overlay.
+        let container = NSView()
+        let config = HTMLIsolation.makeIsolatedWebViewConfiguration(javaScriptPolicy: policy)
+        let webView = IsolatedHTMLWebView(frame: container.bounds, configuration: config)
+        webView.autoresizingMask = [.width, .height]
         webView.setAccessibilityLabel("Isolated HTML report preview")
-
+        container.addSubview(webView)
         context.coordinator.attach(webView: webView)
-        context.coordinator.syncPassageSelectionController(
-            passageSelectionController,
-            colors: colors
-        )
-        context.coordinator.sync(
-            documentURL: documentURL,
-            libraryRootURL: libraryRootURL,
-            contentRevision: contentRevision,
-            retryNonce: retryNonce
-        )
-        return webView
+        return container
     }
 
-    func updateNSView(_ webView: WKWebView, context: Context) {
+    func updateNSView(_ container: NSView, context: Context) {
         context.coordinator.parent = self
-        context.coordinator.syncPassageSelectionController(
-            passageSelectionController,
-            colors: colors
-        )
-        context.coordinator.sync(
-            documentURL: documentURL,
-            libraryRootURL: libraryRootURL,
-            contentRevision: contentRevision,
-            retryNonce: retryNonce
-        )
+        context.coordinator.syncPassageSelectionController(passageSelectionController, colors: colors)
+        context.coordinator.sync(documentURL: documentURL, libraryRootURL: libraryRootURL, contentRevision: contentRevision)
     }
 
-    static func dismantleNSView(_ nsView: WKWebView, coordinator: Coordinator) {
+    static func dismantleNSView(_ container: NSView, coordinator: Coordinator) {
         coordinator.invalidate()
     }
 
@@ -261,13 +257,11 @@ private struct IsolatedHTMLWebViewRepresentable: NSViewRepresentable {
         let controller: IsolatedHTMLPreviewController
         private weak var webView: WKWebView?
         private var passageBridge: PassageHTMLWebViewBridge?
-        private var lastRetryNonce: Int
         private var lastFinishedDocument: (url: URL, revision: String?)?
 
         init(_ parent: IsolatedHTMLWebViewRepresentable) {
             self.parent = parent
-            self.lastRetryNonce = parent.retryNonce
-            self.controller = IsolatedHTMLPreviewController()
+            self.controller = IsolatedHTMLPreviewController(javaScriptPolicy: parent.policy)
 
             self.controller.onBlockedNavigation = { [weak self] message in
                 self?.parent.onBlockedNavigation(message)
@@ -313,23 +307,11 @@ private struct IsolatedHTMLWebViewRepresentable: NSViewRepresentable {
                     self.parent.onDocumentNavigationDidFinish(finishedURL, finishedRevision)
                 }
             }
-            self.controller.onNavigationDidFail = { [weak self] error in
-                guard let self else { return }
-                self.lastFinishedDocument = nil
-                self.passageBridge?.handlePreviewFailure(reason: error.localizedDescription)
-            }
         }
 
         func attach(webView: WKWebView) {
             self.webView = webView
             controller.attach(webView: webView)
-            if let bridge = passageBridge {
-                bridge.attach(
-                    webView: webView,
-                    selectionController: parent.passageSelectionController,
-                    themeColors: parent.colors
-                )
-            }
         }
 
         func syncPassageSelectionController(
@@ -355,7 +337,7 @@ private struct IsolatedHTMLWebViewRepresentable: NSViewRepresentable {
                             bridge.handleDocumentWillLoad(
                                 documentURL: loadedURL,
                                 contentRevision: controller.activeContentRevision,
-                                retryNonce: lastRetryNonce
+                                retryNonce: parent.retryNonce
                             )
                             bridge.handleDocumentNavigationDidFinish(
                                 documentURL: loadedURL,
@@ -372,38 +354,24 @@ private struct IsolatedHTMLWebViewRepresentable: NSViewRepresentable {
             }
         }
 
-        func sync(documentURL: URL, libraryRootURL: URL, contentRevision: String?, retryNonce: Int) {
-            let isRetry = (retryNonce != lastRetryNonce)
-            if isRetry {
-                lastRetryNonce = retryNonce
-            }
-
-            if controller.willStartLoad(
-                documentURL: documentURL,
-                libraryRootURL: libraryRootURL,
-                contentRevision: contentRevision,
-                forceReload: isRetry
-            ) {
-                lastFinishedDocument = nil
-                passageBridge?.handleDocumentWillLoad(
-                    documentURL: documentURL,
-                    contentRevision: contentRevision,
-                    retryNonce: retryNonce
-                )
-            }
-
-            controller.load(
-                documentURL: documentURL,
-                libraryRootURL: libraryRootURL,
-                contentRevision: contentRevision,
-                forceReload: isRetry
+        func sync(documentURL: URL, libraryRootURL: URL, contentRevision: String?) {
+            guard controller.willStartLoad(
+                documentURL: documentURL, libraryRootURL: libraryRootURL, contentRevision: contentRevision
+            ) else { return }
+            lastFinishedDocument = nil
+            passageBridge?.handleDocumentWillLoad(
+                documentURL: documentURL, contentRevision: contentRevision, retryNonce: parent.retryNonce
             )
+            controller.load(documentURL: documentURL, libraryRootURL: libraryRootURL, contentRevision: contentRevision)
         }
 
         func invalidate() {
             lastFinishedDocument = nil
             passageBridge?.invalidate()
             passageBridge = nil
+            controller.onStateChange = nil
+            controller.onBlockedNavigation = nil
+            controller.onDocumentNavigationDidFinish = nil
             controller.invalidate()
             webView = nil
         }
