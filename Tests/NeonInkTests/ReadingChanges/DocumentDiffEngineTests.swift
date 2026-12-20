@@ -3,6 +3,25 @@ import NeonInkCore
 import XCTest
 
 final class DocumentDiffEngineTests: XCTestCase {
+    func testCancellationDuringEditSearchThrowsInsteadOfReturningPartialChanges() {
+        // No common anchors, so the edit search spans many cancellation checkpoints.
+        let prior = String(repeating: "before\n", count: 256)
+        let current = String(repeating: "after\n", count: 256)
+        let limits = DocumentDiffLimits(maxDisplayedLines: 20)
+        var checks = 0
+        XCTAssertThrowsError(try DocumentDiffEngine.diff(prior: prior, current: current, limits: limits) {
+            checks += 1
+            if checks == 20 { throw CancellationError() }
+        }) { error in
+            XCTAssertTrue(error is CancellationError)
+        }
+        XCTAssertEqual(checks, 20)
+        XCTAssertEqual(
+            DocumentDiffEngine.diff(prior: prior, current: current, limits: limits, checkCancellation: {}),
+            DocumentDiffEngine.diff(prior: prior, current: current, limits: limits)
+        )
+    }
+
     // MARK: - Basic & Line Ending Behavior
 
     func testIdenticalMarkdownAndHTMLReportNoChanges() {

@@ -90,12 +90,14 @@ final class EditorDraftStoreTests: XCTestCase {
         XCTAssertEqual(loaded.createdAt, createdAt)
         XCTAssertEqual(loaded.updatedAt, updatedAt)
         XCTAssertEqual(loaded.baseFilesystemIdentity, fsID)
-        XCTAssertTrue(loaded.hasUnsavedTextChanges)
+        let decodedLoadedBase = try XCTUnwrap(loaded.decodeBase())
+        XCTAssertEqual(decodedLoadedBase.editorText, decoded.editorText)
+        XCTAssertTrue(loaded.hasUnsavedTextChanges(againstBaseEditorText: decodedLoadedBase.editorText))
 
         // Verify re-encoding from the recovered draft preserves BOM, CRLF, NFD, trailing spaces, and no EOF newline.
         let expectedEncoded = Data(SourceTextCodec.utf8BOM)
             + Data("# Migration\r\n\r\ncafe\u{0301}  \r\nDraft body updated".utf8)
-        XCTAssertEqual(loaded.encodedBytes(), expectedEncoded)
+        XCTAssertEqual(loaded.encodedBytes(baseEditorText: decodedLoadedBase.editorText), expectedEncoded)
 
         // Verify no temporary files left behind and user library stayed completely untouched.
         let entries = try FileManager.default.contentsOfDirectory(atPath: store.draftsDirectoryURL.path)
@@ -921,7 +923,9 @@ final class EditorDraftStoreTests: XCTestCase {
         let warmMetrics = await store.storageMetrics
         XCTAssertEqual(warmMetrics.draftFileReads, 0)
         XCTAssertEqual(warmMetrics.draftJSONDecodes, 0)
-        XCTAssertEqual(warmMetrics.baseSHA256Hashes, 3)
+        XCTAssertEqual(warmMetrics.baseSHA256Hashes, 1)
+        XCTAssertEqual(warmMetrics.baseUTF8Validations, 1)
+        XCTAssertGreaterThanOrEqual(warmMetrics.directoryFsyncs, 3)
 
         // Cold store: ordinary open in an unrelated library must decode ZERO drafts from libA/libB/libC.
         let coldStore = EditorDraftStore(stateURL: stateURL)
@@ -1030,5 +1034,503 @@ final class EditorDraftStoreTests: XCTestCase {
         XCTAssertEqual(s2StaleV3, .ignoredStale(currentVersion: 3))
         let loadedByStore2 = await store2.loadDraft(for: docID)
         XCTAssertEqual(loadedByStore2, v3)
+    }
+
+    // MARK: - 8. Deterministic Crash Recovery During Cycle Commits (F15)
+
+    func testCycleCommitCrashAtEveryStageRecoversDeterministicallyOnRestart() async throws {
+        // Test crash right after journal commit (0 renames), mid-swap (1 of 2 renames),
+        // and after all renames completed before journal unlink (2 of 2 renames).
+        for crashAfterRenames in [0, 1, 2] {
+            let workspace = try makeTempWorkspace(prefix: "DraftCycleCrash-\(crashAfterRenames)")
+            defer { try? FileManager.default.removeItem(at: workspace) }
+
+            let stateURL = workspace.appendingPathComponent("AppSupport/state.json", isDirectory: false)
+            let preCrashStore = EditorDraftStore(stateURL: stateURL)
+
+            let libraryID = UUID()
+            let baseRaw = Data("# Swap\n\nOriginal\n".utf8)
+            let idA = DocumentID(libraryID: libraryID, relativePath: "swap/a.md")
+            let idB = DocumentID(libraryID: libraryID, relativePath: "swap/b.md")
+            let draftA = EditorDraft(documentID: idA, baseRawData: baseRaw, editedText: "Draft A edits", version: 2)
+            let draftB = EditorDraft(documentID: idB, baseRawData: baseRaw, editedText: "Draft B edits", version: 3)
+
+            _ = try await preCrashStore.save(draftA)
+            _ = try await preCrashStore.save(draftB)
+
+            await preCrashStore.setCycleCrashAfterRenamesForTesting(crashAfterRenames)
+            do {
+                _ = try await preCrashStore.applyRenames([idA: idB, idB: idA])
+                XCTFail("Expected simulated crash after \(crashAfterRenames) renames")
+            } catch let error as EditorDraftStoreError {
+                guard case .persistenceFailed(let operation, _) = error else {
+                    return XCTFail("Unexpected error: \(error)")
+                }
+                XCTAssertEqual(operation, "simulated cycle commit crash")
+            }
+
+            // Confirm durable cycle journal is present on disk before restart.
+            let preRestartEntries = try FileManager.default.contentsOfDirectory(
+                atPath: preCrashStore.draftsDirectoryURL.path
+            )
+            XCTAssertTrue(
+                preRestartEntries.contains(where: { EditorDraftStore.isSafeCycleJournalFileName($0) }),
+                "Expected durable cycle journal on disk after simulated crash (\(crashAfterRenames))"
+            )
+
+            // With only journal, backups and stages, the root check must still find the library
+            // without replaying the transaction or decoding draft bodies.
+            let restartedStore = EditorDraftStore(stateURL: stateURL)
+            if crashAfterRenames == 0 {
+                try FileManager.default.removeItem(at: preCrashStore.draftFileURL(for: idA))
+                try FileManager.default.removeItem(at: preCrashStore.draftFileURL(for: idB))
+                XCTAssertFalse(try restartedStore.hasRecords(forLibraryID: UUID()))
+            }
+            XCTAssertTrue(try restartedStore.hasRecords(forLibraryID: libraryID))
+            let metrics = await restartedStore.storageMetrics
+            XCTAssertEqual(metrics.draftFileReads, 0)
+            XCTAssertEqual(metrics.draftJSONDecodes, 0)
+
+            // Restart recovery runs deterministically on first access and preserves BOTH drafts with zero data loss.
+            let recoveredAtA = await restartedStore.loadDraft(for: idA)
+            let recoveredAtB = await restartedStore.loadDraft(for: idB)
+            XCTAssertEqual(recoveredAtB?.documentID, idB)
+            XCTAssertEqual(recoveredAtB?.editedText, "Draft A edits")
+            XCTAssertEqual(recoveredAtB?.relocatedFrom, idA)
+            XCTAssertEqual(recoveredAtB?.version, 4)
+
+            XCTAssertEqual(recoveredAtA?.documentID, idA)
+            XCTAssertEqual(recoveredAtA?.editedText, "Draft B edits")
+            XCTAssertEqual(recoveredAtA?.relocatedFrom, idB)
+            XCTAssertEqual(recoveredAtA?.version, 4)
+
+            // All journal, staged temp, and backup files must be cleaned up after recovery.
+            let postRestartEntries = try FileManager.default.contentsOfDirectory(
+                atPath: restartedStore.draftsDirectoryURL.path
+            )
+            XCTAssertEqual(postRestartEntries.count, 2)
+            XCTAssertTrue(postRestartEntries.allSatisfy { $0.hasSuffix(".draft.json") && !$0.hasPrefix(".") })
+        }
+    }
+
+    func testCycleCommitCrashFallsBackToBackupRollbackWhenRemainingStagedTempIsMissing() async throws {
+        let workspace = try makeTempWorkspace(prefix: "DraftCycleCrashFallbackRollback")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let stateURL = workspace.appendingPathComponent("AppSupport/state.json", isDirectory: false)
+        let preCrashStore = EditorDraftStore(stateURL: stateURL)
+
+        let libraryID = UUID()
+        let baseRaw = Data("# Fallback\n\nBody\n".utf8)
+        let idA = DocumentID(libraryID: libraryID, relativePath: "fb/a.md")
+        let idB = DocumentID(libraryID: libraryID, relativePath: "fb/b.md")
+        let draftA = EditorDraft(documentID: idA, baseRawData: baseRaw, editedText: "Original A", version: 1)
+        let draftB = EditorDraft(documentID: idB, baseRawData: baseRaw, editedText: "Original B", version: 2)
+
+        _ = try await preCrashStore.save(draftA)
+        _ = try await preCrashStore.save(draftB)
+
+        // Crash right after rename 0 has overwritten slot B with relocated A, leaving slot A untouched.
+        await preCrashStore.setCycleCrashAfterRenamesForTesting(1)
+        do {
+            _ = try await preCrashStore.applyRenames([idA: idB, idB: idA])
+            XCTFail("Expected simulated crash")
+        } catch is EditorDraftStoreError {
+            // Expected.
+        }
+
+        // Remove the remaining staged temp file so roll-forward cannot proceed; recovery must roll back from backups.
+        let entries = try FileManager.default.contentsOfDirectory(atPath: preCrashStore.draftsDirectoryURL.path)
+        let remainingStages = entries.filter { EditorDraftStore.isSafeCycleStageFileName($0) }
+        XCTAssertEqual(remainingStages.count, 1)
+        for stageName in remainingStages {
+            try FileManager.default.removeItem(
+                at: preCrashStore.draftsDirectoryURL.appendingPathComponent(stageName, isDirectory: false)
+            )
+        }
+
+        let restartedStore = EditorDraftStore(stateURL: stateURL)
+        let restoredA = await restartedStore.loadDraft(for: idA)
+        let restoredB = await restartedStore.loadDraft(for: idB)
+        XCTAssertEqual(restoredA, draftA)
+        XCTAssertEqual(restoredB, draftB)
+
+        let postEntries = try FileManager.default.contentsOfDirectory(atPath: restartedStore.draftsDirectoryURL.path)
+        XCTAssertEqual(postEntries.count, 2)
+        XCTAssertTrue(postEntries.allSatisfy { $0.hasSuffix(".draft.json") && !$0.hasPrefix(".") })
+    }
+
+    func testOmittedDisjointCyclePreservesRecoveryFiles() async throws {
+        let workspace = try makeTempWorkspace()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let state = workspace.appendingPathComponent("state.json")
+        let store = EditorDraftStore(stateURL: state)
+        let library = UUID()
+        let ids = ["a.md", "b.md", "c.md", "d.md"].map { DocumentID(libraryID: library, relativePath: $0) }
+        for id in ids { try await store.save(EditorDraft(documentID: id, baseRawData: Data(), editedText: id.relativePath)) }
+        await store.setCycleCrashAfterRenamesForTesting(3)
+        do {
+            try await store.applyRenames([ids[0]: ids[1], ids[1]: ids[0], ids[2]: ids[3], ids[3]: ids[2]])
+            XCTFail("Expected interrupted commit")
+        } catch is EditorDraftStoreError {}
+
+        let directory = store.draftsDirectoryURL
+        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        let url = try XCTUnwrap(files.first { EditorDraftStore.isSafeCycleJournalFileName($0.lastPathComponent) })
+        let original = try Data(contentsOf: url)
+        let journal = try JSONDecoder().decode(EditorDraftStore.CycleRenameJournal.self, from: original)
+        XCTAssertEqual(journal.entries.count, 4)
+        let partial = EditorDraftStore.CycleRenameJournal(schemaVersion: journal.schemaVersion, journalID: journal.journalID,
+                                                          entries: Array(journal.entries.prefix(2)))
+        try JSONEncoder().encode(partial).write(to: url)
+        let restarted = EditorDraftStore(stateURL: state)
+        XCTAssertThrowsError(try restarted.hasRecords(forLibraryID: UUID()))
+        let swept = try await restarted.sweepStaleTemporaryFiles(olderThan: 0)
+        XCTAssertEqual(swept, 0)
+        for file in files { XCTAssertTrue(FileManager.default.fileExists(atPath: file.path)) }
+        try original.write(to: url)
+        let recovered = await restarted.loadDraft(for: ids[2])
+        XCTAssertEqual(recovered?.editedText, "d.md")
+    }
+
+    func testSweepPreservesUnjournaledCycleArtifacts() async throws {
+        let workspace = try makeTempWorkspace()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let store = EditorDraftStore(stateURL: workspace.appendingPathComponent("state.json"))
+        let directory = store.draftsDirectoryURL
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let transaction = UUID().uuidString.lowercased()
+        for kind in ["backup", "stage"] {
+            let url = directory.appendingPathComponent(".draft.\(kind).\(transaction).0.tmp")
+            try Data("recoverable".utf8).write(to: url)
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1)], ofItemAtPath: url.path)
+        }
+        let swept = try await store.sweepStaleTemporaryFiles(olderThan: 0)
+        XCTAssertEqual(swept, 0)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path).count, 2)
+    }
+
+    func testRewrittenCommitCannotSeedClonePrefix() async throws {
+        let workspace = try makeTempWorkspace()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let store = EditorDraftStore(stateURL: workspace.appendingPathComponent("state.json"))
+        let library = UUID()
+        let a = DocumentID(libraryID: library, relativePath: "a.md")
+        let b = DocumentID(libraryID: library, relativePath: "b.md")
+        let base = Data(repeating: 65, count: 65537)
+        for id in [a, b] { try await store.save(EditorDraft(documentID: id, baseRawData: base, editedText: id.relativePath)) }
+        await store.setCycleRenameOperationForTesting { index, from, to in
+            guard Darwin.rename(from, to) == 0 else { return errno }
+            do {
+                let url = URL(fileURLWithPath: to)
+                // Move the base field to the end without changing the JSON length or values.
+                let data = try Data(contentsOf: url)
+                guard let comma = data.firstIndex(of: 0x2C) else { return EIO }
+                var reordered = Data([0x7B])
+                reordered.append(data[(comma + 1)...].dropLast())
+                reordered.append(0x2C)
+                reordered.append(data[1..<comma])
+                reordered.append(0x7D)
+                try reordered.write(to: url, options: index == 0 ? .atomic : [])
+                return 0
+            } catch { return EIO }
+        }
+        try await store.applyRenames([a: b, b: a])
+        for id in [a, b] {
+            let cached = await store.metadataCacheByFileName[EditorDraftStore.draftFileName(for: id)]
+            XCTAssertNil(cached)
+            let draft = EditorDraft(documentID: id, baseRawData: base, editedText: "next", version: 10)
+            try await store.save(draft)
+            XCTAssertEqual(try JSONDecoder().decode(EditorDraft.self, from: Data(contentsOf: store.draftFileURL(for: id))), draft)
+        }
+    }
+
+    func testInterruptedRollbackPreservesBackupsUntilJournalCanBeVerified() async throws {
+        let workspace = try makeTempWorkspace(prefix: "InterruptedRollback")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let state = workspace.appendingPathComponent("state.json")
+        let store = EditorDraftStore(stateURL: state)
+        let library = UUID()
+        let ids = ["a.md", "b.md", "c.md"].map { DocumentID(libraryID: library, relativePath: $0) }
+        let originals = ids.map { EditorDraft(documentID: $0, baseRawData: Data(), editedText: $0.relativePath) }
+        for draft in originals { try await store.save(draft) }
+        await store.setCycleCrashAfterRenamesForTesting(2)
+        do {
+            try await store.applyRenames([ids[0]: ids[1], ids[1]: ids[2], ids[2]: ids[0]])
+            XCTFail("Expected interrupted commit")
+        } catch is EditorDraftStoreError {}
+
+        let directory = store.draftsDirectoryURL
+        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        let journalURL = try XCTUnwrap(files.first { EditorDraftStore.isSafeCycleJournalFileName($0.lastPathComponent) })
+        let journalData = try Data(contentsOf: journalURL)
+        let journal = try JSONDecoder().decode(EditorDraftStore.CycleRenameJournal.self, from: journalData)
+        // A rollback consumed the first backup before the second restoration could run.
+        let first = try XCTUnwrap(journal.entries.first)
+        try FileManager.default.removeItem(at: directory.appendingPathComponent(first.targetFileName))
+        try FileManager.default.moveItem(at: directory.appendingPathComponent(first.backupFileName),
+                                         to: directory.appendingPathComponent(first.targetFileName))
+        let backup = directory.appendingPathComponent(journal.entries[1].backupFileName)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1)], ofItemAtPath: backup.path)
+        try Data("broken".utf8).write(to: journalURL)
+        let restarted = EditorDraftStore(stateURL: state)
+        XCTAssertThrowsError(try restarted.hasRecords(forLibraryID: UUID()))
+        _ = await restarted.listDrafts()
+        let swept = try await restarted.sweepStaleTemporaryFiles(olderThan: 0)
+        XCTAssertEqual(swept, 0)
+        do {
+            try await restarted.purgeLibrary(library)
+            XCTFail("Purge must wait for recovery")
+        } catch is EditorDraftStoreError {}
+        XCTAssertTrue(FileManager.default.fileExists(atPath: backup.path))
+        try journalData.write(to: journalURL)
+        for original in originals {
+            let restored = await restarted.loadDraft(for: original.documentID)
+            XCTAssertEqual(restored, original)
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path).count, originals.count)
+    }
+
+    func testLargeAutosaveKeepsStandaloneJSONWhenBaseOrSlotChanges() async throws {
+        let workspace = try makeTempWorkspace(prefix: "StandaloneAutosave")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let store = EditorDraftStore(stateURL: workspace.appendingPathComponent("state.json"))
+        let id = DocumentID(libraryID: UUID(), relativePath: "large.md")
+        let slot = store.draftFileURL(for: id)
+        for version in 1...5 {
+            let base = Data(repeating: version < 4 ? 65 : 66, count: 65_537)
+            let draft = EditorDraft(documentID: id, baseRawData: base,
+                                    editedText: version == 1 ? String(repeating: "long", count: 20_000) : "短 \(version)",
+                                    version: UInt64(version))
+            if version == 3 {
+                // An external writer may have replaced our file with differently ordered v1 JSON.
+                let previous = try JSONDecoder().decode(EditorDraft.self, from: Data(contentsOf: slot))
+                try JSONEncoder().encode(previous).write(to: slot, options: .atomic)
+            }
+            try await store.save(draft)
+            XCTAssertEqual(try JSONDecoder().decode(EditorDraft.self, from: Data(contentsOf: slot)), draft)
+        }
+    }
+
+    func testStaleTemporaryFileSweepRemovesOnlyOldOwnedTempFiles() async throws {
+        let workspace = try makeTempWorkspace(prefix: "DraftStaleTempSweep")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let stateURL = workspace.appendingPathComponent("AppSupport/state.json", isDirectory: false)
+        let store = EditorDraftStore(stateURL: stateURL)
+
+        let libraryID = UUID()
+        let docID = DocumentID(libraryID: libraryID, relativePath: "live.md")
+        let liveDraft = EditorDraft(
+            documentID: docID,
+            baseRawData: Data("# Live\n".utf8),
+            editedText: "# Live edited\n",
+            version: 1
+        )
+        _ = try await store.save(liveDraft)
+
+        let draftsDir = store.draftsDirectoryURL
+        let staleTempURL = draftsDir.appendingPathComponent(".draft.\(UUID().uuidString).tmp", isDirectory: false)
+        let freshTempURL = draftsDir.appendingPathComponent(".draft.\(UUID().uuidString).tmp", isDirectory: false)
+        let userFileURL = draftsDir.appendingPathComponent("user-keep.txt", isDirectory: false)
+        let outsideTarget = workspace.appendingPathComponent("outside.txt", isDirectory: false)
+        let symlinkTempURL = draftsDir.appendingPathComponent(".draft.symlink.tmp", isDirectory: false)
+
+        try Data("stale".utf8).write(to: staleTempURL)
+        try Data("fresh".utf8).write(to: freshTempURL)
+        try Data("keep".utf8).write(to: userFileURL)
+        try Data("victim".utf8).write(to: outsideTarget)
+        try FileManager.default.createSymbolicLink(at: symlinkTempURL, withDestinationURL: outsideTarget)
+
+        let oldDate = Date(timeIntervalSinceNow: -7_200)
+        try FileManager.default.setAttributes([.modificationDate: oldDate], ofItemAtPath: staleTempURL.path)
+
+        // Fresh cold store automatically sweeps old (> 1h) owned temp files on startup without touching fresh/symlink/live files.
+        let restartedStore = EditorDraftStore(stateURL: stateURL)
+        let loaded = await restartedStore.loadDraft(for: docID)
+        XCTAssertEqual(loaded, liveDraft)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: staleTempURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: freshTempURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: userFileURL.path))
+        XCTAssertEqual(try Data(contentsOf: outsideTarget), Data("victim".utf8))
+
+        // Explicit sweep with minimumAge 0 cleans the remaining fresh regular temp file, still sparing symlinks & user files.
+        let explicitSwept = try await restartedStore.sweepStaleTemporaryFiles(olderThan: 0)
+        XCTAssertEqual(explicitSwept, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: freshTempURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: userFileURL.path))
+        XCTAssertEqual(try Data(contentsOf: outsideTarget), Data("victim".utf8))
+    }
+
+    // MARK: - 9. Bounded Validated-Base Memoization & Corruption Protection (F45)
+
+    func testValidatedBaseMemoizationSkipsRehashOnAutosaveButCatchesTamperedBytesAndRespectsBounds() async throws {
+        let workspace = try makeTempWorkspace(prefix: "DraftBaseMemoization")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let stateURL = workspace.appendingPathComponent("AppSupport/state.json", isDirectory: false)
+        let store = EditorDraftStore(stateURL: stateURL)
+
+        let libraryID = UUID()
+        let docID = DocumentID(libraryID: libraryID, relativePath: "memo.md")
+        let baseRaw = Data(String(repeating: "Memoized base line.\n", count: 2_000).utf8)
+        let baseSHA = DocumentRevisionHasher.sha256Hex(data: baseRaw)
+        let profile = try XCTUnwrap(SourceTextCodec.decode(baseRaw)).profile
+
+        await store.resetStorageMetricsForTesting()
+
+        // First save hashes & UTF-8-validates once.
+        _ = try await store.save(
+            EditorDraft(
+                documentID: docID,
+                baseRawData: baseRaw,
+                baseRevision: baseSHA,
+                encodingProfile: profile,
+                editedText: "Edit 1",
+                version: 1
+            )
+        )
+        // Second save with shared Data buffer hits O(1) backing-bytes fast path.
+        _ = try await store.save(
+            EditorDraft(
+                documentID: docID,
+                baseRawData: baseRaw,
+                baseRevision: baseSHA,
+                encodingProfile: profile,
+                editedText: "Edit 2",
+                version: 2
+            )
+        )
+        // Third save with distinct copied Data of identical bytes also skips re-hash & UTF-8 decode.
+        let copiedBaseRaw = Data(Array(baseRaw))
+        _ = try await store.save(
+            EditorDraft(
+                documentID: docID,
+                baseRawData: copiedBaseRaw,
+                baseRevision: baseSHA,
+                encodingProfile: profile,
+                editedText: "Edit 3",
+                version: 3
+            )
+        )
+
+        let metrics = await store.storageMetrics
+        XCTAssertEqual(metrics.baseSHA256Hashes, 1)
+        XCTAssertEqual(metrics.baseUTF8Validations, 1)
+        XCTAssertGreaterThanOrEqual(metrics.directoryFsyncs, 3)
+
+        // Tampered bytes with the SAME baseRevision and SAME byte count must NEVER bypass validation.
+        var tamperedBytes = Array(baseRaw)
+        tamperedBytes[0] ^= 0xFF
+        let tamperedDraft = EditorDraft(
+            documentID: docID,
+            baseRawData: Data(tamperedBytes),
+            baseRevision: baseSHA,
+            encodingProfile: profile,
+            editedText: "Tampered",
+            version: 4
+        )
+        do {
+            _ = try await store.save(tamperedDraft)
+            XCTFail("Expected tampered base bytes to fail validation despite matching revision & count")
+        } catch let error as EditorDraftStoreError {
+            XCTAssertEqual(error, .invalidDraft(.baseRevisionMismatch))
+        }
+
+        // Load path ALWAYS performs full SHA-256 & UTF-8 verification even when the save cache is warm.
+        await store.resetStorageMetricsForTesting()
+        let loaded = await store.loadResult(for: docID)
+        guard case .loaded = loaded else {
+            return XCTFail("Expected .loaded, got \(loaded)")
+        }
+        let loadMetrics = await store.storageMetrics
+        XCTAssertEqual(loadMetrics.baseSHA256Hashes, 1)
+        XCTAssertEqual(loadMetrics.baseUTF8Validations, 1)
+
+        // Cache stays bounded at defaultMaxValidatedBaseEntries across many distinct documents.
+        for idx in 0..<(EditorDraftStore.defaultMaxValidatedBaseEntries + 4) {
+            let otherDoc = DocumentID(libraryID: libraryID, relativePath: "bounded-\(idx).md")
+            let raw = Data("Document \(idx)\n".utf8)
+            _ = try await store.save(
+                EditorDraft(
+                    documentID: otherDoc,
+                    baseRawData: raw,
+                    editedText: "Edited \(idx)",
+                    version: 1
+                )
+            )
+        }
+        let cachedCount = await store.validatedBaseCacheCountForTesting()
+        XCTAssertLessThanOrEqual(cachedCount, EditorDraftStore.defaultMaxValidatedBaseEntries)
+
+        // Discarding a document evicts its cached base entry.
+        _ = try await store.discard(for: docID)
+        let purgedCount = try await store.purgeLibrary(libraryID)
+        XCTAssertGreaterThan(purgedCount, 0)
+        let cachedAfterPurge = await store.validatedBaseCacheCountForTesting()
+        let cachedBytesAfterPurge = await store.validatedBaseCacheTotalBytesForTesting()
+        XCTAssertEqual(cachedAfterPurge, 0)
+        XCTAssertEqual(cachedBytesAfterPurge, 0)
+    }
+
+    // MARK: - 10. Safe Per-Library Draft Presence Probe
+
+    func testSafePerLibraryDraftPresenceProbeHandlesMissingPresentSymlinksAndZeroBodyReads() async throws {
+        let workspace = try makeTempWorkspace(prefix: "DraftPresenceProbe")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let stateURL = workspace.appendingPathComponent("AppSupport/state.json", isDirectory: false)
+        let store = EditorDraftStore(stateURL: stateURL)
+
+        let libA = UUID()
+        let libB = UUID()
+
+        // Missing Drafts directory reports no records without creating it.
+        XCTAssertFalse(try store.hasRecords(forLibraryID: libA))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.draftsDirectoryURL.path))
+
+        // Save a draft in libA; probe finds only libA with 0 file reads.
+        let docA = DocumentID(libraryID: libA, relativePath: "notes.md")
+        _ = try await store.save(
+            EditorDraft(
+                documentID: docA,
+                baseRawData: Data("# Lib A\n".utf8),
+                editedText: "# Lib A edited\n",
+                version: 1
+            )
+        )
+        let coldStore = EditorDraftStore(stateURL: stateURL)
+        XCTAssertTrue(try coldStore.hasRecords(forLibraryID: libA))
+        XCTAssertFalse(try coldStore.hasRecords(forLibraryID: libB))
+        let probeMetrics = await coldStore.storageMetrics
+        XCTAssertEqual(probeMetrics.draftFileReads, 0)
+        XCTAssertEqual(probeMetrics.draftJSONDecodes, 0)
+
+        // Symlinked canonical slot for libB fails closed while libA remains unaffected.
+        let outsideFile = workspace.appendingPathComponent("external.md", isDirectory: false)
+        try Data("secret".utf8).write(to: outsideFile)
+        let libBSymlinkSlot = store.draftFileURL(for: DocumentID(libraryID: libB, relativePath: "evil.md"))
+        try FileManager.default.createSymbolicLink(at: libBSymlinkSlot, withDestinationURL: outsideFile)
+
+        XCTAssertThrowsError(try coldStore.hasRecords(forLibraryID: libB))
+        XCTAssertTrue(try coldStore.hasRecords(forLibraryID: libA))
+
+        // Symlinked Drafts directory fails closed.
+        let symlinkWorkspace = try makeTempWorkspace(prefix: "DraftPresenceSymlinkDir")
+        defer { try? FileManager.default.removeItem(at: symlinkWorkspace) }
+        let symlinkStateURL = symlinkWorkspace.appendingPathComponent("AppSupport/state.json", isDirectory: false)
+        try FileManager.default.createDirectory(
+            at: symlinkStateURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        let symlinkStore = EditorDraftStore(stateURL: symlinkStateURL)
+        let externalDir = symlinkWorkspace.appendingPathComponent("ExternalDir", isDirectory: true)
+        try FileManager.default.createDirectory(at: externalDir, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: symlinkStore.draftsDirectoryURL, withDestinationURL: externalDir)
+        XCTAssertThrowsError(try symlinkStore.hasRecords(forLibraryID: libA))
+        let blocked = await symlinkStore.loadResult(for: docA)
+        guard case .invalid(.unreadableFile) = blocked else {
+            return XCTFail("A blocked directory must not be classified as a nonregular draft slot")
+        }
     }
 }

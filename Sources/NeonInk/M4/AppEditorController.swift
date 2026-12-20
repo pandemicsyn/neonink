@@ -78,6 +78,7 @@ public final class AppEditorController {
             || activeExternalRenameCount > 0
             || isReturningToReader
             || isSaveInFlight
+            || isDraftActionInFlight
             || hasUnpersistedBuffer
             || session.needsFlushBeforeQuit
             || (session.isOpen && session.saveState.isSaving)
@@ -166,30 +167,83 @@ public final class AppEditorController {
         let to: DocumentID
     }
 
+    private struct TrackedTask<Success: Sendable>: Sendable {
+        private(set) var token: UInt64 = 0
+        private(set) var task: Task<Success, Never>?
+        private(set) var documentID: DocumentID?
+        private(set) var libraryID: UUID?
+
+        var isRunning: Bool {
+            task != nil
+        }
+
+        func targets(libraryID: UUID) -> Bool {
+            guard task != nil else { return false }
+            return self.libraryID == libraryID || documentID?.libraryID == libraryID
+        }
+
+        @discardableResult
+        mutating func advanceToken(
+            documentID: DocumentID? = nil,
+            libraryID: UUID? = nil,
+            cancelExisting: Bool = false
+        ) -> UInt64 {
+            if cancelExisting {
+                task?.cancel()
+                task = nil
+            }
+            token &+= 1
+            self.documentID = documentID
+            self.libraryID = libraryID ?? documentID?.libraryID
+            return token
+        }
+
+        mutating func store(_ task: Task<Success, Never>, token: UInt64) {
+            guard self.token == token else { return }
+            self.task = task
+        }
+
+        @discardableResult
+        mutating func finish(token: UInt64) -> Bool {
+            guard self.token == token else { return false }
+            task = nil
+            documentID = nil
+            libraryID = nil
+            return true
+        }
+
+        mutating func cancel() {
+            token &+= 1
+            task?.cancel()
+            task = nil
+            documentID = nil
+            libraryID = nil
+        }
+    }
+
+    private enum VoidTaskSlot: Sendable {
+        case open
+        case save
+        case returnToReader
+        case draftAction
+        case refresh
+        case rename
+        case draftProbe
+        case identityRefresh
+    }
+
     private var readerRecoverableDraftDocumentID: DocumentID?
     private var pendingCloseCount: Int = 0
     private var activeExternalRenameCount: Int = 0
     private var isReturningToReader: Bool = false
     private var isSaveInFlight: Bool = false
+    private var isDraftActionInFlight: Bool = false
 
     @ObservationIgnored private weak var store: AppStore?
     @ObservationIgnored let session: MarkdownEditorSession
 
     @ObservationIgnored private var controllerGeneration: UInt64 = 0
-    @ObservationIgnored private var draftProbeGeneration: UInt64 = 0
-    @ObservationIgnored private var openRequestToken: UInt64 = 0
-    @ObservationIgnored private var pendingCloseToken: UInt64 = 0
-    @ObservationIgnored private var returnRequestToken: UInt64 = 0
-    @ObservationIgnored private var saveActionToken: UInt64 = 0
-    @ObservationIgnored private var draftActionToken: UInt64 = 0
-    @ObservationIgnored private var renameTaskToken: UInt64 = 0
-    @ObservationIgnored private var externalRenameTaskToken: UInt64 = 0
-    @ObservationIgnored private var identityRefreshToken: UInt64 = 0
     @ObservationIgnored private var openingDocumentID: DocumentID?
-    @ObservationIgnored private var activeOpenLibraryID: UUID?
-    @ObservationIgnored private var savingDocumentID: DocumentID?
-    @ObservationIgnored private var returningDocumentID: DocumentID?
-    @ObservationIgnored private var draftActionDocumentID: DocumentID?
     @ObservationIgnored private var pendingRenameTargetID: DocumentID?
     @ObservationIgnored private var pendingReaderJump: PendingReaderJump?
     @ObservationIgnored private var activeLibraryRootPath: String?
@@ -199,16 +253,16 @@ public final class AppEditorController {
     @ObservationIgnored private var activeExternalRenameDocuments: [UInt64: DocumentID] = [:]
     @ObservationIgnored private var recentDraftQueueLibraryIDs: Set<UUID> = []
 
-    @ObservationIgnored private var openTask: Task<Void, Never>?
-    @ObservationIgnored private var refreshTask: Task<Void, Never>?
-    @ObservationIgnored private var renameTask: Task<Void, Never>?
-    @ObservationIgnored private var externalRenameTask: Task<Bool, Never>?
-    @ObservationIgnored private var returnTask: Task<Void, Never>?
-    @ObservationIgnored private var saveTask: Task<Void, Never>?
-    @ObservationIgnored private var draftActionTask: Task<Void, Never>?
-    @ObservationIgnored private var draftProbeTask: Task<Void, Never>?
-    @ObservationIgnored private var identityRefreshTask: Task<Void, Never>?
-    @ObservationIgnored private var pendingCloseTask: Task<Bool, Never>?
+    @ObservationIgnored private var openTask = TrackedTask<Void>()
+    @ObservationIgnored private var refreshTask = TrackedTask<Void>()
+    @ObservationIgnored private var renameTask = TrackedTask<Void>()
+    @ObservationIgnored private var externalRenameTask = TrackedTask<Bool>()
+    @ObservationIgnored private var returnTask = TrackedTask<Void>()
+    @ObservationIgnored private var saveTask = TrackedTask<Void>()
+    @ObservationIgnored private var draftActionTask = TrackedTask<Void>()
+    @ObservationIgnored private var draftProbeTask = TrackedTask<Void>()
+    @ObservationIgnored private var identityRefreshTask = TrackedTask<Void>()
+    @ObservationIgnored private var pendingCloseTask = TrackedTask<Bool>()
 
     // MARK: - Initialization
 
@@ -229,12 +283,12 @@ public final class AppEditorController {
     }
 
     isolated deinit {
-        openTask?.cancel()
-        refreshTask?.cancel()
-        renameTask?.cancel()
-        returnTask?.cancel()
-        draftProbeTask?.cancel()
-        identityRefreshTask?.cancel()
+        openTask.cancel()
+        refreshTask.cancel()
+        renameTask.cancel()
+        returnTask.cancel()
+        draftProbeTask.cancel()
+        identityRefreshTask.cancel()
     }
 
     // MARK: - AppStore Lifecycle Hooks
@@ -242,9 +296,7 @@ public final class AppEditorController {
     /// Called synchronously when `AppStore` is about to switch away from or clear the active document.
     /// Flushes any dirty draft durably and exits editing without losing edits.
     public func documentWillChange() {
-        draftProbeGeneration &+= 1
-        draftProbeTask?.cancel()
-        draftProbeTask = nil
+        draftProbeTask.cancel()
         readerRecoverableDraftDocumentID = nil
         if pendingReaderJump != nil {
             pendingReaderJump = nil
@@ -259,16 +311,12 @@ public final class AppEditorController {
             closeEditorPreservingDraft(cancelReturnTask: true)
         } else {
             controllerGeneration &+= 1
-            refreshTask?.cancel()
-            refreshTask = nil
-            renameTaskToken &+= 1
-            renameTask?.cancel()
-            renameTask = nil
+            refreshTask.cancel()
+            renameTask.cancel()
             pendingRenameTargetID = nil
             suppressedFallbackRename = nil
             activeDocumentFilesystemIdentity = nil
-            identityRefreshTask?.cancel()
-            identityRefreshTask = nil
+            identityRefreshTask.cancel()
         }
     }
 
@@ -279,7 +327,7 @@ public final class AppEditorController {
 
         if let currentDocID = store.currentDocumentID,
            !isEditing,
-           pendingCloseTask == nil,
+           !pendingCloseTask.isRunning,
            activeUnpersistedDocumentID == currentDocID {
             restoreUnpersistedEditor(for: currentDocID, in: store, notifyBanner: true)
             if let loaded = store.loadedDocument, loaded.id == currentDocID {
@@ -291,9 +339,7 @@ public final class AppEditorController {
         guard let currentDocID = store.currentDocumentID,
               let loaded = store.loadedDocument,
               loaded.id == currentDocID else {
-            draftProbeGeneration &+= 1
-            draftProbeTask?.cancel()
-            draftProbeTask = nil
+            draftProbeTask.cancel()
             readerRecoverableDraftDocumentID = nil
             if !isPreservingFailedOrPendingClose,
                isEditing || session.isOpen || openingDocumentID != nil {
@@ -422,9 +468,7 @@ public final class AppEditorController {
                eligibleEditingTarget(in: store) != nil {
                 probeRecoverableDraftForReader(document: loaded)
             } else {
-                draftProbeGeneration &+= 1
-                draftProbeTask?.cancel()
-                draftProbeTask = nil
+                draftProbeTask.cancel()
                 readerRecoverableDraftDocumentID = nil
             }
         } else if readerRecoverableDraftDocumentID?.libraryID == libraryID {
@@ -438,7 +482,7 @@ public final class AppEditorController {
     /// pending-close, or unpersisted editor work, or race an in-flight editor write.
     public func libraryRemovalBlocker(for libraryID: UUID) -> LibraryRemovalBlocker? {
         if isSaveInFlight || session.saveState.isSaving {
-            if let docID = savingDocumentID ?? session.documentID, docID.libraryID == libraryID {
+            if let docID = saveTask.documentID ?? session.documentID, docID.libraryID == libraryID {
                 return .saveInFlight(docID)
             }
         }
@@ -459,7 +503,7 @@ public final class AppEditorController {
         }
 
         if isReturningToReader,
-           let docID = returningDocumentID ?? session.documentID,
+           let docID = returnTask.documentID ?? session.documentID,
            docID.libraryID == libraryID {
             return .editorOperationInFlight(docID)
         }
@@ -468,14 +512,14 @@ public final class AppEditorController {
             return .editorOperationInFlight(activeExternalRenameDoc)
         }
 
-        if renameTask != nil,
-           let docID = pendingRenameTargetID ?? session.documentID,
+        if renameTask.isRunning,
+           let docID = pendingRenameTargetID ?? renameTask.documentID ?? session.documentID,
            docID.libraryID == libraryID {
             return .editorOperationInFlight(docID)
         }
 
-        if draftActionTask != nil,
-           let docID = draftActionDocumentID ?? session.documentID,
+        if draftActionTask.isRunning,
+           let docID = draftActionTask.documentID ?? session.documentID,
            docID.libraryID == libraryID {
             return .editorOperationInFlight(docID)
         }
@@ -506,44 +550,11 @@ public final class AppEditorController {
     /// Waits for any remaining editor tasks targeting `libraryID` to finish before `AppStore`
     /// purges M4 stores so late closes or draft writes cannot repopulate removed-library data.
     public func settlePendingWork(forLibraryID libraryID: UUID) async {
-        if openingDocumentID?.libraryID == libraryID || activeOpenLibraryID == libraryID,
-           let task = openTask {
-            await task.value
-        }
-        if returningDocumentID?.libraryID == libraryID, let task = returnTask {
-            await task.value
-        }
-        if pendingRenameTargetID?.libraryID == libraryID || session.documentID?.libraryID == libraryID,
-           let task = renameTask {
-            await task.value
-        }
-        if savingDocumentID?.libraryID == libraryID, let task = saveTask {
-            await task.value
-        }
-        if draftActionDocumentID?.libraryID == libraryID, let task = draftActionTask {
-            await task.value
-        }
-        if session.documentID?.libraryID == libraryID, let task = refreshTask {
-            await task.value
-        }
-
-        while let extRenameTask = externalRenameTask,
-              activeExternalRenameDocuments.values.contains(where: { $0.libraryID == libraryID }) {
-            let seenToken = externalRenameTaskToken
-            _ = await extRenameTask.value
-            if externalRenameTaskToken == seenToken {
-                break
-            }
-        }
-
-        while let closeTask = pendingCloseTask,
-              pendingCloseDocuments.values.contains(where: { $0.libraryID == libraryID }) {
-            let seenToken = pendingCloseToken
-            _ = await closeTask.value
-            if pendingCloseToken == seenToken {
-                break
-            }
-        }
+        _ = await settleTasks(
+            forLibraryID: libraryID,
+            includeRefresh: true,
+            includeExternalRename: true
+        )
 
         if session.isOpen,
            session.documentID?.libraryID == libraryID,
@@ -569,7 +580,7 @@ public final class AppEditorController {
 
         if let currentDocID = store.currentDocumentID,
            activeUnpersistedDocumentID == currentDocID,
-           pendingCloseTask == nil {
+           !pendingCloseTask.isRunning {
             if !isEditing {
                 restoreUnpersistedEditor(for: currentDocID, in: store, notifyBanner: true)
                 if let loaded = store.loadedDocument, loaded.id == currentDocID {
@@ -584,93 +595,85 @@ public final class AppEditorController {
         if isEditing, session.documentID == target.document.id {
             return
         }
-        if openingDocumentID == target.document.id, openTask != nil {
+        if openingDocumentID == target.document.id, openTask.isRunning {
             return
         }
 
         controllerGeneration &+= 1
         let myGeneration = controllerGeneration
-        openRequestToken &+= 1
-        let myOpenToken = openRequestToken
         openingDocumentID = target.document.id
-        activeOpenLibraryID = target.library.id
         pendingReaderJump = nil
-        openTask?.cancel()
-        refreshTask?.cancel()
-        refreshTask = nil
-        renameTask?.cancel()
-        renameTask = nil
+        refreshTask.cancel()
+        renameTask.cancel()
         pendingRenameTargetID = nil
 
-        let priorReturn = returnTask
+        let priorReturn = returnTask.task
         let loadedDocument = target.document
         let library = target.library
 
-        openTask = Task { @MainActor [weak self] in
-            defer {
-                if let self, self.openRequestToken == myOpenToken {
-                    self.activeOpenLibraryID = nil
-                    self.openTask = nil
-                }
-            }
+        startTrackedTask(
+            .open,
+            documentID: loadedDocument.id,
+            libraryID: library.id,
+            cancelExisting: true
+        ) { controller, _ in
             if let priorReturn {
                 await priorReturn.value
             }
             var awaitedCloseResult: Bool?
-            if let self, let currentClose = self.pendingCloseTask {
+            if let currentClose = controller.pendingCloseTask.task {
                 awaitedCloseResult = await currentClose.value
             }
 
-            guard let self,
-                  !Task.isCancelled,
-                  self.controllerGeneration == myGeneration else {
+            guard !Task.isCancelled,
+                  controller.controllerGeneration == myGeneration else {
                 return
             }
 
-            guard let store = self.store,
+            guard let store = controller.store,
                   store.currentDocumentID == loadedDocument.id else {
-                self.openingDocumentID = nil
+                controller.openingDocumentID = nil
                 return
             }
 
-            if self.session.isOpen,
-               self.session.documentID == loadedDocument.id,
-               self.sessionHasCriticalUnsavedState {
-                self.openingDocumentID = nil
-                self.restoreUnpersistedEditor(
+            if controller.session.isOpen,
+               controller.session.documentID == loadedDocument.id,
+               controller.sessionHasCriticalUnsavedState {
+                controller.openingDocumentID = nil
+                controller.restoreUnpersistedEditor(
                     for: loadedDocument.id,
                     in: store,
-                    notifyBanner: !self.isEditing
+                    notifyBanner: !controller.isEditing
                 )
-                self.scheduleExternalRefresh(
+                controller.scheduleExternalRefresh(
                     for: loadedDocument.id,
                     currentRevision: loadedDocument.contentRevision
                 )
                 return
             }
 
-            if self.session.isOpen,
-               let blockingDocID = self.session.documentID,
+            if controller.session.isOpen,
+               let blockingDocID = controller.session.documentID,
                blockingDocID != loadedDocument.id,
-               self.sessionHasCriticalUnsavedState {
+               controller.sessionHasCriticalUnsavedState {
                 let flushedNow: Bool
                 if awaitedCloseResult == false {
                     flushedNow = false
                 } else {
-                    flushedNow = await self.session.close()
+                    flushedNow = await controller.session.close()
                 }
                 guard !Task.isCancelled,
-                      self.controllerGeneration == myGeneration else {
+                      controller.controllerGeneration == myGeneration else {
                     return
                 }
-                if flushedNow && !self.session.isOpen {
-                    self.clearUnpersistedBufferTracking()
-                } else if self.session.isOpen, let stillBlockingID = self.session.documentID {
-                    let detail = self.failureDetail(for: stillBlockingID)
-                    self.unpersistedBufferDocumentID = stillBlockingID
-                    self.unpersistedBufferErrorMessage = detail
-                    self.openingDocumentID = nil
-                    self.isEditing = false
+                if flushedNow && !controller.session.isOpen {
+                    controller.clearUnpersistedBufferTracking()
+                } else if controller.session.isOpen, let stillBlockingID = controller.session.documentID {
+                    let detail = controller.failureDetail(for: stillBlockingID)
+                    controller.unpersistedBufferDocumentID = stillBlockingID
+                    controller.unpersistedBufferErrorMessage = detail
+                    controller.openingDocumentID = nil
+                    controller.isEditing = false
                     store.showBanner(
                         "Cannot edit “\(loadedDocument.id.fileName)” while unsaved edits in “\(stillBlockingID.fileName)” cannot be saved as a recovery draft: \(detail) Return to “\(stillBlockingID.fileName)” to save or copy your edits first.",
                         kind: .warning
@@ -679,19 +682,19 @@ public final class AppEditorController {
                 }
             }
 
-            guard self.eligibleEditingTarget(in: store)?.document.id == loadedDocument.id else {
-                self.openingDocumentID = nil
+            guard controller.eligibleEditingTarget(in: store)?.document.id == loadedDocument.id else {
+                controller.openingDocumentID = nil
                 return
             }
 
-            self.recentDraftQueueLibraryIDs.insert(loadedDocument.id.libraryID)
-            let result = await self.session.open(
+            controller.recentDraftQueueLibraryIDs.insert(loadedDocument.id.libraryID)
+            let result = await controller.session.open(
                 document: loadedDocument,
                 in: library
             )
 
             guard !Task.isCancelled,
-                  self.controllerGeneration == myGeneration else {
+                  controller.controllerGeneration == myGeneration else {
                 return
             }
 
@@ -706,32 +709,32 @@ public final class AppEditorController {
             }
 
             guard !Task.isCancelled,
-                  self.controllerGeneration == myGeneration else {
+                  controller.controllerGeneration == myGeneration else {
                 return
             }
 
-            self.openingDocumentID = nil
+            controller.openingDocumentID = nil
 
-            guard let liveStore = self.store,
+            guard let liveStore = controller.store,
                   liveStore.currentDocumentID == loadedDocument.id else {
                 if case .opened = result {
-                    self.closeEditorPreservingDraft(cancelReturnTask: false)
+                    controller.closeEditorPreservingDraft(cancelReturnTask: false)
                 }
                 return
             }
 
             switch result {
             case .opened:
-                self.clearUnpersistedBufferTracking()
-                self.activeLibraryRootPath = library.rootPath
-                self.activeDocumentFilesystemIdentity = openedIdentity
-                self.suppressedFallbackRename = nil
-                self.readerRecoverableDraftDocumentID = nil
-                self.isEditing = true
+                controller.clearUnpersistedBufferTracking()
+                controller.activeLibraryRootPath = library.rootPath
+                controller.activeDocumentFilesystemIdentity = openedIdentity
+                controller.suppressedFallbackRename = nil
+                controller.readerRecoverableDraftDocumentID = nil
+                controller.isEditing = true
             case .rejected(let rejection):
-                self.activeLibraryRootPath = nil
-                self.activeDocumentFilesystemIdentity = nil
-                self.isEditing = false
+                controller.activeLibraryRootPath = nil
+                controller.activeDocumentFilesystemIdentity = nil
+                controller.isEditing = false
                 liveStore.showBanner(rejection.userFacingMessage, kind: .warning)
             case .superseded:
                 break
@@ -746,68 +749,18 @@ public final class AppEditorController {
 
     /// Saves the active Markdown document atomically via `MarkdownEditorSession` (never overwrites an active conflict).
     public func save() {
-        guard isEditing,
-              session.isOpen,
-              session.conflict == nil,
-              !isSaveInFlight,
-              !session.saveState.isSaving else {
-            return
-        }
-
-        let myGeneration = controllerGeneration
-        saveActionToken &+= 1
-        let mySaveToken = saveActionToken
-        isSaveInFlight = true
-        savingDocumentID = session.documentID
-        if let libraryID = session.documentID?.libraryID {
-            recentDraftQueueLibraryIDs.insert(libraryID)
-        }
-
-        saveTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            defer {
-                if self.saveActionToken == mySaveToken {
-                    self.isSaveInFlight = false
-                    self.savingDocumentID = nil
-                    self.saveTask = nil
-                }
-            }
-            guard self.controllerGeneration == myGeneration else { return }
-            _ = await self.session.save()
-        }
+        startSave(isConflictReview: false)
     }
 
     /// Guarantees all pending drafts, queued session closes, and in-flight saves settle cleanly.
     /// Returns `true` when every draft write persisted without error.
     @discardableResult
     public func flushPendingDraft() async -> Bool {
-        var allFlushed = true
-
-        if let activeReturn = returnTask {
-            await activeReturn.value
-        }
-        if let activeRename = renameTask {
-            await activeRename.value
-        }
-        while let extRenameTask = externalRenameTask {
-            let seenToken = externalRenameTaskToken
-            _ = await extRenameTask.value
-            if externalRenameTaskToken == seenToken {
-                break
-            }
-        }
-        if let activeSave = saveTask {
-            await activeSave.value
-        }
-
-        while let closeTask = pendingCloseTask {
-            let seenToken = pendingCloseToken
-            let closeOK = await closeTask.value
-            allFlushed = allFlushed && closeOK
-            if pendingCloseToken == seenToken {
-                break
-            }
-        }
+        let allFlushed = await settleTasks(
+            forLibraryID: nil,
+            includeRefresh: false,
+            includeExternalRename: true
+        )
 
         let sessionOK = await session.prepareForQuit()
         if allFlushed && sessionOK && !session.isOpen {
@@ -820,14 +773,10 @@ public final class AppEditorController {
 
     private func configureSessionCallbacks() {
         session.onSaveCompleted = { [weak self] completion in
-            MainActor.assumeIsolated {
-                self?.handleSaveCompleted(completion)
-            }
+            self?.handleSaveCompleted(completion)
         }
         session.onReturnToReader = { [weak self] request in
-            MainActor.assumeIsolated {
-                self?.handleReturnToReaderRequest(request)
-            }
+            self?.handleReturnToReaderRequest(request)
         }
     }
 
@@ -902,7 +851,7 @@ public final class AppEditorController {
         guard !isReturningToReader else { return }
 
         if !isEditing {
-            if openingDocumentID != nil || openTask != nil {
+            if openingDocumentID != nil || openTask.isRunning {
                 closeEditorPreservingDraft(cancelReturnTask: false)
             }
             return
@@ -913,150 +862,116 @@ public final class AppEditorController {
             return
         }
 
-        returnRequestToken &+= 1
-        let myReturnToken = returnRequestToken
         isReturningToReader = true
-        returningDocumentID = session.documentID
         if let libraryID = session.documentID?.libraryID {
             recentDraftQueueLibraryIDs.insert(libraryID)
         }
 
-        returnTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            defer {
-                if self.returnRequestToken == myReturnToken {
-                    self.isReturningToReader = false
-                    self.returningDocumentID = nil
-                    self.returnTask = nil
-                }
+        startTrackedTask(
+            .returnToReader,
+            documentID: session.documentID,
+            onFinish: { controller in
+                controller.isReturningToReader = false
             }
-            _ = await self.session.returnToReader(sourceUTF16Offset: sourceUTF16Offset)
+        ) { controller, _ in
+            _ = await controller.session.returnToReader(sourceUTF16Offset: sourceUTF16Offset)
+        }
+    }
+
+    private func startSave(isConflictReview: Bool) {
+        guard isEditing,
+              session.isOpen,
+              isConflictReview ? (session.conflict != nil) : (session.conflict == nil),
+              !isSaveInFlight,
+              !session.saveState.isSaving else {
+            return
+        }
+
+        let myGeneration = controllerGeneration
+        isSaveInFlight = true
+        if let libraryID = session.documentID?.libraryID {
+            recentDraftQueueLibraryIDs.insert(libraryID)
+        }
+
+        startTrackedTask(
+            .save,
+            documentID: session.documentID,
+            onFinish: { controller in
+                controller.isSaveInFlight = false
+            }
+        ) { controller, _ in
+            guard controller.controllerGeneration == myGeneration else { return }
+            if isConflictReview {
+                _ = await controller.session.saveAfterConflictReview()
+            } else {
+                _ = await controller.session.save()
+            }
         }
     }
 
     private func saveAfterConflictReview() {
+        startSave(isConflictReview: true)
+    }
+
+    private func startDraftAction(
+        requiresIdleSave: Bool,
+        action: @escaping @MainActor (AppEditorController, UInt64) async -> Void
+    ) {
         guard isEditing,
               session.isOpen,
-              session.conflict != nil,
-              !isSaveInFlight,
-              !session.saveState.isSaving else {
+              !draftActionTask.isRunning,
+              !requiresIdleSave || (!isSaveInFlight && !session.saveState.isSaving) else {
             return
         }
 
         let myGeneration = controllerGeneration
-        saveActionToken &+= 1
-        let mySaveToken = saveActionToken
-        isSaveInFlight = true
-        savingDocumentID = session.documentID
+        isDraftActionInFlight = true
         if let libraryID = session.documentID?.libraryID {
             recentDraftQueueLibraryIDs.insert(libraryID)
         }
 
-        saveTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            defer {
-                if self.saveActionToken == mySaveToken {
-                    self.isSaveInFlight = false
-                    self.savingDocumentID = nil
-                    self.saveTask = nil
-                }
+        startTrackedTask(
+            .draftAction,
+            documentID: session.documentID,
+            onFinish: { controller in
+                controller.isDraftActionInFlight = false
             }
-            guard self.controllerGeneration == myGeneration else { return }
-            _ = await self.session.saveAfterConflictReview()
+        ) { controller, _ in
+            guard controller.controllerGeneration == myGeneration else { return }
+            await action(controller, myGeneration)
         }
     }
 
     private func useDiskVersion() {
-        guard isEditing,
-              session.isOpen,
-              session.conflict != nil,
-              draftActionTask == nil,
-              !isSaveInFlight,
-              !session.saveState.isSaving else {
-            return
-        }
-
-        let myGeneration = controllerGeneration
-        draftActionToken &+= 1
-        let myDraftToken = draftActionToken
-        draftActionDocumentID = session.documentID
-
-        draftActionTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            defer {
-                if self.draftActionToken == myDraftToken {
-                    self.draftActionDocumentID = nil
-                    self.draftActionTask = nil
+        guard session.conflict != nil else { return }
+        startDraftAction(requiresIdleSave: true) { controller, myGeneration in
+            let applied = await controller.session.useDiskVersion()
+            if applied, controller.controllerGeneration == myGeneration {
+                controller.readerRecoverableDraftDocumentID = nil
+                if controller.unpersistedBufferDocumentID == controller.session.documentID {
+                    controller.clearUnpersistedBufferTracking()
                 }
-            }
-            guard self.controllerGeneration == myGeneration else { return }
-            let applied = await self.session.useDiskVersion()
-            if applied, self.controllerGeneration == myGeneration {
-                self.readerRecoverableDraftDocumentID = nil
-                if self.unpersistedBufferDocumentID == self.session.documentID {
-                    self.clearUnpersistedBufferTracking()
-                }
-                if let docID = self.session.documentID,
-                   let library = self.store?.library(for: docID.libraryID) {
-                    self.refreshActiveDocumentFilesystemIdentity(for: docID, in: library)
+                if let docID = controller.session.documentID,
+                   let library = controller.store?.library(for: docID.libraryID) {
+                    controller.refreshActiveDocumentFilesystemIdentity(for: docID, in: library)
                 }
             }
         }
     }
 
     private func recoverDraft() {
-        guard isEditing,
-              session.isOpen,
-              session.hasRecoverableDraft,
-              draftActionTask == nil,
-              !isSaveInFlight,
-              !session.saveState.isSaving else {
-            return
-        }
-
-        let myGeneration = controllerGeneration
-        draftActionToken &+= 1
-        let myDraftToken = draftActionToken
-        draftActionDocumentID = session.documentID
-
-        draftActionTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            defer {
-                if self.draftActionToken == myDraftToken {
-                    self.draftActionDocumentID = nil
-                    self.draftActionTask = nil
-                }
-            }
-            guard self.controllerGeneration == myGeneration else { return }
-            _ = await self.session.recoverDraft()
+        guard session.hasRecoverableDraft else { return }
+        startDraftAction(requiresIdleSave: true) { controller, _ in
+            _ = await controller.session.recoverDraft()
         }
     }
 
     private func discardDraft() {
-        guard isEditing,
-              session.isOpen,
-              session.hasRecoverableDraft,
-              draftActionTask == nil else {
-            return
-        }
-
-        let myGeneration = controllerGeneration
-        draftActionToken &+= 1
-        let myDraftToken = draftActionToken
-        draftActionDocumentID = session.documentID
-
-        draftActionTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            defer {
-                if self.draftActionToken == myDraftToken {
-                    self.draftActionDocumentID = nil
-                    self.draftActionTask = nil
-                }
-            }
-            guard self.controllerGeneration == myGeneration else { return }
-            let outcome = await self.session.discardDraft()
-            if case .discarded = outcome, self.controllerGeneration == myGeneration {
-                self.readerRecoverableDraftDocumentID = nil
+        guard session.hasRecoverableDraft else { return }
+        startDraftAction(requiresIdleSave: false) { controller, myGeneration in
+            let outcome = await controller.session.discardDraft()
+            if case .discarded = outcome, controller.controllerGeneration == myGeneration {
+                controller.readerRecoverableDraftDocumentID = nil
             }
         }
     }
@@ -1088,7 +1003,7 @@ public final class AppEditorController {
         !isEditing
             && openingDocumentID == nil
             && !isReturningToReader
-            && (activeUnpersistedDocumentID != nil || (pendingCloseTask != nil && session.isOpen))
+            && (activeUnpersistedDocumentID != nil || (pendingCloseTask.isRunning && session.isOpen))
     }
 
     private func clearUnpersistedBufferTracking() {
@@ -1132,7 +1047,7 @@ public final class AppEditorController {
         onClosedBanner: String? = nil
     ) {
         let closingDocID = session.documentID ?? openingDocumentID
-        let shouldCloseSession = session.isOpen || openingDocumentID != nil || pendingCloseTask != nil
+        let shouldCloseSession = session.isOpen || openingDocumentID != nil || pendingCloseTask.isRunning
 
         controllerGeneration &+= 1
         isEditing = false
@@ -1142,25 +1057,15 @@ public final class AppEditorController {
         activeDocumentFilesystemIdentity = nil
         suppressedFallbackRename = nil
 
-        openTask?.cancel()
-        refreshTask?.cancel()
-        refreshTask = nil
-        renameTaskToken &+= 1
-        renameTask?.cancel()
-        renameTask = nil
-        identityRefreshToken &+= 1
-        identityRefreshTask?.cancel()
-        identityRefreshTask = nil
-        draftActionToken &+= 1
-        draftActionTask?.cancel()
-        draftActionTask = nil
-        draftActionDocumentID = nil
+        openTask.task?.cancel()
+        refreshTask.cancel()
+        renameTask.cancel()
+        identityRefreshTask.cancel()
+        draftActionTask.cancel()
+        isDraftActionInFlight = false
 
         if cancelReturnTask {
-            returnRequestToken &+= 1
-            returnTask?.cancel()
-            returnTask = nil
-            returningDocumentID = nil
+            returnTask.cancel()
             isReturningToReader = false
         }
 
@@ -1175,25 +1080,21 @@ public final class AppEditorController {
             recentDraftQueueLibraryIDs.insert(closingDocID.libraryID)
         }
 
-        let previousClose = pendingCloseTask
+        let previousClose = pendingCloseTask.task
         let session = self.session
-        pendingCloseToken &+= 1
-        let myToken = pendingCloseToken
+        let myToken = pendingCloseTask.advanceToken(documentID: closingDocID)
         pendingCloseCount += 1
         if let closingDocID {
             pendingCloseDocuments[myToken] = closingDocID
         }
 
-        pendingCloseTask = Task<Bool, Never> { @MainActor [weak self] in
+        let task = Task<Bool, Never> { @MainActor [weak self] in
             let priorOK = await previousClose?.value ?? true
             let closedOK = await session.close()
             if let self {
                 self.pendingCloseCount = max(0, self.pendingCloseCount - 1)
                 self.pendingCloseDocuments.removeValue(forKey: myToken)
-                let isLatestClose = (self.pendingCloseToken == myToken)
-                if isLatestClose {
-                    self.pendingCloseTask = nil
-                }
+                let isLatestClose = self.pendingCloseTask.finish(token: myToken)
                 self.handleCloseCompletion(
                     closedOK: closedOK,
                     closingDocumentID: closingDocID,
@@ -1203,6 +1104,7 @@ public final class AppEditorController {
             }
             return priorOK && closedOK
         }
+        pendingCloseTask.store(task, token: myToken)
     }
 
     private func handleCloseCompletion(
@@ -1257,30 +1159,53 @@ public final class AppEditorController {
 
     private func scheduleExternalRefresh(for documentID: DocumentID, currentRevision: String?) {
         let myGeneration = controllerGeneration
-        refreshTask?.cancel()
-        refreshTask = Task { @MainActor [weak self] in
-            guard let self,
-                  !Task.isCancelled,
-                  self.controllerGeneration == myGeneration,
-                  self.isEditing,
-                  self.session.documentID == documentID else {
+        startTrackedTask(
+            .refresh,
+            documentID: documentID,
+            cancelExisting: true
+        ) { controller, _ in
+            guard !Task.isCancelled,
+                  controller.controllerGeneration == myGeneration,
+                  controller.isEditing,
+                  controller.session.documentID == documentID else {
                 return
             }
-            let outcome = await self.session.handleExternalChange(
+            let wasDegraded: Bool
+            if !controller.session.isEditable && !controller.session.hasRecoverableDraft {
+                wasDegraded = true
+            } else if case .failed = controller.session.saveState {
+                wasDegraded = true
+            } else {
+                wasDegraded = false
+            }
+
+            let outcome = await controller.session.handleExternalChange(
                 for: documentID,
                 currentRevision: currentRevision
             )
             guard !Task.isCancelled,
-                  self.controllerGeneration == myGeneration,
-                  self.session.documentID == documentID else {
+                  controller.controllerGeneration == myGeneration,
+                  controller.session.documentID == documentID else {
                 return
             }
             switch outcome {
             case .reloaded, .conflictDetected:
-                if let library = self.store?.library(for: documentID.libraryID) {
-                    self.refreshActiveDocumentFilesystemIdentity(for: documentID, in: library)
+                if let library = controller.store?.library(for: documentID.libraryID) {
+                    controller.refreshActiveDocumentFilesystemIdentity(for: documentID, in: library)
                 }
-            case .unchanged, .fileMissing, .failed, .ignored:
+            case .unchanged:
+                let isStillFailed: Bool
+                if case .failed = controller.session.saveState {
+                    isStillFailed = true
+                } else {
+                    isStillFailed = false
+                }
+                if wasDegraded,
+                   !isStillFailed,
+                   let library = controller.store?.library(for: documentID.libraryID) {
+                    controller.refreshActiveDocumentFilesystemIdentity(for: documentID, in: library)
+                }
+            case .fileMissing, .failed, .ignored:
                 break
             }
         }
@@ -1288,23 +1213,25 @@ public final class AppEditorController {
 
     private func scheduleOfflineFlushAndRefresh(for documentID: DocumentID) {
         let myGeneration = controllerGeneration
-        refreshTask?.cancel()
-        refreshTask = Task { @MainActor [weak self] in
-            guard let self,
-                  !Task.isCancelled,
-                  self.controllerGeneration == myGeneration,
-                  self.isEditing,
-                  self.session.documentID == documentID else {
-                return
-            }
-            _ = await self.session.flushDraft()
+        startTrackedTask(
+            .refresh,
+            documentID: documentID,
+            cancelExisting: true
+        ) { controller, _ in
             guard !Task.isCancelled,
-                  self.controllerGeneration == myGeneration,
-                  self.isEditing,
-                  self.session.documentID == documentID else {
+                  controller.controllerGeneration == myGeneration,
+                  controller.isEditing,
+                  controller.session.documentID == documentID else {
                 return
             }
-            _ = await self.session.handleExternalChange(
+            _ = await controller.session.flushDraft()
+            guard !Task.isCancelled,
+                  controller.controllerGeneration == myGeneration,
+                  controller.isEditing,
+                  controller.session.documentID == documentID else {
+                return
+            }
+            _ = await controller.session.handleExternalChange(
                 for: documentID,
                 currentRevision: nil
             )
@@ -1343,15 +1270,13 @@ public final class AppEditorController {
            renamedTarget != sessionDocID {
             pendingRenameTargetID = renamedTarget
             trackedPendingTarget = renamedTarget
-            refreshTask?.cancel()
-            refreshTask = nil
+            refreshTask.cancel()
         } else {
             trackedPendingTarget = nil
         }
 
-        let previousTask = externalRenameTask
-        externalRenameTaskToken &+= 1
-        let myToken = externalRenameTaskToken
+        let previousTask = externalRenameTask.task
+        let myToken = externalRenameTask.advanceToken(documentID: representativeDocID)
         activeExternalRenameCount += 1
         activeExternalRenameDocuments[myToken] = representativeDocID
 
@@ -1363,9 +1288,7 @@ public final class AppEditorController {
             defer {
                 self.activeExternalRenameCount = max(0, self.activeExternalRenameCount - 1)
                 self.activeExternalRenameDocuments.removeValue(forKey: myToken)
-                if self.externalRenameTaskToken == myToken {
-                    self.externalRenameTask = nil
-                }
+                _ = self.externalRenameTask.finish(token: myToken)
                 if let trackedPendingTarget, self.pendingRenameTargetID == trackedPendingTarget {
                     self.pendingRenameTargetID = nil
                 }
@@ -1376,7 +1299,7 @@ public final class AppEditorController {
             )
         }
 
-        externalRenameTask = task
+        externalRenameTask.store(task, token: myToken)
         return await task.value
     }
 
@@ -1384,7 +1307,11 @@ public final class AppEditorController {
         _ renames: [DocumentID: DocumentID],
         forLibraryID libraryID: UUID
     ) async -> Bool {
-        await settleInFlightEditorTasksForRename(in: libraryID)
+        _ = await settleTasks(
+            forLibraryID: libraryID,
+            includeRefresh: false,
+            includeExternalRename: false
+        )
 
         guard let store, store.library(for: libraryID) != nil else {
             return false
@@ -1413,48 +1340,6 @@ public final class AppEditorController {
         return await applyPassiveBatchRenames(renames, in: store)
     }
 
-    private func settleInFlightEditorTasksForRename(in libraryID: UUID) async {
-        for _ in 0..<8 {
-            var awaitedAny = false
-
-            if openingDocumentID?.libraryID == libraryID || activeOpenLibraryID == libraryID,
-               let task = openTask {
-                awaitedAny = true
-                await task.value
-            }
-            if returningDocumentID?.libraryID == libraryID,
-               let task = returnTask {
-                awaitedAny = true
-                await task.value
-            }
-            if draftActionDocumentID?.libraryID == libraryID,
-               let task = draftActionTask {
-                awaitedAny = true
-                await task.value
-            }
-            if savingDocumentID?.libraryID == libraryID,
-               let task = saveTask {
-                awaitedAny = true
-                await task.value
-            }
-            if pendingRenameTargetID?.libraryID == libraryID
-                || session.documentID?.libraryID == libraryID,
-               let task = renameTask {
-                awaitedAny = true
-                await task.value
-            }
-            if let closeTask = pendingCloseTask,
-               pendingCloseDocuments.values.contains(where: { $0.libraryID == libraryID }) {
-                awaitedAny = true
-                _ = await closeTask.value
-            }
-
-            if !awaitedAny {
-                break
-            }
-        }
-    }
-
     private func applyBatchRenamesThroughSession(
         _ renames: [DocumentID: DocumentID],
         forLibraryID libraryID: UUID,
@@ -1469,8 +1354,7 @@ public final class AppEditorController {
         if isEditing, let expectedSessionNewID {
             pendingRenameTargetID = expectedSessionNewID
         }
-        refreshTask?.cancel()
-        refreshTask = nil
+        refreshTask.cancel()
 
         defer {
             if let expectedSessionNewID, pendingRenameTargetID == expectedSessionNewID {
@@ -1568,25 +1452,25 @@ public final class AppEditorController {
         in library: LibraryRecord
     ) {
         activeDocumentFilesystemIdentity = nil
-        identityRefreshToken &+= 1
-        let myToken = identityRefreshToken
         let myGeneration = controllerGeneration
-        identityRefreshTask?.cancel()
-        identityRefreshTask = Task { @MainActor [weak self] in
+        startTrackedTask(
+            .identityRefresh,
+            documentID: documentID,
+            cancelExisting: true
+        ) { controller, myToken in
             let identity = await Task.detached(priority: .utility) {
                 guard let url = LibraryFileSystem.resolveDocumentURL(for: documentID, in: library) else {
                     return nil as FilesystemIdentity?
                 }
                 return LibraryFileSystem.fileIdentity(of: url)
             }.value
-            guard let self,
-                  !Task.isCancelled,
-                  self.identityRefreshToken == myToken,
-                  self.controllerGeneration == myGeneration,
-                  self.session.documentID == documentID else {
+            guard !Task.isCancelled,
+                  controller.identityRefreshTask.token == myToken,
+                  controller.controllerGeneration == myGeneration,
+                  controller.session.documentID == documentID else {
                 return
             }
-            self.activeDocumentFilesystemIdentity = identity
+            controller.activeDocumentFilesystemIdentity = identity
         }
     }
 
@@ -1614,22 +1498,18 @@ public final class AppEditorController {
 
         let myGeneration = controllerGeneration
         let recordedIdentity = activeDocumentFilesystemIdentity
-        renameTaskToken &+= 1
-        let myRenameToken = renameTaskToken
         pendingRenameTargetID = newDocumentID
-        renameTask?.cancel()
-        refreshTask?.cancel()
-        refreshTask = nil
+        refreshTask.cancel()
 
-        renameTask = Task { @MainActor [weak self] in
+        startTrackedTask(
+            .rename,
+            documentID: newDocumentID,
+            libraryID: library.id,
+            cancelExisting: true
+        ) { controller, _ in
             defer {
-                if let self {
-                    if self.renameTaskToken == myRenameToken {
-                        self.renameTask = nil
-                    }
-                    if self.pendingRenameTargetID == newDocumentID {
-                        self.pendingRenameTargetID = nil
-                    }
+                if controller.pendingRenameTargetID == newDocumentID {
+                    controller.pendingRenameTargetID = nil
                 }
             }
 
@@ -1647,37 +1527,36 @@ public final class AppEditorController {
                 return (isRename: oldIdentity == nil, newIdentity: newIdentity)
             }.value
 
-            guard let self,
-                  !Task.isCancelled,
-                  self.controllerGeneration == myGeneration,
-                  self.isEditing,
-                  self.session.documentID == oldDocumentID,
-                  self.store?.currentDocumentID == newDocumentID else {
+            guard !Task.isCancelled,
+                  controller.controllerGeneration == myGeneration,
+                  controller.isEditing,
+                  controller.session.documentID == oldDocumentID,
+                  controller.store?.currentDocumentID == newDocumentID else {
                 return
             }
 
             guard verifiedMove.isRename else {
                 // Normal navigation or unrelated selection must never be treated as a filesystem rename.
-                self.closeEditorPreservingDraft(cancelReturnTask: true)
+                controller.closeEditorPreservingDraft(cancelReturnTask: true)
                 return
             }
 
-            let relocated = await self.session.handleExternalRenames([oldDocumentID: newDocumentID])
+            let relocated = await controller.session.handleExternalRenames([oldDocumentID: newDocumentID])
             guard !Task.isCancelled,
-                  self.controllerGeneration == myGeneration else {
+                  controller.controllerGeneration == myGeneration else {
                 return
             }
             if let movedIdentity = verifiedMove.newIdentity,
-               self.session.documentID == newDocumentID {
-                self.activeDocumentFilesystemIdentity = movedIdentity
+               controller.session.documentID == newDocumentID {
+                controller.activeDocumentFilesystemIdentity = movedIdentity
             }
             guard relocated,
-                  self.isEditing,
-                  self.session.documentID == newDocumentID else {
+                  controller.isEditing,
+                  controller.session.documentID == newDocumentID else {
                 return
             }
 
-            _ = await self.session.handleExternalChange(
+            _ = await controller.session.handleExternalChange(
                 for: newDocumentID,
                 currentRevision: nil
             )
@@ -1685,52 +1564,35 @@ public final class AppEditorController {
     }
 
     func waitForDraftProbeForTesting() async {
-        while let task = draftProbeTask {
-            let token = draftProbeGeneration
-            await task.value
-            if draftProbeGeneration == token {
-                break
-            }
-        }
+        await awaitSettled(.draftProbe)
     }
 
     private func probeRecoverableDraftForReader(document: LoadedDocument) {
         guard let store,
               eligibleEditingTarget(in: store)?.document.id == document.id else {
-            draftProbeGeneration &+= 1
-            draftProbeTask?.cancel()
-            draftProbeTask = nil
+            draftProbeTask.cancel()
             readerRecoverableDraftDocumentID = nil
             return
         }
 
-        draftProbeGeneration &+= 1
-        let probeToken = draftProbeGeneration
         let targetDocID = document.id
         let fileURL = document.fileURL
         let currentRevision = document.contentRevision
         let draftStore = store.editorDraftStore
 
-        draftProbeTask?.cancel()
-        draftProbeTask = Task { @MainActor [weak self] in
-            defer {
-                if let self, self.draftProbeGeneration == probeToken {
-                    self.draftProbeTask = nil
-                }
-            }
-
-            if let self, let pendingClose = self.pendingCloseTask {
+        startTrackedTask(
+            .draftProbe,
+            documentID: targetDocID,
+            cancelExisting: true
+        ) { controller, probeToken in
+            if let pendingClose = controller.pendingCloseTask.task {
                 _ = await pendingClose.value
             }
 
-            guard !Task.isCancelled else { return }
-            if let self {
-                guard self.draftProbeGeneration == probeToken,
-                      !self.isEditing,
-                      self.store?.currentDocumentID == targetDocID else {
-                    return
-                }
-            } else {
+            guard !Task.isCancelled,
+                  controller.draftProbeTask.token == probeToken,
+                  !controller.isEditing,
+                  controller.store?.currentDocumentID == targetDocID else {
                 return
             }
 
@@ -1746,38 +1608,232 @@ public final class AppEditorController {
                 currentFilesystemIdentity: identity
             )
 
-            guard let self,
-                  !Task.isCancelled,
-                  self.draftProbeGeneration == probeToken,
-                  !self.isEditing,
-                  let liveStore = self.store,
+            guard !Task.isCancelled,
+                  controller.draftProbeTask.token == probeToken,
+                  !controller.isEditing,
+                  let liveStore = controller.store,
                   liveStore.currentDocumentID == targetDocID,
-                  self.eligibleEditingTarget(in: liveStore)?.document.id == targetDocID else {
+                  controller.eligibleEditingTarget(in: liveStore)?.document.id == targetDocID else {
                 return
             }
 
             switch outcome {
             case .found(let draft, _):
                 if draft.documentID == targetDocID {
-                    self.readerRecoverableDraftDocumentID = targetDocID
-                } else if self.readerRecoverableDraftDocumentID == targetDocID {
-                    self.readerRecoverableDraftDocumentID = nil
+                    controller.readerRecoverableDraftDocumentID = targetDocID
+                } else if controller.readerRecoverableDraftDocumentID == targetDocID {
+                    controller.readerRecoverableDraftDocumentID = nil
                 }
             case .foundRenamed(let draft, _, _):
                 if draft.documentID.libraryID == targetDocID.libraryID {
-                    self.readerRecoverableDraftDocumentID = targetDocID
-                } else if self.readerRecoverableDraftDocumentID == targetDocID {
-                    self.readerRecoverableDraftDocumentID = nil
+                    controller.readerRecoverableDraftDocumentID = targetDocID
+                } else if controller.readerRecoverableDraftDocumentID == targetDocID {
+                    controller.readerRecoverableDraftDocumentID = nil
                 }
             case .none, .invalidRecord:
                 // Fail closed in reader mode: storage errors and unreadable/corrupt records must
                 // not advertise a recoverable draft. Genuinely corrupt individual records remain
                 // visible and discardable when opening the document in the editor.
-                if self.readerRecoverableDraftDocumentID == targetDocID {
-                    self.readerRecoverableDraftDocumentID = nil
+                if controller.readerRecoverableDraftDocumentID == targetDocID {
+                    controller.readerRecoverableDraftDocumentID = nil
                 }
             }
         }
+    }
+
+    // MARK: - Private Tracked Task Helpers
+
+    private func trackedTask(for slot: VoidTaskSlot) -> TrackedTask<Void> {
+        switch slot {
+        case .open: return openTask
+        case .save: return saveTask
+        case .returnToReader: return returnTask
+        case .draftAction: return draftActionTask
+        case .refresh: return refreshTask
+        case .rename: return renameTask
+        case .draftProbe: return draftProbeTask
+        case .identityRefresh: return identityRefreshTask
+        }
+    }
+
+    private func advanceTrackedTask(
+        _ slot: VoidTaskSlot,
+        documentID: DocumentID?,
+        libraryID: UUID?,
+        cancelExisting: Bool
+    ) -> UInt64 {
+        switch slot {
+        case .open:
+            return openTask.advanceToken(documentID: documentID, libraryID: libraryID, cancelExisting: cancelExisting)
+        case .save:
+            return saveTask.advanceToken(documentID: documentID, libraryID: libraryID, cancelExisting: cancelExisting)
+        case .returnToReader:
+            return returnTask.advanceToken(documentID: documentID, libraryID: libraryID, cancelExisting: cancelExisting)
+        case .draftAction:
+            return draftActionTask.advanceToken(documentID: documentID, libraryID: libraryID, cancelExisting: cancelExisting)
+        case .refresh:
+            return refreshTask.advanceToken(documentID: documentID, libraryID: libraryID, cancelExisting: cancelExisting)
+        case .rename:
+            return renameTask.advanceToken(documentID: documentID, libraryID: libraryID, cancelExisting: cancelExisting)
+        case .draftProbe:
+            return draftProbeTask.advanceToken(documentID: documentID, libraryID: libraryID, cancelExisting: cancelExisting)
+        case .identityRefresh:
+            return identityRefreshTask.advanceToken(documentID: documentID, libraryID: libraryID, cancelExisting: cancelExisting)
+        }
+    }
+
+    private func storeTrackedTask(_ slot: VoidTaskSlot, task: Task<Void, Never>, token: UInt64) {
+        switch slot {
+        case .open: openTask.store(task, token: token)
+        case .save: saveTask.store(task, token: token)
+        case .returnToReader: returnTask.store(task, token: token)
+        case .draftAction: draftActionTask.store(task, token: token)
+        case .refresh: refreshTask.store(task, token: token)
+        case .rename: renameTask.store(task, token: token)
+        case .draftProbe: draftProbeTask.store(task, token: token)
+        case .identityRefresh: identityRefreshTask.store(task, token: token)
+        }
+    }
+
+    @discardableResult
+    private func finishTrackedTask(_ slot: VoidTaskSlot, token: UInt64) -> Bool {
+        switch slot {
+        case .open: return openTask.finish(token: token)
+        case .save: return saveTask.finish(token: token)
+        case .returnToReader: return returnTask.finish(token: token)
+        case .draftAction: return draftActionTask.finish(token: token)
+        case .refresh: return refreshTask.finish(token: token)
+        case .rename: return renameTask.finish(token: token)
+        case .draftProbe: return draftProbeTask.finish(token: token)
+        case .identityRefresh: return identityRefreshTask.finish(token: token)
+        }
+    }
+
+    private func startTrackedTask(
+        _ slot: VoidTaskSlot,
+        documentID: DocumentID? = nil,
+        libraryID: UUID? = nil,
+        cancelExisting: Bool = false,
+        onFinish: (@MainActor (AppEditorController) -> Void)? = nil,
+        operation: @escaping @MainActor (AppEditorController, UInt64) async -> Void
+    ) {
+        let myToken = advanceTrackedTask(
+            slot,
+            documentID: documentID,
+            libraryID: libraryID,
+            cancelExisting: cancelExisting
+        )
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if self.finishTrackedTask(slot, token: myToken) {
+                    onFinish?(self)
+                }
+            }
+            await operation(self, myToken)
+        }
+        storeTrackedTask(slot, task: task, token: myToken)
+    }
+
+    private func awaitSettled(
+        _ slot: VoidTaskSlot,
+        while predicate: () -> Bool = { true }
+    ) async {
+        while predicate(), let task = trackedTask(for: slot).task {
+            let seenToken = trackedTask(for: slot).token
+            await task.value
+            if trackedTask(for: slot).token == seenToken {
+                break
+            }
+        }
+    }
+
+    @discardableResult
+    private func awaitSettledBool(
+        _ readTracked: () -> TrackedTask<Bool>,
+        while predicate: () -> Bool = { true }
+    ) async -> Bool {
+        var allOK = true
+        while predicate(), let task = readTracked().task {
+            let seenToken = readTracked().token
+            let result = await task.value
+            allOK = allOK && result
+            if readTracked().token == seenToken {
+                break
+            }
+        }
+        return allOK
+    }
+
+    @discardableResult
+    private func settleTasks(
+        forLibraryID libraryID: UUID?,
+        includeRefresh: Bool,
+        includeExternalRename: Bool
+    ) async -> Bool {
+        var allClosesOK = true
+
+        func matches(_ slot: VoidTaskSlot) -> Bool {
+            let tracked = trackedTask(for: slot)
+            guard tracked.isRunning else { return false }
+            guard let libraryID else { return true }
+            if tracked.targets(libraryID: libraryID) {
+                return true
+            }
+            switch slot {
+            case .open:
+                return openingDocumentID?.libraryID == libraryID
+            case .rename:
+                return pendingRenameTargetID?.libraryID == libraryID
+                    || session.documentID?.libraryID == libraryID
+            case .refresh:
+                return session.documentID?.libraryID == libraryID
+            case .save, .returnToReader, .draftAction, .draftProbe, .identityRefresh:
+                return false
+            }
+        }
+
+        let voidSlots: [VoidTaskSlot] = includeRefresh
+            ? [.open, .returnToReader, .draftAction, .save, .rename, .refresh]
+            : [.open, .returnToReader, .draftAction, .save, .rename]
+
+        for _ in 0..<8 {
+            var awaitedAny = false
+
+            for slot in voidSlots where matches(slot) {
+                awaitedAny = true
+                await awaitSettled(slot, while: { matches(slot) })
+            }
+
+            if includeExternalRename {
+                let hasMatchingExternalRename: () -> Bool = {
+                    guard let libraryID else { return self.externalRenameTask.isRunning }
+                    return self.externalRenameTask.isRunning
+                        && self.activeExternalRenameDocuments.values.contains { $0.libraryID == libraryID }
+                }
+                if hasMatchingExternalRename() {
+                    awaitedAny = true
+                    _ = await awaitSettledBool({ self.externalRenameTask }, while: hasMatchingExternalRename)
+                }
+            }
+
+            let hasMatchingPendingClose: () -> Bool = {
+                guard let libraryID else { return self.pendingCloseTask.isRunning }
+                return self.pendingCloseTask.isRunning
+                    && self.pendingCloseDocuments.values.contains { $0.libraryID == libraryID }
+            }
+            if hasMatchingPendingClose() {
+                awaitedAny = true
+                let closeOK = await awaitSettledBool({ self.pendingCloseTask }, while: hasMatchingPendingClose)
+                allClosesOK = allClosesOK && closeOK
+            }
+
+            if !awaitedAny {
+                break
+            }
+        }
+
+        return allClosesOK
     }
 
     private func eligibleEditingTarget(

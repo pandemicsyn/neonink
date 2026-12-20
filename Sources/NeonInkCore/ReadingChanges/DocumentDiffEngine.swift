@@ -330,6 +330,18 @@ public enum DocumentDiffEngine {
         format: DocumentFormat = .markdown,
         limits: DocumentDiffLimits = .default
     ) -> DocumentDiffResult {
+        diff(prior: prior, current: current, format: format, limits: limits, checkCancellation: {})
+    }
+
+    /// Cancellation throws through all stages so partial edits never become a result.
+    public static func diff(
+        prior: String,
+        current: String,
+        format: DocumentFormat = .markdown,
+        limits: DocumentDiffLimits = .default,
+        checkCancellation: () throws -> Void
+    ) rethrows -> DocumentDiffResult {
+        try checkCancellation()
         let priorBytes = prior.utf8.count
         let currentBytes = current.utf8.count
 
@@ -368,28 +380,31 @@ public enum DocumentDiffEngine {
                 currentBytes: currentBytes,
                 limitBytes: limits.maxInputBytes
             )
-            return makeBoundedFallbackResult(
+            return try makeBoundedFallbackResult(
                 prior: prior,
                 current: current,
                 priorBytes: priorBytes,
                 currentBytes: currentBytes,
                 format: format,
                 limits: limits,
-                reason: reason
+                reason: reason,
+                checkCancellation: checkCancellation
             )
         }
 
         // 2. Bounded line splitting
         let (priorLines, priorExceeded) = UTF16TextUtilities.splitLines(prior, maxLines: limits.maxLinesPerSide)
+        try checkCancellation()
         let (currentLines, currentExceeded) = UTF16TextUtilities.splitLines(current, maxLines: limits.maxLinesPerSide)
 
+        try checkCancellation()
         if priorExceeded || currentExceeded {
             let reason = DiffTruncationReason.lineCountExceeded(
                 priorLines: priorLines.count,
                 currentLines: currentLines.count,
                 limitLines: limits.maxLinesPerSide
             )
-            return makeBoundedFallbackResult(
+            return try makeBoundedFallbackResult(
                 prior: prior,
                 current: current,
                 priorBytes: priorBytes,
@@ -398,16 +413,19 @@ public enum DocumentDiffEngine {
                 limits: limits,
                 reason: reason,
                 knownPriorLines: priorLines.count,
-                knownCurrentLines: currentLines.count
+                knownCurrentLines: currentLines.count,
+                checkCancellation: checkCancellation
             )
         }
 
         // 3. Intern lines to Int IDs and compute bounded edit script
         let (priorIDs, currentIDs) = internLineIDs(priorLines: priorLines, currentLines: currentLines)
-        let (ops, hitEditBudget) = computeEditOperations(
+        try checkCancellation()
+        let (ops, hitEditBudget) = try computeEditOperations(
             priorIDs: priorIDs,
             currentIDs: currentIDs,
-            maxEditBudget: limits.maxEditDistance
+            maxEditBudget: limits.maxEditDistance,
+            checkCancellation: checkCancellation
         )
 
         var totalAdded = 0
@@ -447,6 +465,7 @@ public enum DocumentDiffEngine {
             )
         }
 
+        try checkCancellation()
         // 4. Extract headings for section context headers on each hunk
         let currentHeadings: [AnchorHeadingEntry]
         switch format {
@@ -456,15 +475,18 @@ public enum DocumentDiffEngine {
             currentHeadings = SourceHeadingExtractor.extractHTMLHeadings(from: current)
         }
 
+        try checkCancellation()
         // 5. Group edit operations into context-bounded hunks with display caps
-        let grouping = buildHunks(
+        let grouping = try buildHunks(
             ops: ops,
             priorLines: priorLines,
             currentLines: currentLines,
             currentHeadings: currentHeadings,
-            limits: limits
+            limits: limits,
+            checkCancellation: checkCancellation
         )
 
+        try checkCancellation()
         let truncationReason: DiffTruncationReason?
         if hitEditBudget {
             truncationReason = .editComplexityLimitReached(budget: limits.maxEditDistance)
@@ -600,6 +622,15 @@ public enum DocumentDiffEngine {
         currentIDs: [Int],
         maxEditBudget: Int
     ) -> (ops: [EditOp], hitBudget: Bool) {
+        computeEditOperations(priorIDs: priorIDs, currentIDs: currentIDs, maxEditBudget: maxEditBudget, checkCancellation: {})
+    }
+
+    static func computeEditOperations(
+        priorIDs: [Int],
+        currentIDs: [Int],
+        maxEditBudget: Int,
+        checkCancellation: () throws -> Void
+    ) rethrows -> (ops: [EditOp], hitBudget: Bool) {
         let priorCount = priorIDs.count
         let currentCount = currentIDs.count
 
@@ -645,8 +676,9 @@ public enum DocumentDiffEngine {
             var cCursor = midCurrentStart
 
             for anchor in anchors {
+                try checkCancellation()
                 if pCursor < anchor.prior || cCursor < anchor.current {
-                    let gapHit = appendMyersGap(
+                    let gapHit = try appendMyersGap(
                         priorIDs: priorIDs,
                         pStart: pCursor,
                         pEnd: anchor.prior,
@@ -654,7 +686,8 @@ public enum DocumentDiffEngine {
                         cStart: cCursor,
                         cEnd: anchor.current,
                         remainingBudget: &remainingBudget,
-                        into: &ops
+                        into: &ops,
+                        checkCancellation: checkCancellation
                     )
                     if gapHit { hitBudget = true }
                 }
@@ -664,7 +697,7 @@ public enum DocumentDiffEngine {
             }
 
             if pCursor < midPriorEnd || cCursor < midCurrentEnd {
-                let tailHit = appendMyersGap(
+                let tailHit = try appendMyersGap(
                     priorIDs: priorIDs,
                     pStart: pCursor,
                     pEnd: midPriorEnd,
@@ -672,7 +705,8 @@ public enum DocumentDiffEngine {
                     cStart: cCursor,
                     cEnd: midCurrentEnd,
                     remainingBudget: &remainingBudget,
-                    into: &ops
+                    into: &ops,
+                    checkCancellation: checkCancellation
                 )
                 if tailHit { hitBudget = true }
             }
@@ -784,8 +818,9 @@ public enum DocumentDiffEngine {
         cStart: Int,
         cEnd: Int,
         remainingBudget: inout Int,
-        into ops: inout [EditOp]
-    ) -> Bool {
+        into ops: inout [EditOp],
+        checkCancellation: () throws -> Void
+    ) rethrows -> Bool {
         let n = pEnd - pStart
         let m = cEnd - cStart
 
@@ -841,14 +876,15 @@ public enum DocumentDiffEngine {
                 for p in subPStart..<subPEnd { ops.append(.delete(prior: p)) }
                 for c in subCStart..<subCEnd { ops.append(.insert(current: c)) }
                 hitBudget = true
-            } else if let (subOps, usedD) = runBoundedMyers(
+            } else if let (subOps, usedD) = try runBoundedMyers(
                 a: priorIDs,
                 aStart: subPStart,
                 n: subN,
                 b: currentIDs,
                 bStart: subCStart,
                 m: subM,
-                maxD: maxD
+                maxD: maxD,
+                checkCancellation: checkCancellation
             ) {
                 remainingBudget = max(0, remainingBudget - usedD)
                 ops.append(contentsOf: subOps)
@@ -879,8 +915,9 @@ public enum DocumentDiffEngine {
         b: [Int],
         bStart: Int,
         m: Int,
-        maxD: Int
-    ) -> (ops: [EditOp], usedD: Int)? {
+        maxD: Int,
+        checkCancellation: () throws -> Void
+    ) rethrows -> (ops: [EditOp], usedD: Int)? {
         let offset = maxD
         var v = [Int32](repeating: 0, count: 2 * maxD + 1)
         // trace[d] stores the v-slice from step d-1 (for d >= 1), of length 2*(d-1) + 1.
@@ -890,6 +927,7 @@ public enum DocumentDiffEngine {
         var foundD: Int?
 
         outer: for d in 0...maxD {
+            if d.isMultiple(of: 16) { try checkCancellation() }
             if d > 0 {
                 let prevRadius = d - 1
                 let slice = Array(v[(offset - prevRadius)...(offset + prevRadius)])
@@ -1002,8 +1040,9 @@ public enum DocumentDiffEngine {
         priorLines: [UTF16TextUtilities.LineEntry],
         currentLines: [UTF16TextUtilities.LineEntry],
         currentHeadings: [AnchorHeadingEntry],
-        limits: DocumentDiffLimits
-    ) -> HunkGroupingResult {
+        limits: DocumentDiffLimits,
+        checkCancellation: () throws -> Void
+    ) rethrows -> HunkGroupingResult {
         // Identify changed op index ranges, expanding each by contextLines and merging overlapping windows.
         var rawRanges: [Range<Int>] = []
         var idx = 0
@@ -1035,6 +1074,7 @@ public enum DocumentDiffEngine {
         var truncationReason: DiffTruncationReason?
 
         for (hunkIndex, opRange) in rawRanges.enumerated() {
+            try checkCancellation()
             // Track changed section heading across all hunks for accurate summary
             let sectionTitle = findSectionHeading(
                 for: opRange,
@@ -1076,12 +1116,13 @@ public enum DocumentDiffEngine {
             }
 
             let slice = Array(ops[opRange.lowerBound..<sliceEnd])
-            let builtLines = buildDiffLines(
+            let builtLines = try buildDiffLines(
                 from: slice,
                 hunkIndex: hunkIndex,
                 priorLines: priorLines,
                 currentLines: currentLines,
-                limits: limits
+                limits: limits,
+                checkCancellation: checkCancellation
             )
 
             let priorNums = builtLines.compactMap(\.priorLineNumber)
@@ -1181,8 +1222,9 @@ public enum DocumentDiffEngine {
         hunkIndex: Int,
         priorLines: [UTF16TextUtilities.LineEntry],
         currentLines: [UTF16TextUtilities.LineEntry],
-        limits: DocumentDiffLimits
-    ) -> [DiffLine] {
+        limits: DocumentDiffLimits,
+        checkCancellation: () throws -> Void
+    ) rethrows -> [DiffLine] {
         var result: [DiffLine] = []
         result.reserveCapacity(slice.count)
 
@@ -1234,6 +1276,7 @@ public enum DocumentDiffEngine {
                 var insertHighlights = [[DiffInlineSpan]](repeating: [], count: insertedIndices.count)
 
                 for pairIdx in 0..<pairCount {
+                    if pairIdx.isMultiple(of: 16) { try checkCancellation() }
                     let oldText = priorLines[deletedIndices[pairIdx]].text
                     let newText = currentLines[insertedIndices[pairIdx]].text
                     let (oldSpans, newSpans) = computeInlineHighlights(
@@ -1353,7 +1396,7 @@ public enum DocumentDiffEngine {
             b: newIDs,
             bStart: 0,
             m: newIDs.count,
-            maxD: 128
+            maxD: 128, checkCancellation: {}
         ) else {
             return ([], [])
         }
@@ -1444,8 +1487,9 @@ public enum DocumentDiffEngine {
         limits: DocumentDiffLimits,
         reason: DiffTruncationReason,
         knownPriorLines: Int? = nil,
-        knownCurrentLines: Int? = nil
-    ) -> DocumentDiffResult {
+        knownCurrentLines: Int? = nil,
+        checkCancellation: () throws -> Void
+    ) rethrows -> DocumentDiffResult {
         // Compute a bounded preview diff over the first `fallbackPreviewBytes` only if the prefixes differ,
         // otherwise report the summary cleanly without allocating full-file structures.
         let priorPreview = utf8Prefix(prior, maxBytes: limits.fallbackPreviewBytes)
@@ -1468,11 +1512,12 @@ public enum DocumentDiffEngine {
                 maxInlineDiffLineLength: limits.maxInlineDiffLineLength,
                 fallbackPreviewBytes: limits.fallbackPreviewBytes
             )
-            let previewDiff = diff(
+            let previewDiff = try diff(
                 prior: priorPreview,
                 current: currentPreview,
                 format: format,
-                limits: previewLimits
+                limits: previewLimits,
+                checkCancellation: checkCancellation
             )
             previewHunks = previewDiff.hunks
             addedPreview = previewDiff.summary.addedLines

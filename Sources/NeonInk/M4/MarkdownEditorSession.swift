@@ -2,7 +2,6 @@ import Darwin
 import Foundation
 import NeonInkCore
 import Observation
-import SwiftUI
 
 /// Lean `@MainActor @Observable` session controller for Neon Ink's M4 Markdown source editor.
 ///
@@ -39,11 +38,12 @@ public final class MarkdownEditorSession {
         }
     }
 
-    /// UTF-16 selection range in `text`, bound to `EditorPane`.
+    /// Drafts snapshot the current UTF-16 selection only when content needs persistence.
     public var selection: EditorSelection = EditorSelection() {
         didSet {
             guard !isApplyingProgrammaticState else { return }
-            handleUserSelectionChange(previousSelection: oldValue)
+            let clamped = Self.clampSelection(selection, in: text)
+            if selection != clamped { selection = clamped }
         }
     }
 
@@ -91,8 +91,7 @@ public final class MarkdownEditorSession {
     /// True when the app should await `prepareForQuit()` before terminating.
     public var needsFlushBeforeQuit: Bool {
         needsDraftPersistence
-            || isDraftQueueRunning
-            || !pendingDraftActions.isEmpty
+            || draftQueue.hasWork
             || activeSaveTask != nil
             || activeRenameTask != nil
     }
@@ -100,26 +99,10 @@ public final class MarkdownEditorSession {
     // MARK: - Integration Callbacks (AppStore Hooks)
 
     /// Invoked on `MainActor` after a human save commits atomically to disk.
-    @ObservationIgnored public var onSaveCompleted: ((MarkdownEditorSaveCompletion) -> Void)?
+    @ObservationIgnored public var onSaveCompleted: (@MainActor (MarkdownEditorSaveCompletion) -> Void)?
 
     /// Invoked on `MainActor` after flushing pending draft state when returning to the rendered reader.
-    @ObservationIgnored public var onReturnToReader: ((MarkdownEditorReturnToReaderRequest) -> Void)?
-
-    // MARK: - EditorPane Bindings & Presentation Projection
-
-    public var textBinding: Binding<String> {
-        Binding(
-            get: { self.text },
-            set: { self.updateText($0) }
-        )
-    }
-
-    public var selectionBinding: Binding<EditorSelection> {
-        Binding(
-            get: { self.selection },
-            set: { self.updateSelection($0) }
-        )
-    }
+    @ObservationIgnored public var onReturnToReader: (@MainActor (MarkdownEditorReturnToReaderRequest) -> Void)?
 
     /// Current `EditorPaneState` snapshot for binding directly to `EditorPane`.
     public var paneState: EditorPaneState {
@@ -156,33 +139,6 @@ public final class MarkdownEditorSession {
         )
     }
 
-    /// Action callbacks wired directly to `EditorPane`.
-    public var paneActions: EditorPaneActions {
-        EditorPaneActions(
-            onSave: { [weak self] in
-                self?.requestSave()
-            },
-            onReturnToReader: { [weak self] offset in
-                self?.requestReturnToReader(sourceUTF16Offset: offset)
-            },
-            onRecoverDraft: { [weak self] in
-                self?.requestRecoverDraft()
-            },
-            onDiscardDraft: { [weak self] in
-                self?.requestDiscardDraft()
-            },
-            onSaveAfterConflictReview: { [weak self] in
-                self?.requestSaveAfterConflictReview()
-            },
-            onUseDiskVersion: { [weak self] in
-                self?.requestUseDiskVersion()
-            },
-            onDismissStatusMessage: { [weak self] in
-                self?.dismissStatusMessage()
-            }
-        )
-    }
-
     // MARK: - Private Internal Models
 
     private struct ActiveDocumentContext {
@@ -196,6 +152,14 @@ public final class MarkdownEditorSession {
         var baseFilesystemIdentity: FilesystemIdentity?
         var relocatedFrom: DocumentID?
         var draftCreatedAt: Date?
+
+        mutating func rebase(onto snapshot: DiskDocumentSnapshot) {
+            baseRawData = snapshot.rawData
+            baseRevision = snapshot.revision
+            baseEditorText = snapshot.editorText
+            encodingProfile = snapshot.encodingProfile
+            baseFilesystemIdentity = snapshot.filesystemIdentity
+        }
     }
 
     private enum PendingRecoverableDraft {
@@ -255,7 +219,7 @@ public final class MarkdownEditorSession {
                     return .blocked("drafts storage path is not a safe directory")
                 }
                 if Darwin.access(draftsDirectoryURL.path, R_OK | X_OK) != 0 {
-                    return .blocked(Self.posixMessage(errno))
+                    return .blocked(MarkdownEditorFormatting.posixMessage(errno))
                 }
                 return .accessible
             }
@@ -269,25 +233,18 @@ public final class MarkdownEditorSession {
                         return .blocked("drafts storage parent path is not a directory")
                     }
                     if Darwin.access(parentURL.path, R_OK | X_OK) != 0 {
-                        return .blocked(Self.posixMessage(errno))
+                        return .blocked(MarkdownEditorFormatting.posixMessage(errno))
                     }
                 } else {
                     let parentErr = errno
                     if parentErr != ENOENT {
-                        return .blocked(Self.posixMessage(parentErr))
+                        return .blocked(MarkdownEditorFormatting.posixMessage(parentErr))
                     }
                 }
                 return .missing
             }
 
-            return .blocked(Self.posixMessage(err))
-        }
-
-        private static func posixMessage(_ code: Int32) -> String {
-            if let cString = Darwin.strerror(code) {
-                return String(cString: cString)
-            }
-            return "POSIX error \(code)"
+            return .blocked(MarkdownEditorFormatting.posixMessage(err))
         }
     }
 
@@ -305,7 +262,6 @@ public final class MarkdownEditorSession {
     @ObservationIgnored public let draftStore: EditorDraftStore
 
     @ObservationIgnored private let diskIO: MarkdownEditorDiskIO
-    @ObservationIgnored private let saveDiskIO: MarkdownEditorDiskIO
     @ObservationIgnored private let draftStorageInspector = DraftStorageInspector()
     @ObservationIgnored private let draftDebounceNanoseconds: UInt64
     @ObservationIgnored private let maxEditableBytes: Int
@@ -322,23 +278,10 @@ public final class MarkdownEditorSession {
     @ObservationIgnored private var openTransitionToken: UInt64 = 0
     @ObservationIgnored private var externalRefreshToken: UInt64 = 0
     @ObservationIgnored private var localEditSequence: UInt64 = 0
-    @ObservationIgnored private var draftMutationSequence: UInt64 = 0
-    @ObservationIgnored private var enqueuedDraftSequence: UInt64 = 0
-    @ObservationIgnored private var persistedDraftSequence: UInt64 = 0
-    @ObservationIgnored private var lastAssignedDraftVersion: UInt64 = 0
-    @ObservationIgnored private var lastPersistedDraftVersion: UInt64?
-
-    @ObservationIgnored private var draftDebounceToken: UInt64 = 0
-    @ObservationIgnored private var draftDebounceTask: Task<Void, Never>?
-    @ObservationIgnored private var pendingDraftActions: [DraftQueueAction] = []
-    @ObservationIgnored private var draftQueueRunID: UInt64 = 0
-    @ObservationIgnored private var activeDraftQueueRunID: UInt64?
-    @ObservationIgnored private var draftQueueTask: Task<Void, Never>?
-    @ObservationIgnored private var isDraftQueueRunning = false
-    @ObservationIgnored private var currentDraftQueueRunHadFailure = false
-    @ObservationIgnored private var draftQueueFailureCount: UInt64 = 0
+    @ObservationIgnored private let draftQueue = DraftPersistenceQueue()
     @ObservationIgnored private var activeStatusBannerIsDraftError = false
     @ObservationIgnored private var requiresPriorDraftCheckBeforePersist = false
+    @ObservationIgnored private var ownedPreCollisionSourceDraft: (documentID: DocumentID, version: UInt64)?
 
     @ObservationIgnored private var activeSaveID: UInt64 = 0
     @ObservationIgnored private var activeSaveTask: Task<MarkdownEditorSaveOutcome, Never>?
@@ -377,7 +320,6 @@ public final class MarkdownEditorSession {
         self.stateURL = standardizedStateURL
         self.draftStore = draftStore
         self.diskIO = MarkdownEditorDiskIO(stateURL: standardizedStateURL)
-        self.saveDiskIO = MarkdownEditorDiskIO(stateURL: standardizedStateURL)
         self.draftDebounceNanoseconds = draftDebounceNanoseconds
         self.maxEditableBytes = max(1_024, maxEditableBytes)
         self.saveAction = saveAction
@@ -416,10 +358,8 @@ public final class MarkdownEditorSession {
         case .failed:
             let message = lastDraftPersistenceError
                 ?? "Could not save recovery draft before switching documents. Your current edits were kept safely."
-            lastDraftPersistenceError = message
-            statusMessage = message
-            activeStatusBannerIsDraftError = true
-            return .rejected(.readFailed(message))
+            showDraftError(message)
+            return .rejected(.outgoingDraftNotPersisted(message))
         case .flushed:
             break
         }
@@ -461,10 +401,10 @@ public final class MarkdownEditorSession {
             renamedFrom: renamedFrom
         )
         let invalidRecordSourceID: DocumentID
-        if case .invalidRecord(let reason) = restoreOutcome,
+        if case .invalidRecord = restoreOutcome,
            let renamedFrom,
            renamedFrom != document.id,
-           !Self.isBlockedDraftStorageOutcome(storageHealth: storageHealth, invalidReason: reason) {
+           storageHealth == .accessible {
             if case .missing = await draftStore.loadResult(for: document.id) {
                 invalidRecordSourceID = renamedFrom
             } else {
@@ -502,11 +442,7 @@ public final class MarkdownEditorSession {
         isDiskFileMissing = false
         hasUnsavedChanges = false
         localEditSequence = 0
-        draftMutationSequence = 0
-        enqueuedDraftSequence = 0
-        persistedDraftSequence = 0
-        lastAssignedDraftVersion = nextVersion > 0 ? nextVersion - 1 : 0
-        lastPersistedDraftVersion = nil
+        draftQueue.resetDocument(assignedVersion: nextVersion > 0 ? nextVersion - 1 : 0)
         lastDraftPersistenceError = nil
         activeStatusBannerIsDraftError = false
         if case .blocked = storageHealth {
@@ -547,35 +483,29 @@ public final class MarkdownEditorSession {
             await waitForInFlightRename()
         }
         let initialGeneration = sessionGeneration
-        cancelDraftDebounceTask()
+        draftQueue.cancelDebounce()
 
-        while shouldEnqueueOutgoingDraft || draftQueueTask != nil || !pendingDraftActions.isEmpty {
-            let sequenceBeforeDrain = draftMutationSequence
+        while shouldEnqueueOutgoingDraft || draftQueue.hasWork {
+            let sequenceBeforeDrain = draftQueue.sequence
             if shouldEnqueueOutgoingDraft {
                 enqueueCurrentDraftSave()
             } else {
-                cancelDraftDebounceTask()
+                draftQueue.cancelDebounce()
             }
 
-            let drainedCleanly = await drainDraftQueue()
+            let drainedCleanly = await draftQueue.drain(for: self)
             if !drainedCleanly {
                 return false
             }
             guard sessionGeneration == initialGeneration else {
                 return true
             }
-            if shouldEnqueueOutgoingDraft && draftMutationSequence == sequenceBeforeDrain {
+            if shouldEnqueueOutgoingDraft && draftQueue.sequence == sequenceBeforeDrain {
                 return false
             }
         }
 
         return !needsDraftPersistence
-    }
-
-    /// Guarantees draft durability before navigating to another document or leaving the editor.
-    @discardableResult
-    public func flushForNavigation() async -> Bool {
-        await flushDraft()
     }
 
     /// Flushes any dirty draft to `EditorDraftStore` (preserving it for later recovery) and closes the session.
@@ -600,9 +530,7 @@ public final class MarkdownEditorSession {
             if activeDocument != nil && (hasUnsavedChanges || needsDraftPersistence) {
                 let message = lastDraftPersistenceError
                     ?? "Could not save recovery draft before closing. Your current edits were kept safely."
-                lastDraftPersistenceError = message
-                statusMessage = message
-                activeStatusBannerIsDraftError = true
+                showDraftError(message)
                 return false
             }
             _ = advanceGenerationAndResetActiveState(clearStatusMessage: false)
@@ -616,7 +544,7 @@ public final class MarkdownEditorSession {
     /// Guarantees all in-flight disk saves and pending drafts settle cleanly before application quit.
     @discardableResult
     public func prepareForQuit() async -> Bool {
-        cancelDraftDebounceTask()
+        draftQueue.cancelDebounce()
 
         if !isApplyingExternalRename && shouldEnqueueOutgoingDraft {
             enqueueCurrentDraftSave()
@@ -645,12 +573,11 @@ public final class MarkdownEditorSession {
         let normalized = EditorSourceNormalizer.normalizeToLF(newText)
         guard !SourceTextCodec.utf8BytesEqual(text, normalized) else { return }
 
-        let previous = text
         isApplyingProgrammaticState = true
         text = normalized
         isApplyingProgrammaticState = false
 
-        handleUserTextChange(previousText: previous)
+        recordTextChange()
     }
 
     /// Updates editor selection from UI bindings or programmatic callers.
@@ -658,12 +585,9 @@ public final class MarkdownEditorSession {
         let clamped = Self.clampSelection(newSelection, in: text)
         guard clamped.location != selection.location || clamped.length != selection.length else { return }
 
-        let previous = selection
         isApplyingProgrammaticState = true
         selection = clamped
         isApplyingProgrammaticState = false
-
-        handleUserSelectionChange(previousSelection: previous)
     }
 
     public func dismissStatusMessage() {
@@ -759,8 +683,8 @@ public final class MarkdownEditorSession {
         externalRefreshToken += 1
         let myRefreshToken = externalRefreshToken
 
-        cancelDraftDebounceTask()
-        _ = await drainDraftQueue()
+        draftQueue.cancelDebounce()
+        _ = await draftQueue.drain(for: self)
 
         guard sessionGeneration == myGeneration,
               externalRefreshToken == myRefreshToken,
@@ -802,7 +726,7 @@ public final class MarkdownEditorSession {
         // Refuse to discard the writer's draft if a new third edit landed on disk since comparison.
         if diskSnapshot.revision != expectedComparedRevision {
             if shouldEnqueueOutgoingDraft {
-                cancelDraftDebounceTask()
+                draftQueue.cancelDebounce()
                 enqueueCurrentDraftSave()
             }
             comparedDiskState = diskSnapshot
@@ -825,7 +749,7 @@ public final class MarkdownEditorSession {
         // pass an unguarded `upToVersion: nil` from implicit conflict resolution.
         let ownsDraftSlot = !requiresPriorDraftCheckBeforePersist && pendingRecoverableDraft == nil
         if ownsDraftSlot {
-            let discardFloor = max(lastAssignedDraftVersion, lastPersistedDraftVersion ?? 0)
+            let discardFloor = draftQueue.discardFloor
             if discardFloor > 0 {
                 do {
                     _ = try await draftStore.discard(
@@ -854,19 +778,15 @@ public final class MarkdownEditorSession {
         }
 
         if localEditSequence != editSequenceAtStart {
-            lastPersistedDraftVersion = nil
+            draftQueue.persistedVersion = nil
             if shouldEnqueueOutgoingDraft {
-                cancelDraftDebounceTask()
+                draftQueue.cancelDebounce()
                 enqueueCurrentDraftSave()
             }
             return false
         }
 
-        latestActive.baseRawData = diskSnapshot.rawData
-        latestActive.baseRevision = diskSnapshot.revision
-        latestActive.baseEditorText = diskSnapshot.editorText
-        latestActive.encodingProfile = diskSnapshot.encodingProfile
-        latestActive.baseFilesystemIdentity = diskSnapshot.filesystemIdentity
+        latestActive.rebase(onto: diskSnapshot)
         latestActive.relocatedFrom = nil
         latestActive.draftCreatedAt = nil
         activeDocument = latestActive
@@ -881,10 +801,8 @@ public final class MarkdownEditorSession {
         isDiskFileMissing = false
         isEditable = true
         hasUnsavedChanges = false
-        draftMutationSequence += 1
-        enqueuedDraftSequence = draftMutationSequence
-        persistedDraftSequence = draftMutationSequence
-        lastPersistedDraftVersion = nil
+        draftQueue.markSettled()
+        draftQueue.persistedVersion = nil
         lastDraftPersistenceError = nil
         activeStatusBannerIsDraftError = false
         statusMessage = "Loaded the current version from disk."
@@ -897,6 +815,12 @@ public final class MarkdownEditorSession {
             selection: clampedSelection,
             resetUndo: true
         )
+
+        if let preCollision = ownedPreCollisionSourceDraft,
+           preCollision.documentID != targetDocID {
+            ownedPreCollisionSourceDraft = nil
+            enqueueVerifiedDiscard(for: preCollision.documentID, upToVersion: preCollision.version, generation: myGeneration)
+        }
 
         if !ownsDraftSlot {
             await reconcilePriorDraftAfterSettledCleanState(
@@ -972,7 +896,7 @@ public final class MarkdownEditorSession {
                     // Keep the user's chosen draft from sourceDocumentID in the editor while
                     // protecting the pre-existing destination draft at targetDocID from overwrite.
                     ownsTargetDraftSlot = false
-                    destinationCollisionDetail = "Recovered draft from “\(sourceDocumentID.relativePath)”, while an existing saved draft for “\(targetDocID.relativePath)” was also kept safely. Save to disk to commit these edits and review the earlier draft."
+                    destinationCollisionDetail = "Recovered draft from “\(sourceDocumentID.relativePath)”, keeping the existing saved draft for “\(targetDocID.relativePath)” untouched. Draft autosave is paused and further edits stay in memory only — save to disk to commit them before reviewing the earlier draft."
                 case .sourceNotFound:
                     return .failed("The saved draft is no longer present on disk.")
                 case .invalidSourceRecord(let reason):
@@ -996,18 +920,14 @@ public final class MarkdownEditorSession {
                     }
                     if case .blocked = storageHealth {
                         let message = Self.userFacingDraftError(draftError, action: "relocate draft")
-                        lastDraftPersistenceError = message
-                        statusMessage = message
-                        activeStatusBannerIsDraftError = true
+                        showDraftError(message)
                         return .failed(message)
                     }
                     ownsTargetDraftSlot = false
-                    destinationCollisionDetail = "Recovered draft from “\(sourceDocumentID.relativePath)”, while an unreadable saved draft for “\(targetDocID.relativePath)” was left untouched (\(Self.invalidDraftSummary(reason))). Save to disk to commit these edits before resolving that draft."
+                    destinationCollisionDetail = "Recovered draft from “\(sourceDocumentID.relativePath)”, keeping the unreadable saved draft for “\(targetDocID.relativePath)” untouched (\(Self.invalidDraftSummary(reason))). Draft autosave is paused and further edits stay in memory only — save to disk to commit them before resolving that draft."
                 } else {
                     let message = Self.userFacingDraftError(draftError, action: "relocate draft")
-                    lastDraftPersistenceError = message
-                    statusMessage = message
-                    activeStatusBannerIsDraftError = true
+                    showDraftError(message)
                     return .failed(message)
                 }
             } catch {
@@ -1017,9 +937,7 @@ public final class MarkdownEditorSession {
                     return .superseded
                 }
                 let message = Self.userFacingDraftError(error, action: "relocate draft")
-                lastDraftPersistenceError = message
-                statusMessage = message
-                activeStatusBannerIsDraftError = true
+                showDraftError(message)
                 return .failed(message)
             }
         }
@@ -1067,26 +985,26 @@ public final class MarkdownEditorSession {
         isDiskFileMissing = (diskReadFailure == .fileMissing)
         isEditable = true
         if ownsTargetDraftSlot {
-            lastAssignedDraftVersion = max(lastAssignedDraftVersion, recoveredDraft.version)
-            lastPersistedDraftVersion = recoveredDraft.version
-            draftMutationSequence += 1
-            enqueuedDraftSequence = draftMutationSequence
-            persistedDraftSequence = draftMutationSequence
+            draftQueue.advanceVersion(to: recoveredDraft.version)
+            draftQueue.persistedVersion = recoveredDraft.version
+            draftQueue.markSettled()
             lastDraftPersistenceError = nil
             activeStatusBannerIsDraftError = false
             requiresPriorDraftCheckBeforePersist = false
+            ownedPreCollisionSourceDraft = nil
         } else {
-            lastPersistedDraftVersion = nil
-            draftMutationSequence += 1
-            enqueuedDraftSequence = persistedDraftSequence
+            draftQueue.invalidatePersistence()
             lastDraftPersistenceError = destinationCollisionDetail
             activeStatusBannerIsDraftError = (destinationCollisionDetail != nil)
             requiresPriorDraftCheckBeforePersist = true
+            if sourceDocumentID != targetDocID {
+                ownedPreCollisionSourceDraft = (documentID: sourceDocumentID, version: recoveredDraft.version)
+            }
         }
 
         let normalizedDraftText = EditorSourceNormalizer.normalizeToLF(recoveredDraft.editedText)
         let restoredSelection = Self.clampSelection(
-            Self.fromCoreSelection(recoveredDraft.selection),
+            recoveredDraft.selection,
             in: normalizedDraftText
         )
         applyProgrammaticTextAndSelection(
@@ -1156,7 +1074,7 @@ public final class MarkdownEditorSession {
             upToVersion = nil
         }
 
-        _ = await drainDraftQueue()
+        _ = await draftQueue.drain(for: self)
         guard sessionGeneration == myGeneration,
               externalRefreshToken == myRefreshToken,
               activeDocument?.documentID == targetDocID,
@@ -1174,9 +1092,7 @@ public final class MarkdownEditorSession {
                 return .superseded
             }
             let message = Self.userFacingDraftError(error, action: "discard draft")
-            lastDraftPersistenceError = message
-            statusMessage = message
-            activeStatusBannerIsDraftError = true
+            showDraftError(message)
             return .failed(message)
         }
 
@@ -1195,7 +1111,7 @@ public final class MarkdownEditorSession {
         statusMessage = "Saved draft discarded."
 
         if let upToVersion, discardTargetID == targetDocID {
-            lastAssignedDraftVersion = max(lastAssignedDraftVersion, upToVersion)
+            draftQueue.advanceVersion(to: upToVersion)
         }
 
         let targetSlotWasIgnoredStale: Bool
@@ -1220,8 +1136,8 @@ public final class MarkdownEditorSession {
 
         // If any unsaved edits exist once recovery is cleared and slot is owned, schedule persistence now.
         if hasUnsavedChanges && pendingRecoverableDraft == nil && !requiresPriorDraftCheckBeforePersist {
-            draftMutationSequence += 1
-            scheduleDebouncedDraftSave()
+            draftQueue.markChanged()
+            draftQueue.scheduleSave(for: self)
         }
 
         return .discarded
@@ -1275,7 +1191,16 @@ public final class MarkdownEditorSession {
             return .ignored
         }
 
-        if let currentRevision {
+        let hasDegradedDiskState: Bool
+        if isDiskFileMissing || (!isEditable && pendingRecoverableDraft == nil) {
+            hasDegradedDiskState = true
+        } else if case .failed = saveState {
+            hasDegradedDiskState = true
+        } else {
+            hasDegradedDiskState = false
+        }
+
+        if let currentRevision, !hasDegradedDiskState {
             if currentRevision == settledActive.baseRevision && conflict == nil {
                 return .unchanged
             }
@@ -1328,7 +1253,7 @@ public final class MarkdownEditorSession {
             isDiskFileMissing = true
             if hasUnsavedChanges || pendingRecoverableDraft != nil {
                 if shouldEnqueueOutgoingDraft {
-                    cancelDraftDebounceTask()
+                    draftQueue.cancelDebounce()
                     enqueueCurrentDraftSave()
                 }
                 saveState = .failed("This file was removed on disk. Your unsaved draft was kept safely.")
@@ -1340,7 +1265,7 @@ public final class MarkdownEditorSession {
 
         case .failure(let rejection):
             if shouldEnqueueOutgoingDraft {
-                cancelDraftDebounceTask()
+                draftQueue.cancelDebounce()
                 enqueueCurrentDraftSave()
             }
             let message = rejection.userFacingMessage
@@ -1350,6 +1275,11 @@ public final class MarkdownEditorSession {
         case .success(let disk):
             isDiskFileMissing = false
             if disk.revision == latestActive.baseRevision {
+                if let freshIdentity = disk.filesystemIdentity,
+                   latestActive.baseFilesystemIdentity != freshIdentity {
+                    latestActive.baseFilesystemIdentity = freshIdentity
+                    activeDocument = latestActive
+                }
                 isEditable = (pendingRecoverableDraft == nil)
                 if conflict != nil {
                     comparedDiskState = nil
@@ -1365,9 +1295,17 @@ public final class MarkdownEditorSession {
             }
 
             if hasUnsavedChanges || conflict != nil {
+                isEditable = (pendingRecoverableDraft == nil)
+                if conflict != nil && comparedDiskState?.revision == disk.revision {
+                    comparedDiskState = disk
+                    comparedDiskRevision = disk.revision
+                    saveState = .conflict
+                    return .unchanged
+                }
+
                 // Preserve both versions and ensure the human draft is durable on disk.
                 if shouldEnqueueOutgoingDraft {
-                    cancelDraftDebounceTask()
+                    draftQueue.cancelDebounce()
                     enqueueCurrentDraftSave()
                 }
                 let reason: String
@@ -1389,11 +1327,7 @@ public final class MarkdownEditorSession {
             }
 
             // Clean reload: update base and text without dropping any unacknowledged recoverable draft.
-            latestActive.baseRawData = disk.rawData
-            latestActive.baseRevision = disk.revision
-            latestActive.baseEditorText = disk.editorText
-            latestActive.encodingProfile = disk.encodingProfile
-            latestActive.baseFilesystemIdentity = disk.filesystemIdentity
+            latestActive.rebase(onto: disk)
             activeDocument = latestActive
 
             baseRevision = disk.revision
@@ -1477,7 +1411,7 @@ public final class MarkdownEditorSession {
            renames[activeOldID] != nil || renames.values.contains(activeOldID) {
             flushOK = await flushDraft()
         } else {
-            flushOK = await drainDraftQueue()
+            flushOK = await draftQueue.drain(for: self)
         }
 
         guard sessionGeneration == myGeneration else {
@@ -1486,14 +1420,18 @@ public final class MarkdownEditorSession {
 
         let hadUnverifiedPriorDraftBeforeRename = requiresPriorDraftCheckBeforePersist
         let hadPendingRecoveryBeforeRename = (pendingRecoverableDraft != nil)
+        let preRenameOwnedDraftVersion: UInt64? = (!hadUnverifiedPriorDraftBeforeRename && flushOK)
+            ? draftQueue.persistedVersion
+            : nil
 
         // Hold back new debounced or queued draft actions while applyRenames and destination
         // inspection are in flight so keystrokes typed during awaits never queue stale work
         // against the pre-rename DocumentID.
-        cancelDraftDebounceTask()
+        draftQueue.cancelDebounce()
         isApplyingExternalRename = true
         defer {
             isApplyingExternalRename = false
+            resumeDeferredDraftWorkAfterRename()
         }
 
         let outcomes: [DocumentID: EditorDraftRelocateOutcome]
@@ -1511,9 +1449,7 @@ public final class MarkdownEditorSession {
               currentActive.documentID == oldID else {
             if let applyRenamesError, sessionGeneration == myGeneration {
                 let message = Self.userFacingDraftError(applyRenamesError, action: "relocate renamed draft")
-                lastDraftPersistenceError = message
-                statusMessage = message
-                activeStatusBannerIsDraftError = true
+                showDraftError(message)
                 return false
             }
             return flushOK && applyRenamesError == nil
@@ -1522,11 +1458,7 @@ public final class MarkdownEditorSession {
         guard let newID = renames[oldID] else {
             if let applyRenamesError {
                 let message = Self.userFacingDraftError(applyRenamesError, action: "relocate renamed draft")
-                lastDraftPersistenceError = message
-                statusMessage = message
-                activeStatusBannerIsDraftError = true
-                isApplyingExternalRename = false
-                resumeDeferredDraftWorkAfterRename()
+                showDraftError(message)
                 return false
             }
 
@@ -1557,30 +1489,22 @@ public final class MarkdownEditorSession {
                 return false
             }
             if relocatedIntoActive {
-                lastPersistedDraftVersion = nil
+                draftQueue.persistedVersion = nil
                 requiresPriorDraftCheckBeforePersist = true
                 if !hasUnsavedChanges && conflict == nil && pendingRecoverableDraft == nil {
                     await reconcilePriorDraftAfterSettledCleanState(for: oldID, generation: myGeneration)
                 }
             }
 
-            isApplyingExternalRename = false
-            resumeDeferredDraftWorkAfterRename()
             return flushOK
         }
 
         if newID == oldID {
             if let applyRenamesError {
                 let message = Self.userFacingDraftError(applyRenamesError, action: "relocate renamed draft")
-                lastDraftPersistenceError = message
-                statusMessage = message
-                activeStatusBannerIsDraftError = true
-                isApplyingExternalRename = false
-                resumeDeferredDraftWorkAfterRename()
+                showDraftError(message)
                 return false
             }
-            isApplyingExternalRename = false
-            resumeDeferredDraftWorkAfterRename()
             return flushOK
         }
 
@@ -1588,17 +1512,13 @@ public final class MarkdownEditorSession {
         if case .failure = MarkdownEditorDiskIO.validateRelativeMarkdownPath(newID.relativePath) {
             if let applyRenamesError {
                 let message = Self.userFacingDraftError(applyRenamesError, action: "relocate renamed draft")
-                lastDraftPersistenceError = message
-                statusMessage = message
-                activeStatusBannerIsDraftError = true
+                showDraftError(message)
             }
-            isApplyingExternalRename = false
-            resumeDeferredDraftWorkAfterRename()
             return false
         }
 
-        pruneQueuedDraftActions(for: oldID)
-        pruneQueuedDraftActions(for: newID)
+        draftQueue.pruneQueuedDraftActions(for: oldID)
+        draftQueue.pruneQueuedDraftActions(for: newID)
 
         let storageHealth = await draftStorageInspector.inspect(
             draftsDirectoryURL: draftStore.draftsDirectoryURL
@@ -1679,47 +1599,36 @@ public final class MarkdownEditorSession {
                 case .invalid(_, let reason):
                     pendingRecoverableDraft = .invalid(sourceDocumentID: pending.sourceDocumentID, reason: reason)
                 }
-                lastAssignedDraftVersion = max(lastAssignedDraftVersion, migrated.version)
-                lastPersistedDraftVersion = nil
+                draftQueue.advanceVersion(to: migrated.version)
+                draftQueue.persistedVersion = nil
                 isEditable = false
                 requiresPriorDraftCheckBeforePersist = hadUnverifiedPriorDraftBeforeRename
-                isApplyingExternalRename = false
-                resumeDeferredDraftWorkAfterRename()
                 return flushOK
             }
 
             if !hadUnverifiedPriorDraftBeforeRename && flushOK {
                 // Verified relocation of this session's own draft (including swaps and chains).
-                lastAssignedDraftVersion = max(lastAssignedDraftVersion, migrated.version)
-                lastPersistedDraftVersion = migrated.version
+                draftQueue.advanceVersion(to: migrated.version)
+                draftQueue.persistedVersion = migrated.version
                 requiresPriorDraftCheckBeforePersist = false
+                ownedPreCollisionSourceDraft = nil
                 isEditable = (pendingRecoverableDraft == nil)
-                isApplyingExternalRename = false
 
                 if !hasUnsavedChanges && conflict == nil && pendingRecoverableDraft == nil {
                     // User undid back to clean while rename was in flight: clean up our migrated draft.
-                    enqueueDraftAction(
-                        .discard(
-                            documentID: newID,
-                            upToVersion: migrated.version,
-                            generation: myGeneration,
-                            requiresPriorDraftCheck: false
-                        )
-                    )
+                    enqueueVerifiedDiscard(for: newID, upToVersion: migrated.version, generation: myGeneration)
                 } else if hasUnsavedChanges {
                     statusMessage = "File moved to \(newID.relativePath). Your unsaved edits were kept."
                     activeStatusBannerIsDraftError = false
-                    resumeDeferredDraftWorkAfterRename()
                 }
                 return true
             }
 
             // applyRenames relocated a hidden/unverified prior draft rather than our unpersisted
             // live edits. Keep the prior draft protected instead of adopting ownership.
-            lastPersistedDraftVersion = nil
-            lastAssignedDraftVersion = max(lastAssignedDraftVersion, migrated.version)
+            draftQueue.persistedVersion = nil
+            draftQueue.advanceVersion(to: migrated.version)
             requiresPriorDraftCheckBeforePersist = true
-            isApplyingExternalRename = false
             if !hasUnsavedChanges && conflict == nil && pendingRecoverableDraft == nil {
                 applyDestinationRestoreState(
                     for: newID,
@@ -1731,17 +1640,15 @@ public final class MarkdownEditorSession {
                 return true
             }
             isEditable = (pendingRecoverableDraft == nil)
-            let message = "File moved to \(newID.relativePath), where an earlier saved draft also exists. Both your live edits and the earlier draft were kept safely — save to disk or reopen to review the earlier draft."
-            lastDraftPersistenceError = message
-            statusMessage = message
-            activeStatusBannerIsDraftError = true
+            let message = "File moved to \(newID.relativePath), where an earlier saved draft also exists. The earlier draft was kept untouched, while your current edits stay in memory only (draft autosave is paused) — save to disk to commit them before reviewing the earlier draft."
+            showDraftError(message)
             return false
         }
 
         // Source draft was NOT cleanly relocated into newID (.destinationAlreadyHasDraft,
         // .sourceNotFound, .invalidSourceRecord, blocked storage, or applyRenames failure).
         // Never assume ownership of newID's draft slot without verifying it is empty.
-        lastPersistedDraftVersion = nil
+        draftQueue.persistedVersion = nil
 
         if let pending = pendingRecoverableDraft {
             isEditable = false
@@ -1782,7 +1689,6 @@ public final class MarkdownEditorSession {
                 destinationOccupiedOrBlocked = true
             }
 
-            isApplyingExternalRename = false
             if destinationOccupiedOrBlocked {
                 requiresPriorDraftCheckBeforePersist = true
                 let detail: String
@@ -1793,68 +1699,59 @@ public final class MarkdownEditorSession {
                 } else {
                     detail = "File moved to \(newID.relativePath), which also has an unreadable saved draft record. Both draft slots were kept safely."
                 }
-                lastDraftPersistenceError = detail
-                statusMessage = detail
-                activeStatusBannerIsDraftError = true
+                showDraftError(detail)
                 return false
             }
 
             requiresPriorDraftCheckBeforePersist = hadUnverifiedPriorDraftBeforeRename
-            lastAssignedDraftVersion = max(
-                lastAssignedDraftVersion,
-                destinationNextVersion > 0 ? destinationNextVersion - 1 : 0
-            )
+            draftQueue.advanceVersion(to: destinationNextVersion > 0 ? destinationNextVersion - 1 : 0)
             return flushOK && applyRenamesError == nil
         }
 
         if storageIsBlocked {
             requiresPriorDraftCheckBeforePersist = true
             isEditable = true
-            isApplyingExternalRename = false
             let detail: String
             if case .blocked(let reason) = storageHealth {
                 detail = "File moved to \(newID.relativePath), but recovery drafts storage is unavailable (\(reason)). Your edits stay in memory until draft storage is available."
             } else {
                 detail = "File moved to \(newID.relativePath), but recovery drafts storage is unavailable."
             }
-            lastDraftPersistenceError = detail
-            statusMessage = detail
-            activeStatusBannerIsDraftError = true
+            showDraftError(detail)
             return false
         }
 
-        isApplyingExternalRename = false
         switch destinationLoadResult ?? .missing {
         case .missing:
             if let applyRenamesError {
                 requiresPriorDraftCheckBeforePersist = true
                 isEditable = true
                 let message = Self.userFacingDraftError(applyRenamesError, action: "relocate renamed draft")
-                lastDraftPersistenceError = message
-                statusMessage = message
-                activeStatusBannerIsDraftError = true
+                showDraftError(message)
                 return false
             }
 
             requiresPriorDraftCheckBeforePersist = false
-            lastAssignedDraftVersion = max(
-                lastAssignedDraftVersion,
-                destinationNextVersion > 0 ? destinationNextVersion - 1 : 0
-            )
+            draftQueue.advanceVersion(to: destinationNextVersion > 0 ? destinationNextVersion - 1 : 0)
             isEditable = true
 
-            if hasUnsavedChanges {
-                resumeDeferredDraftWorkAfterRename()
-                if flushOK {
-                    statusMessage = "File moved to \(newID.relativePath). Your unsaved edits were kept."
+            if flushOK {
+                lastDraftPersistenceError = nil
+                if !hasUnsavedChanges && activeStatusBannerIsDraftError {
+                    statusMessage = nil
                     activeStatusBannerIsDraftError = false
                 }
+            }
+
+            if hasUnsavedChanges && flushOK {
+                statusMessage = "File moved to \(newID.relativePath). Your unsaved edits were kept."
+                activeStatusBannerIsDraftError = false
             }
             return flushOK
 
         case .loaded(let existingDestDraft):
             requiresPriorDraftCheckBeforePersist = true
-            lastAssignedDraftVersion = max(lastAssignedDraftVersion, existingDestDraft.version)
+            draftQueue.advanceVersion(to: existingDestDraft.version)
 
             if !hasUnsavedChanges && conflict == nil {
                 applyDestinationRestoreState(
@@ -1867,11 +1764,29 @@ public final class MarkdownEditorSession {
                 return true
             }
 
+            let hasPreservedSourceDraft: Bool
+            if let ownedVersion = preRenameOwnedDraftVersion, ownedVersion > 0 {
+                if case .destinationAlreadyHasDraft = outcomeForOldID {
+                    hasPreservedSourceDraft = true
+                    ownedPreCollisionSourceDraft = (documentID: oldID, version: ownedVersion)
+                } else if applyRenamesError != nil {
+                    hasPreservedSourceDraft = true
+                    ownedPreCollisionSourceDraft = (documentID: oldID, version: ownedVersion)
+                } else {
+                    hasPreservedSourceDraft = false
+                }
+            } else {
+                hasPreservedSourceDraft = false
+            }
+
             isEditable = true
-            let message = "File moved to \(newID.relativePath), which already has a saved recovery draft. Both drafts and your live edits were kept safely — save to disk to commit your edits and review the earlier draft."
-            lastDraftPersistenceError = message
-            statusMessage = message
-            activeStatusBannerIsDraftError = true
+            let message: String
+            if hasPreservedSourceDraft {
+                message = "File moved to \(newID.relativePath), which already has an earlier saved draft. Both earlier drafts were kept untouched, but draft autosave is paused and further edits stay in memory only — save to disk to commit your edits before reviewing the earlier draft."
+            } else {
+                message = "File moved to \(newID.relativePath), which already has an earlier saved draft. The earlier draft was kept untouched, while your unsaved edits stay in memory only (draft autosave is paused) — save to disk to commit them before reviewing the earlier draft."
+            }
+            showDraftError(message)
             return false
 
         case .invalid(let reason):
@@ -1888,62 +1803,14 @@ public final class MarkdownEditorSession {
                 return false
             }
 
+            if let ownedVersion = preRenameOwnedDraftVersion, ownedVersion > 0 {
+                ownedPreCollisionSourceDraft = (documentID: oldID, version: ownedVersion)
+            }
+
             isEditable = true
-            let message = "File moved to \(newID.relativePath), which has an unreadable saved draft (\(Self.invalidDraftSummary(reason))). Your live edits were kept safely in memory — save to disk before resolving that draft."
-            lastDraftPersistenceError = message
-            statusMessage = message
-            activeStatusBannerIsDraftError = true
+            let message = "File moved to \(newID.relativePath), which has an unreadable saved draft (\(Self.invalidDraftSummary(reason))). Draft autosave is paused and your current edits stay in memory only — save to disk to commit them before resolving that draft."
+            showDraftError(message)
             return false
-        }
-    }
-
-    // MARK: - Synchronous Action Triggers (for EditorPaneActions)
-
-    public func requestSave() {
-        let scheduledGeneration = sessionGeneration
-        Task { @MainActor [weak self] in
-            guard let self, self.sessionGeneration == scheduledGeneration else { return }
-            _ = await self.save()
-        }
-    }
-
-    public func requestSaveAfterConflictReview() {
-        let scheduledGeneration = sessionGeneration
-        Task { @MainActor [weak self] in
-            guard let self, self.sessionGeneration == scheduledGeneration else { return }
-            _ = await self.saveAfterConflictReview()
-        }
-    }
-
-    public func requestUseDiskVersion() {
-        let scheduledGeneration = sessionGeneration
-        Task { @MainActor [weak self] in
-            guard let self, self.sessionGeneration == scheduledGeneration else { return }
-            _ = await self.useDiskVersion()
-        }
-    }
-
-    public func requestRecoverDraft() {
-        let scheduledGeneration = sessionGeneration
-        Task { @MainActor [weak self] in
-            guard let self, self.sessionGeneration == scheduledGeneration else { return }
-            _ = await self.recoverDraft()
-        }
-    }
-
-    public func requestDiscardDraft() {
-        let scheduledGeneration = sessionGeneration
-        Task { @MainActor [weak self] in
-            guard let self, self.sessionGeneration == scheduledGeneration else { return }
-            _ = await self.discardDraft()
-        }
-    }
-
-    public func requestReturnToReader(sourceUTF16Offset: Int) {
-        let scheduledGeneration = sessionGeneration
-        Task { @MainActor [weak self] in
-            guard let self, self.sessionGeneration == scheduledGeneration else { return }
-            _ = await self.returnToReader(sourceUTF16Offset: sourceUTF16Offset)
         }
     }
 
@@ -1964,10 +1831,9 @@ public final class MarkdownEditorSession {
 
         let targetDocID = active.documentID
         let targetLibrary = active.library
-        let capturedStateURL = stateURL
         let capturedMaxBytes = maxEditableBytes
         let capturedSaveAction = saveAction
-        let capturedSaveDiskIO = saveDiskIO
+        let capturedDiskIO = diskIO
 
         saveState = .saving
         if !activeStatusBannerIsDraftError {
@@ -1986,7 +1852,7 @@ public final class MarkdownEditorSession {
 
             // Flush any dirty draft before launching disk save so failure/crash never drops edits.
             if self.pendingRecoverableDraft == nil
-                && (self.needsDraftPersistence || self.draftQueueTask != nil || !self.pendingDraftActions.isEmpty) {
+                && (self.needsDraftPersistence || self.draftQueue.hasWork) {
                 _ = await self.flushDraft()
                 guard self.sessionGeneration == myGeneration,
                       let refreshedActive = self.activeDocument,
@@ -2003,7 +1869,7 @@ public final class MarkdownEditorSession {
 
             let snapshotEditedText = self.text
             let draftVersionAtSaveStart = (self.pendingRecoverableDraft == nil && !self.requiresPriorDraftCheckBeforePersist)
-                ? self.lastPersistedDraftVersion
+                ? self.draftQueue.persistedVersion
                 : nil
             self.inFlightSaveSnapshot = InFlightSaveSnapshot(
                 saveID: mySaveID,
@@ -2013,7 +1879,7 @@ public final class MarkdownEditorSession {
                 preSaveDraftVersion: draftVersionAtSaveStart
             )
 
-            let diskSaveResult = await capturedSaveDiskIO.encodeAndSave(
+            let diskSaveResult = await capturedDiskIO.encodeAndSave(
                 library: targetLibrary,
                 relativePath: targetDocID.relativePath,
                 expectedRevision: expectedRevision,
@@ -2021,7 +1887,6 @@ public final class MarkdownEditorSession {
                 referenceEditorText: referenceEditorText,
                 referenceRawData: referenceRawData,
                 referenceProfile: referenceProfile,
-                stateURL: capturedStateURL,
                 maxBytes: capturedMaxBytes,
                 saveAction: capturedSaveAction
             )
@@ -2093,14 +1958,7 @@ public final class MarkdownEditorSession {
                 // the saved document's draft up to the unedited owned version captured for this save.
                 let discardFloor = max(draftVersionAtSaveStart ?? 0, extraUneditedDraftVersion ?? 0)
                 if discardFloor > 0 {
-                    enqueueDraftAction(
-                        .discard(
-                            documentID: targetDocumentID,
-                            upToVersion: discardFloor,
-                            generation: saveGeneration,
-                            requiresPriorDraftCheck: false
-                        )
-                    )
+                    enqueueVerifiedDiscard(for: targetDocumentID, upToVersion: discardFloor, generation: saveGeneration)
                 }
                 onSaveCompleted?(
                     MarkdownEditorSaveCompletion(
@@ -2135,39 +1993,35 @@ public final class MarkdownEditorSession {
 
             let editedDuringSave = !SourceTextCodec.utf8BytesEqual(text, savedEditorText)
 
-            cancelDraftDebounceTask()
+            draftQueue.cancelDebounce()
 
             if editedDuringSave {
                 // Preserve real user edits typed while the asynchronous save was in flight.
                 hasUnsavedChanges = true
                 saveState = .dirty
-                draftMutationSequence += 1
+                draftQueue.markChanged()
                 if pendingRecoverableDraft == nil {
                     enqueueCurrentDraftSave()
                 }
             } else {
                 hasUnsavedChanges = false
-                draftMutationSequence += 1
-                enqueuedDraftSequence = draftMutationSequence
-                persistedDraftSequence = draftMutationSequence
+                draftQueue.markSettled()
                 currentActive.draftCreatedAt = nil
                 activeDocument = currentActive
                 saveState = .saved(nowProvider())
                 if pendingRecoverableDraft == nil && !requiresPriorDraftCheckBeforePersist {
                     let discardFloor = max(
                         max(draftVersionAtSaveStart ?? 0, extraUneditedDraftVersion ?? 0),
-                        max(lastPersistedDraftVersion ?? 0, lastAssignedDraftVersion)
+                        draftQueue.discardFloor
                     )
                     if discardFloor > 0 {
-                        enqueueDraftAction(
-                            .discard(
-                                documentID: targetDocumentID,
-                                upToVersion: discardFloor,
-                                generation: saveGeneration,
-                                requiresPriorDraftCheck: false
-                            )
-                        )
+                        enqueueVerifiedDiscard(for: targetDocumentID, upToVersion: discardFloor, generation: saveGeneration)
                     }
+                }
+                if let preCollision = ownedPreCollisionSourceDraft,
+                   preCollision.documentID != targetDocumentID {
+                    ownedPreCollisionSourceDraft = nil
+                    enqueueVerifiedDiscard(for: preCollision.documentID, upToVersion: preCollision.version, generation: saveGeneration)
                 }
             }
 
@@ -2191,7 +2045,7 @@ public final class MarkdownEditorSession {
 
             externalRefreshToken += 1
             if shouldEnqueueOutgoingDraft {
-                cancelDraftDebounceTask()
+                draftQueue.cancelDebounce()
                 enqueueCurrentDraftSave()
             }
 
@@ -2228,7 +2082,7 @@ public final class MarkdownEditorSession {
             }
 
             if shouldEnqueueOutgoingDraft {
-                cancelDraftDebounceTask()
+                draftQueue.cancelDebounce()
                 enqueueCurrentDraftSave()
             }
             saveState = .failed(message)
@@ -2239,7 +2093,7 @@ public final class MarkdownEditorSession {
     // MARK: - Private Edit & Debounced Draft Queue Handling
 
     private func handleUserTextChange(previousText: String) {
-        guard let active = activeDocument,
+        guard activeDocument != nil,
               isEditable,
               pendingRecoverableDraft == nil else {
             isApplyingProgrammaticState = true
@@ -2263,6 +2117,11 @@ public final class MarkdownEditorSession {
             return
         }
 
+        recordTextChange()
+    }
+
+    private func recordTextChange() {
+        guard let active = activeDocument else { return }
         let clampedSelection = Self.clampSelection(selection, in: text)
         if clampedSelection.location != selection.location || clampedSelection.length != selection.length {
             isApplyingProgrammaticState = true
@@ -2283,105 +2142,44 @@ public final class MarkdownEditorSession {
         }
 
         if dirty {
-            draftMutationSequence += 1
+            draftQueue.markChanged()
             if !isApplyingExternalRename {
-                scheduleDebouncedDraftSave()
+                draftQueue.scheduleSave(for: self)
             }
         } else {
-            cancelDraftDebounceTask()
-            draftMutationSequence += 1
-            enqueuedDraftSequence = draftMutationSequence
-            persistedDraftSequence = draftMutationSequence
+            draftQueue.cancelDebounce()
+            draftQueue.markSettled()
             if conflict == nil {
                 var updatedActive = active
                 updatedActive.draftCreatedAt = nil
                 activeDocument = updatedActive
 
-                let prunedQueuedSave = pruneQueuedSaves(for: active.documentID)
+                let prunedQueuedSave = draftQueue.pruneQueuedSaves(for: active.documentID)
                 if !isApplyingExternalRename && !requiresPriorDraftCheckBeforePersist {
-                    let discardVersion = max(lastAssignedDraftVersion, lastPersistedDraftVersion ?? 0)
+                    let discardVersion = draftQueue.discardFloor
                     if discardVersion > 0,
-                       lastPersistedDraftVersion != nil
-                       || isDraftQueueRunning
+                       draftQueue.persistedVersion != nil
+                       || draftQueue.isRunning
                        || prunedQueuedSave {
-                        enqueueDraftAction(
-                            .discard(
-                                documentID: active.documentID,
-                                upToVersion: discardVersion,
-                                generation: sessionGeneration,
-                                requiresPriorDraftCheck: false
-                            )
-                        )
+                        enqueueVerifiedDiscard(for: active.documentID, upToVersion: discardVersion, generation: sessionGeneration)
                     }
                 }
             }
         }
     }
 
-    private func handleUserSelectionChange(previousSelection: EditorSelection) {
-        let clamped = Self.clampSelection(selection, in: text)
-        if clamped.location != selection.location || clamped.length != selection.length {
-            isApplyingProgrammaticState = true
-            selection = clamped
-            isApplyingProgrammaticState = false
-        }
-
-        guard clamped.location != previousSelection.location || clamped.length != previousSelection.length else {
-            return
-        }
-
-        guard activeDocument != nil,
-              pendingRecoverableDraft == nil,
-              hasUnsavedChanges else {
-            return
-        }
-
-        if let snapshot = inFlightSaveSnapshot,
-           snapshot.generation == sessionGeneration,
-           snapshot.documentID == activeDocument?.documentID,
-           SourceTextCodec.utf8BytesEqual(text, snapshot.savedEditorText) {
-            return
-        }
-
-        draftMutationSequence += 1
-        if !isApplyingExternalRename {
-            scheduleDebouncedDraftSave()
+    private func clearDraftError() {
+        lastDraftPersistenceError = nil
+        if activeStatusBannerIsDraftError {
+            statusMessage = nil
+            activeStatusBannerIsDraftError = false
         }
     }
 
-    private func cancelDraftDebounceTask() {
-        draftDebounceToken &+= 1
-        draftDebounceTask?.cancel()
-        draftDebounceTask = nil
-    }
-
-    private func scheduleDebouncedDraftSave() {
-        cancelDraftDebounceTask()
-        guard !isApplyingExternalRename else { return }
-        let scheduledGeneration = sessionGeneration
-        let myDebounceToken = draftDebounceToken
-        let delay = draftDebounceNanoseconds
-
-        draftDebounceTask = Task { @MainActor [weak self] in
-            if delay > 0 {
-                do {
-                    try await Task.sleep(nanoseconds: delay)
-                } catch {
-                    return
-                }
-            }
-            guard let self,
-                  !Task.isCancelled,
-                  !self.isApplyingExternalRename,
-                  self.draftDebounceToken == myDebounceToken,
-                  self.sessionGeneration == scheduledGeneration,
-                  self.pendingRecoverableDraft == nil,
-                  self.shouldEnqueueOutgoingDraft else {
-                return
-            }
-            self.draftDebounceTask = nil
-            self.enqueueCurrentDraftSave()
-        }
+    private func showDraftError(_ message: String) {
+        lastDraftPersistenceError = message
+        statusMessage = message
+        activeStatusBannerIsDraftError = true
     }
 
     /// True when an in-flight disk save for the current document has already persisted a pre-save
@@ -2392,9 +2190,9 @@ public final class MarkdownEditorSession {
               snapshot.generation == sessionGeneration,
               snapshot.documentID == active.documentID,
               let preSaveVersion = snapshot.preSaveDraftVersion,
-              lastAssignedDraftVersion == preSaveVersion,
-              lastPersistedDraftVersion == preSaveVersion,
-              !hasQueuedSave(for: active.documentID) else {
+              draftQueue.assignedVersion == preSaveVersion,
+              draftQueue.persistedVersion == preSaveVersion,
+              !draftQueue.hasQueuedSave(for: active.documentID) else {
             return false
         }
         return SourceTextCodec.utf8BytesEqual(text, snapshot.savedEditorText)
@@ -2411,7 +2209,7 @@ public final class MarkdownEditorSession {
         if isActiveBufferCoveredByInFlightSave {
             return false
         }
-        return persistedDraftSequence < draftMutationSequence || lastPersistedDraftVersion == nil
+        return draftQueue.needsPersistence
     }
 
     /// True when a new `.save` action needs to be enqueued for the current draft state.
@@ -2422,25 +2220,24 @@ public final class MarkdownEditorSession {
         guard let activeDocID = activeDocument?.documentID else {
             return false
         }
-        return enqueuedDraftSequence < draftMutationSequence
-            || (!isDraftQueueRunning && !hasQueuedSave(for: activeDocID))
+        return draftQueue.needsSave(for: activeDocID)
     }
 
     private func flushOutgoingDraftIfNeeded(
         expectedTransitionToken: UInt64,
         expectedGeneration: UInt64
     ) async -> OutgoingDraftFlushResult {
-        cancelDraftDebounceTask()
+        draftQueue.cancelDebounce()
 
-        while shouldEnqueueOutgoingDraft || draftQueueTask != nil || !pendingDraftActions.isEmpty {
-            let sequenceBeforeDrain = draftMutationSequence
+        while shouldEnqueueOutgoingDraft || draftQueue.hasWork {
+            let sequenceBeforeDrain = draftQueue.sequence
             if shouldEnqueueOutgoingDraft {
                 enqueueCurrentDraftSave()
             } else {
-                cancelDraftDebounceTask()
+                draftQueue.cancelDebounce()
             }
 
-            let drainedCleanly = await drainDraftQueue()
+            let drainedCleanly = await draftQueue.drain(for: self)
             guard openTransitionToken == expectedTransitionToken,
                   sessionGeneration == expectedGeneration else {
                 return .superseded(flushed: drainedCleanly)
@@ -2448,7 +2245,7 @@ public final class MarkdownEditorSession {
             if !drainedCleanly {
                 return .failed
             }
-            if shouldEnqueueOutgoingDraft && draftMutationSequence == sequenceBeforeDrain {
+            if shouldEnqueueOutgoingDraft && draftQueue.sequence == sequenceBeforeDrain {
                 return .failed
             }
         }
@@ -2520,8 +2317,7 @@ public final class MarkdownEditorSession {
             activeDocument = active
         }
 
-        let nextVersion = lastAssignedDraftVersion == UInt64.max ? UInt64.max : lastAssignedDraftVersion + 1
-        lastAssignedDraftVersion = nextVersion
+        let nextVersion = draftQueue.reserveVersion()
 
         if let snapshot = inFlightSaveSnapshot,
            snapshot.generation == sessionGeneration,
@@ -2541,7 +2337,7 @@ public final class MarkdownEditorSession {
             baseRevision: active.baseRevision,
             encodingProfile: active.encodingProfile,
             editedText: text,
-            selection: Self.toCoreSelection(selection),
+            selection: selection,
             version: nextVersion,
             createdAt: active.draftCreatedAt ?? now,
             updatedAt: now,
@@ -2550,83 +2346,27 @@ public final class MarkdownEditorSession {
             schemaVersion: EditorDraft.currentSchemaVersion
         )
 
-        let capturedSequence = draftMutationSequence
-        enqueuedDraftSequence = max(enqueuedDraftSequence, capturedSequence)
-        enqueueDraftAction(
+        draftQueue.enqueue(
             .save(
                 draft: draft,
                 generation: sessionGeneration,
-                draftSequence: capturedSequence,
+                draftSequence: draftQueue.sequence,
                 requiresPriorDraftCheck: requiresPriorDraftCheckBeforePersist
-            )
+            ),
+            for: self
         )
     }
 
-    private func enqueueDraftAction(_ action: DraftQueueAction) {
-        switch action {
-        case .save(let incomingDraft, let incomingGeneration, let incomingSequence, let incomingRequiresCheck):
-            if let lastIndex = pendingDraftActions.indices.last,
-               case .save(let queuedDraft, _, _, let queuedRequiresCheck) = pendingDraftActions[lastIndex],
-               queuedDraft.documentID == incomingDraft.documentID {
-                // Coalesce consecutive queued saves for the same document to bound IO work.
-                pendingDraftActions[lastIndex] = .save(
-                    draft: incomingDraft,
-                    generation: incomingGeneration,
-                    draftSequence: incomingSequence,
-                    requiresPriorDraftCheck: queuedRequiresCheck || incomingRequiresCheck
-                )
-            } else {
-                pendingDraftActions.append(action)
-            }
-
-        case .discard(let targetDocID, let upToVersion, let generation, let incomingRequiresCheck):
-            // Prune queued (not yet started) saves for this document that this discard supersedes.
-            pendingDraftActions.removeAll { queued in
-                guard case .save(let queuedDraft, _, _, _) = queued,
-                      queuedDraft.documentID == targetDocID else {
-                    return false
-                }
-                return queuedDraft.version <= upToVersion
-            }
-            if let lastIndex = pendingDraftActions.indices.last,
-               case .discard(let queuedDocID, let queuedUpTo, let queuedGeneration, let queuedRequiresCheck) = pendingDraftActions[lastIndex],
-               queuedDocID == targetDocID {
-                pendingDraftActions[lastIndex] = .discard(
-                    documentID: targetDocID,
-                    upToVersion: max(upToVersion, queuedUpTo),
-                    generation: max(queuedGeneration, generation),
-                    requiresPriorDraftCheck: queuedRequiresCheck || incomingRequiresCheck
-                )
-            } else {
-                pendingDraftActions.append(action)
-            }
-        }
-
-        startDraftQueueIfNeeded()
-    }
-
-    private func startDraftQueueIfNeeded() {
-        guard draftQueueTask == nil, !pendingDraftActions.isEmpty else { return }
-        draftQueueRunID &+= 1
-        let myRunID = draftQueueRunID
-        activeDraftQueueRunID = myRunID
-        isDraftQueueRunning = true
-        currentDraftQueueRunHadFailure = false
-
-        draftQueueTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            defer {
-                if self.activeDraftQueueRunID == myRunID {
-                    self.activeDraftQueueRunID = nil
-                    self.draftQueueTask = nil
-                    self.isDraftQueueRunning = false
-                }
-            }
-            while !self.pendingDraftActions.isEmpty {
-                let action = self.pendingDraftActions.removeFirst()
-                await self.executeDraftAction(action)
-            }
-        }
+    private func enqueueVerifiedDiscard(for documentID: DocumentID, upToVersion: UInt64, generation: UInt64) {
+        draftQueue.enqueue(
+            .discard(
+                documentID: documentID,
+                upToVersion: upToVersion,
+                generation: generation,
+                requiresPriorDraftCheck: false
+            ),
+            for: self
+        )
     }
 
     private func executeDraftAction(_ action: DraftQueueAction) async {
@@ -2642,16 +2382,11 @@ public final class MarkdownEditorSession {
                 if case .blocked(let detail) = currentHealth {
                     // Fail closed immediately without calling draftStore.save so a permission
                     // change between inspect and save can never overwrite a hidden prior draft.
-                    currentDraftQueueRunHadFailure = true
-                    draftQueueFailureCount &+= 1
+                    draftQueue.recordFailure()
                     if generation == sessionGeneration && activeDocument?.documentID == draft.documentID {
-                        if !hasQueuedSave(for: draft.documentID), enqueuedDraftSequence == draftSequence {
-                            enqueuedDraftSequence = persistedDraftSequence
-                        }
+                        draftQueue.allowRetry(for: draft.documentID, sequence: draftSequence)
                         let message = "Could not save recovery draft (\(detail)). Your edits stay in memory until draft storage is available."
-                        lastDraftPersistenceError = message
-                        statusMessage = message
-                        activeStatusBannerIsDraftError = true
+                        showDraftError(message)
                     }
                     return
                 }
@@ -2662,16 +2397,11 @@ public final class MarkdownEditorSession {
                         requiresPriorDraftCheckBeforePersist = false
                     }
                 case .loaded, .invalid:
-                    currentDraftQueueRunHadFailure = true
-                    draftQueueFailureCount &+= 1
+                    draftQueue.recordFailure()
                     if generation == sessionGeneration && activeDocument?.documentID == draft.documentID {
-                        if !hasQueuedSave(for: draft.documentID), enqueuedDraftSequence == draftSequence {
-                            enqueuedDraftSequence = persistedDraftSequence
-                        }
-                        let message = "Could not overwrite an existing recovery draft for “\(draft.documentID.relativePath)”. Save to disk or reopen to review the earlier draft."
-                        lastDraftPersistenceError = message
-                        statusMessage = message
-                        activeStatusBannerIsDraftError = true
+                        draftQueue.allowRetry(for: draft.documentID, sequence: draftSequence)
+                        let message = "Draft autosave is paused to protect an existing recovery draft for “\(draft.documentID.relativePath)”. Your current edits stay in memory only — save to disk to commit them before reviewing the earlier draft."
+                        showDraftError(message)
                     }
                     return
                 }
@@ -2682,8 +2412,8 @@ public final class MarkdownEditorSession {
                 switch outcome {
                 case .saved(let savedDraft):
                     if isCurrent {
-                        lastPersistedDraftVersion = max(lastPersistedDraftVersion ?? 0, savedDraft.version)
-                        lastAssignedDraftVersion = max(lastAssignedDraftVersion, savedDraft.version)
+                        draftQueue.persistedVersion = max(draftQueue.persistedVersion ?? 0, savedDraft.version)
+                        draftQueue.advanceVersion(to: savedDraft.version)
                         if let snapshot = inFlightSaveSnapshot,
                            snapshot.generation == generation,
                            snapshot.documentID == savedDraft.documentID,
@@ -2694,52 +2424,35 @@ public final class MarkdownEditorSession {
                             )
                         }
                         if hasUnsavedChanges {
-                            persistedDraftSequence = max(persistedDraftSequence, draftSequence)
+                            draftQueue.markPersisted(draftSequence)
                         } else if conflict == nil && pendingRecoverableDraft == nil && !requiresPriorDraftCheckBeforePersist {
                             // User undid back to clean while our own verified save was in flight:
                             // clean up only the version we just persisted.
-                            enqueueDraftAction(
-                                .discard(
-                                    documentID: savedDraft.documentID,
-                                    upToVersion: savedDraft.version,
-                                    generation: generation,
-                                    requiresPriorDraftCheck: false
-                                )
-                            )
+                            enqueueVerifiedDiscard(for: savedDraft.documentID, upToVersion: savedDraft.version, generation: generation)
                         }
-                        lastDraftPersistenceError = nil
-                        if activeStatusBannerIsDraftError {
-                            statusMessage = nil
-                            activeStatusBannerIsDraftError = false
-                        }
+                        clearDraftError()
                     }
                 case .ignoredStale(let currentVersion):
                     if isCurrent {
-                        lastAssignedDraftVersion = max(lastAssignedDraftVersion, currentVersion)
-                        if !hasQueuedSave(for: draft.documentID), enqueuedDraftSequence == draftSequence {
-                            enqueuedDraftSequence = persistedDraftSequence
-                        }
-                        if hasUnsavedChanges, draftSequence == draftMutationSequence {
-                            currentDraftQueueRunHadFailure = true
-                            draftQueueFailureCount &+= 1
+                        draftQueue.advanceVersion(to: currentVersion)
+                        draftQueue.allowRetry(for: draft.documentID, sequence: draftSequence)
+                        if hasUnsavedChanges, draftSequence == draftQueue.sequence {
+                            draftQueue.recordFailure()
                             let message = "Could not save recovery draft because a newer draft version already exists on disk."
-                            lastDraftPersistenceError = message
-                            statusMessage = message
-                            activeStatusBannerIsDraftError = true
+                            showDraftError(message)
                         }
                     }
                 }
             } catch {
-                currentDraftQueueRunHadFailure = true
-                draftQueueFailureCount &+= 1
+                draftQueue.recordFailure()
                 if generation == sessionGeneration && activeDocument?.documentID == draft.documentID {
-                    if !hasQueuedSave(for: draft.documentID), enqueuedDraftSequence == draftSequence {
-                        enqueuedDraftSequence = persistedDraftSequence
+                    draftQueue.allowRetry(for: draft.documentID, sequence: draftSequence)
+                    // A storage outage can hide a draft even after a clean open.
+                    if draftQueue.persistedVersion == nil {
+                        requiresPriorDraftCheckBeforePersist = true
                     }
                     let message = Self.userFacingDraftError(error, action: "save recovery draft")
-                    lastDraftPersistenceError = message
-                    statusMessage = message
-                    activeStatusBannerIsDraftError = true
+                    showDraftError(message)
                 }
             }
 
@@ -2752,80 +2465,19 @@ public final class MarkdownEditorSession {
             do {
                 _ = try await draftStore.discard(for: targetDocID, upToVersion: upToVersion)
                 if generation == sessionGeneration && activeDocument?.documentID == targetDocID {
-                    if (lastPersistedDraftVersion ?? 0) <= upToVersion {
-                        lastPersistedDraftVersion = nil
+                    if (draftQueue.persistedVersion ?? 0) <= upToVersion {
+                        draftQueue.persistedVersion = nil
+                    }
+                    if !hasUnsavedChanges && !requiresPriorDraftCheckBeforePersist {
+                        clearDraftError()
                     }
                 }
             } catch {
-                currentDraftQueueRunHadFailure = true
-                draftQueueFailureCount &+= 1
+                draftQueue.recordFailure()
                 if generation == sessionGeneration && activeDocument?.documentID == targetDocID {
                     let message = Self.userFacingDraftError(error, action: "clean up draft")
-                    lastDraftPersistenceError = message
-                    statusMessage = message
-                    activeStatusBannerIsDraftError = true
+                    showDraftError(message)
                 }
-            }
-        }
-    }
-
-    private func drainDraftQueue() async -> Bool {
-        if draftQueueTask == nil && !pendingDraftActions.isEmpty {
-            startDraftQueueIfNeeded()
-        }
-        guard draftQueueTask != nil else {
-            return true
-        }
-
-        let failuresBefore = draftQueueFailureCount
-        var sawFailureInRun = false
-        var lastAwaitedRunID: UInt64?
-
-        while let running = draftQueueTask, let runID = activeDraftQueueRunID {
-            if lastAwaitedRunID == runID {
-                break
-            }
-            lastAwaitedRunID = runID
-            if currentDraftQueueRunHadFailure {
-                sawFailureInRun = true
-            }
-            await running.value
-            if currentDraftQueueRunHadFailure {
-                sawFailureInRun = true
-            }
-        }
-
-        return !sawFailureInRun && draftQueueFailureCount == failuresBefore
-    }
-
-    private func hasQueuedSave(for documentID: DocumentID) -> Bool {
-        pendingDraftActions.contains { action in
-            if case .save(let draft, _, _, _) = action {
-                return draft.documentID == documentID
-            }
-            return false
-        }
-    }
-
-    @discardableResult
-    private func pruneQueuedSaves(for documentID: DocumentID) -> Bool {
-        let beforeCount = pendingDraftActions.count
-        pendingDraftActions.removeAll { action in
-            if case .save(let draft, _, _, _) = action {
-                return draft.documentID == documentID
-            }
-            return false
-        }
-        return pendingDraftActions.count != beforeCount
-    }
-
-    private func pruneQueuedDraftActions(for documentID: DocumentID) {
-        pendingDraftActions.removeAll { action in
-            switch action {
-            case .save(let draft, _, _, _):
-                return draft.documentID == documentID
-            case .discard(let targetDocID, _, _, _):
-                return targetDocID == documentID
             }
         }
     }
@@ -2838,7 +2490,7 @@ public final class MarkdownEditorSession {
               shouldEnqueueOutgoingDraft else {
             return
         }
-        scheduleDebouncedDraftSave()
+        draftQueue.scheduleSave(for: self)
     }
 
     private func reconcilePriorDraftAfterSettledCleanState(
@@ -2877,6 +2529,7 @@ public final class MarkdownEditorSession {
         switch loadResult {
         case .missing:
             requiresPriorDraftCheckBeforePersist = false
+            clearDraftError()
         case .loaded, .invalid:
             applyDestinationRestoreState(
                 for: targetDocID,
@@ -2912,8 +2565,8 @@ public final class MarkdownEditorSession {
                 diskRelation: diskRelation
             )
             isEditable = false
-            lastAssignedDraftVersion = max(lastAssignedDraftVersion, existingDraft.version)
-            lastPersistedDraftVersion = nil
+            draftQueue.advanceVersion(to: existingDraft.version)
+            draftQueue.persistedVersion = nil
             requiresPriorDraftCheckBeforePersist = true
             lastDraftPersistenceError = nil
             statusMessage = isAfterRename
@@ -2922,17 +2575,14 @@ public final class MarkdownEditorSession {
             activeStatusBannerIsDraftError = false
 
         case .invalid(let reason):
-            if Self.isBlockedDraftStorageOutcome(storageHealth: storageHealth, invalidReason: reason),
-               case .blocked(let detail) = storageHealth {
+            if case .blocked(let detail) = storageHealth {
                 pendingRecoverableDraft = nil
                 draftRecovery = nil
                 isEditable = true
-                lastPersistedDraftVersion = nil
+                draftQueue.persistedVersion = nil
                 requiresPriorDraftCheckBeforePersist = true
                 let message = "Could not access recovery drafts storage (\(detail)). Edits stay in memory until draft storage is available."
-                lastDraftPersistenceError = message
-                statusMessage = message
-                activeStatusBannerIsDraftError = true
+                showDraftError(message)
                 return
             }
 
@@ -2948,7 +2598,7 @@ public final class MarkdownEditorSession {
                 canDiscard: true
             )
             isEditable = false
-            lastPersistedDraftVersion = nil
+            draftQueue.persistedVersion = nil
             requiresPriorDraftCheckBeforePersist = true
             lastDraftPersistenceError = nil
             statusMessage = isAfterRename
@@ -2964,7 +2614,7 @@ public final class MarkdownEditorSession {
     // MARK: - Private State & Validation Helpers
 
     private func advanceGenerationAndResetActiveState(clearStatusMessage: Bool) -> UInt64 {
-        cancelDraftDebounceTask()
+        draftQueue.cancelDebounce()
 
         sessionGeneration += 1
         externalRefreshToken += 1
@@ -2982,15 +2632,12 @@ public final class MarkdownEditorSession {
         isEditable = false
         hasUnsavedChanges = false
         localEditSequence = 0
-        draftMutationSequence = 0
-        enqueuedDraftSequence = 0
-        persistedDraftSequence = 0
-        lastAssignedDraftVersion = 0
-        lastPersistedDraftVersion = nil
+        draftQueue.resetDocument()
         draftRecovery = nil
         conflict = nil
         saveState = .clean
         requiresPriorDraftCheckBeforePersist = false
+        ownedPreCollisionSourceDraft = nil
         if clearStatusMessage {
             lastDraftPersistenceError = nil
             statusMessage = nil
@@ -3045,16 +2692,6 @@ public final class MarkdownEditorSession {
         return nil
     }
 
-    private static func isBlockedDraftStorageOutcome(
-        storageHealth: DraftStorageHealth,
-        invalidReason: EditorDraftInvalidReason
-    ) -> Bool {
-        if case .blocked = storageHealth, case .unreadableFile = invalidReason {
-            return true
-        }
-        return false
-    }
-
     private func applyRestoreOutcome(
         _ outcome: EditorDraftRestoreOutcome,
         storageHealth: DraftStorageHealth,
@@ -3066,9 +2703,7 @@ public final class MarkdownEditorSession {
             draftRecovery = nil
             if case .blocked(let detail) = storageHealth {
                 let message = "Could not access recovery drafts storage (\(detail)). Edits stay in memory until draft storage is available."
-                lastDraftPersistenceError = message
-                statusMessage = message
-                activeStatusBannerIsDraftError = true
+                showDraftError(message)
             }
             return false
 
@@ -3086,9 +2721,7 @@ public final class MarkdownEditorSession {
             )
             if case .blocked(let detail) = storageHealth {
                 let message = "Could not verify recovery drafts storage (\(detail))."
-                lastDraftPersistenceError = message
-                statusMessage = message
-                activeStatusBannerIsDraftError = true
+                showDraftError(message)
             }
             return true
 
@@ -3106,21 +2739,16 @@ public final class MarkdownEditorSession {
             )
             if case .blocked(let detail) = storageHealth {
                 let message = "Could not verify recovery drafts storage (\(detail))."
-                lastDraftPersistenceError = message
-                statusMessage = message
-                activeStatusBannerIsDraftError = true
+                showDraftError(message)
             }
             return true
 
         case .invalidRecord(let reason):
-            if Self.isBlockedDraftStorageOutcome(storageHealth: storageHealth, invalidReason: reason),
-               case .blocked(let detail) = storageHealth {
+            if case .blocked(let detail) = storageHealth {
                 pendingRecoverableDraft = nil
                 draftRecovery = nil
                 let message = "Could not access recovery drafts storage (\(detail)). Edits stay in memory until draft storage is available."
-                lastDraftPersistenceError = message
-                statusMessage = message
-                activeStatusBannerIsDraftError = true
+                showDraftError(message)
                 return false
             }
 
@@ -3245,17 +2873,246 @@ public final class MarkdownEditorSession {
         return profile.hasUTF8BOM ? "BOM · \(ending)" : ending
     }
 
-    /// Interoperable selection helpers compatible with both duplicate and unified `EditorSelection` types.
     private static func clampSelection(_ selection: EditorSelection, in text: String) -> EditorSelection {
         let safe = UTF16TextUtilities.safeRange(selection.nsRange, in: text as NSString)
         return EditorSelection(location: safe.location, length: safe.length)
     }
 
-    private static func toCoreSelection(_ selection: EditorSelection) -> NeonInkCore.EditorSelection {
-        NeonInkCore.EditorSelection(location: selection.location, length: selection.length)
-    }
+    // MARK: - Draft persistence
 
-    private static func fromCoreSelection(_ selection: NeonInkCore.EditorSelection) -> EditorSelection {
-        EditorSelection(location: selection.location, length: selection.length)
+    /// Serializes writes and tracks retries across reentrant flushes.
+    /// The session validates document ownership after each storage await.
+    @MainActor
+    private final class DraftPersistenceQueue {
+        private(set) var sequence: UInt64 = 0
+        private var enqueued: UInt64 = 0
+        private var persisted: UInt64 = 0
+        private(set) var assignedVersion: UInt64 = 0
+        var persistedVersion: UInt64?
+        private var deadline: ContinuousClock.Instant?
+        private var debounceToken: UInt64 = 0
+        private var debounceTask: Task<Void, Never>?
+        private var pending: [DraftQueueAction] = []
+        private var runCounter: UInt64 = 0
+        private var activeRunID: UInt64?
+        private var task: Task<Void, Never>?
+        private var runHadFailure = false
+        private var failureCount: UInt64 = 0
+
+        var isRunning: Bool { task != nil }
+        var hasWork: Bool { isRunning || !pending.isEmpty }
+        var needsPersistence: Bool { persisted < sequence || persistedVersion == nil }
+        var discardFloor: UInt64 { max(assignedVersion, persistedVersion ?? 0) }
+
+        func resetDocument(assignedVersion: UInt64 = 0) {
+            sequence = 0
+            enqueued = 0
+            persisted = 0
+            self.assignedVersion = assignedVersion
+            persistedVersion = nil
+        }
+
+        func advanceVersion(to version: UInt64) {
+            assignedVersion = max(assignedVersion, version)
+        }
+
+        func reserveVersion() -> UInt64 {
+            if assignedVersion < UInt64.max { assignedVersion += 1 }
+            return assignedVersion
+        }
+
+        func markChanged() {
+            sequence += 1
+        }
+
+        func invalidatePersistence() {
+            persistedVersion = nil
+            markChanged()
+            enqueued = persisted
+        }
+
+        func needsSave(for documentID: DocumentID) -> Bool {
+            enqueued < sequence || (!isRunning && !hasQueuedSave(for: documentID))
+        }
+
+        func markPersisted(_ savedSequence: UInt64) {
+            persisted = max(persisted, savedSequence)
+        }
+
+        func allowRetry(for documentID: DocumentID, sequence failedSequence: UInt64) {
+            if !hasQueuedSave(for: documentID), enqueued == failedSequence {
+                enqueued = persisted
+            }
+        }
+
+        func recordFailure() {
+            runHadFailure = true
+            failureCount &+= 1
+        }
+
+        func markSettled() {
+            sequence += 1
+            enqueued = sequence
+            persisted = sequence
+        }
+
+        func scheduleSave(for session: MarkdownEditorSession) {
+            // Continuous typing must not postpone recovery indefinitely.
+            let deadline = self.deadline ?? ContinuousClock.now.advanced(by: .seconds(3))
+            cancelDebounce()
+            guard !session.isApplyingExternalRename else { return }
+            let scheduledGeneration = session.sessionGeneration
+            let myDebounceToken = debounceToken
+            self.deadline = deadline
+            let wake = min(deadline, ContinuousClock.now.advanced(by: .nanoseconds(Int64(clamping: session.draftDebounceNanoseconds))))
+
+            debounceTask = Task { @MainActor [weak self, weak session] in
+                do {
+                    try await Task.sleep(until: wake, clock: .continuous)
+                } catch {
+                    return
+                }
+                guard let self, let session,
+                      !Task.isCancelled,
+                      !session.isApplyingExternalRename,
+                      self.debounceToken == myDebounceToken,
+                      session.sessionGeneration == scheduledGeneration,
+                      session.pendingRecoverableDraft == nil,
+                      session.shouldEnqueueOutgoingDraft else {
+                    return
+                }
+                self.debounceTask = nil
+                self.deadline = nil
+                session.enqueueCurrentDraftSave()
+            }
+        }
+
+        func cancelDebounce() {
+            deadline = nil
+            debounceToken &+= 1
+            debounceTask?.cancel()
+            debounceTask = nil
+        }
+
+        func enqueue(_ action: DraftQueueAction, for session: MarkdownEditorSession) {
+            switch action {
+            case .save(let incomingDraft, let incomingGeneration, let incomingSequence, let incomingRequiresCheck):
+                enqueued = max(enqueued, incomingSequence)
+                if let lastIndex = pending.indices.last,
+                   case .save(let queuedDraft, _, _, let queuedRequiresCheck) = pending[lastIndex],
+                   queuedDraft.documentID == incomingDraft.documentID {
+                    // Coalesce consecutive queued saves for the same document to bound IO work.
+                    pending[lastIndex] = .save(
+                        draft: incomingDraft,
+                        generation: incomingGeneration,
+                        draftSequence: incomingSequence,
+                        requiresPriorDraftCheck: queuedRequiresCheck || incomingRequiresCheck
+                    )
+                } else {
+                    pending.append(action)
+                }
+
+            case .discard(let targetDocID, let upToVersion, let generation, let incomingRequiresCheck):
+                // Prune queued (not yet started) saves for this document that this discard supersedes.
+                pruneQueuedSaves(for: targetDocID, through: upToVersion)
+                if let lastIndex = pending.indices.last,
+                   case .discard(let queuedDocID, let queuedUpTo, let queuedGeneration, let queuedRequiresCheck) = pending[lastIndex],
+                   queuedDocID == targetDocID {
+                    pending[lastIndex] = .discard(
+                        documentID: targetDocID,
+                        upToVersion: max(upToVersion, queuedUpTo),
+                        generation: max(queuedGeneration, generation),
+                        requiresPriorDraftCheck: queuedRequiresCheck || incomingRequiresCheck
+                    )
+                } else {
+                    pending.append(action)
+                }
+            }
+
+            startIfNeeded(for: session)
+        }
+
+        private func startIfNeeded(for session: MarkdownEditorSession) {
+            guard task == nil, !pending.isEmpty else { return }
+            runCounter &+= 1
+            let myRunID = runCounter
+            activeRunID = myRunID
+            runHadFailure = false
+
+            task = Task { @MainActor [weak self, weak session] in
+                guard let self, let session else { return }
+                defer {
+                    if self.activeRunID == myRunID {
+                        self.activeRunID = nil
+                        self.task = nil
+                    }
+                }
+                while !self.pending.isEmpty {
+                    let action = self.pending.removeFirst()
+                    await session.executeDraftAction(action)
+                }
+            }
+        }
+
+        func drain(for session: MarkdownEditorSession) async -> Bool {
+            if task == nil && !pending.isEmpty {
+                startIfNeeded(for: session)
+            }
+            guard task != nil else {
+                return true
+            }
+
+            let failuresBefore = failureCount
+            var sawFailureInRun = false
+            var lastAwaitedRunID: UInt64?
+
+            while let running = task, let runID = activeRunID {
+                if lastAwaitedRunID == runID {
+                    break
+                }
+                lastAwaitedRunID = runID
+                if runHadFailure {
+                    sawFailureInRun = true
+                }
+                await running.value
+                if runHadFailure {
+                    sawFailureInRun = true
+                }
+            }
+
+            return !sawFailureInRun && failureCount == failuresBefore
+        }
+
+        func hasQueuedSave(for documentID: DocumentID) -> Bool {
+            pending.contains { action in
+                if case .save(let draft, _, _, _) = action {
+                    return draft.documentID == documentID
+                }
+                return false
+            }
+        }
+
+        @discardableResult
+        func pruneQueuedSaves(for documentID: DocumentID, through version: UInt64 = .max) -> Bool {
+            let beforeCount = pending.count
+            pending.removeAll { action in
+                if case .save(let draft, _, _, _) = action {
+                    return draft.documentID == documentID && draft.version <= version
+                }
+                return false
+            }
+            return pending.count != beforeCount
+        }
+
+        func pruneQueuedDraftActions(for documentID: DocumentID) {
+            pending.removeAll { action in
+                switch action {
+                case .save(let draft, _, _, _):
+                    return draft.documentID == documentID
+                case .discard(let targetDocID, _, _, _):
+                    return targetDocID == documentID
+                }
+            }
+        }
     }
 }

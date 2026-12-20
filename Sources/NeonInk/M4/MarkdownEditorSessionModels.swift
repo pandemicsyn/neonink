@@ -1,6 +1,26 @@
 import Darwin
+import Dispatch
 import Foundation
 import NeonInkCore
+
+// MARK: - Shared Formatting Utilities
+
+enum MarkdownEditorFormatting {
+    static func posixMessage(_ code: Int32) -> String {
+        if let cString = Darwin.strerror(code) {
+            return String(cString: cString)
+        }
+        return "POSIX error \(code)"
+    }
+
+    static func mib(_ bytes: Int64, decimals: Int = 2) -> String {
+        String(format: "%.\(decimals)f MiB", Double(bytes) / (1024 * 1024))
+    }
+
+    static func mib(_ bytes: Int, decimals: Int = 2) -> String {
+        mib(Int64(bytes), decimals: decimals)
+    }
+}
 
 // MARK: - Open & Action Outcomes
 
@@ -16,6 +36,7 @@ public enum MarkdownEditorOpenRejection: Error, Equatable, Sendable {
     case invalidUTF8
     case symlinkOrNonRegularFile
     case fileMissing
+    case outgoingDraftNotPersisted(String)
     case readFailed(String)
 
     public var userFacingMessage: String {
@@ -35,8 +56,8 @@ public enum MarkdownEditorOpenRejection: Error, Equatable, Sendable {
         case .documentFallback(let reason):
             return reason.bannerMessage(for: .markdown)
         case .fileTooLarge(let actualBytes, let limitBytes):
-            let actualMB = String(format: "%.2f MiB", Double(actualBytes) / (1024 * 1024))
-            let limitMB = String(format: "%.0f MiB", Double(limitBytes) / (1024 * 1024))
+            let actualMB = MarkdownEditorFormatting.mib(actualBytes)
+            let limitMB = MarkdownEditorFormatting.mib(limitBytes, decimals: 0)
             return "This file exceeds the \(limitMB) Markdown editing limit (\(actualMB))."
         case .invalidUTF8:
             return "This file is not valid UTF-8 text and cannot be edited safely."
@@ -44,6 +65,8 @@ public enum MarkdownEditorOpenRejection: Error, Equatable, Sendable {
             return "Symbolic links and non-regular files cannot be edited directly."
         case .fileMissing:
             return "This file is no longer present on disk."
+        case .outgoingDraftNotPersisted(let message):
+            return message
         case .readFailed(let detail):
             return "Could not read document for editing: \(detail)"
         }
@@ -177,8 +200,24 @@ enum MarkdownEditorDiskSaveResult: Sendable {
 
 /// Dedicated actor isolating all bounded disk reads, `SourceTextCodec` encoding/decoding,
 /// SHA-256 hashing, and `HumanMarkdownSaveService.save` calls strictly off `MainActor`.
+///
+/// Blocking save work (`MCPWriteLock` waits of up to `lockTimeoutSeconds`) is dispatched onto
+/// a dedicated non-cooperative `DispatchQueue` via `withCheckedContinuation`, so reads and saves
+/// safely share a single actor instance without blocking concurrent reads or starving Swift
+/// concurrency's cooperative thread pool.
 actor MarkdownEditorDiskIO {
+    private enum BlockingSaveOutcome: Sendable {
+        case saved(MCPWriteResult)
+        case writeError(MCPWriteError)
+        case otherError(String)
+    }
+
     let stateURL: URL
+    private let blockingSaveQueue = DispatchQueue(
+        label: "com.neonink.editor.blocking-save",
+        qos: .userInitiated,
+        attributes: .concurrent
+    )
 
     init(stateURL: URL) {
         self.stateURL = stateURL.standardizedFileURL
@@ -215,105 +254,6 @@ actor MarkdownEditorDiskIO {
         relativePath: String,
         in library: LibraryRecord,
         maxBytes: Int
-    ) -> Result<DiskDocumentSnapshot, MarkdownEditorOpenRejection> {
-        readRegularMarkdownFile(
-            relativePath: relativePath,
-            in: library,
-            maxBytes: maxBytes,
-            stateURL: stateURL
-        )
-    }
-
-    /// Decodes a persisted draft's `baseRawData` strictly off `MainActor`.
-    func decodeDraftBase(
-        _ rawData: Data
-    ) -> (editorText: String, profile: SourceEncodingProfile)? {
-        SourceTextCodec.decode(rawData)
-    }
-
-    /// Encodes `editedText` with `SourceTextCodec`, reauthorizes live library registration via
-    /// `PersistenceStore`, and commits atomically via `saveAction` (defaulting to `HumanMarkdownSaveService.save`).
-    func encodeAndSave(
-        library: LibraryRecord,
-        relativePath: String,
-        expectedRevision: String,
-        editedText: String,
-        referenceEditorText: String,
-        referenceRawData: Data,
-        referenceProfile: SourceEncodingProfile,
-        stateURL: URL,
-        maxBytes: Int,
-        saveAction: @escaping MarkdownEditorSaveAction
-    ) -> MarkdownEditorDiskSaveResult {
-        let encodedData = SourceTextCodec.encode(
-            editedText: editedText,
-            baseEditorText: referenceEditorText,
-            baseRawData: referenceRawData,
-            profile: referenceProfile
-        )
-
-        if encodedData.count > maxBytes {
-            let actualMB = String(format: "%.2f MiB", Double(encodedData.count) / (1024 * 1024))
-            let limitMB = String(format: "%.0f MiB", Double(maxBytes) / (1024 * 1024))
-            return .failed("Document exceeds the \(limitMB) Markdown save limit (\(actualMB)).")
-        }
-
-        guard let postSaveDecoded = SourceTextCodec.decode(encodedData) else {
-            return .failed("Could not encode document as valid UTF-8.")
-        }
-
-        let standardizedStateURL = stateURL.standardizedFileURL
-        let reauthorize = HumanMarkdownReadService.makeStateReauthorizer(
-            libraryID: library.id,
-            stateURL: standardizedStateURL
-        )
-
-        do {
-            let writeResult = try saveAction(
-                library,
-                relativePath,
-                expectedRevision,
-                encodedData,
-                standardizedStateURL,
-                reauthorize
-            )
-
-            let freshIdentity = HumanMarkdownReadService.verifiedRegularFileIdentity(
-                library: library,
-                path: writeResult.path,
-                reauthorize: reauthorize
-            )
-
-            return .saved(
-                writeResult: writeResult,
-                savedData: encodedData,
-                savedEditorText: postSaveDecoded.editorText,
-                savedProfile: postSaveDecoded.profile,
-                filesystemIdentity: freshIdentity
-            )
-        } catch let error as MCPWriteError {
-            if case .conflict(let writeConflict) = error {
-                let latestDiskRead = readRegularMarkdownFile(
-                    relativePath: relativePath,
-                    in: library,
-                    maxBytes: maxBytes,
-                    stateURL: standardizedStateURL
-                )
-                return .conflict(writeConflict: writeConflict, latestDiskRead: latestDiskRead)
-            }
-            return .failed(Self.userFacingWriteError(error))
-        } catch {
-            return .failed(error.localizedDescription)
-        }
-    }
-
-    // MARK: - Helpers
-
-    private func readRegularMarkdownFile(
-        relativePath: String,
-        in library: LibraryRecord,
-        maxBytes: Int,
-        stateURL: URL
     ) -> Result<DiskDocumentSnapshot, MarkdownEditorOpenRejection> {
         if Task.isCancelled {
             return .failure(.readFailed("Read cancelled."))
@@ -354,6 +294,97 @@ actor MarkdownEditorDiskIO {
         )
     }
 
+    /// Decodes a persisted draft's `baseRawData` strictly off `MainActor`.
+    func decodeDraftBase(
+        _ rawData: Data
+    ) -> (editorText: String, profile: SourceEncodingProfile)? {
+        SourceTextCodec.decode(rawData)
+    }
+
+    /// Encodes `editedText` with `SourceTextCodec`, reauthorizes live library registration via
+    /// `PersistenceStore`, and commits atomically via `saveAction` (defaulting to
+    /// `HumanMarkdownSaveService.save`) on a non-cooperative `DispatchQueue`.
+    func encodeAndSave(
+        library: LibraryRecord,
+        relativePath: String,
+        expectedRevision: String,
+        editedText: String,
+        referenceEditorText: String,
+        referenceRawData: Data,
+        referenceProfile: SourceEncodingProfile,
+        maxBytes: Int,
+        saveAction: @escaping MarkdownEditorSaveAction
+    ) async -> MarkdownEditorDiskSaveResult {
+        let encodedData = SourceTextCodec.encode(
+            editedText: editedText,
+            baseEditorText: referenceEditorText,
+            baseRawData: referenceRawData,
+            profile: referenceProfile
+        )
+
+        if encodedData.count > maxBytes {
+            let actualMB = MarkdownEditorFormatting.mib(encodedData.count)
+            let limitMB = MarkdownEditorFormatting.mib(maxBytes, decimals: 0)
+            return .failed("Document exceeds the \(limitMB) Markdown save limit (\(actualMB)).")
+        }
+
+        guard let postSaveDecoded = SourceTextCodec.decode(encodedData) else {
+            return .failed("Could not encode document as valid UTF-8.")
+        }
+
+        let standardizedStateURL = stateURL
+        let reauthorize = HumanMarkdownReadService.makeStateReauthorizer(
+            libraryID: library.id,
+            stateURL: standardizedStateURL
+        )
+        let saveQueue = blockingSaveQueue
+
+        let blockingOutcome: BlockingSaveOutcome = await withCheckedContinuation { continuation in
+            saveQueue.async {
+                do {
+                    let writeResult = try saveAction(
+                        library,
+                        relativePath,
+                        expectedRevision,
+                        encodedData,
+                        standardizedStateURL,
+                        reauthorize
+                    )
+                    continuation.resume(returning: .saved(writeResult))
+                } catch let error as MCPWriteError {
+                    continuation.resume(returning: .writeError(error))
+                } catch {
+                    continuation.resume(returning: .otherError(error.localizedDescription))
+                }
+            }
+        }
+
+        switch blockingOutcome {
+        case .saved(let writeResult):
+            return .saved(
+                writeResult: writeResult,
+                savedData: encodedData,
+                savedEditorText: postSaveDecoded.editorText,
+                savedProfile: postSaveDecoded.profile,
+                filesystemIdentity: writeResult.filesystemIdentity
+            )
+        case .writeError(let error):
+            if case .conflict(let writeConflict) = error {
+                let latestDiskRead = readRegularMarkdownFile(
+                    relativePath: relativePath,
+                    in: library,
+                    maxBytes: maxBytes
+                )
+                return .conflict(writeConflict: writeConflict, latestDiskRead: latestDiskRead)
+            }
+            return .failed(Self.userFacingWriteError(error))
+        case .otherError(let message):
+            return .failed(message)
+        }
+    }
+
+    // MARK: - Helpers
+
     private static func mapReadError(_ error: MCPWriteError) -> MarkdownEditorOpenRejection {
         switch error {
         case .invalidPath(let reason):
@@ -380,7 +411,7 @@ actor MarkdownEditorDiskIO {
             if operation == "path_confinement" || operation == "canonical_filename" {
                 return .readFailed("Could not verify document path inside the library.")
             }
-            return .readFailed(posixMessage(code))
+            return .readFailed(MarkdownEditorFormatting.posixMessage(code))
         case .conflict, .invalidOperation, .invalidSectionRange, .lockTimeout:
             return .readFailed(error.localizedDescription)
         }
@@ -399,8 +430,8 @@ actor MarkdownEditorDiskIO {
         case .fileNotFound:
             return "Could not save because this file was removed on disk. Your draft was kept safely."
         case .inputTooLarge(let actualBytes, let limitBytes):
-            let actualMB = String(format: "%.2f MiB", Double(actualBytes) / (1024 * 1024))
-            let limitMB = String(format: "%.0f MiB", Double(limitBytes) / (1024 * 1024))
+            let actualMB = MarkdownEditorFormatting.mib(actualBytes)
+            let limitMB = MarkdownEditorFormatting.mib(limitBytes, decimals: 0)
             return "Could not save because the document exceeds the \(limitMB) size limit (\(actualMB))."
         case .lockTimeout:
             return "Timed out waiting for another write to finish. Try saving again."
@@ -409,12 +440,5 @@ actor MarkdownEditorDiskIO {
         case .invalidPath, .unsupportedFileType, .invalidOperation, .invalidFileType, .invalidSectionRange, .ioFailure:
             return error.localizedDescription
         }
-    }
-
-    private static func posixMessage(_ code: Int32) -> String {
-        if let cString = Darwin.strerror(code) {
-            return String(cString: cString)
-        }
-        return "POSIX error \(code)"
     }
 }

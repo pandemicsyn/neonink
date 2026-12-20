@@ -106,8 +106,10 @@ final class EditorViewModelsAndFormattingTests: XCTestCase {
         XCTAssertEqual(boldEdit.resultingSelection, NSRange(location: 3, length: 0))
 
         // Metrics with a mid-emoji collapsed caret report zero selected characters.
-        let metrics = EditorDocumentMetrics.compute(
-            text: "A🚀B",
+        let emojiText = "A🚀B"
+        let emojiIndex = EditorLineIndex(text: emojiText)
+        let metrics = emojiIndex.cursorMetrics(
+            in: emojiText,
             selection: EditorSelection(location: 2, length: 0)
         )
         XCTAssertEqual(metrics.selectedCharacterCount, 0)
@@ -305,6 +307,143 @@ final class EditorViewModelsAndFormattingTests: XCTestCase {
         )
         XCTAssertEqual(emptyEdit.applying(to: "Note: "), "Note: [](url)")
         XCTAssertEqual(emptyEdit.resultingSelection, NSRange(location: 7, length: 0))
+    }
+
+    func testLinkAndInlineWrappersKeepTrailingNewlinesAndOuterWhitespaceOutsideMarkers() throws {
+        // 1. Triple-click on a URL line includes trailing '\n'
+        let urlLineSource = "https://example.com/plan\nNext line"
+        let urlLineSelection = NSRange(location: 0, length: 25) // "https://example.com/plan\n"
+        let urlLineEdit = try XCTUnwrap(
+            EditorMarkdownFormatter.makeEdit(command: .link, in: urlLineSource, selection: urlLineSelection)
+        )
+        XCTAssertEqual(urlLineEdit.replacementRange, NSRange(location: 0, length: 24))
+        XCTAssertEqual(urlLineEdit.applying(to: urlLineSource), "[link](https://example.com/plan)\nNext line")
+        XCTAssertEqual(urlLineEdit.resultingSelection, NSRange(location: 1, length: 4))
+
+        // 2. URL selection with leading/trailing spaces and trailing newline
+        let paddedURLSource = "  https://example.com/plan  \nNext"
+        let paddedURLEdit = try XCTUnwrap(
+            EditorMarkdownFormatter.makeEdit(
+                command: .link,
+                in: paddedURLSource,
+                selection: NSRange(location: 0, length: 29)
+            )
+        )
+        XCTAssertEqual(paddedURLEdit.replacementRange, NSRange(location: 2, length: 24))
+        XCTAssertEqual(paddedURLEdit.applying(to: paddedURLSource), "  [link](https://example.com/plan)  \nNext")
+        XCTAssertEqual(paddedURLEdit.resultingSelection, NSRange(location: 3, length: 4))
+
+        // 3. Non-URL triple-click line and padded text for Link
+        let textLineSource = "Read migration plan\nNext line"
+        let textLineEdit = try XCTUnwrap(
+            EditorMarkdownFormatter.makeEdit(
+                command: .link,
+                in: textLineSource,
+                selection: NSRange(location: 0, length: 20)
+            )
+        )
+        XCTAssertEqual(textLineEdit.replacementRange, NSRange(location: 0, length: 19))
+        XCTAssertEqual(textLineEdit.applying(to: textLineSource), "[Read migration plan](url)\nNext line")
+        XCTAssertEqual(textLineEdit.resultingSelection, NSRange(location: 22, length: 3))
+
+        let paddedTextSource = "Read  migration plan  \nNext"
+        let paddedTextEdit = try XCTUnwrap(
+            EditorMarkdownFormatter.makeEdit(
+                command: .link,
+                in: paddedTextSource,
+                selection: NSRange(location: 4, length: 19)
+            )
+        )
+        XCTAssertEqual(paddedTextEdit.replacementRange, NSRange(location: 6, length: 14))
+        XCTAssertEqual(paddedTextEdit.applying(to: paddedTextSource), "Read  [migration plan](url)  \nNext")
+        XCTAssertEqual(paddedTextEdit.resultingSelection, NSRange(location: 23, length: 3))
+
+        // 4. Triple-click line for Bold, Italic, and Inline Code keeps '\n' outside markers and toggles cleanly
+        let lineSource = "Rollback plan\nNext line"
+        let tripleClickRange = NSRange(location: 0, length: 14)
+
+        let boldEdit = try XCTUnwrap(
+            EditorMarkdownFormatter.makeEdit(command: .bold, in: lineSource, selection: tripleClickRange)
+        )
+        let boldedLine = boldEdit.applying(to: lineSource)
+        XCTAssertEqual(boldEdit.replacementRange, NSRange(location: 0, length: 13))
+        XCTAssertEqual(boldedLine, "**Rollback plan**\nNext line")
+        XCTAssertEqual(boldEdit.resultingSelection, NSRange(location: 2, length: 13))
+
+        let unwrapViaTripleClick = try XCTUnwrap(
+            EditorMarkdownFormatter.makeEdit(command: .bold, in: boldedLine, selection: NSRange(location: 0, length: 18))
+        )
+        XCTAssertEqual(unwrapViaTripleClick.applying(to: boldedLine), lineSource)
+        XCTAssertEqual(unwrapViaTripleClick.resultingSelection, NSRange(location: 0, length: 13))
+
+        let italicEdit = try XCTUnwrap(
+            EditorMarkdownFormatter.makeEdit(command: .italic, in: lineSource, selection: tripleClickRange)
+        )
+        XCTAssertEqual(italicEdit.applying(to: lineSource), "*Rollback plan*\nNext line")
+        XCTAssertEqual(italicEdit.resultingSelection, NSRange(location: 1, length: 13))
+
+        let codeEdit = try XCTUnwrap(
+            EditorMarkdownFormatter.makeEdit(command: .inlineCode, in: lineSource, selection: tripleClickRange)
+        )
+        XCTAssertEqual(codeEdit.applying(to: lineSource), "`Rollback plan`\nNext line")
+        XCTAssertEqual(codeEdit.resultingSelection, NSRange(location: 1, length: 13))
+
+        // 5. Unicode (surrogate pair + combining mark) preserves UTF-16 offsets when trimming outer whitespace
+        let paddedUnicodeSource = "  Hi 🚀 e\u{0301}  \nNext"
+        let paddedUnicodeRange = NSRange(location: 0, length: 13)
+        let unicodeBoldEdit = try XCTUnwrap(
+            EditorMarkdownFormatter.makeEdit(command: .bold, in: paddedUnicodeSource, selection: paddedUnicodeRange)
+        )
+        XCTAssertEqual(unicodeBoldEdit.replacementRange, NSRange(location: 2, length: 8))
+        XCTAssertEqual(unicodeBoldEdit.applying(to: paddedUnicodeSource), "  **Hi 🚀 e\u{0301}**  \nNext")
+        XCTAssertEqual(unicodeBoldEdit.resultingSelection, NSRange(location: 4, length: 8))
+
+        let unicodeLinkEdit = try XCTUnwrap(
+            EditorMarkdownFormatter.makeEdit(command: .link, in: paddedUnicodeSource, selection: paddedUnicodeRange)
+        )
+        XCTAssertEqual(unicodeLinkEdit.replacementRange, NSRange(location: 2, length: 8))
+        XCTAssertEqual(unicodeLinkEdit.applying(to: paddedUnicodeSource), "  [Hi 🚀 e\u{0301}](url)  \nNext")
+        XCTAssertEqual(unicodeLinkEdit.resultingSelection, NSRange(location: 13, length: 3))
+
+        // 6. Whitespace/newline-only selection never wraps newlines inside markers
+        let blankLineSource = "Line 1\n   \nLine 3"
+        let blankLineSelection = NSRange(location: 7, length: 4) // "   \n"
+        let blankBoldEdit = try XCTUnwrap(
+            EditorMarkdownFormatter.makeEdit(command: .bold, in: blankLineSource, selection: blankLineSelection)
+        )
+        let boldedBlank = blankBoldEdit.applying(to: blankLineSource)
+        XCTAssertEqual(blankBoldEdit.replacementRange, NSRange(location: 7, length: 0))
+        XCTAssertEqual(boldedBlank, "Line 1\n****   \nLine 3")
+        XCTAssertEqual(blankBoldEdit.resultingSelection, NSRange(location: 9, length: 0))
+
+        let toggleBlankBoldOff = try XCTUnwrap(
+            EditorMarkdownFormatter.makeEdit(
+                command: .bold,
+                in: boldedBlank,
+                selection: blankBoldEdit.resultingSelection
+            )
+        )
+        XCTAssertEqual(toggleBlankBoldOff.applying(to: boldedBlank), blankLineSource)
+        XCTAssertEqual(toggleBlankBoldOff.resultingSelection, NSRange(location: 7, length: 0))
+
+        let blankLinkEdit = try XCTUnwrap(
+            EditorMarkdownFormatter.makeEdit(command: .link, in: blankLineSource, selection: blankLineSelection)
+        )
+        XCTAssertEqual(blankLinkEdit.replacementRange, NSRange(location: 7, length: 0))
+        XCTAssertEqual(blankLinkEdit.applying(to: blankLineSource), "Line 1\n[](url)   \nLine 3")
+        XCTAssertEqual(blankLinkEdit.resultingSelection, NSRange(location: 8, length: 0))
+
+        // 7. Inline code already containing CommonMark interior spaces still unwraps cleanly
+        let spacedCode = "` foo `"
+        let unwrapSpacedCode = try XCTUnwrap(
+            EditorMarkdownFormatter.makeEdit(
+                command: .inlineCode,
+                in: spacedCode,
+                selection: NSRange(location: 1, length: 5)
+            )
+        )
+        XCTAssertEqual(unwrapSpacedCode.applying(to: spacedCode), " foo ")
+        XCTAssertEqual(unwrapSpacedCode.resultingSelection, NSRange(location: 0, length: 5))
     }
 
     func testHeadingAddsReplacesTogglesOffAndClearsAcrossLines() throws {
@@ -712,30 +851,90 @@ final class EditorViewModelsAndFormattingTests: XCTestCase {
         )
     }
 
-    // MARK: - Document Metrics
+    func testDiskCopyTextReturnsEmptyForRemovalOnlyHunksAndCopiesAddedLinesOnly() throws {
+        // 1. Removal-only hunk WITH surrounding context lines must not copy unchanged context lines.
+        let draftWithExtra = ["L1", "L2", "Removed A", "Removed B", "L3", "L4"].joined(separator: "\n") + "\n"
+        let diskRemoved = ["L1", "L2", "L3", "L4"].joined(separator: "\n") + "\n"
+        let removalDiff = DocumentDiffEngine.diff(
+            prior: draftWithExtra,
+            current: diskRemoved,
+            format: .markdown,
+            limits: DocumentDiffLimits(contextLines: 2)
+        )
+        let removalHunk = try XCTUnwrap(removalDiff.hunks.first)
+        XCTAssertTrue(removalHunk.lines.contains(where: { $0.kind == .context }))
+        XCTAssertTrue(removalHunk.lines.contains(where: { $0.kind == .removed }))
+        XCTAssertFalse(removalHunk.lines.contains(where: { $0.kind == .added }))
+        XCTAssertEqual(EditorConflictMerger.diskCopyText(for: removalHunk), "")
 
-    func testDocumentMetricsComputesLineColumnAndEmojiSelection() {
+        // 2. Removal-only hunk WITHOUT context lines (e.g. disk empty) also returns "".
+        let fullDeleteDiff = DocumentDiffEngine.diff(prior: "Only line\n", current: "", format: .markdown)
+        let fullDeleteHunk = try XCTUnwrap(fullDeleteDiff.hunks.first)
+        XCTAssertEqual(EditorConflictMerger.diskCopyText(for: fullDeleteHunk), "")
+
+        // 3. Pure insertion hunk copies only the added disk lines (excluding context).
+        let insertDiff = DocumentDiffEngine.diff(
+            prior: diskRemoved,
+            current: draftWithExtra,
+            format: .markdown,
+            limits: DocumentDiffLimits(contextLines: 2)
+        )
+        let insertHunk = try XCTUnwrap(insertDiff.hunks.first)
+        XCTAssertEqual(EditorConflictMerger.diskCopyText(for: insertHunk), "Removed A\nRemoved B")
+
+        // 4. Replacement hunk copies only the added disk lines (excluding context and removed lines).
+        let replacedDisk = ["L1", "L2", "Disk Replacement 1", "Disk Replacement 2", "L3", "L4"].joined(separator: "\n") + "\n"
+        let replaceDiff = DocumentDiffEngine.diff(
+            prior: draftWithExtra,
+            current: replacedDisk,
+            format: .markdown,
+            limits: DocumentDiffLimits(contextLines: 2)
+        )
+        let replaceHunk = try XCTUnwrap(replaceDiff.hunks.first)
+        XCTAssertEqual(EditorConflictMerger.diskCopyText(for: replaceHunk), "Disk Replacement 1\nDisk Replacement 2")
+    }
+
+    // MARK: - Line & Cursor Metrics
+
+    func testLineIndexComputesLineColumnAndEmojiSelection() {
         let text = "Line 1\nHi 🚀 there\nLine 3"
+        let index = EditorLineIndex(text: text)
         // Caret after "Hi 🚀 " -> UTF-16 offset: "Line 1\n"(7) + "Hi "(3) + "🚀"(2) + " "(1) = 13
-        let metrics = EditorDocumentMetrics.compute(
-            text: text,
+        let metrics = index.cursorMetrics(
+            in: text,
             selection: EditorSelection(location: 13, length: 5) // "there"
         )
         XCTAssertEqual(metrics.line, 2)
         XCTAssertEqual(metrics.column, 6) // H(1) i(2) ' '(3) 🚀(4) ' '(5) -> col 6
-        XCTAssertEqual(metrics.lineCount, 3)
+        XCTAssertEqual(index.lineCount, 3)
         XCTAssertEqual(metrics.selectedCharacterCount, 5)
     }
 
-    func testLineIndexCacheReusesIndexAcrossCursorMovesOnLargeUnicodeDocument() {
+    func testLineIndexCacheReusesIndexAndSelectionMetricsAcrossRepeatedEvaluations() {
         let prefixLines = (1...2000).map { "Line \($0): plain markdown content." }
         let unicodeLine = "Hi e\u{0301} 👨‍👩‍👧‍👦 🇺🇸 end"
         let prefixText = prefixLines.joined(separator: "\n") + "\n"
         let text = prefixText + unicodeLine + "\nFinal line"
         let unicodeLineStart = (prefixText as NSString).length
         let finalLineStart = unicodeLineStart + (unicodeLine as NSString).length + 1
+        let fullSelection = EditorSelection(location: 0, length: (text as NSString).length)
 
-        let cache = EditorLineIndexCache()
+        #if DEBUG
+            var indexRebuildCount = 0
+            var metricsComputeCount = 0
+            let cache = EditorLineIndexCache(
+                indexBuilder: { source in
+                    indexRebuildCount += 1
+                    return EditorLineIndex(text: source)
+                },
+                metricsBuilder: { index, source, selection in
+                    metricsComputeCount += 1
+                    return index.cursorMetrics(in: source, selection: selection)
+                }
+            )
+        #else
+            let cache = EditorLineIndexCache()
+        #endif
 
         // Start of document
         let atStart = cache.cursorMetrics(for: text, selection: EditorSelection(location: 0, length: 0))
@@ -755,14 +954,12 @@ final class EditorViewModelsAndFormattingTests: XCTestCase {
         )
         XCTAssertEqual(unicodeSelection, EditorCursorMetrics(line: 2001, column: 4, selectedCharacterCount: 5))
 
-        // Selection at "end" after multi-unit graphemes.
+        // Selection at "end" after multi-unit graphemes matches uncached EditorLineIndex directly.
         let endWordSelection = EditorSelection(location: unicodeLineStart + 23, length: 3)
         let endWord = cache.cursorMetrics(for: text, selection: endWordSelection)
-        let fullMetrics = EditorDocumentMetrics.compute(text: text, selection: endWordSelection)
+        let uncachedEndWord = EditorLineIndex(text: text).cursorMetrics(in: text, selection: endWordSelection)
         XCTAssertEqual(endWord, EditorCursorMetrics(line: 2001, column: 10, selectedCharacterCount: 3))
-        XCTAssertEqual(endWord.line, fullMetrics.line)
-        XCTAssertEqual(endWord.column, fullMetrics.column)
-        XCTAssertEqual(endWord.selectedCharacterCount, fullMetrics.selectedCharacterCount)
+        XCTAssertEqual(endWord, uncachedEndWord)
 
         // Final line caret.
         let atFinalLine = cache.cursorMetrics(
@@ -771,16 +968,54 @@ final class EditorViewModelsAndFormattingTests: XCTestCase {
         )
         XCTAssertEqual(atFinalLine, EditorCursorMetrics(line: 2002, column: 1, selectedCharacterCount: 0))
 
-        // All cursor moves reused the same index without rescanning.
-        XCTAssertEqual(cache.rebuildCount, 1)
+        // Cmd+A full-document selection computes once, then repeated status-bar evaluations hit the cache.
+        let selectAllFirst = cache.cursorMetrics(for: text, selection: fullSelection)
+        let selectAllSecond = cache.cursorMetrics(for: text, selection: fullSelection)
+        let selectAllThird = cache.cursorMetrics(for: text, selection: fullSelection)
+        XCTAssertEqual(selectAllFirst, EditorCursorMetrics(line: 1, column: 1, selectedCharacterCount: text.count))
+        XCTAssertEqual(selectAllSecond, selectAllFirst)
+        XCTAssertEqual(selectAllThird, selectAllFirst)
 
-        // Replacing NFD with canonically equivalent NFC shifts UTF-16 offsets and rebuilds the index.
+        // Distinct buffer with identical UTF-8 bytes also reuses both cached index and cached metrics.
+        let copiedText = String(decoding: Array(text.utf8), as: UTF8.self)
+        let selectAllCopied = cache.cursorMetrics(for: copiedText, selection: fullSelection)
+        XCTAssertEqual(selectAllCopied, selectAllFirst)
+
+        #if DEBUG
+            XCTAssertEqual(indexRebuildCount, 1)
+            XCTAssertEqual(metricsComputeCount, 6)
+        #endif
+
+        // Replacing NFD with canonically equivalent NFC invalidates both line index and cached selection metrics,
+        // even when queried with the exact same EditorSelection value.
         let nfcText = prefixText + "Hi \u{00E9} 👨‍👩‍👧‍👦 🇺🇸 end\nFinal line"
+        let nfcSameSelection = cache.cursorMetrics(for: nfcText, selection: fullSelection)
+        XCTAssertEqual(nfcSameSelection, EditorCursorMetrics(line: 1, column: 1, selectedCharacterCount: nfcText.count))
+
         let nfcEndWord = cache.cursorMetrics(
             for: nfcText,
             selection: EditorSelection(location: unicodeLineStart + 22, length: 3)
         )
         XCTAssertEqual(nfcEndWord, EditorCursorMetrics(line: 2001, column: 10, selectedCharacterCount: 3))
-        XCTAssertEqual(cache.rebuildCount, 2)
+
+        // Direct lineIndex(for:) update with new text invalidates previously cached cursor metrics
+        // even when queried with the exact same selection.
+        let sharedSelection = EditorSelection(location: 2, length: 2)
+        let firstShortText = "Alpha\nBeta"
+        let firstShortMetrics = cache.cursorMetrics(for: firstShortText, selection: sharedSelection)
+        XCTAssertEqual(firstShortMetrics, EditorCursorMetrics(line: 1, column: 3, selectedCharacterCount: 2))
+
+        let secondShortText = "A\nBeta"
+        let secondShortIndex = cache.lineIndex(for: secondShortText)
+        XCTAssertEqual(secondShortIndex.lineCount, 2)
+        let secondShortMetrics = cache.cursorMetrics(for: secondShortText, selection: sharedSelection)
+        XCTAssertEqual(secondShortMetrics, EditorCursorMetrics(line: 2, column: 1, selectedCharacterCount: 2))
+        let secondShortMetricsRepeated = cache.cursorMetrics(for: secondShortText, selection: sharedSelection)
+        XCTAssertEqual(secondShortMetricsRepeated, secondShortMetrics)
+
+        #if DEBUG
+            XCTAssertEqual(indexRebuildCount, 4)
+            XCTAssertEqual(metricsComputeCount, 10)
+        #endif
     }
 }

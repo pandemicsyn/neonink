@@ -646,4 +646,53 @@ final class EditorDraftCleanupTests: XCTestCase {
             XCTAssertTrue(pathExistsIgnoringSymlinkTarget(store.draftFileURL(for: targetDoc)))
         }
     }
+
+    // MARK: - 8. Cleanup Recovers Pending Cycle Journals & Syncs Directory
+
+    func testPruneLibrariesRecoversPendingCycleJournalForRetainedLibraryBeforeCleanup() async throws {
+        let workspace = try makeTempWorkspace(prefix: "DraftCleanupCycleRecovery")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let stateURL = workspace.appendingPathComponent("AppSupport/state.json", isDirectory: false)
+        let preCrashStore = EditorDraftStore(stateURL: stateURL)
+
+        let libRetained = UUID()
+        let libOrphan = UUID()
+        let baseRaw = Data("# Doc\n\nBody\n".utf8)
+
+        let retainedA = DocumentID(libraryID: libRetained, relativePath: "a.md")
+        let retainedB = DocumentID(libraryID: libRetained, relativePath: "b.md")
+        let orphanDoc = DocumentID(libraryID: libOrphan, relativePath: "orphan.md")
+
+        _ = try await preCrashStore.save(
+            EditorDraft(documentID: retainedA, baseRawData: baseRaw, editedText: "Retained A", version: 1)
+        )
+        _ = try await preCrashStore.save(
+            EditorDraft(documentID: retainedB, baseRawData: baseRaw, editedText: "Retained B", version: 2)
+        )
+        _ = try await preCrashStore.save(
+            EditorDraft(documentID: orphanDoc, baseRawData: baseRaw, editedText: "Orphan", version: 1)
+        )
+
+        await preCrashStore.setCycleCrashAfterRenamesForTesting(1)
+        do {
+            _ = try await preCrashStore.applyRenames([retainedA: retainedB, retainedB: retainedA])
+            XCTFail("Expected simulated crash")
+        } catch is EditorDraftStoreError {
+            // Expected.
+        }
+
+        // Cold startup prune removes the orphan library AND recovers both retained cycle drafts cleanly.
+        let coldStore = EditorDraftStore(stateURL: stateURL)
+        let pruned = try await coldStore.pruneLibraries(keeping: [libRetained])
+        XCTAssertEqual(pruned, 1)
+        let metrics = await coldStore.storageMetrics
+        XCTAssertGreaterThan(metrics.directoryFsyncs, 0)
+
+        let recoveredA = await coldStore.loadDraft(for: retainedA)
+        let recoveredB = await coldStore.loadDraft(for: retainedB)
+        XCTAssertEqual(recoveredA?.editedText, "Retained B")
+        XCTAssertEqual(recoveredB?.editedText, "Retained A")
+        XCTAssertFalse(pathExistsIgnoringSymlinkTarget(coldStore.draftFileURL(for: orphanDoc)))
+    }
 }

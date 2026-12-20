@@ -437,6 +437,263 @@ public final class MarkdownSourceTextView: NSTextView {
     }
 }
 
+// MARK: - Hoisted Editor Undo & Text View Controller
+
+/// Owns the persistent `UndoManager` and TextKit 2 `MarkdownSourceTextView` across
+/// `EditorPane` mode transitions (normal editing ↔ conflict merge ↔ conflict diff)
+/// so undo/redo history survives view swaps and Diff-mode hunk merges remain genuinely undoable.
+/// Undo history is cleared only when `documentID` or `undoResetRevision` changes.
+@MainActor
+public final class EditorUndoController {
+    /// Per-editor `UndoManager` isolated from unrelated controls in the window.
+    public let undoManager = UndoManager()
+
+    /// Persistent TextKit 2 source text view reused across normal and conflict bridges.
+    public private(set) var textView: MarkdownSourceTextView?
+
+    var lastDocumentID: String?
+    var lastUndoResetRevision: Int = -1
+    var lastStyleSignature: EditorTextViewBridge.StyleSignature?
+
+    /// Exact LF-normalized contiguous UTF-8 text last synchronized between `textView` and SwiftUI.
+    var lastSynchronizedText: String?
+    /// Monotonic count of character-editing passes observed on `textView.textStorage`.
+    var textStorageMutationGeneration: UInt64 = 0
+    /// `textStorageMutationGeneration` at the time `lastSynchronizedText` was recorded.
+    var lastSynchronizedMutationGeneration: UInt64 = 0
+
+    weak var activeCoordinator: EditorTextViewBridge.Coordinator?
+    var onDetachedUndoRedo: ((_ text: String, _ selection: EditorSelection) -> Void)?
+
+    private var undoObservers: [NSObjectProtocol] = []
+    private var storageObserver: NSObjectProtocol?
+    private weak var observedTextStorage: NSTextStorage?
+
+    public init() {
+        installUndoObservers()
+    }
+
+    isolated deinit {
+        for observer in undoObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        if let storageObserver {
+            NotificationCenter.default.removeObserver(storageObserver)
+        }
+    }
+
+    private func installUndoObservers() {
+        // TextKit 2 `NSTextView` mutates `NSTextStorage` during `UndoManager.undo()` and
+        // `redo()` without invoking `didChangeText()` or `NSTextViewDelegate.textDidChange(_:)`.
+        // Observing the hoisted `UndoManager` synchronously keeps SwiftUI bindings aligned
+        // both when mounted in a bridge and when detached (e.g. Side-by-Side Diff mode).
+        let center = NotificationCenter.default
+        for name in [Notification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange] {
+            let observer = center.addObserver(
+                forName: name,
+                object: undoManager,
+                queue: nil
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.handleUndoOrRedoNotification()
+                }
+            }
+            undoObservers.append(observer)
+        }
+    }
+
+    private func handleUndoOrRedoNotification() {
+        if let coordinator = activeCoordinator {
+            coordinator.syncTextAndSelectionToParentIfNeeded()
+            return
+        }
+        guard let textView,
+              !textView.hasMarkedText() else {
+            return
+        }
+        var updatedText = textView.string
+        updatedText.makeContiguousUTF8()
+        let updatedSelection = EditorSelection(textView.selectedRange())
+        recordSynchronizedText(updatedText)
+        onDetachedUndoRedo?(updatedText, updatedSelection)
+    }
+
+    func observeTextStorage(of view: MarkdownSourceTextView) {
+        let storage = view.textStorage
+        guard observedTextStorage !== storage else { return }
+
+        if let storageObserver {
+            NotificationCenter.default.removeObserver(storageObserver)
+            self.storageObserver = nil
+        }
+        observedTextStorage = storage
+        guard let storage else { return }
+
+        storageObserver = NotificationCenter.default.addObserver(
+            forName: NSTextStorage.didProcessEditingNotification,
+            object: storage,
+            queue: nil
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self,
+                      let observed = self.observedTextStorage,
+                      observed.editedMask.contains(.editedCharacters) else {
+                    return
+                }
+                self.textStorageMutationGeneration &+= 1
+            }
+        }
+    }
+
+    func ensureTextView(
+        accessibilityLabel: String,
+        themeSnapshot: ResolvedThemeSnapshot
+    ) -> MarkdownSourceTextView {
+        if let existing = textView {
+            existing.fallbackUndoManager = undoManager
+            if existing.accessibilityLabel() != accessibilityLabel {
+                existing.setAccessibilityLabel(accessibilityLabel)
+            }
+            observeTextStorage(of: existing)
+            return existing
+        }
+
+        let created = MarkdownSourceTextView.makeTextKit2Editor(accessibilityLabel: accessibilityLabel)
+        created.fallbackUndoManager = undoManager
+        created.applyThemeSnapshot(themeSnapshot, restyleStorage: false)
+        textView = created
+        observeTextStorage(of: created)
+        return created
+    }
+
+    func attach(
+        coordinator: EditorTextViewBridge.Coordinator,
+        to scrollView: NSScrollView,
+        accessibilityLabel: String,
+        isEditable: Bool,
+        themeSnapshot: ResolvedThemeSnapshot
+    ) -> MarkdownSourceTextView {
+        let view = ensureTextView(accessibilityLabel: accessibilityLabel, themeSnapshot: themeSnapshot)
+        view.delegate = coordinator
+        view.fallbackUndoManager = undoManager
+        view.isEditable = isEditable
+
+        if view.enclosingScrollView !== scrollView {
+            if let oldScroll = view.enclosingScrollView, oldScroll.documentView === view {
+                oldScroll.documentView = nil
+            }
+            scrollView.documentView = view
+            if scrollView.contentSize.width > 0 {
+                view.frame.size.width = scrollView.contentSize.width
+            }
+        }
+
+        activeCoordinator = coordinator
+        return view
+    }
+
+    func detach(coordinator: EditorTextViewBridge.Coordinator, from scrollView: NSScrollView) {
+        guard activeCoordinator === coordinator else { return }
+        // Detach from scroll view before clearing delegate so `textView.window` becomes nil
+        // and `textView.undoManager` falls back directly to `undoManager` rather than `NSWindow`.
+        if let view = textView, scrollView.documentView === view {
+            scrollView.documentView = nil
+        }
+        textView?.delegate = nil
+        textView?.onSaveShortcut = nil
+        textView?.onReturnToReaderShortcut = nil
+        activeCoordinator = nil
+    }
+
+    func recordSynchronizedText(_ text: String) {
+        lastSynchronizedText = text
+        lastSynchronizedMutationGeneration = textStorageMutationGeneration
+    }
+
+    func isEchoText(
+        _ incomingText: String,
+        documentID: String,
+        undoResetRevision: Int
+    ) -> Bool {
+        guard observedTextStorage != nil,
+              lastDocumentID == documentID,
+              lastUndoResetRevision == undoResetRevision,
+              lastSynchronizedMutationGeneration == textStorageMutationGeneration,
+              let lastText = lastSynchronizedText else {
+            return false
+        }
+        return EditorTextComparison.isFastSameString(lastText, incomingText)
+    }
+
+    /// Merge only into the document that produced the diff. Never replace a newer
+    /// draft, reset history, or interrupt composition to force a merge through.
+    func mergeDiskChange(
+        currentText: String,
+        to merged: String,
+        selection: EditorSelection,
+        documentID: String,
+        undoResetRevision: Int
+    ) -> Bool {
+        guard lastDocumentID == documentID,
+              lastUndoResetRevision == undoResetRevision,
+              let view = textView, view.isEditable, !view.hasMarkedText(),
+              undoManager.isUndoRegistrationEnabled, !undoManager.isUndoing, !undoManager.isRedoing,
+              EditorTextComparison.isExactUTF8Equal(view.string, EditorSourceNormalizer.normalizeToLF(currentText))
+        else { return false }
+
+        let coordinator = activeCoordinator
+        let previousFlag = coordinator?.isApplyingProgrammaticUpdate ?? false
+        coordinator?.isApplyingProgrammaticUpdate = true
+        defer { coordinator?.isApplyingProgrammaticUpdate = previousFlag }
+
+        guard view.applyExternalTextChangeUndoably(
+            to: merged, selection: selection, actionName: "Merge Disk Change"
+        ) else { return false }
+        recordSynchronizedText(merged)
+        return true
+    }
+
+    /// Resets the undo stack and backing text view if `documentID` or `undoResetRevision` changed,
+    /// including while detached in Side-by-Side Diff mode.
+    func resetIfNeeded(
+        documentID: String,
+        undoResetRevision: Int,
+        text: String,
+        selection: EditorSelection
+    ) {
+        guard lastDocumentID != documentID || lastUndoResetRevision != undoResetRevision else {
+            return
+        }
+        lastDocumentID = documentID
+        lastUndoResetRevision = undoResetRevision
+
+        guard let view = textView else {
+            undoManager.removeAllActions()
+            lastSynchronizedText = nil
+            return
+        }
+
+        let coordinator = activeCoordinator
+        let previousCoordinatorFlag = coordinator?.isApplyingProgrammaticUpdate ?? false
+        coordinator?.isApplyingProgrammaticUpdate = true
+        defer {
+            coordinator?.isApplyingProgrammaticUpdate = previousCoordinatorFlag
+        }
+
+        if view.hasMarkedText() {
+            view.unmarkText()
+        }
+        var normalized = EditorSourceNormalizer.normalizeToLF(text)
+        normalized.makeContiguousUTF8()
+        view.replaceDocumentTextWithoutUndo(
+            normalized,
+            selection: selection,
+            clearUndoStack: true
+        )
+        recordSynchronizedText(normalized)
+    }
+}
+
 // MARK: - SwiftUI Bridge (Editable TextKit 2 Source Editor)
 
 /// SwiftUI `NSViewRepresentable` bridging `MarkdownSourceTextView(usingTextLayoutManager: true)`.
@@ -450,6 +707,8 @@ public struct EditorTextViewBridge: NSViewRepresentable {
     public let centerColumnWidth: Bool
     public let accessibilityLabel: String
     public let pendingCommand: EditorCommandRequest?
+    public let undoController: EditorUndoController?
+    public let onCommandHandled: ((Int) -> Void)?
     public let onSaveShortcut: () -> Void
     public let onReturnToReaderShortcut: () -> Void
 
@@ -463,6 +722,8 @@ public struct EditorTextViewBridge: NSViewRepresentable {
         centerColumnWidth: Bool = true,
         accessibilityLabel: String = "Markdown source editor",
         pendingCommand: EditorCommandRequest? = nil,
+        undoController: EditorUndoController? = nil,
+        onCommandHandled: ((Int) -> Void)? = nil,
         onSaveShortcut: @escaping () -> Void = {},
         onReturnToReaderShortcut: @escaping () -> Void = {}
     ) {
@@ -475,6 +736,8 @@ public struct EditorTextViewBridge: NSViewRepresentable {
         self.centerColumnWidth = centerColumnWidth
         self.accessibilityLabel = accessibilityLabel
         self.pendingCommand = pendingCommand
+        self.undoController = undoController
+        self.onCommandHandled = onCommandHandled
         self.onSaveShortcut = onSaveShortcut
         self.onReturnToReaderShortcut = onReturnToReaderShortcut
     }
@@ -492,13 +755,15 @@ public struct EditorTextViewBridge: NSViewRepresentable {
         scrollView.drawsBackground = true
         scrollView.backgroundColor = themeSnapshot.colors.readerBackground.nsColor
 
-        let textView = MarkdownSourceTextView.makeTextKit2Editor(accessibilityLabel: accessibilityLabel)
-        textView.delegate = context.coordinator
-        textView.fallbackUndoManager = context.coordinator.editorUndoManager
-        textView.isEditable = isEditable
-        textView.applyThemeSnapshot(themeSnapshot, restyleStorage: false)
-
         let coordinator = context.coordinator
+        let textView = coordinator.undoController.attach(
+            coordinator: coordinator,
+            to: scrollView,
+            accessibilityLabel: accessibilityLabel,
+            isEditable: isEditable,
+            themeSnapshot: themeSnapshot
+        )
+
         textView.onSaveShortcut = { [weak coordinator] in
             coordinator?.syncTextAndSelectionToParentIfNeeded()
             coordinator?.parent.onSaveShortcut()
@@ -507,8 +772,6 @@ public struct EditorTextViewBridge: NSViewRepresentable {
             coordinator?.syncTextAndSelectionToParentIfNeeded()
             coordinator?.parent.onReturnToReaderShortcut()
         }
-
-        scrollView.documentView = textView
 
         coordinator.scrollView = scrollView
         coordinator.textView = textView
@@ -530,7 +793,7 @@ public struct EditorTextViewBridge: NSViewRepresentable {
         let coordinator = context.coordinator
         coordinator.parent = self
 
-        guard let textView = coordinator.textView else {
+        guard coordinator.undoController.activeCoordinator === coordinator, let textView = coordinator.textView else {
             return
         }
 
@@ -548,8 +811,8 @@ public struct EditorTextViewBridge: NSViewRepresentable {
             fontSize: themeSnapshot.typography.fontSize,
             lineSpacingMultiple: themeSnapshot.typography.lineSpacingMultiple
         )
-        if coordinator.lastStyleSignature != styleSignature {
-            coordinator.lastStyleSignature = styleSignature
+        if coordinator.undoController.lastStyleSignature != styleSignature {
+            coordinator.undoController.lastStyleSignature = styleSignature
             textView.applyThemeSnapshot(themeSnapshot, restyleStorage: true)
         }
 
@@ -560,19 +823,11 @@ public struct EditorTextViewBridge: NSViewRepresentable {
             documentID: documentID,
             undoResetRevision: undoResetRevision
         )
+        coordinator.handlePendingCommandIfNeeded(pendingCommand)
+    }
 
-        if let request = pendingCommand, request.id != coordinator.lastHandledCommandID {
-            coordinator.lastHandledCommandID = request.id
-            DispatchQueue.main.async { [weak coordinator] in
-                MainActor.assumeIsolated {
-                    guard let coordinator, let textView = coordinator.textView else { return }
-                    if let window = textView.window, window.firstResponder !== textView {
-                        window.makeFirstResponder(textView)
-                    }
-                    _ = textView.applyMarkdownCommand(request.command)
-                }
-            }
-        }
+    public static func dismantleNSView(_ scrollView: NSScrollView, coordinator: Coordinator) {
+        coordinator.dismantle(from: scrollView)
     }
 
     struct StyleSignature: Equatable {
@@ -587,52 +842,41 @@ public struct EditorTextViewBridge: NSViewRepresentable {
         public weak var scrollView: NSScrollView?
         public weak var textView: MarkdownSourceTextView?
 
-        /// Per-editor `UndoManager` isolated from unrelated controls in the window.
-        public let editorUndoManager = UndoManager()
+        let undoController: EditorUndoController
 
-        var lastDocumentID: String?
-        var lastUndoResetRevision: Int = -1
-        var lastStyleSignature: StyleSignature?
-        var lastHandledCommandID: Int = -1
+        /// Per-editor `UndoManager` isolated from unrelated controls in the window.
+        public var editorUndoManager: UndoManager {
+            undoController.undoManager
+        }
+
+        var lastHandledCommandID: Int
         var isApplyingProgrammaticUpdate = false
+        var isDismantled = false
 
         private var frameObserver: NSObjectProtocol?
-        private var undoObservers: [NSObjectProtocol] = []
 
         public init(_ parent: EditorTextViewBridge) {
             self.parent = parent
+            self.undoController = parent.undoController ?? EditorUndoController()
+            // Seed from any pre-existing command token so newly mounted bridges never replay
+            // a toolbar command that already targeted an earlier bridge instance.
+            self.lastHandledCommandID = parent.pendingCommand?.id ?? -1
             super.init()
-            installUndoObservers()
         }
 
         isolated deinit {
             if let frameObserver {
                 NotificationCenter.default.removeObserver(frameObserver)
             }
-            for observer in undoObservers {
-                NotificationCenter.default.removeObserver(observer)
-            }
         }
 
-        private func installUndoObservers() {
-            // TextKit 2 `NSTextView` mutates `NSTextStorage` during `UndoManager.undo()` and
-            // `redo()` without invoking `didChangeText()` or `NSTextViewDelegate.textDidChange(_:)`.
-            // Observing the editor's `UndoManager` synchronously keeps the SwiftUI bindings aligned
-            // with the visible text (including exact NFC/NFD UTF-8 bytes) without duplicating writes
-            // when AppKit also delivers `textDidChange(_:)`.
-            let center = NotificationCenter.default
-            for name in [Notification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange] {
-                let observer = center.addObserver(
-                    forName: name,
-                    object: editorUndoManager,
-                    queue: nil
-                ) { [weak self] _ in
-                    MainActor.assumeIsolated {
-                        self?.syncTextAndSelectionToParentIfNeeded()
-                    }
-                }
-                undoObservers.append(observer)
+        func dismantle(from scrollView: NSScrollView) {
+            isDismantled = true
+            if let frameObserver {
+                NotificationCenter.default.removeObserver(frameObserver)
+                self.frameObserver = nil
             }
+            undoController.detach(coordinator: self, from: scrollView)
         }
 
         func installObservers() {
@@ -657,17 +901,48 @@ public struct EditorTextViewBridge: NSViewRepresentable {
             themeSnapshot: ResolvedThemeSnapshot
         ) {
             guard let textView else { return }
-            isApplyingProgrammaticUpdate = true
-            defer { isApplyingProgrammaticUpdate = false }
 
-            lastDocumentID = documentID
-            lastUndoResetRevision = undoResetRevision
-            lastStyleSignature = StyleSignature(
+            let styleSignature = StyleSignature(
                 colors: themeSnapshot.colors,
                 fontSize: themeSnapshot.typography.fontSize,
                 lineSpacingMultiple: themeSnapshot.typography.lineSpacingMultiple
             )
-            textView.replaceDocumentTextWithoutUndo(text, selection: selection, clearUndoStack: true)
+
+            let requiresFullReset = undoController.lastDocumentID != documentID
+                || undoController.lastUndoResetRevision != undoResetRevision
+
+            if requiresFullReset {
+                isApplyingProgrammaticUpdate = true
+                defer { isApplyingProgrammaticUpdate = false }
+
+                undoController.lastDocumentID = documentID
+                undoController.lastUndoResetRevision = undoResetRevision
+                undoController.lastStyleSignature = styleSignature
+
+                var normalized = EditorSourceNormalizer.normalizeToLF(text)
+                normalized.makeContiguousUTF8()
+                textView.replaceDocumentTextWithoutUndo(
+                    normalized,
+                    selection: selection,
+                    clearUndoStack: true
+                )
+                undoController.recordSynchronizedText(normalized)
+                return
+            }
+
+            // Re-mounting the same document with the same undo revision (e.g. Normal ↔ Conflict
+            // or Merge ↔ Diff): keep the existing text storage and undo stack intact.
+            if undoController.lastStyleSignature != styleSignature {
+                undoController.lastStyleSignature = styleSignature
+                textView.applyThemeSnapshot(themeSnapshot, restyleStorage: true)
+            }
+
+            syncExternalStateIfNeeded(
+                incomingText: text,
+                incomingSelection: selection,
+                documentID: documentID,
+                undoResetRevision: undoResetRevision
+            )
         }
 
         func syncExternalStateIfNeeded(
@@ -678,22 +953,48 @@ public struct EditorTextViewBridge: NSViewRepresentable {
         ) {
             guard let textView else { return }
 
-            let isDocumentSwitch = lastDocumentID != documentID
-            let isExplicitUndoReset = lastUndoResetRevision != undoResetRevision
+            let isDocumentSwitch = undoController.lastDocumentID != documentID
+            let isExplicitUndoReset = undoController.lastUndoResetRevision != undoResetRevision
 
             // Never clobber an active IME composition unless switching documents or resetting explicitly.
             if textView.hasMarkedText() && !isDocumentSwitch && !isExplicitUndoReset {
                 return
             }
 
-            let normalizedIncoming = EditorSourceNormalizer.normalizeToLF(incomingText)
+            // O(1) echo fast path: skip normalization, `textView.string` bridging copy, and full-doc
+            // UTF-8 byte comparison when `incomingText` is the exact value we already synchronized.
+            if !isDocumentSwitch && !isExplicitUndoReset
+                && undoController.isEchoText(
+                    incomingText,
+                    documentID: documentID,
+                    undoResetRevision: undoResetRevision
+                ) {
+                let currentRange = textView.selectedRange()
+                if currentRange == incomingSelection.nsRange {
+                    return
+                }
+                if let lastText = undoController.lastSynchronizedText {
+                    let safeSelection = incomingSelection.clamped(to: lastText).nsRange
+                    if currentRange != safeSelection {
+                        isApplyingProgrammaticUpdate = true
+                        defer { isApplyingProgrammaticUpdate = false }
+
+                        textView.setSelectedRange(safeSelection)
+                        textView.scrollRangeToVisible(safeSelection)
+                    }
+                    return
+                }
+            }
+
+            var normalizedIncoming = EditorSourceNormalizer.normalizeToLF(incomingText)
+            normalizedIncoming.makeContiguousUTF8()
 
             if isDocumentSwitch || isExplicitUndoReset {
                 isApplyingProgrammaticUpdate = true
                 defer { isApplyingProgrammaticUpdate = false }
 
-                lastDocumentID = documentID
-                lastUndoResetRevision = undoResetRevision
+                undoController.lastDocumentID = documentID
+                undoController.lastUndoResetRevision = undoResetRevision
                 if textView.hasMarkedText() {
                     textView.unmarkText()
                 }
@@ -702,28 +1003,63 @@ public struct EditorTextViewBridge: NSViewRepresentable {
                     selection: incomingSelection,
                     clearUndoStack: true
                 )
+                undoController.recordSynchronizedText(normalizedIncoming)
                 return
             }
 
-            if !SourceTextCodec.utf8BytesEqual(textView.string, normalizedIncoming) {
+            let currentText = textView.string
+            if !SourceTextCodec.utf8BytesEqual(currentText, normalizedIncoming) {
                 isApplyingProgrammaticUpdate = true
                 defer { isApplyingProgrammaticUpdate = false }
 
-                _ = textView.applyExternalTextChangeUndoably(
+                guard textView.applyExternalTextChangeUndoably(
                     to: normalizedIncoming,
                     selection: incomingSelection,
                     actionName: "Update Draft"
-                )
+                ) else { return }
+                undoController.recordSynchronizedText(normalizedIncoming)
                 return
             }
 
-            let safeSelection = incomingSelection.clamped(to: textView.string).nsRange
-            if textView.selectedRange() != safeSelection {
-                isApplyingProgrammaticUpdate = true
-                defer { isApplyingProgrammaticUpdate = false }
+            undoController.recordSynchronizedText(normalizedIncoming)
 
-                textView.setSelectedRange(safeSelection)
-                textView.scrollRangeToVisible(safeSelection)
+            let currentRange = textView.selectedRange()
+            if currentRange != incomingSelection.nsRange {
+                let safeSelection = incomingSelection.clamped(to: normalizedIncoming).nsRange
+                if currentRange != safeSelection {
+                    isApplyingProgrammaticUpdate = true
+                    defer { isApplyingProgrammaticUpdate = false }
+
+                    textView.setSelectedRange(safeSelection)
+                    textView.scrollRangeToVisible(safeSelection)
+                }
+            }
+        }
+
+        func handlePendingCommandIfNeeded(_ request: EditorCommandRequest?) {
+            guard let request, request.id != lastHandledCommandID else {
+                return
+            }
+            lastHandledCommandID = request.id
+            let requestID = request.id
+            let command = request.command
+            let documentID = parent.documentID
+            let revision = parent.undoResetRevision
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self,
+                          !self.isDismantled,
+                          self.parent.documentID == documentID, self.parent.undoResetRevision == revision,
+                          self.undoController.activeCoordinator === self,
+                          let textView = self.textView else {
+                        return
+                    }
+                    if let window = textView.window, window.firstResponder !== textView {
+                        window.makeFirstResponder(textView)
+                    }
+                    _ = textView.applyMarkdownCommand(command)
+                    self.parent.onCommandHandled?(requestID)
+                }
             }
         }
 
@@ -792,10 +1128,25 @@ public struct EditorTextViewBridge: NSViewRepresentable {
                   !textView.hasMarkedText() else {
                 return
             }
-            let updatedText = textView.string
+
             let updatedSelection = EditorSelection(textView.selectedRange())
 
-            if !SourceTextCodec.utf8BytesEqual(parent.text, updatedText) {
+            // Skip copying `textView.string` when no character edit occurred since the last sync
+            // and the parent binding already holds that exact string buffer.
+            if undoController.lastSynchronizedMutationGeneration == undoController.textStorageMutationGeneration,
+               let lastText = undoController.lastSynchronizedText,
+               EditorTextComparison.isFastSameString(parent.text, lastText) {
+                if parent.selection != updatedSelection {
+                    parent.selection = updatedSelection
+                }
+                return
+            }
+
+            var updatedText = textView.string
+            updatedText.makeContiguousUTF8()
+            undoController.recordSynchronizedText(updatedText)
+
+            if !EditorTextComparison.isExactUTF8Equal(parent.text, updatedText) {
                 parent.text = updatedText
             }
             if parent.selection != updatedSelection {
@@ -870,6 +1221,7 @@ struct EditorReadOnlySourceView: NSViewRepresentable {
         weak var scrollView: NSScrollView?
         weak var textView: MarkdownSourceTextView?
         var lastStyleSignature: EditorTextViewBridge.StyleSignature?
+        var lastRawText: String?
         var lastText: String?
 
         func syncIfNeeded(
@@ -889,16 +1241,25 @@ struct EditorReadOnlySourceView: NSViewRepresentable {
                 fontSize: themeSnapshot.typography.fontSize,
                 lineSpacingMultiple: themeSnapshot.typography.lineSpacingMultiple
             )
-            let normalized = EditorSourceNormalizer.normalizeToLF(text)
-
             let styleChanged = lastStyleSignature != styleSignature
-            let textChanged = lastText.map { !SourceTextCodec.utf8BytesEqual($0, normalized) } ?? true
+
+            if let lastRawText, EditorTextComparison.isFastSameString(lastRawText, text) {
+                if styleChanged {
+                    lastStyleSignature = styleSignature
+                    textView.applyThemeSnapshot(themeSnapshot, restyleStorage: true)
+                }
+                return
+            }
+
+            let normalized = EditorSourceNormalizer.normalizeToLF(text)
+            let textChanged = lastText.map { !EditorTextComparison.isExactUTF8Equal($0, normalized) } ?? true
 
             if styleChanged {
                 lastStyleSignature = styleSignature
                 textView.applyThemeSnapshot(themeSnapshot, restyleStorage: !textChanged)
             }
 
+            lastRawText = text
             if textChanged {
                 lastText = normalized
                 let savedSelection = textView.selectedRange()

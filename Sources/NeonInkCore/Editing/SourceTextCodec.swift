@@ -45,21 +45,102 @@ public struct SourceEncodingProfile: Codable, Equatable, Hashable, Sendable {
     public init(
         hasUTF8BOM: Bool = false,
         preferredLineEnding: SourceLineEnding = .lf,
-        hasMixedLineEndings: Bool = false,
         hasTrailingNewline: Bool = false,
         trailingLineEnding: SourceLineEnding? = nil,
         lfCount: Int = 0,
         crlfCount: Int = 0,
         crCount: Int = 0
     ) {
+        let safeLF = max(0, lfCount)
+        let safeCRLF = max(0, crlfCount)
+        let safeCR = max(0, crCount)
+        let distinctStyles = (safeLF > 0 ? 1 : 0) + (safeCRLF > 0 ? 1 : 0) + (safeCR > 0 ? 1 : 0)
         self.hasUTF8BOM = hasUTF8BOM
         self.preferredLineEnding = preferredLineEnding
-        self.hasMixedLineEndings = hasMixedLineEndings
+        self.hasMixedLineEndings = distinctStyles > 1
         self.hasTrailingNewline = hasTrailingNewline || trailingLineEnding != nil
         self.trailingLineEnding = trailingLineEnding ?? (hasTrailingNewline ? preferredLineEnding : nil)
-        self.lfCount = max(0, lfCount)
-        self.crlfCount = max(0, crlfCount)
-        self.crCount = max(0, crCount)
+        self.lfCount = safeLF
+        self.crlfCount = safeCRLF
+        self.crCount = safeCR
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case hasUTF8BOM
+        case preferredLineEnding
+        case hasMixedLineEndings
+        case hasTrailingNewline
+        case trailingLineEnding
+        case lfCount
+        case crlfCount
+        case crCount
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedHasUTF8BOM = try container.decode(Bool.self, forKey: .hasUTF8BOM)
+        let decodedPreferred = try container.decode(SourceLineEnding.self, forKey: .preferredLineEnding)
+        let decodedHasMixed = try container.decodeIfPresent(Bool.self, forKey: .hasMixedLineEndings)
+        let decodedHasTrailing = try container.decodeIfPresent(Bool.self, forKey: .hasTrailingNewline)
+        let decodedTrailing = try container.decodeIfPresent(SourceLineEnding.self, forKey: .trailingLineEnding)
+        let decodedLF = try container.decodeIfPresent(Int.self, forKey: .lfCount)
+        let decodedCRLF = try container.decodeIfPresent(Int.self, forKey: .crlfCount)
+        let decodedCR = try container.decodeIfPresent(Int.self, forKey: .crCount)
+
+        if let decodedLF, decodedLF < 0 {
+            throw DecodingError.dataCorrupted(
+                DecodingError.Context(
+                    codingPath: container.codingPath,
+                    debugDescription: "SourceEncodingProfile lfCount must be non-negative."
+                )
+            )
+        }
+        if let decodedCRLF, decodedCRLF < 0 {
+            throw DecodingError.dataCorrupted(
+                DecodingError.Context(
+                    codingPath: container.codingPath,
+                    debugDescription: "SourceEncodingProfile crlfCount must be non-negative."
+                )
+            )
+        }
+        if let decodedCR, decodedCR < 0 {
+            throw DecodingError.dataCorrupted(
+                DecodingError.Context(
+                    codingPath: container.codingPath,
+                    debugDescription: "SourceEncodingProfile crCount must be non-negative."
+                )
+            )
+        }
+
+        let hasAnyCountField = decodedLF != nil || decodedCRLF != nil || decodedCR != nil
+        let safeLF = decodedLF ?? 0
+        let safeCRLF = decodedCRLF ?? 0
+        let safeCR = decodedCR ?? 0
+        let distinctStyles = (safeLF > 0 ? 1 : 0) + (safeCRLF > 0 ? 1 : 0) + (safeCR > 0 ? 1 : 0)
+
+        self.hasUTF8BOM = decodedHasUTF8BOM
+        self.preferredLineEnding = decodedPreferred
+        self.hasMixedLineEndings = hasAnyCountField ? (distinctStyles > 1) : (decodedHasMixed ?? false)
+        let resolvedHasTrailing = (decodedHasTrailing ?? false) || decodedTrailing != nil
+        self.hasTrailingNewline = resolvedHasTrailing
+        self.trailingLineEnding = decodedTrailing ?? (resolvedHasTrailing ? decodedPreferred : nil)
+        self.lfCount = safeLF
+        self.crlfCount = safeCRLF
+        self.crCount = safeCR
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(hasUTF8BOM, forKey: .hasUTF8BOM)
+        try container.encode(preferredLineEnding, forKey: .preferredLineEnding)
+        try container.encode(hasMixedLineEndings, forKey: .hasMixedLineEndings)
+        try container.encode(hasTrailingNewline, forKey: .hasTrailingNewline)
+        try container.encodeIfPresent(trailingLineEnding, forKey: .trailingLineEnding)
+        if lfCount > 0 || crlfCount > 0 || crCount > 0 {
+            try container.encode(lfCount, forKey: .lfCount)
+            try container.encode(crlfCount, forKey: .crlfCount)
+            try container.encode(crCount, forKey: .crCount)
+        }
     }
 }
 
@@ -98,7 +179,6 @@ public enum SourceTextCodec {
             let profile = SourceEncodingProfile(
                 hasUTF8BOM: hasBOM,
                 preferredLineEnding: .lf,
-                hasMixedLineEndings: false,
                 hasTrailingNewline: false,
                 trailingLineEnding: nil,
                 lfCount: 0,
@@ -155,13 +235,11 @@ public enum SourceTextCodec {
             return nil
         }
 
-        let distinctStyles = (lfCount > 0 ? 1 : 0) + (crlfCount > 0 ? 1 : 0) + (crCount > 0 ? 1 : 0)
         let preferred = dominantLineEnding(lfCount: lfCount, crlfCount: crlfCount, crCount: crCount)
 
         let profile = SourceEncodingProfile(
             hasUTF8BOM: hasBOM,
             preferredLineEnding: preferred,
-            hasMixedLineEndings: distinctStyles > 1,
             hasTrailingNewline: trailingEnding != nil,
             trailingLineEnding: trailingEnding,
             lfCount: lfCount,
@@ -283,7 +361,7 @@ public enum SourceTextCodec {
 
     /// Exact UTF-8 byte comparison between two strings (does NOT perform Unicode canonical equivalence).
     public static func utf8BytesEqual(_ lhs: String, _ rhs: String) -> Bool {
-        lhs.utf8.elementsEqual(rhs.utf8)
+        lhs.utf8.count == rhs.utf8.count && lhs.utf8.elementsEqual(rhs.utf8)
     }
 
     // MARK: - Internal Helpers

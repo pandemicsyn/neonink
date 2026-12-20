@@ -122,25 +122,21 @@ public struct EditorDraft: Codable, Equatable, Sendable {
         SourceTextCodec.decode(baseRawData)
     }
 
-    /// Re-encodes `editedText` back to raw bytes using `baseRawData` and `encodingProfile`.
-    public func encodedBytes() -> Data? {
-        guard let decoded = SourceTextCodec.decode(baseRawData) else {
-            return nil
-        }
-        return SourceTextCodec.encode(
+    /// Re-encodes `editedText` back to raw bytes using a previously decoded `baseEditorText`,
+    /// `baseRawData`, and `encodingProfile`, avoiding redundant UTF-8 decoding of `baseRawData`.
+    public func encodedBytes(baseEditorText: String) -> Data {
+        SourceTextCodec.encode(
             editedText: editedText,
-            baseEditorText: decoded.editorText,
+            baseEditorText: baseEditorText,
             baseRawData: baseRawData,
             profile: encodingProfile
         )
     }
 
-    /// Returns `true` when `editedText` differs from the decoded base text at the exact UTF-8 byte level.
-    public var hasUnsavedTextChanges: Bool {
-        guard let decoded = SourceTextCodec.decode(baseRawData) else {
-            return true
-        }
-        return !SourceTextCodec.utf8BytesEqual(editedText, decoded.editorText)
+    /// Returns `true` when `editedText` differs from a previously decoded `baseEditorText`
+    /// at the exact UTF-8 byte level, avoiding redundant UTF-8 decoding of `baseRawData`.
+    public func hasUnsavedTextChanges(againstBaseEditorText baseEditorText: String) -> Bool {
+        !SourceTextCodec.utf8BytesEqual(editedText, baseEditorText)
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -190,11 +186,22 @@ public struct EditorDraft: Codable, Equatable, Sendable {
         }
     }
 
+    struct Metadata: Encodable {
+        let draft: EditorDraft
+        func encode(to encoder: Encoder) throws {
+            try draft.encode(to: encoder, includeBase: false)
+        }
+    }
+
     public func encode(to encoder: Encoder) throws {
+        try encode(to: encoder, includeBase: true)
+    }
+
+    private func encode(to encoder: Encoder, includeBase: Bool) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(schemaVersion, forKey: .schemaVersion)
         try container.encode(documentID, forKey: .documentID)
-        try container.encode(baseRawData, forKey: .baseRawData)
+        if includeBase { try container.encode(baseRawData, forKey: .baseRawData) }
         try container.encode(baseRevision, forKey: .baseRevision)
         try container.encode(encodingProfile, forKey: .encodingProfile)
         try container.encode(editedText, forKey: .editedText)

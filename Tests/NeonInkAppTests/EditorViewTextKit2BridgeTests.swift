@@ -408,10 +408,10 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
             themeSnapshot: lightTheme
         )
         let coordinator = bridge.makeCoordinator()
-        let textView = MarkdownSourceTextView.makeTextKit2Editor()
-        textView.delegate = coordinator
-        textView.fallbackUndoManager = coordinator.editorUndoManager
-        textView.applyThemeSnapshot(lightTheme, restyleStorage: false)
+        let textView = coordinator.undoController.attach(
+            coordinator: coordinator, to: NSScrollView(), accessibilityLabel: "Editor",
+            isEditable: true, themeSnapshot: lightTheme
+        )
         coordinator.textView = textView
 
         coordinator.syncInitialContent(
@@ -482,10 +482,10 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
             themeSnapshot: lightTheme
         )
         let coordinator = bridge.makeCoordinator()
-        let textView = MarkdownSourceTextView.makeTextKit2Editor()
-        textView.delegate = coordinator
-        textView.fallbackUndoManager = coordinator.editorUndoManager
-        textView.applyThemeSnapshot(lightTheme, restyleStorage: false)
+        let textView = coordinator.undoController.attach(
+            coordinator: coordinator, to: NSScrollView(), accessibilityLabel: "Editor",
+            isEditable: true, themeSnapshot: lightTheme
+        )
         coordinator.textView = textView
 
         coordinator.syncInitialContent(
@@ -630,10 +630,10 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
             onSaveShortcut: { savedSnapshot = text }
         )
         let coordinator = bridge.makeCoordinator()
-        let textView = MarkdownSourceTextView.makeTextKit2Editor()
-        textView.delegate = coordinator
-        textView.fallbackUndoManager = coordinator.editorUndoManager
-        textView.applyThemeSnapshot(lightTheme, restyleStorage: false)
+        let textView = coordinator.undoController.attach(
+            coordinator: coordinator, to: NSScrollView(), accessibilityLabel: "Editor",
+            isEditable: true, themeSnapshot: lightTheme
+        )
         textView.onSaveShortcut = { [weak coordinator] in
             coordinator?.syncTextAndSelectionToParentIfNeeded()
             coordinator?.parent.onSaveShortcut()

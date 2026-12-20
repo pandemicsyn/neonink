@@ -303,4 +303,56 @@ final class SourceTextCodecTests: XCTestCase {
         )
         XCTAssertEqual(rewrittenEncoded, Data(rewrittenLines.joined(separator: "\r\n").appending("\r\n").utf8))
     }
+
+    func testSourceEncodingProfileNormalizesMixedFlagAndDecodesMinimalAndFullV1Payloads() throws {
+        // Explicit init cannot produce inconsistent hasMixedLineEndings with zero or single-style counts.
+        let zeroCountProfile = SourceEncodingProfile(
+            hasUTF8BOM: true,
+            preferredLineEnding: .lf,
+            lfCount: 0,
+            crlfCount: 0,
+            crCount: 0
+        )
+        XCTAssertFalse(zeroCountProfile.hasMixedLineEndings)
+
+        let singleStyleProfile = SourceEncodingProfile(
+            hasUTF8BOM: false,
+            preferredLineEnding: .crlf,
+            lfCount: 0,
+            crlfCount: 4,
+            crCount: 0
+        )
+        XCTAssertFalse(singleStyleProfile.hasMixedLineEndings)
+
+        let derivedMixedProfile = SourceEncodingProfile(
+            hasUTF8BOM: false,
+            preferredLineEnding: .crlf,
+            lfCount: 2,
+            crlfCount: 3,
+            crCount: 0
+        )
+        XCTAssertTrue(derivedMixedProfile.hasMixedLineEndings)
+
+        // Full v1 JSON round-trip preserves all fields.
+        let encoded = try JSONEncoder().encode(derivedMixedProfile)
+        let decodedFull = try JSONDecoder().decode(SourceEncodingProfile.self, from: encoded)
+        XCTAssertEqual(decodedFull, derivedMixedProfile)
+
+        // Minimal JSON omitting optional diagnostic count/trailing fields still decodes cleanly.
+        let minimalJSON = Data(#"{"hasUTF8BOM":true,"preferredLineEnding":"crlf","hasMixedLineEndings":true}"#.utf8)
+        let decodedMinimal = try JSONDecoder().decode(SourceEncodingProfile.self, from: minimalJSON)
+        XCTAssertTrue(decodedMinimal.hasUTF8BOM)
+        XCTAssertEqual(decodedMinimal.preferredLineEnding, .crlf)
+        XCTAssertTrue(decodedMinimal.hasMixedLineEndings)
+        XCTAssertEqual(try JSONDecoder().decode(SourceEncodingProfile.self, from: JSONEncoder().encode(decodedMinimal)), decodedMinimal)
+        XCTAssertFalse(decodedMinimal.hasTrailingNewline)
+        XCTAssertNil(decodedMinimal.trailingLineEnding)
+        XCTAssertEqual(decodedMinimal.lfCount, 0)
+        XCTAssertEqual(decodedMinimal.crlfCount, 0)
+        XCTAssertEqual(decodedMinimal.crCount, 0)
+
+        // Negative line-ending counts are rejected fail-closed on decode.
+        let negativeCountJSON = Data(#"{"hasUTF8BOM":false,"preferredLineEnding":"lf","lfCount":-1}"#.utf8)
+        XCTAssertThrowsError(try JSONDecoder().decode(SourceEncodingProfile.self, from: negativeCountJSON))
+    }
 }

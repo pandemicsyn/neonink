@@ -1,280 +1,93 @@
 import AppKit
 import Foundation
 import NeonInkCore
+import Observation
 import SwiftUI
 
-// MARK: - Conflict Display Mode
+// MARK: - Coalesced, Cancellable Conflict Diff Scheduler
 
-/// Presentation layout for `EditorConflictView`.
-public enum EditorConflictDisplayMode: String, CaseIterable, Identifiable, Sendable {
-    case sideBySideMerge
-    case sideBySideDiff
+/// Coordinates nonblocking conflict diff computation with typing debounce, real cancellation
+/// propagation into the background worker, and exact UTF-8 stale guards while preserving
+/// the last snapshot on screen so editors and header pills never jitter during edits.
+@MainActor
+@Observable
+final class EditorConflictDiffScheduler {
+    private(set) var snapshot: EditorConflictDiffSnapshot?
+    private var snapshotInput: ConflictDiffTrigger?
+    @ObservationIgnored private var activeTask: Task<Void, Never>?
+    @ObservationIgnored private var immediateNextDiffRequested = false
+    private let debounceDuration: Duration
 
-    public var id: String { rawValue }
+    init(debounceDuration: Duration = .milliseconds(220)) {
+        self.debounceDuration = debounceDuration
+    }
 
-    public var title: String {
-        switch self {
-        case .sideBySideMerge:
-            return "Side-by-Side Merge"
-        case .sideBySideDiff:
-            return "Side-by-Side Diff"
+    isolated deinit {
+        activeTask?.cancel()
+    }
+
+    func requestImmediateNextDiff() {
+        immediateNextDiffRequested = true
+    }
+
+    func cancelActive() {
+        activeTask?.cancel()
+        activeTask = nil
+    }
+
+    func isSnapshotFresh(draftText: String, diskText: String) -> Bool {
+        guard let snapshotInput else { return false }
+        return EditorTextComparison.isExactUTF8Equal(snapshotInput.draftText, draftText)
+            && isDiskFresh(diskText: diskText)
+    }
+
+    func isDiskFresh(diskText: String) -> Bool {
+        guard let snapshotInput else { return false }
+        return EditorTextComparison.isExactUTF8Equal(snapshotInput.diskText, diskText)
+    }
+
+    @discardableResult
+    func schedule(documentID: String, draftText: String, diskText: String) -> Task<Void, Never> {
+        cancelActive()
+        let input = ConflictDiffTrigger(documentID: documentID, draftText: draftText, diskText: diskText)
+        if snapshotInput?.documentID != documentID {
+            snapshot = nil
+            snapshotInput = nil
         }
-    }
+        let delay = !immediateNextDiffRequested && isDiskFresh(diskText: diskText) ? debounceDuration : .zero
+        immediateNextDiffRequested = false
+        // Reverting to the displayed text cancels pending work without launching a diff.
+        guard snapshotInput != input else { return Task {} }
 
-    var compactTitle: String {
-        switch self {
-        case .sideBySideMerge:
-            return "Merge"
-        case .sideBySideDiff:
-            return "Diff"
+        let task = Task.detached(priority: .userInitiated) { [weak self] in
+            if delay > .zero {
+                do {
+                    try await Task.sleep(for: delay)
+                } catch {
+                    return
+                }
+            }
+            guard !Task.isCancelled else { return }
+            let pair = EditorConflictDiffPair(draftText: draftText, diskText: diskText)
+            guard !Task.isCancelled else { return }
+            guard let result = try? DocumentDiffEngine.diff(
+                prior: pair.draftText,
+                current: pair.diskText,
+                checkCancellation: Task.checkCancellation
+            ) else { return }
+            guard !Task.isCancelled else { return }
+            let computed = EditorConflictDiffSnapshot(inputPair: pair, result: result)
+            await self?.publish(computed, for: input)
         }
-    }
-}
-
-// MARK: - Adaptive Conflict Layout
-
-enum EditorConflictLayoutTier: Equatable, Sendable {
-    /// Ultra-compact split width (< 420pt, e.g. 360pt).
-    case narrow
-    /// Compact split width (420pt..<640pt, e.g. 460pt).
-    case compact
-    /// Medium split width (640pt..<840pt, e.g. 690pt).
-    case medium
-    /// Wide layout (>= 840pt, e.g. 960pt+).
-    case regular
-}
-
-struct EditorConflictLayout: Equatable, Sendable {
-    static let narrowThreshold: CGFloat = 420
-    static let compactThreshold: CGFloat = 640
-    static let regularThreshold: CGFloat = 840
-
-    let tier: EditorConflictLayoutTier
-    let containerWidth: CGFloat
-
-    init(containerWidth: CGFloat) {
-        self.containerWidth = containerWidth
-        if containerWidth <= 0 || containerWidth >= Self.regularThreshold {
-            self.tier = .regular
-        } else if containerWidth >= Self.compactThreshold {
-            self.tier = .medium
-        } else if containerWidth >= Self.narrowThreshold {
-            self.tier = .compact
-        } else {
-            self.tier = .narrow
-        }
+        activeTask = task
+        return task
     }
 
-    // MARK: - Header
-
-    var usesTwoRowHeader: Bool {
-        tier == .narrow || tier == .compact
-    }
-
-    var usesCompactModePickerLabels: Bool {
-        tier != .regular
-    }
-
-    var headerHorizontalPadding: CGFloat {
-        switch tier {
-        case .narrow: return 10
-        case .compact: return 12
-        case .medium, .regular: return 14
-        }
-    }
-
-    var headerVerticalPadding: CGFloat {
-        usesTwoRowHeader ? 8 : 10
-    }
-
-    // MARK: - Pane Headers
-
-    var paneHeaderHorizontalPadding: CGFloat {
-        switch tier {
-        case .narrow: return 8
-        case .compact, .medium: return 10
-        case .regular: return 12
-        }
-    }
-
-    var paneHeaderVerticalPadding: CGFloat {
-        usesTwoRowHeader ? 6 : 7
-    }
-
-    var paneHeaderMinHeight: CGFloat {
-        usesTwoRowHeader ? 32 : 34
-    }
-
-    var showsPaneRoleBadges: Bool {
-        tier == .medium || tier == .regular
-    }
-
-    var showsPaneLineMetrics: Bool {
-        tier != .narrow
-    }
-
-    var usesCompactCursorMetric: Bool {
-        tier == .compact
-    }
-
-    var usesIconOnlyPaneCopyButtons: Bool {
-        tier == .narrow || tier == .compact
-    }
-
-    var draftCopyButtonTitle: String {
-        switch tier {
-        case .narrow, .compact: return ""
-        case .medium: return "Copy"
-        case .regular: return "Copy Draft"
-        }
-    }
-
-    var diskCopyButtonTitle: String {
-        switch tier {
-        case .narrow, .compact: return ""
-        case .medium: return "Copy"
-        case .regular: return "Copy On Disk"
-        }
-    }
-
-    // MARK: - Changed Sections Strip
-
-    var showsHunkStripGuidance: Bool {
-        tier == .medium || tier == .regular
-    }
-
-    var hunkStripGuidanceText: String {
-        switch tier {
-        case .medium:
-            return "Copy or merge disk changes into your draft."
-        default:
-            return "Copy or merge individual disk changes into your draft, or edit directly on the left."
-        }
-    }
-
-    var usesTwoRowHunkChip: Bool {
-        tier == .narrow || tier == .compact
-    }
-
-    var usesIconOnlyHunkCopyButton: Bool {
-        tier == .narrow
-    }
-
-    var hunkMergeButtonTitle: String {
-        tier == .narrow ? "Merge" : "Merge into Draft"
-    }
-
-    var hunkStripHorizontalPadding: CGFloat {
-        tier == .narrow ? 10 : 12
-    }
-
-    func compactHunkChipWidth(hunkCount: Int) -> CGFloat? {
-        guard usesTwoRowHunkChip, containerWidth > 0 else { return nil }
-        let horizontalInset = hunkStripHorizontalPadding * 2
-        if hunkCount <= 1 {
-            return max(220, containerWidth - horizontalInset)
-        }
-        let maxMultiWidth: CGFloat = tier == .narrow ? 300 : 340
-        return min(maxMultiWidth, max(220, containerWidth - horizontalInset - 18))
-    }
-
-    // MARK: - Diff Workspace
-
-    var diffWorkspacePadding: CGFloat {
-        switch tier {
-        case .narrow: return 10
-        case .compact: return 12
-        case .medium: return 14
-        case .regular: return 16
-        }
-    }
-
-    var usesTwoRowDiffCardHeader: Bool {
-        tier == .narrow || tier == .compact
-    }
-
-    var diffCardCopyButtonTitle: String {
-        switch tier {
-        case .narrow: return ""
-        case .compact, .medium: return "Copy"
-        case .regular: return "Copy On Disk"
-        }
-    }
-
-    var diffCardMergeButtonTitle: String {
-        tier == .narrow ? "Merge" : "Merge into Draft"
-    }
-
-    var diffLineNumberWidth: CGFloat {
-        switch tier {
-        case .narrow: return 24
-        case .compact: return 28
-        case .medium: return 32
-        case .regular: return 34
-        }
-    }
-
-    var diffLineNumberHorizontalPadding: CGFloat {
-        switch tier {
-        case .narrow: return 3
-        case .compact: return 4
-        case .medium: return 5
-        case .regular: return 6
-        }
-    }
-
-    var diffColumnHeaderHorizontalPadding: CGFloat {
-        switch tier {
-        case .narrow: return 6
-        case .compact: return 8
-        case .medium, .regular: return 10
-        }
-    }
-
-    var stacksIncompleteDiffBanner: Bool {
-        tier == .narrow || tier == .compact
-    }
-
-    var incompleteDiffBannerLineLimit: Int {
-        stacksIncompleteDiffBanner ? 4 : 3
-    }
-
-    // MARK: - Resolution Footer
-
-    var usesTwoRowFooter: Bool {
-        tier != .regular
-    }
-
-    var reviewConfirmationLineLimit: Int {
-        tier == .narrow ? 3 : 2
-    }
-
-    var footerHorizontalPadding: CGFloat {
-        switch tier {
-        case .narrow: return 10
-        case .compact: return 12
-        case .medium, .regular: return 14
-        }
-    }
-
-    var footerVerticalPadding: CGFloat {
-        switch tier {
-        case .narrow: return 8
-        case .compact: return 9
-        case .medium, .regular: return 10
-        }
-    }
-
-    var footerFontSize: CGFloat {
-        tier == .narrow ? 11.5 : 12
-    }
-
-    var useDiskButtonTitle: String {
-        tier == .narrow ? "Use Disk…" : "Use Disk Version…"
-    }
-
-    var saveReviewedButtonTitle: String {
-        tier == .narrow ? "Save Reviewed" : "Save Reviewed Draft"
+    private func publish(_ computed: EditorConflictDiffSnapshot, for input: ConflictDiffTrigger) {
+        // Cancellation and publication are serialized on the main actor.
+        guard !Task.isCancelled else { return }
+        snapshotInput = input
+        snapshot = computed
     }
 }
 
@@ -297,6 +110,8 @@ public struct EditorConflictView: View {
     public let onReturnToReaderShortcut: () -> Void
     public let onSaveAfterReview: (() -> Void)?
     public let onUseDiskVersion: (() -> Void)?
+    @State private var undoController: EditorUndoController
+    private let onCommandHandled: ((Int) -> Void)?
 
     @State private var displayMode: EditorConflictDisplayMode = .sideBySideMerge
     @State private var hasConfirmedReview = false
@@ -304,8 +119,7 @@ public struct EditorConflictView: View {
     @State private var isHunkStripExpanded = true
     @State private var copiedFeedbackLabel: String?
     @State private var copiedFeedbackToken = 0
-    @State private var diffSnapshot: EditorConflictDiffSnapshot?
-    @State private var diffGeneration = 0
+    @State private var diffScheduler = EditorConflictDiffScheduler()
     @State private var draftLineIndexCache = EditorLineIndexCache()
     @State private var diskLineIndexCache = EditorLineIndexCache()
     @State private var availableWidth: CGFloat = EditorConflictLayout.regularThreshold
@@ -320,6 +134,8 @@ public struct EditorConflictView: View {
         conflict: EditorConflictState,
         themeSnapshot: ResolvedThemeSnapshot,
         pendingCommand: EditorCommandRequest? = nil,
+        undoController: EditorUndoController? = nil,
+        onCommandHandled: ((Int) -> Void)? = nil,
         onReturnToReaderShortcut: @escaping () -> Void = {},
         onSaveAfterReview: (() -> Void)? = nil,
         onUseDiskVersion: (() -> Void)? = nil
@@ -333,6 +149,8 @@ public struct EditorConflictView: View {
         self.conflict = conflict
         self.themeSnapshot = themeSnapshot
         self.pendingCommand = pendingCommand
+        self._undoController = State(initialValue: undoController ?? EditorUndoController())
+        self.onCommandHandled = onCommandHandled
         self.onReturnToReaderShortcut = onReturnToReaderShortcut
         self.onSaveAfterReview = onSaveAfterReview
         self.onUseDiskVersion = onUseDiskVersion
@@ -345,20 +163,12 @@ public struct EditorConflictView: View {
         themeSnapshot.colors
     }
 
-    private var isDarkSurface: Bool {
-        themeSnapshot.theme.appearance == .dark || colors.readerBackground.relativeLuminance < 0.35
-    }
-
     private var diffPalette: ConflictDiffPalette {
-        ConflictDiffPalette(isDark: isDarkSurface)
+        ConflictDiffPalette(isDark: themeSnapshot.isDarkSurface)
     }
 
     private var codeFontSize: CGFloat {
         max(11, min(18, CGFloat(themeSnapshot.typography.fontSize) * 0.86))
-    }
-
-    private var currentDiffPair: EditorConflictDiffPair {
-        EditorConflictDiffPair(draftText: draftText, diskText: conflict.diskText)
     }
 
     private var canSaveReviewedDraft: Bool {
@@ -366,12 +176,25 @@ public struct EditorConflictView: View {
     }
 
     public var body: some View {
-        let pair = currentDiffPair
-        let activeDiff = diffSnapshot.flatMap { $0.matches(pair) ? $0 : nil }
+        let diffTrigger = ConflictDiffTrigger(
+            documentID: documentID,
+            draftText: draftText,
+            diskText: conflict.diskText
+        )
+        let displayedDiff = diffScheduler.snapshot
+        let isDiffFresh = diffScheduler.isSnapshotFresh(
+            draftText: draftText,
+            diskText: conflict.diskText
+        )
+        let isDiskFresh = diffScheduler.isDiskFresh(diskText: conflict.diskText)
         let layout = EditorConflictLayout(containerWidth: availableWidth)
 
         VStack(spacing: 0) {
-            conflictHeaderBar(activeDiff: activeDiff, layout: layout)
+            conflictHeaderBar(
+                displayedDiff: displayedDiff,
+                isDiffFresh: isDiffFresh,
+                layout: layout
+            )
 
             Rectangle()
                 .fill(colors.border.swiftUIColor)
@@ -380,9 +203,39 @@ public struct EditorConflictView: View {
             Group {
                 switch displayMode {
                 case .sideBySideMerge:
-                    sideBySideMergeWorkspace(activeDiff: activeDiff, layout: layout)
+                    sideBySideMergeWorkspace(
+                        displayedDiff: displayedDiff,
+                        isDiffFresh: isDiffFresh,
+                        isDiskFresh: isDiskFresh,
+                        layout: layout
+                    )
                 case .sideBySideDiff:
-                    sideBySideDiffWorkspace(activeDiff: activeDiff, layout: layout)
+                    VStack(spacing: 0) {
+                        if isEditable {
+                            HStack {
+                                Spacer()
+                                Button("Undo", systemImage: "arrow.uturn.backward") {
+                                    undoController.undoManager.undo()
+                                }
+                                .keyboardShortcut("z", modifiers: .command)
+                                .disabled(!undoController.undoManager.canUndo)
+                                Button("Redo", systemImage: "arrow.uturn.forward") {
+                                    undoController.undoManager.redo()
+                                }
+                                .keyboardShortcut("z", modifiers: [.command, .shift])
+                                .disabled(!undoController.undoManager.canRedo)
+                            }
+                            .disabled(isSaving)
+                            .controlSize(.small)
+                            .padding(6)
+                        }
+                        sideBySideDiffWorkspace(
+                            displayedDiff: displayedDiff,
+                            isDiffFresh: isDiffFresh,
+                            isDiskFresh: isDiskFresh,
+                            layout: layout
+                        )
+                    }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -394,6 +247,13 @@ public struct EditorConflictView: View {
             resolutionFooterBar(layout: layout)
         }
         .background(colors.readerBackground.swiftUIColor)
+        .onAppear {
+            bindDetachedUndoHandler()
+        }
+        .onDisappear {
+            undoController.onDetachedUndoRedo = nil
+            diffScheduler.cancelActive()
+        }
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.size.width
         } action: { newWidth in
@@ -403,8 +263,12 @@ public struct EditorConflictView: View {
                 availableWidth = rounded
             }
         }
-        .task(id: pair) {
-            await recomputeDiff(for: pair)
+        .onChange(of: diffTrigger, initial: true) { _, diffTrigger in
+            diffScheduler.schedule(
+                documentID: diffTrigger.documentID,
+                draftText: diffTrigger.draftText,
+                diskText: diffTrigger.diskText
+            )
         }
         .task(id: copiedFeedbackToken) {
             guard copiedFeedbackToken > 0 else { return }
@@ -416,8 +280,22 @@ public struct EditorConflictView: View {
             // Require fresh review whenever the disk revision changes again.
             hasConfirmedReview = false
         }
-        .onChange(of: documentID) { _, _ in
+        .onChange(of: documentID) { _, newDocumentID in
             hasConfirmedReview = false
+            undoController.resetIfNeeded(
+                documentID: newDocumentID,
+                undoResetRevision: undoResetRevision,
+                text: draftText,
+                selection: selection
+            )
+        }
+        .onChange(of: undoResetRevision) { _, newRevision in
+            undoController.resetIfNeeded(
+                documentID: documentID,
+                undoResetRevision: newRevision,
+                text: draftText,
+                selection: selection
+            )
         }
         .confirmationDialog(
             "Use the version on disk?",
@@ -433,15 +311,27 @@ public struct EditorConflictView: View {
         }
     }
 
+    private func bindDetachedUndoHandler() {
+        undoController.onDetachedUndoRedo = { [_draftText, _selection] updatedText, updatedSelection in
+            if !EditorTextComparison.isExactUTF8Equal(_draftText.wrappedValue, updatedText) {
+                _draftText.wrappedValue = updatedText
+            }
+            if _selection.wrappedValue != updatedSelection {
+                _selection.wrappedValue = updatedSelection
+            }
+        }
+    }
+
     // MARK: - Conflict Header Bar
 
-    private func hasHeaderMetadata(activeDiff: EditorConflictDiffSnapshot?) -> Bool {
+    private func hasHeaderMetadata(displayedDiff: EditorConflictDiffSnapshot?) -> Bool {
         let hasRevision = !(conflict.diskRevisionLabel?.isEmpty ?? true)
-        return hasRevision || activeDiff != nil
+        return hasRevision || displayedDiff != nil
     }
 
     private func conflictHeaderBar(
-        activeDiff: EditorConflictDiffSnapshot?,
+        displayedDiff: EditorConflictDiffSnapshot?,
+        isDiffFresh: Bool,
         layout: EditorConflictLayout
     ) -> some View {
         Group {
@@ -465,14 +355,14 @@ public struct EditorConflictView: View {
                         modePicker(layout: layout)
                     }
 
-                    if hasHeaderMetadata(activeDiff: activeDiff) || copiedFeedbackLabel != nil {
+                    if hasHeaderMetadata(displayedDiff: displayedDiff) || copiedFeedbackLabel != nil {
                         HStack(alignment: .center, spacing: 6) {
                             if let rev = conflict.diskRevisionLabel, !rev.isEmpty {
                                 diskRevisionBadge(rev)
                             }
 
-                            if let activeDiff {
-                                diffSummaryPills(snapshot: activeDiff)
+                            if let displayedDiff {
+                                diffSummaryPills(snapshot: displayedDiff, isFresh: isDiffFresh)
                             }
 
                             Spacer(minLength: 4)
@@ -515,8 +405,8 @@ public struct EditorConflictView: View {
                                 diskRevisionBadge(rev)
                             }
 
-                            if let activeDiff {
-                                diffSummaryPills(snapshot: activeDiff)
+                            if let displayedDiff {
+                                diffSummaryPills(snapshot: displayedDiff, isFresh: isDiffFresh)
                             }
                         }
 
@@ -559,7 +449,7 @@ public struct EditorConflictView: View {
         }
         .padding(.horizontal, layout.headerHorizontalPadding)
         .padding(.vertical, layout.headerVerticalPadding)
-        .background(Color.orange.opacity(isDarkSurface ? 0.14 : 0.09))
+        .background(Color.orange.opacity(themeSnapshot.isDarkSurface ? 0.14 : 0.09))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("editor.conflict.header")
     }
@@ -572,18 +462,18 @@ public struct EditorConflictView: View {
             .truncationMode(.middle)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
-            .background(
-                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .fill(colors.readerBackground.swiftUIColor)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .stroke(colors.border.swiftUIColor, lineWidth: 1)
+            .editorChromeSurface(
+                fill: colors.readerBackground.swiftUIColor,
+                border: colors.border.swiftUIColor,
+                cornerRadius: 4
             )
             .layoutPriority(1)
     }
 
-    private func diffSummaryPills(snapshot: EditorConflictDiffSnapshot) -> some View {
+    private func diffSummaryPills(
+        snapshot: EditorConflictDiffSnapshot,
+        isFresh: Bool
+    ) -> some View {
         let summary = snapshot.result.summary
         return HStack(spacing: 5) {
             if !summary.hasChanges {
@@ -594,62 +484,33 @@ public struct EditorConflictView: View {
                     .fixedSize(horizontal: true, vertical: false)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
-                    .background(
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .fill(diffPalette.diskBackground)
-                    )
+                    .editorChromeSurface(fill: diffPalette.diskBackground, cornerRadius: 4)
             } else if snapshot.isIncompleteComparison {
-                Text("Partial comparison")
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(colors.mutedText.swiftUIColor)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .fill(colors.readerBackground.swiftUIColor)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .stroke(colors.border.swiftUIColor, lineWidth: 1)
-                    )
+                neutralSummaryBadge("Partial comparison")
             } else if summary.hasLineEndingOnlyChanges {
-                Text("Line endings differ")
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(colors.mutedText.swiftUIColor)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .fill(colors.readerBackground.swiftUIColor)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .stroke(colors.border.swiftUIColor, lineWidth: 1)
-                    )
+                neutralSummaryBadge("Line endings differ")
             } else {
                 let hunkWord = summary.totalHunks == 1 ? "difference" : "differences"
-                Text("\(summary.totalHunks) \(hunkWord)")
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(colors.mutedText.swiftUIColor)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .fill(colors.readerBackground.swiftUIColor)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .stroke(colors.border.swiftUIColor, lineWidth: 1)
-                    )
+                neutralSummaryBadge("\(summary.totalHunks) \(hunkWord)")
             }
         }
+        .opacity(isFresh ? 1.0 : 0.65)
         .layoutPriority(2)
+    }
+
+    private func neutralSummaryBadge(_ label: String) -> some View {
+        Text(label)
+            .font(.system(size: 10.5, weight: .medium))
+            .foregroundStyle(colors.mutedText.swiftUIColor)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .editorChromeSurface(
+                fill: colors.readerBackground.swiftUIColor,
+                border: colors.border.swiftUIColor,
+                cornerRadius: 4
+            )
     }
 
     private func modePicker(layout: EditorConflictLayout) -> some View {
@@ -679,13 +540,10 @@ public struct EditorConflictView: View {
             }
         }
         .padding(2)
-        .background(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(colors.readerBackground.swiftUIColor)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .stroke(colors.border.swiftUIColor, lineWidth: 1)
+        .editorChromeSurface(
+            fill: colors.readerBackground.swiftUIColor,
+            border: colors.border.swiftUIColor,
+            cornerRadius: 7
         )
         .fixedSize(horizontal: true, vertical: false)
         .layoutPriority(2)
@@ -694,7 +552,9 @@ public struct EditorConflictView: View {
     // MARK: - Side-by-Side Merge Workspace
 
     private func sideBySideMergeWorkspace(
-        activeDiff: EditorConflictDiffSnapshot?,
+        displayedDiff: EditorConflictDiffSnapshot?,
+        isDiffFresh: Bool,
+        isDiskFresh: Bool,
         layout: EditorConflictLayout
     ) -> some View {
         VStack(spacing: 0) {
@@ -711,14 +571,19 @@ public struct EditorConflictView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            if let activeDiff {
-                if activeDiff.canMergeHunks {
+            if let displayedDiff {
+                if displayedDiff.canMergeHunks {
                     Rectangle()
                         .fill(colors.border.swiftUIColor)
                         .frame(height: 1)
 
-                    mergeHunkStrip(snapshot: activeDiff, layout: layout)
-                } else if let guidance = activeDiff.incompleteComparisonGuidance {
+                    mergeHunkStrip(
+                        snapshot: displayedDiff,
+                        isFresh: isDiffFresh,
+                        isDiskFresh: isDiskFresh,
+                        layout: layout
+                    )
+                } else if let guidance = displayedDiff.incompleteComparisonGuidance {
                     Rectangle()
                         .fill(colors.border.swiftUIColor)
                         .frame(height: 1)
@@ -747,6 +612,8 @@ public struct EditorConflictView: View {
                 centerColumnWidth: false,
                 accessibilityLabel: "Your draft, editable Markdown source",
                 pendingCommand: pendingCommand,
+                undoController: undoController,
+                onCommandHandled: onCommandHandled,
                 // Never unconditionally overwrite during conflict on Cmd+S.
                 onSaveShortcut: {},
                 onReturnToReaderShortcut: onReturnToReaderShortcut
@@ -891,35 +758,22 @@ public struct EditorConflictView: View {
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            Group {
-                if iconOnly {
-                    Image(systemName: "doc.on.doc")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(colors.text.swiftUIColor)
-                        .frame(minWidth: 20, minHeight: 16)
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 3)
-                } else {
-                    Label(title, systemImage: "doc.on.doc")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(colors.text.swiftUIColor)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                }
+            if iconOnly {
+                Image(systemName: "doc.on.doc")
+                    .font(.system(size: 11, weight: .medium))
+                    .frame(minWidth: 20, minHeight: 16)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 3)
+            } else {
+                Label(title, systemImage: "doc.on.doc")
+                    .font(.system(size: 11, weight: .medium))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
             }
-            .background(
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .fill(colors.readerBackground.swiftUIColor)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .stroke(colors.border.swiftUIColor, lineWidth: 1)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(EditorChromeButtonStyle.neutral(colors: colors))
         .fixedSize(horizontal: true, vertical: false)
         .help(helpText)
         .accessibilityLabel(accessibilityLabel)
@@ -927,6 +781,8 @@ public struct EditorConflictView: View {
 
     private func mergeHunkStrip(
         snapshot: EditorConflictDiffSnapshot,
+        isFresh: Bool,
+        isDiskFresh: Bool,
         layout: EditorConflictLayout
     ) -> some View {
         let hunks = snapshot.result.hunks
@@ -949,7 +805,7 @@ public struct EditorConflictView: View {
                 .accessibilityLabel(isHunkStripExpanded ? "Collapse changed sections" : "Expand changed sections")
 
                 if layout.showsHunkStripGuidance {
-                    Text(layout.hunkStripGuidanceText)
+                    Text(isFresh ? layout.hunkStripGuidanceText : "Updating differences…")
                         .font(.system(size: 11))
                         .foregroundStyle(colors.mutedText.swiftUIColor)
                         .lineLimit(1)
@@ -969,6 +825,8 @@ public struct EditorConflictView: View {
                             hunkQuickMergeChip(
                                 hunk: hunk,
                                 snapshot: snapshot,
+                                isFresh: isFresh,
+                                isDiskFresh: isDiskFresh,
                                 hunkCount: hunks.count,
                                 layout: layout
                             )
@@ -985,6 +843,8 @@ public struct EditorConflictView: View {
     private func hunkQuickMergeChip(
         hunk: DiffHunk,
         snapshot: EditorConflictDiffSnapshot,
+        isFresh: Bool,
+        isDiskFresh: Bool,
         hunkCount: Int,
         layout: EditorConflictLayout
     ) -> some View {
@@ -1012,7 +872,8 @@ public struct EditorConflictView: View {
                         if !diskSnippet.isEmpty {
                             hunkChipCopyButton(
                                 hunkIndex: hunk.index,
-                                iconOnly: layout.usesIconOnlyHunkCopyButton
+                                iconOnly: layout.usesIconOnlyHunkCopyButton,
+                                isEnabled: isDiskFresh
                             ) {
                                 copyToPasteboard(diskSnippet, label: "Copied disk change \(hunk.index + 1)")
                             }
@@ -1021,7 +882,8 @@ public struct EditorConflictView: View {
                         if isEditable && snapshot.canMergeHunks {
                             hunkChipMergeButton(
                                 title: layout.hunkMergeButtonTitle,
-                                hunkIndex: hunk.index
+                                hunkIndex: hunk.index,
+                                isFresh: isFresh
                             ) {
                                 applyDiskHunk(hunk, from: snapshot)
                             }
@@ -1048,7 +910,8 @@ public struct EditorConflictView: View {
                     if !diskSnippet.isEmpty {
                         hunkChipCopyButton(
                             hunkIndex: hunk.index,
-                            iconOnly: false
+                            iconOnly: false,
+                            isEnabled: isDiskFresh
                         ) {
                             copyToPasteboard(diskSnippet, label: "Copied disk change \(hunk.index + 1)")
                         }
@@ -1057,7 +920,8 @@ public struct EditorConflictView: View {
                     if isEditable && snapshot.canMergeHunks {
                         hunkChipMergeButton(
                             title: layout.hunkMergeButtonTitle,
-                            hunkIndex: hunk.index
+                            hunkIndex: hunk.index,
+                            isFresh: isFresh
                         ) {
                             applyDiskHunk(hunk, from: snapshot)
                         }
@@ -1068,51 +932,37 @@ public struct EditorConflictView: View {
         .padding(.horizontal, layout.usesTwoRowHunkChip ? 9 : 10)
         .padding(.vertical, 6)
         .frame(width: layout.compactHunkChipWidth(hunkCount: hunkCount), alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(colors.readerBackground.swiftUIColor)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .stroke(colors.border.swiftUIColor, lineWidth: 1)
+        .editorChromeSurface(
+            fill: colors.readerBackground.swiftUIColor,
+            border: colors.border.swiftUIColor,
+            cornerRadius: 7
         )
     }
 
     private func hunkChipCopyButton(
         hunkIndex: Int,
         iconOnly: Bool,
+        isEnabled: Bool,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            Group {
-                if iconOnly {
-                    Image(systemName: "doc.on.doc")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(colors.text.swiftUIColor)
-                        .frame(minWidth: 18, minHeight: 15)
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 3)
-                } else {
-                    Text("Copy")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(colors.text.swiftUIColor)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                }
+            if iconOnly {
+                Image(systemName: "doc.on.doc")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .frame(minWidth: 18, minHeight: 15)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 3)
+            } else {
+                Text("Copy")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
             }
-            .background(
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .fill(colors.readerBackground.swiftUIColor)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .stroke(colors.border.swiftUIColor, lineWidth: 1)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(EditorChromeButtonStyle.neutral(colors: colors))
+        .disabled(!isEnabled)
         .fixedSize(horizontal: true, vertical: false)
         .layoutPriority(1)
         .help("Copy the on-disk lines from this section to the clipboard")
@@ -1122,26 +972,26 @@ public struct EditorConflictView: View {
     private func hunkChipMergeButton(
         title: String,
         hunkIndex: Int,
+        isFresh: Bool,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
             Text(title)
                 .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(colors.accent.swiftUIColor)
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 3)
-                .background(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(colors.accent.swiftUIColor.opacity(0.14))
-                )
-                .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(EditorChromeButtonStyle.tinted(tint: colors.accent.swiftUIColor))
+        .disabled(!isFresh)
         .fixedSize(horizontal: true, vertical: false)
         .layoutPriority(1)
-        .help("Apply the on-disk lines for this section into your draft (undoable)")
+        .help(
+            isFresh
+                ? "Apply the on-disk lines for this section into your draft (undoable)"
+                : "Updating differences…"
+        )
         .accessibilityLabel("Merge on-disk change \(hunkIndex + 1) into your draft")
     }
 
@@ -1174,10 +1024,12 @@ public struct EditorConflictView: View {
 
     @ViewBuilder
     private func sideBySideDiffWorkspace(
-        activeDiff: EditorConflictDiffSnapshot?,
+        displayedDiff: EditorConflictDiffSnapshot?,
+        isDiffFresh: Bool,
+        isDiskFresh: Bool,
         layout: EditorConflictLayout
     ) -> some View {
-        if let snapshot = activeDiff {
+        if let snapshot = displayedDiff {
             let result = snapshot.result
             if !result.summary.hasChanges {
                 VStack(spacing: 10) {
@@ -1238,7 +1090,13 @@ public struct EditorConflictView: View {
                             incompleteDiffBanner(guidance: guidance, layout: layout)
                         }
                         ForEach(result.hunks) { hunk in
-                            conflictDiffHunkCard(hunk: hunk, snapshot: snapshot, layout: layout)
+                            conflictDiffHunkCard(
+                                hunk: hunk,
+                                snapshot: snapshot,
+                                isFresh: isDiffFresh,
+                                isDiskFresh: isDiskFresh,
+                                layout: layout
+                            )
                         }
                     }
                     .padding(layout.diffWorkspacePadding)
@@ -1311,13 +1169,10 @@ public struct EditorConflictView: View {
         }
         .padding(.horizontal, layout.usesTwoRowDiffCardHeader ? 10 : 12)
         .padding(.vertical, 9)
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(colors.windowBackground.swiftUIColor)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(colors.border.swiftUIColor, lineWidth: 1)
+        .editorChromeSurface(
+            fill: colors.windowBackground.swiftUIColor,
+            border: colors.border.swiftUIColor,
+            cornerRadius: 8
         )
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("editor.conflict.diffIncompleteBanner")
@@ -1326,6 +1181,8 @@ public struct EditorConflictView: View {
     private func conflictDiffHunkCard(
         hunk: DiffHunk,
         snapshot: EditorConflictDiffSnapshot,
+        isFresh: Bool,
+        isDiskFresh: Bool,
         layout: EditorConflictLayout
     ) -> some View {
         let rows = buildSplitRows(from: hunk.lines)
@@ -1360,6 +1217,8 @@ public struct EditorConflictView: View {
                                 diskCopy: diskCopy,
                                 canCopyDisk: canCopyDisk,
                                 canMerge: canMerge,
+                                isFresh: isFresh,
+                                isDiskFresh: isDiskFresh,
                                 layout: layout
                             )
                         }
@@ -1388,6 +1247,8 @@ public struct EditorConflictView: View {
                             diskCopy: diskCopy,
                             canCopyDisk: canCopyDisk,
                             canMerge: canMerge,
+                            isFresh: isFresh,
+                            isDiskFresh: isDiskFresh,
                             layout: layout
                         )
                     }
@@ -1457,41 +1318,31 @@ public struct EditorConflictView: View {
         diskCopy: String,
         canCopyDisk: Bool,
         canMerge: Bool,
+        isFresh: Bool,
+        isDiskFresh: Bool,
         layout: EditorConflictLayout
     ) -> some View {
         if canCopyDisk {
             Button {
                 copyToPasteboard(diskCopy, label: "Copied disk change \(hunk.index + 1)")
             } label: {
-                Group {
-                    if layout.diffCardCopyButtonTitle.isEmpty {
-                        Image(systemName: "doc.on.doc")
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(colors.text.swiftUIColor)
-                            .frame(minWidth: 18, minHeight: 15)
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 3)
-                    } else {
-                        Label(layout.diffCardCopyButtonTitle, systemImage: "doc.on.doc")
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(colors.text.swiftUIColor)
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
-                    }
+                if layout.diffCardCopyButtonTitle.isEmpty {
+                    Image(systemName: "doc.on.doc")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .frame(minWidth: 18, minHeight: 15)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 3)
+                } else {
+                    Label(layout.diffCardCopyButtonTitle, systemImage: "doc.on.doc")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
                 }
-                .background(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(colors.readerBackground.swiftUIColor)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .stroke(colors.border.swiftUIColor, lineWidth: 1)
-                )
-                .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(EditorChromeButtonStyle.neutral(colors: colors))
+            .disabled(!isDiskFresh)
             .fixedSize(horizontal: true, vertical: false)
             .layoutPriority(1)
             .help("Copy the on-disk lines from this section to the clipboard")
@@ -1504,21 +1355,20 @@ public struct EditorConflictView: View {
             } label: {
                 Label(layout.diffCardMergeButtonTitle, systemImage: "arrow.left.to.line")
                     .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(colors.accent.swiftUIColor)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .background(
-                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .fill(colors.accent.swiftUIColor.opacity(0.14))
-                    )
-                    .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(EditorChromeButtonStyle.tinted(tint: colors.accent.swiftUIColor))
+            .disabled(!isFresh)
             .fixedSize(horizontal: true, vertical: false)
             .layoutPriority(1)
-            .help("Apply the on-disk lines for this section into your draft (undoable)")
+            .help(
+                isFresh
+                    ? "Apply the on-disk lines for this section into your draft (undoable)"
+                    : "Updating differences…"
+            )
             .accessibilityLabel("Merge on-disk change \(hunk.index + 1) into your draft")
         }
     }
@@ -1681,8 +1531,9 @@ public struct EditorConflictView: View {
 
     private func applyDiskHunk(_ hunk: DiffHunk, from snapshot: EditorConflictDiffSnapshot) {
         guard isEditable,
-              diffSnapshot == snapshot,
-              snapshot.canMergeHunks,
+              let currentSnapshot = diffScheduler.snapshot,
+              currentSnapshot == snapshot,
+              !isSaving,
               let merged = EditorConflictMerger.applyDiskHunk(
                   hunk,
                   from: snapshot,
@@ -1691,10 +1542,18 @@ public struct EditorConflictView: View {
               ) else {
             return
         }
-        diffGeneration += 1
-        diffSnapshot = nil
+
+        let clampedSelection = selection.clamped(to: merged)
+        guard undoController.mergeDiskChange(
+            currentText: draftText,
+            to: merged,
+            selection: clampedSelection,
+            documentID: documentID,
+            undoResetRevision: undoResetRevision
+        ) else { return }
+        diffScheduler.requestImmediateNextDiff()
         draftText = merged
-        selection = selection.clamped(to: merged)
+        selection = clampedSelection
     }
 
     private func copyToPasteboard(_ text: String, label: String) {
@@ -1779,37 +1638,21 @@ public struct EditorConflictView: View {
         }
         return rows
     }
-
-    private func recomputeDiff(for pair: EditorConflictDiffPair) async {
-        if let diffSnapshot, diffSnapshot.matches(pair) {
-            return
-        }
-
-        diffGeneration += 1
-        let generation = diffGeneration
-        diffSnapshot = nil
-
-        let computedSnapshot = await Task.detached(priority: .userInitiated) {
-            let computed = DocumentDiffEngine.diff(
-                prior: pair.draftText,
-                current: pair.diskText,
-                format: .markdown,
-                limits: .default
-            )
-            return EditorConflictDiffSnapshot(inputPair: pair, result: computed)
-        }.value
-
-        guard !Task.isCancelled,
-              generation == diffGeneration,
-              currentDiffPair == pair else {
-            return
-        }
-
-        diffSnapshot = computedSnapshot
-    }
 }
 
 // MARK: - Supporting Private Types
+
+private struct ConflictDiffTrigger: Equatable {
+    let documentID: String
+    let draftText: String
+    let diskText: String
+
+    static func == (lhs: ConflictDiffTrigger, rhs: ConflictDiffTrigger) -> Bool {
+        lhs.documentID == rhs.documentID
+            && EditorTextComparison.isExactUTF8Equal(lhs.draftText, rhs.draftText)
+            && EditorTextComparison.isExactUTF8Equal(lhs.diskText, rhs.diskText)
+    }
+}
 
 private struct ConflictDiffPalette {
     let draftBackground: Color

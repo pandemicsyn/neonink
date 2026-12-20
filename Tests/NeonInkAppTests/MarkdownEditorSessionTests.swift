@@ -165,8 +165,8 @@ final class MarkdownEditorSessionTests: XCTestCase {
             return XCTFail("Expected open to succeed, got \(openResult)")
         }
 
-        // Edit only line 2 ("Alpha line" -> "Alpha revised") via the real binding.
-        session.textBinding.wrappedValue = "# Plan\nAlpha revised\nBeta line\nGamma line"
+        // Edit only line 2 ("Alpha line" -> "Alpha revised") via the editor update path.
+        session.updateText("# Plan\nAlpha revised\nBeta line\nGamma line")
         XCTAssertTrue(session.hasUnsavedChanges)
         XCTAssertEqual(session.saveState, .dirty)
         XCTAssertTrue(session.paneState.isStandardSaveEnabled)
@@ -297,7 +297,14 @@ final class MarkdownEditorSessionTests: XCTestCase {
 
         let quitFlushed = await session1.prepareForQuit()
         XCTAssertTrue(quitFlushed)
+        let initialDraft = await workspace.draftStore.loadDraft(for: loaded.id)
+        XCTAssertEqual(initialDraft?.selection, session1.selection)
+        session1.updateSelection(EditorSelection(location: 2, length: 0))
+        session1.selection = EditorSelection(location: 3, length: 0)
+        XCTAssertFalse(session1.needsFlushBeforeQuit)
         _ = await session1.close()
+        let afterCaretMove = await workspace.draftStore.loadDraft(for: loaded.id)
+        XCTAssertEqual(afterCaretMove?.version, initialDraft?.version)
 
         // File on disk must still contain the original bytes.
         XCTAssertEqual(try String(contentsOf: fileURL, encoding: .utf8), "# Roadmap\n\nOriginal paragraph.\n")
@@ -729,7 +736,7 @@ final class MarkdownEditorSessionTests: XCTestCase {
 
         // Switching and closing must fail visibly without dropping in-memory edits.
         let blockedSwitch = await session.open(document: docB, in: workspace.library)
-        guard case .rejected(.readFailed) = blockedSwitch else {
+        guard case .rejected(.outgoingDraftNotPersisted) = blockedSwitch else {
             return XCTFail("Expected switch to fail closed while draft storage is blocked, got \(blockedSwitch)")
         }
         XCTAssertEqual(session.documentID, docA.id)
@@ -754,6 +761,33 @@ final class MarkdownEditorSessionTests: XCTestCase {
             return XCTFail("Expected switch to succeed once draft persisted, got \(switchResult)")
         }
         XCTAssertEqual(openedID, docB.id)
+    }
+
+    func testRetryAfterStorageFailureProtectsDraftThatAppearedWhileUnavailable() async throws {
+        let workspace = try makeScratchWorkspace()
+        _ = try writeUTF8("Base", to: "retry.md", in: workspace)
+        let loaded = try loadDocument(relativePath: "retry.md", in: workspace)
+        let session = MarkdownEditorSession(stateURL: workspace.stateURL, draftStore: workspace.draftStore)
+        _ = await session.open(document: loaded, in: workspace.library)
+        let draftsURL = workspace.draftStore.draftsDirectoryURL
+        try Data("blocker".utf8).write(to: draftsURL, options: .atomic)
+        session.updateText("Local")
+        let failed = await session.flushDraft()
+        XCTAssertFalse(failed)
+
+        try FileManager.default.removeItem(at: draftsURL)
+        let other = MarkdownEditorSession(stateURL: workspace.stateURL, draftStore: EditorDraftStore(stateURL: workspace.stateURL))
+        _ = await other.open(document: loaded, in: workspace.library)
+        other.updateText("Earlier")
+        let closed = await other.close()
+        XCTAssertTrue(closed)
+
+        let retry = await session.flushDraft()
+        XCTAssertFalse(retry)
+        XCTAssertTrue(session.hasUnsavedChanges)
+        XCTAssertEqual(session.text, "Local")
+        let preserved = await workspace.draftStore.loadDraft(for: loaded.id)
+        XCTAssertEqual(preserved?.editedText, "Earlier")
     }
 
     func testPriorUnreadableDraftIsPreservedAndCannotBeOverwrittenUntilDiscarded() async throws {
@@ -854,7 +888,6 @@ final class MarkdownEditorSessionTests: XCTestCase {
 
         // All edit surfaces are gated until the writer clicks Recover or Discard.
         session2.updateText("# Draft Gate\n\nWould be lost.\n")
-        session2.textBinding.wrappedValue = "# Draft Gate\n\nBinding edit.\n"
         session2.text = "# Draft Gate\n\nDirect edit.\n"
         XCTAssertEqual(session2.text, "# Draft Gate\n\nBase v1.\n")
         XCTAssertFalse(session2.hasUnsavedChanges)
@@ -1243,5 +1276,260 @@ final class MarkdownEditorSessionTests: XCTestCase {
 
         let stillPreserved = await relaunchedStore.loadDraft(for: loaded.id)
         XCTAssertEqual(stillPreserved?.editedText, "# Hidden Draft\n\nImportant earlier draft.\n")
+    }
+
+    // MARK: - 14. Restored File Recovery Past Fast-Path .unchanged
+
+    func testRestoredFileWithMatchingRevisionRecoversFromMissingAndFailedStates() async throws {
+        let workspace = try makeScratchWorkspace()
+
+        // Sub-case A: Clean document deleted then restored with exact same bytes/revision.
+        let cleanText = "# Restorable\n\nIdentical bytes.\n"
+        let cleanURL = try writeUTF8(cleanText, to: "clean-restore.md", in: workspace)
+        let cleanRev = DocumentRevisionHasher.sha256Hex(data: Data(cleanText.utf8))
+        let cleanLoaded = try loadDocument(relativePath: "clean-restore.md", in: workspace)
+
+        let session = MarkdownEditorSession(
+            stateURL: workspace.stateURL,
+            draftStore: workspace.draftStore,
+            draftDebounceNanoseconds: 10_000_000_000
+        )
+        guard case .opened = await session.open(document: cleanLoaded, in: workspace.library) else {
+            return XCTFail("Expected clean-restore.md to open")
+        }
+
+        try FileManager.default.removeItem(at: cleanURL)
+        let missingOutcome = await session.handleExternalChange(for: cleanLoaded.id)
+        XCTAssertEqual(missingOutcome, .fileMissing)
+        XCTAssertFalse(session.isEditable)
+        if case .failed = session.saveState {
+            // Expected while missing
+        } else {
+            XCTFail("Expected .failed saveState when clean file is missing, got \(session.saveState)")
+        }
+
+        _ = try writeUTF8(cleanText, to: "clean-restore.md", in: workspace)
+        let restoredClean = await session.handleExternalChange(
+            for: cleanLoaded.id,
+            currentRevision: cleanRev
+        )
+        XCTAssertEqual(restoredClean, .unchanged)
+        XCTAssertTrue(session.isEditable)
+        XCTAssertEqual(session.saveState, .clean)
+
+        let editedAfterRestore = "# Restorable\n\nEdited after restore.\n"
+        session.updateText(editedAfterRestore)
+        XCTAssertEqual(session.text, editedAfterRestore)
+        guard case .saved = await session.save() else {
+            return XCTFail("Expected save after restore to succeed")
+        }
+        XCTAssertEqual(try String(contentsOf: cleanURL, encoding: .utf8), editedAfterRestore)
+
+        // Sub-case B: Dirty document deleted then restored with exact same base revision.
+        let dirtyBase = "# Dirty Restore\n\nBase.\n"
+        let dirtyURL = try writeUTF8(dirtyBase, to: "dirty-restore.md", in: workspace)
+        let dirtyRev = DocumentRevisionHasher.sha256Hex(data: Data(dirtyBase.utf8))
+        let dirtyLoaded = try loadDocument(relativePath: "dirty-restore.md", in: workspace)
+
+        let dirtySession = MarkdownEditorSession(
+            stateURL: workspace.stateURL,
+            draftStore: workspace.draftStore,
+            draftDebounceNanoseconds: 10_000_000_000
+        )
+        _ = await dirtySession.open(document: dirtyLoaded, in: workspace.library)
+        let unsavedEdit = "# Dirty Restore\n\nUnsaved human edit.\n"
+        dirtySession.updateText(unsavedEdit)
+
+        try FileManager.default.removeItem(at: dirtyURL)
+        let dirtyMissing = await dirtySession.handleExternalChange(for: dirtyLoaded.id)
+        XCTAssertEqual(dirtyMissing, .fileMissing)
+        if case .failed = dirtySession.saveState {
+            // Expected while missing
+        } else {
+            XCTFail("Expected .failed saveState when dirty file is missing, got \(dirtySession.saveState)")
+        }
+
+        _ = try writeUTF8(dirtyBase, to: "dirty-restore.md", in: workspace)
+        let dirtyRestored = await dirtySession.handleExternalChange(
+            for: dirtyLoaded.id,
+            currentRevision: dirtyRev
+        )
+        XCTAssertEqual(dirtyRestored, .unchanged)
+        XCTAssertTrue(dirtySession.isEditable)
+        XCTAssertEqual(dirtySession.saveState, .dirty)
+        XCTAssertEqual(dirtySession.text, unsavedEdit)
+        guard case .saved = await dirtySession.save() else {
+            return XCTFail("Expected save after dirty restore to succeed")
+        }
+        XCTAssertEqual(try String(contentsOf: dirtyURL, encoding: .utf8), unsavedEdit)
+
+        // Sub-case C: Active conflict file deleted then restored with exact same conflicting revision.
+        let conflictBase = "# Conflict Restore\n\nBase.\n"
+        let externalV2 = "# Conflict Restore\n\nAgent v2.\n"
+        let conflictURL = try writeUTF8(conflictBase, to: "conflict-restore.md", in: workspace)
+        let v2Rev = DocumentRevisionHasher.sha256Hex(data: Data(externalV2.utf8))
+        let conflictLoaded = try loadDocument(relativePath: "conflict-restore.md", in: workspace)
+
+        let conflictSession = MarkdownEditorSession(
+            stateURL: workspace.stateURL,
+            draftStore: workspace.draftStore,
+            draftDebounceNanoseconds: 10_000_000_000
+        )
+        _ = await conflictSession.open(document: conflictLoaded, in: workspace.library)
+        let localConflictEdit = "# Conflict Restore\n\nHuman v2.\n"
+        conflictSession.updateText(localConflictEdit)
+
+        _ = try writeUTF8(externalV2, to: "conflict-restore.md", in: workspace)
+        let conflictOutcome = await conflictSession.handleExternalChange(
+            for: conflictLoaded.id,
+            currentRevision: v2Rev
+        )
+        XCTAssertEqual(conflictOutcome, .conflictDetected(diskRevision: v2Rev))
+        XCTAssertEqual(conflictSession.saveState, .conflict)
+
+        try FileManager.default.removeItem(at: conflictURL)
+        let missingInConflict = await conflictSession.handleExternalChange(for: conflictLoaded.id)
+        XCTAssertEqual(missingInConflict, .fileMissing)
+        if case .failed = conflictSession.saveState {
+            // Expected while missing
+        } else {
+            XCTFail("Expected .failed saveState when conflicted file is missing, got \(conflictSession.saveState)")
+        }
+
+        _ = try writeUTF8(externalV2, to: "conflict-restore.md", in: workspace)
+        let restoredConflict = await conflictSession.handleExternalChange(
+            for: conflictLoaded.id,
+            currentRevision: v2Rev
+        )
+        XCTAssertEqual(restoredConflict, .unchanged)
+        XCTAssertTrue(conflictSession.isEditable)
+        XCTAssertEqual(conflictSession.saveState, .conflict)
+        XCTAssertTrue(conflictSession.hasActiveConflict)
+        XCTAssertEqual(conflictSession.comparedDiskRevision, v2Rev)
+
+        guard case .saved = await conflictSession.saveAfterConflictReview() else {
+            return XCTFail("Expected saveAfterConflictReview to succeed after conflict file restored")
+        }
+        XCTAssertEqual(try String(contentsOf: conflictURL, encoding: .utf8), localConflictEdit)
+    }
+
+    // MARK: - 15. Blocking Save Offloaded From Cooperative Pool & Shared Actor Reads
+
+    func testBlockingSaveRunsOffCooperativeExecutorAndAllowsConcurrentDiskReads() async throws {
+        let workspace = try makeScratchWorkspace()
+        let baseText = "# Lock Contention\n\nOriginal.\n"
+        let siblingText = "# Sibling\n\nReadable during blocked save.\n"
+        let fileURL = try writeUTF8(baseText, to: "locked.md", in: workspace)
+        _ = try writeUTF8(siblingText, to: "sibling.md", in: workspace)
+
+        let baseData = Data(baseText.utf8)
+        let baseRev = DocumentRevisionHasher.sha256Hex(data: baseData)
+        guard let decodedBase = SourceTextCodec.decode(baseData) else {
+            return XCTFail("Failed to decode base text")
+        }
+
+        let (enteredStream, enteredContinuation) = AsyncStream.makeStream(of: Bool.self)
+        let releaseSave = DispatchSemaphore(value: 0)
+        defer { releaseSave.signal() }
+
+        let diskIO = MarkdownEditorDiskIO(stateURL: workspace.stateURL)
+        let updatedText = "# Lock Contention\n\nSaved after lock wait.\n"
+
+        let saveTask = Task {
+            await diskIO.encodeAndSave(
+                library: workspace.library,
+                relativePath: "locked.md",
+                expectedRevision: baseRev,
+                editedText: updatedText,
+                referenceEditorText: decodedBase.editorText,
+                referenceRawData: baseData,
+                referenceProfile: decodedBase.profile,
+                maxBytes: MarkdownEditorSession.defaultMaxEditableBytes,
+                saveAction: { library, path, expectedRevision, data, stateURL, reauthorize in
+                    enteredContinuation.yield(Thread.isMainThread)
+                    _ = releaseSave.wait(timeout: .now() + 5)
+                    return try HumanMarkdownSaveService.save(
+                        library: library,
+                        path: path,
+                        expectedRevision: expectedRevision,
+                        data: data,
+                        stateURL: stateURL,
+                        reauthorize: reauthorize
+                    )
+                }
+            )
+        }
+
+        var enteredIterator = enteredStream.makeAsyncIterator()
+        let ranOnMainThread = await enteredIterator.next()
+        XCTAssertEqual(ranOnMainThread, false)
+
+        // While encodeAndSave is synchronously blocked on the dedicated save queue,
+        // the SAME MarkdownEditorDiskIO actor must still serve concurrent reads immediately.
+        let siblingRead = await diskIO.readRegularMarkdownFile(
+            relativePath: "sibling.md",
+            in: workspace.library,
+            maxBytes: MarkdownEditorSession.defaultMaxEditableBytes
+        )
+        guard case .success(let siblingSnapshot) = siblingRead else {
+            return XCTFail("Expected concurrent read on shared MarkdownEditorDiskIO to succeed, got \(siblingRead)")
+        }
+        XCTAssertEqual(siblingSnapshot.editorText, siblingText)
+
+        releaseSave.signal()
+        let saveResult = await saveTask.value
+        guard case .saved(_, _, let savedEditorText, _, _) = saveResult else {
+            return XCTFail("Expected blocked save to complete cleanly after lock release, got \(saveResult)")
+        }
+        XCTAssertEqual(savedEditorText, updatedText)
+        XCTAssertEqual(try String(contentsOf: fileURL, encoding: .utf8), updatedText)
+
+        // Verify shared MiB formatting helper message remains consistent.
+        let tooLargeMessage = MarkdownEditorOpenRejection
+            .fileTooLarge(actualBytes: 3 * 1024 * 1024, limitBytes: 2 * 1024 * 1024)
+            .userFacingMessage
+        XCTAssertTrue(tooLargeMessage.contains("2 MiB"))
+        XCTAssertTrue(tooLargeMessage.contains("3.00 MiB"))
+    }
+
+    // MARK: - 16. @MainActor Session Callbacks Without assumeIsolated
+
+    func testMainActorCallbacksReceiveSaveAndReturnEventsDirectly() async throws {
+        let workspace = try makeScratchWorkspace()
+        _ = try writeUTF8("# Callbacks\n\nBody.\n", to: "callbacks.md", in: workspace)
+        let loaded = try loadDocument(relativePath: "callbacks.md", in: workspace)
+
+        let session = MarkdownEditorSession(
+            stateURL: workspace.stateURL,
+            draftStore: workspace.draftStore,
+            draftDebounceNanoseconds: 10_000_000_000
+        )
+
+        var saveEvents: [(DocumentID, Bool)] = []
+        var returnEvents: [(DocumentID, Int, Bool)] = []
+        session.onSaveCompleted = { completion in
+            saveEvents.append((completion.documentID, Thread.isMainThread))
+        }
+        session.onReturnToReader = { request in
+            returnEvents.append((request.documentID, request.sourceUTF16Offset, Thread.isMainThread))
+        }
+
+        _ = await session.open(document: loaded, in: workspace.library)
+        session.updateText("# Callbacks\n\nUpdated body.\n")
+
+        guard case .saved = await session.save() else {
+            return XCTFail("Expected save to succeed")
+        }
+        let returnReq = await session.returnToReader(sourceUTF16Offset: 5)
+        XCTAssertNotNil(returnReq)
+
+        XCTAssertEqual(saveEvents.count, 1)
+        XCTAssertEqual(saveEvents.first?.0, loaded.id)
+        XCTAssertEqual(saveEvents.first?.1, true)
+
+        XCTAssertEqual(returnEvents.count, 1)
+        XCTAssertEqual(returnEvents.first?.0, loaded.id)
+        XCTAssertEqual(returnEvents.first?.1, 5)
+        XCTAssertEqual(returnEvents.first?.2, true)
     }
 }

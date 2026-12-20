@@ -916,4 +916,217 @@ final class EditorDraftCollisionTests: XCTestCase {
         let remainingDraftA = await workspace.draftStore.loadDraft(for: docA)
         XCTAssertEqual(remainingDraftA?.editedText, draftBText)
     }
+
+    // MARK: - 9. Rename Collision Copy, Owned Source Cleanup & Error Clearing
+
+    func testRenameCollisionWarnsMemoryOnlyAndCleansUpOwnedSourceDraftAfterSave() async throws {
+        let workspace = try makeScratchWorkspace(prefix: "RenameCollisionCopyAndCleanup")
+        let originalA = "# Alpha\n\nOriginal A.\n"
+        let originalB = "# Beta\n\nOriginal B.\n"
+        let draftBText = "# Beta\n\nEarlier destination draft B.\n"
+
+        let urlA = try writeUTF8(originalA, to: "a.md", in: workspace.libraryURL)
+        let urlB = workspace.libraryURL.appendingPathComponent("b.md", isDirectory: false)
+        let docA = DocumentID(libraryID: workspace.library.id, relativePath: "a.md")
+        let docB = DocumentID(libraryID: workspace.library.id, relativePath: "b.md")
+
+        _ = try await workspace.draftStore.save(
+            EditorDraft(
+                documentID: docB,
+                baseRawData: Data(originalB.utf8),
+                editedText: draftBText,
+                version: 1
+            )
+        )
+
+        let session = MarkdownEditorSession(
+            stateURL: workspace.stateURL,
+            draftStore: workspace.draftStore,
+            draftDebounceNanoseconds: 10_000_000_000
+        )
+        let loadedA = try loadDocument(relativePath: "a.md", in: workspace)
+        _ = await session.open(document: loadedA, in: workspace.library)
+
+        let editedA = "# Alpha\n\nPre-rename edit on A.\n"
+        session.updateText(editedA)
+
+        try FileManager.default.moveItem(at: urlA, to: urlB)
+        let renamedOK = await session.handleExternalRenames([docA: docB])
+        XCTAssertFalse(renamedOK)
+        XCTAssertEqual(session.documentID, docB)
+
+        // Banner/error copy must explicitly warn that autosave is paused and further edits stay in memory only.
+        let renameWarning = try XCTUnwrap(session.lastDraftPersistenceError)
+        XCTAssertEqual(session.statusMessage, renameWarning)
+        XCTAssertTrue(renameWarning.localizedCaseInsensitiveContains("memory only"))
+        XCTAssertTrue(renameWarning.localizedCaseInsensitiveContains("autosave is paused"))
+        XCTAssertFalse(renameWarning.localizedCaseInsensitiveContains("kept safely"))
+
+        // Before saving, both pre-rename draft A and destination draft B stay intact on disk.
+        let preservedA = await workspace.draftStore.loadDraft(for: docA)
+        let preservedB = await workspace.draftStore.loadDraft(for: docB)
+        XCTAssertEqual(preservedA?.editedText, editedA)
+        XCTAssertEqual(preservedB?.editedText, draftBText)
+
+        // Further edits fail closed on flush with truthful memory-only warning (never suggesting reopen).
+        let furtherEditedA = "# Alpha\n\nMemory-only edit after collision.\n"
+        session.updateText(furtherEditedA)
+        let blockedFlush = await session.flushDraft()
+        XCTAssertFalse(blockedFlush)
+        let flushWarning = try XCTUnwrap(session.lastDraftPersistenceError)
+        XCTAssertTrue(flushWarning.localizedCaseInsensitiveContains("memory only"))
+        XCTAssertFalse(flushWarning.localizedCaseInsensitiveContains("reopen"))
+
+        // Saving commits furtherEditedA to b.md, protects docB's earlier draft, surfaces docB for recovery,
+        // clears lastDraftPersistenceError, and cleans up the superseded owned source draft at docA.
+        guard case .saved = await session.save() else {
+            return XCTFail("Expected save to commit furtherEditedA to b.md")
+        }
+        _ = await session.flushDraft()
+
+        XCTAssertEqual(try String(contentsOf: urlB, encoding: .utf8), furtherEditedA)
+        XCTAssertNil(session.lastDraftPersistenceError)
+        XCTAssertTrue(session.hasRecoverableDraft)
+        XCTAssertFalse(session.isEditable)
+
+        let destinationStillIntact = await workspace.draftStore.loadDraft(for: docB)
+        XCTAssertEqual(destinationStillIntact?.editedText, draftBText)
+        let supersededSourceDraft = await workspace.draftStore.loadDraft(for: docA)
+        XCTAssertNil(supersededSourceDraft)
+
+        // Discarding docB's draft and reopening b.md must not resurrect docA's already-saved draft.
+        let discardedB = await session.discardDraft()
+        XCTAssertEqual(discardedB, .discarded)
+        let closed = await session.close()
+        XCTAssertTrue(closed)
+
+        let reopenedSession = MarkdownEditorSession(
+            stateURL: workspace.stateURL,
+            draftStore: workspace.draftStore,
+            draftDebounceNanoseconds: 10_000_000_000
+        )
+        let loadedB = try loadDocument(relativePath: "b.md", in: workspace)
+        let reopenResult = await reopenedSession.open(document: loadedB, in: workspace.library)
+        guard case .opened(_, _, let hasRecoverableOnReopen) = reopenResult else {
+            return XCTFail("Expected clean reopen of b.md, got \(reopenResult)")
+        }
+        XCTAssertFalse(hasRecoverableOnReopen)
+        XCTAssertFalse(reopenedSession.hasRecoverableDraft)
+        XCTAssertTrue(reopenedSession.isEditable)
+    }
+
+    func testPriorDraftGuardClearsStaleErrorWhenSlotBecomesEmptyOnSave() async throws {
+        let workspace = try makeScratchWorkspace(prefix: "ClearStaleGuardError")
+        let originalA = "# Alpha\n\nBase A.\n"
+        let urlA = try writeUTF8(originalA, to: "a.md", in: workspace.libraryURL)
+        let urlB = workspace.libraryURL.appendingPathComponent("b.md", isDirectory: false)
+        let docA = DocumentID(libraryID: workspace.library.id, relativePath: "a.md")
+        let docB = DocumentID(libraryID: workspace.library.id, relativePath: "b.md")
+
+        _ = try await workspace.draftStore.save(
+            EditorDraft(
+                documentID: docB,
+                baseRawData: Data("# Beta\n".utf8),
+                editedText: "# Beta\nTemp draft.\n",
+                version: 1
+            )
+        )
+
+        let session = MarkdownEditorSession(
+            stateURL: workspace.stateURL,
+            draftStore: workspace.draftStore,
+            draftDebounceNanoseconds: 10_000_000_000
+        )
+        let loadedA = try loadDocument(relativePath: "a.md", in: workspace)
+        _ = await session.open(document: loadedA, in: workspace.library)
+        session.updateText("# Alpha\n\nLive edit.\n")
+
+        try FileManager.default.moveItem(at: urlA, to: urlB)
+        let renamedOK = await session.handleExternalRenames([docA: docB])
+        XCTAssertFalse(renamedOK)
+        XCTAssertNotNil(session.lastDraftPersistenceError)
+
+        // Suppose the colliding destination draft is removed before the user commits to disk.
+        _ = try await workspace.draftStore.discard(for: docB, upToVersion: nil)
+        guard case .saved = await session.save() else {
+            return XCTFail("Expected save to succeed")
+        }
+        _ = await session.flushDraft()
+
+        XCTAssertFalse(session.hasRecoverableDraft)
+        XCTAssertTrue(session.isEditable)
+        XCTAssertNil(session.lastDraftPersistenceError)
+        XCTAssertNil(session.statusMessage)
+    }
+
+    // MARK: - 10. AppEditorController TrackedTask & flushPendingDraft Settling
+
+    func testFlushPendingDraftSettlesInFlightOpenAndDraftActionsAndPreservesSaveRenameOrder() async throws {
+        let workspace = try makeScratchWorkspace(prefix: "ControllerTrackedTasks")
+        let baseText = "# Tracked\n\nInitial.\n"
+        let externalV2 = "# Tracked\n\nExternal v2.\n"
+        let urlA = try writeUTF8(baseText, to: "tracked.md", in: workspace.libraryURL)
+        let docA = DocumentID(libraryID: workspace.library.id, relativePath: "tracked.md")
+        let docB = DocumentID(libraryID: workspace.library.id, relativePath: "tracked-renamed.md")
+        let urlB = workspace.libraryURL.appendingPathComponent("tracked-renamed.md", isDirectory: false)
+
+        let store = try makeStore(workspace: workspace)
+        defer { store.shutdownMonitoring() }
+        let editor = store.sourceEditor
+
+        let snap1 = try await scanSnapshot(for: workspace.library)
+        await store.applySuccessfulSnapshot(snap1, reconciliation: nil, isInitialBaseline: true)
+        await openAndLoad(docA, in: store)
+
+        // 1. Trigger beginEditing() (spawns openTask) and immediately settle via flushPendingDraft().
+        editor.beginEditing()
+        let flushedAfterOpen = await editor.flushPendingDraft()
+        XCTAssertTrue(flushedAfterOpen)
+        XCTAssertTrue(editor.isEditing)
+        XCTAssertEqual(editor.paneState?.relativePath, "tracked.md")
+
+        // 2. Enter conflict, trigger paneActions.onUseDiskVersion() (spawns draftActionTask),
+        //    and immediately await flushPendingDraft() so draftActionTask settles before returning.
+        editor.text = "# Tracked\n\nLocal conflict edit.\n"
+        _ = try writeUTF8(externalV2, to: "tracked.md", in: workspace.libraryURL)
+        let v2Rev = DocumentRevisionHasher.sha256Hex(data: Data(externalV2.utf8))
+        let conflictOutcome = await editor.session.handleExternalChange(for: docA, currentRevision: v2Rev)
+        XCTAssertEqual(conflictOutcome, .conflictDetected(diskRevision: v2Rev))
+        XCTAssertTrue(editor.session.hasActiveConflict)
+
+        try XCTUnwrap(editor.paneActions.onUseDiskVersion)()
+        let flushedAfterDraftAction = await editor.flushPendingDraft()
+        XCTAssertTrue(flushedAfterDraftAction)
+        XCTAssertFalse(editor.session.hasActiveConflict)
+        XCTAssertEqual(editor.text, externalV2)
+        XCTAssertEqual(editor.session.saveState, .clean)
+        XCTAssertFalse(editor.needsDraftFlush)
+
+        // 3. Trigger save() and settle immediately via flushPendingDraft().
+        let savedV3 = "# Tracked\n\nSaved before rename.\n"
+        editor.text = savedV3
+        editor.save()
+        let flushedAfterSave = await editor.flushPendingDraft()
+        XCTAssertTrue(flushedAfterSave)
+        XCTAssertEqual(try String(contentsOf: urlA, encoding: .utf8), savedV3)
+        XCTAssertFalse(editor.session.hasUnsavedChanges)
+        XCTAssertFalse(editor.needsDraftFlush)
+
+        // 4. Edit again, move file on disk, launch reconcileExternalRenames, and settle via flushPendingDraft().
+        let unsavedV4 = "# Tracked\n\nUnsaved edit across rename.\n"
+        editor.text = unsavedV4
+        try FileManager.default.moveItem(at: urlA, to: urlB)
+        let renameTask = Task { @MainActor in
+            await editor.reconcileExternalRenames([docA: docB], forLibraryID: workspace.library.id)
+        }
+        let flushedAfterRename = await editor.flushPendingDraft()
+        _ = await renameTask.value
+
+        XCTAssertTrue(flushedAfterRename)
+        XCTAssertEqual(editor.session.documentID, docB)
+        XCTAssertEqual(editor.text, unsavedV4)
+        let relocatedDraft = await store.editorDraftStore.loadDraft(for: docB)
+        XCTAssertEqual(relocatedDraft?.editedText, unsavedV4)
+        XCTAssertFalse(editor.needsDraftFlush)
+    }
 }
