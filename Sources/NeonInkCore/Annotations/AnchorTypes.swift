@@ -81,6 +81,19 @@ public struct TextQuoteAnchor: Codable, Hashable, Sendable {
         )
     }
 
+    /// Resolves multiple immutable anchors against `text` at `revision`, lazily sharing per-document buffers across the batch.
+    public static func resolveBatch(
+        _ anchors: [TextQuoteAnchor],
+        in text: String,
+        revision: String
+    ) -> [AnchorResolution] {
+        guard !anchors.isEmpty else {
+            return []
+        }
+        var resolver = TextQuoteAnchorBatchResolver(text: text, revision: revision)
+        return resolver.resolve(anchors)
+    }
+
     /// Produces a fresh reattached anchor at a new confirmed UTF-16 `range` without mutating the original anchor.
     public func reattaching(
         in text: String,
@@ -94,5 +107,30 @@ public struct TextQuoteAnchor: Codable, Hashable, Sendable {
             surface: surface ?? self.surface,
             revision: revision
         )
+    }
+}
+
+/// Reusable per-document resolver that lazily shares UTF-16 and whitespace-normalized buffers across a batch of anchors.
+/// Holds no global state; create one per document batch and discard when finished.
+public struct TextQuoteAnchorBatchResolver {
+    private var session: AnchorResolver.DocumentSession
+
+    public init(text: String, revision: String) {
+        self.session = AnchorResolver.DocumentSession(text: text, revision: revision)
+    }
+
+    /// Resolves a single immutable anchor against this resolver's document text and revision.
+    public mutating func resolve(_ anchor: TextQuoteAnchor) -> AnchorResolution {
+        session.resolve(anchor)
+    }
+
+    /// Resolves multiple immutable anchors in order against this resolver's document text and revision.
+    public mutating func resolve(_ anchors: [TextQuoteAnchor]) -> [AnchorResolution] {
+        var results: [AnchorResolution] = []
+        results.reserveCapacity(anchors.count)
+        for anchor in anchors {
+            results.append(session.resolve(anchor))
+        }
+        return results
     }
 }

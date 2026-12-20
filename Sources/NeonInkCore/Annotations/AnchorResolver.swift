@@ -71,180 +71,255 @@ enum AnchorResolver {
         in text: String,
         revision: String
     ) -> AnchorResolution {
-        guard isValidRevision(revision),
-              isValidRevision(anchor.anchoredRevision),
-              anchor.utf16Range.location != NSNotFound,
-              anchor.utf16Range.location >= 0,
-              anchor.utf16Range.length > 0,
-              isWithinUTF16Bound(text, limit: TextQuoteAnchor.maxDocumentUTF16Length),
-              isWithinUTF16Bound(anchor.quote, limit: TextQuoteAnchor.maxQuoteUTF16Length),
-              isWithinUTF16Bound(anchor.prefix, limit: TextQuoteAnchor.maxContextUTF16Length),
-              isWithinUTF16Bound(anchor.suffix, limit: TextQuoteAnchor.maxContextUTF16Length),
-              containsVisibleCharacter(anchor.quote)
-        else {
-            return .missing
-        }
+        var session = DocumentSession(text: text, revision: revision)
+        return session.resolve(anchor)
+    }
 
-        let nsString = text as NSString
-        let totalLength = nsString.length
-        let quoteUnits = Array(anchor.quote.utf16)
-        let prefixUnits = Array(anchor.prefix.utf16)
-        let suffixUnits = Array(anchor.suffix.utf16)
+    /// Per-document resolution state shared across a single batch with lazy UTF-16 and normalized buffers.
+    struct DocumentSession {
+        private let text: String
+        private let revision: String
+        private let nsString: NSString?
+        private var cachedHaystackUnits: [UInt16]?
+        private var cachedNormalizedDoc: NormalizedText?
 
-        guard totalLength > 0,
-              totalLength <= TextQuoteAnchor.maxDocumentUTF16Length,
-              !quoteUnits.isEmpty,
-              quoteUnits.count <= TextQuoteAnchor.maxQuoteUTF16Length,
-              prefixUnits.count <= TextQuoteAnchor.maxContextUTF16Length,
-              suffixUnits.count <= TextQuoteAnchor.maxContextUTF16Length
-        else {
-            return .missing
-        }
-
-        // Same-revision fast path: verify exact UTF-16 range, quote, and context in O(|prefix| + |quote| + |suffix|).
-        if revision == anchor.anchoredRevision,
-           matchesExactlyAtAnchoredRange(
-               anchor: anchor,
-               quoteLength: quoteUnits.count,
-               prefixLength: prefixUnits.count,
-               suffixLength: suffixUnits.count,
-               in: nsString
-           ) {
-            return .attached(anchor.utf16Range)
-        }
-
-        let haystackUnits = Array(text.utf16)
-        let hasPrefix = !prefixUnits.isEmpty
-        let hasSuffix = !suffixUnits.isEmpty
-        let hasVisiblePrefix = containsVisibleCharacter(anchor.prefix)
-        let hasVisibleSuffix = containsVisibleCharacter(anchor.suffix)
-
-        // Priority 1: Exact full context (prefix + quote + suffix).
-        if let resolution = classify(
-            findExactMatches(
-                prefix: prefixUnits,
-                quote: quoteUnits,
-                suffix: suffixUnits,
-                in: haystackUnits,
-                nsString: nsString
-            )
-        ) {
-            return resolution
-        }
-
-        // Build normalized view lazily only when exact full context had no match.
-        let normalizedDoc = NormalizedText(units: haystackUnits)
-        let normalizedSpec = NormalizedAnchorSpec(
-            prefix: prefixUnits,
-            quote: quoteUnits,
-            suffix: suffixUnits
-        )
-        guard !normalizedSpec.quote.isEmpty else {
-            return .missing
-        }
-
-        // Priority 2: Whitespace/newline-normalized full context.
-        if let resolution = classify(
-            findNormalizedMatches(
-                prefix: normalizedSpec.prefix,
-                quote: normalizedSpec.quote,
-                suffix: normalizedSpec.suffix,
-                in: normalizedDoc,
-                nsString: nsString
-            )
-        ) {
-            return resolution
-        }
-
-        // Priority 3: Exact single-side visible context (prefix+quote union quote+suffix).
-        if hasPrefix && hasSuffix && (hasVisiblePrefix || hasVisibleSuffix) {
-            var oneSideExact: [NSRange] = []
-            if hasVisiblePrefix {
-                oneSideExact.append(
-                    contentsOf: findExactMatches(
-                        prefix: prefixUnits,
-                        quote: quoteUnits,
-                        suffix: [],
-                        in: haystackUnits,
-                        nsString: nsString
-                    )
-                )
-            }
-            if hasVisibleSuffix {
-                oneSideExact.append(
-                    contentsOf: findExactMatches(
-                        prefix: [],
-                        quote: quoteUnits,
-                        suffix: suffixUnits,
-                        in: haystackUnits,
-                        nsString: nsString
-                    )
-                )
-            }
-            if let resolution = classify(deduplicatedBounded(oneSideExact)) {
-                return resolution
+        init(text: String, revision: String) {
+            self.text = text
+            self.revision = revision
+            if AnchorResolver.isValidRevision(revision),
+               AnchorResolver.isWithinUTF16Bound(text, limit: TextQuoteAnchor.maxDocumentUTF16Length) {
+                let bridged = text as NSString
+                let totalLength = bridged.length
+                if totalLength > 0 && totalLength <= TextQuoteAnchor.maxDocumentUTF16Length {
+                    self.nsString = bridged
+                } else {
+                    self.nsString = nil
+                }
+            } else {
+                self.nsString = nil
             }
         }
 
-        // Priority 4: Normalized single-side visible context.
-        let hasNormPrefix = !normalizedSpec.prefix.isEmpty
-        let hasNormSuffix = !normalizedSpec.suffix.isEmpty
-        if hasNormPrefix && hasNormSuffix {
-            var oneSideNormalized: [NSRange] = []
-            oneSideNormalized.append(
-                contentsOf: findNormalizedMatches(
-                    prefix: normalizedSpec.prefix,
-                    quote: normalizedSpec.quote,
-                    suffix: [],
-                    in: normalizedDoc,
-                    nsString: nsString
-                )
-            )
-            oneSideNormalized.append(
-                contentsOf: findNormalizedMatches(
-                    prefix: [],
-                    quote: normalizedSpec.quote,
-                    suffix: normalizedSpec.suffix,
-                    in: normalizedDoc,
-                    nsString: nsString
-                )
-            )
-            if let resolution = classify(deduplicatedBounded(oneSideNormalized)) {
-                return resolution
+        mutating func resolve(_ anchor: TextQuoteAnchor) -> AnchorResolution {
+            guard let nsString,
+                  AnchorResolver.isValidRevision(anchor.anchoredRevision),
+                  anchor.utf16Range.location != NSNotFound,
+                  anchor.utf16Range.location >= 0,
+                  anchor.utf16Range.length > 0,
+                  AnchorResolver.isWithinUTF16Bound(anchor.quote, limit: TextQuoteAnchor.maxQuoteUTF16Length),
+                  AnchorResolver.isWithinUTF16Bound(anchor.prefix, limit: TextQuoteAnchor.maxContextUTF16Length),
+                  AnchorResolver.isWithinUTF16Bound(anchor.suffix, limit: TextQuoteAnchor.maxContextUTF16Length),
+                  AnchorResolver.containsVisibleCharacter(anchor.quote)
+            else {
+                return .missing
             }
-        }
 
-        // Priority 5: Exact quote only (skip if Priority 1 already searched bare quote).
-        if hasPrefix || hasSuffix {
-            if let resolution = classify(
-                findExactMatches(
-                    prefix: [],
+            let quoteUnits = Array(anchor.quote.utf16)
+            let prefixUnits = Array(anchor.prefix.utf16)
+            let suffixUnits = Array(anchor.suffix.utf16)
+
+            guard !quoteUnits.isEmpty,
+                  quoteUnits.count <= TextQuoteAnchor.maxQuoteUTF16Length,
+                  prefixUnits.count <= TextQuoteAnchor.maxContextUTF16Length,
+                  suffixUnits.count <= TextQuoteAnchor.maxContextUTF16Length
+            else {
+                return .missing
+            }
+
+            // Same-revision fast path: verify exact UTF-16 range, quote, and context in O(|prefix| + |quote| + |suffix|).
+            if revision == anchor.anchoredRevision,
+               AnchorResolver.matchesExactlyAtAnchoredRange(
+                   anchor: anchor,
+                   quoteLength: quoteUnits.count,
+                   prefixLength: prefixUnits.count,
+                   suffixLength: suffixUnits.count,
+                   in: nsString
+               ) {
+                return .attached(anchor.utf16Range)
+            }
+
+            // If normalized text is already materialized for this batch, prove absence of the
+            // normalized quote up front: any exact or normalized match of quote must contain its
+            // collapsed-and-trimmed core in the normalized document.
+            var precomputedSpec: NormalizedAnchorSpec?
+            if let existingNormalized = cachedNormalizedDoc {
+                let spec = NormalizedAnchorSpec(
+                    prefix: prefixUnits,
                     quote: quoteUnits,
-                    suffix: [],
+                    suffix: suffixUnits
+                )
+                guard !spec.quote.isEmpty,
+                      AnchorResolver.containsPattern(spec.quote, in: existingNormalized.units)
+                else {
+                    return .missing
+                }
+                precomputedSpec = spec
+            }
+
+            let haystackUnits = ensureHaystackUnits()
+            let hasPrefix = !prefixUnits.isEmpty
+            let hasSuffix = !suffixUnits.isEmpty
+            let hasVisiblePrefix = AnchorResolver.containsVisibleCharacter(anchor.prefix)
+            let hasVisibleSuffix = AnchorResolver.containsVisibleCharacter(anchor.suffix)
+
+            // Priority 1: Exact full context (prefix + quote + suffix).
+            if let resolution = AnchorResolver.classify(
+                AnchorResolver.findExactMatches(
+                    prefix: prefixUnits,
+                    quote: quoteUnits,
+                    suffix: suffixUnits,
                     in: haystackUnits,
                     nsString: nsString
                 )
             ) {
                 return resolution
             }
-        }
 
-        // Priority 6: Normalized quote only (skip if Priority 2 already searched bare normalized quote).
-        if hasNormPrefix || hasNormSuffix {
-            if let resolution = classify(
-                findNormalizedMatches(
-                    prefix: [],
+            // Build normalized view lazily only when exact full context had no match.
+            let normalizedDoc = ensureNormalizedDoc(from: haystackUnits)
+            let normalizedSpec: NormalizedAnchorSpec
+            if let precomputedSpec {
+                normalizedSpec = precomputedSpec
+            } else {
+                let computed = NormalizedAnchorSpec(
+                    prefix: prefixUnits,
+                    quote: quoteUnits,
+                    suffix: suffixUnits
+                )
+                guard !computed.quote.isEmpty,
+                      AnchorResolver.containsPattern(computed.quote, in: normalizedDoc.units)
+                else {
+                    return .missing
+                }
+                normalizedSpec = computed
+            }
+
+            // Priority 2: Whitespace/newline-normalized full context.
+            if let resolution = AnchorResolver.classify(
+                AnchorResolver.findNormalizedMatches(
+                    prefix: normalizedSpec.prefix,
                     quote: normalizedSpec.quote,
-                    suffix: [],
+                    suffix: normalizedSpec.suffix,
                     in: normalizedDoc,
                     nsString: nsString
                 )
             ) {
                 return resolution
             }
+
+            // Priority 3: Exact single-side visible context (prefix+quote union quote+suffix).
+            var exactQuotePresent: Bool?
+            if hasPrefix && hasSuffix && (hasVisiblePrefix || hasVisibleSuffix) {
+                let hasExact = AnchorResolver.containsPattern(quoteUnits, in: haystackUnits)
+                exactQuotePresent = hasExact
+                if hasExact {
+                    var oneSideExact: [NSRange] = []
+                    if hasVisiblePrefix {
+                        oneSideExact.append(
+                            contentsOf: AnchorResolver.findExactMatches(
+                                prefix: prefixUnits,
+                                quote: quoteUnits,
+                                suffix: [],
+                                in: haystackUnits,
+                                nsString: nsString
+                            )
+                        )
+                    }
+                    if hasVisibleSuffix {
+                        oneSideExact.append(
+                            contentsOf: AnchorResolver.findExactMatches(
+                                prefix: [],
+                                quote: quoteUnits,
+                                suffix: suffixUnits,
+                                in: haystackUnits,
+                                nsString: nsString
+                            )
+                        )
+                    }
+                    if let resolution = AnchorResolver.classify(AnchorResolver.deduplicatedBounded(oneSideExact)) {
+                        return resolution
+                    }
+                }
+            }
+
+            // Priority 4: Normalized single-side visible context.
+            let hasNormPrefix = !normalizedSpec.prefix.isEmpty
+            let hasNormSuffix = !normalizedSpec.suffix.isEmpty
+            if hasNormPrefix && hasNormSuffix {
+                var oneSideNormalized: [NSRange] = []
+                oneSideNormalized.append(
+                    contentsOf: AnchorResolver.findNormalizedMatches(
+                        prefix: normalizedSpec.prefix,
+                        quote: normalizedSpec.quote,
+                        suffix: [],
+                        in: normalizedDoc,
+                        nsString: nsString
+                    )
+                )
+                oneSideNormalized.append(
+                    contentsOf: AnchorResolver.findNormalizedMatches(
+                        prefix: [],
+                        quote: normalizedSpec.quote,
+                        suffix: normalizedSpec.suffix,
+                        in: normalizedDoc,
+                        nsString: nsString
+                    )
+                )
+                if let resolution = AnchorResolver.classify(AnchorResolver.deduplicatedBounded(oneSideNormalized)) {
+                    return resolution
+                }
+            }
+
+            // Priority 5: Exact quote only (skip if Priority 1 already searched bare quote or quote is proven absent).
+            if (hasPrefix || hasSuffix) && exactQuotePresent != false {
+                if let resolution = AnchorResolver.classify(
+                    AnchorResolver.findExactMatches(
+                        prefix: [],
+                        quote: quoteUnits,
+                        suffix: [],
+                        in: haystackUnits,
+                        nsString: nsString
+                    )
+                ) {
+                    return resolution
+                }
+            }
+
+            // Priority 6: Normalized quote only (skip if Priority 2 already searched bare normalized quote).
+            if hasNormPrefix || hasNormSuffix {
+                if let resolution = AnchorResolver.classify(
+                    AnchorResolver.findNormalizedMatches(
+                        prefix: [],
+                        quote: normalizedSpec.quote,
+                        suffix: [],
+                        in: normalizedDoc,
+                        nsString: nsString
+                    )
+                ) {
+                    return resolution
+                }
+            }
+
+            return .missing
         }
 
-        return .missing
+        private mutating func ensureHaystackUnits() -> [UInt16] {
+            if let cachedHaystackUnits {
+                return cachedHaystackUnits
+            }
+            let units = Array(text.utf16)
+            cachedHaystackUnits = units
+            return units
+        }
+
+        private mutating func ensureNormalizedDoc(from haystackUnits: [UInt16]) -> NormalizedText {
+            if let cachedNormalizedDoc {
+                return cachedNormalizedDoc
+            }
+            let normalized = NormalizedText(units: haystackUnits)
+            cachedNormalizedDoc = normalized
+            return normalized
+        }
     }
 
     // MARK: - Same-Revision Fast Path
@@ -395,6 +470,18 @@ enum AnchorResolver {
         return results
     }
 
+    private static func containsPattern(
+        _ pattern: [UInt16],
+        in haystack: [UInt16]
+    ) -> Bool {
+        var found = false
+        searchKMP(pattern: pattern, in: haystack) { _ in
+            found = true
+            return false
+        }
+        return found
+    }
+
     /// Strictly linear-time O(N + M) Knuth-Morris-Pratt search that reports overlapping matches.
     /// The handler returns `true` to keep searching or `false` to stop early.
     private static func searchKMP(
@@ -409,36 +496,73 @@ enum AnchorResolver {
         }
 
         var lps = Array(repeating: 0, count: patternCount)
-        var length = 0
-        var index = 1
-        while index < patternCount {
-            if pattern[index] == pattern[length] {
-                length += 1
-                lps[index] = length
-                index += 1
-            } else if length > 0 {
-                length = lps[length - 1]
-            } else {
-                index += 1
-            }
-        }
-
-        var i = 0
-        var j = 0
-        while i < haystackCount {
-            if haystack[i] == pattern[j] {
-                i += 1
-                j += 1
-                if j == patternCount {
-                    if !onMatch(i - j) {
-                        return
+        pattern.withUnsafeBufferPointer { patternBuf in
+            guard let pPtr = patternBuf.baseAddress else { return }
+            lps.withUnsafeMutableBufferPointer { lpsBuf in
+                guard let lpsPtr = lpsBuf.baseAddress else { return }
+                var length = 0
+                var index = 1
+                while index < patternCount {
+                    if pPtr[index] == pPtr[length] {
+                        length += 1
+                        lpsPtr[index] = length
+                        index += 1
+                    } else if length > 0 {
+                        length = lpsPtr[length - 1]
+                    } else {
+                        index += 1
                     }
-                    j = lps[j - 1]
                 }
-            } else if j > 0 {
-                j = lps[j - 1]
-            } else {
-                i += 1
+
+                haystack.withUnsafeBufferPointer { haystackBuf in
+                    guard let hPtr = haystackBuf.baseAddress else { return }
+                    let firstUnit = pPtr[0]
+                    let firstVec = SIMD8<UInt16>(repeating: firstUnit)
+                    var i = 0
+                    var j = 0
+                    while i < haystackCount {
+                        if j == 0 {
+                            while i + 8 <= haystackCount {
+                                let chunk = SIMD8<UInt16>(
+                                    hPtr[i], hPtr[i + 1], hPtr[i + 2], hPtr[i + 3],
+                                    hPtr[i + 4], hPtr[i + 5], hPtr[i + 6], hPtr[i + 7]
+                                )
+                                if any(chunk .== firstVec) {
+                                    break
+                                }
+                                i += 8
+                            }
+                            while i < haystackCount && hPtr[i] != firstUnit {
+                                i += 1
+                            }
+                            if i == haystackCount {
+                                return
+                            }
+                            i += 1
+                            j = 1
+                            if patternCount == 1 {
+                                if !onMatch(i - 1) {
+                                    return
+                                }
+                                j = 0
+                            }
+                            continue
+                        }
+
+                        if hPtr[i] == pPtr[j] {
+                            i += 1
+                            j += 1
+                            if j == patternCount {
+                                if !onMatch(i - j) {
+                                    return
+                                }
+                                j = lpsPtr[j - 1]
+                            }
+                        } else {
+                            j = lpsPtr[j - 1]
+                        }
+                    }
+                }
             }
         }
     }

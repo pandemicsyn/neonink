@@ -612,4 +612,179 @@ final class AnchorTests: XCTestCase {
         )
         XCTAssertEqual(anchor.resolve(in: doc, revision: "rev-2"), .missing)
     }
+
+    // MARK: - Batch Resolution Parity
+
+    func testBatchResolutionMatchesSingleResolutionAcrossSemantics() throws {
+        let v1 = """
+        Header line.
+        Drain canary workers for 120 seconds.
+        Visit cafe\u{0301} first, then plain cafe later.
+        ## Stage 1
+        Verify checksums before continuing.
+        Proceed to staging.
+        ## Stage 2 — Production Rollout Verification Checklist Section Header
+        Verify checksums before continuing.
+        Proceed to production.
+        foo foo
+        Alpha  beta\ngamma  delta
+        Deleted paragraph to test missing fast-skip.
+        """
+
+        let exactAnchor = try XCTUnwrap(
+            TextQuoteAnchor.capture(
+                in: v1,
+                range: try rangeOf("Drain canary workers for 120 seconds.", in: v1),
+                surface: .renderedMarkdown,
+                revision: "rev-1"
+            )
+        )
+        let combiningAnchor = try XCTUnwrap(
+            TextQuoteAnchor.capture(
+                in: v1,
+                range: try rangeOf("cafe", in: v1, occurrence: 1),
+                surface: .renderedMarkdown,
+                revision: "rev-1"
+            )
+        )
+        let singleSideAnchor = try XCTUnwrap(
+            TextQuoteAnchor.capture(
+                in: v1,
+                range: try rangeOf("Verify checksums before continuing.", in: v1, occurrence: 1),
+                surface: .renderedMarkdown,
+                revision: "rev-1"
+            )
+        )
+        let overlappingAnchor = try XCTUnwrap(
+            TextQuoteAnchor.capture(
+                in: v1,
+                range: try rangeOf("foo foo", in: v1),
+                surface: .markdownSource,
+                revision: "rev-1"
+            )
+        )
+        let whitespaceAnchor = try XCTUnwrap(
+            TextQuoteAnchor.capture(
+                in: v1,
+                range: try rangeOf(" beta\ngamma ", in: v1),
+                surface: .htmlVisibleText,
+                revision: "rev-1"
+            )
+        )
+        let missingAnchor = try XCTUnwrap(
+            TextQuoteAnchor.capture(
+                in: v1,
+                range: try rangeOf("Deleted paragraph to test missing fast-skip.", in: v1),
+                surface: .renderedMarkdown,
+                revision: "rev-1"
+            )
+        )
+        let invalidAnchor = TextQuoteAnchor(
+            quote: "   \n",
+            prefix: "",
+            suffix: "",
+            anchoredRevision: "rev-1",
+            surface: .markdownSource,
+            utf16Range: NSRange(location: 0, length: 4)
+        )
+
+        let v2 = """
+        Inserted preamble block.
+        Header line.
+        Drain canary workers for 120 seconds.
+        🚀 cafe\u{0301} menu and plain cafe here.
+        ## Stage 1
+        Verify checksums before continuing.
+        Proceed to staging.
+        ## Stage 2 — Production Rollout Verification Checklist Section Header
+        Verify checksums before continuing.
+        Deploy canary traffic.
+        foo foo foo
+        Alpha\r\nbeta\r\n\r\ngamma\tdelta
+        """
+
+        // Place missingAnchor first so normalized text is materialized before later exact/normalized anchors.
+        let batch = [
+            missingAnchor,
+            exactAnchor,
+            combiningAnchor,
+            singleSideAnchor,
+            overlappingAnchor,
+            whitespaceAnchor,
+            invalidAnchor,
+            missingAnchor
+        ]
+
+        let expectedV2 = batch.map { $0.resolve(in: v2, revision: "rev-2") }
+        let actualV2 = TextQuoteAnchor.resolveBatch(batch, in: v2, revision: "rev-2")
+        XCTAssertEqual(actualV2, expectedV2)
+
+        var resolver = TextQuoteAnchorBatchResolver(text: v2, revision: "rev-2")
+        XCTAssertEqual(batch.map { resolver.resolve($0) }, expectedV2)
+
+        // Verify explicit outcomes as well as single-vs-batch parity.
+        XCTAssertEqual(actualV2[0], .missing)
+        XCTAssertEqual(actualV2[1], .attached(try rangeOf("Drain canary workers for 120 seconds.", in: v2)))
+        XCTAssertEqual(actualV2[2], .attached(try rangeOf("cafe", in: v2, occurrence: 1)))
+        XCTAssertEqual(actualV2[3], .attached(try rangeOf("Verify checksums before continuing.", in: v2, occurrence: 1)))
+        if case .ambiguous(let overlapMatches) = actualV2[4] {
+            XCTAssertEqual(overlapMatches.count, 2)
+        } else {
+            XCTFail("Expected ambiguous overlapping resolution, got \(actualV2[4])")
+        }
+        XCTAssertEqual(actualV2[5], .attached(try rangeOf("beta\r\n\r\ngamma", in: v2)))
+        XCTAssertEqual(actualV2[6], .missing)
+        XCTAssertEqual(actualV2[7], .missing)
+
+        // Same-revision fast path and stale same-revision defense match single resolution.
+        XCTAssertEqual(
+            TextQuoteAnchor.resolveBatch(batch, in: v1, revision: "rev-1"),
+            batch.map { $0.resolve(in: v1, revision: "rev-1") }
+        )
+        XCTAssertEqual(
+            TextQuoteAnchor.resolveBatch(batch, in: v2, revision: "rev-1"),
+            batch.map { $0.resolve(in: v2, revision: "rev-1") }
+        )
+
+        // Empty batch, invalid revision, and oversized document bounds match single resolution.
+        XCTAssertEqual(TextQuoteAnchor.resolveBatch([], in: v2, revision: "rev-2"), [])
+        XCTAssertEqual(
+            TextQuoteAnchor.resolveBatch(batch, in: v2, revision: "   "),
+            Array(repeating: .missing, count: batch.count)
+        )
+        let oversized = String(repeating: "x", count: TextQuoteAnchor.maxDocumentUTF16Length + 1)
+        XCTAssertEqual(
+            TextQuoteAnchor.resolveBatch([exactAnchor, missingAnchor], in: oversized, revision: "rev-2"),
+            [.missing, .missing]
+        )
+    }
+
+    func testBatchResolutionPreservesWhitespaceOnlyContextAndRepeatedAmbiguity() {
+        let doc = "Lead  target\r\nword  tail\n\nLead  target\r\nword  tail"
+        let bareWhitespaceContext = TextQuoteAnchor(
+            quote: " target\nword ",
+            prefix: "  ",
+            suffix: "  ",
+            anchoredRevision: "rev-1",
+            surface: .markdownSource,
+            utf16Range: NSRange(location: 4, length: 13)
+        )
+        let missing = TextQuoteAnchor(
+            quote: "nonexistent passage",
+            prefix: "before ",
+            suffix: " after",
+            anchoredRevision: "rev-1",
+            surface: .markdownSource,
+            utf16Range: NSRange(location: 0, length: 19)
+        )
+        let batch = [missing, bareWhitespaceContext]
+        let expected = batch.map { $0.resolve(in: doc, revision: "rev-2") }
+        let actual = TextQuoteAnchor.resolveBatch(batch, in: doc, revision: "rev-2")
+        XCTAssertEqual(actual, expected)
+        if case .ambiguous(let matches) = actual[1] {
+            XCTAssertEqual(matches.count, 2)
+        } else {
+            XCTFail("Expected ambiguous normalized matches, got \(actual[1])")
+        }
+    }
 }
