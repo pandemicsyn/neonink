@@ -372,20 +372,21 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
         XCTAssertEqual(contentView.bounds.width, 1040, accuracy: 1.0)
     }
 
-    // MARK: - 4. Isolated HTML Preview Appearance & VoiceOver Metadata
+    // MARK: - 4. Isolated HTML Preview Appearance, AX Container & Highlight Overlay Transparency
 
-    func testIsolatedHTMLPreviewSyncsAppearanceAndAccessibilityAcrossLightDarkAndScriptSetting() throws {
+    func testIsolatedHTMLPreviewSyncsAppearanceAndAccessibilityAcrossLightDarkAndScriptSetting() async throws {
         let suite = "app.neonink.tests.a11y.html.\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         let root = try makeTempDir(prefix: "HTMLA11y")
         defer { defaults.removePersistentDomain(forName: suite) }
 
         let reportURL = root.appendingPathComponent("benchmark.html")
-        try Data("<!doctype html><title>Bench</title><p>Latency summary</p>".utf8)
-            .write(to: reportURL, options: .atomic)
+        let html = "<!doctype html><title>Bench</title><main><h1>Benchmark</h1><p>Latency summary</p></main>"
+        try Data(html.utf8).write(to: reportURL, options: .atomic)
 
         let lightColors = AppearancePreferences.default.snapshot(for: .light).colors
         let darkColors = AppearancePreferences.default.snapshot(for: .dark).colors
+        let passageController = PassageSelectionController()
 
         func makePreview(colors: ThemePaletteColors) -> some View {
             IsolatedHTMLPreviewView(
@@ -393,6 +394,7 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
                 libraryRootURL: root,
                 contentRevision: "rev-1",
                 colors: colors,
+                passageSelectionController: passageController,
                 onBlockedNavigation: { _ in },
                 onViewSource: {},
                 onStateChange: { _ in }
@@ -415,18 +417,60 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
             window.close()
         }
 
-        host.layoutSubtreeIfNeeded()
-        let webView = try XCTUnwrap(firstSubview(of: WKWebView.self, in: host))
+        let loadedLight = await waitUntil(timeout: 5.0) {
+            host.layoutSubtreeIfNeeded()
+            return self.firstSubview(of: IsolatedHTMLWebView.self, in: host)?.title == "Bench"
+                && passageController.isReady
+        }
+        XCTAssertTrue(loadedLight)
+
+        // Apply an active highlight so PassageHTMLHighlightOverlayView mounts above IsolatedHTMLWebView.
+        let highlightRange = NSRange(location: 0, length: 9)
+        if case .failure(let error) = await passageController.setHighlights([
+            PassageHighlight(id: "h1", utf16Range: highlightRange, role: .privateNote)
+        ]) {
+            XCTFail("Expected highlight to apply on loaded HTML report: \(error)")
+        }
+
+        let webView = try XCTUnwrap(firstSubview(of: IsolatedHTMLWebView.self, in: host))
+        let container = try XCTUnwrap(webView.superview)
+        let overlay = try XCTUnwrap(firstSubview(of: PassageHTMLHighlightOverlayView.self, in: container))
+
+        // Container exposes IsolatedHTMLWebView as its sole unignored AX element;
+        // the sibling highlight overlay stays completely transparent to AX.
+        XCTAssertFalse(container.isAccessibilityElement())
+        XCTAssertFalse(overlay.isAccessibilityElement())
+        XCTAssertTrue((overlay.accessibilityChildren() ?? []).isEmpty)
+        let unignoredChildren = NSAccessibility.unignoredChildren(from: container.accessibilityChildren() ?? [])
+        XCTAssertEqual(unignoredChildren.count, 1)
+        XCTAssertTrue((unignoredChildren.first as AnyObject?) === webView)
+
+        XCTAssertEqual(container.appearance?.name, .aqua)
         XCTAssertEqual(webView.appearance?.name, .aqua)
+        XCTAssertTrue(webView.isAccessibilityElement())
+        XCTAssertEqual(webView.accessibilityRole(), .group)
         XCTAssertEqual(webView.accessibilityLabel(), "Isolated HTML report preview: benchmark.html")
         XCTAssertEqual(webView.accessibilityValue() as? String, "JavaScript On")
 
         // Switch to Dark colors and disable JavaScript in preferences.
         defaults.set(false, forKey: HTMLPreviewPreferences.javaScriptEnabledKey)
         host.rootView = makePreview(colors: darkColors)
-        host.layoutSubtreeIfNeeded()
 
-        let updatedWebView = try XCTUnwrap(firstSubview(of: WKWebView.self, in: host))
+        let loadedDark = await waitUntil(timeout: 5.0) {
+            host.layoutSubtreeIfNeeded()
+            guard let next = self.firstSubview(of: IsolatedHTMLWebView.self, in: host) else { return false }
+            return next !== webView && next.title == "Bench"
+        }
+        XCTAssertTrue(loadedDark)
+
+        let updatedWebView = try XCTUnwrap(firstSubview(of: IsolatedHTMLWebView.self, in: host))
+        let updatedContainer = try XCTUnwrap(updatedWebView.superview)
+        let updatedUnignored = NSAccessibility.unignoredChildren(
+            from: updatedContainer.accessibilityChildren() ?? []
+        )
+        XCTAssertEqual(updatedUnignored.count, 1)
+        XCTAssertTrue((updatedUnignored.first as AnyObject?) === updatedWebView)
+        XCTAssertEqual(updatedContainer.appearance?.name, .darkAqua)
         XCTAssertEqual(updatedWebView.appearance?.name, .darkAqua)
         XCTAssertEqual(updatedWebView.accessibilityLabel(), "Isolated HTML report preview: benchmark.html")
         XCTAssertEqual(updatedWebView.accessibilityValue() as? String, "JavaScript Off")
@@ -516,14 +560,14 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
         store.openComposer(for: docID, selection: selection)
         store.beginEditingNote(note, documentID: docID)
         store.openReply(for: threadID, documentID: docID)
-        store.beginReattach(target: noteTarget, documentID: docID)
         store.requestDeleteConfirmation(target: noteTarget, documentID: docID)
 
         // 1. Delete confirmation dismisses first.
         XCTAssertEqual(store.dismissOnEscape(for: docID), .deleteConfirmation)
         XCTAssertNil(store.bucket(for: docID).pendingDelete)
 
-        // 2. Reattach strip dismisses second.
+        // 2. Reattach strip dismisses ahead of open inline editors.
+        store.beginReattach(target: noteTarget, documentID: docID)
         XCTAssertEqual(store.dismissOnEscape(for: docID), .reattach)
         XCTAssertNil(store.bucket(for: docID).activeReattach)
 
@@ -567,7 +611,7 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
 
     // MARK: - 7. DocumentChangesView Light/Dark, Narrow/Wide & Diff Line Accessibility
 
-    func testDocumentChangesViewLayoutAndVoiceOverLineDescriptionsAcrossLightDarkAndNarrowWide() throws {
+    func testDocumentChangesViewLayoutAndVoiceOverLineDescriptionsAcrossLightDarkAndNarrowWide() {
         let light = AppearancePreferences.default.snapshot(for: .light)
         let dark = AppearancePreferences.default.snapshot(for: .dark)
         let prior = "# Migration\n\nStep 1: backup.\nStep 2: cutover.\n"

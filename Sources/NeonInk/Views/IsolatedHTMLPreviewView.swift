@@ -328,7 +328,7 @@ private struct IsolatedHTMLWebViewRepresentable: NSViewRepresentable {
         if webView.accessibilityLabel() != label {
             webView.setAccessibilityLabel(label)
         }
-        let value = policy.isEnabled ? "JavaScript On" : "JavaScript Off"
+        let value = policy.allowsContentJavaScript ? "JavaScript On" : "JavaScript Off"
         if (webView.accessibilityValue() as? String) != value {
             webView.setAccessibilityValue(value)
         }

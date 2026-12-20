@@ -94,15 +94,10 @@ final class NeonInkTextView: NSTextView {
     }
 
     override func accessibilityChildrenInNavigationOrder() -> [any NSAccessibilityElementProtocol]? {
-        let base = super.accessibilityChildrenInNavigationOrder() ?? []
         let overlays = visibleAccessibleOverlays()
-        guard !overlays.isEmpty else { return base }
-        let filteredBase = base.filter { !Self.isUnlabeledUnknownPlaceholder($0) }
-        let existing = Set(filteredBase.map { ObjectIdentifier($0 as AnyObject) })
-        let extra: [any NSAccessibilityElementProtocol] = overlays.filter {
-            !existing.contains(ObjectIdentifier($0))
-        }
-        return filteredBase + extra
+        guard !overlays.isEmpty else { return nil }
+        let children = accessibilityChildren() ?? []
+        return children.compactMap { $0 as? any NSAccessibilityElementProtocol }
     }
 
     private func hitOverlay(atScreenPoint point: NSPoint) -> NSView? {
@@ -112,7 +107,7 @@ final class NeonInkTextView: NSTextView {
         return visibleAccessibleOverlays().reversed().first { $0.frame.contains(localPoint) }
     }
 
-    nonisolated override func accessibilityHitTest(_ point: NSPoint) -> Any? {
+    override nonisolated func accessibilityHitTest(_ point: NSPoint) -> Any? {
         if let overlay = MainActor.assumeIsolated({ self.hitOverlay(atScreenPoint: point) }) {
             return overlay.accessibilityHitTest(point) ?? overlay
         }
