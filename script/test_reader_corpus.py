@@ -2,7 +2,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import reader_corpus as corpus
+if __package__:
+    from . import reader_corpus as corpus
+else:
+    import reader_corpus as corpus
 
 
 class ReaderCorpusTests(unittest.TestCase):

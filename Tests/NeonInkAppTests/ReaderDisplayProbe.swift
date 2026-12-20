@@ -45,12 +45,29 @@ final class ReaderDisplayProbe: NSObject {
     }
 
     func run(in panel: NSPanel) async throws {
+        // A standalone XCTest process has no NSApplication.run() loop to receive
+        // visibility changes. Wait for WindowServer before sampling the panel.
+        NSApp.setActivationPolicy(.accessory)
+        if !NSApp.isRunning { NSApp.finishLaunching() }
         panel.title = "Neon Ink — Reader performance check"
         panel.ignoresMouseEvents = true
         panel.hidesOnDeactivate = false
+        panel.level = .floating
+        panel.collectionBehavior = [.canJoinAllSpaces, .transient]
         panel.center()
         panel.orderFrontRegardless()
         defer { panel.orderOut(nil) }
+        func pumpEvents() {
+            for _ in 0..<100 {
+                guard let event = NSApp.nextEvent(matching: .any, until: .distantPast, inMode: .default, dequeue: true) else { break }
+                NSApp.sendEvent(event)
+            }
+        }
+        let settleDeadline = ContinuousClock.now + .milliseconds(500)
+        while !panel.occlusionState.contains(.visible), ContinuousClock.now < settleDeadline {
+            pumpEvents()
+            try await Task.sleep(for: .milliseconds(20))
+        }
         let link = scrollView.displayLink(target: self, selector: #selector(tick))
         defer { link.invalidate() }
         let rate = Float(hz)
@@ -58,11 +75,15 @@ final class ReaderDisplayProbe: NSObject {
         link.add(to: .main, forMode: .common)
         let deadline = ContinuousClock.now + .seconds(12)
         while intervals.count < 4 * hz, ContinuousClock.now < deadline {
+            pumpEvents()
             try await Task.sleep(for: .milliseconds(100))
         }
         positions.append(scrollView.contentView.bounds.minY)
         guard intervals.count == 4 * hz, visible == intervals.count, positions.count == 5 else {
-            return XCTFail("The display changed, stopped or the reader was occluded during the measurement.")
+            return XCTFail(
+                "The display changed, stopped or the reader was occluded during the measurement "
+                    + "(intervals=\(intervals.count)/\(4 * hz), visible=\(visible), positions=\(positions.count))."
+            )
         }
         XCTAssertTrue(zip(positions, positions.dropFirst()).allSatisfy(<), "Scrolls and both jumps must move forward.")
         let budget = 1000.0 / Double(hz)

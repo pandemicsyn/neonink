@@ -29,11 +29,13 @@ final class ReaderPerformanceBenchmarkTests: XCTestCase {
     private struct Sample: Encodable {
         let schemaVersion = 2
         let workload: String
+        let documentRevision: String
         let documentBytes: Int64
         let chars, headings: Int
         let loadMs, renderMs, layoutDisplayMs, firstReadableMs: Double
         let displayedNativePixels: Bool
         let backingScale: CGFloat
+        let viewportPoints: [CGFloat]
         var memoryMib: [String: Double]
         var documentPath: String?
         var scroll: Scroll?
@@ -188,10 +190,12 @@ final class ReaderPerformanceBenchmarkTests: XCTestCase {
             return
         }
         var sample = Sample(
-            workload: workload, documentBytes: loaded.fileSizeBytes, chars: rendered.attributedString.length,
+            workload: workload, documentRevision: loaded.contentRevision,
+            documentBytes: loaded.fileSizeBytes, chars: rendered.attributedString.length,
             headings: rendered.headings.count, loadMs: (didLoad - start) * 1000, renderMs: (didRender - didLoad) * 1000,
             layoutDisplayMs: (didDraw - didRender) * 1000, firstReadableMs: (didDraw - start) * 1000,
             displayedNativePixels: painted, backingScale: window.backingScaleFactor,
+            viewportPoints: [rect.width, rect.height],
             memoryMib: ["baseline_footprint": initial.current, "after_first_readable_footprint": first.current]
         )
         if let lastHeading {

@@ -53,9 +53,11 @@ script/bench --compare .build/baseline.json .build/candidate.json
 
 - `--corpus PATH` selects the synthetic corpus explicitly. Otherwise `NEONINK_CORPUS_DIR` takes precedence, followed by `.build/reader-corpus` and the older `test/reader-corpus` worktree. Use only synthetic files.
 - `--runs N` changes the sample count. Use `--skip-build` only when the release tests still match the checkout. `--json` sends the report to standard output. Use a new filename with `--output` to preserve previous measurements.
-- `--frame-budget-ms` sets the duration against which to count slow scroll steps. The default is 16.67 ms at 60 Hz. Use 8.33 at 120 Hz or 6.945 at 144 Hz. Match the budget across releases and check the report for differences in hardware and build context.
+- `--frame-budget-ms` sets the duration against which to count slow scroll steps. The default is 16.67 ms at 60 Hz. Use 8.33 at 120 Hz or 6.9444 at 144 Hz. Match the budget across releases and check the report for differences in hardware and build context.
 
 **First readable content** measures loading, parsing, rendering, layout and the first offscreen draw of the actual reader. A blank viewport fails the test. **Scroll** measures 30 programmatic 240-point steps near the start, middle and end. These measure CPU work including drawing to a bitmap. They exclude hardware presentation, input latency and time spent jumping between regions.
+
+The JSON report records the input revision, viewport in points, backing scale and frame budget. A run stops if inputs or viewport geometry differ between samples. The comparison flags mismatched measurements and older reports that used a different method. Keep reports outside the corpus. The command refuses to overwrite an existing report.
 
 **Memory** reports process footprint, peak footprint and resident memory. WebKit helper processes run separately. **Diagram cache** measures cold WebKit rendering, in-memory hits and reopening from disk with a fresh service and isolated cache. The test verifies the cache outcomes and compares the returned images.
 
@@ -70,4 +72,4 @@ NEONINK_RUN_BENCHMARKS=1 NEONINK_RUN_LIVE_DISPLAY=1 \
   --filter ReaderPerformanceBenchmarkTests/testLiveDisplayCadence
 ```
 
-The `[NeonInkDisplay]` JSON lines report display-link timestamps and main-thread callback intervals during idle, scrolling, fast scrolling and two jumps into unseen text. Compare p95, maximum and the count above 1.5 frame periods. The refresh target comes from the screen. Watch for lower observed rates on adaptive displays. Check the XCTest output for skipped measurements. No display settings are changed.
+The `[NeonInkDisplay]` JSON lines report display-link timestamps and main-thread callback intervals during idle, scrolling, fast scrolling and two jumps into unseen text. Compare p95, maximum and the count above 1.5 frame periods. These timings measure callback cadence and scheduling delays. They cannot establish when pixels reach the panel. The refresh target comes from the screen. Watch for lower observed rates on adaptive displays. Check the XCTest output for skipped measurements. No display settings are changed.

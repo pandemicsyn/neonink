@@ -9,6 +9,7 @@ import json
 import math
 import os
 import platform
+import re
 import statistics
 import subprocess
 import sys
@@ -35,11 +36,15 @@ CORPUS_WORKLOADS = (*DEFAULT_WORKLOADS, "corpus_2mib", "corpus_mermaid")
 DEFAULT_WARMUP_FILTER = "testSyntheticTwoMiBReaderBenchmark|testMermaidCacheLifecycleBenchmark"
 CORPUS_WARMUP_FILTER = BENCH_CLASS
 MEM_KEYS = ("baseline_footprint", "peak_footprint", "delta_footprint", "resident")
+PHASE_MEMORY = (
+    "after_first_readable_footprint", "after_scroll_footprint",
+    "after_cold_render_footprint", "after_disk_reopen_footprint",
+)
 FINE_MS_KEYS = frozenset({"memory_hit", "disk_hit"})
 PROXIES_AND_LIMITS = [
-    "First readable measures disk load, Markdown render, and native layout + offscreen display callbacks; excludes WindowServer compositing and physical pixels.",
-    "Scroll hitches measure programmatic viewport steps (layout + display callbacks) against the frame budget; excludes trackpad input, momentum physics, and VSync.",
-    "Memory reports in-process Darwin task_vm_info phys_footprint and resident size per fresh xctest process; excludes out-of-process WebKit WebContent/GPU helpers.",
+    "First readable measures loading, rendering and the first offscreen draw. It excludes compositing and panel presentation.",
+    "Scroll hitches count programmatic layout and draw steps over budget. They exclude trackpad input, momentum and VSync.",
+    "Memory covers the XCTest process. WebKit and GPU helper processes are separate.",
     "Mermaid cache runs real MermaidSnapshotService, bundled WebKit renderer, and private disk cache in a temporary directory without mutating user caches or libraries.",
 ]
 
@@ -65,7 +70,7 @@ def _pos_arg(raw: str, *, integer: bool):
     try:
         val = int(raw) if integer else float(raw)
         if (val >= 1) if integer else (math.isfinite(val) and val > 0):
-            return val if integer else round(val, 2)
+            return val
     except ValueError:
         pass
     raise argparse.ArgumentTypeError(f"expected positive {'integer (>= 1)' if integer else 'number (> 0)'}, got {raw!r}")
@@ -168,6 +173,11 @@ def _extract_metadata(raw: dict, workload: str) -> dict:
             meta["viewport_points"] = [round(float(vp[0]), 2), round(float(vp[1]), 2)]
         if "backing_scale" not in meta and src.get("backing_scale") is not None:
             meta["backing_scale"] = _num(src, "backing_scale", workload, allow_zero=False)
+    revision = raw.get("document_revision")
+    if revision is not None:
+        if not isinstance(revision, str) or not re.fullmatch("[a-f0-9]{64}", revision):
+            raise BenchError(f"Invalid document_revision in {workload}.")
+        meta["document_revision"] = revision
     return meta
 
 
@@ -191,6 +201,8 @@ def _extract_payload(output: str, expected_workload: str) -> dict:
 
 def parse_sample(output: str, workload: str, frame_budget_ms: float = DEFAULT_FRAME_BUDGET_MS) -> dict:
     raw = _extract_payload(output, workload)
+    if raw.get("schema_version") != SCHEMA_VERSION:
+        raise BenchError(f"Unexpected {workload} payload version. Run again without --skip-build.")
     if raw.get("displayed_native_pixels") is not True:
         raise BenchError(f"{workload}: displayed_native_pixels must be true.")
     mem_raw = raw.get("memory_mib")
@@ -202,6 +214,9 @@ def parse_sample(output: str, workload: str, frame_budget_ms: float = DEFAULT_FR
         "memory_mib": {k: _num(mem_raw, k, f"{workload}.memory_mib") for k in MEM_KEYS},
         **_extract_metadata(raw, workload),
     }
+    for key in PHASE_MEMORY:
+        if key in mem_raw:
+            base["memory_mib"][key] = _num(mem_raw, key, f"{workload}.memory_mib")
     if WORKLOAD_SPECS[workload][0] == "doc":
         sc = raw.get("scroll")
         if not isinstance(sc, dict) or not isinstance(sc.get("step_times_ms"), list) or not sc["step_times_ms"]:
@@ -210,12 +225,17 @@ def parse_sample(output: str, workload: str, frame_budget_ms: float = DEFAULT_FR
         for v in sc["step_times_ms"]:
             if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0:
                 raise BenchError(f"Invalid scroll step timing in {workload}: {v!r}.")
-            steps.append(round(float(v), 2))
+            steps.append(float(v))
         ordered = sorted(steps)
         p95 = ordered[max(0, min(len(ordered) - 1, math.ceil(len(ordered) * 0.95) - 1))]
-        h = lambda b: (sum(s > b for s in steps), round(sum(s > b for s in steps) / len(steps) * 100.0, 2), round(sum(s - b for s in steps if s > b), 2))
-        hc, hr, ov = h(frame_budget_ms)
-        h120, _, ov120 = h(BUDGET_120HZ_MS)
+
+        def hitches(budget):
+            # Never round a sample before classifying it against the budget.
+            excess = [step - budget for step in steps if step > budget]
+            return len(excess), round(len(excess) / len(steps) * 100, 2), round(sum(excess), 4)
+
+        hc, hr, ov = hitches(frame_budget_ms)
+        h120, _, ov120 = hitches(BUDGET_120HZ_MS)
         return {
             **base,
             "document_path": _rel_path(raw.get("document_path"), f"{workload}.document_path"),
@@ -225,7 +245,7 @@ def parse_sample(output: str, workload: str, frame_budget_ms: float = DEFAULT_FR
             "total_ms": round(base["load_ms"] + base["render_ms"], 2),
             "scroll": {
                 "step_count": len(steps), "step_points": _num(sc, "step_points", f"{workload}.scroll", allow_zero=False),
-                "frame_budget_ms": round(frame_budget_ms, 2), "step_median_ms": round(float(statistics.median(ordered)), 2),
+                "frame_budget_ms": frame_budget_ms, "step_median_ms": round(float(statistics.median(ordered)), 2),
                 "step_p95_ms": round(p95, 2), "step_max_ms": round(ordered[-1], 2),
                 "hitch_count": hc, "hitch_rate_pct": hr, "over_budget_ms": ov,
                 "hitch_count_120hz": h120, "over_budget_120hz_ms": ov120,
@@ -268,8 +288,24 @@ summarize_ms = summarize_series
 
 def _aggregate_samples(kind: str, samples: list[dict]) -> dict:
     last = samples[-1]
-    meta = {k: last[k] for k in ("viewport_points", "backing_scale") if k in last}
-    memory_mib = {k: summarize_series([s["memory_mib"][k] for s in samples]) for k in MEM_KEYS}
+    # Different inputs or viewports describe different tasks. Never report one
+    # median with the metadata of whichever sample happened to run last.
+    meta_keys = ("document_revision", "viewport_points", "backing_scale")
+    fixed = (*meta_keys, "document_paths", "document_path", "document_bytes", "chars",
+             "headings", "diagrams", "total_diagram_blocks", "renderer_version")
+    for sample in samples[:-1]:
+        for key in fixed:
+            if sample.get(key) != last.get(key):
+                raise BenchError(f"{key} changed between samples.")
+        for key in ("step_count", "step_points", "frame_budget_ms"):
+            if sample.get("scroll", {}).get(key) != last.get("scroll", {}).get(key):
+                raise BenchError(f"scroll.{key} changed between samples.")
+    meta = {k: last[k] for k in meta_keys if k in last}
+    memory_mib = {
+        key: summarize_series([s["memory_mib"][key] for s in samples])
+        for key in (*MEM_KEYS, *PHASE_MEMORY)
+        if all(key in s["memory_mib"] for s in samples)
+    }
     if kind == "doc":
         sc_keys = ("step_median_ms", "step_p95_ms", "step_max_ms", "hitch_count", "hitch_rate_pct", "over_budget_ms", "hitch_count_120hz", "over_budget_120hz_ms")
         return {
@@ -350,9 +386,12 @@ def load_report(path: Path) -> dict:
     resolved = path.expanduser()
     try:
         data = json.loads(resolved.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise BenchError(f"Could not load benchmark report {resolved}: {exc}") from exc
-    if not isinstance(data, dict) or not isinstance(data.get("workloads"), dict):
+    if (not isinstance(data, dict) or data.get("schema_version", 1) not in (1, SCHEMA_VERSION)
+            or not isinstance(data.get("workloads"), dict) or not data["workloads"]
+            or not all(isinstance(w, dict) and isinstance(w.get("metrics_ms"), dict)
+                       for w in data["workloads"].values())):
         raise BenchError(f"Not a valid Neon Ink benchmark report: {resolved}")
     return data
 
@@ -389,11 +428,16 @@ def compare_reports(baseline: dict, candidate: dict) -> dict:
         for field, label in (("arch", "Architecture"), ("cpu_brand", "CPU"), ("macos", "macOS"), ("build_configuration", "Build config"), ("frame_budget_ms", "Frame budget (ms)"), ("runs", "Runs"))
         if (bv := b_ctx.get(field)) not in (None, "unknown") and (cv := c_ctx.get(field)) not in (None, "unknown") and bv != cv
     ]
+    if baseline.get("schema_version", 1) != candidate.get("schema_version", 1):
+        warnings.append("Benchmark methods differ across report versions.")
+    if b_work.keys() != c_work.keys():
+        warnings.append("Workloads differ. Only shared workloads are compared.")
     ctx_budget_warned = any(w.startswith("Frame budget") for w in warnings)
     workloads_diff: dict[str, list[dict]] = {}
     for name in (k for k in c_work if k in b_work):
         bw, cw = b_work[name], c_work[name]
-        for field in ("document_bytes", "chars", "headings", "diagrams", "renderer_version", "document_paths", "viewport_points", "backing_scale"):
+        for field in ("document_bytes", "document_revision", "chars", "headings", "diagrams",
+                      "renderer_version", "document_path", "document_paths", "viewport_points", "backing_scale"):
             if bw.get(field) is not None and cw.get(field) is not None and bw.get(field) != cw.get(field):
                 warnings.append(f"{name}.{field} differs ({bw.get(field)} -> {cw.get(field)})")
         if isinstance(bw.get("scroll"), dict) and isinstance(cw.get("scroll"), dict):
@@ -407,6 +451,8 @@ def compare_reports(baseline: dict, candidate: dict) -> dict:
         ]
         if diffs:
             workloads_diff[name] = diffs
+    if not workloads_diff:
+        warnings.append("The reports have no matching measurements.")
     return {
         "compatible": not warnings, "baseline_commit": b_ctx.get("commit", "unknown"),
         "candidate_commit": c_ctx.get("commit", "unknown"), "warnings": warnings,
@@ -438,9 +484,11 @@ def run_benchmark(
     baseline_report = load_report(Path(args.baseline)) if args.baseline else None
     base_env = dict(os.environ if env is None else env)
     corpus_dir, corpus_source = _resolve_corpus_with_source(args.corpus, base_env, repo_root, runner)
+    if args.output and corpus_dir and corpus_dir in Path(args.output).expanduser().resolve().parents:
+        raise BenchError("Save reports outside the benchmark corpus.")
     run_env = {
-        **{k: v for k, v in base_env.items() if k != "NEONINK_CORPUS_DIR"},
-        "NEONINK_RUN_BENCHMARKS": "1", "NEONINK_BENCH_FRAME_BUDGET_MS": f"{args.frame_budget_ms:.2f}",
+        **{k: v for k, v in base_env.items() if k not in ("NEONINK_CORPUS_DIR", "NEONINK_RUN_LIVE_DISPLAY")},
+        "NEONINK_RUN_BENCHMARKS": "1",
         **({"NEONINK_CORPUS_DIR": str(corpus_dir)} if corpus_dir else {}),
     }
     active = CORPUS_WORKLOADS if corpus_dir else DEFAULT_WORKLOADS
@@ -500,7 +548,7 @@ def format_report(report: dict) -> str:
     row = lambda lbl, m, u, fine=False: f"  {lbl:<24}{_fmt_val(m['median'], u, fine=fine):>13}{_fmt_val(m['min'], u, fine=fine):>13}{_fmt_val(m['max'], u, fine=fine):>13}"
     lines = [
         f"Neon Ink Benchmark | commit {ctx['commit']}{' (dirty)' if ctx.get('git_dirty') else ''} | macOS {ctx['macos']} ({ctx['arch']})" + (f" | {hw}" if hw else ""),
-        f"Config: {'release (skip-build)' if ctx['skip_build'] else 'release'}, warmup={ctx['warmup']}, runs={ctx['runs']}, budget={ctx['frame_budget_ms']:.2f}ms"
+        f"Config: {'release (skip-build)' if ctx['skip_build'] else 'release'}, warmup={ctx['warmup']}, runs={ctx['runs']}, budget={ctx['frame_budget_ms']:.5g}ms"
         + (f", corpus={ctx['corpus_source']}" if ctx.get("corpus_enabled") else ""),
     ]
     for key, d in w.items():
@@ -512,7 +560,7 @@ def format_report(report: dict) -> str:
             items = [
                 ("Load", ms["load"], "ms"), ("Render", ms["render"], "ms"), ("Layout + display", ms["layout_display"], "ms"),
                 ("First readable", ms["first_readable"], "ms"), ("Scroll median", sc["step_median_ms"], "ms"), ("Scroll p95", sc["step_p95_ms"], "ms"),
-                (f"Hitches (>{sc['frame_budget_ms']:.2f}ms)", sc["hitch_count"], "count"), ("Hitches 120Hz", sc["hitch_count_120hz"], "count"),
+                (f"Hitches (>{sc['frame_budget_ms']:.5g}ms)", sc["hitch_count"], "count"), ("Hitches 120Hz", sc["hitch_count_120hz"], "count"),
                 ("Peak footprint", mem["peak_footprint"], "MiB"), ("Delta footprint", mem["delta_footprint"], "MiB"),
             ]
         else:

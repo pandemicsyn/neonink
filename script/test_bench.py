@@ -126,6 +126,42 @@ class BenchTests(unittest.TestCase):
         with self.assertRaises(bench.BenchError):
             bench.summarize_ms([])
 
+    def test_precision_and_comparison_guards(self):
+        def sample(revision, width=780):
+            line = doc_line("synthetic_2mib", 80, 400, steps=[6.9444, 6.9445], meta={
+                "document_revision": revision, "viewport_points": [width, 700],
+            })
+            return bench.parse_sample(line, "synthetic_2mib", 6.9444)
+
+        first = sample("a" * 64)
+        self.assertEqual(first["scroll"]["frame_budget_ms"], 6.9444)
+        self.assertEqual(first["scroll"]["hitch_count"], 1)
+        for other in (sample("b" * 64), sample("a" * 64, 600)):
+            with self.assertRaisesRegex(bench.BenchError, "changed between samples"):
+                bench._aggregate_samples("doc", [first, other])
+        with self.assertRaisesRegex(bench.BenchError, "document_revision"):
+            sample("/path/to/a/file")
+
+        def report(revision):
+            return {"schema_version": 2, "workloads": {
+                "synthetic_2mib": bench._aggregate_samples("doc", [sample(revision)])
+            }}
+
+        a, b = report("a" * 64), report("b" * 64)
+        self.assertTrue(bench.compare_reports(a, a)["compatible"])
+        mismatch = bench.compare_reports(a, b)
+        self.assertFalse(mismatch["compatible"])
+        self.assertIn("document_revision", mismatch["warnings"][0])
+        self.assertFalse(bench.compare_reports(a, {"workloads": {}})["compatible"])
+
+    def test_refuses_to_store_a_report_in_the_corpus(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            corpus = make_corpus(Path(tmp))
+            report = corpus / "Harbor" / "report.json"
+            with self.assertRaisesRegex(bench.BenchError, "outside"):
+                bench.run_benchmark(["--corpus", str(corpus), "--output", str(report)], env={})
+            self.assertFalse(report.exists())
+
     def test_corpus_resolution_order_and_hint(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
