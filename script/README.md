@@ -26,13 +26,77 @@ Explicitly runs the full app checks in order, failing fast with one build. Conte
 2. `script/test --serial` (warnings-as-errors build and canonical serial Swift suite)
 3. `python3 -B -m unittest discover -s script`
 
+## Reader corpus
+
+From the repository root, generate the two synthetic libraries once and validate them before each comparison.
+
+```sh
+python3 -B script/reader_corpus.py generate
+python3 -B script/reader_corpus.py validate
+NEONINK_CORPUS_DIR="$PWD/.build/reader-corpus" swift test --filter CorpusWalkthroughTests
+```
+
+Harbor and Ridge contain prose, lists, tables, code, Mermaid diagrams, local PNGs, links and HTML. Harbor also has multibyte Markdown documents at 1 MiB, 1 MiB plus one byte, 2 MiB and 2 MiB plus one byte. The walkthrough checks both rendered content and the over-limit fallback.
+
+Both generator commands accept an optional directory. Generation requires a new directory and never overwrites one. Validation checks bytes, filenames and local links, and prints a SHA-256 workload ID. Use the same ID for release comparisons. Keep the generated folder outside libraries and out of Git. Retain the included [Neon Ink License](../LICENSE) when sharing the synthetic corpus.
+
 ## `script/bench`
 
-Runs optimized release-mode 2 MiB Markdown renderer benchmarks in a separate `.build/bench` scratch directory so debug builds stay untouched. Each invocation runs 1 warmup followed by 5 measured samples by default.
+Run one warmup followed by five fresh XCTest processes per workload using the release build in `.build/bench`. The default workloads measure a 2 MiB Markdown note and a document with diagrams. Add `--corpus` to measure Harbor’s dense survey and field guide too.
 
-- `script/bench` runs the built-in synthetic 2 MiB workload.
-- `script/bench --json` writes machine-readable results to standard output. Progress goes to standard error.
-- `--runs N` sets the sample count, and `--skip-build` reuses the existing `.build/bench` test bundle.
-- `--corpus [PATH]` or `NEONINK_CORPUS_DIR` adds the external synthetic two-library reader walkthrough. Omitting `PATH` uses `NEONINK_CORPUS_DIR` when set, or `Benchmarks/Generated` in an existing `test/reader-corpus` worktree. Keep synthetic fixtures out of feature branches and `main`, and never point benchmarks at a private library.
+```sh
+script/bench --corpus --output .build/baseline.json
+# After switching to the release to compare, on the same Mac and display
+script/bench --corpus --output .build/candidate.json --baseline .build/baseline.json
+script/bench --compare .build/baseline.json .build/candidate.json
+```
 
-Timings cover in-process loading, rendering and programmatic scrolling. They exclude compilation, test startup and physical display frame delivery.
+- `--corpus PATH` selects the synthetic corpus explicitly. Otherwise `NEONINK_CORPUS_DIR` takes precedence, followed by `.build/reader-corpus` and the older `test/reader-corpus` worktree. Use only synthetic files.
+- `--runs N` changes the sample count. Use `--skip-build` only when the release tests still match the checkout. `--json` sends the report to standard output. Use a new filename with `--output` to preserve previous measurements.
+- `--frame-budget-ms` sets the duration against which to count slow scroll steps. The default is 16.67 ms at 60 Hz. Use 8.33 at 120 Hz or 6.9444 at 144 Hz. Match the budget across releases and check the report for differences in hardware and build context.
+
+**First readable content** measures loading, parsing, rendering, layout and the first offscreen draw of the actual reader. A blank viewport fails the test. **Scroll** measures 30 programmatic 240-point steps near the start, middle and end. These measure CPU work including drawing to a bitmap. They exclude hardware presentation, input latency and time spent jumping between regions.
+
+The JSON report records the input revision, viewport in points, backing scale and frame budget. With `--corpus`, the command validates all fixture files, including local assets, and records their combined workload ID. A run stops if inputs or viewport geometry differ between samples. The comparison flags mismatched measurements and older reports that used a different method. Keep reports outside the corpus. The command refuses to overwrite an existing report.
+
+**Memory** reports process footprint, peak footprint and resident memory. WebKit helper processes run separately. **Diagram cache** measures cold WebKit rendering, in-memory hits and reopening from disk with a fresh service and isolated cache. The test verifies the cache outcomes and compares the returned images.
+
+### Live display check
+
+On an unlocked Mac, run this separately from the offscreen measurements. It briefly shows a non-activating panel with the generated 2 MiB survey and closes it automatically. Keep the panel visible and the display configuration unchanged.
+
+```sh
+NEONINK_RUN_BENCHMARKS=1 NEONINK_RUN_LIVE_DISPLAY=1 \
+  NEONINK_CORPUS_DIR="$PWD/.build/reader-corpus" \
+  swift test --scratch-path .build/bench -c release -Xswiftc -warnings-as-errors \
+  --filter ReaderPerformanceBenchmarkTests/testLiveDisplayCadence
+```
+
+The `[NeonInkDisplay]` JSON lines report display-link timestamps and main-thread callback intervals during idle, scrolling, fast scrolling and two jumps into unseen text. Compare p95, maximum and the count above 1.5 frame periods. These timings measure callback cadence and scheduling delays. They cannot establish when pixels reach the panel. The probe measures the visible text area once the panel opens and AppKit lays out its scrollbars. It discards the run if the panel becomes fully occluded, changes screens or changes viewport, backing scale or target refresh rate. The refresh target comes from the screen. Watch for lower observed rates on adaptive displays. Check the XCTest output for skipped measurements. No display settings are changed.
+
+### December 2026 baseline
+
+The release build at `db05a62` ran on an Apple M3 with 16 GiB of memory and macOS 27.3. The viewport was 780 × 700 points at 2×. The corpus ID was `a8bd3c8a6ef4679a207ccf96cc950f9edc3a6204cfa6985c0912ee8d34631219`. Each result is the median of five fresh processes after one warmup.
+
+| Markdown input | First readable | Scroll p95 | Peak footprint |
+| --- | ---: | ---: | ---: |
+| 2 MiB, 2 headings | 116.0 ms | 1.72 ms | 64.0 MiB |
+| 2 MiB, 9,344 headings | 584.3 ms | 1.18 ms | 109.1 MiB |
+
+All 300 offscreen scroll steps finished within 6.9444 ms. Opening the dense survey spent most of its time loading and rendering the document before the first draw.
+
+| Mermaid input | First readable prose | Cold render | Memory hit | Disk reopen |
+| --- | ---: | ---: | ---: | ---: |
+| Synthetic plan, 2 diagrams | 66.9 ms | 381.0 ms | 0.098 ms | 4.413 ms |
+| Harbor guide, 1 diagram | 70.4 ms | 367.3 ms | 0.051 ms | 0.455 ms |
+
+Three separate live runs opened the same dense survey on a Mac mini with an M4 Pro, 64 GiB of memory and macOS 27.2.1. The XG32UCWMG ran at 144 Hz with a 3360 × 1890 point desktop and 2× backing scale. The reader viewport measured 1263 × 960 points inside a 1280 × 960 point panel. Each phase contributed 432 intervals across the runs. A long interval exceeded 10.42 ms (1.5 frame periods).
+
+| Phase | Long display-link intervals | Long main-thread intervals |
+| --- | ---: | ---: |
+| Idle | 4 | 5 |
+| Scroll | 6 | 16 |
+| Fast scroll | 1 | 13 |
+| Jump to 50% and 85% | 9 | 10 |
+
+The longest display-link interval during jumps was 28.42 ms. Long intervals occurred even at idle, so these counts alone cannot identify the cause of a delay. In separate instrumented runs, the first jump spent about 17 ms preparing previously unseen glyphs and 5 ms scrolling to the new viewport. Switching to line-fragment lookup or `scrollRangeToVisible` did not reduce that first jump. Measure this case separately when evaluating changes to large-document layout.

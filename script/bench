@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Run release-mode 2 MiB Markdown renderer benchmarks for Neon Ink."""
+"""Run release-mode reader performance benchmarks and release comparisons for Neon Ink."""
 
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
 import json
+import math
 import os
 import platform
 import re
@@ -13,22 +15,50 @@ import subprocess
 import sys
 from pathlib import Path
 
+import reader_corpus
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRATCH = ".build/bench"
-BUNDLE = ".build/bench/release/NeonInkTests.xctest"
-SYN_FILTER = "testParserSizeGuardAndTwoMiBBoundary"
-CORPUS_FILTER = "CorpusWalkthroughTests"
-SYN_XCTEST = "NeonInkTests.ReaderAndHTMLTests/testParserSizeGuardAndTwoMiBBoundary"
-CORPUS_XCTEST = "NeonInkTests.CorpusWalkthroughTests"
+BUNDLE = ".build/bench/release/NeonInkAppTests.xctest"
+SCHEMA_VERSION = 2
+BENCH_PREFIX = "[NeonInkBench] "
+DEFAULT_FRAME_BUDGET_MS = 16.67
+BUDGET_120HZ_MS = 8.33
+BENCH_CLASS = "ReaderPerformanceBenchmarkTests"
 AUTO_CORPUS = object()
 
-SYN_RE = re.compile(
-    r"^\[NeonInkTests\] 2 MiB Markdown load=(\d+(?:\.\d+)?)s render=(\d+(?:\.\d+)?)s chars=(\d+)$"
+WORKLOAD_SPECS: dict[str, tuple[str, str, str]] = {
+    "synthetic_2mib": ("doc", "Synthetic 2 MiB", f"NeonInkAppTests.{BENCH_CLASS}/testSyntheticTwoMiBReaderBenchmark"),
+    "mermaid_cache": ("mermaid", "Mermaid Cache (Synthetic)", f"NeonInkAppTests.{BENCH_CLASS}/testMermaidCacheLifecycleBenchmark"),
+    "corpus_2mib": ("doc", "Dense 2 MiB Corpus", f"NeonInkAppTests.{BENCH_CLASS}/testCorpusTwoMiBReaderBenchmark"),
+    "corpus_mermaid": ("mermaid", "Corpus Mermaid Cache", f"NeonInkAppTests.{BENCH_CLASS}/testCorpusMermaidCacheBenchmark"),
+}
+DEFAULT_WORKLOADS = ("synthetic_2mib", "mermaid_cache")
+CORPUS_WORKLOADS = (*DEFAULT_WORKLOADS, "corpus_2mib", "corpus_mermaid")
+DEFAULT_WARMUP_FILTER = "testSyntheticTwoMiBReaderBenchmark|testMermaidCacheLifecycleBenchmark"
+CORPUS_WARMUP_FILTER = BENCH_CLASS
+MEM_KEYS = ("baseline_footprint", "peak_footprint", "delta_footprint", "resident")
+PHASE_MEMORY = (
+    "after_first_readable_footprint", "after_scroll_footprint",
+    "after_cold_render_footprint", "after_disk_reopen_footprint",
 )
-CORPUS_RE = re.compile(
-    r"^\[CorpusWalkthrough\] 2097152\.md load=(\d+(?:\.\d+)?)s render=(\d+(?:\.\d+)?)s "
-    r"medianScrollStep=(\d+(?:\.\d+)?)ms headings=(\d+)$"
+FINE_MS_KEYS = frozenset({"memory_hit", "disk_hit", "over_budget_ms", "over_budget_120hz_ms"})
+CONTEXT_COMPARE_FIELDS = (
+    ("arch", "Architecture"), ("cpu_brand", "CPU"), ("cpu_cores", "CPU cores"),
+    ("memory_gib", "Memory (GiB)"), ("macos", "macOS"), ("macos_build", "macOS build"),
+    ("swift_version", "Swift version"), ("build_configuration", "Build config"),
+    ("frame_budget_ms", "Frame budget (ms)"), ("runs", "Runs"), ("warmup", "Warmup"),
 )
+COMMON_WORKLOAD_FIELDS = ("document_revision", "viewport_points", "backing_scale")
+DOC_WORKLOAD_FIELDS = (*COMMON_WORKLOAD_FIELDS, "document_path", "document_bytes", "chars", "headings")
+MERMAID_WORKLOAD_FIELDS = (*COMMON_WORKLOAD_FIELDS, "document_paths", "diagrams", "total_diagram_blocks", "renderer_version")
+CORPUS_WORKLOAD_KEYS = frozenset({"corpus_2mib", "corpus_mermaid"})
+PROXIES_AND_LIMITS = [
+    "First readable measures loading, rendering and the first offscreen draw. It excludes compositing and panel presentation.",
+    "Scroll hitches count programmatic layout and draw steps over budget. They exclude trackpad input, momentum and VSync.",
+    "Memory covers the XCTest process. WebKit and GPU helper processes are separate.",
+    "Mermaid cache runs real MermaidSnapshotService, bundled WebKit renderer, and private disk cache in a temporary directory without mutating user caches or libraries.",
+]
 
 
 class BenchError(Exception):
@@ -37,75 +67,99 @@ class BenchError(Exception):
 
 def run_cmd(cmd: list[str], cwd: Path, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     try:
-        return subprocess.run(
-            cmd, cwd=cwd, env=env, capture_output=True, text=True, errors="replace", check=False
-        )
+        return subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, errors="replace", check=False)
     except OSError as exc:
         raise BenchError(f"Failed to run {' '.join(cmd)}: {exc}") from exc
 
 
 def _fail_cmd(headline: str, cmd: list[str], res: subprocess.CompletedProcess[str]) -> BenchError:
     parts = [headline, f"Command: {' '.join(cmd)}", f"Exit code: {res.returncode}"]
-    for name, text in (("stdout", res.stdout.strip()), ("stderr", res.stderr.strip())):
-        if text:
-            parts.append(f"--- {name} ---\n{text}")
+    parts += [f"--- {n} ---\n{t}" for n, t in (("stdout", res.stdout.strip()), ("stderr", res.stderr.strip())) if t]
     return BenchError("\n".join(parts if len(parts) > 3 else parts + ["(no stdout or stderr output)"]))
 
 
-def _positive_int(raw: str) -> int:
+def _pos_arg(raw: str, *, integer: bool):
     try:
-        val = int(raw)
-        if val >= 1:
+        val = int(raw) if integer else float(raw)
+        if (val >= 1) if integer else (math.isfinite(val) and val > 0):
             return val
     except ValueError:
         pass
-    raise argparse.ArgumentTypeError(f"expected positive integer (>= 1), got {raw!r}")
+    raise argparse.ArgumentTypeError(f"expected positive {'integer (>= 1)' if integer else 'number (> 0)'}, got {raw!r}")
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    p = argparse.ArgumentParser(
-        prog="script/bench",
-        description="Run release-mode 2 MiB Markdown renderer benchmarks (1 fixed warmup + N fresh samples).",
-    )
-    p.add_argument(
-        "--runs", type=_positive_int, default=5, metavar="N", help="Measured samples (default: 5)."
-    )
-    p.add_argument(
-        "--corpus",
-        nargs="?",
-        const=AUTO_CORPUS,
-        default=None,
-        metavar="PATH",
-        help="Also run dense 2 MiB corpus (PATH, NEONINK_CORPUS_DIR, or test/reader-corpus worktree).",
-    )
-    p.add_argument(
-        "--skip-build", action="store_true", help="Skip rebuild and reuse .build/bench test bundle."
-    )
-    p.add_argument("--json", action="store_true", dest="json_output", help="Emit JSON summary to stdout.")
+    p = argparse.ArgumentParser(prog="script/bench", description="Run release-mode Neon Ink reader benchmarks or compare JSON reports.")
+    p.add_argument("--runs", type=lambda s: _pos_arg(s, integer=True), default=5, metavar="N", help="Measured samples (default: 5).")
+    p.add_argument("--corpus", nargs="?", const=AUTO_CORPUS, default=None, metavar="PATH", help="Add Harbor/Ridge corpus (PATH, NEONINK_CORPUS_DIR, .build/reader-corpus, or worktree).")
+    p.add_argument("--skip-build", action="store_true", help="Skip rebuild and reuse .build/bench test bundle.")
+    p.add_argument("--frame-budget-ms", type=lambda s: _pos_arg(s, integer=False), default=DEFAULT_FRAME_BUDGET_MS, metavar="MS", help="Primary scroll hitch budget in ms (default: 16.67; 8.33 for 120 Hz).")
+    p.add_argument("--output", default=None, metavar="PATH", help="Write JSON report to new PATH (refuses overwrite).")
+    p.add_argument("--baseline", default=None, metavar="PATH", help="Compare current run against saved JSON report.")
+    p.add_argument("--compare", nargs=2, default=None, metavar=("BASELINE", "CANDIDATE"), help="Compare two saved JSON reports.")
+    p.add_argument("--json", action="store_true", dest="json_output", help="Emit JSON output to stdout.")
     args = p.parse_args(argv)
-    if isinstance(args.corpus, str) and not args.corpus.strip():
-        raise BenchError("--corpus PATH cannot be empty.")
+    for flag, val in (("--corpus", args.corpus), ("--output", args.output), ("--baseline", args.baseline)):
+        if isinstance(val, str) and not val.strip():
+            raise BenchError(f"{flag} PATH cannot be empty.")
+    if args.compare is not None:
+        if any(not item.strip() for item in args.compare):
+            raise BenchError("--compare requires two non-empty JSON report paths.")
+        if args.baseline is not None or args.skip_build or args.corpus is not None:
+            raise BenchError("Cannot combine --compare with --baseline, --skip-build, or --corpus.")
     return args
 
 
-def _validate_corpus(path: Path, origin: str) -> Path:
-    resolved = path.expanduser().resolve()
-    for candidate in (resolved, resolved / "Benchmarks" / "Generated"):
-        if (candidate / "Harbor" / "archive" / "2097152.md").is_file() and (candidate / "Ridge").is_dir():
-            return candidate
-    raise BenchError(
-        f"Invalid corpus directory from {origin}: {resolved} (expected Harbor/archive/2097152.md and Ridge/)."
+def _is_local_build_corpus(path: Path, repo_root: Path) -> bool:
+    default_local = repo_root / ".build" / "reader-corpus"
+    return path == default_local or (
+        path.name == default_local.name
+        and path.parent.name == default_local.parent.name
+        and path.parent.parent.resolve() == repo_root.resolve()
     )
 
 
-def resolve_corpus(corpus_arg: object, env: dict[str, str], repo_root: Path, runner=run_cmd) -> Path | None:
+def _validate_corpus(path: Path, origin: str, repo_root: Path = ROOT) -> tuple[Path, str]:
+    expanded = path.expanduser()
+    if origin == ".build/reader-corpus" or _is_local_build_corpus(expanded, repo_root):
+        if expanded.parent.is_symlink():
+            raise BenchError(f"Invalid generated corpus from {origin}: {expanded} (Expected a real directory at {expanded.parent})")
+        try:
+            fp = reader_corpus.validate(expanded)
+        except (OSError, ValueError) as exc:
+            raise BenchError(f"Invalid generated corpus from {origin}: {expanded} ({exc})") from exc
+        return expanded.resolve(), fp
+    if expanded.is_symlink():
+        raise BenchError(f"Invalid corpus directory from {origin}: {expanded} is a symbolic link.")
+    resolved = expanded.resolve()
+    for candidate in (resolved, resolved / "Benchmarks" / "Generated"):
+        if (candidate / "Harbor" / "archive" / "2097152.md").is_file() and (candidate / "Ridge").is_dir():
+            try:
+                # Older worktrees have a different layout but still need an ID
+                # covering the actual input bytes, including referenced images.
+                try:
+                    fingerprint = reader_corpus.validate(candidate)
+                except ValueError:
+                    fingerprint = reader_corpus.fingerprint(candidate)
+                return candidate, fingerprint
+            except (OSError, ValueError) as exc:
+                raise BenchError(f"Invalid corpus directory from {origin}: {candidate} ({exc})") from exc
+    raise BenchError(f"Invalid corpus directory from {origin}: {resolved} (expected Harbor/archive/2097152.md and Ridge/).")
+
+
+def _resolve_corpus_with_source(
+    corpus_arg: object, env: dict[str, str], repo_root: Path, runner=run_cmd
+) -> tuple[Path | None, str | None, str | None]:
     env_dir = env.get("NEONINK_CORPUS_DIR", "").strip()
     if corpus_arg is None:
-        return _validate_corpus(Path(env_dir), "NEONINK_CORPUS_DIR") if env_dir else None
+        return (*_validate_corpus(Path(env_dir), "NEONINK_CORPUS_DIR", repo_root), "env") if env_dir else (None, None, None)
     if isinstance(corpus_arg, str):
-        return _validate_corpus(Path(corpus_arg), "--corpus")
+        return (*_validate_corpus(Path(corpus_arg), "--corpus", repo_root), "arg")
     if env_dir:
-        return _validate_corpus(Path(env_dir), "NEONINK_CORPUS_DIR")
+        return (*_validate_corpus(Path(env_dir), "NEONINK_CORPUS_DIR", repo_root), "env")
+    local_dir = repo_root / ".build" / "reader-corpus"
+    if local_dir.exists() or local_dir.is_symlink():
+        return (*_validate_corpus(local_dir, ".build/reader-corpus", repo_root), "local_build")
     cmd = ["git", "worktree", "list", "-z", "--porcelain"]
     res = runner(cmd, repo_root, env)
     if res.returncode != 0:
@@ -115,237 +169,551 @@ def resolve_corpus(corpus_arg: object, env: dict[str, str], repo_root: Path, run
         if token:
             k, _, v = token.partition(" ")
             entry[k] = v
-            continue
-        if entry.get("branch") == "refs/heads/test/reader-corpus" and "prunable" not in entry:
-            wt = Path(entry.get("worktree", ""))
-            if wt.is_dir():
-                return _validate_corpus(wt / "Benchmarks" / "Generated", "worktree test/reader-corpus")
-        entry = {}
+        else:
+            if entry.get("branch") == "refs/heads/test/reader-corpus" and "prunable" not in entry and (wt := Path(entry.get("worktree", ""))).is_dir():
+                return (*_validate_corpus(wt, "worktree test/reader-corpus", repo_root), "worktree")
+            entry = {}
     raise BenchError(
-        "Could not locate corpus: set NEONINK_CORPUS_DIR, pass --corpus PATH, or check out test/reader-corpus."
+        "Could not locate corpus: set NEONINK_CORPUS_DIR, pass --corpus PATH, "
+        "run 'python3 -B script/reader_corpus.py generate', or check out test/reader-corpus."
     )
 
 
-def _match_one(output: str, pattern: re.Pattern[str], label: str) -> re.Match[str]:
-    matches = [m for line in output.splitlines() if (m := pattern.match(line.strip()))]
-    if len(matches) != 1:
-        raise BenchError(f"Expected 1 {label} timing line, found {len(matches)}.")
-    return matches[0]
+def resolve_corpus(corpus_arg: object, env: dict[str, str], repo_root: Path, runner=run_cmd) -> Path | None:
+    return _resolve_corpus_with_source(corpus_arg, env, repo_root, runner)[0]
 
 
-def parse_synthetic(output: str) -> dict[str, float | int]:
-    m = _match_one(output, SYN_RE, "synthetic 2 MiB")
-    load_ms, render_ms, chars = (
-        round(float(m.group(1)) * 1000.0, 2),
-        round(float(m.group(2)) * 1000.0, 2),
-        int(m.group(3)),
-    )
-    if chars <= 0:
-        raise BenchError(f"Invalid synthetic timing values: {m.group(0)!r}")
+def _num(obj: dict, key: str, label: str, *, allow_zero: bool = True, decimals: int = 2, integer: bool = False, minimum: int = 0):
+    raw = obj.get(key)
+    if integer:
+        if isinstance(raw, bool) or not isinstance(raw, int) or raw < minimum:
+            raise BenchError(f"Invalid integer {label}.{key}: {raw!r}.")
+        return raw
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not math.isfinite(raw):
+        raise BenchError(f"Missing or invalid number {label}.{key}: {raw!r}.")
+    if (raw < 0) if allow_zero else (raw <= 0):
+        raise BenchError(f"Out-of-range {label}.{key}: {raw!r}.")
+    return round(float(raw), decimals)
+
+
+def _rel_path(raw: object, label: str) -> str:
+    if not isinstance(raw, str) or not raw.strip():
+        raise BenchError(f"Missing relative path {label}.")
+    cleaned = raw.strip().replace("\\", "/")
+    if cleaned.startswith(("/", "~")) or ".." in Path(cleaned).parts:
+        raise BenchError(f"Path must be relative and safe for {label}: {raw!r}.")
+    return cleaned
+
+
+def _extract_metadata(raw: dict, workload: str) -> dict:
+    meta: dict = {}
+    for src in ([raw["metadata"], raw] if isinstance(raw.get("metadata"), dict) else [raw]):
+        if "viewport_points" not in meta and src.get("viewport_points") is not None:
+            raw_vp = src["viewport_points"]
+            vp = [raw_vp.get("width"), raw_vp.get("height")] if isinstance(raw_vp, dict) else raw_vp
+            if not (isinstance(vp, list) and len(vp) == 2 and all(not isinstance(x, bool) and isinstance(x, (int, float)) and math.isfinite(x) and x > 0 for x in vp)):
+                raise BenchError(f"Invalid viewport_points in {workload}: {raw_vp!r}.")
+            meta["viewport_points"] = [round(float(vp[0]), 2), round(float(vp[1]), 2)]
+        if "backing_scale" not in meta and src.get("backing_scale") is not None:
+            meta["backing_scale"] = _num(src, "backing_scale", workload, allow_zero=False)
+        if "document_revision" not in meta and src.get("document_revision") is not None:
+            revision = src["document_revision"]
+            if not isinstance(revision, str) or not re.fullmatch("[a-f0-9]{64}", revision):
+                raise BenchError(f"Invalid document_revision in {workload}.")
+            meta["document_revision"] = revision
+    for required in COMMON_WORKLOAD_FIELDS:
+        if required not in meta:
+            raise BenchError(f"Missing {required} in {workload}.")
+    return meta
+
+
+def _extract_payload(output: str, expected_workload: str) -> dict:
+    matched: list[dict] = []
+    for line in output.splitlines():
+        if not (s := line.strip()).startswith(BENCH_PREFIX):
+            continue
+        try:
+            obj = json.loads(s[len(BENCH_PREFIX) :])
+        except json.JSONDecodeError as exc:
+            raise BenchError(f"Malformed {BENCH_PREFIX.strip()} JSON payload: {exc}") from exc
+        if not isinstance(obj, dict):
+            raise BenchError(f"Expected JSON object after {BENCH_PREFIX.strip()}.")
+        if obj.get("workload") == expected_workload:
+            matched.append(obj)
+    if len(matched) != 1:
+        raise BenchError(f"Expected 1 {expected_workload} benchmark payload, found {len(matched)}.")
+    return matched[0]
+
+
+def parse_sample(output: str, workload: str, frame_budget_ms: float = DEFAULT_FRAME_BUDGET_MS) -> dict:
+    raw = _extract_payload(output, workload)
+    if raw.get("schema_version") != SCHEMA_VERSION:
+        raise BenchError(f"Unexpected {workload} payload version. Run again without --skip-build.")
+    if raw.get("displayed_native_pixels") is not True:
+        raise BenchError(f"{workload}: displayed_native_pixels must be true.")
+    mem_raw = raw.get("memory_mib")
+    if not isinstance(mem_raw, dict):
+        raise BenchError(f"Missing memory_mib object in {workload}.")
+    base = {
+        "displayed_native_pixels": True,
+        **{f"{k}_ms": _num(raw, f"{k}_ms", workload) for k in ("load", "render", "layout_display", "first_readable")},
+        "memory_mib": {k: _num(mem_raw, k, f"{workload}.memory_mib") for k in MEM_KEYS},
+        **_extract_metadata(raw, workload),
+    }
+    for key in PHASE_MEMORY:
+        if key in mem_raw:
+            base["memory_mib"][key] = _num(mem_raw, key, f"{workload}.memory_mib")
+    if WORKLOAD_SPECS[workload][0] == "doc":
+        sc = raw.get("scroll")
+        if not isinstance(sc, dict) or not isinstance(sc.get("step_times_ms"), list) or not sc["step_times_ms"]:
+            raise BenchError(f"Missing or empty scroll.step_times_ms in {workload}.")
+        steps = []
+        for v in sc["step_times_ms"]:
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0:
+                raise BenchError(f"Invalid scroll step timing in {workload}: {v!r}.")
+            steps.append(float(v))
+        ordered = sorted(steps)
+        p95 = ordered[max(0, min(len(ordered) - 1, math.ceil(len(ordered) * 0.95) - 1))]
+
+        def hitches(budget):
+            # Never round a sample before classifying it against the budget.
+            excess = [step - budget for step in steps if step > budget]
+            return len(excess), round(len(excess) / len(steps) * 100, 2), round(sum(excess), 4)
+
+        hc, hr, ov = hitches(frame_budget_ms)
+        h120, _, ov120 = hitches(BUDGET_120HZ_MS)
+        return {
+            **base,
+            "document_path": _rel_path(raw.get("document_path"), f"{workload}.document_path"),
+            "document_bytes": _num(raw, "document_bytes", workload, integer=True, minimum=1),
+            "chars": _num(raw, "chars", workload, integer=True, minimum=1),
+            "headings": _num(raw, "headings", workload, integer=True, minimum=1),
+            "total_ms": round(base["load_ms"] + base["render_ms"], 2),
+            "scroll": {
+                "step_count": len(steps), "step_points": _num(sc, "step_points", f"{workload}.scroll", allow_zero=False),
+                "frame_budget_ms": frame_budget_ms, "step_median_ms": round(float(statistics.median(ordered)), 2),
+                "step_p95_ms": round(p95, 2), "step_max_ms": round(ordered[-1], 2),
+                "hitch_count": hc, "hitch_rate_pct": hr, "over_budget_ms": ov,
+                "hitch_count_120hz": h120, "over_budget_120hz_ms": ov120,
+            },
+        }
+    diagrams = _num(raw, "diagrams", workload, integer=True, minimum=1)
+    rv, raw_paths, cache = raw.get("renderer_version"), raw.get("document_paths"), raw.get("cache")
+    if not isinstance(rv, str) or not rv.strip():
+        raise BenchError(f"Missing renderer_version in {workload}.")
+    if not isinstance(raw_paths, list) or not raw_paths:
+        raise BenchError(f"Missing document_paths in {workload}.")
+    if not isinstance(cache, dict):
+        raise BenchError(f"Missing cache object in {workload}.")
+    c_keys = ("cold_misses", "memory_hits", "disk_hits", "disk_cache_entries")
+    counts = {k: _num(cache, k, f"{workload}.cache", integer=True, minimum=1) for k in c_keys}
+    if any(v != diagrams for v in counts.values()):
+        raise BenchError(f"{workload} cache counts mismatch diagrams={diagrams}: {counts}.")
     return {
-        "load_ms": load_ms,
-        "render_ms": render_ms,
-        "total_ms": round(load_ms + render_ms, 2),
-        "chars": chars,
+        **base,
+        "document_paths": [_rel_path(p, f"{workload}.document_paths") for p in raw_paths],
+        "diagrams": diagrams,
+        "total_diagram_blocks": _num(raw, "total_diagram_blocks", workload, integer=True, minimum=diagrams),
+        "renderer_version": rv.strip(),
+        "cold_render_ms": _num(cache, "cold_render_ms", f"{workload}.cache"),
+        "memory_hit_ms": _num(cache, "memory_hit_ms", f"{workload}.cache", decimals=4),
+        "disk_hit_ms": _num(cache, "disk_hit_ms", f"{workload}.cache", decimals=4),
+        "cache": {**counts, "disk_cache_bytes": _num(cache, "disk_cache_bytes", f"{workload}.cache", integer=True, minimum=1)},
     }
 
 
-def parse_corpus(output: str) -> dict[str, float | int]:
-    m = _match_one(output, CORPUS_RE, "corpus 2097152.md")
-    load_ms, render_ms, scroll_ms, headings = (
-        round(float(m.group(1)) * 1000.0, 2),
-        round(float(m.group(2)) * 1000.0, 2),
-        round(float(m.group(3)), 2),
-        int(m.group(4)),
-    )
-    if headings <= 0:
-        raise BenchError(f"Invalid corpus timing values: {m.group(0)!r}")
-    return {
-        "load_ms": load_ms,
-        "render_ms": render_ms,
-        "total_ms": round(load_ms + render_ms, 2),
-        "scroll_step_ms": scroll_ms,
-        "headings": headings,
-    }
-
-
-def summarize_ms(values: list[float]) -> dict[str, float]:
+def summarize_series(values: list[float], *, decimals: int = 2) -> dict[str, float]:
     if not values:
         raise BenchError("Cannot summarize empty benchmark samples.")
-    ordered = sorted(values)
+    ordered = sorted(float(v) for v in values)
+    return {"median": round(float(statistics.median(ordered)), decimals), "min": round(ordered[0], decimals), "max": round(ordered[-1], decimals)}
+
+
+summarize_ms = summarize_series
+
+
+def _aggregate_samples(kind: str, samples: list[dict]) -> dict:
+    last = samples[-1]
+    # Different inputs or viewports describe different tasks. Never report one
+    # median with the metadata of whichever sample happened to run last.
+    meta_keys = ("document_revision", "viewport_points", "backing_scale")
+    fixed = (*meta_keys, "document_paths", "document_path", "document_bytes", "chars",
+             "headings", "diagrams", "total_diagram_blocks", "renderer_version")
+    for sample in samples[:-1]:
+        for key in fixed:
+            if sample.get(key) != last.get(key):
+                raise BenchError(f"{key} changed between samples.")
+        for key in ("step_count", "step_points", "frame_budget_ms"):
+            if sample.get("scroll", {}).get(key) != last.get("scroll", {}).get(key):
+                raise BenchError(f"scroll.{key} changed between samples.")
+    meta = {k: last[k] for k in meta_keys if k in last}
+    memory_mib = {
+        key: summarize_series([s["memory_mib"][key] for s in samples])
+        for key in (*MEM_KEYS, *PHASE_MEMORY)
+        if all(key in s["memory_mib"] for s in samples)
+    }
+    if kind == "doc":
+        sc_keys = ("step_median_ms", "step_p95_ms", "step_max_ms", "hitch_count", "hitch_rate_pct", "over_budget_ms", "hitch_count_120hz", "over_budget_120hz_ms")
+        return {
+            **{k: last[k] for k in ("document_path", "document_bytes", "chars", "headings")}, **meta, "displayed_native_pixels": True,
+            "metrics_ms": {k: summarize_series([s[f"{k}_ms"] for s in samples]) for k in ("load", "render", "layout_display", "first_readable", "total")},
+            "scroll": {
+                **{k: last["scroll"][k] for k in ("step_count", "step_points", "frame_budget_ms")},
+                **{k: summarize_series([s["scroll"][k] for s in samples], decimals=4 if k in FINE_MS_KEYS else 2) for k in sc_keys},
+            },
+            "memory_mib": memory_mib,
+        }
+    ms_keys = ("load", "render", "layout_display", "first_readable", "cold_render", "memory_hit", "disk_hit")
+    metrics_ms = {k: summarize_series([s[f"{k}_ms"] for s in samples], decimals=4 if k in FINE_MS_KEYS else 2) for k in ms_keys}
+    cold = metrics_ms["cold_render"]["median"]
+    speedup = lambda warm: round(cold / warm, 1) if cold > 0 and warm > 0 else None
     return {
-        "median": round(float(statistics.median(ordered)), 2),
-        "min": round(ordered[0], 2),
-        "max": round(ordered[-1], 2),
+        **{k: last[k] for k in ("document_paths", "diagrams", "total_diagram_blocks", "renderer_version")}, **meta, "displayed_native_pixels": True,
+        "metrics_ms": metrics_ms,
+        "cache": {
+            **{k: last["cache"][k] for k in ("cold_misses", "memory_hits", "disk_hits", "disk_cache_entries")},
+            "disk_cache_bytes": summarize_series([s["cache"]["disk_cache_bytes"] for s in samples]),
+            "memory_speedup_vs_cold": speedup(metrics_ms["memory_hit"]["median"]),
+            "disk_speedup_vs_cold": speedup(metrics_ms["disk_hit"]["median"]),
+        },
+        "memory_mib": memory_mib,
     }
 
 
-def _run_and_parse(
-    label: str, cmd: list[str], parsers: list, repo_root: Path, env: dict[str, str], runner, err
-) -> list[dict]:
+def _collect_context(
+    args: argparse.Namespace, corpus_source: str | None, corpus_fingerprint: str | None, repo_root: Path, env: dict[str, str], runner
+) -> dict:
+    def probe(cmd: list[str]) -> str | None:
+        try:
+            res = runner(cmd, repo_root, env)
+        except BenchError:
+            return None
+        return next((line.strip() for line in res.stdout.splitlines() if line.strip()), None) if res.returncode == 0 else None
+
+    try:
+        st = runner(["git", "status", "--porcelain"], repo_root, env)
+        dirty = bool(st.stdout.strip()) if st.returncode == 0 else None
+    except BenchError:
+        dirty = None
+    mem = probe(["sysctl", "-n", "hw.memsize"])
+    return {
+        "timestamp_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "commit": probe(["git", "rev-parse", "--short", "HEAD"]) or "unknown",
+        "branch": probe(["git", "rev-parse", "--abbrev-ref", "HEAD"]) or "unknown",
+        "git_dirty": dirty, "build_configuration": "release",
+        "swift_version": probe(["swift", "--version"]) or "unknown",
+        "macos": platform.mac_ver()[0] or "unknown",
+        "macos_build": probe(["sw_vers", "-buildVersion"]) or "unknown",
+        "arch": platform.machine() or "unknown",
+        "cpu_brand": probe(["sysctl", "-n", "machdep.cpu.brand_string"]) or "unknown",
+        "cpu_cores": os.cpu_count(),
+        "memory_gib": round(int(mem) / (1024**3), 1) if mem and mem.isdigit() else None,
+        "runs": args.runs, "warmup": 1, "skip_build": args.skip_build,
+        "frame_budget_ms": args.frame_budget_ms, "corpus_enabled": corpus_source is not None,
+        "corpus_source": corpus_source, "corpus_fingerprint": corpus_fingerprint,
+    }
+
+
+def _check_output_target(path_str: str) -> Path:
+    target = Path(path_str).expanduser()
+    if target.exists() or target.is_symlink():
+        raise BenchError(f"Refusing to overwrite existing output path: {target}")
+    return target
+
+
+def _write_json_output(path_str: str, payload: dict) -> None:
+    target = _check_output_target(path_str)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with os.fdopen(os.open(target, flags, 0o644), "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(payload, indent=2) + "\n")
+    except FileExistsError as exc:
+        raise BenchError(f"Refusing to overwrite existing output path: {target}") from exc
+    except OSError as exc:
+        raise BenchError(f"Could not write JSON output to {target}: {exc}") from exc
+
+
+def load_report(path: Path) -> dict:
+    resolved = path.expanduser()
+    try:
+        data = json.loads(resolved.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise BenchError(f"Could not load benchmark report {resolved}: {exc}") from exc
+    if (not isinstance(data, dict) or data.get("schema_version", 1) not in (1, SCHEMA_VERSION)
+            or not isinstance(data.get("workloads"), dict) or not data["workloads"]
+            or not all(isinstance(w, dict) and isinstance(w.get("metrics_ms"), dict)
+                       for w in data["workloads"].values())):
+        raise BenchError(f"Not a valid Neon Ink benchmark report: {resolved}")
+    return data
+
+
+def _metric_rows(w: dict) -> list[tuple[str, str, str, float, int]]:
+    rows: list[tuple[str, str, str, float, int]] = []
+    ms = w.get("metrics_ms") if isinstance(w.get("metrics_ms"), dict) else {}
+    sc = w.get("scroll") if isinstance(w.get("scroll"), dict) else None
+    mem = w.get("memory_mib") if isinstance(w.get("memory_mib"), dict) else {}
+    b = sc.get("frame_budget_ms", DEFAULT_FRAME_BUDGET_MS) if sc else DEFAULT_FRAME_BUDGET_MS
+    groups: list[tuple[str, dict, tuple[tuple[str, str, str], ...]]] = [
+        ("metrics_ms", ms, (("load", "Load", "ms"), ("render", "Render", "ms"), ("layout_display", "Layout + display", "ms"), ("first_readable", "First readable", "ms"), ("total", "Load + render", "ms"), ("cold_render", "Mermaid cold", "ms"), ("memory_hit", "Mermaid memory", "ms"), ("disk_hit", "Mermaid disk", "ms"))),
+        ("memory_mib", mem, (("peak_footprint", "Peak footprint", "MiB"), ("delta_footprint", "Delta footprint", "MiB"), ("resident", "Resident", "MiB"))),
+    ]
+    if sc is not None:
+        groups.insert(1, ("scroll", sc, (
+            ("step_median_ms", "Scroll median", "ms"), ("step_p95_ms", "Scroll p95", "ms"), ("step_max_ms", "Scroll max", "ms"),
+            ("hitch_count", f"Hitches (>{b}ms)", "count"), ("over_budget_ms", f"Over-budget ({b}ms)", "ms"),
+            ("hitch_count_120hz", "Hitches 120Hz", "count"), ("over_budget_120hz_ms", "Over-budget 120Hz", "ms"),
+        )))
+    elif isinstance(v := ms.get("scroll_step"), dict) and isinstance(v.get("median"), (int, float)):
+        rows.append(("scroll.step_median_ms", "Scroll median", "ms", float(v["median"]), 2))
+    for prefix, section, specs in groups:
+        for k, label, unit in specs:
+            if isinstance(v := section.get(k), dict) and isinstance(v.get("median"), (int, float)):
+                rows.append((f"{prefix}.{k}", label, unit, float(v["median"]), 4 if k in FINE_MS_KEYS else 2))
+    return rows
+
+
+def _is_missing_meta(val: object) -> bool:
+    if val is None or isinstance(val, bool):
+        return True
+    if isinstance(val, (int, float)):
+        return not math.isfinite(val)
+    if isinstance(val, str):
+        return not val.strip() or val.strip().lower() == "unknown"
+    if isinstance(val, list):
+        return not val or any(_is_missing_meta(x) for x in val)
+    if isinstance(val, dict):
+        return not val
+    return False
+
+
+def _fmt_meta(val: object) -> str:
+    if val is None or (isinstance(val, str) and not val.strip()):
+        return "missing"
+    return str(val)
+
+
+def _check_meta(warnings: list[str], label: str, bv: object, cv: object, *, require_known: bool) -> None:
+    if _is_missing_meta(bv) or _is_missing_meta(cv):
+        if require_known:
+            warnings.append(f"{label} missing or unknown ({_fmt_meta(bv)} -> {_fmt_meta(cv)})")
+    elif bv != cv:
+        warnings.append(f"{label} differs ({bv} -> {cv})")
+
+
+def _workload_kind(name: str, bw: dict, cw: dict) -> str:
+    if name in WORKLOAD_SPECS:
+        return WORKLOAD_SPECS[name][0]
+    if any(k in w for w in (bw, cw) for k in ("cache", "diagrams", "total_diagram_blocks", "renderer_version")):
+        return "mermaid"
+    return "doc"
+
+
+def compare_reports(baseline: dict, candidate: dict) -> dict:
+    b_ctx = baseline.get("context") if isinstance(baseline.get("context"), dict) else {}
+    c_ctx = candidate.get("context") if isinstance(candidate.get("context"), dict) else {}
+    b_work, c_work = baseline.get("workloads"), candidate.get("workloads")
+    if not isinstance(b_work, dict) or not isinstance(c_work, dict):
+        raise BenchError("Both reports must contain a workloads dictionary.")
+    b_ver, c_ver = baseline.get("schema_version", 1), candidate.get("schema_version", 1)
+    both_v2 = b_ver == SCHEMA_VERSION and c_ver == SCHEMA_VERSION
+    warnings: list[str] = []
+    for field, label in CONTEXT_COMPARE_FIELDS:
+        _check_meta(warnings, label, b_ctx.get(field), c_ctx.get(field), require_known=both_v2)
+    if (
+        (bool(b_ctx.get("corpus_enabled")) and bool(c_ctx.get("corpus_enabled")))
+        or any(k in CORPUS_WORKLOAD_KEYS for k in c_work if k in b_work)
+    ):
+        _check_meta(warnings, "Corpus fingerprint", b_ctx.get("corpus_fingerprint"), c_ctx.get("corpus_fingerprint"), require_known=both_v2)
+    if b_ver != c_ver:
+        warnings.append("Benchmark methods differ across report versions.")
+    if b_work.keys() != c_work.keys():
+        warnings.append("Workloads differ. Only shared workloads are compared.")
+    ctx_budget_warned = any(w.startswith("Frame budget") for w in warnings)
+    workloads_diff: dict[str, list[dict]] = {}
+    for name in (k for k in c_work if k in b_work):
+        bw, cw = b_work[name], c_work[name]
+        kind = _workload_kind(name, bw, cw)
+        if bw.get("displayed_native_pixels") is False or cw.get("displayed_native_pixels") is False:
+            warnings.append(f"{name}.displayed_native_pixels must be true ({bw.get('displayed_native_pixels')} -> {cw.get('displayed_native_pixels')})")
+        fields = DOC_WORKLOAD_FIELDS if kind == "doc" else MERMAID_WORKLOAD_FIELDS
+        for field in fields:
+            _check_meta(warnings, f"{name}.{field}", bw.get(field), cw.get(field), require_known=both_v2)
+        if kind == "doc":
+            b_sc = bw.get("scroll") if isinstance(bw.get("scroll"), dict) else {}
+            c_sc = cw.get("scroll") if isinstance(cw.get("scroll"), dict) else {}
+            if both_v2 or (b_sc and c_sc):
+                scroll_fields: tuple[str, ...] = ("step_count", "step_points")
+                if not ctx_budget_warned or _is_missing_meta(b_sc.get("frame_budget_ms")) or _is_missing_meta(c_sc.get("frame_budget_ms")):
+                    scroll_fields = (*scroll_fields, "frame_budget_ms")
+                for field in scroll_fields:
+                    _check_meta(warnings, f"{name}.scroll.{field}", b_sc.get(field), c_sc.get(field), require_known=both_v2)
+        b_map = {m_id: val for m_id, _, _, val, _ in _metric_rows(bw)}
+        diffs = [
+            {"metric": m_id, "label": label, "unit": unit, "baseline": round(b_map[m_id], dec), "candidate": round(c_val, dec), "delta": round(c_val - b_map[m_id], dec), "delta_pct": round((c_val - b_map[m_id]) / b_map[m_id] * 100.0, 1) if b_map[m_id] != 0 else None}
+            for m_id, label, unit, c_val, dec in _metric_rows(cw) if m_id in b_map
+        ]
+        if diffs:
+            workloads_diff[name] = diffs
+    if not workloads_diff:
+        warnings.append("The reports have no matching measurements.")
+    return {
+        "compatible": not warnings, "baseline_commit": b_ctx.get("commit", "unknown"),
+        "candidate_commit": c_ctx.get("commit", "unknown"),
+        "baseline_provenance": {"git_dirty": b_ctx.get("git_dirty"), "skip_build": b_ctx.get("skip_build")},
+        "candidate_provenance": {"git_dirty": c_ctx.get("git_dirty"), "skip_build": c_ctx.get("skip_build")},
+        "warnings": warnings,
+        "only_in_baseline": [k for k in b_work if k not in c_work],
+        "only_in_candidate": [k for k in c_work if k not in b_work], "workloads": workloads_diff,
+    }
+
+
+def _run_and_parse(label: str, cmd: list[str], workload_keys: tuple[str, ...], budget: float, repo_root: Path, env: dict[str, str], runner, err) -> list[dict]:
     print(f"[{label}] running...", file=err, flush=True)
     res = runner(cmd, repo_root, env)
     if res.returncode != 0:
         raise _fail_cmd(f"{label} failed.", cmd, res)
     combined = f"{res.stdout}\n{res.stderr}"
     try:
-        return [fn(combined) for fn in parsers]
+        return [parse_sample(combined, key, budget) for key in workload_keys]
     except BenchError as exc:
         raise _fail_cmd(f"{label} timing validation failed: {exc}", cmd, res) from exc
 
 
 def run_benchmark(
-    argv: list[str] | None = None,
-    *,
-    env: dict[str, str] | None = None,
-    runner=run_cmd,
-    repo_root: Path = ROOT,
-    err=sys.stderr,
+    argv: list[str] | None = None, *, env: dict[str, str] | None = None, runner=run_cmd, repo_root: Path = ROOT, err=sys.stderr
 ):
     args = parse_args(argv)
+    if args.output is not None:
+        _check_output_target(args.output)
+    if args.compare is not None:
+        return args, compare_reports(load_report(Path(args.compare[0])), load_report(Path(args.compare[1])))
+    baseline_report = load_report(Path(args.baseline)) if args.baseline else None
     base_env = dict(os.environ if env is None else env)
-    corpus_dir = resolve_corpus(args.corpus, base_env, repo_root, runner)
-    run_env = (
-        {**base_env, "NEONINK_CORPUS_DIR": str(corpus_dir)}
-        if corpus_dir
-        else {k: v for k, v in base_env.items() if k != "NEONINK_CORPUS_DIR"}
-    )
-    syn_cmd = ["xcrun", "xctest", "-XCTest", SYN_XCTEST, BUNDLE]
-    cor_cmd = ["xcrun", "xctest", "-XCTest", CORPUS_XCTEST, BUNDLE]
-
+    corpus_dir, corpus_fingerprint, corpus_source = _resolve_corpus_with_source(args.corpus, base_env, repo_root, runner)
+    if args.output and corpus_dir and corpus_dir in Path(args.output).expanduser().resolve().parents:
+        raise BenchError("Save reports outside the benchmark corpus.")
+    run_env = {
+        **{k: v for k, v in base_env.items() if k not in ("NEONINK_CORPUS_DIR", "NEONINK_RUN_LIVE_DISPLAY")},
+        "NEONINK_RUN_BENCHMARKS": "1",
+        **({"NEONINK_CORPUS_DIR": str(corpus_dir)} if corpus_dir else {}),
+    }
+    active = CORPUS_WORKLOADS if corpus_dir else DEFAULT_WORKLOADS
     if args.skip_build:
         if not (repo_root / BUNDLE).exists():
-            raise BenchError(
-                f"--skip-build requested, but {repo_root / BUNDLE} is missing. Run once without --skip-build."
-            )
-        _run_and_parse("synthetic warmup", syn_cmd, [parse_synthetic], repo_root, run_env, runner, err)
-        if corpus_dir:
-            _run_and_parse("corpus warmup", cor_cmd, [parse_corpus], repo_root, run_env, runner, err)
+            raise BenchError(f"--skip-build requested, but {repo_root / BUNDLE} is missing. Run once without --skip-build.")
+        for key in active:
+            _run_and_parse(f"{key} warmup", ["xcrun", "xctest", "-XCTest", WORKLOAD_SPECS[key][2], BUNDLE], (key,), args.frame_budget_ms, repo_root, run_env, runner, err)
     else:
-        filt = f"{SYN_FILTER}|{CORPUS_FILTER}" if corpus_dir else SYN_FILTER
-        warmup_cmd = [
-            "swift",
-            "test",
-            "--scratch-path",
-            SCRATCH,
-            "-c",
-            "release",
-            "-Xswiftc",
-            "-warnings-as-errors",
-            "--filter",
-            filt,
-        ]
-        _run_and_parse(
-            "build + warmup",
-            warmup_cmd,
-            [parse_synthetic, parse_corpus] if corpus_dir else [parse_synthetic],
-            repo_root,
-            run_env,
-            runner,
-            err,
+        cmd = ["swift", "test", "--scratch-path", SCRATCH, "-c", "release", "-Xswiftc", "-warnings-as-errors", "--filter", CORPUS_WARMUP_FILTER if corpus_dir else DEFAULT_WARMUP_FILTER]
+        _run_and_parse("build + warmup", cmd, active, args.frame_budget_ms, repo_root, run_env, runner, err)
+    workloads = {
+        key: _aggregate_samples(
+            WORKLOAD_SPECS[key][0],
+            [_run_and_parse(f"{key} {i}/{args.runs}", ["xcrun", "xctest", "-XCTest", WORKLOAD_SPECS[key][2], BUNDLE], (key,), args.frame_budget_ms, repo_root, run_env, runner, err)[0] for i in range(1, args.runs + 1)],
         )
-
-    syn_samples = [
-        _run_and_parse(
-            f"synthetic {i}/{args.runs}", syn_cmd, [parse_synthetic], repo_root, run_env, runner, err
-        )[0]
-        for i in range(1, args.runs + 1)
-    ]
-    workloads: dict[str, dict] = {
-        "synthetic_2mib": {
-            "chars": syn_samples[-1]["chars"],
-            "metrics_ms": {
-                k: summarize_ms([float(s[f"{k}_ms"]) for s in syn_samples])
-                for k in ("load", "render", "total")
-            },
-        }
+        for key in active
     }
-    if corpus_dir:
-        cor_samples = [
-            _run_and_parse(
-                f"corpus {i}/{args.runs}", cor_cmd, [parse_corpus], repo_root, run_env, runner, err
-            )[0]
-            for i in range(1, args.runs + 1)
-        ]
-        workloads["corpus_2mib"] = {
-            "headings": cor_samples[-1]["headings"],
-            "metrics_ms": {
-                k: summarize_ms([float(s[f"{k}_ms"]) for s in cor_samples])
-                for k in ("load", "render", "total", "scroll_step")
-            },
-        }
-
-    try:
-        git_res = runner(["git", "rev-parse", "--short", "HEAD"], repo_root, base_env)
-        commit = (
-            git_res.stdout.strip().splitlines()[0]
-            if git_res.returncode == 0 and git_res.stdout.strip()
-            else "unknown"
-        )
-    except BenchError:
-        commit = "unknown"
-    report = {
-        "context": {
-            "commit": commit,
-            "macos": platform.mac_ver()[0] or "unknown",
-            "arch": platform.machine() or "unknown",
-            "runs": args.runs,
-            "warmup": 1,
-            "skip_build": args.skip_build,
-            "corpus_dir": str(corpus_dir) if corpus_dir else None,
-        },
+    report: dict = {
+        "schema_version": SCHEMA_VERSION,
+        "context": _collect_context(args, corpus_source, corpus_fingerprint, repo_root, base_env, runner),
+        "methodology": {"frame_budgets_ms": {"primary": args.frame_budget_ms, "hz_120": BUDGET_120HZ_MS}, "proxies_and_limits": list(PROXIES_AND_LIMITS)},
         "workloads": workloads,
     }
+    if baseline_report is not None:
+        report["comparison"] = compare_reports(baseline_report, report)
     return args, report
+
+
+def _fmt_val(val: float, unit: str, *, fine: bool = False) -> str:
+    if unit == "ms":
+        if fine or (0 < abs(val) < 1):
+            return f"{val:.4f} ms" if abs(val) < 0.1 else f"{val:.3f} ms"
+        return f"{val:.2f} ms" if abs(val) < 100 else f"{val:.1f} ms"
+    return f"{val:.1f} MiB" if unit == "MiB" else f"{val:.1f}"
+
+
+def _fmt_provenance(commit: str, prov: object) -> str:
+    if not isinstance(prov, dict):
+        return commit
+    tags: list[str] = []
+    if prov.get("git_dirty") is True:
+        tags.append("dirty")
+    elif prov.get("git_dirty") is not False:
+        tags.append("dirty=unknown")
+    if prov.get("skip_build") is True:
+        tags.append("skip-build")
+    elif prov.get("skip_build") is not False:
+        tags.append("skip-build=unknown")
+    return f"{commit} [{', '.join(tags)}]" if tags else commit
+
+
+def format_comparison(comp: dict) -> str:
+    b_lbl = _fmt_provenance(comp["baseline_commit"], comp.get("baseline_provenance"))
+    c_lbl = _fmt_provenance(comp["candidate_commit"], comp.get("candidate_provenance"))
+    lines = [f"Comparison ({b_lbl} -> {c_lbl})" + ("" if comp.get("compatible", True) else " [INCOMPATIBLE]")]
+    lines += [f"  Warning: {w}" for w in comp.get("warnings", [])]
+    for name, diffs in comp.get("workloads", {}).items():
+        title = WORKLOAD_SPECS[name][1] if name in WORKLOAD_SPECS else name
+        lines += [f"\n  {title}", f"    {'Metric':<24}{'Baseline':>13}{'Current':>13}{'Delta':>13}{'Change':>9}"]
+        for r in diffs:
+            fine = r["metric"].split(".")[-1] in FINE_MS_KEYS
+            pct = f"{r['delta_pct']:+.1f}%" if r["delta_pct"] is not None else "n/a"
+            sign = "+" if r["delta"] >= 0 else ""
+            lines.append(f"    {r['label']:<24}{_fmt_val(r['baseline'], r['unit'], fine=fine):>13}{_fmt_val(r['candidate'], r['unit'], fine=fine):>13}{sign + _fmt_val(r['delta'], r['unit'], fine=fine):>13}{pct:>9}")
+    lines += [f"  {lbl}: {', '.join(comp[k])}" for lbl, k in (("Only in baseline", "only_in_baseline"), ("Only in current", "only_in_candidate")) if comp.get(k)]
+    return "\n".join(lines)
 
 
 def format_report(report: dict) -> str:
     ctx, w = report["context"], report["workloads"]
-    mode = "release (skip-build)" if ctx["skip_build"] else "release"
-    hdr = f"  {'Metric':<18}{'Median':>11}{'Min':>11}{'Max':>11}"
-
-    def row(label: str, m: dict[str, float], dec: int = 1) -> str:
-        return f"  {label:<18}{m['median']:>8.{dec}f} ms{m['min']:>8.{dec}f} ms{m['max']:>8.{dec}f} ms"
-
-    syn = w["synthetic_2mib"]
+    hw = ", ".join(p for p in (ctx.get("cpu_brand"), f"{ctx['memory_gib']} GiB" if ctx.get("memory_gib") else None) if p and p != "unknown")
+    hdr = f"  {'Metric':<24}{'Median':>13}{'Min':>13}{'Max':>13}"
+    row = lambda lbl, m, u, fine=False: f"  {lbl:<24}{_fmt_val(m['median'], u, fine=fine):>13}{_fmt_val(m['min'], u, fine=fine):>13}{_fmt_val(m['max'], u, fine=fine):>13}"
+    corpus_lbl = ""
+    if ctx.get("corpus_enabled"):
+        fp = ctx.get("corpus_fingerprint")
+        corpus_lbl = f", corpus={ctx['corpus_source']}" + (f" ({fp[:12]})" if isinstance(fp, str) and fp else "")
     lines = [
-        f"Neon Ink Benchmark | commit {ctx['commit']} | macOS {ctx['macos']} ({ctx['arch']})",
-        f"Config: {mode}, warmup=1, runs={ctx['runs']}"
-        + (f", corpus={ctx['corpus_dir']}" if ctx["corpus_dir"] else ""),
-        f"\nSynthetic 2 MiB (chars={syn['chars']:,}, n={ctx['runs']})",
-        hdr,
-        row("Load", syn["metrics_ms"]["load"]),
-        row("Render", syn["metrics_ms"]["render"]),
-        row("Load + render", syn["metrics_ms"]["total"]),
+        f"Neon Ink Benchmark | commit {ctx['commit']}{' (dirty)' if ctx.get('git_dirty') else ''} | macOS {ctx['macos']} ({ctx['arch']})" + (f" | {hw}" if hw else ""),
+        f"Config: {'release (skip-build)' if ctx['skip_build'] else 'release'}, warmup={ctx['warmup']}, runs={ctx['runs']}, budget={ctx['frame_budget_ms']:.5g}ms{corpus_lbl}",
     ]
-    if "corpus_2mib" in w:
-        cor = w["corpus_2mib"]
-        lines += [
-            f"\nDense 2 MiB Corpus (headings={cor['headings']:,}, n={ctx['runs']})",
-            hdr,
-            row("Load", cor["metrics_ms"]["load"]),
-            row("Render", cor["metrics_ms"]["render"]),
-            row("Load + render", cor["metrics_ms"]["total"]),
-            row("Scroll step", cor["metrics_ms"]["scroll_step"], 2),
-        ]
-    return "\n".join(lines)
+    for key, d in w.items():
+        kind, title, _ = WORKLOAD_SPECS.get(key, ("doc", key, ""))
+        ms, mem = d["metrics_ms"], d["memory_mib"]
+        if kind == "doc":
+            sc = d["scroll"]
+            sub = f"chars={d['chars']:,}, headings={d['headings']:,}"
+            items = [
+                ("Load", ms["load"], "ms"), ("Render", ms["render"], "ms"), ("Layout + display", ms["layout_display"], "ms"),
+                ("First readable", ms["first_readable"], "ms"), ("Scroll median", sc["step_median_ms"], "ms"), ("Scroll p95", sc["step_p95_ms"], "ms"),
+                (f"Hitches (>{sc['frame_budget_ms']:.5g}ms)", sc["hitch_count"], "count"), ("Hitches 120Hz", sc["hitch_count_120hz"], "count"),
+                ("Peak footprint", mem["peak_footprint"], "MiB"), ("Delta footprint", mem["delta_footprint"], "MiB"),
+            ]
+        else:
+            c = d["cache"]
+            sp = [f"{k} {v:.1f}x" for k, v in (("mem", c.get("memory_speedup_vs_cold")), ("disk", c.get("disk_speedup_vs_cold"))) if v is not None]
+            sub = f"diagrams={d['diagrams']}, cache={c['disk_cache_bytes']['median'] / 1024:.1f} KiB" + (f", vs cold: {', '.join(sp)}" if sp else "")
+            items = [
+                ("Prose first readable", ms["first_readable"], "ms"), ("Cold render (WebKit)", ms["cold_render"], "ms"),
+                ("Warm memory reopen", ms["memory_hit"], "ms", True), ("Warm disk reopen", ms["disk_hit"], "ms", True),
+                ("Peak footprint", mem["peak_footprint"], "MiB"),
+            ]
+        lines += [f"\n{title} ({sub}, n={ctx['runs']})", hdr] + [row(*it) for it in items]
+    if "comparison" in report:
+        lines += ["", format_comparison(report["comparison"])]
+    return "\n".join(lines + ["\nProxy notes:"] + [f"  - {note}" for note in PROXIES_AND_LIMITS])
 
 
-def main(
-    argv: list[str] | None = None,
-    *,
-    env: dict[str, str] | None = None,
-    runner=run_cmd,
-    repo_root: Path = ROOT,
-    out=sys.stdout,
-    err=sys.stderr,
-) -> int:
+def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None, runner=run_cmd, repo_root: Path = ROOT, out=sys.stdout, err=sys.stderr) -> int:
     try:
-        args, report = run_benchmark(argv, env=env, runner=runner, repo_root=repo_root, err=err)
+        args, payload = run_benchmark(argv, env=env, runner=runner, repo_root=repo_root, err=err)
+        if args.output is not None:
+            _write_json_output(args.output, payload)
     except BenchError as exc:
         print(f"error: {exc}", file=err)
         return 1
-    print(json.dumps(report, indent=2) if args.json_output else format_report(report), file=out)
+    print(json.dumps(payload, indent=2) if args.json_output else (format_comparison(payload) if args.compare is not None else format_report(payload)), file=out)
     return 0
 
 
