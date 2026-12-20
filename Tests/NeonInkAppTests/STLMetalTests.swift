@@ -110,23 +110,102 @@ final class STLMetalTests: XCTestCase {
             XCTFail("Unexpected error: \(error)")
         }
 
-        do {
-            _ = try await STLMetalThumbnail.render(mesh: cube, pixelSize: CGSize(width: CGFloat.greatestFiniteMagnitude, height: 10))
-            XCTFail("An unrepresentable texture dimension should be rejected")
-        } catch let error as STLMetalError {
-            XCTAssertEqual(error, .invalidSize(width: 0, height: 0))
-        } catch {
-            XCTFail("Unexpected error: \(error)")
+        let oversized = STLMetalThumbnail.maxPixelSize + 1
+        let invalid: [(CGSize, STLMetalError)] = [
+            (CGSize(width: CGFloat.greatestFiniteMagnitude, height: 10), .invalidSize(width: Int.max, height: 10)),
+            (CGSize(width: CGFloat.nan, height: 64), .invalidSize(width: 0, height: 64)),
+            (CGSize(width: -CGFloat.infinity, height: 64), .invalidSize(width: Int.min, height: 64)),
+            (CGSize(width: 0, height: 512), .invalidSize(width: 0, height: 512)),
+            (CGSize(width: oversized, height: 64), .invalidSize(width: oversized, height: 64)),
+            (CGSize(width: 64, height: oversized), .invalidSize(width: 64, height: oversized))
+        ]
+        for (size, expected) in invalid {
+            do {
+                _ = try await STLMetalThumbnail.render(mesh: cube, pixelSize: size)
+                XCTFail("Invalid dimensions accepted for \(size)")
+            } catch {
+                XCTAssertEqual(error as? STLMetalError, expected)
+            }
         }
 
-        do {
-            _ = try await unavailableRenderer.renderPNG(mesh: cube, width: 0, height: 512, appearance: .light, camera: .default)
-            XCTFail("Expected .invalidSize")
-        } catch let error as STLMetalError {
-            XCTAssertEqual(error, .invalidSize(width: 0, height: 512))
-        } catch {
-            XCTFail("Unexpected error: \(error)")
+        XCTAssertEqual(STLMetalPipeline.colorPixelFormat, .bgra8Unorm_srgb)
+        let translucent = STLMetalAppearance.custom(background: SIMD4(0.8, 0.4, 0.2, 0.5), isDark: true)
+        XCTAssertEqual(translucent.backgroundRGBA, SIMD4(0.8, 0.4, 0.2, 0.5))
+        XCTAssertEqual(translucent.clearColor.red, 0.13286832, accuracy: 1e-5)
+        XCTAssertEqual(translucent.clearColor.green, 0.03310477, accuracy: 1e-5)
+        XCTAssertEqual(translucent.clearColor.blue, 0.01002283, accuracy: 1e-5)
+        XCTAssertEqual(translucent.clearColor.alpha, 0.5, accuracy: 1e-5)
+
+        let transparent = STLMetalAppearance.custom(background: SIMD4(1.0, 0.5, 0.25, 0.0), isDark: false)
+        XCTAssertEqual(transparent.clearColor.red, 0.0, accuracy: 1e-5)
+        XCTAssertEqual(transparent.clearColor.green, 0.0, accuracy: 1e-5)
+        XCTAssertEqual(transparent.clearColor.blue, 0.0, accuracy: 1e-5)
+        XCTAssertEqual(transparent.clearColor.alpha, 0.0, accuracy: 1e-5)
+    }
+
+    func testOffscreenQueueCancelsPromptlyAndEnforcesLimit() async throws {
+        let cube = makeBoxMesh(min: SIMD3(-1, -1, -1), max: SIMD3(1, 1, 1))
+
+        // Prompt cancellation: cancelling a queued request throws immediately while the active render is still running.
+        let cancelGate = RenderGate()
+        let cancellableRenderer = STLMetalOffscreenRenderer(
+            pipelineProvider: { throw STLMetalError.metalUnavailable },
+            maxQueuedRenders: 2,
+            maxQueuedBytes: 2 * cube.vertexBufferByteCount,
+            beforeRender: { await cancelGate.enterAndWait() }
+        )
+        let activeTask = Task {
+            try await cancellableRenderer.renderPNG(mesh: cube, width: 64, height: 64, appearance: .light, camera: .default)
         }
+        defer { Task { await cancelGate.release() } }
+        await cancelGate.waitUntilEntered()
+
+        let cancelledTask = Task {
+            try await cancellableRenderer.renderPNG(mesh: cube, width: 64, height: 64, appearance: .light, camera: .default)
+        }
+        try await waitUntilQueuedCount(1, on: cancellableRenderer)
+
+        let larger = STLMesh(format: .binary, vertices: cube.vertices + cube.vertices, bounds: cube.bounds)
+        do {
+            _ = try await cancellableRenderer.renderPNG(mesh: larger, width: 64, height: 64, appearance: .light, camera: .default)
+            XCTFail("The queue admitted more vertex bytes than its budget")
+        } catch let error as STLMetalError {
+            XCTAssertEqual(error, .queueFull)
+        }
+        let trailingTask = Task {
+            try await cancellableRenderer.renderPNG(mesh: cube, width: 64, height: 64, appearance: .light, camera: .default)
+        }
+        try await waitUntilQueuedCount(2, on: cancellableRenderer)
+
+        do {
+            _ = try await cancellableRenderer.renderPNG(mesh: cube, width: 64, height: 64, appearance: .light, camera: .default)
+            XCTFail("The full queue accepted another render")
+        } catch let error as STLMetalError {
+            XCTAssertEqual(error, .queueFull)
+        }
+        cancelledTask.cancel()
+        try await waitUntilQueuedCount(1, on: cancellableRenderer)
+        do {
+            _ = try await cancelledTask.value
+            XCTFail("Expected CancellationError before the active render finished")
+        } catch is CancellationError {}
+
+        let remainingQueued = await cancellableRenderer.queuedRenderCount
+        XCTAssertEqual(remainingQueued, 1)
+
+        await cancelGate.release()
+        for task in [activeTask, trailingTask] {
+            do {
+                _ = try await task.value
+                XCTFail("Expected .metalUnavailable")
+            } catch let error as STLMetalError {
+                XCTAssertEqual(error, .metalUnavailable)
+            }
+        }
+        let drainedQueued = await cancellableRenderer.queuedRenderCount
+        let retainedAfterCancel = await cancellableRenderer.hasRetainedTargets
+        XCTAssertEqual(drainedQueued, 0)
+        XCTAssertFalse(retainedAfterCancel)
     }
 
     // MARK: - Real offscreen Metal rendering tests (gracefully skip if no GPU)
@@ -258,6 +337,221 @@ final class STLMetalTests: XCTestCase {
         }
     }
 
+    func testOffscreenCustomAppearanceDistinctQueueAndIdleRelease() async throws {
+        try XCTSkipIf(MTLCreateSystemDefaultDevice() == nil, "Metal GPU unavailable on this host")
+        let pipeline = try STLMetalPipeline.shared()
+        let renderer = STLMetalOffscreenRenderer()
+        let cube = makeBoxMesh(min: SIMD3(-1, -1, -1), max: SIMD3(1, 1, 1))
+
+        let translucent = STLMetalAppearance.custom(background: SIMD4(0.8, 0.3, 0.2, 0.5), isDark: true)
+        let translucentPNG = try await renderer.renderPNG(mesh: cube, width: 160, height: 120, appearance: translucent, camera: .default)
+        let usesDistinctQueue = await renderer.usesDistinctCommandQueue(from: pipeline)
+        let retainsTargetsWhenIdle = await renderer.hasRetainedTargets
+        XCTAssertTrue(usesDistinctQueue)
+        XCTAssertFalse(retainsTargetsWhenIdle)
+
+        let translucentImg = try decodePNG(translucentPNG)
+        XCTAssertEqual(translucentImg.width, 160)
+        XCTAssertEqual(translucentImg.height, 120)
+        let corner = cornerPixel(translucentImg)
+        XCTAssertLessThanOrEqual(corner.r, corner.a)
+        XCTAssertLessThanOrEqual(corner.g, corner.a)
+        XCTAssertLessThanOrEqual(corner.b, corner.a)
+        XCTAssertEqual(Double(corner.r), 102, accuracy: 4)
+        XCTAssertEqual(Double(corner.g), 38, accuracy: 4)
+        XCTAssertEqual(Double(corner.b), 26, accuracy: 4)
+        XCTAssertEqual(Double(corner.a), 128, accuracy: 4)
+        XCTAssertEqual(centerPixel(translucentImg).a, 255)
+        let translucentStats = analyzeImage(translucentImg)
+        XCTAssertGreaterThan(translucentStats.foregroundPixelCount, 500)
+        XCTAssertGreaterThan(translucentStats.distinctForegroundLumas, 8)
+
+        let opaqueCustom = STLMetalAppearance.custom(background: SIMD4(0.15, 0.25, 0.35, 1.0), isDark: true)
+        let opaqueImg = try await decodePNG(try renderer.renderPNG(mesh: cube, width: 128, height: 128, appearance: opaqueCustom, camera: .default))
+        let opaqueCorner = cornerPixel(opaqueImg)
+        XCTAssertEqual(Double(opaqueCorner.r), 38, accuracy: 4)
+        XCTAssertEqual(Double(opaqueCorner.g), 64, accuracy: 4)
+        XCTAssertEqual(Double(opaqueCorner.b), 89, accuracy: 4)
+        XCTAssertEqual(opaqueCorner.a, 255)
+        let stillRetainsTargets = await renderer.hasRetainedTargets
+        XCTAssertFalse(stillRetainsTargets)
+    }
+
+    func testOffscreenConcurrentMixedSizesAppearancesAndErrorHandoff() async throws {
+        try XCTSkipIf(MTLCreateSystemDefaultDevice() == nil, "Metal GPU unavailable on this host")
+        let cube = makeBoxMesh(min: SIMD3(-1, -1, -1), max: SIMD3(1, 1, 1))
+        let renderer = STLMetalOffscreenRenderer()
+
+        struct RenderCase: Sendable {
+            let id: Int
+            let width: Int
+            let height: Int
+            let appearance: STLMetalAppearance
+            let expectedCorner: (r: Double, g: Double, b: Double, a: Double)
+        }
+
+        let cases: [RenderCase] = [
+            RenderCase(id: 0, width: 128, height: 128, appearance: .light, expectedCorner: (244, 245, 247, 255)),
+            RenderCase(id: 1, width: 240, height: 120, appearance: .dark, expectedCorner: (27, 29, 34, 255)),
+            RenderCase(
+                id: 2,
+                width: 120,
+                height: 240,
+                appearance: .custom(background: SIMD4(0.2, 0.6, 0.8, 1.0), isDark: false),
+                expectedCorner: (51, 153, 204, 255)
+            ),
+            RenderCase(
+                id: 3,
+                width: 160,
+                height: 160,
+                appearance: .custom(background: SIMD4(0.8, 0.3, 0.2, 0.5), isDark: true),
+                expectedCorner: (102, 38, 26, 128)
+            )
+        ]
+
+        let rendered: [(Int, Data)] = try await withThrowingTaskGroup(of: (Int, Data).self) { group in
+            for item in cases {
+                group.addTask {
+                    let png = try await renderer.renderPNG(
+                        mesh: cube,
+                        width: item.width,
+                        height: item.height,
+                        appearance: item.appearance,
+                        camera: .default
+                    )
+                    return (item.id, png)
+                }
+            }
+            var pairs: [(Int, Data)] = []
+            for try await pair in group { pairs.append(pair) }
+            return pairs
+        }
+
+        XCTAssertEqual(rendered.count, cases.count)
+        let byID = Dictionary(uniqueKeysWithValues: rendered)
+        for item in cases {
+            let png = try XCTUnwrap(byID[item.id])
+            let img = try decodePNG(png)
+            XCTAssertEqual(img.width, item.width)
+            XCTAssertEqual(img.height, item.height)
+            let corner = cornerPixel(img)
+            XCTAssertEqual(Double(corner.r), item.expectedCorner.r, accuracy: 4)
+            XCTAssertEqual(Double(corner.g), item.expectedCorner.g, accuracy: 4)
+            XCTAssertEqual(Double(corner.b), item.expectedCorner.b, accuracy: 4)
+            XCTAssertEqual(Double(corner.a), item.expectedCorner.a, accuracy: 4)
+        }
+        let retainedAfterBatch = await renderer.hasRetainedTargets
+        XCTAssertFalse(retainedAfterBatch)
+
+        // Error and cancellation under contention: empty mesh and cancelled waiter must not stall later renders.
+        let gate = RenderGate()
+        let contendedRenderer = STLMetalOffscreenRenderer(beforeRender: { await gate.enterAndWait() })
+        let empty = STLMesh(format: .binary, vertices: [], bounds: STLBounds(min: .zero, max: .zero))
+
+        let firstTask = Task {
+            try await contendedRenderer.renderPNG(mesh: cube, width: 128, height: 128, appearance: .light, camera: .default)
+        }
+        defer { Task { await gate.release() } }
+        await gate.waitUntilEntered()
+
+        let cancelledTask = Task {
+            try await contendedRenderer.renderPNG(mesh: cube, width: 128, height: 128, appearance: .dark, camera: .default)
+        }
+        try await waitUntilQueuedCount(1, on: contendedRenderer)
+
+        let failingTask = Task {
+            try await contendedRenderer.renderPNG(mesh: empty, width: 128, height: 128, appearance: .light, camera: .default)
+        }
+        try await waitUntilQueuedCount(2, on: contendedRenderer)
+
+        let recoveryTask = Task {
+            try await contendedRenderer.renderPNG(mesh: cube, width: 128, height: 128, appearance: .light, camera: .default)
+        }
+        try await waitUntilQueuedCount(3, on: contendedRenderer)
+
+        cancelledTask.cancel()
+        try await waitUntilQueuedCount(2, on: contendedRenderer)
+        do {
+            _ = try await cancelledTask.value
+            XCTFail("Expected queued GPU render to cancel promptly")
+        } catch is CancellationError {}
+        let queuedAfterCancel = await contendedRenderer.queuedRenderCount
+        XCTAssertEqual(queuedAfterCancel, 2)
+
+        await gate.release()
+        let firstPNG = try await firstTask.value
+        do {
+            _ = try await failingTask.value
+            XCTFail("Expected .emptyMesh under contention")
+        } catch let error as STLMetalError {
+            XCTAssertEqual(error, .emptyMesh)
+        }
+        let recoveryPNG = try await recoveryTask.value
+        XCTAssertEqual(firstPNG, recoveryPNG)
+
+        let finalQueued = await contendedRenderer.queuedRenderCount
+        let finalRetained = await contendedRenderer.hasRetainedTargets
+        XCTAssertEqual(finalQueued, 0)
+        XCTAssertFalse(finalRetained)
+    }
+
+    @MainActor
+    func testLiveCanvasInputMappingMath() throws {
+        XCTAssertNil(STLMetalCanvasView.dragOrbitDelta(from: CGPoint(x: 10, y: 10), to: CGPoint(x: 10, y: 10), viewportSize: CGSize(width: 300, height: 300)))
+        XCTAssertNil(STLMetalCanvasView.dragOrbitDelta(from: .zero, to: CGPoint(x: CGFloat.nan, y: 1), viewportSize: CGSize(width: 300, height: 300)))
+
+        let clampedDrag = try XCTUnwrap(STLMetalCanvasView.dragOrbitDelta(
+            from: CGPoint(x: 0, y: 0), to: CGPoint(x: 12, y: -6), viewportSize: CGSize(width: 40, height: 40)
+        ))
+        let clampedRadPerPt = Float((Double.pi * 1.4) / 120.0)
+        XCTAssertEqual(clampedDrag.deltaYaw, -12 * clampedRadPerPt, accuracy: 1e-5)
+        XCTAssertEqual(clampedDrag.deltaPitch, 6 * clampedRadPerPt, accuracy: 1e-5)
+
+        let scaledDrag = try XCTUnwrap(STLMetalCanvasView.dragOrbitDelta(
+            from: CGPoint(x: 10, y: 20), to: CGPoint(x: 30, y: 30), viewportSize: CGSize(width: 600, height: 240)
+        ))
+        let scaledRadPerPt = Float((Double.pi * 1.4) / 240.0)
+        XCTAssertEqual(scaledDrag.deltaYaw, -20 * scaledRadPerPt, accuracy: 1e-5)
+        XCTAssertEqual(scaledDrag.deltaPitch, -10 * scaledRadPerPt, accuracy: 1e-5)
+
+        // Scroll bubbling filters: horizontal, momentum, and non-finite deltas yield nil.
+        XCTAssertNil(STLMetalCanvasView.scrollZoomFactor(deltaX: 12, deltaY: 0, hasPreciseDeltas: true, isMomentum: false))
+        XCTAssertNil(STLMetalCanvasView.scrollZoomFactor(deltaX: 15, deltaY: 4, hasPreciseDeltas: true, isMomentum: false))
+        XCTAssertNil(STLMetalCanvasView.scrollZoomFactor(deltaX: 0, deltaY: 10, hasPreciseDeltas: true, isMomentum: true))
+        XCTAssertNil(STLMetalCanvasView.scrollZoomFactor(deltaX: 0, deltaY: .nan, hasPreciseDeltas: false, isMomentum: false))
+
+        // Precise vs line multipliers, direction inversion, and ±2 exponent clamp.
+        let precise = try XCTUnwrap(STLMetalCanvasView.scrollZoomFactor(deltaX: 0, deltaY: 10, hasPreciseDeltas: true, isMomentum: false))
+        let line = try XCTUnwrap(STLMetalCanvasView.scrollZoomFactor(deltaX: 0, deltaY: 10, hasPreciseDeltas: false, isMomentum: false))
+        XCTAssertEqual(precise, Float(exp(0.08)), accuracy: 1e-5)
+        XCTAssertEqual(line, Float(exp(0.8)), accuracy: 1e-5)
+
+        let invertedIn = try XCTUnwrap(STLMetalCanvasView.scrollZoomFactor(
+            deltaX: 0, deltaY: -10, hasPreciseDeltas: true, isMomentum: false, isDirectionInverted: true
+        ))
+        let invertedOut = try XCTUnwrap(STLMetalCanvasView.scrollZoomFactor(
+            deltaX: 0, deltaY: 10, hasPreciseDeltas: true, isMomentum: false, isDirectionInverted: true
+        ))
+        XCTAssertEqual(invertedIn, Float(exp(0.08)), accuracy: 1e-5)
+        XCTAssertEqual(invertedOut, Float(exp(-0.08)), accuracy: 1e-5)
+
+        XCTAssertEqual(
+            try XCTUnwrap(STLMetalCanvasView.scrollZoomFactor(deltaX: 0, deltaY: 10_000, hasPreciseDeltas: false, isMomentum: false)),
+            Float(exp(2.0)), accuracy: 1e-4
+        )
+        XCTAssertEqual(
+            try XCTUnwrap(STLMetalCanvasView.scrollZoomFactor(deltaX: 0, deltaY: -10_000, hasPreciseDeltas: false, isMomentum: false)),
+            Float(exp(-2.0)), accuracy: 1e-5
+        )
+
+        // Magnify zoom mapping and ±2 clamp.
+        XCTAssertNil(STLMetalCanvasView.magnifyZoomFactor(magnification: 0))
+        XCTAssertNil(STLMetalCanvasView.magnifyZoomFactor(magnification: .infinity))
+        XCTAssertEqual(try XCTUnwrap(STLMetalCanvasView.magnifyZoomFactor(magnification: 0.5)), Float(exp(0.5)), accuracy: 1e-5)
+        XCTAssertEqual(try XCTUnwrap(STLMetalCanvasView.magnifyZoomFactor(magnification: 9.0)), Float(exp(2.0)), accuracy: 1e-4)
+        XCTAssertEqual(try XCTUnwrap(STLMetalCanvasView.magnifyZoomFactor(magnification: -9.0)), Float(exp(-2.0)), accuracy: 1e-5)
+    }
+
     @MainActor
     func testCanvasPresentsTheUnavailableGPUFallback() async {
         var failure: STLMetalError?
@@ -288,13 +582,39 @@ final class STLMetalTests: XCTestCase {
         let view = STLMetalCanvasView(frame: CGRect(x: 0, y: 0, width: 320, height: 240), pipeline: pipeline)
         XCTAssertTrue(view.isPaused)
         XCTAssertTrue(view.enableSetNeedsDisplay)
-        XCTAssertEqual(view.colorPixelFormat, .bgra8Unorm)
+        XCTAssertFalse(view.presentsWithTransaction)
+        XCTAssertEqual(view.colorPixelFormat, .bgra8Unorm_srgb)
         XCTAssertEqual(view.depthStencilPixelFormat, .depth32Float)
+        XCTAssertEqual(view.colorspace?.name, CGColorSpace.sRGB)
+
+        // Focus ring and VoiceOver accessibility controls.
+        XCTAssertTrue(view.acceptsFirstResponder)
+        XCTAssertEqual(view.focusRingMaskBounds, view.bounds.insetBy(dx: 2, dy: 2))
+        XCTAssertTrue(view.isAccessibilityElement())
+        XCTAssertEqual(view.accessibilityValue() as? String, "100% zoom")
+
+        let actions = try XCTUnwrap(view.accessibilityCustomActions())
+        XCTAssertEqual(
+            actions.map(\.name),
+            ["Rotate left", "Rotate right", "Rotate up", "Rotate down", "Zoom in", "Zoom out", "Reset view"]
+        )
+        XCTAssertTrue(view.accessibilityPerformIncrement())
+        XCTAssertGreaterThan(view.camera.zoom, STLMetalCamera.defaultZoom)
+        XCTAssertTrue(view.accessibilityPerformDecrement())
+        XCTAssertEqual(view.camera.zoom, STLMetalCamera.defaultZoom, accuracy: 1e-5)
+
+        let rotateLeft = try XCTUnwrap(actions.first { $0.name == "Rotate left" })
+        let resetView = try XCTUnwrap(actions.first { $0.name == "Reset view" })
+        XCTAssertTrue(rotateLeft.handler?() ?? false)
+        XCTAssertNotEqual(view.camera.yaw, STLMetalCamera.defaultYaw)
+        XCTAssertTrue(resetView.handler?() ?? false)
+        XCTAssertEqual(view.camera, .default)
 
         view.updateMesh(cube)
         let firstBuffer = try XCTUnwrap(view.vertexBuffer)
         let firstID = ObjectIdentifier(firstBuffer as AnyObject)
         XCTAssertEqual(view.uploadedVertexCount, 36)
+        XCTAssertEqual(view.uploadState, .ready)
 
         // Updating camera, appearance or re-passing same COW mesh reuses the GPU buffer.
         view.updateAppearance(.dark)
@@ -314,15 +634,119 @@ final class STLMetalTests: XCTestCase {
         XCTAssertEqual(view.camera, .default)
         XCTAssertFalse(view.handleKeyAction(specialKey: nil, characters: "r", modifiers: [.command]))
 
-        // A slow upload for the next model cannot render the previous mesh, even for one frame.
-        let large = STLMesh(format: .binary, vertices: Array(repeating: cube.vertices[0], count: 100_002), bounds: cube.bounds)
-        view.updateMesh(large)
-        XCTAssertNil(view.vertexBuffer)
-        XCTAssertEqual(view.uploadedVertexCount, 0)
-        view.updateMesh(cube)
-        XCTAssertEqual(view.uploadedVertexCount, 36)
+        // Scroll bubbling for horizontal, momentum, and clamped zoom limits.
+        XCTAssertFalse(view.handleScrollZoom(deltaX: 12, deltaY: 0, hasPreciseDeltas: true, isMomentum: false))
+        XCTAssertFalse(view.handleScrollZoom(deltaX: 12, deltaY: 4, hasPreciseDeltas: true, isMomentum: false))
+        XCTAssertFalse(view.handleScrollZoom(deltaX: 0, deltaY: 12, hasPreciseDeltas: true, isMomentum: true))
+        XCTAssertTrue(view.handleScrollZoom(deltaX: 0, deltaY: 12, hasPreciseDeltas: true, isMomentum: false))
+        XCTAssertGreaterThan(view.camera.zoom, STLMetalCamera.defaultZoom)
+
+        view.updateCamera(STLMetalCamera(zoom: STLMetalCamera.maxZoom))
+        XCTAssertFalse(view.handleScrollZoom(deltaX: 0, deltaY: 10, hasPreciseDeltas: false, isMomentum: false))
+        XCTAssertTrue(view.handleScrollZoom(deltaX: 0, deltaY: -10, hasPreciseDeltas: false, isMomentum: false))
+
+        view.updateCamera(STLMetalCamera(zoom: STLMetalCamera.minZoom))
+        XCTAssertFalse(view.handleScrollZoom(deltaX: 0, deltaY: -10, hasPreciseDeltas: false, isMomentum: false))
+        XCTAssertTrue(view.handleScrollZoom(deltaX: 0, deltaY: 10, hasPreciseDeltas: false, isMomentum: false))
+
         view.releaseResources()
         XCTAssertNil(view.vertexBuffer)
+    }
+
+    @MainActor
+    func testLiveCanvasAsyncUploadLifecycleAndStaleUploadDiscard() async throws {
+        try XCTSkipIf(MTLCreateSystemDefaultDevice() == nil, "Metal GPU unavailable on this host")
+        let pipeline = try STLMetalPipeline.shared()
+        let cube = makeBoxMesh(min: SIMD3(-1, -1, -1), max: SIMD3(1, 1, 1))
+        let large = STLMesh(format: .binary, vertices: Array(repeating: cube.vertices[0], count: 100_002), bounds: cube.bounds)
+
+        // Positive case: real async upload transitions uploading -> ready and publishes the large buffer.
+        let view = STLMetalCanvasView(frame: CGRect(x: 0, y: 0, width: 320, height: 240), pipeline: pipeline)
+        var transitions: [STLMetalCanvasView.UploadState] = []
+        view.onUploadStateChange = { transitions.append($0) }
+
+        view.updateMesh(large)
+        XCTAssertEqual(view.uploadState, .uploading)
+        XCTAssertEqual(view.accessibilityValue() as? String, "Loading 3D model")
+        XCTAssertNil(view.vertexBuffer)
+        XCTAssertEqual(view.uploadedVertexCount, 0)
+
+        let uploadTask = try XCTUnwrap(view.uploadTask)
+        await uploadTask.value
+        XCTAssertEqual(view.uploadState, .ready)
+        XCTAssertEqual(view.uploadedVertexCount, 100_002)
+        XCTAssertNotNil(view.vertexBuffer)
+        XCTAssertEqual(transitions, [.uploading, .ready])
+        view.releaseResources()
+
+        actor UploadGate {
+            private var startedContinuation: CheckedContinuation<Void, Never>?
+            private var hasStarted = false
+            private var releaseContinuation: CheckedContinuation<Void, Never>?
+            private var isReleased = false
+
+            func signalStartedAndWait() async {
+                hasStarted = true
+                startedContinuation?.resume()
+                startedContinuation = nil
+                guard !isReleased else { return }
+                await withCheckedContinuation { releaseContinuation = $0 }
+            }
+
+            func waitUntilStarted() async {
+                guard !hasStarted else { return }
+                await withCheckedContinuation { startedContinuation = $0 }
+            }
+
+            func release() {
+                isReleased = true
+                releaseContinuation?.resume()
+                releaseContinuation = nil
+            }
+        }
+
+        // Stale upload returning a buffer after switching to cube must not overwrite cube.
+        let successGate = UploadGate()
+        let successView = STLMetalCanvasView(frame: CGRect(x: 0, y: 0, width: 320, height: 240), pipeline: pipeline) { pipeline, mesh in
+            await successGate.signalStartedAndWait()
+            return try pipeline.makeVertexBuffer(for: mesh).buffer
+        }
+        successView.updateMesh(large)
+        let staleSuccessTask = try XCTUnwrap(successView.uploadTask)
+        await successGate.waitUntilStarted()
+        XCTAssertEqual(successView.uploadState, .uploading)
+        XCTAssertNil(successView.vertexBuffer)
+
+        successView.updateMesh(cube)
+        let cubeBufferID = ObjectIdentifier(try XCTUnwrap(successView.vertexBuffer) as AnyObject)
+        XCTAssertEqual(successView.uploadState, .ready)
+        XCTAssertEqual(successView.uploadedVertexCount, 36)
+
+        await successGate.release()
+        await staleSuccessTask.value
+        XCTAssertEqual(successView.uploadState, .ready)
+        XCTAssertEqual(successView.uploadedVertexCount, 36)
+        XCTAssertEqual(ObjectIdentifier(try XCTUnwrap(successView.vertexBuffer) as AnyObject), cubeBufferID)
+        successView.releaseResources()
+
+        // Stale upload failing with a non-cancellation error after switching to cube must not clobber cube.
+        let errorGate = UploadGate()
+        let errorView = STLMetalCanvasView(frame: CGRect(x: 0, y: 0, width: 320, height: 240), pipeline: pipeline) { _, _ in
+            await errorGate.signalStartedAndWait()
+            throw STLMetalError.failed("stale upload failed")
+        }
+        errorView.updateMesh(large)
+        let staleErrorTask = try XCTUnwrap(errorView.uploadTask)
+        await errorGate.waitUntilStarted()
+
+        errorView.updateMesh(cube)
+        let errorViewCubeID = ObjectIdentifier(try XCTUnwrap(errorView.vertexBuffer) as AnyObject)
+        await errorGate.release()
+        await staleErrorTask.value
+        XCTAssertEqual(errorView.uploadState, .ready)
+        XCTAssertEqual(errorView.uploadedVertexCount, 36)
+        XCTAssertEqual(ObjectIdentifier(try XCTUnwrap(errorView.vertexBuffer) as AnyObject), errorViewCubeID)
+        errorView.releaseResources()
     }
 
     // MARK: - Synthetic geometry & PNG pixel helpers
@@ -427,5 +851,52 @@ final class STLMetalTests: XCTestCase {
     private func centerLuminance(_ img: DecodedImage) -> Double {
         let i = ((img.height / 2) * img.width + (img.width / 2)) * 4
         return 0.2126 * Double(img.rgba[i]) + 0.7152 * Double(img.rgba[i + 1]) + 0.0722 * Double(img.rgba[i + 2])
+    }
+
+    private func cornerPixel(_ img: DecodedImage) -> (r: UInt8, g: UInt8, b: UInt8, a: UInt8) {
+        (img.rgba[0], img.rgba[1], img.rgba[2], img.rgba[3])
+    }
+
+    private func centerPixel(_ img: DecodedImage) -> (r: UInt8, g: UInt8, b: UInt8, a: UInt8) {
+        let i = ((img.height / 2) * img.width + (img.width / 2)) * 4
+        return (img.rgba[i], img.rgba[i + 1], img.rgba[i + 2], img.rgba[i + 3])
+    }
+
+    private func waitUntilQueuedCount(_ expected: Int, on renderer: STLMetalOffscreenRenderer) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while await renderer.queuedRenderCount != expected {
+            if ContinuousClock.now >= deadline {
+                XCTFail("Timed out waiting for \(expected) queued offscreen renders")
+                throw CancellationError()
+            }
+            try await Task.sleep(for: .milliseconds(2))
+        }
+    }
+
+    private actor RenderGate {
+        private var started = false
+        private var released = false
+        private var startWaiters: [CheckedContinuation<Void, Never>] = []
+        private var releaseWaiters: [CheckedContinuation<Void, Never>] = []
+
+        func enterAndWait() async {
+            started = true
+            for waiter in startWaiters { waiter.resume() }
+            startWaiters.removeAll()
+            if !released {
+                await withCheckedContinuation { releaseWaiters.append($0) }
+            }
+        }
+
+        func waitUntilEntered() async {
+            if started { return }
+            await withCheckedContinuation { startWaiters.append($0) }
+        }
+
+        func release() {
+            released = true
+            for waiter in releaseWaiters { waiter.resume() }
+            releaseWaiters.removeAll()
+        }
     }
 }

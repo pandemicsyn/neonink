@@ -1,0 +1,12 @@
+#!/bin/sh
+# Give each run fresh files and a separate library list for editing tests.
+set -eu
+cd "$(dirname "$0")/.."
+mkdir -p .build
+session=$(mktemp -d "$PWD/.build/aurora.XXXXXXXX")
+printf 'Demo session: %s\n' "$session"
+cp -R "demo/Field Notes" demo/Studio demo/Journal "$session/"
+exec swift run NeonInk --state-path "$session/state.json" \
+    --add-library "$session/Field Notes" \
+    --add-library "$session/Studio" \
+    --add-library "$session/Journal"
