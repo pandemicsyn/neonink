@@ -103,6 +103,10 @@ struct RecentlyChangedView: View {
             footer
         }
         .background(colors.listBackground.swiftUIColor)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(currentItems.indices.contains(keyboardSelectedIndex)
+            ? "Recently Changed, \(currentItems[keyboardSelectedIndex].relativePath), \(keyboardSelectedIndex + 1) of \(currentItems.count)"
+            : "Recently Changed, no visible documents")
         .focusable()
         .paneFocus(.recentlyChanged, $isListFocused)
         .onAppear {

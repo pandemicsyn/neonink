@@ -247,6 +247,13 @@ public struct ReviewInspectorView: View {
                 composerPanel(document: document, draft: draftStore.bucket(for: document.documentID).composer,
                               activeSelection: activeSelection, failure: composerFailure)
             }
+            .task(id: draftSession.requestedPrivateNoteFocus) {
+                guard !Task.isCancelled, draftSession.requestedPrivateNoteFocus == document.documentID else { return }
+                draftSession.requestedPrivateNoteFocus = nil
+                if draftStore.bucket(for: document.documentID).composer.audience == .privateNote {
+                    activeEditor = .composer
+                }
+            }
         } else if let selection = activeSelection {
             compactSelectionStrip(document: document, selection: selection)
         } else if !document.items.isEmpty {
@@ -274,26 +281,26 @@ public struct ReviewInspectorView: View {
         let preview = ReviewInspectorPresentation.boundedQuote(selection.quote, maxCharacters: 160)
 
         return VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .top, spacing: 7) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(preview)
+                    .font(.caption)
+                    .foregroundStyle(colors.text.swiftUIColor)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if let location = selection.sectionHeading ?? selection.locationLabel, !location.isEmpty {
+                    Text(location)
+                        .font(.caption2)
+                        .foregroundStyle(colors.mutedText.swiftUIColor)
+                        .lineLimit(1)
+                }
+            }
+            .padding(.leading, 9)
+            .overlay(alignment: .leading) {
                 RoundedRectangle(cornerRadius: 1)
                     .fill(colors.accent.swiftUIColor)
                     .frame(width: 2)
                     .accessibilityHidden(true)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(preview)
-                        .font(.caption)
-                        .foregroundStyle(colors.text.swiftUIColor)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    if let location = selection.sectionHeading ?? selection.locationLabel, !location.isEmpty {
-                        Text(location)
-                            .font(.caption2)
-                            .foregroundStyle(colors.mutedText.swiftUIColor)
-                            .lineLimit(1)
-                    }
-                }
             }
             .accessibilityElement(children: .combine)
             .accessibilityLabel("Selected passage: \(preview)")
@@ -443,30 +450,26 @@ public struct ReviewInspectorView: View {
 
             // Quoted Passage Preview
             if !quoteText.isEmpty {
-                HStack(alignment: .top, spacing: 7) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(quoteText)
+                        .font(.caption)
+                        .foregroundStyle(colors.blockquoteText.swiftUIColor)
+                        .lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    if let locationText, !locationText.isEmpty {
+                        Text(locationText)
+                            .font(.caption2)
+                            .foregroundStyle(colors.mutedText.swiftUIColor)
+                            .lineLimit(1)
+                    }
+                }
+                .padding(.leading, 9)
+                .overlay(alignment: .leading) {
                     RoundedRectangle(cornerRadius: 1)
-                        .fill(
-                            draft.audience == .privateNote
-                                ? colors.blockquoteBar.swiftUIColor
-                                : colors.accent.swiftUIColor
-                        )
+                        .fill(draft.audience == .privateNote ? colors.blockquoteBar.swiftUIColor : colors.accent.swiftUIColor)
                         .frame(width: 2)
                         .accessibilityHidden(true)
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(quoteText)
-                            .font(.caption)
-                            .foregroundStyle(colors.blockquoteText.swiftUIColor)
-                            .lineLimit(3)
-                            .fixedSize(horizontal: false, vertical: true)
-
-                        if let locationText, !locationText.isEmpty {
-                            Text(locationText)
-                                .font(.caption2)
-                                .foregroundStyle(colors.mutedText.swiftUIColor)
-                                .lineLimit(1)
-                        }
-                    }
                 }
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel("Quoted passage: \(quoteText)")

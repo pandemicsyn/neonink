@@ -242,10 +242,6 @@ struct M2PrimaryButtonLabel: View {
         self.colors = colors
     }
 
-    private var foregroundColor: Color {
-        colors.accent.relativeLuminance > 0.45 ? Color.black : Color.white
-    }
-
     var body: some View {
         HStack(spacing: 5) {
             if let systemImage {
@@ -255,7 +251,7 @@ struct M2PrimaryButtonLabel: View {
             Text(title)
                 .font(.system(size: 12, weight: .semibold))
         }
-        .foregroundStyle(foregroundColor)
+        .foregroundStyle(colors.accent.contrastingText.swiftUIColor)
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
         .background(

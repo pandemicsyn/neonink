@@ -90,7 +90,9 @@ struct DocumentListView: View {
         }
         .background(colors.listBackground.swiftUIColor)
         .onChange(of: isFilterFocused) { _, focused in
-            keyboardSelection = focused && store.listFilterQuery.isEmpty ? store.currentDocumentID : nil
+            if focused {
+                keyboardSelection = store.listFilterQuery.isEmpty ? store.currentDocumentID : nil
+            }
         }
         .onChange(of: store.listFilterQuery) { _, _ in
             keyboardSelection = nil
@@ -155,9 +157,10 @@ struct DocumentListView: View {
                         return .handled
                     }
                     .onSubmit {
-                        guard let selectedID else { return }
+                        // AppKit can end field editing before the submit action runs.
+                        guard let id = Self.selection(in: store.visibleDocuments, preferred: keyboardSelection) else { return }
                         isFilterFocused = false
-                        store.openDocument(selectedID)
+                        store.openDocument(id)
                     }
                     .onKeyPress(.escape) {
                         if store.listFilterQuery.isEmpty { isFilterFocused = false }

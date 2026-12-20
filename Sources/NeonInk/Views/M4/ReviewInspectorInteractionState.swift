@@ -1291,6 +1291,9 @@ public struct ReviewInspectorDraftStore: Equatable, Sendable {
 public final class ReviewInspectorDraftSession {
     @ObservationIgnored private var storage: ReviewInspectorDraftStore
 
+    /// The shortcut can run before the inspector and its text editor are mounted.
+    var requestedPrivateNoteFocus: String?
+
     /// The shell observes structural changes. Open editors also observe in-place text writes,
     /// so every keystroke survives unmounting without invalidating the feed or version header.
     var layoutStore: ReviewInspectorDraftStore {
@@ -1334,6 +1337,7 @@ public final class ReviewInspectorDraftSession {
     }
 
     public func handleDocumentChange(from oldDocumentID: String?, to newDocumentID: String?) {
+        if requestedPrivateNoteFocus != newDocumentID { requestedPrivateNoteFocus = nil }
         var updated = draftStore
         updated.handleDocumentChange(from: oldDocumentID, to: newDocumentID)
         if updated != draftStore {

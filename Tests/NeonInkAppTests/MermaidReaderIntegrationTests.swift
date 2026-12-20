@@ -519,7 +519,8 @@ final class MermaidReaderIntegrationTests: XCTestCase {
         XCTAssertEqual(zoom.currentMagnification, 1.0, accuracy: 0.01)
 
         // Diagram-mode shortcuts accept bare/Cmd zoom and bare arrows, but ignore Cmd+Arrow.
-        XCTAssertFalse(zoom.handleKeyEvent(try makeKeyEvent(keyCode: 123, characters: "", modifiers: [.command])))
+        XCTAssertTrue(zoom.handleKeyEvent(try makeKeyEvent(keyCode: 123, characters: "", modifiers: [.numericPad, .function])))
+        XCTAssertFalse(zoom.handleKeyEvent(try makeKeyEvent(keyCode: 123, characters: "", modifiers: [.command, .numericPad, .function])))
         XCTAssertTrue(zoom.handleKeyEvent(try makeKeyEvent(keyCode: 24, characters: "=", modifiers: [.command])))
         XCTAssertGreaterThan(zoom.currentMagnification, 1.0)
         XCTAssertTrue(zoom.handleKeyEvent(try makeKeyEvent(keyCode: 27, characters: "-", modifiers: [.command])))

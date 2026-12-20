@@ -115,12 +115,15 @@ final class ReaderSidebarAndPassageActionTests: XCTestCase {
 
         let outcome = ReaderContainerView.openPrivateNoteComposerIfEligible(in: session, state: state)
         XCTAssertEqual(outcome, .opened)
+        XCTAssertEqual(session.requestedPrivateNoteFocus, document.documentID)
 
         let composer = session.draftStore.bucket(for: document.documentID).composer
         XCTAssertTrue(composer.isExpanded)
         XCTAssertEqual(composer.audience, .privateNote)
         XCTAssertEqual(composer.capturedQuote, "Verify rollback steps")
         XCTAssertEqual(composer.capturedLocationLabel, "Rollback")
+        session.handleDocumentChange(from: document.documentID, to: "another-document")
+        XCTAssertNil(session.requestedPrivateNoteFocus)
     }
 
     func testOpenPrivateNoteComposerPreservesExistingUnsentDraft() {
@@ -139,6 +142,7 @@ final class ReaderSidebarAndPassageActionTests: XCTestCase {
         let state = ReviewInspectorState(document: document, currentSelection: secondSelection)
         let outcome = ReaderContainerView.openPrivateNoteComposerIfEligible(in: session, state: state)
         XCTAssertEqual(outcome, .alreadyOpenWithUnsentDraft)
+        XCTAssertNil(session.requestedPrivateNoteFocus)
 
         let composer = session.draftStore.bucket(for: document.documentID).composer
         XCTAssertTrue(composer.isExpanded)

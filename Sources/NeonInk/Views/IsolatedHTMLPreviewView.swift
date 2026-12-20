@@ -55,20 +55,6 @@ struct IsolatedHTMLPreviewView: View {
         return false
     }
 
-    private var isDarkSurface: Bool {
-        themeSnapshot.isDarkSurface
-    }
-
-    private var warningTint: Color {
-        isDarkSurface
-            ? Color(.sRGB, red: 0.96, green: 0.72, blue: 0.28, opacity: 1)
-            : Color(.sRGB, red: 0.72, green: 0.41, blue: 0.04, opacity: 1)
-    }
-
-    private var accentForeground: Color {
-        colors.accent.relativeLuminance > 0.45 ? Color.black : Color.white
-    }
-
     var body: some View {
         ZStack {
             IsolatedHTMLWebViewRepresentable(
@@ -123,7 +109,7 @@ struct IsolatedHTMLPreviewView: View {
             VStack(spacing: 10) {
                 Image(systemName: "exclamationmark.shield.fill")
                     .font(.system(size: 36, weight: .regular))
-                    .foregroundStyle(warningTint)
+                    .foregroundStyle(colors.readerBackground.warningText.swiftUIColor)
                     .accessibilityHidden(true)
 
                 Text(failure.title)
@@ -180,7 +166,7 @@ struct IsolatedHTMLPreviewView: View {
         } label: {
             Label("View Source", systemImage: "chevron.left.forwardslash.chevron.right")
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(accentForeground)
+                .foregroundStyle(colors.accent.contrastingText.swiftUIColor)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
                 .background(

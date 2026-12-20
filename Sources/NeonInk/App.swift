@@ -546,6 +546,23 @@ extension View {
     }
 }
 
+/// Make space for the inspector without losing a manually hidden sidebar.
+struct WorkspaceColumns {
+    var visibility: NavigationSplitViewVisibility = .automatic
+    private var prior: NavigationSplitViewVisibility?
+
+    mutating func reserveInspectorSpace(_ reserve: Bool) {
+        if reserve {
+            guard prior == nil, visibility == .automatic || visibility == .all else { return }
+            prior = visibility
+            visibility = .doubleColumn
+        } else if let prior {
+            if visibility == .doubleColumn { visibility = prior }
+            self.prior = nil
+        }
+    }
+}
+
 struct MainContentView: View {
     @Bindable var store: AppStore
     let coordinator: AppSceneCoordinator
@@ -553,6 +570,8 @@ struct MainContentView: View {
     let reviewDraftSession: ReviewInspectorDraftSession
     let onEnsureDelegateConfigured: () -> Void
 
+    @State private var columns = WorkspaceColumns()
+    @State private var isNarrow = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
@@ -567,7 +586,7 @@ struct MainContentView: View {
                     reviewDraftSession: reviewDraftSession
                 )
             } else {
-                NavigationSplitView {
+                NavigationSplitView(columnVisibility: $columns.visibility) {
                     SidebarView(store: store)
                         .navigationSplitViewColumnWidth(min: 200, ideal: 240, max: 320)
                 } content: {
@@ -675,6 +694,14 @@ struct MainContentView: View {
                 }
                 .navigationSplitViewStyle(.balanced)
                 .environment(coordinator)
+                .onGeometryChange(for: Bool.self) { proxy in
+                    proxy.size.width < 1_100
+                } action: { narrow in
+                    isNarrow = narrow
+                }
+                .onChange(of: isNarrow && store.showOutline && store.currentDocumentID != nil, initial: true) { _, reserve in
+                    columns.reserveInspectorSpace(reserve)
+                }
             }
         }
         .background(colors.windowBackground.swiftUIColor)

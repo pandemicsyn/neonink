@@ -304,12 +304,6 @@ struct ReaderContainerView: View {
         }
     }
 
-    private func warningTint(for colors: ThemePaletteColors) -> Color {
-        colors.windowBackground.relativeLuminance < 0.35
-            ? Color(.sRGB, red: 0.96, green: 0.72, blue: 0.28, opacity: 1)
-            : Color(.sRGB, red: 0.72, green: 0.41, blue: 0.04, opacity: 1)
-    }
-
     // MARK: - Top Toolbar
 
     private func toolbar(
@@ -318,7 +312,7 @@ struct ReaderContainerView: View {
         reviewSummary: ReaderWorkspaceReviewSummary,
         isCompactToolbar: Bool
     ) -> some View {
-        let attentionTint = warningTint(for: colors)
+        let attentionTint = colors.windowBackground.warningText.swiftUIColor
 
         return HStack(spacing: 10) {
             HStack(spacing: 4) {
@@ -751,7 +745,7 @@ struct ReaderContainerView: View {
 
     private func statusBannerView(banner: StatusBanner, colors: ThemePaletteColors) -> some View {
         let isWarning = (banner.kind == .warning)
-        let tint: Color = isWarning ? warningTint(for: colors) : colors.accent.swiftUIColor
+        let tint: Color = isWarning ? colors.windowBackground.warningText.swiftUIColor : colors.accent.swiftUIColor
 
         return HStack(spacing: 10) {
             Image(systemName: isWarning ? "exclamationmark.triangle.fill" : "info.circle.fill")
@@ -788,7 +782,7 @@ struct ReaderContainerView: View {
         reason: DocumentFallbackReason,
         colors: ThemePaletteColors
     ) -> some View {
-        let warnTint = warningTint(for: colors)
+        let warnTint = colors.windowBackground.warningText.swiftUIColor
         let messageContent = HStack(alignment: .center, spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 13, weight: .semibold))
@@ -1073,7 +1067,7 @@ struct ReaderContainerView: View {
                     .font(.system(size: 11, weight: .medium, design: .rounded))
                     .foregroundStyle(
                         store.findMatches.isEmpty
-                            ? warningTint(for: colors)
+                            ? colors.windowBackground.warningText.swiftUIColor
                             : colors.mutedText.swiftUIColor
                     )
                     .frame(minWidth: 68, alignment: .leading)
@@ -1293,6 +1287,7 @@ struct ReaderContainerView: View {
         if updated != draftSession.draftStore {
             draftSession.draftStore = updated
         }
+        draftSession.requestedPrivateNoteFocus = document.documentID
         return .opened
     }
 
@@ -1671,7 +1666,7 @@ struct ReaderContainerView: View {
                     .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                     .foregroundStyle(
                         hasAttention
-                            ? warningTint(for: colors)
+                            ? colors.windowBackground.warningText.swiftUIColor
                             : (isSelected ? colors.accent.swiftUIColor : colors.mutedText.swiftUIColor)
                     )
                     .padding(.horizontal, 4)
@@ -1680,7 +1675,7 @@ struct ReaderContainerView: View {
                         Capsule()
                             .fill(
                                 hasAttention
-                                    ? warningTint(for: colors).opacity(0.16)
+                                    ? colors.windowBackground.warningText.swiftUIColor.opacity(0.16)
                                     : (
                                         isSelected
                                             ? colors.accent.swiftUIColor.opacity(0.16)

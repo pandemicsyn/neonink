@@ -32,10 +32,6 @@ struct ThemePreviewCard: View {
         }
     }
 
-    private var checkmarkForeground: Color {
-        colors.accent.relativeLuminance > 0.45 ? Color.black : Color.white
-    }
-
     var body: some View {
         Button(action: onSelect) {
             VStack(alignment: .leading, spacing: 6) {
@@ -60,7 +56,7 @@ struct ThemePreviewCard: View {
                                     .shadow(color: .black.opacity(0.22), radius: 2, y: 1)
                                 Image(systemName: "checkmark")
                                     .font(.system(size: 10, weight: .bold))
-                                    .foregroundStyle(checkmarkForeground)
+                                    .foregroundStyle(colors.accent.contrastingText.swiftUIColor)
                             }
                             .padding(6)
                         }
@@ -73,7 +69,7 @@ struct ThemePreviewCard: View {
                                 Text("Preview")
                                     .font(.system(size: 8.5, weight: .semibold))
                             }
-                            .foregroundStyle(checkmarkForeground)
+                            .foregroundStyle(colors.accent.contrastingText.swiftUIColor)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2.5)
                             .background(

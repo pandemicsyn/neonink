@@ -1,96 +1,49 @@
-# Accessibility, Keyboard & Display Acceptance Guide
+# Keyboard navigation and accessibility
 
-Use this checklist to verify Neon Ink’s reader-to-Review workflow with VoiceOver, keyboard-only navigation, light and dark themes, window resizing and high-refresh-rate displays. Automated tests cover layout calculations, AppKit accessibility attributes and state transitions, but they cannot substitute for a real display, real keyboard traversal or live VoiceOver speech.
+Press **⌘K** to find a document by name or path. Use the arrow keys to select a match and Return to open it. Escape closes Quick Open without changing documents.
 
-## Before you start
+## Reader shortcuts
 
-1. Create a temporary synthetic folder (for example `/tmp/neonink-a11y-fixture`) containing:
-   - One Markdown document with multiple heading levels, prose paragraphs, a code block and a Mermaid diagram (`plans/rollout.md`).
-   - A second Markdown document that links to the first (`notes/checklist.md`) so **Backlinks** has entries.
-   - One self-contained HTML report (`reports/benchmark.html`) with headings, selectable prose and a simple inline script.
-   - Optional: one small ASCII or binary `.stl` file (`models/bracket.stl`) for the 3D sheet checks.
-2. Launch Neon Ink with an isolated state path so personal libraries and preferences stay untouched:
-   ```sh
-   open -n /path/to/NeonInk.app --args --state-path /tmp/neonink-a11y-state.json --add-library /tmp/neonink-a11y-fixture
-   ```
-3. Keep macOS **System Settings → Keyboard → Keyboard navigation** enabled when verifying Tab focus traversal.
+| To do this | Press |
+| --- | --- |
+| Focus the document filter | ⇧⌘L |
+| Open the Inbox or Recently Changed | ⇧⌘I or ⇧⌘R |
+| Search inside library documents | ⌥⌘F |
+| Go to the previous or next document | ⌥⌘↑ or ⌥⌘↓ |
+| Go back or forward in reading history | ⌘[ or ⌘] |
+| Find text in the current document | ⌘F |
+| Go to the next or previous match | ⌘G or ⇧⌘G |
+| Toggle source view | ⌥⌘U |
+| Edit Markdown or return to the reader | ⌥⌘E |
+| Show or hide the inspector | ⌥⌘O |
+| Open Backlinks or Review | ⌥⌘B or ⌥⌘R |
+| Start a private note on the selection | ⌥⌘N |
+| Submit the focused review draft | ⇧⌘Return |
+| Compare changes since last read, when available | ⇧⌘D |
+| Toggle distraction-free reading | ⇧⌘F |
 
-## 1. Keyboard-only Reader → Review pass
+In Documents, type part of a name or path. Use **↑** and **↓** to move the highlight and **Return** to open that row. Escape clears the filter. The pane shortcuts bring the lists back when you’re reading in distraction-free mode.
 
-Complete this sequence without using the trackpad or mouse:
+To annotate a passage, select text and press **⌥⌘N**. Check the quoted passage before submitting. A private note stays on this Mac. Choose **Share** explicitly to start a shared discussion. Escape dismisses an open confirmation or an unchanged editor. It preserves a draft with unsent text. Reading a document, reviewing an Inbox entry and approving a revision are separate actions.
 
-1. **Open and navigate documents**
-   - Press `⌘K` to open **Quick Open**. Type part of `rollout`, move with `↑` / `↓`, press `⏎` to open `plans/rollout.md`, and verify `Esc` closes Quick Open without changing selection.
-   - Press `⇧⌘L` for **Documents**, `⇧⌘I` for **Inbox**, `⇧⌘R` for **Recently Changed** and `⌥⌘F` for **Search Libraries**. Confirm `↑` / `↓` and `⏎` navigate and open entries in each middle pane, and `Esc` clears active filter or search queries.
-   - Press `⌥⌘↑` and `⌥⌘↓` to step between documents, and `⌘[` / `⌘]` to move back and forward in history.
-2. **Read, search and inspect**
-   - Press `⌘F` to open **Find in Document**, type a word, move matches with `⏎` and `⇧⏎` (or `⌘G` / `⇧⌘G`), toggle `Aa`, and press `Esc` to close Find.
-   - Press `⌥⌘U` to toggle between rendered Markdown and source view.
-   - Press `⇧⌘F` to enter **Distraction-Free Mode**, then confirm `⌥⌘O` (Inspector), `⌥⌘B` (Backlinks) and `⌥⌘R` (Review) each exit Distraction-Free Mode cleanly and show the requested pane.
-3. **Annotate, compare and approve in Review**
-   - Select a passage in `plans/rollout.md` (with `Shift+Arrow` in the reader) and press `⌥⌘N` (**Annotate Selection in Review**).
-   - Confirm the Review composer opens **Private** by default and never shares automatically. Save a private highlight or note (`⇧⌘⏎`), then create a **Shared** comment explicitly.
-   - Open an inline reply or private note edit, leave it unchanged, and press `Esc` to verify it closes. Type unsent text and press `Esc` to verify unsent text is preserved.
-   - Modify `plans/rollout.md` externally on disk to create a newer revision, open **Compare** (`⇧⌘D` or the Review header button), switch between **Unified** and **Split** with the segmented control, and verify `Esc` closes the Compare sheet.
-   - Approve the revision in **Review** and confirm approval stays distinct from reading and Inbox reviewed status.
-4. **Diagram, HTML report and STL controls**
-   - Open the Mermaid zoom window from a diagram card. Verify `+` / `-` / `0` / `1` zoom, `↑` / `↓` / `←` / `→` pan, `S` toggles source view, `F` toggles full screen and `Esc` exits full screen or closes the window.
-   - Open `reports/benchmark.html`, confirm JavaScript runs when enabled in **Settings → Appearance**, toggle it off and verify the preview reloads with scripts blocked.
-   - Open an `.stl` model sheet, switch between **Thumbnail** and **3D View**, verify arrow keys orbit, `+` / `-` zoom, `0` / `R` reset and `Esc` closes the sheet.
+## Check a release build
 
-## 2. VoiceOver acceptance pass
+Use a copy of the [Field Notes sample library](../demo/README.md). For a source build, run `./demo/launch` from the repository root to create disposable copies and a separate library list. Record the build, macOS version, display scale, refresh rate and input method. Note the control, expected behavior and actual result for each problem.
 
-Turn on VoiceOver (`⌘F5`) manually in the test session and confirm:
+### Keyboard and VoiceOver
 
-- **Sidebar & Document List**: Moving across **All Libraries**, **Search**, **Inbox**, **Recently Changed**, libraries, folders and document rows announces selection state (`selected`) and disclosure state (`Expanded` / `Collapsed`).
-- **Document reader & Mermaid overlays**: Entering the reader announces `"Document reader: <filename>"` (or `"Source view: <filename>"`). When a Mermaid diagram is visible, navigate inside the reader area or open the VoiceOver Actions menu (`VO-Command-Space`) and confirm:
-  - The diagram group (`"Mermaid diagram 1"`) and its `Source`/`Diagram`, `Copy`, `Zoom` (and `Retry` on failure) buttons are reachable rather than hidden behind an unlabeled `AXUnknown` element.
-  - The reader text area’s custom actions include showing source, copying source and opening Zoom for visible Mermaid diagrams.
-- **Mermaid zoom canvas**: Focus the zoomed diagram canvas and verify VoiceOver announces its title, `"<N>% zoom"` value, increment/decrement zoom and custom actions (Pan, Zoom, Fit, Actual size, Toggle source, Copy source), with a visible AppKit focus ring.
-- **Isolated HTML report**: Focus `reports/benchmark.html` and verify VoiceOver announces `"Isolated HTML report preview: benchmark.html"` with value `"JavaScript On"` or `"JavaScript Off"`.
-- **Toolbar & Review inspector**: Verify toolbar toggle buttons (Find, Source View, Outline, Backlinks, Review, Distraction-Free) announce their on/off and selected state, active outline headings announce `selected`, and Review controls clearly distinguish **Private** vs **Shared**, **Mark Read** vs **Mark Reviewed** and **Approve**.
-- **Compare Changes**: Verify diff rows announce change kind, line number and text (`"Added, line 4: ..."`, `"Removed, line 4: ..."`) rather than fragmented gutter numbers.
+1. With macOS Keyboard navigation enabled, open **Iceland → Shoot-Plan.md**. Use Tab and Shift-Tab to move in both directions. Check that the focused control stays visible and has a descriptive name. Repeat the pane shortcuts after returning to the reader.
+2. With VoiceOver, read the passage under **Scout the shore**. Check the document name and distinguish the reader, source view and Markdown editor. Select a sentence, start a private note, and confirm the quote and audience. In Review, try an empty reply and an unsent reply. Press Escape in each and check that another draft stays intact.
+3. Under **Choose an exposure**, find the diagram’s Source, Copy and Zoom controls. Check the Actions menu on the reader. Open Zoom, then try **+**, **−**, **0** for Fit, **1** for actual size and the arrow keys to pan. Switch to Source and copy selected text. Switch back and check that the canvas regains focus. Check other image attachments independently.
+4. Open **Night-Watch.html**. Check the preview name and script setting, then navigate into the report’s headings and time controls. With JavaScript off in Settings, verify that the midnight report remains readable. Restore the previous preference.
+5. Open **Lagoon.stl** from the shooting plan. Check the thumbnail and interactive view, orbit with the arrow keys, zoom and reset. Check the spoken labels, values and actions while the model loads and after it appears.
 
-## 3. Light, Dark and System appearance
+### Appearance, resizing and motion
 
-1. Open **Settings → Appearance** (`⌘,`) and switch between **System**, **Light** and **Dark**, plus **Live Preview** on an opposite-appearance theme.
-2. Confirm every surface updates immediately without stale chrome or mismatched scrollbars:
-   - Main window sidebar, document list and toolbar.
-   - Markdown reader (`NSScrollView` / `NSTextView` scrollbars and context menu).
-   - Markdown source editor (`⌥⌘E`).
-   - Isolated HTML preview container and fallback error screen.
-   - Inline Mermaid cards and the Mermaid zoom window.
-   - **Review** inspector, **Quick Open**, **Compare Changes** and **STL Preview** sheets.
-3. On light themes (such as **Paper** and **Porcelain**), verify warning banners, `"No matches"` in Find and Review attention badges remain legible with clear contrast.
+- Test light, dark and a custom palette. Check focus rings, scrollbars, selection, warnings, links and diff colors. Confirm that a change can be recognized without color.
+- Keep Find and Review open. Select part of the query and resize from a wide window to 920 × 600 and back. Check that typing still edits the selected text, the passage stays readable and the inspector controls fit. Try the same resize with the sidebar hidden.
+- Edit the sample copy outside Neon Ink. Compare the revisions in Unified and Split view. Check title, badges, keyboard dismissal and selection in both widths.
+- Resize the diagram window to 480 × 340. Check zoom and source controls, full-screen entry and exit, then trackpad scrolling and panning.
+- On a high-refresh display, record the **active** refresh rate and logical resolution. Scroll normally and quickly, then jump into unseen paragraphs in a long document. Watch for delayed text, diagrams and highlights. If another display is available, move the window between scales and check sharpness.
 
-## 4. Window resizing
-
-1. Resize the main window down to its minimum (`920×600`) with the **Review** inspector open alongside the reader:
-   - Verify the toolbar collapses cleanly to compact controls without overlapping breadcrumbs or buttons.
-   - Open Find (`⌘F`) and trigger the **Changed since last read** or source-fallback banner; verify text fields and buttons wrap cleanly rather than clipping.
-   - Verify the reader narrows its horizontal margins gracefully without horizontal overflow, inline Mermaid headers switch to icon-only controls without truncated text, and the Review header’s **Mark Read** / **Mark Reviewed** row stays legible.
-2. Resize the Mermaid zoom window down to its minimum (`480×340`) and verify all zoom, source, copy and full-screen buttons stay visible and clickable.
-3. Resize the **Compare Changes** sheet across narrow and wide widths and confirm the header badges and Unified/Split segmented control wrap without crushing the title.
-
-## 5. High-refresh-rate and 4K/HiDPI display checks
-
-Run these checks on a 100–120 Hz or ProMotion display (including scaled 4K/HiDPI modes):
-
-1. Open a long Markdown document with prose, code blocks, tables and multiple Mermaid diagrams.
-2. Perform continuous two-finger trackpad scrolling from top to bottom and back while the **Review** inspector is open:
-   - Watch for frame drops, rubber-band stutters or reading-position jumps when diagrams mount or resize above the viewport.
-   - Confirm Mermaid overlays track text positions tightly without visible lag or trailing frames.
-3. Open a large `.stl` mesh in **3D View**, orbit continuously and resize the sheet live; verify smooth interactive updates without blocking the main thread.
-4. Drag the window between a high-refresh HiDPI display and a 60 Hz display (if attached) and verify crisp diagram/thumbnail re-rendering at the new backing scale factor.
-
-## Automated vs. manual coverage
-
-| Area | Automated in `AccessibilityAndKeyboardTests` | Requires real human verification |
-| --- | --- | --- |
-| Reader & editor `NSAppearance` (`.aqua` / `.darkAqua`) | Tested on `SelectableReaderView` and hosted `ReaderContainerView` | Visual scrollbar/context-menu check across System switching and Live Preview |
-| `AXTextArea` Mermaid overlay exposure & custom actions | Tested via `accessibilityChildren()`, `accessibilityChildrenInNavigationOrder()`, `accessibilityCustomActions()` | Live VoiceOver navigation, speech phrasing and macOS AX tree inspection on a running app |
-| Mermaid zoom canvas accessibility, focus ring & resizing | Tested via `NSImageView` role/label/value/increment/decrement/custom actions and `480×340` / `1040×720` resizes | Visual focus ring clarity, live trackpad pinch/pan feel and full-screen transition |
-| Isolated HTML preview appearance & AX metadata | Tested via hosted `WKWebView` `appearance`, `accessibilityLabel()` and `accessibilityValue()` | Live VoiceOver reading inside WebKit DOM and passage selection in an active report |
-| Keyboard commands & Review Escape dismissal | Tested via `NeonInkCommands` handlers, `EditorShortcutMatcher` non-clash and `ReviewInspectorDraftStore.dismissOnEscape` | End-to-end Tab/Shift-Tab focus order under macOS Keyboard Navigation and real keystrokes in every sheet |
-| Narrow/wide layout & Compare Changes | Tested via `columnMetrics`, hosted `ReaderContainerView` (`490pt` / `1120pt`) and hosted `DocumentChangesView` (`520pt` / `960pt`) | Visual screenshot inspection for subtle clipping, truncation and light/dark contrast |
-| High-refresh-rate (100–120 Hz) scrolling & 4K HiDPI scaling | Not testable headlessly | On-display scrolling smoothness, hitch measurement and cross-display scale transitions |
+Automated tests exercise AppKit accessibility attributes, focus transitions, draft handling and hosted layouts. Record actual VoiceOver speech, keyboard traversal and perceived motion separately before signing off on release accessibility.

@@ -111,6 +111,21 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
 
     // MARK: - 1. SelectableReaderView Appearance, VoiceOver Labels & Narrow/Wide Insets
 
+    func testButtonAndWarningContrastInBuiltInAndMidToneCustomPalettes() {
+        for theme in ThemeCatalog.builtInThemes {
+            let colors = ThemeCatalog.resolveColors(for: theme)
+            XCTAssertGreaterThanOrEqual(colors.accent.contrastRatio(with: colors.accent.contrastingText), 4.5, theme.name)
+            for surface in [colors.readerBackground, colors.sidebarBackground, colors.windowBackground] {
+                XCTAssertGreaterThanOrEqual(surface.contrastRatio(with: surface.warningText), 4.5, theme.name)
+            }
+        }
+        for tone in stride(from: 0.0, through: 1.0, by: 0.01) {
+            let color = HexColor(red: tone, green: tone, blue: tone)
+            XCTAssertGreaterThanOrEqual(color.contrastRatio(with: color.contrastingText), 4.5)
+            XCTAssertGreaterThanOrEqual(color.contrastRatio(with: color.warningText), 4.5)
+        }
+    }
+
     func testSelectableReaderTracksLightDarkAppearanceVoiceOverLabelAndNarrowWideInsets() throws {
         let light = AppearancePreferences.default.snapshot(for: .light)
         let dark = AppearancePreferences.default.snapshot(for: .dark)
@@ -508,9 +523,15 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
 
         // Minimum narrow size (480x340) and wide size (1040x720) both lay out cleanly with a single
         // toolbar button tree (no duplicate ViewThatFits shortcuts).
-        window.setContentSize(NSSize(width: 480, height: 340))
+        XCTAssertEqual(window.minSize, NSSize(width: 480, height: 340))
+        window.setFrame(NSRect(origin: window.frame.origin, size: window.minSize), display: false)
         contentView.layoutSubtreeIfNeeded()
         XCTAssertEqual(contentView.bounds.width, 480, accuracy: 1.0)
+        XCTAssertGreaterThan(scrollView.bounds.height, 200)
+        zoom.fitDiagramToWindow()
+        zoom.panBy(dx: 48, dy: -48)
+        XCTAssertEqual(scrollView.contentView.bounds.midX, canvas.frame.midX, accuracy: 1)
+        XCTAssertEqual(scrollView.contentView.bounds.midY, canvas.frame.midY, accuracy: 1)
 
         window.setContentSize(NSSize(width: 1040, height: 720))
         contentView.layoutSubtreeIfNeeded()
@@ -639,6 +660,24 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
     }
 
     // MARK: - 5. Navigate Commands & Keyboard Usability Across Reader -> Review
+
+    func testCompactInspectorRestoresOnlyTheSidebarItHid() {
+        var columns = WorkspaceColumns()
+        columns.visibility = .all
+        columns.reserveInspectorSpace(true)
+        XCTAssertEqual(columns.visibility, .doubleColumn)
+        columns.reserveInspectorSpace(false)
+        XCTAssertEqual(columns.visibility, .all)
+        columns.visibility = .doubleColumn
+        columns.reserveInspectorSpace(true)
+        columns.reserveInspectorSpace(false)
+        XCTAssertEqual(columns.visibility, .doubleColumn)
+        columns.visibility = .all
+        columns.reserveInspectorSpace(true)
+        columns.visibility = .detailOnly
+        columns.reserveInspectorSpace(false)
+        XCTAssertEqual(columns.visibility, .detailOnly)
+    }
 
     func testDocumentKeyboardSelectionFollowsFilteredRowsAndPreservesIdentityWhenReordered() {
         let library = UUID()

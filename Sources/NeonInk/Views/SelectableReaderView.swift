@@ -78,9 +78,12 @@ final class NeonInkTextView: NSTextView {
         let base = super.accessibilityChildren() ?? []
         let overlays = visibleAccessibleOverlays()
         guard !overlays.isEmpty else { return base }
-        let existing = Set(base.compactMap { $0 as AnyObject? }.map(ObjectIdentifier.init))
+        // AppKit returns attachment proxies even for ignored spacer cells. Expose
+        // only the unignored children to out-of-process accessibility clients.
+        let children = NSAccessibility.unignoredChildren(from: base)
+        let existing = Set(children.map { ObjectIdentifier($0 as AnyObject) })
         let extra = overlays.filter { !existing.contains(ObjectIdentifier($0)) }
-        return base + extra
+        return children + extra
     }
 
     private func hitOverlay(atScreenPoint point: NSPoint) -> NSView? {
@@ -91,7 +94,7 @@ final class NeonInkTextView: NSTextView {
     }
 
     override nonisolated func accessibilityHitTest(_ point: NSPoint) -> Any? {
-        if let overlay = MainActor.assumeIsolated({ self.hitOverlay(atScreenPoint: point) }) {
+        if Thread.isMainThread, let overlay = MainActor.assumeIsolated({ self.hitOverlay(atScreenPoint: point) }) {
             return overlay.accessibilityHitTest(point) ?? overlay
         }
         return super.accessibilityHitTest(point)

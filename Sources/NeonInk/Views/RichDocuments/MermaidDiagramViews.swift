@@ -71,14 +71,12 @@ struct MermaidDiagramCardView: View {
 
             if showingDiagram, let image = state.renderedImage {
                 Rectangle().fill(colors.border.swiftUIColor.opacity(0.35)).frame(height: 1)
-                Button { controller?.openZoomViewer(for: diagramID) } label: {
-                    Image(nsImage: image).resizable().aspectRatio(contentMode: .fit)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity).padding(10).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("Click to zoom and pan diagram")
-                .accessibilityLabel("Zoom Mermaid diagram")
-                .accessibilityHint("Opens the interactive zoom and pan viewer for this diagram")
+                // The header's Zoom button is the keyboard and accessibility target.
+                Image(nsImage: image).resizable().aspectRatio(contentMode: .fit)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity).padding(10).contentShape(Rectangle())
+                    .onTapGesture { controller?.openZoomViewer(for: diagramID) }
+                    .help("Click to zoom and pan diagram")
+                    .accessibilityHidden(true)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -92,8 +90,6 @@ struct MermaidDiagramCardView: View {
             )
         )
         .overlay { if showingDiagram { RoundedRectangle(cornerRadius: 8).stroke(colors.border.swiftUIColor.opacity(0.6), lineWidth: 1) } }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Mermaid diagram \(diagramNumber)")
         .environment(\.colorScheme, theme.isDarkSurface ? .dark : .light)
         .task(id: copied) {
             guard copied else { return }
@@ -184,7 +180,6 @@ final class MermaidDiagramZoomWindowController: NSWindowController {
             backing: .buffered,
             defer: false
         )
-        window.minSize = NSSize(width: 480, height: 340)
         window.collectionBehavior = [.fullScreenPrimary]
         window.isReleasedWhenClosed = false
         super.init(window: window)
@@ -203,7 +198,14 @@ final class MermaidDiagramZoomWindowController: NSWindowController {
         canvasView.onAccessibilityAction = { [weak self] action, expectedGeneration in
             self?.performCanvasAccessibilityAction(action, expectedGeneration: expectedGeneration) ?? false
         }
-        window.contentView = contentHost
+        // An NSHostingView used as the window's content view can replace its
+        // minimum size with the toolbar's width and a zero-height diagram.
+        let container = NSView(frame: window.contentLayoutRect)
+        contentHost.frame = container.bounds
+        contentHost.autoresizingMask = [.width, .height]
+        container.addSubview(contentHost)
+        window.contentView = container
+        window.minSize = NSSize(width: 480, height: 340)
 
         magnificationObserver = NotificationCenter.default.addObserver(
             forName: NSScrollView.didEndLiveMagnifyNotification,
@@ -294,7 +296,7 @@ final class MermaidDiagramZoomWindowController: NSWindowController {
         state.theme = snapshot
         let appearance = NSAppearance(named: snapshot.isDarkSurface ? .darkAqua : .aqua)
         window?.appearance = appearance
-        contentHost.appearance = appearance
+        window?.contentView?.appearance = appearance
         imageScrollView.appearance = appearance
         window?.backgroundColor = snapshot.colors.readerBackground.nsColor
         imageScrollView.backgroundColor = snapshot.colors.readerBackground.nsColor
@@ -312,11 +314,9 @@ final class MermaidDiagramZoomWindowController: NSWindowController {
         let vp = imageScrollView.contentSize
         let scale = min((vp.width - 48) / image.size.width, (vp.height - 48) / image.size.height)
         setMagnification(min(max(scale, imageScrollView.minMagnification), 2.0))
-        let clip = imageScrollView.contentView.bounds
-        imageScrollView.contentView.scroll(
-            to: NSPoint(x: max(0, (canvasView.frame.width - clip.width) / 2), y: max(0, (canvasView.frame.height - clip.height) / 2))
-        )
-        imageScrollView.reflectScrolledClipView(imageScrollView.contentView)
+        let clip = imageScrollView.contentView
+        clip.scroll(to: NSPoint(x: canvasView.frame.midX - clip.bounds.width / 2, y: canvasView.frame.midY - clip.bounds.height / 2))
+        imageScrollView.reflectScrolledClipView(clip)
     }
 
     func setMagnification(_ value: CGFloat) {
@@ -384,10 +384,7 @@ final class MermaidDiagramZoomWindowController: NSWindowController {
     func panBy(dx: CGFloat, dy: CGFloat) {
         guard dx.isFinite, dy.isFinite else { return }
         let clip = imageScrollView.contentView
-        clip.scroll(to: NSPoint(
-            x: min(max(0, clip.bounds.origin.x + dx), max(0, canvasView.frame.width - clip.bounds.width)),
-            y: min(max(0, clip.bounds.origin.y - dy), max(0, canvasView.frame.height - clip.bounds.height))
-        ))
+        clip.scroll(to: NSPoint(x: clip.bounds.origin.x + dx, y: clip.bounds.origin.y - dy))
         imageScrollView.reflectScrolledClipView(clip)
     }
 
@@ -421,7 +418,8 @@ final class MermaidDiagramZoomWindowController: NSWindowController {
 
     func handleKeyEvent(_ event: NSEvent) -> Bool {
         guard !state.isShowingSource, state.image != nil else { return false }
-        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        // Arrow events carry numericPad and function flags on Mac keyboards.
+        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
         if mods.isEmpty {
             switch event.keyCode {
             case 123: panBy(dx: -48, dy: 0); return true
@@ -512,7 +510,8 @@ private struct MermaidZoomWindowBody: View {
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(20)
-                            .accessibilityLabel("Mermaid diagram source")
+                            // Leave the source itself as the static text's spoken value.
+                            .accessibilityHint("Mermaid diagram source")
                     }
                     .background(state.theme.colors.codeBackground.swiftUIColor)
                 }
@@ -742,10 +741,9 @@ private final class MermaidPannableImageView: NSImageView {
         guard let scrollView = enclosingScrollView, let start = dragStart else { return }
         let mag = max(0.25, scrollView.magnification)
         let current = event.locationInWindow
-        let clip = scrollView.contentView.bounds
         scrollView.contentView.scroll(to: NSPoint(
-            x: min(max(0, start.origin.x + (start.point.x - current.x) / mag), max(0, frame.width - clip.width)),
-            y: min(max(0, start.origin.y + (start.point.y - current.y) / mag), max(0, frame.height - clip.height))
+            x: start.origin.x + (start.point.x - current.x) / mag,
+            y: start.origin.y + (start.point.y - current.y) / mag
         ))
         scrollView.reflectScrolledClipView(scrollView.contentView)
     }
@@ -765,6 +763,11 @@ private final class MermaidPannableImageView: NSImageView {
 
 /// Keep both margins equal whenever the diagram fits along an axis.
 private final class CenteredDiagramClipView: NSClipView {
+    override func scroll(to newOrigin: NSPoint) {
+        // Programmatic scrolling needs the same centering as magnification.
+        super.scroll(to: constrainBoundsRect(NSRect(origin: newOrigin, size: bounds.size)).origin)
+    }
+
     override func constrainBoundsRect(_ proposedBounds: NSRect) -> NSRect {
         var constrained = super.constrainBoundsRect(proposedBounds)
         guard let frame = documentView?.frame else { return constrained }

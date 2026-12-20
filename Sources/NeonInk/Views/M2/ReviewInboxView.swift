@@ -256,6 +256,10 @@ public struct ReviewInboxView: View {
             footer
         }
         .background(colors.listBackground.swiftUIColor)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(currentVisible.indices.contains(keyboardSelectedIndex)
+            ? "Inbox, \(currentVisible[keyboardSelectedIndex].relativePath), \(keyboardSelectedIndex + 1) of \(currentVisible.count)"
+            : "Inbox, no visible submissions")
         .focusable()
         .paneFocus(.reviewInbox, $isListFocused)
         .onChange(of: filter) { _, _ in
