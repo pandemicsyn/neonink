@@ -1,0 +1,820 @@
+import Darwin
+import Foundation
+
+struct ValidatedWriteTarget: Sendable {
+    let relativePath: String
+    let components: [String]
+    let directoryComponents: [String]
+    let fileName: String
+    let format: DocumentFormat
+}
+
+struct OpenedRootDirectory {
+    let fd: Int32
+    let canonicalRootURL: URL
+    let realPath: String
+    let identity: FilesystemIdentity
+
+    func close() {
+        _ = Darwin.close(fd)
+    }
+}
+
+struct VerifiedRegularFileRead {
+    let data: Data
+    let mode: mode_t
+    let canonicalRelativePath: String
+    let onDiskFileName: String
+}
+
+struct CreatedDirectoryRecord: Sendable {
+    let parentRelativePath: String
+    let parentIdentity: FilesystemIdentity
+    let name: String
+    let createdIdentity: FilesystemIdentity
+}
+
+struct OpenedParentDirectory {
+    let fd: Int32
+    let ownsFD: Bool
+    let identity: FilesystemIdentity
+    /// Directories created during create-mode traversal (parent-to-child order),
+    /// paired with exact `(dev, ino)` identities so failure cleanup can never remove a swapped directory.
+    let createdDirectories: [CreatedDirectoryRecord]
+
+    func close() {
+        if ownsFD {
+            _ = Darwin.close(fd)
+        }
+    }
+}
+
+enum LeafInspection {
+    case missing
+    case regularFile(size: Int64, mode: mode_t)
+}
+
+enum MCPWritePathGuard {
+    static let maxPathBytes = 4096
+    static let maxComponentBytes = 255
+    static let maxComponentCount = 64
+
+    /// Independently validates a caller-supplied relative path syntax and supported document format
+    /// without reading any library-specific metadata (safe to run before authorization).
+    static func validateTargetSyntaxAndFormat(path: String) throws -> ValidatedWriteTarget {
+        guard !path.isEmpty else {
+            throw MCPWriteError.invalidPath(reason: "Path must not be empty.")
+        }
+        guard path.utf8.count <= maxPathBytes else {
+            throw MCPWriteError.invalidPath(reason: "Path exceeds maximum length.")
+        }
+        if path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            throw MCPWriteError.invalidPath(reason: "Path must not be blank.")
+        }
+        if path.unicodeScalars.contains(where: { $0.value <= 0x1F || $0.value == 0x7F }) {
+            throw MCPWriteError.invalidPath(reason: "Path must not contain control characters or NUL bytes.")
+        }
+        if path.contains("\\") {
+            throw MCPWriteError.invalidPath(reason: "Path must use forward slashes only.")
+        }
+        if path.hasPrefix("/") {
+            throw MCPWriteError.invalidPath(reason: "Path must be relative to the library root.")
+        }
+        if path.hasSuffix("/") {
+            throw MCPWriteError.invalidPath(reason: "Path must refer to a file, not a directory.")
+        }
+
+        let components = path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard !components.isEmpty else {
+            throw MCPWriteError.invalidPath(reason: "Path must not be empty.")
+        }
+        guard components.count <= maxComponentCount else {
+            throw MCPWriteError.invalidPath(reason: "Path exceeds maximum directory depth.")
+        }
+
+        for component in components {
+            guard !component.isEmpty else {
+                throw MCPWriteError.invalidPath(reason: "Path must not contain empty segments.")
+            }
+            guard component != ".", component != ".." else {
+                throw MCPWriteError.invalidPath(reason: "Path must not contain '.' or '..' segments.")
+            }
+            guard component.utf8.count <= maxComponentBytes else {
+                throw MCPWriteError.invalidPath(reason: "Path component exceeds maximum byte length.")
+            }
+        }
+
+        let normalizedPath = components.joined(separator: "/")
+
+        // Hidden files and directories are universally disallowed regardless of library exclusions.
+        if components.contains(where: { $0.hasPrefix(".") }) {
+            throw MCPWriteError.excludedPath(path: normalizedPath)
+        }
+
+        let fileName = components[components.count - 1]
+        let fileExtension = (fileName as NSString).pathExtension
+        guard let format = DocumentFormat.from(fileExtension: fileExtension) else {
+            throw MCPWriteError.unsupportedFileType(path: normalizedPath)
+        }
+
+        return ValidatedWriteTarget(
+            relativePath: normalizedPath,
+            components: components,
+            directoryComponents: Array(components.dropLast()),
+            fileName: fileName,
+            format: format
+        )
+    }
+
+    static func isRootCaseInsensitive(rootFD: Int32) -> Bool {
+        #if os(macOS)
+            return Darwin.fpathconf(rootFD, _PC_CASE_SENSITIVE) == 0
+        #else
+            return false
+        #endif
+    }
+
+    static func enforceExclusions(
+        relativePath: String,
+        components: [String],
+        exclusions: [String],
+        caseInsensitive: Bool = false
+    ) throws {
+        if components.contains(where: { $0.hasPrefix(".") })
+            || MCPFileAccess.hasPackageAncestorComponent(components, includeLeaf: false) {
+            throw MCPWriteError.excludedPath(path: relativePath)
+        }
+
+        let normalized = LibraryFileSystem.normalizedExclusions(exclusions)
+        try checkExclusionMatch(
+            relativePath: relativePath,
+            components: components,
+            normalizedExclusions: normalized,
+            reportedPath: relativePath
+        )
+
+        if caseInsensitive {
+            let lowerComponents = components.map { $0.lowercased() }
+            let lowerPath = lowerComponents.joined(separator: "/")
+            let lowerExclusions = normalized.map { $0.lowercased() }
+            try checkExclusionMatch(
+                relativePath: lowerPath,
+                components: lowerComponents,
+                normalizedExclusions: lowerExclusions,
+                reportedPath: relativePath
+            )
+        }
+    }
+
+    private static func checkExclusionMatch(
+        relativePath: String,
+        components: [String],
+        normalizedExclusions: [String],
+        reportedPath: String
+    ) throws {
+        var ancestorPath = ""
+        for component in components.dropLast() {
+            ancestorPath = ancestorPath.isEmpty ? component : "\(ancestorPath)/\(component)"
+            if LibraryFileSystem.isPathExcluded(
+                relativePath: ancestorPath,
+                normalizedExclusions: normalizedExclusions,
+                isDirectory: true
+            ) {
+                throw MCPWriteError.excludedPath(path: reportedPath)
+            }
+        }
+
+        if LibraryFileSystem.isPathExcluded(
+            relativePath: relativePath,
+            normalizedExclusions: normalizedExclusions,
+            isDirectory: false
+        ) {
+            throw MCPWriteError.excludedPath(path: reportedPath)
+        }
+    }
+
+    /// Pins the canonical library root to an open directory descriptor using `O_NOFOLLOW`
+    /// and captures its `(dev, ino)` filesystem identity.
+    static func openPinnedRootDirectory(for library: LibraryRecord) throws -> OpenedRootDirectory {
+        let canonicalRoot = LibraryFileSystem.canonicalDirectoryURL(for: library.rootURL)
+        let fd = Darwin.open(canonicalRoot.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else {
+            throw MCPWriteError.libraryUnavailable(libraryID: library.id)
+        }
+
+        var st = stat()
+        guard Darwin.fstat(fd, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFDIR else {
+            _ = Darwin.close(fd)
+            throw MCPWriteError.libraryUnavailable(libraryID: library.id)
+        }
+
+        guard let realPath = MCPFileAccess.realPathForFD(fd) else {
+            _ = Darwin.close(fd)
+            throw MCPWriteError.libraryUnavailable(libraryID: library.id)
+        }
+
+        let identity = FilesystemIdentity(
+            systemNumber: UInt64(bitPattern: Int64(st.st_dev)),
+            fileNumber: UInt64(st.st_ino)
+        )
+        return OpenedRootDirectory(
+            fd: fd,
+            canonicalRootURL: canonicalRoot,
+            realPath: realPath,
+            identity: identity
+        )
+    }
+
+    /// Re-opens the library root and confirms that both its canonical path and `(dev, ino)` identity
+    /// still match the initially pinned root.
+    static func reopenAndVerifyRoot(
+        for library: LibraryRecord,
+        expectedCanonicalRoot: URL,
+        expectedIdentity: FilesystemIdentity
+    ) throws -> OpenedRootDirectory {
+        let currentCanonical = LibraryFileSystem.canonicalDirectoryURL(for: library.rootURL)
+        guard currentCanonical.path == expectedCanonicalRoot.path else {
+            throw MCPWriteError.rootIdentityChanged(libraryID: library.id)
+        }
+
+        let reopened: OpenedRootDirectory
+        do {
+            reopened = try openPinnedRootDirectory(for: library)
+        } catch {
+            throw MCPWriteError.rootIdentityChanged(libraryID: library.id)
+        }
+
+        guard reopened.identity == expectedIdentity else {
+            reopened.close()
+            throw MCPWriteError.rootIdentityChanged(libraryID: library.id)
+        }
+        return reopened
+    }
+
+    static func directoryIdentity(of fd: Int32) -> FilesystemIdentity? {
+        var st = stat()
+        guard Darwin.fstat(fd, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFDIR else {
+            return nil
+        }
+        return FilesystemIdentity(
+            systemNumber: UInt64(bitPattern: Int64(st.st_dev)),
+            fileNumber: UInt64(st.st_ino)
+        )
+    }
+
+    static func regularFileIdentity(of fd: Int32) -> FilesystemIdentity? {
+        var st = stat()
+        guard Darwin.fstat(fd, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG else {
+            return nil
+        }
+        return FilesystemIdentity(
+            systemNumber: UInt64(bitPattern: Int64(st.st_dev)),
+            fileNumber: UInt64(st.st_ino)
+        )
+    }
+
+    /// Walks directory components from `rootFD` strictly with `O_NOFOLLOW | O_DIRECTORY`.
+    /// - When `createMissing == false`:
+    ///   - If `stopOnMissingForPreview == true`, returns `nil` as soon as a missing intermediate directory is hit
+    ///     (all existing ancestors were already verified symlink-free).
+    ///   - Otherwise throws `.fileNotFound`.
+    /// - When `createMissing == true`:
+    ///   - Creates missing intermediate directories component-by-component with `mkdirat` and opens each with `O_NOFOLLOW`.
+    static func walkToParentDirectory(
+        rootFD: Int32,
+        target: ValidatedWriteTarget,
+        createMissing: Bool,
+        stopOnMissingForPreview: Bool
+    ) throws -> OpenedParentDirectory? {
+        guard let rootIdentity = directoryIdentity(of: rootFD) else {
+            throw MCPWriteError.ioFailure(operation: "fstat", errno: errno)
+        }
+
+        guard !target.directoryComponents.isEmpty else {
+            return OpenedParentDirectory(
+                fd: rootFD,
+                ownsFD: false,
+                identity: rootIdentity,
+                createdDirectories: []
+            )
+        }
+
+        var currentFD = rootFD
+        var currentIdentity = rootIdentity
+        var ownsCurrentFD = false
+        var createdDirectories: [CreatedDirectoryRecord] = []
+        var parentPrefix = ""
+
+        func cleanupOnFailure() {
+            if ownsCurrentFD {
+                _ = Darwin.close(currentFD)
+            }
+            if !createdDirectories.isEmpty {
+                safelyRemoveCreatedDirectories(rootFD: rootFD, records: createdDirectories)
+            }
+        }
+
+        for dirComponent in target.directoryComponents {
+            let nextFD = Darwin.openat(
+                currentFD,
+                dirComponent,
+                O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
+            )
+            if nextFD >= 0 {
+                guard let nextIdentity = directoryIdentity(of: nextFD) else {
+                    _ = Darwin.close(nextFD)
+                    cleanupOnFailure()
+                    throw MCPWriteError.invalidFileType(path: target.relativePath)
+                }
+                guard let nextRealPath = MCPFileAccess.realPathForFD(nextFD) else {
+                    let err = errno
+                    _ = Darwin.close(nextFD)
+                    cleanupOnFailure()
+                    throw MCPWriteError.ioFailure(operation: "fcntl(F_GETPATH)", errno: err)
+                }
+                if MCPFileAccess.isPackageDirectory(atRealPath: nextRealPath) {
+                    _ = Darwin.close(nextFD)
+                    cleanupOnFailure()
+                    throw MCPWriteError.excludedPath(path: target.relativePath)
+                }
+                if ownsCurrentFD {
+                    _ = Darwin.close(currentFD)
+                }
+                currentFD = nextFD
+                currentIdentity = nextIdentity
+                ownsCurrentFD = true
+                parentPrefix = parentPrefix.isEmpty ? dirComponent : "\(parentPrefix)/\(dirComponent)"
+                continue
+            }
+
+            let openErr = errno
+            if openErr == ELOOP {
+                cleanupOnFailure()
+                throw MCPWriteError.symlinkNotAllowed(path: target.relativePath)
+            }
+
+            if openErr == ENOTDIR {
+                var st = stat()
+                if Darwin.fstatat(currentFD, dirComponent, &st, AT_SYMLINK_NOFOLLOW) == 0,
+                   (st.st_mode & S_IFMT) == S_IFLNK {
+                    cleanupOnFailure()
+                    throw MCPWriteError.symlinkNotAllowed(path: target.relativePath)
+                }
+                cleanupOnFailure()
+                throw MCPWriteError.invalidFileType(path: target.relativePath)
+            }
+
+            if openErr == ENOENT {
+                if !createMissing {
+                    if ownsCurrentFD {
+                        _ = Darwin.close(currentFD)
+                    }
+                    if stopOnMissingForPreview {
+                        return nil
+                    }
+                    throw MCPWriteError.fileNotFound(path: target.relativePath)
+                }
+
+                // Create missing directory safely relative to currentFD, then open with O_NOFOLLOW.
+                let mkdirResult = Darwin.mkdirat(currentFD, dirComponent, 0o755)
+                let mkdirErr = mkdirResult == 0 ? 0 : errno
+                let createdByUs = (mkdirResult == 0)
+                if !createdByUs && mkdirErr != EEXIST {
+                    cleanupOnFailure()
+                    throw MCPWriteError.ioFailure(operation: "mkdirat", errno: mkdirErr)
+                }
+
+                let openedCreatedFD = Darwin.openat(
+                    currentFD,
+                    dirComponent,
+                    O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
+                )
+                if openedCreatedFD < 0 {
+                    let retryErr = errno
+                    var st = stat()
+                    if retryErr == ELOOP ||
+                        (retryErr == ENOTDIR &&
+                            Darwin.fstatat(currentFD, dirComponent, &st, AT_SYMLINK_NOFOLLOW) == 0 &&
+                            (st.st_mode & S_IFMT) == S_IFLNK) {
+                        cleanupOnFailure()
+                        throw MCPWriteError.symlinkNotAllowed(path: target.relativePath)
+                    }
+                    cleanupOnFailure()
+                    if retryErr == ENOTDIR {
+                        throw MCPWriteError.invalidFileType(path: target.relativePath)
+                    }
+                    throw MCPWriteError.ioFailure(operation: "openat", errno: retryErr)
+                }
+
+                guard let createdIdentity = directoryIdentity(of: openedCreatedFD) else {
+                    _ = Darwin.close(openedCreatedFD)
+                    cleanupOnFailure()
+                    throw MCPWriteError.invalidFileType(path: target.relativePath)
+                }
+
+                if createdByUs {
+                    createdDirectories.append(
+                        CreatedDirectoryRecord(
+                            parentRelativePath: parentPrefix,
+                            parentIdentity: currentIdentity,
+                            name: dirComponent,
+                            createdIdentity: createdIdentity
+                        )
+                    )
+                }
+
+                guard let createdRealPath = MCPFileAccess.realPathForFD(openedCreatedFD) else {
+                    let err = errno
+                    _ = Darwin.close(openedCreatedFD)
+                    cleanupOnFailure()
+                    throw MCPWriteError.ioFailure(operation: "fcntl(F_GETPATH)", errno: err)
+                }
+                if MCPFileAccess.isPackageDirectory(atRealPath: createdRealPath) {
+                    _ = Darwin.close(openedCreatedFD)
+                    cleanupOnFailure()
+                    throw MCPWriteError.excludedPath(path: target.relativePath)
+                }
+
+                if ownsCurrentFD {
+                    _ = Darwin.close(currentFD)
+                }
+                currentFD = openedCreatedFD
+                currentIdentity = createdIdentity
+                ownsCurrentFD = true
+                parentPrefix = parentPrefix.isEmpty ? dirComponent : "\(parentPrefix)/\(dirComponent)"
+                continue
+            }
+
+            cleanupOnFailure()
+            throw MCPWriteError.ioFailure(operation: "openat", errno: openErr)
+        }
+
+        return OpenedParentDirectory(
+            fd: currentFD,
+            ownsFD: ownsCurrentFD,
+            identity: currentIdentity,
+            createdDirectories: createdDirectories
+        )
+    }
+
+    /// Safely unlinks a staged temp file from its pinned staging directory FD only if the leaf
+    /// is still a regular file matching `expectedIdentity` (never follows symlinks or touches swapped paths).
+    static func safelyUnlinkTempFile(
+        in parentFD: Int32,
+        name: String,
+        expectedIdentity: FilesystemIdentity
+    ) {
+        var st = stat()
+        guard Darwin.fstatat(parentFD, name, &st, AT_SYMLINK_NOFOLLOW) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG else {
+            return
+        }
+        let observed = FilesystemIdentity(
+            systemNumber: UInt64(bitPattern: Int64(st.st_dev)),
+            fileNumber: UInt64(st.st_ino)
+        )
+        guard observed == expectedIdentity else {
+            return
+        }
+        _ = Darwin.unlinkat(parentFD, name, 0)
+    }
+
+    /// Best-effort cleanup of empty directories created during a failed create-mode write.
+    /// Verifies every parent and target directory `(dev, ino)` with `O_NOFOLLOW` before `unlinkat(..., AT_REMOVEDIR)`
+    /// so a concurrent directory swap can never cause us to remove a user or swapped directory.
+    static func safelyRemoveCreatedDirectories(rootFD: Int32, records: [CreatedDirectoryRecord]) {
+        for record in records.reversed() {
+            var currentFD = rootFD
+            var ownsFD = false
+            var walkFailed = false
+
+            if !record.parentRelativePath.isEmpty {
+                let parts = record.parentRelativePath.split(separator: "/").map(String.init)
+                for comp in parts {
+                    let nextFD = Darwin.openat(currentFD, comp, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+                    if ownsFD {
+                        _ = Darwin.close(currentFD)
+                    }
+                    if nextFD < 0 {
+                        walkFailed = true
+                        break
+                    }
+                    currentFD = nextFD
+                    ownsFD = true
+                }
+            }
+
+            if walkFailed {
+                continue
+            }
+            defer {
+                if ownsFD {
+                    _ = Darwin.close(currentFD)
+                }
+            }
+
+            guard let observedParentIdentity = directoryIdentity(of: currentFD),
+                  observedParentIdentity == record.parentIdentity else {
+                continue
+            }
+
+            var st = stat()
+            guard Darwin.fstatat(currentFD, record.name, &st, AT_SYMLINK_NOFOLLOW) == 0,
+                  (st.st_mode & S_IFMT) == S_IFDIR else {
+                continue
+            }
+            let observedTargetIdentity = FilesystemIdentity(
+                systemNumber: UInt64(bitPattern: Int64(st.st_dev)),
+                fileNumber: UInt64(st.st_ino)
+            )
+            guard observedTargetIdentity == record.createdIdentity else {
+                continue
+            }
+
+            _ = Darwin.unlinkat(currentFD, record.name, AT_REMOVEDIR)
+        }
+    }
+
+    /// Inspects the leaf entry in `parentFD` without following symlinks.
+    static func inspectLeaf(
+        in parentFD: Int32,
+        fileName: String,
+        relativePath: String
+    ) throws -> LeafInspection {
+        var st = stat()
+        if Darwin.fstatat(parentFD, fileName, &st, AT_SYMLINK_NOFOLLOW) != 0 {
+            let err = errno
+            if err == ENOENT {
+                return .missing
+            }
+            throw MCPWriteError.ioFailure(operation: "fstatat", errno: err)
+        }
+
+        let fileType = st.st_mode & S_IFMT
+        if fileType == S_IFLNK {
+            throw MCPWriteError.symlinkNotAllowed(path: relativePath)
+        }
+        guard fileType == S_IFREG else {
+            throw MCPWriteError.invalidFileType(path: relativePath)
+        }
+        return .regularFile(size: Int64(st.st_size), mode: st.st_mode & 0o777)
+    }
+
+    /// Opens an existing regular file strictly with `O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC`,
+    /// verifies descriptor containment and canonical on-disk spelling via `F_GETPATH` before
+    /// and after reading, checks size before allocating, and reads up to `maxBytes` into memory.
+    static func readRegularFileBounded(
+        in parentFD: Int32,
+        fileName: String,
+        relativePath: String,
+        root: OpenedRootDirectory,
+        libraryID: UUID,
+        exclusions: [String],
+        caseInsensitive: Bool,
+        expectedFormat: DocumentFormat,
+        maxBytes: Int
+    ) throws -> VerifiedRegularFileRead {
+        let fd = Darwin.openat(parentFD, fileName, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        if fd < 0 {
+            let err = errno
+            if err == ELOOP {
+                throw MCPWriteError.symlinkNotAllowed(path: relativePath)
+            }
+            if err == ENOENT {
+                throw MCPWriteError.fileNotFound(path: relativePath)
+            }
+            if err == EISDIR {
+                throw MCPWriteError.invalidFileType(path: relativePath)
+            }
+            throw MCPWriteError.ioFailure(operation: "openat", errno: err)
+        }
+        defer { _ = Darwin.close(fd) }
+
+        var st = stat()
+        guard Darwin.fstat(fd, &st) == 0 else {
+            throw MCPWriteError.ioFailure(operation: "fstat", errno: errno)
+        }
+        guard (st.st_mode & S_IFMT) == S_IFREG else {
+            throw MCPWriteError.invalidFileType(path: relativePath)
+        }
+
+        // Verify descriptor containment, exclusions, package policy, and canonical on-disk
+        // spelling before checking size or allocating memory.
+        _ = try verifyOpenedRegularFileWithinRoot(
+            fd: fd,
+            parentFD: parentFD,
+            requestedPath: relativePath,
+            root: root,
+            libraryID: libraryID,
+            exclusions: exclusions,
+            caseInsensitive: caseInsensitive,
+            expectedFormat: expectedFormat
+        )
+
+        if st.st_size > Int64(maxBytes) {
+            throw MCPWriteError.inputTooLarge(
+                actualBytes: Int(min(st.st_size, Int64(Int.max))),
+                limitBytes: maxBytes
+            )
+        }
+
+        let initialCapacity = max(0, min(Int(st.st_size), maxBytes))
+        var result = Data()
+        result.reserveCapacity(initialCapacity)
+
+        let chunkSize = 64 * 1024
+        var buffer = [UInt8](repeating: 0, count: chunkSize)
+
+        while true {
+            let outcome = buffer.withUnsafeMutableBytes { rawBuffer -> (bytesRead: Int, err: Int32) in
+                guard let base = rawBuffer.baseAddress else { return (0, 0) }
+                while true {
+                    let count = Darwin.read(fd, base, rawBuffer.count)
+                    if count < 0 {
+                        let err = errno
+                        if err == EINTR { continue }
+                        return (-1, err)
+                    }
+                    return (count, 0)
+                }
+            }
+            if outcome.bytesRead < 0 {
+                throw MCPWriteError.ioFailure(operation: "read", errno: outcome.err)
+            }
+            if outcome.bytesRead == 0 {
+                break
+            }
+            if result.count + outcome.bytesRead > maxBytes {
+                throw MCPWriteError.inputTooLarge(
+                    actualBytes: result.count + outcome.bytesRead,
+                    limitBytes: maxBytes
+                )
+            }
+            result.append(buffer, count: outcome.bytesRead)
+        }
+
+        // Re-verify descriptor containment and canonical on-disk spelling after reading.
+        let verifiedPath = try verifyOpenedRegularFileWithinRoot(
+            fd: fd,
+            parentFD: parentFD,
+            requestedPath: relativePath,
+            root: root,
+            libraryID: libraryID,
+            exclusions: exclusions,
+            caseInsensitive: caseInsensitive,
+            expectedFormat: expectedFormat
+        )
+
+        return VerifiedRegularFileRead(
+            data: result,
+            mode: st.st_mode & 0o777,
+            canonicalRelativePath: verifiedPath.canonicalRelativePath,
+            onDiskFileName: verifiedPath.onDiskFileName
+        )
+    }
+
+    private static func verifyOpenedRegularFileWithinRoot(
+        fd: Int32,
+        parentFD: Int32,
+        requestedPath: String,
+        root: OpenedRootDirectory,
+        libraryID: UUID,
+        exclusions: [String],
+        caseInsensitive: Bool,
+        expectedFormat: DocumentFormat
+    ) throws -> (canonicalRelativePath: String, onDiskFileName: String) {
+        let isCaseSensitive = !caseInsensitive
+
+        guard let currentRootRealPath = MCPFileAccess.realPathForFD(root.fd),
+              pathsMatch(currentRootRealPath, root.realPath, isCaseSensitive: isCaseSensitive) else {
+            throw MCPWriteError.rootIdentityChanged(libraryID: libraryID)
+        }
+
+        guard let realFilePath = MCPFileAccess.realPathForFD(fd) else {
+            let err = errno
+            throw MCPWriteError.ioFailure(operation: "fcntl(F_GETPATH)", errno: err != 0 ? err : EIO)
+        }
+
+        guard let canonicalRelativePath = MCPFileAccess.relativePath(
+            fromRootRealPath: root.realPath,
+            toFileRealPath: realFilePath,
+            isCaseSensitive: isCaseSensitive
+        ) else {
+            throw MCPWriteError.ioFailure(operation: "path_confinement", errno: ESTALE)
+        }
+
+        guard pathsMatch(canonicalRelativePath, requestedPath, isCaseSensitive: isCaseSensitive) else {
+            throw MCPWriteError.ioFailure(operation: "path_confinement", errno: ESTALE)
+        }
+
+        let canonicalComponents = canonicalRelativePath
+            .split(separator: "/", omittingEmptySubsequences: false)
+            .map(String.init)
+        try enforceExclusions(
+            relativePath: canonicalRelativePath,
+            components: canonicalComponents,
+            exclusions: exclusions,
+            caseInsensitive: caseInsensitive
+        )
+        if MCPFileAccess.hasPackageAncestorOnDisk(
+            realRelativePath: canonicalRelativePath,
+            pinnedRootRealPath: root.realPath,
+            includeLeaf: false
+        ) {
+            throw MCPWriteError.excludedPath(path: canonicalRelativePath)
+        }
+
+        let canonicalExt = (canonicalRelativePath as NSString).pathExtension
+        guard DocumentFormat.from(fileExtension: canonicalExt) == expectedFormat else {
+            throw MCPWriteError.unsupportedFileType(path: canonicalRelativePath)
+        }
+
+        guard let parentRealPath = MCPFileAccess.realPathForFD(parentFD) else {
+            let err = errno
+            throw MCPWriteError.ioFailure(operation: "fcntl(F_GETPATH)", errno: err != 0 ? err : EIO)
+        }
+        guard let (fileParentPath, onDiskFileName) = rawParentAndFileName(of: realFilePath),
+              pathsMatch(fileParentPath, parentRealPath, isCaseSensitive: isCaseSensitive),
+              let canonicalFileName = canonicalComponents.last,
+              onDiskFileName.precomposedStringWithCanonicalMapping == canonicalFileName else {
+            throw MCPWriteError.ioFailure(operation: "canonical_filename", errno: ESTALE)
+        }
+
+        return (canonicalRelativePath: canonicalRelativePath, onDiskFileName: onDiskFileName)
+    }
+
+    private static func rawParentAndFileName(
+        of realPath: String
+    ) -> (parentPath: String, fileName: String)? {
+        guard realPath.hasPrefix("/") else { return nil }
+        let scalars = realPath.unicodeScalars
+        guard let lastSlash = scalars.lastIndex(of: "/") else { return nil }
+        let afterSlash = scalars.index(after: lastSlash)
+        let fileName = String(String.UnicodeScalarView(scalars[afterSlash...]))
+        guard !fileName.isEmpty,
+              fileName != ".",
+              fileName != "..",
+              !fileName.utf8.contains(0) else {
+            return nil
+        }
+        let parentPath: String
+        if lastSlash == scalars.startIndex {
+            parentPath = "/"
+        } else {
+            parentPath = String(String.UnicodeScalarView(scalars[..<lastSlash]))
+        }
+        return (parentPath: parentPath, fileName: fileName)
+    }
+
+    private static func pathsMatch(_ lhs: String, _ rhs: String, isCaseSensitive: Bool) -> Bool {
+        let normL = lhs.precomposedStringWithCanonicalMapping
+        let normR = rhs.precomposedStringWithCanonicalMapping
+        if isCaseSensitive {
+            return normL == normR
+        }
+        return normL.caseInsensitiveCompare(normR) == .orderedSame
+    }
+
+    /// Streams SHA-256 of an existing regular file without loading it all into memory.
+    /// Used to return a fresh revision in conflict errors even if the existing file is large.
+    static func streamRevisionOfRegularFile(
+        in parentFD: Int32,
+        fileName: String,
+        relativePath: String
+    ) throws -> String {
+        let fd = Darwin.openat(parentFD, fileName, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        if fd < 0 {
+            let err = errno
+            if err == ELOOP {
+                throw MCPWriteError.symlinkNotAllowed(path: relativePath)
+            }
+            if err == ENOENT {
+                throw MCPWriteError.fileNotFound(path: relativePath)
+            }
+            if err == EISDIR {
+                throw MCPWriteError.invalidFileType(path: relativePath)
+            }
+            throw MCPWriteError.ioFailure(operation: "openat", errno: err)
+        }
+        defer { _ = Darwin.close(fd) }
+
+        var st = stat()
+        guard Darwin.fstat(fd, &st) == 0 else {
+            throw MCPWriteError.ioFailure(operation: "fstat", errno: errno)
+        }
+        guard (st.st_mode & S_IFMT) == S_IFREG else {
+            throw MCPWriteError.invalidFileType(path: relativePath)
+        }
+
+        do {
+            return try DocumentRevisionHasher.sha256Hex(fileDescriptor: fd)
+        } catch {
+            let nsErr = error as NSError
+            let code = nsErr.domain == NSPOSIXErrorDomain ? Int32(nsErr.code) : EIO
+            throw MCPWriteError.ioFailure(operation: "read", errno: code)
+        }
+    }
+}

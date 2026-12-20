@@ -25,20 +25,22 @@ Read the [product vision](PRODUCT.md) for the review workflow and the [feature c
 - [x] Index titles, headings, text and backlinks in a rebuildable local SQLite database.
 - [x] Support library-specific exclusions and full-text search within one library or across all connected libraries.
 - [x] Handle external saves, renames, deletions and changes made while the app was closed.
-- [x] Build a review inbox for new and changed Markdown and HTML files. Treat the initial scan as a baseline so existing notes do not flood the inbox. Track unread and reviewed revisions separately.
+- [x] Build **Inbox** for agent submissions alongside **Recently Changed** for browsing edits from any source by modification time across libraries. Keep ordinary personal edits out of your Inbox and track unread and reviewed revisions separately.
 - [x] Preserve the reading anchor during reloads and show changes since the last read.
 
 **Ready when** an external editor can insert a section above the current paragraph without losing the reader’s place. Removing the index and rebuilding it recovers search and backlinks without touching source files or reading history.
 
 ## 3. Let an agent maintain the library
 
-- [ ] Ship a standalone local MCP server over stdio with per-library access. Start with no libraries shared. Allow explicit read-only or read/write grants.
-- [ ] Start with search, outlines, section reads and backlinks. Return a revision with each read.
-- [ ] Add opt-in creation and section updates with previewable diffs, revision checks and atomic file replacement.
-- [ ] Allow agents to create or replace complete HTML reports with revision checks on replacement. Accept review requests for either format, including files written directly to disk.
-- [ ] Test stale reads, ambiguous headings, path traversal, symlink escapes and interrupted writes.
+- [x] Embed an opt-in Streamable HTTP MCP server in Neon Ink with a menu bar control, Keychain credentials and per-library access. Start with no libraries shared. Allow explicit read-only or read/write grants.
+- [x] Start with search, outlines, section reads and backlinks. Return a revision with each read.
+- [x] Add opt-in creation and section updates with previewable diffs, revision checks and atomic file replacement.
+- [x] Allow agents to create or replace complete HTML reports with revision checks on replacement. Add new or revised documents saved through Neon Ink to your **Inbox** automatically, accept explicit review requests for files written directly to disk, and store optional submission details outside user documents.
+- [x] Test stale reads, ambiguous headings, path traversal, symlink escapes and interrupted writes.
 
-**Ready when** an agent cannot discover a private library through search, backlinks or direct paths. In a shared library, an agent can find and revise one section while Neon Ink is closed. A stale update returns a conflict and preserves the newer file. The reader shows the change on the next open. An agent can also submit a standalone HTML report for review, and updating it makes the new revision pending again.
+**Ready when** an agent cannot discover a private library through search, backlinks or direct paths. In a shared library, an agent can find and revise one section with the reader window closed and Neon Ink running in the menu bar. Quitting the app disconnects agents. A stale update returns a conflict and preserves the newer file. The reader shows the change on the next open. An agent can also submit a standalone HTML report for review, and a new agent update returns it to your Inbox.
+
+**Verified locally** with a warnings-as-errors build, the full Swift suite including the reader corpus, HTTP integration checks and release-script tests. The [embedded server tests](Tests/NeonInkAppTests/MCPEmbeddedHTTPJourneyTests.swift) exercise the endpoint and check Inbox and reader state. See the [MCP setup guide](docs/mcp.md) to try it.
 
 ## 4. Write, annotate and review revisions
 
@@ -49,7 +51,7 @@ Read the [product vision](PRODUCT.md) for the review workflow and the [feature c
 - [ ] Preserve formatting, line endings and untouched source. Keep a recoverable draft when disk content changes.
 - [ ] Show local and external edits side by side and let the writer choose how to reconcile them.
 
-**Ready when** a reviewer can share a question about a passage, receive an agent revision, inspect the changes, resolve the thread and approve that version. Repeat with a regenerated HTML report. Verify that private notes stay private and a later revision returns to the inbox.
+**Ready when** a reviewer can share a question about a passage, receive an agent revision, inspect the changes, resolve the thread and approve that version. Repeat with a regenerated HTML report. Verify that private notes stay private, any later revision clears that approval, and a new agent submission returns previously reviewed work to your Inbox.
 
 An agent edit during an unsaved human edit leaves both versions recoverable. Opening and closing a document without edits leaves its bytes unchanged.
 
@@ -66,7 +68,7 @@ An agent edit during an unsaved human edit leaves both versions recoverable. Ope
 - [ ] Create a redistributable benchmark corpus with prose, tables, code, diagrams and large files. Track first readable frame, scroll hitches, memory and cache behavior across releases.
 - [ ] Test VoiceOver, keyboard-only use, light and dark appearance, window resizing and high refresh rate displays.
 - [ ] Verify recovery from cache corruption, permission changes and interrupted saves. Document exactly what agents can access.
-- [ ] Package, sign and notarize the app and server. Publish installation, MCP setup and removal instructions.
+- [ ] Package, sign and notarize the app with its embedded server. Publish installation, MCP setup and removal instructions.
 
 **Ready when** a fresh Mac can complete the read, comment, agent revision and approval workflow from the published instructions, then uninstall with the library intact.
 

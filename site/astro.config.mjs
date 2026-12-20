@@ -15,7 +15,7 @@ export default defineConfig({
 		starlight({
 			title: 'Neon Ink',
 			description:
-				'A home for the Markdown you already have. A reading-first personal knowledge base for macOS, with libraries you can share with AI agents over MCP.',
+				'A native Markdown workspace for your Mac. Beautiful to read, effortless to navigate, and built for working alongside AI agents.',
 			logo: { src: './src/assets/logo.svg', alt: 'Neon Ink' },
 			favicon: '/favicon.svg',
 			social: [{ icon: 'github', label: 'GitHub', href: repo }],
@@ -39,6 +39,7 @@ export default defineConfig({
 						{ label: 'Roadmap', slug: 'roadmap' },
 						{ label: 'Feature catalog', slug: 'features' },
 						{ label: 'Themes', slug: 'themes' },
+						{ label: 'Connect an agent', slug: 'mcp' },
 					],
 				},
 				{

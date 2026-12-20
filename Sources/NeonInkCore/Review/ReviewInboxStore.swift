@@ -40,10 +40,11 @@ public actor ReviewInboxStore {
 
     /// Reconciles a complete, successful library scan snapshot against durable review state.
     ///
-    /// - The first successful full snapshot for a library establishes a silent baseline so existing
-    ///   documents do not flood the inbox.
-    /// - Subsequent snapshots detect new, changed, renamed (via explicit `renames` or optional
-    ///   `FilesystemIdentity`), deleted, excluded, and restored Markdown/HTML documents.
+    /// - The first successful full snapshot for a library establishes a silent baseline.
+    /// - Subsequent snapshots track document hashes, renames (via explicit `renames` or optional
+    ///   `FilesystemIdentity`), deletions, exclusions, restorations, reading history, and bounded
+    ///   last-read diff snapshots without creating or reopening Inbox items.
+    /// - Inbox membership is exclusively driven by agent submissions via `applyReviewRequest(...)`.
     /// - Reconciling a previously disconnected library automatically reconnects it without flooding
     ///   the inbox for unchanged documents.
     @discardableResult
@@ -86,7 +87,6 @@ public actor ReviewInboxStore {
                     presence: .present,
                     origin: .baseline,
                     inboxReason: nil,
-                    hasPostBaselineActivity: false,
                     currentRevision: doc.contentRevision,
                     previousRevision: nil,
                     baselineRevision: doc.contentRevision,
@@ -97,6 +97,9 @@ public actor ReviewInboxStore {
                     lastReviewedRevision: nil,
                     lastReviewedGeneration: nil,
                     lastReviewedAt: nil,
+                    lastReviewRequestedRevision: nil,
+                    lastReviewRequestedGeneration: nil,
+                    lastReviewRequestedAt: nil,
                     firstSeenAt: timestamp,
                     lastSeenAt: timestamp,
                     lastChangedAt: nil,
@@ -212,8 +215,6 @@ public actor ReviewInboxStore {
                     migrated.previousRevision = oldRevision
                     migrated.currentRevision = incoming.contentRevision
                     migrated.revisionGeneration &+= 1
-                    migrated.hasPostBaselineActivity = true
-                    migrated.inboxReason = .changed
                     migrated.lastChangedAt = timestamp
                     changedDocuments.append(incoming.id)
                 }
@@ -228,22 +229,7 @@ public actor ReviewInboxStore {
                     )
                 )
 
-                appendHistory(
-                    to: &nextState,
-                    event: ReviewHistoryEvent(
-                        libraryID: snapshot.libraryID,
-                        documentID: incoming.id,
-                        documentFormat: incoming.format,
-                        timestamp: timestamp,
-                        kind: .documentRenamed(
-                            from: oldID,
-                            to: incoming.id,
-                            matchedByFilesystemIdentity: rename.matchedByIdentity,
-                            contentChanged: contentChanged
-                        )
-                    )
-                )
-                if contentChanged {
+                if migrated.hasSubmission {
                     appendHistory(
                         to: &nextState,
                         event: ReviewHistoryEvent(
@@ -251,9 +237,26 @@ public actor ReviewInboxStore {
                             documentID: incoming.id,
                             documentFormat: incoming.format,
                             timestamp: timestamp,
-                            kind: .documentChanged(fromRevision: oldRevision, toRevision: incoming.contentRevision)
+                            kind: .documentRenamed(
+                                from: oldID,
+                                to: incoming.id,
+                                matchedByFilesystemIdentity: rename.matchedByIdentity,
+                                contentChanged: contentChanged
+                            )
                         )
                     )
+                    if contentChanged {
+                        appendHistory(
+                            to: &nextState,
+                            event: ReviewHistoryEvent(
+                                libraryID: snapshot.libraryID,
+                                documentID: incoming.id,
+                                documentFormat: incoming.format,
+                                timestamp: timestamp,
+                                kind: .documentChanged(fromRevision: oldRevision, toRevision: incoming.contentRevision)
+                            )
+                        )
+                    }
                 }
                 continue
             }
@@ -277,20 +280,20 @@ public actor ReviewInboxStore {
                         existing.previousRevision = oldRevision
                         existing.currentRevision = incoming.contentRevision
                         existing.revisionGeneration &+= 1
-                        existing.hasPostBaselineActivity = true
-                        existing.inboxReason = .changed
                         existing.lastChangedAt = timestamp
                         changedDocuments.append(incoming.id)
-                        appendHistory(
-                            to: &nextState,
-                            event: ReviewHistoryEvent(
-                                libraryID: snapshot.libraryID,
-                                documentID: incoming.id,
-                                documentFormat: incoming.format,
-                                timestamp: timestamp,
-                                kind: .documentChanged(fromRevision: oldRevision, toRevision: incoming.contentRevision)
+                        if existing.hasSubmission {
+                            appendHistory(
+                                to: &nextState,
+                                event: ReviewHistoryEvent(
+                                    libraryID: snapshot.libraryID,
+                                    documentID: incoming.id,
+                                    documentFormat: incoming.format,
+                                    timestamp: timestamp,
+                                    kind: .documentChanged(fromRevision: oldRevision, toRevision: incoming.contentRevision)
+                                )
                             )
-                        )
+                        }
                     } else {
                         unchangedCount += 1
                     }
@@ -302,33 +305,34 @@ public actor ReviewInboxStore {
                         existing.previousRevision = oldRevision
                         existing.currentRevision = incoming.contentRevision
                         existing.revisionGeneration &+= 1
-                        existing.hasPostBaselineActivity = true
-                        existing.inboxReason = .changed
                         existing.lastChangedAt = timestamp
                         changedDocuments.append(incoming.id)
                     }
                     restoredDocuments.append(incoming.id)
-                    appendHistory(
-                        to: &nextState,
-                        event: ReviewHistoryEvent(
-                            libraryID: snapshot.libraryID,
-                            documentID: incoming.id,
-                            documentFormat: incoming.format,
-                            timestamp: timestamp,
-                            kind: .documentRestoredFromExcluded(
-                                revision: incoming.contentRevision,
-                                contentChanged: contentChanged
+                    if existing.hasSubmission {
+                        appendHistory(
+                            to: &nextState,
+                            event: ReviewHistoryEvent(
+                                libraryID: snapshot.libraryID,
+                                documentID: incoming.id,
+                                documentFormat: incoming.format,
+                                timestamp: timestamp,
+                                kind: .documentRestoredFromExcluded(
+                                    revision: incoming.contentRevision,
+                                    contentChanged: contentChanged
+                                )
                             )
                         )
-                    )
+                    }
 
                 case .deleted:
                     existing.deletedAt = nil
-                    existing.previousRevision = oldRevision
+                    existing.renamedFrom = nil
+                    existing.lastRenamedAt = nil
+                    existing.clearSubmission()
+                    existing.previousRevision = nil
                     existing.currentRevision = incoming.contentRevision
                     existing.revisionGeneration &+= 1
-                    existing.hasPostBaselineActivity = true
-                    existing.inboxReason = .recreated
                     existing.lastChangedAt = timestamp
                     if let staleRetained = existing.retainedSource {
                         filesToDeleteAfterCommit.append(staleRetained.fileName)
@@ -336,16 +340,6 @@ public actor ReviewInboxStore {
                     }
                     existing.retainedSourceUnavailableReason = nil
                     addedDocuments.append(incoming.id)
-                    appendHistory(
-                        to: &nextState,
-                        event: ReviewHistoryEvent(
-                            libraryID: snapshot.libraryID,
-                            documentID: incoming.id,
-                            documentFormat: incoming.format,
-                            timestamp: timestamp,
-                            kind: .documentRecreated(revision: incoming.contentRevision)
-                        )
-                    )
                 }
 
                 nextDocs[newPath] = existing
@@ -362,8 +356,7 @@ public actor ReviewInboxStore {
                 filesystemIdentity: incoming.filesystemIdentity.map(PersistedFilesystemIdentity.init),
                 presence: .present,
                 origin: .addedAfterBaseline,
-                inboxReason: .newDocument,
-                hasPostBaselineActivity: true,
+                inboxReason: nil,
                 currentRevision: incoming.contentRevision,
                 previousRevision: nil,
                 baselineRevision: nil,
@@ -374,6 +367,9 @@ public actor ReviewInboxStore {
                 lastReviewedRevision: nil,
                 lastReviewedGeneration: nil,
                 lastReviewedAt: nil,
+                lastReviewRequestedRevision: nil,
+                lastReviewRequestedGeneration: nil,
+                lastReviewRequestedAt: nil,
                 firstSeenAt: timestamp,
                 lastSeenAt: timestamp,
                 lastChangedAt: timestamp,
@@ -386,16 +382,6 @@ public actor ReviewInboxStore {
             )
             nextDocs[newPath] = created
             addedDocuments.append(incoming.id)
-            appendHistory(
-                to: &nextState,
-                event: ReviewHistoryEvent(
-                    libraryID: snapshot.libraryID,
-                    documentID: incoming.id,
-                    documentFormat: incoming.format,
-                    timestamp: timestamp,
-                    kind: .documentAdded(revision: incoming.contentRevision)
-                )
-            )
         }
 
         // Phase 3: Classify previously tracked documents missing from this snapshot.
@@ -417,19 +403,24 @@ public actor ReviewInboxStore {
                     oldRecord.excludedAt = timestamp
                     nextDocs[oldPath] = oldRecord
                     excludedDocuments.append(oldRecord.id)
-                    appendHistory(
-                        to: &nextState,
-                        event: ReviewHistoryEvent(
-                            libraryID: snapshot.libraryID,
-                            documentID: oldRecord.id,
-                            documentFormat: oldRecord.format,
-                            timestamp: timestamp,
-                            kind: .documentExcluded(lastRevision: oldRecord.currentRevision)
+                    if oldRecord.hasSubmission {
+                        appendHistory(
+                            to: &nextState,
+                            event: ReviewHistoryEvent(
+                                libraryID: snapshot.libraryID,
+                                documentID: oldRecord.id,
+                                documentFormat: oldRecord.format,
+                                timestamp: timestamp,
+                                kind: .documentExcluded(lastRevision: oldRecord.currentRevision)
+                            )
                         )
-                    )
+                    }
                 } else {
+                    let hadSubmission = oldRecord.hasSubmission
+                    let lastRevision = oldRecord.currentRevision
                     oldRecord.presence = .deleted
                     oldRecord.deletedAt = timestamp
+                    oldRecord.clearSubmission()
                     if let retained = oldRecord.retainedSource {
                         filesToDeleteAfterCommit.append(retained.fileName)
                         oldRecord.retainedSource = nil
@@ -437,16 +428,18 @@ public actor ReviewInboxStore {
                     }
                     nextDocs[oldPath] = oldRecord
                     deletedDocuments.append(oldRecord.id)
-                    appendHistory(
-                        to: &nextState,
-                        event: ReviewHistoryEvent(
-                            libraryID: snapshot.libraryID,
-                            documentID: oldRecord.id,
-                            documentFormat: oldRecord.format,
-                            timestamp: timestamp,
-                            kind: .documentDeleted(lastRevision: oldRecord.currentRevision)
+                    if hadSubmission {
+                        appendHistory(
+                            to: &nextState,
+                            event: ReviewHistoryEvent(
+                                libraryID: snapshot.libraryID,
+                                documentID: oldRecord.id,
+                                documentFormat: oldRecord.format,
+                                timestamp: timestamp,
+                                kind: .documentDeleted(lastRevision: lastRevision)
+                            )
                         )
-                    )
+                    }
                 }
 
             case .deleted, .excluded:
@@ -540,6 +533,37 @@ public actor ReviewInboxStore {
         nextState.history.removeAll { $0.libraryID == libraryID }
 
         try commit(nextState, deletingSnapshots: filesToDelete)
+    }
+
+    /// Removes all durable review state, history, and retained source snapshots for any library
+    /// whose ID is not in `allowedLibraryIDs`.
+    /// Never accesses or modifies files inside any user library directory.
+    @discardableResult
+    public func pruneLibraries(keeping allowedLibraryIDs: Set<UUID>) throws -> Set<UUID> {
+        var nextState = state
+        var filesToDelete: [String] = []
+        var prunedIDs: Set<UUID> = []
+
+        for (libKey, library) in state.libraries where !allowedLibraryIDs.contains(library.libraryID) {
+            prunedIDs.insert(library.libraryID)
+            nextState.libraries.removeValue(forKey: libKey)
+            for doc in library.documents.values {
+                if let retained = doc.retainedSource {
+                    filesToDelete.append(retained.fileName)
+                }
+            }
+        }
+
+        let originalHistoryCount = nextState.history.count
+        nextState.history.removeAll { !allowedLibraryIDs.contains($0.libraryID) }
+        let historyChanged = nextState.history.count != originalHistoryCount
+
+        guard !prunedIDs.isEmpty || historyChanged else {
+            return []
+        }
+
+        try commit(nextState, deletingSnapshots: filesToDelete)
+        return prunedIDs
     }
 
     // MARK: - Per-Revision Read & Review Actions (Revision-Guarded)
@@ -690,6 +714,14 @@ public actor ReviewInboxStore {
     }
 
     /// Explicitly marks `expectedRevision` as reviewed for `documentID`. Does not alter read state.
+    ///
+    /// When the document has a tracked agent submission that was later modified locally on disk
+    /// (`isModifiedSinceSubmission == true`), `expectedRevision` still guards against concurrent disk
+    /// changes, while review is recorded against the *submitted* revision/generation rather than the
+    /// newer on-disk bytes. That clears the submission from Needs Review (`status == .reviewed`,
+    /// `isPendingInInbox == false`) without approving or implying a review of the newer bytes
+    /// (`isCurrentRevisionReviewed` remains `false`), and never rewinds an existing review receipt
+    /// recorded at a newer generation.
     public func markReviewed(
         documentID: DocumentID,
         expectedRevision: String,
@@ -715,15 +747,37 @@ public actor ReviewInboxStore {
             )
         }
 
-        let wasReviewed = record.isCurrentRevisionReviewed
-        record.lastReviewedRevision = expectedRevision
-        record.lastReviewedGeneration = record.revisionGeneration
-        record.lastReviewedAt = date
+        let didRecordNewReview: Bool
+        let recordedRevision: String
+
+        if record.hasSubmission && record.isModifiedSinceSubmission,
+           let submittedRevision = record.submittedRevision,
+           let submittedGeneration = record.submittedGeneration {
+            let hasNewerReview = record.lastReviewedRevision != nil
+                && (record.lastReviewedGeneration.map { $0 > submittedGeneration } ?? false)
+            didRecordNewReview = !record.isSubmissionReviewed && !hasNewerReview
+            recordedRevision = submittedRevision
+            if didRecordNewReview {
+                record.lastReviewedRevision = submittedRevision
+                record.lastReviewedGeneration = submittedGeneration
+                record.lastReviewedAt = date
+            }
+        } else {
+            let hasNewerReview = record.lastReviewedRevision != nil
+                && (record.lastReviewedGeneration.map { $0 > record.revisionGeneration } ?? false)
+            didRecordNewReview = !record.isCurrentRevisionReviewed && !hasNewerReview
+            recordedRevision = expectedRevision
+            if !hasNewerReview {
+                record.lastReviewedRevision = expectedRevision
+                record.lastReviewedGeneration = record.revisionGeneration
+                record.lastReviewedAt = date
+            }
+        }
 
         library.documents[documentID.relativePath] = record
         nextState.libraries[libKey] = library
 
-        if !wasReviewed {
+        if didRecordNewReview {
             appendHistory(
                 to: &nextState,
                 event: ReviewHistoryEvent(
@@ -731,7 +785,7 @@ public actor ReviewInboxStore {
                     documentID: documentID,
                     documentFormat: record.format,
                     timestamp: date,
-                    kind: .markedReviewed(revision: expectedRevision)
+                    kind: .markedReviewed(revision: recordedRevision)
                 )
             )
         }
@@ -740,7 +794,8 @@ public actor ReviewInboxStore {
         return .applied(record.toPublicState())
     }
 
-    /// Clears reviewed status for `expectedRevision`, returning a post-baseline document to the inbox.
+    /// Clears reviewed status for `expectedRevision` (or the cleared submission when
+    /// `isModifiedSinceSubmission == true`), returning a submitted document to Needs Review.
     public func markUnreviewed(
         documentID: DocumentID,
         expectedRevision: String,
@@ -766,8 +821,11 @@ public actor ReviewInboxStore {
             )
         }
 
-        let wasReviewed = record.isCurrentRevisionReviewed
-        if record.isCurrentRevisionReviewed {
+        let wasReviewed = record.isCurrentRevisionReviewed || record.isSubmissionReviewed
+        let unreviewedRevision = record.isCurrentRevisionReviewed
+            ? expectedRevision
+            : (record.submittedRevision ?? expectedRevision)
+        if wasReviewed {
             record.lastReviewedRevision = nil
             record.lastReviewedGeneration = nil
             record.lastReviewedAt = nil
@@ -784,13 +842,159 @@ public actor ReviewInboxStore {
                     documentID: documentID,
                     documentFormat: record.format,
                     timestamp: date,
-                    kind: .markedUnreviewed(revision: expectedRevision)
+                    kind: .markedUnreviewed(revision: unreviewedRevision)
                 )
             )
         }
 
         try commit(nextState, deletingSnapshots: [])
         return .applied(record.toPublicState())
+    }
+
+    /// Applies an agent submission (automatic MCP write or explicit `request_review`) for
+    /// `expectedRevision` of `documentID`.
+    ///
+    /// - Enters or updates the document as a single Inbox row (latest submission wins across
+    ///   revisions) while preserving read status (already-read revisions become `.readPendingReview`,
+    ///   unread revisions become `.unread`).
+    /// - Leaves already-reviewed current revisions `.reviewed` without reopening or altering read state.
+    /// - Supports same-revision enrichment (promoting an automatic submission to explicit
+    ///   `request_review` and/or merging newly supplied metadata fields without clobbering existing
+    ///   populated fields with `nil`), returning `.requested` whenever state changes so UI refreshes.
+    /// - Deduplicates repeated identical requests for `(documentID, revision, generation)` across
+    ///   restarts with `.alreadyRequested` and no duplicate history.
+    /// - Rejects unknown, unavailable, or stale revisions and never auto-approves or auto-reviews.
+    public func applyReviewRequest(
+        documentID: DocumentID,
+        expectedRevision: String,
+        at date: Date = Date(),
+        metadata: ReviewSubmissionMetadata? = nil,
+        isAutomatic: Bool = false
+    ) throws -> ReviewRequestApplicationOutcome {
+        var nextState = state
+        let libKey = nextState.libraryKey(for: documentID.libraryID)
+
+        guard var library = nextState.libraries[libKey],
+              var record = library.documents[documentID.relativePath] else {
+            return .rejected(.unknownDocument(documentID))
+        }
+        guard record.presence == .present else {
+            return .rejected(.documentUnavailable(documentID: documentID, presence: record.presence))
+        }
+        guard record.currentRevision == expectedRevision else {
+            return .rejected(
+                .staleRevision(
+                    documentID: documentID,
+                    expectedRevision: expectedRevision,
+                    currentRevision: record.currentRevision
+                )
+            )
+        }
+
+        if record.isCurrentRevisionReviewed {
+            return .alreadyReviewed(record.toPublicState())
+        }
+
+        let normalizedIncoming = metadata.flatMap { $0.isEmpty ? nil : $0 }
+
+        if record.isCurrentRevisionSubmitted {
+            let promotedToExplicit = record.isAutomaticSubmission && !isAutomatic
+            let preserveExistingExplicit = isAutomatic && !record.isAutomaticSubmission
+            let mergedMetadata = ReviewSubmissionMetadata.merge(
+                existing: record.submissionMetadata,
+                incoming: normalizedIncoming,
+                preserveExisting: preserveExistingExplicit
+            )
+
+            let metadataChanged = mergedMetadata != record.submissionMetadata
+            guard promotedToExplicit || metadataChanged else {
+                return .alreadyRequested(record.toPublicState())
+            }
+
+            record.submissionMetadata = mergedMetadata
+            if promotedToExplicit {
+                record.isAutomaticSubmission = false
+                record.inboxReason = .reviewRequested
+            }
+            if let existingSubmittedAt = record.submittedAt {
+                if date > existingSubmittedAt {
+                    record.submittedAt = date
+                    record.lastReviewRequestedAt = date
+                }
+            } else {
+                record.submittedAt = date
+                record.lastReviewRequestedAt = date
+            }
+            if let existingChangedAt = record.lastChangedAt {
+                if date > existingChangedAt {
+                    record.lastChangedAt = date
+                }
+            } else {
+                record.lastChangedAt = date
+            }
+
+            library.documents[documentID.relativePath] = record
+            nextState.libraries[libKey] = library
+
+            if promotedToExplicit {
+                appendHistory(
+                    to: &nextState,
+                    event: ReviewHistoryEvent(
+                        libraryID: documentID.libraryID,
+                        documentID: documentID,
+                        documentFormat: record.format,
+                        timestamp: date,
+                        kind: .reviewRequested(revision: expectedRevision)
+                    )
+                )
+            }
+
+            try commit(nextState, deletingSnapshots: [])
+            return .requested(record.toPublicState())
+        }
+
+        // New submission for this revision/generation: latest submission wins.
+        record.submittedRevision = expectedRevision
+        record.submittedGeneration = record.revisionGeneration
+        record.submittedAt = date
+        record.submissionMetadata = normalizedIncoming
+        record.isAutomaticSubmission = isAutomatic
+        record.lastReviewRequestedRevision = expectedRevision
+        record.lastReviewRequestedGeneration = record.revisionGeneration
+        record.lastReviewRequestedAt = date
+
+        if isAutomatic {
+            record.inboxReason = (record.origin == .addedAfterBaseline && record.previousRevision == nil)
+                ? .newDocument
+                : .changed
+        } else {
+            record.inboxReason = .reviewRequested
+        }
+
+        if let existingChangedAt = record.lastChangedAt {
+            if date > existingChangedAt {
+                record.lastChangedAt = date
+            }
+        } else {
+            record.lastChangedAt = date
+        }
+
+        library.documents[documentID.relativePath] = record
+        nextState.libraries[libKey] = library
+
+        appendHistory(
+            to: &nextState,
+            event: ReviewHistoryEvent(
+                libraryID: documentID.libraryID,
+                documentID: documentID,
+                documentFormat: record.format,
+                timestamp: date,
+                kind: .reviewRequested(revision: expectedRevision)
+            )
+        )
+
+        try commit(nextState, deletingSnapshots: [])
+        return .requested(record.toPublicState())
     }
 
     // MARK: - Bounded Last-Read Source Retention

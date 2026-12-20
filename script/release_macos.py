@@ -16,6 +16,17 @@ from appcast import BUNDLE_ID, REPO
 
 ROOT = Path(__file__).resolve().parents[1]
 
+RESOURCE_BUNDLES = (
+    "MarkdownKit_MarkdownKit.bundle", "MathJaxSwift_MathJaxSwift.bundle",
+    "Sentry_SentryObjCInternal.bundle",
+    "swift-crypto_Crypto.bundle", "swift-nio_NIOPosix.bundle",
+)
+THIRD_PARTY_PACKAGES = (
+    "sentry-cocoa",
+    "swift-sdk", "swift-nio", "swift-system", "swift-atomics", "swift-collections",
+    "swift-crypto", "swift-asn1", "swift-log", "Yams",
+)
+
 
 def run(*args):
     subprocess.run(args, check=True)
@@ -66,8 +77,7 @@ def build_app(stage, version, commit, identity):
     resources.mkdir(parents=True)
     (contents / "MacOS").mkdir()
     shutil.copy2(binary_dir / "NeonInk", contents / "MacOS/NeonInk")
-    for bundle in ("MarkdownKit_MarkdownKit.bundle", "MathJaxSwift_MathJaxSwift.bundle",
-                   "Sentry_SentryObjCInternal.bundle"):
+    for bundle in RESOURCE_BUNDLES:
         shutil.copytree(binary_dir / bundle, resources / bundle)
     icons = ROOT / "Sources/NeonInk/AppIcons"
     for icon in icons.glob("*.icns"):
@@ -82,12 +92,27 @@ def build_app(stage, version, commit, identity):
     shutil.copy2(markdown / "THIRD_PARTY_NOTICES.md", licenses)
     # Includes the embedded Mermaid and MathJax notices as well as Swift dependencies.
     shutil.copytree(markdown / "ThirdParty/Licenses", licenses / "ThirdParty/Licenses")
+    for package in THIRD_PARTY_PACKAGES:
+        checkout = ROOT / ".build/checkouts" / package
+        license_file = next(
+            (checkout / name for name in ("LICENSE", "LICENSE.txt", "LICENSE.md")
+             if (checkout / name).is_file()),
+            None,
+        )
+        if license_file is None:
+            raise FileNotFoundError(f"Missing license file for {package}")
+        shutil.copy2(license_file, licenses / f"{package}-LICENSE")
+        for notice_name, suffix in (("NOTICE.txt", "NOTICE"),
+                                    ("THIRD_PARTY_NOTICES.md", "THIRD_PARTY_NOTICES.md")):
+            notice = checkout / notice_name
+            if notice.is_file():
+                shutil.copy2(notice, licenses / f"{package}-{suffix}")
     info = dict(CFBundleIdentifier=BUNDLE_ID, CFBundleExecutable="NeonInk",
                 CFBundleName="Neon Ink", CFBundleIconFile="Neon.icns", CFBundlePackageType="APPL",
                 CFBundleShortVersionString=version.split("-")[0],
                 CFBundleVersion=read("git", "rev-list", "--count", "HEAD"),
                 NeonInkVersion=version, NeonInkCommit=commit,
-                LSMinimumSystemVersion="26.0", NSHighResolutionCapable=True)
+                LSMinimumSystemVersion=appcast.MINIMUM_MACOS, NSHighResolutionCapable=True)
     info.update(sentry_settings(identity))
     if identity != "-":
         info.update(appcast.settings(platform.machine()))
@@ -163,7 +188,7 @@ def main():
         feed = appcast.create(dmg, args.version, build, platform.machine())
         run("gh", "release", "create", tag, dmg, checksum, feed, "--repo", REPO,
             "--draft", "--prerelease", "--target", commit, "--title", f"Neon Ink {args.version}",
-            "--notes", f"macOS 26 or later · {platform.machine()} · {commit}")
+            "--notes", f"macOS {appcast.MINIMUM_MACOS} or later · {platform.machine()} · {commit}")
 
 
 if __name__ == "__main__":

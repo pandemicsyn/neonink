@@ -252,14 +252,14 @@ struct ReaderContainerView: View {
 
                 toolbarIconButton(
                     systemImage: "paintpalette",
-                    isActive: store.isSettingsPresented,
+                    isActive: store.isAppearanceSettingsVisible,
                     isDisabled: false,
                     help: "Appearance & Themes (⌘,)",
                     accessibilityLabel: "Appearance and Themes",
                     accessibilityHint: "Open theme and typography preferences",
                     colors: colors
                 ) {
-                    store.isSettingsPresented = true
+                    store.requestsAppearanceSettings = true
                 }
             }
         }
@@ -597,8 +597,8 @@ struct ReaderContainerView: View {
                             )
                     }
                     .buttonStyle(.plain)
-                    .help("Mark this revision reviewed in your inbox (does not approve the document)")
-                    .accessibilityLabel("Mark current revision reviewed in inbox")
+                    .help("Mark this revision reviewed in Inbox (does not approve the document)")
+                    .accessibilityLabel("Mark current revision reviewed in Inbox")
                 }
 
                 Button {
@@ -953,7 +953,7 @@ struct ReaderContainerView: View {
             VStack(alignment: .leading, spacing: 8) {
                 shortcutRow(keys: "⌘K", label: "Quick Open by filename", colors: colors)
                 shortcutRow(keys: "⌥⌘F", label: "Full-text search across libraries", colors: colors)
-                shortcutRow(keys: "⇧⌘I", label: "Review Inbox", colors: colors)
+                shortcutRow(keys: "⇧⌘I", label: "Inbox", colors: colors)
                 shortcutRow(keys: "⌘F", label: "Find in current document", colors: colors)
                 shortcutRow(keys: "⌘,", label: "Appearance & Themes", colors: colors)
                 shortcutRow(keys: "⇧⌘F", label: "Toggle Distraction-Free Mode", colors: colors)

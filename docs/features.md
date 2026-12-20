@@ -25,12 +25,12 @@ Two workflows should feel equally natural. Open years of existing notes and find
 
 ## Inbox and review
 
-A Markdown plan and a standalone HTML report can each go through the full review cycle. An agent can submit either directly. The first library scan establishes a baseline so existing files stay out of the inbox.
+Your **Inbox** is dedicated to agent submissions. A Markdown plan and a standalone HTML report can each go through the full review cycle. When an agent saves a new or revised document through Neon Ink, it appears in your **Inbox** automatically. An agent that writes directly to a shared library can also request review for that revision, while previews and your own edits stay out of your **Inbox**.
 
-- Surface new and changed documents, unread revisions and explicit review requests. Allow snoozing and optional notifications for important changes.
-- Show an activity timeline with agent attribution when known. Keep unattributed filesystem changes visible.
+- Keep one pending entry per document in your **Inbox**, let follow-up review requests add an optional title, note, agent label or session reference without creating duplicate items, and mark later personal edits to a pending submission as **Modified since submission**.
+- Use **Recently Changed** to browse edits from any source across your libraries, sorted by modification time.
 - Show what changed since the last read using inline or side-by-side differences. For regenerated reports, offer the earlier and current previews when available.
-- Track reading and review separately. Opening a document marks it read. Only the human reviewer can approve a revision. Resolving a thread leaves approval unchanged.
+- Keep reading, review and future approval separate. Opening a document marks it read, marking a revision reviewed is an explicit action, and only the human reviewer will be able to approve a revision once approval ships. Resolving a thread leaves approval unchanged.
 
 ## Annotations and feedback (planned for v1)
 
@@ -80,7 +80,7 @@ Embedded HTML follows the same trust rules as a standalone report. A library lin
 
 ## Agent tools
 
-Run the MCP server independently of the Mac app. Each library starts with agent access off. Allow explicit read-only or read/write access. These tool names are examples for interface design.
+Enable the [embedded MCP server](mcp.md) in Neon Ink and choose read-only or read/write access per library. Closing the reader window leaves the app in the menu bar. Pause access there or quit to disconnect. The table includes ideas beyond the current tool set.
 
 | Task | Candidate tools |
 | --- | --- |
@@ -104,12 +104,11 @@ Explore Finder Quick Look, a Share extension, Spotlight, Apple Shortcuts, Servic
 neonink open ./plan.md --heading "Implementation"
 neonink review ./comparison.html
 neonink search "authentication migration"
-neonink serve --mcp
 ```
 
 ## Priorities
 
-- **Core v1 workflow** — reading, libraries, themes, full-text search, Quick Open, Markdown editing, HTML reports, the review inbox, annotations, shared agent feedback over MCP, revision comparisons and human approval.
+- **Core v1 workflow** — reading, libraries, themes, full-text search, Quick Open, Markdown editing, HTML reports, Inbox, annotations, shared agent feedback over MCP, revision comparisons and human approval.
 - **Also in the v1 roadmap** — backlinks, Mermaid diagrams and STL previews.
 - **Follow-up candidates** — tabs, CLI, deep links, tags, smart collections, PDF, structured data and additional embeds.
 - **Longer term** — knowledge graph, semantic search and iPhone and iPad clients.

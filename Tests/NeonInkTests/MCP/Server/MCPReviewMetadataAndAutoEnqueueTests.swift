@@ -1,0 +1,823 @@
+import Foundation
+import MCP
+@testable import NeonInkCore
+import Synchronization
+import XCTest
+
+/// Focused live-handler and HTTP-router integration tests for PR #9:
+/// optional `meta` review metadata, automatic review enqueue on committed writes that
+/// create or change bytes, non-triggering previews/no-ops/conflicts, duplicate automatic
+/// followed by explicit enrichment, post-commit queue failure recovery, and event hygiene.
+final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
+    private static let testPort = 49154
+    private static let validToken = "nk_test_meta_auto_enqueue_token_0123456789"
+
+    private final class EventRecorder: Sendable {
+        private let events = Mutex<[MCPHTTPEvent]>([])
+
+        var observer: MCPHTTPObserver {
+            { [weak self] event in
+                self?.events.withLock { $0.append(event) }
+            }
+        }
+
+        var recorded: [MCPHTTPEvent] {
+            events.withLock { $0 }
+        }
+    }
+
+    private struct WorkspaceFixture {
+        let rootDir: URL
+        let readWriteRoot: URL
+        let readOnlyRoot: URL
+        let privateRoot: URL
+        let stateURL: URL
+        let readWriteLibrary: LibraryRecord
+        let readOnlyLibrary: LibraryRecord
+        let privateLibrary: LibraryRecord
+        let accessStore: MCPAccessStore
+        let reviewQueue: MCPReviewQueue
+        let handler: MCPLiveToolHandler
+
+        func cleanup() {
+            try? FileManager.default.removeItem(at: rootDir)
+        }
+    }
+
+    // MARK: - Helpers
+
+    private func makeFixture(prefix: String = "MCPMetaAutoEnqueue") throws -> WorkspaceFixture {
+        let rootDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
+        let readWriteRoot = rootDir.appendingPathComponent("ReadWriteLib", isDirectory: true)
+        let readOnlyRoot = rootDir.appendingPathComponent("ReadOnlyLib", isDirectory: true)
+        let privateRoot = rootDir.appendingPathComponent("PrivateLib", isDirectory: true)
+        let appSupport = rootDir.appendingPathComponent("AppSupport", isDirectory: true)
+
+        for dir in [readWriteRoot, readOnlyRoot, privateRoot, appSupport] {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+
+        let rwLibrary = LibraryRecord(displayName: "Project Docs", rootPath: readWriteRoot.path)
+        let roLibrary = LibraryRecord(displayName: "Reference Notes", rootPath: readOnlyRoot.path)
+        let privLibrary = LibraryRecord(displayName: "Private Diary", rootPath: privateRoot.path)
+
+        let stateURL = appSupport.appendingPathComponent("state.json", isDirectory: false)
+        let persistence = PersistenceStore(fileURL: stateURL)
+        try persistence.save(
+            AppStateSnapshot(
+                libraries: [rwLibrary, roLibrary, privLibrary],
+                selectedSidebar: .library(rwLibrary.id),
+                currentDocument: nil,
+                appearance: .default,
+                libraryBaselines: [:]
+            )
+        )
+
+        let accessStore = MCPAccessStore(stateURL: stateURL)
+        try accessStore.setAccessLevel(.readWrite, for: rwLibrary.id)
+        try accessStore.setAccessLevel(.readOnly, for: roLibrary.id)
+
+        let reviewQueue = MCPReviewQueue(stateURL: stateURL)
+        let handler = MCPLiveToolHandler(accessStore: accessStore, reviewQueue: reviewQueue)
+
+        return WorkspaceFixture(
+            rootDir: rootDir,
+            readWriteRoot: readWriteRoot,
+            readOnlyRoot: readOnlyRoot,
+            privateRoot: privateRoot,
+            stateURL: stateURL,
+            readWriteLibrary: rwLibrary,
+            readOnlyLibrary: roLibrary,
+            privateLibrary: privLibrary,
+            accessStore: accessStore,
+            reviewQueue: reviewQueue,
+            handler: handler
+        )
+    }
+
+    private func connectClient(handler: any MCPToolHandler) async throws -> (MCP.Server, MCP.Client) {
+        let server = try await NeonInkMCPTools.makeServer(handler: handler)
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        try await server.start(transport: serverTransport)
+        let client = MCP.Client(
+            name: "neonink-meta-integration-tests",
+            version: "1.0.0",
+            configuration: [.stateless(version: MCP.Version.v2026_07_28)]
+        )
+        try await client.connect(transport: clientTransport)
+        return (server, client)
+    }
+
+    private func decodePayload(_ result: MCP.CallTool.Result) throws -> [String: MCP.Value] {
+        guard case .text(let text, _, _) = try XCTUnwrap(result.content.first) else {
+            XCTFail("Expected text content block")
+            return [:]
+        }
+        let decoded = try JSONDecoder().decode(MCP.Value.self, from: Data(text.utf8))
+        return try XCTUnwrap(decoded.objectValue)
+    }
+
+    private func sha256(_ text: String) -> String {
+        DocumentRevisionHasher.sha256Hex(data: Data(text.utf8))
+    }
+
+    private func isCaseSensitiveVolume(for library: LibraryRecord) throws -> Bool {
+        let pinned = try MCPFileAccess.openPinnedRoot(for: library)
+        defer { pinned.close() }
+        return pinned.isCaseSensitiveVolume
+    }
+
+    // MARK: - Committed Writes Automatically Enqueue
+
+    func testCommittedWritesAutomaticallyEnqueueCanonicalPathAndMetadata() async throws {
+        let fixture = try makeFixture(prefix: "MCPAutoEnqueueCommits")
+        defer { fixture.cleanup() }
+
+        let (server, client) = try await connectClient(handler: fixture.handler)
+        defer { Task { await client.disconnect(); await server.stop() } }
+
+        let libID = fixture.readWriteLibrary.id.uuidString
+        let codexUUID = "550e8400-e29b-41d4-a716-446655440010"
+        let codexURL = "codex://threads/\(codexUUID)"
+
+        // 1. Committed create_document (Markdown) with meta enqueues automatically.
+        let planV1 = "# Migration Plan\n\n## Rollout\n\nPhase 1 steps.\n"
+        let createPlan = try await client.callTool(name: "create_document", arguments: [
+            "library_id": .string(libID),
+            "path": .string("Plans/Migration.md"),
+            "content": .string(planV1),
+            "preview": .bool(false),
+            "meta": .object([
+                "title": .string("Draft migration plan"),
+                "message": .string("Initial draft ready for review."),
+                "agent": .string("Codex"),
+                "session": .object([
+                    "provider": .string("codex"),
+                    "id": .string(codexUUID),
+                    "url": .string(codexURL)
+                ])
+            ])
+        ])
+        XCTAssertFalse(createPlan.isError)
+        let createPlanPayload = try decodePayload(createPlan)
+        XCTAssertEqual(createPlanPayload["applied"]?.boolValue, true)
+        XCTAssertEqual(createPlanPayload["preview"]?.boolValue, false)
+        XCTAssertEqual(createPlanPayload["review_queued"]?.boolValue, true)
+        XCTAssertNil(createPlanPayload["review_warning"])
+        let planRev1 = try XCTUnwrap(createPlanPayload["resulting_revision"]?.stringValue)
+        XCTAssertEqual(planRev1, sha256(planV1))
+
+        let pendingAfterCreate = try fixture.reviewQueue.pendingRequests(forLibraryID: fixture.readWriteLibrary.id)
+        XCTAssertEqual(pendingAfterCreate.count, 1)
+        XCTAssertEqual(pendingAfterCreate[0].path, "Plans/Migration.md")
+        XCTAssertEqual(pendingAfterCreate[0].revision, planRev1)
+        XCTAssertTrue(pendingAfterCreate[0].isAutomatic)
+        XCTAssertEqual(pendingAfterCreate[0].metadata?.title, "Draft migration plan")
+        XCTAssertEqual(pendingAfterCreate[0].metadata?.message, "Initial draft ready for review.")
+        XCTAssertEqual(pendingAfterCreate[0].metadata?.agent, "Codex")
+        XCTAssertEqual(pendingAfterCreate[0].metadata?.session?.provider, "codex")
+        XCTAssertEqual(pendingAfterCreate[0].metadata?.session?.id, codexUUID)
+        XCTAssertEqual(pendingAfterCreate[0].metadata?.session?.url, codexURL)
+
+        // 2. Committed create_document for an empty file also enqueues (created bytes on disk).
+        let createEmpty = try await client.callTool(name: "create_document", arguments: [
+            "library_id": .string(libID),
+            "path": .string("Notes/Empty.md"),
+            "content": .string(""),
+            "preview": .bool(false)
+        ])
+        XCTAssertFalse(createEmpty.isError)
+        let emptyPayload = try decodePayload(createEmpty)
+        XCTAssertEqual(emptyPayload["applied"]?.boolValue, true)
+        XCTAssertEqual(emptyPayload["review_queued"]?.boolValue, true)
+        let emptyRev = try XCTUnwrap(emptyPayload["resulting_revision"]?.stringValue)
+        XCTAssertEqual(emptyRev, sha256(""))
+
+        // 3. Committed update_section that changes bytes enqueues new revision with canonical path.
+        let outlineRes = try await client.callTool(name: "get_outline", arguments: [
+            "library_id": .string(libID),
+            "path": .string("Plans/Migration.md")
+        ])
+        let outlinePayload = try decodePayload(outlineRes)
+        let sections = try XCTUnwrap(outlinePayload["sections"]?.arrayValue)
+        let rolloutID = try XCTUnwrap(
+            sections.first { $0.objectValue?["title"]?.stringValue == "Rollout" }?.objectValue?["section_id"]?.stringValue
+        )
+
+        let caseSensitive = try isCaseSensitiveVolume(for: fixture.readWriteLibrary)
+        let editPath = caseSensitive ? "Plans/Migration.md" : "plans/migration.md"
+
+        let updateRes = try await client.callTool(name: "update_section", arguments: [
+            "library_id": .string(libID),
+            "path": .string(editPath),
+            "expected_revision": .string(planRev1),
+            "section_id": .string(rolloutID),
+            "content": .string("## Rollout\n\nPhase 1 steps with rollback verification.\n"),
+            "preview": .bool(false),
+            "meta": .object([
+                "title": .string("Add rollback verification"),
+                "agent": .string("Claude Code"),
+                "session": .object([
+                    "provider": .string("claude-code"),
+                    "id": .string("660e8400-e29b-41d4-a716-446655440011")
+                ])
+            ])
+        ])
+        XCTAssertFalse(updateRes.isError)
+        let updatePayload = try decodePayload(updateRes)
+        XCTAssertEqual(updatePayload["applied"]?.boolValue, true)
+        XCTAssertEqual(updatePayload["path"]?.stringValue, "Plans/Migration.md")
+        XCTAssertEqual(updatePayload["review_queued"]?.boolValue, true)
+        XCTAssertNil(updatePayload["review_warning"])
+        let planRev2 = try XCTUnwrap(updatePayload["resulting_revision"]?.stringValue)
+        XCTAssertNotEqual(planRev2, planRev1)
+
+        let plansEntries = try FileManager.default.contentsOfDirectory(
+            atPath: fixture.readWriteRoot.appendingPathComponent("Plans", isDirectory: true).path
+        )
+        XCTAssertEqual(plansEntries, ["Migration.md"])
+        XCTAssertEqual(
+            try MCPReadService.canonicalPath(library: fixture.readWriteLibrary, path: editPath),
+            "Plans/Migration.md"
+        )
+
+        // 4. Committed create_document + replace_report for HTML enqueues both revisions
+        // and preserves the canonical on-disk spelling when edited through a case alias.
+        let htmlV1 = "<!doctype html><html><body><h1>Bench v1</h1></body></html>\n"
+        let htmlV2 = "<!doctype html><html><body><h1>Bench v2</h1></body></html>\n"
+        let createHTML = try await client.callTool(name: "create_document", arguments: [
+            "library_id": .string(libID),
+            "path": .string("Reports/Benchmark.html"),
+            "content": .string(htmlV1),
+            "preview": .bool(false)
+        ])
+        XCTAssertFalse(createHTML.isError)
+        let htmlRev1 = try XCTUnwrap(try decodePayload(createHTML)["resulting_revision"]?.stringValue)
+
+        let reportEditPath = caseSensitive ? "Reports/Benchmark.html" : "reports/benchmark.html"
+        let replaceHTML = try await client.callTool(name: "replace_report", arguments: [
+            "library_id": .string(libID),
+            "path": .string(reportEditPath),
+            "expected_revision": .string(htmlRev1),
+            "content": .string(htmlV2),
+            "preview": .bool(false),
+            "meta": .object([
+                "title": .string("Updated HTML benchmark"),
+                "message": .string("Added latency percentiles.")
+            ])
+        ])
+        XCTAssertFalse(replaceHTML.isError)
+        let replacePayload = try decodePayload(replaceHTML)
+        XCTAssertEqual(replacePayload["applied"]?.boolValue, true)
+        XCTAssertEqual(replacePayload["path"]?.stringValue, "Reports/Benchmark.html")
+        XCTAssertEqual(replacePayload["review_queued"]?.boolValue, true)
+        XCTAssertNil(replacePayload["review_warning"])
+        let htmlRev2 = try XCTUnwrap(replacePayload["resulting_revision"]?.stringValue)
+
+        let reportsEntries = try FileManager.default.contentsOfDirectory(
+            atPath: fixture.readWriteRoot.appendingPathComponent("Reports", isDirectory: true).path
+        )
+        XCTAssertEqual(reportsEntries, ["Benchmark.html"])
+        XCTAssertEqual(
+            try MCPReadService.canonicalPath(library: fixture.readWriteLibrary, path: reportEditPath),
+            "Reports/Benchmark.html"
+        )
+
+        let rootEntries = try FileManager.default.contentsOfDirectory(atPath: fixture.readWriteRoot.path).sorted()
+        XCTAssertEqual(rootEntries, ["Notes", "Plans", "Reports"])
+
+        if caseSensitive {
+            let wrongCaseSection = try await client.callTool(name: "update_section", arguments: [
+                "library_id": .string(libID),
+                "path": .string("plans/migration.md"),
+                "expected_revision": .string(planRev2),
+                "section_id": .string(rolloutID),
+                "content": .string("## Rollout\n\nShould not apply.\n"),
+                "preview": .bool(false)
+            ])
+            XCTAssertTrue(wrongCaseSection.isError)
+            XCTAssertEqual(
+                try decodePayload(wrongCaseSection)["error"]?.objectValue?["code"]?.stringValue,
+                "not_found"
+            )
+
+            let wrongCaseReport = try await client.callTool(name: "replace_report", arguments: [
+                "library_id": .string(libID),
+                "path": .string("reports/benchmark.html"),
+                "expected_revision": .string(htmlRev2),
+                "content": .string("<!doctype html><html><body>Should not apply</body></html>\n"),
+                "preview": .bool(false)
+            ])
+            XCTAssertTrue(wrongCaseReport.isError)
+            XCTAssertEqual(
+                try decodePayload(wrongCaseReport)["error"]?.objectValue?["code"]?.stringValue,
+                "not_found"
+            )
+        }
+
+        let allPending = try fixture.reviewQueue.pendingRequests(forLibraryID: fixture.readWriteLibrary.id)
+        let queuedPairs = Set(allPending.map { "\($0.path)@\($0.revision)" })
+        XCTAssertTrue(queuedPairs.contains("Plans/Migration.md@\(planRev1)"))
+        XCTAssertTrue(queuedPairs.contains("Plans/Migration.md@\(planRev2)"))
+        XCTAssertTrue(queuedPairs.contains("Notes/Empty.md@\(emptyRev)"))
+        XCTAssertTrue(queuedPairs.contains("Reports/Benchmark.html@\(htmlRev1)"))
+        XCTAssertTrue(queuedPairs.contains("Reports/Benchmark.html@\(htmlRev2)"))
+        XCTAssertEqual(allPending.count, 5)
+
+        let htmlV2Pending = try XCTUnwrap(allPending.first { $0.revision == htmlRev2 })
+        XCTAssertTrue(htmlV2Pending.isAutomatic)
+        XCTAssertEqual(htmlV2Pending.metadata?.title, "Updated HTML benchmark")
+        XCTAssertEqual(htmlV2Pending.metadata?.message, "Added latency percentiles.")
+    }
+
+    // MARK: - Previews, No-Ops, Conflicts & Unauthorized Writes Never Enqueue
+
+    func testPreviewsNoOpReplacementsConflictsAndUnauthorizedWritesNeverEnqueue() async throws {
+        let fixture = try makeFixture(prefix: "MCPAutoEnqueueNoTriggers")
+        defer { fixture.cleanup() }
+
+        // Seed existing files directly on disk so the queue starts completely empty.
+        let planText = "# Plan\n\n## Section\n\nUnchanged body.\n"
+        let htmlText = "<!doctype html><html><body>Same</body></html>\n"
+        try Data(planText.utf8).write(to: fixture.readWriteRoot.appendingPathComponent("plan.md"))
+        try Data(htmlText.utf8).write(to: fixture.readWriteRoot.appendingPathComponent("report.html"))
+        let planRev = sha256(planText)
+        let htmlRev = sha256(htmlText)
+
+        let (server, client) = try await connectClient(handler: fixture.handler)
+        defer { Task { await client.disconnect(); await server.stop() } }
+
+        let rwID = fixture.readWriteLibrary.id.uuidString
+        let roID = fixture.readOnlyLibrary.id.uuidString
+        let privID = fixture.privateLibrary.id.uuidString
+
+        let outlineRes = try await client.callTool(name: "get_outline", arguments: [
+            "library_id": .string(rwID),
+            "path": .string("plan.md")
+        ])
+        let sections = try XCTUnwrap(try decodePayload(outlineRes)["sections"]?.arrayValue)
+        let sectionID = try XCTUnwrap(
+            sections.first { $0.objectValue?["title"]?.stringValue == "Section" }?.objectValue?["section_id"]?.stringValue
+        )
+
+        // 1. Previews (default omitted, explicit true, explicit null) on all 3 write tools never enqueue.
+        let previewArgs: [MCP.Value?] = [.none, .some(.bool(true)), .some(.null)]
+        for previewArg in previewArgs {
+            var createArgs: [String: MCP.Value] = [
+                "library_id": .string(rwID),
+                "path": .string("draft.md"),
+                "content": .string("# Draft\n"),
+                "meta": .object(["title": .string("Preview only")])
+            ]
+            if let previewArg { createArgs["preview"] = previewArg }
+            let createPreview = try await client.callTool(name: "create_document", arguments: createArgs)
+            XCTAssertFalse(createPreview.isError)
+            let createPayload = try decodePayload(createPreview)
+            XCTAssertEqual(createPayload["preview"]?.boolValue, true)
+            XCTAssertEqual(createPayload["applied"]?.boolValue, false)
+            XCTAssertNil(createPayload["review_queued"])
+            XCTAssertNil(createPayload["review_warning"])
+
+            var updateArgs: [String: MCP.Value] = [
+                "library_id": .string(rwID),
+                "path": .string("plan.md"),
+                "expected_revision": .string(planRev),
+                "section_id": .string(sectionID),
+                "content": .string("## Section\n\nPreview body.\n"),
+                "meta": .object(["title": .string("Preview edit")])
+            ]
+            if let previewArg { updateArgs["preview"] = previewArg }
+            let updatePreview = try await client.callTool(name: "update_section", arguments: updateArgs)
+            XCTAssertFalse(updatePreview.isError)
+            XCTAssertNil(try decodePayload(updatePreview)["review_queued"])
+
+            var replaceArgs: [String: MCP.Value] = [
+                "library_id": .string(rwID),
+                "path": .string("report.html"),
+                "expected_revision": .string(htmlRev),
+                "content": .string("<!doctype html><html><body>Preview</body></html>\n"),
+                "meta": .object(["title": .string("Preview report")])
+            ]
+            if let previewArg { replaceArgs["preview"] = previewArg }
+            let replacePreview = try await client.callTool(name: "replace_report", arguments: replaceArgs)
+            XCTAssertFalse(replacePreview.isError)
+            XCTAssertNil(try decodePayload(replacePreview)["review_queued"])
+        }
+        XCTAssertTrue(try fixture.reviewQueue.pendingRequests().isEmpty)
+
+        // 2. Committed no-op replacements (identical bytes) must NEVER trigger enqueue.
+        let noOpSection = try await client.callTool(name: "update_section", arguments: [
+            "library_id": .string(rwID),
+            "path": .string("plan.md"),
+            "expected_revision": .string(planRev),
+            "section_id": .string(sectionID),
+            "content": .string("## Section\n\nUnchanged body.\n"),
+            "preview": .bool(false),
+            "meta": .object(["title": .string("Should not enqueue")])
+        ])
+        XCTAssertFalse(noOpSection.isError)
+        let noOpSectionPayload = try decodePayload(noOpSection)
+        XCTAssertEqual(noOpSectionPayload["applied"]?.boolValue, true)
+        XCTAssertEqual(noOpSectionPayload["resulting_revision"]?.stringValue, planRev)
+        XCTAssertEqual(noOpSectionPayload["review_queued"]?.boolValue, false)
+        XCTAssertNil(noOpSectionPayload["review_warning"])
+
+        let noOpHTML = try await client.callTool(name: "replace_report", arguments: [
+            "library_id": .string(rwID),
+            "path": .string("report.html"),
+            "expected_revision": .string(htmlRev),
+            "content": .string(htmlText),
+            "preview": .bool(false),
+            "meta": .object(["title": .string("Should not enqueue")])
+        ])
+        XCTAssertFalse(noOpHTML.isError)
+        let noOpHTMLPayload = try decodePayload(noOpHTML)
+        XCTAssertEqual(noOpHTMLPayload["applied"]?.boolValue, true)
+        XCTAssertEqual(noOpHTMLPayload["resulting_revision"]?.stringValue, htmlRev)
+        XCTAssertEqual(noOpHTMLPayload["review_queued"]?.boolValue, false)
+        XCTAssertNil(noOpHTMLPayload["review_warning"])
+        XCTAssertTrue(try fixture.reviewQueue.pendingRequests().isEmpty)
+
+        // 3. Conflicts and unauthorized/invalid writes must NEVER trigger enqueue.
+        let staleRev = String(repeating: "0", count: 64)
+        let failingCalls: [(String, [String: MCP.Value], String)] = [
+            ("create_document", [
+                "library_id": .string(rwID),
+                "path": .string("plan.md"),
+                "content": .string("# Conflict\n"),
+                "preview": .bool(false)
+            ], "conflict"),
+            ("update_section", [
+                "library_id": .string(rwID),
+                "path": .string("plan.md"),
+                "expected_revision": .string(staleRev),
+                "section_id": .string(sectionID),
+                "content": .string("## Section\n\nStale.\n"),
+                "preview": .bool(false)
+            ], "conflict"),
+            ("replace_report", [
+                "library_id": .string(rwID),
+                "path": .string("report.html"),
+                "expected_revision": .string(staleRev),
+                "content": .string("<!doctype html><html><body>Stale</body></html>\n"),
+                "preview": .bool(false)
+            ], "conflict"),
+            ("create_document", [
+                "library_id": .string(roID),
+                "path": .string("readonly.md"),
+                "content": .string("# Denied\n"),
+                "preview": .bool(false)
+            ], "write_access_required"),
+            ("create_document", [
+                "library_id": .string(privID),
+                "path": .string("private.md"),
+                "content": .string("# Denied\n"),
+                "preview": .bool(false)
+            ], "access_denied"),
+            ("create_document", [
+                "library_id": .string(rwID),
+                "path": .string(".hidden.md"),
+                "content": .string("# Hidden\n"),
+                "preview": .bool(false)
+            ], "invalid_path")
+        ]
+
+        for (tool, args, expectedCode) in failingCalls {
+            let res = try await client.callTool(name: tool, arguments: args)
+            XCTAssertTrue(res.isError, "Expected failure for \(tool)")
+            let errCode = try decodePayload(res)["error"]?.objectValue?["code"]?.stringValue
+            XCTAssertEqual(errCode, expectedCode, "Unexpected error code for \(tool)")
+        }
+
+        XCTAssertTrue(try fixture.reviewQueue.pendingRequests().isEmpty)
+    }
+
+    // MARK: - Duplicate Automatic Followed by Explicit Enrichment
+
+    func testAutomaticEnqueueFollowedByExplicitRequestReviewEnrichesSameRevisionWithoutDuplicate() async throws {
+        let fixture = try makeFixture(prefix: "MCPAutoThenExplicitEnrich")
+        defer { fixture.cleanup() }
+
+        let (server, client) = try await connectClient(handler: fixture.handler)
+        defer { Task { await client.disconnect(); await server.stop() } }
+
+        let rwID = fixture.readWriteLibrary.id.uuidString
+        let codexUUID = "770e8400-e29b-41d4-a716-446655440022"
+        let codexURL = "codex://threads/\(codexUUID)"
+
+        // 1. Committed create_document without meta automatically queues revision R1.
+        let docText = "# Rollout Plan\n\n## Steps\n\nInitial steps.\n"
+        let createRes = try await client.callTool(name: "create_document", arguments: [
+            "library_id": .string(rwID),
+            "path": .string("Plans/Rollout.md"),
+            "content": .string(docText),
+            "preview": .bool(false)
+        ])
+        XCTAssertFalse(createRes.isError)
+        let rev1 = try XCTUnwrap(try decodePayload(createRes)["resulting_revision"]?.stringValue)
+
+        let pendingBeforeExplicit = try fixture.reviewQueue.pendingRequests(forLibraryID: fixture.readWriteLibrary.id)
+        XCTAssertEqual(pendingBeforeExplicit.count, 1)
+        XCTAssertEqual(pendingBeforeExplicit[0].path, "Plans/Rollout.md")
+        XCTAssertEqual(pendingBeforeExplicit[0].revision, rev1)
+        XCTAssertTrue(pendingBeforeExplicit[0].isAutomatic)
+        XCTAssertNil(pendingBeforeExplicit[0].metadata)
+
+        // 2. Explicit request_review on the same revision (with case variant on case-insensitive APFS)
+        // enriches metadata and promotes automatic -> explicit without creating a duplicate pending request.
+        let caseSensitive = try isCaseSensitiveVolume(for: fixture.readWriteLibrary)
+        let reviewPath = caseSensitive ? "Plans/Rollout.md" : "plans/rollout.md"
+
+        let explicitArgs: [String: MCP.Value] = [
+            "library_id": .string(rwID),
+            "path": .string(reviewPath),
+            "expected_revision": .string(rev1),
+            "meta": .object([
+                "title": .string("Explicit Rollout Review"),
+                "message": .string("Please confirm rollback timing window."),
+                "agent": .string("Codex"),
+                "session": .object([
+                    "provider": .string("codex"),
+                    "id": .string(codexUUID),
+                    "url": .string(codexURL)
+                ])
+            ])
+        ]
+        let explicitReview = try await client.callTool(name: "request_review", arguments: explicitArgs)
+        XCTAssertFalse(explicitReview.isError)
+        let explicitPayload = try decodePayload(explicitReview)
+        XCTAssertEqual(explicitPayload["path"]?.stringValue, "Plans/Rollout.md")
+        XCTAssertEqual(explicitPayload["revision"]?.stringValue, rev1)
+        XCTAssertEqual(explicitPayload["created"]?.boolValue, true)
+        XCTAssertEqual(explicitPayload["status"]?.stringValue, "pending")
+
+        let pendingAfterExplicit = try fixture.reviewQueue.pendingRequests(forLibraryID: fixture.readWriteLibrary.id)
+        XCTAssertEqual(pendingAfterExplicit.count, 1, "Explicit review on same revision must not duplicate pending queue entry.")
+        XCTAssertEqual(pendingAfterExplicit[0].path, "Plans/Rollout.md")
+        XCTAssertEqual(pendingAfterExplicit[0].revision, rev1)
+        XCTAssertFalse(pendingAfterExplicit[0].isAutomatic)
+        XCTAssertEqual(pendingAfterExplicit[0].metadata?.title, "Explicit Rollout Review")
+        XCTAssertEqual(pendingAfterExplicit[0].metadata?.message, "Please confirm rollback timing window.")
+        XCTAssertEqual(pendingAfterExplicit[0].metadata?.agent, "Codex")
+        XCTAssertEqual(pendingAfterExplicit[0].metadata?.session?.url, codexURL)
+
+        // Repeated identical explicit request_review deduplicates with created: false.
+        let duplicateExplicit = try await client.callTool(name: "request_review", arguments: explicitArgs)
+        XCTAssertFalse(duplicateExplicit.isError)
+        XCTAssertEqual(try decodePayload(duplicateExplicit)["created"]?.boolValue, false)
+
+        // 3. Stale expected_revision on request_review still returns conflict with current_revision.
+        let staleReview = try await client.callTool(name: "request_review", arguments: [
+            "library_id": .string(rwID),
+            "path": .string("Plans/Rollout.md"),
+            "expected_revision": .string(String(repeating: "c", count: 64)),
+            "meta": .object(["title": .string("Stale Title")])
+        ])
+        XCTAssertTrue(staleReview.isError)
+        let staleErr = try XCTUnwrap(try decodePayload(staleReview)["error"]?.objectValue)
+        XCTAssertEqual(staleErr["code"]?.stringValue, "conflict")
+        XCTAssertEqual(staleErr["current_revision"]?.stringValue, rev1)
+    }
+
+    // MARK: - Post-Commit Enqueue Failure Recovery Without False Write Failure
+
+    func testPostCommitQueueStorageFailureDoesNotClaimWriteFailedAndGuidesRecovery() async throws {
+        let fixture = try makeFixture(prefix: "MCPPostCommitQueueFailure")
+        defer { fixture.cleanup() }
+
+        // Block `<stateDir>/MCP/ReviewQueue` with a regular file so durable file commits succeed
+        // while the separate post-commit review queue directory setup fails.
+        let queueBlockerURL = fixture.reviewQueue.queueDirectoryURL
+        try FileManager.default.createDirectory(
+            at: queueBlockerURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try Data("blocker".utf8).write(to: queueBlockerURL, options: .atomic)
+
+        let (server, client) = try await connectClient(handler: fixture.handler)
+        defer { Task { await client.disconnect(); await server.stop() } }
+
+        let rwID = fixture.readWriteLibrary.id.uuidString
+        let secretBodyMarker = "SYNTHETIC_DOC_SECRET_CONTENT_9911"
+        let secretMetaMarker = "SYNTHETIC_META_SECRET_NOTE_9922"
+        let content = "# Confidential Draft\n\n\(secretBodyMarker)\n"
+
+        let createRes = try await client.callTool(name: "create_document", arguments: [
+            "library_id": .string(rwID),
+            "path": .string("Plans/Recovery.md"),
+            "content": .string(content),
+            "preview": .bool(false),
+            "meta": .object([
+                "title": .string("Recovery test"),
+                "message": .string(secretMetaMarker)
+            ])
+        ])
+
+        // Durable write succeeded: must NOT report isError: true or falsely claim write failed.
+        XCTAssertFalse(createRes.isError)
+        let payload = try decodePayload(createRes)
+        XCTAssertEqual(payload["applied"]?.boolValue, true)
+        XCTAssertEqual(payload["preview"]?.boolValue, false)
+        XCTAssertEqual(payload["path"]?.stringValue, "Plans/Recovery.md")
+        XCTAssertEqual(payload["review_queued"]?.boolValue, false)
+
+        let resultingRevision = try XCTUnwrap(payload["resulting_revision"]?.stringValue)
+        let diskBytes = try Data(contentsOf: fixture.readWriteRoot.appendingPathComponent("Plans/Recovery.md"))
+        XCTAssertEqual(DocumentRevisionHasher.sha256Hex(data: diskBytes), resultingRevision)
+
+        let warning = try XCTUnwrap(payload["review_warning"]?.stringValue)
+        XCTAssertTrue(warning.contains("request_review"), "Warning must guide recovery via request_review: \(warning)")
+        XCTAssertTrue(warning.contains("resulting_revision"), "Warning must guide passing resulting_revision: \(warning)")
+        XCTAssertFalse(warning.contains(fixture.rootDir.path), "Warning must never leak host paths.")
+        XCTAssertFalse(warning.contains(secretBodyMarker), "Warning must never leak document contents.")
+        XCTAssertFalse(warning.contains(secretMetaMarker), "Warning must never leak metadata contents.")
+
+        // Remove the blocker and follow the recovery instruction via request_review.
+        try FileManager.default.removeItem(at: queueBlockerURL)
+        let recoveryReview = try await client.callTool(name: "request_review", arguments: [
+            "library_id": .string(rwID),
+            "path": .string("Plans/Recovery.md"),
+            "expected_revision": .string(resultingRevision),
+            "meta": .object(["title": .string("Recovered review submission")])
+        ])
+        XCTAssertFalse(recoveryReview.isError)
+        let recoveryPayload = try decodePayload(recoveryReview)
+        XCTAssertEqual(recoveryPayload["created"]?.boolValue, true)
+        XCTAssertEqual(recoveryPayload["status"]?.stringValue, "pending")
+
+        let pending = try fixture.reviewQueue.pendingRequests(forLibraryID: fixture.readWriteLibrary.id)
+        XCTAssertEqual(pending.count, 1)
+        XCTAssertEqual(pending[0].path, "Plans/Recovery.md")
+        XCTAssertEqual(pending[0].revision, resultingRevision)
+    }
+
+    // MARK: - HTTP Router Event Hygiene
+
+    func testHTTPRouterNeverLogsMetaContentsSessionURLsOrSecretsInEvents() async throws {
+        let fixture = try makeFixture(prefix: "MCPHTTPRouterMetaHygiene")
+        defer { fixture.cleanup() }
+
+        let recorder = EventRecorder()
+        let router = MCPHTTPRouter(
+            handler: fixture.handler,
+            token: Self.validToken,
+            onEvent: recorder.observer
+        )
+        defer { Task { await router.stop() } }
+
+        let rwID = fixture.readWriteLibrary.id.uuidString
+        let secretMetaTitle = "SECRET_TITLE_DO_NOT_LOG"
+        let secretMetaMessage = "SECRET_MESSAGE_TOKEN_\(Self.validToken)"
+        let secretDocContent = "# Plan\n\nSECRET_DOCUMENT_BODY\n"
+        let codexUUID = "880e8400-e29b-41d4-a716-446655440033"
+        let codexURL = "codex://threads/\(codexUUID)"
+
+        let createBody = try JSONSerialization.data(withJSONObject: [
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": CallTool.name,
+            "params": [
+                "name": "create_document",
+                "arguments": [
+                    "library_id": rwID,
+                    "path": "plans/http-plan.md",
+                    "content": secretDocContent,
+                    "preview": false,
+                    "meta": [
+                        "title": secretMetaTitle,
+                        "message": secretMetaMessage,
+                        "agent": "Codex",
+                        "session": [
+                            "provider": "codex",
+                            "id": codexUUID,
+                            "url": codexURL
+                        ]
+                    ]
+                ],
+                "_meta": [
+                    MetaKey.protocolVersion: Version.v2026_07_28,
+                    MetaKey.clientCapabilities: [:],
+                    MetaKey.clientInfo: ["name": "codex", "version": "1.0.0"]
+                ]
+            ]
+        ])
+
+        let createRequest = MCP.HTTPRequest(
+            method: "POST",
+            headerFields: [
+                (HTTPHeaderName.host, "127.0.0.1:\(Self.testPort)"),
+                (HTTPHeaderName.authorization, "Bearer \(Self.validToken)"),
+                (HTTPHeaderName.accept, "application/json, text/event-stream"),
+                (HTTPHeaderName.contentType, "application/json"),
+                (HTTPHeaderName.protocolVersion, Version.v2026_07_28),
+                (HTTPHeaderName.mcpMethod, CallTool.name),
+                (HTTPHeaderName.mcpName, "create_document")
+            ],
+            body: createBody,
+            path: "/mcp"
+        )
+
+        struct ToolCallJSONRPCEnvelope: Decodable {
+            let result: MCP.CallTool.Result?
+            let error: MCP.Value?
+        }
+
+        let createResponse = await router.handle(createRequest, port: Self.testPort)
+        XCTAssertEqual(createResponse.statusCode, 200)
+        let createBodyData = try XCTUnwrap(createResponse.bodyData)
+        let createEnvelope = try JSONDecoder().decode(ToolCallJSONRPCEnvelope.self, from: createBodyData)
+        XCTAssertNil(createEnvelope.error)
+        let createResult = try XCTUnwrap(createEnvelope.result)
+        XCTAssertFalse(createResult.isError)
+        let createStructured = try XCTUnwrap(createResult.structuredContent?.objectValue)
+        XCTAssertEqual(createStructured["applied"]?.boolValue, true)
+        XCTAssertEqual(createStructured["preview"]?.boolValue, false)
+        XCTAssertEqual(createStructured["path"]?.stringValue, "plans/http-plan.md")
+        XCTAssertEqual(createStructured["review_queued"]?.boolValue, true)
+        XCTAssertNil(createStructured["review_warning"])
+        let rev = try XCTUnwrap(createStructured["resulting_revision"]?.stringValue)
+        XCTAssertEqual(rev, sha256(secretDocContent))
+
+        let reviewBody = try JSONSerialization.data(withJSONObject: [
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": CallTool.name,
+            "params": [
+                "name": "request_review",
+                "arguments": [
+                    "library_id": rwID,
+                    "path": "plans/http-plan.md",
+                    "expected_revision": rev,
+                    "meta": [
+                        "title": secretMetaTitle,
+                        "message": secretMetaMessage
+                    ]
+                ],
+                "_meta": [
+                    MetaKey.protocolVersion: Version.v2026_07_28,
+                    MetaKey.clientCapabilities: [:],
+                    MetaKey.clientInfo: ["name": "codex", "version": "1.0.0"]
+                ]
+            ]
+        ])
+
+        let reviewRequest = MCP.HTTPRequest(
+            method: "POST",
+            headerFields: [
+                (HTTPHeaderName.host, "127.0.0.1:\(Self.testPort)"),
+                (HTTPHeaderName.authorization, "Bearer \(Self.validToken)"),
+                (HTTPHeaderName.accept, "application/json, text/event-stream"),
+                (HTTPHeaderName.contentType, "application/json"),
+                (HTTPHeaderName.protocolVersion, Version.v2026_07_28),
+                (HTTPHeaderName.mcpMethod, CallTool.name),
+                (HTTPHeaderName.mcpName, "request_review")
+            ],
+            body: reviewBody,
+            path: "/mcp"
+        )
+
+        let reviewResponse = await router.handle(reviewRequest, port: Self.testPort)
+        XCTAssertEqual(reviewResponse.statusCode, 200)
+        let reviewBodyData = try XCTUnwrap(reviewResponse.bodyData)
+        let reviewEnvelope = try JSONDecoder().decode(ToolCallJSONRPCEnvelope.self, from: reviewBodyData)
+        XCTAssertNil(reviewEnvelope.error)
+        let reviewResult = try XCTUnwrap(reviewEnvelope.result)
+        XCTAssertFalse(reviewResult.isError)
+        let reviewStructured = try XCTUnwrap(reviewResult.structuredContent?.objectValue)
+        XCTAssertEqual(reviewStructured["path"]?.stringValue, "plans/http-plan.md")
+        XCTAssertEqual(reviewStructured["revision"]?.stringValue, rev)
+        XCTAssertEqual(reviewStructured["created"]?.boolValue, true)
+        XCTAssertEqual(reviewStructured["status"]?.stringValue, "pending")
+
+        let writtenBytes = try Data(contentsOf: fixture.readWriteRoot.appendingPathComponent("plans/http-plan.md"))
+        XCTAssertEqual(DocumentRevisionHasher.sha256Hex(data: writtenBytes), rev)
+
+        let deliveredPending = try fixture.reviewQueue.pendingRequests(forLibraryID: fixture.readWriteLibrary.id)
+        XCTAssertEqual(deliveredPending.count, 1)
+        XCTAssertEqual(deliveredPending[0].path, "plans/http-plan.md")
+        XCTAssertEqual(deliveredPending[0].revision, rev)
+        XCTAssertFalse(deliveredPending[0].isAutomatic)
+        XCTAssertEqual(deliveredPending[0].metadata?.title, secretMetaTitle)
+        XCTAssertEqual(deliveredPending[0].metadata?.message, secretMetaMessage)
+        XCTAssertEqual(deliveredPending[0].metadata?.agent, "Codex")
+        XCTAssertEqual(deliveredPending[0].metadata?.session?.url, codexURL)
+
+        let eventsDescription = String(describing: recorder.recorded)
+        XCTAssertEqual(recorder.recorded.count, 2)
+        XCTAssertEqual(
+            recorder.recorded[0],
+            .request(method: CallTool.name, tool: "create_document", client: "codex", status: 200, outcome: .saved)
+        )
+        XCTAssertEqual(
+            recorder.recorded[1],
+            .request(method: CallTool.name, tool: "request_review", client: "codex", status: 200, outcome: .requested)
+        )
+        XCTAssertFalse(eventsDescription.contains(secretMetaTitle))
+        XCTAssertFalse(eventsDescription.contains(secretMetaMessage))
+        XCTAssertFalse(eventsDescription.contains(secretDocContent))
+        XCTAssertFalse(eventsDescription.contains(codexURL))
+        XCTAssertFalse(eventsDescription.contains(codexUUID))
+        XCTAssertFalse(eventsDescription.contains(Self.validToken))
+    }
+}

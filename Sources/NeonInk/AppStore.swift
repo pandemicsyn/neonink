@@ -26,10 +26,11 @@ public struct NavigationEntry: Equatable {
     public let anchor: ReadingAnchor?
 }
 
-public enum WorkspaceMiddlePane: Equatable {
+public enum WorkspaceMiddlePane: Equatable, Sendable {
     case documents
     case search
     case reviewInbox
+    case recentlyChanged
 }
 
 public enum ReaderInspectorTab: String, CaseIterable, Identifiable, Equatable {
@@ -53,6 +54,8 @@ public final class AppStore {
     public let changeMonitor: LibraryChangeMonitor
     public let reviewInboxStore: ReviewInboxStore?
     public let searchCoordinator: SearchIndexCoordinator
+    public let mcpAccessStore: MCPAccessStore
+    public let mcpReviewQueue: MCPReviewQueue
 
     public var reviewStoreErrorMessage: String?
 
@@ -63,7 +66,17 @@ public final class AppStore {
     public var scanningLibraryIDs: Set<UUID> = []
 
     public var selectedSidebar: SidebarSelection = .allLibraries
-    public var middlePane: WorkspaceMiddlePane = .documents
+    public var middlePane: WorkspaceMiddlePane = .documents {
+        didSet {
+            guard middlePane != oldValue else { return }
+            if middlePane == .recentlyChanged {
+                ensureRecentlyChangedFreshIfNeeded()
+            } else if oldValue == .recentlyChanged {
+                cancelPendingRecentlyChangedRefresh()
+            }
+        }
+    }
+
     public var listFilterQuery: String = ""
 
     public var isReviewInboxSelected: Bool {
@@ -72,6 +85,10 @@ public final class AppStore {
 
     public var isSearchSelected: Bool {
         middlePane == .search
+    }
+
+    public var isRecentlyChangedSelected: Bool {
+        middlePane == .recentlyChanged
     }
 
     // MARK: - M2 Full-Text Search & Backlinks UI State
@@ -95,6 +112,46 @@ public final class AppStore {
     public var reviewBaselineEstablished: Bool = false
     public var isRefreshingReviewInbox: Bool = false
     public var exclusionsEditorLibrary: LibraryRecord?
+
+    // MARK: - Recently Changed UI State
+
+    public var recentlyChangedScope: FullTextSearchScope = .allLibraries {
+        didSet {
+            if recentlyChangedScope != oldValue {
+                applyRecentlyChangedScopeFilter()
+            }
+        }
+    }
+
+    public private(set) var recentlyChangedItems: [RecentlyChangedRowItem] = []
+    public private(set) var visibleRecentlyChangedItems: [RecentlyChangedRowItem] = []
+    public private(set) var recentlyChangedDuplicateFileNames: Set<String> = []
+    public private(set) var isLoadingRecentlyChanged: Bool = false
+    private(set) var recentlyChangedRebuildCount: Int = 0
+    @ObservationIgnored private var recentlyChangedSnapshot: RecentlyChangedSnapshot = .empty
+    @ObservationIgnored private var recentlyChangedDataVersion: UInt64 = 0
+    @ObservationIgnored private var recentlyChangedRefreshToken: UInt64 = 0
+    @ObservationIgnored private var recentlyChangedNeedsRebuild: Bool = false
+    @ObservationIgnored var recentlyChangedRefreshTask: Task<Void, Never>?
+    @ObservationIgnored var recentlyChangedSyncBuildThreshold: Int = 2_000
+    @ObservationIgnored var recentlyChangedBurstCoalesceDuration: Duration = .milliseconds(50)
+    @ObservationIgnored var recentlyChangedAsyncBuilder: (@Sendable ([RecentlyChangedLibraryInput]) async -> RecentlyChangedSnapshot?)?
+
+    // MARK: - M3 MCP Access & Library Sharing UI State
+
+    @ObservationIgnored lazy var agentServer = AgentServerModel(store: self)
+    @ObservationIgnored var lastSharedCatalog: [MCPSharedLibrarySummary] = []
+
+    public var mcpAccessLevelsByLibrary: [UUID: MCPAccessLevel] = [:]
+    public var mcpGrantStatusesByLibrary: [UUID: MCPGrantStatus] = [:]
+    public var mcpAccessStoreError: MCPAccessError?
+    public var mcpAccessStoreErrorMessage: String?
+    public var sharingEditorLibrary: LibraryRecord?
+    public var pendingExclusionsEditorLibraryID: UUID?
+
+    public var canResetMCPAccessGrants: Bool {
+        mcpAccessStoreError == .invalidGrantState
+    }
 
     public var reviewInboxCounts: ReviewInboxPresentationCounts {
         ReviewInboxPresentation.counts(for: reviewInboxEntries)
@@ -141,7 +198,8 @@ public final class AppStore {
     }
 
     public var isQuickOpenPresented: Bool = false
-    public var isSettingsPresented: Bool = false
+    var isAppearanceSettingsVisible = false
+    var requestsAppearanceSettings = false
 
     public var isFindPresented: Bool = false
     public var findQuery: String = ""
@@ -212,13 +270,27 @@ public final class AppStore {
     private var searchDebounceTask: Task<Void, Never>?
     private var backlinksTask: Task<Void, Never>?
 
+    private var didLoadAuthoritativeStateOnLaunch: Bool = false
+    var monitoringGeneration: UInt64 = 0
     private var monitorEventsTask: Task<Void, Never>?
     private var monitoringReadyTask: Task<Void, Never>?
+    static let maxMCPCatchUpRescanAttemptsPerRequest = 1
+
+    var mcpReviewQueueMonitorTask: Task<Void, Never>?
+    var mcpRescanScheduledLibraryIDs: Set<UUID> = []
+    var mcpRescanTasks: [UUID: Task<Void, Never>] = [:]
+    var mcpCatchUpRescanAttemptsByLibrary: [UUID: [String: Int]] = [:]
     var restoreOnLaunchTask: Task<Void, Never>?
     var refreshReviewInboxTask: Task<Void, Never>?
     var lastMonitoringTask: Task<Void, Never>?
     var lastRemoveLibraryTask: Task<Void, Never>?
+    private var activeRemoveLibraryTasks: [UUID: Task<Void, Never>] = [:]
     var lastSearchSyncTask: Task<Void, Never>?
+
+    public var hasPendingLibraryRemovalCleanup: Bool {
+        !activeRemoveLibraryTasks.isEmpty
+    }
+
     var loadTask: Task<Void, Never>?
     var renderTask: Task<Void, Never>?
     var markReadTask: Task<Void, Never>?
@@ -231,10 +303,14 @@ public final class AppStore {
         changeMonitor: LibraryChangeMonitor = LibraryChangeMonitor(),
         reviewInboxStore: ReviewInboxStore? = nil,
         searchIndex: SearchIndex? = nil,
+        mcpAccessStore: MCPAccessStore? = nil,
         autoLaunchRestore: Bool = true
     ) {
         self.persistence = persistence
         self.changeMonitor = changeMonitor
+        let resolvedAccessStore = mcpAccessStore ?? MCPAccessStore(stateURL: persistence.fileURL)
+        self.mcpAccessStore = resolvedAccessStore
+        self.mcpReviewQueue = MCPReviewQueue(stateURL: resolvedAccessStore.stateURL)
         let coordinator = SearchIndexCoordinator(
             databaseURL: persistence.searchDatabaseURL,
             initialIndex: searchIndex
@@ -257,7 +333,16 @@ public final class AppStore {
             }
         }
 
-        let snapshot = persistence.load()
+        let loadResult = persistence.loadResult()
+        let snapshot: AppStateSnapshot
+        switch loadResult {
+        case .loaded(let decoded):
+            snapshot = decoded
+            self.didLoadAuthoritativeStateOnLaunch = true
+        case .missing, .invalid:
+            snapshot = persistence.load()
+            self.didLoadAuthoritativeStateOnLaunch = false
+        }
         self.libraries = snapshot.libraries
         self.selectedSidebar = snapshot.selectedSidebar
         self.currentDocumentID = snapshot.currentDocument
@@ -265,6 +350,7 @@ public final class AppStore {
         self.libraryBaselines = snapshot.libraryBaselines
         self.systemColorScheme = Self.detectSystemAppearance()
         configureSearchSessionCallbacks()
+        refreshMCPAccessState()
 
         if autoLaunchRestore {
             restoreOnLaunch()
@@ -314,7 +400,10 @@ public final class AppStore {
     // MARK: - Launch, Monitoring & Persistence
 
     public func restoreOnLaunch() {
+        restoreOnLaunchTask?.cancel()
+        let generation = monitoringGeneration
         let monitoringReady = ensureMonitoringEventLoopStarted()
+        startMCPReviewQueueMonitoring()
 
         let libsToMonitor = libraries
         let savedBaselines = libraryBaselines
@@ -323,22 +412,65 @@ public final class AppStore {
         }
 
         restoreOnLaunchTask = Task { [weak self] in
-            guard let self else { return }
+            guard let self, !Task.isCancelled, self.monitoringGeneration == generation else { return }
             if let reviewStoreErrorMessage = self.reviewStoreErrorMessage {
                 self.showBanner(reviewStoreErrorMessage, kind: .warning)
             }
+
+            // Prune durable review state and MCP review queue entries for removed libraries ONLY
+            // when `state.json` was authoritatively loaded on launch and remains valid on disk.
+            // Union in-memory and persisted IDs so offline libraries or stale state are never purged.
+            if self.didLoadAuthoritativeStateOnLaunch,
+               case .loaded(let persistedSnapshot) = self.persistence.loadResult() {
+                let keepIDs = Set(self.libraries.map(\.id))
+                    .union(Set(persistedSnapshot.libraries.map(\.id)))
+                if let reviewInboxStore = self.reviewInboxStore {
+                    do {
+                        _ = try await reviewInboxStore.pruneLibraries(keeping: keepIDs)
+                    } catch {
+                        guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
+                        let message = "Could not prune removed libraries from review store: \(error.localizedDescription)"
+                        self.reviewStoreErrorMessage = message
+                        self.showBanner(message, kind: .warning)
+                    }
+                }
+                guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
+                let queue = self.mcpReviewQueue
+                await Task.detached(priority: .utility) {
+                    try? queue.pruneLibraries(keeping: keepIDs)
+                }.value
+                guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
+            }
+
             await self.refreshReviewInboxFromStore()
+            guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
+
             do {
                 let (_, didRecover) = try await self.searchCoordinator.openIndex()
-                let knownIDs = Set(self.libraries.map(\.id))
-                try await self.searchCoordinator.pruneLibraries(keeping: knownIDs)
+                guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
+                if self.didLoadAuthoritativeStateOnLaunch,
+                   case .loaded(let persistedSnapshot) = self.persistence.loadResult() {
+                    let keepIDs = Set(self.libraries.map(\.id))
+                        .union(Set(persistedSnapshot.libraries.map(\.id)))
+                    try await self.searchCoordinator.pruneLibraries(keeping: keepIDs)
+                } else {
+                    let knownIDs = Set(self.libraries.map(\.id))
+                    if !knownIDs.isEmpty {
+                        try await self.searchCoordinator.pruneLibraries(keeping: knownIDs)
+                    }
+                }
+                guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
                 if didRecover {
                     self.rebuildSearchIndex()
                 }
             } catch {
+                guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
                 self.searchState = .error("Search index could not be opened: \(error.localizedDescription)")
             }
+
             await monitoringReady.value
+            guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
+
             let activeLibraries = libsToMonitor.compactMap { self.library(for: $0.id) }
             let activeBaselines = Dictionary(
                 uniqueKeysWithValues: activeLibraries.compactMap { lib in
@@ -347,6 +479,12 @@ public final class AppStore {
             )
             guard !activeLibraries.isEmpty else { return }
             _ = await self.changeMonitor.startMonitoringLibraries(activeLibraries, baselines: activeBaselines)
+            if Task.isCancelled || self.monitoringGeneration != generation {
+                for lib in activeLibraries {
+                    await self.changeMonitor.stopMonitoring(libraryID: lib.id)
+                }
+                return
+            }
             for lib in activeLibraries where self.library(for: lib.id) == nil {
                 await self.changeMonitor.stopMonitoring(libraryID: lib.id)
             }
@@ -362,6 +500,15 @@ public final class AppStore {
     }
 
     public func shutdownMonitoring() {
+        monitoringGeneration &+= 1
+        stopMCPReviewQueueMonitoring()
+        restoreOnLaunchTask?.cancel()
+        restoreOnLaunchTask = nil
+        refreshReviewInboxTask?.cancel()
+        refreshReviewInboxTask = nil
+        isRefreshingReviewInbox = false
+        lastMonitoringTask?.cancel()
+        lastMonitoringTask = nil
         monitorEventsTask?.cancel()
         monitorEventsTask = nil
         monitoringReadyTask?.cancel()
@@ -370,9 +517,21 @@ public final class AppStore {
         searchDebounceTask = nil
         backlinksTask?.cancel()
         backlinksTask = nil
+        cancelPendingRecentlyChangedRefresh()
         let monitor = changeMonitor
         Task {
             await monitor.shutdown()
+        }
+    }
+
+    /// Awaits all in-flight library removal cleanup tasks so termination does not drop
+    /// durable review store or MCP review queue purges.
+    public func flushPendingLibraryRemovalCleanup() async {
+        while !activeRemoveLibraryTasks.isEmpty {
+            let tasks = Array(activeRemoveLibraryTasks.values)
+            for task in tasks {
+                await task.value
+            }
         }
     }
 
@@ -433,6 +592,12 @@ public final class AppStore {
             guard library(for: libraryID) != nil else { return }
             scanningLibraryIDs.remove(libraryID)
             offlineLibraryIDs.insert(libraryID)
+            invalidateRecentlyChangedItems(purgeStaleCache: true)
+            reviewInboxRefreshToken &+= 1
+            reviewInboxEntries.removeAll { $0.documentID.libraryID == libraryID }
+            if libraries.allSatisfy({ offlineLibraryIDs.contains($0.id) }) {
+                reviewBaselineEstablished = false
+            }
             // Never treat an unavailable library as empty: keep persisted `libraryBaselines[libraryID]`
             // intact and record disconnection in `ReviewInboxStore`.
             if let reviewInboxStore {
@@ -455,6 +620,7 @@ public final class AppStore {
             if currentDocumentID?.libraryID == libraryID {
                 refreshBacklinksForCurrentDocument()
             }
+            refreshMCPAccessState()
 
         case .stopped(let libraryID):
             scanningLibraryIDs.remove(libraryID)
@@ -478,6 +644,7 @@ public final class AppStore {
         let items = snapshot.sortedItems
         documentsByLibrary[libraryID] = items
         folderTreesByLibrary[libraryID] = LibraryFileSystem.buildFolderTree(for: libraryID, from: items)
+        invalidateRecentlyChangedItems(purgeStaleCache: false)
 
         // Persist updated LibraryBaseline outside user libraries for cold-start reconciliation.
         libraryBaselines[libraryID] = snapshot.baseline
@@ -548,6 +715,7 @@ public final class AppStore {
         }
 
         scheduleSave()
+        refreshMCPAccessState()
 
         // Reconcile the successful watcher snapshot into the durable ReviewInboxStore.
         if let reviewInboxStore {
@@ -563,11 +731,15 @@ public final class AppStore {
                 }
             } catch {
                 CrashReporting.record(error, operation: "review_store.reconcile")
-                let message = "Could not update review inbox state: \(error.localizedDescription)"
+                let message = "Could not update Inbox state: \(error.localizedDescription)"
                 reviewStoreErrorMessage = message
                 showBanner(message, kind: .warning)
             }
         }
+
+        // Consume any pending durable MCP review requests now that this library's snapshot is reconciled.
+        mcpRescanScheduledLibraryIDs.remove(libraryID)
+        _ = await consumePendingMCPReviewRequests(forLibraryID: libraryID)
 
         // Replay an exact-revision deferred read receipt once the reconciled snapshot contains that revision.
         if let activeDocID = currentDocumentID,
@@ -668,17 +840,36 @@ public final class AppStore {
         }
     }
 
-    public func saveImmediately() {
+    func persistStateSnapshot(
+        libraries: [LibraryRecord],
+        selectedSidebar: SidebarSelection,
+        currentDocument: DocumentID?,
+        libraryBaselines: [UUID: LibraryBaseline]
+    ) throws {
         persistTask?.cancel()
         let snapshot = AppStateSnapshot(
             libraries: libraries,
             selectedSidebar: selectedSidebar,
-            currentDocument: currentDocumentID,
+            currentDocument: currentDocument,
             appearance: appearance,
             libraryBaselines: libraryBaselines
         )
+        try persistence.save(snapshot)
+        publishSharedCatalogIfChanged(libraries)
+    }
+
+    func persistCurrentState() throws {
+        try persistStateSnapshot(
+            libraries: libraries,
+            selectedSidebar: selectedSidebar,
+            currentDocument: currentDocumentID,
+            libraryBaselines: libraryBaselines
+        )
+    }
+
+    public func saveImmediately() {
         do {
-            try persistence.save(snapshot)
+            try persistCurrentState()
         } catch {
             showBanner("Could not save app state: \(error.localizedDescription)", kind: .warning)
         }
@@ -856,6 +1047,187 @@ public final class AppStore {
         )
     }
 
+    // MARK: - Recently Changed Queries & Selection
+
+    public func selectRecentlyChanged(scope: FullTextSearchScope? = nil) {
+        if let scope {
+            recentlyChangedScope = scope
+        }
+        if middlePane == .recentlyChanged {
+            ensureRecentlyChangedFreshIfNeeded()
+        } else {
+            middlePane = .recentlyChanged
+        }
+    }
+
+    public func updateRecentlyChangedScope(_ newScope: FullTextSearchScope) {
+        recentlyChangedScope = newScope
+    }
+
+    public func openRecentlyChangedItem(_ item: RecentlyChangedRowItem) {
+        openDocument(
+            item.documentID,
+            recordHistory: true,
+            keepMiddlePane: true
+        )
+    }
+
+    public func rebuildRecentlyChangedItems() {
+        invalidateRecentlyChangedItems(purgeStaleCache: true)
+    }
+
+    private var connectedRecentlyChangedDocumentCount: Int {
+        var total = 0
+        for library in libraries where !offlineLibraryIDs.contains(library.id) {
+            total += documentsByLibrary[library.id]?.count ?? 0
+        }
+        return total
+    }
+
+    private func clearRecentlyChangedCache() {
+        recentlyChangedSnapshot = .empty
+        recentlyChangedItems = []
+        visibleRecentlyChangedItems = []
+        recentlyChangedDuplicateFileNames = []
+    }
+
+    private func cancelPendingRecentlyChangedRefresh() {
+        recentlyChangedRefreshToken &+= 1
+        recentlyChangedRefreshTask?.cancel()
+        recentlyChangedRefreshTask = nil
+        isLoadingRecentlyChanged = false
+    }
+
+    private func invalidateRecentlyChangedItems(purgeStaleCache: Bool) {
+        recentlyChangedDataVersion &+= 1
+        recentlyChangedNeedsRebuild = true
+
+        if purgeStaleCache {
+            clearRecentlyChangedCache()
+        }
+
+        guard middlePane == .recentlyChanged else {
+            cancelPendingRecentlyChangedRefresh()
+            return
+        }
+
+        refreshRecentlyChangedItems(coalesceIfBusy: true)
+    }
+
+    private func ensureRecentlyChangedFreshIfNeeded() {
+        guard middlePane == .recentlyChanged else { return }
+        if recentlyChangedNeedsRebuild {
+            refreshRecentlyChangedItems(coalesceIfBusy: false)
+        } else {
+            applyRecentlyChangedScopeFilter()
+        }
+    }
+
+    private func refreshRecentlyChangedItems(coalesceIfBusy: Bool) {
+        guard middlePane == .recentlyChanged else { return }
+
+        let totalCount = connectedRecentlyChangedDocumentCount
+        if totalCount == 0 || totalCount <= recentlyChangedSyncBuildThreshold {
+            cancelPendingRecentlyChangedRefresh()
+            let snapshot = RecentlyChangedPresentation.buildSnapshot(
+                libraries: libraries,
+                documentsByLibrary: documentsByLibrary,
+                offlineLibraryIDs: offlineLibraryIDs
+            )
+            commitRecentlyChangedSnapshot(snapshot)
+            return
+        }
+
+        let wasBusy = (recentlyChangedRefreshTask != nil)
+        recentlyChangedRefreshToken &+= 1
+        let token = recentlyChangedRefreshToken
+        recentlyChangedRefreshTask?.cancel()
+        isLoadingRecentlyChanged = true
+
+        let coalesceDelay: Duration = (coalesceIfBusy && wasBusy) ? recentlyChangedBurstCoalesceDuration : .zero
+        let customBuilder = recentlyChangedAsyncBuilder
+
+        recentlyChangedRefreshTask = Task { [weak self] in
+            if coalesceDelay > .zero {
+                try? await Task.sleep(for: coalesceDelay)
+            }
+            guard !Task.isCancelled else { return }
+
+            let prepared: (targetVersion: UInt64, inputs: [RecentlyChangedLibraryInput])? = {
+                guard let self,
+                      self.middlePane == .recentlyChanged,
+                      self.recentlyChangedRefreshToken == token else {
+                    return nil
+                }
+                let targetVersion = self.recentlyChangedDataVersion
+                let inputs = RecentlyChangedPresentation.connectedLibraryInputs(
+                    libraries: self.libraries,
+                    documentsByLibrary: self.documentsByLibrary,
+                    offlineLibraryIDs: self.offlineLibraryIDs
+                )
+                let currentTotal = inputs.reduce(0) { $0 + $1.items.count }
+                if currentTotal == 0 || currentTotal <= self.recentlyChangedSyncBuildThreshold {
+                    let snapshot = RecentlyChangedPresentation.buildSnapshot(from: inputs)
+                    self.recentlyChangedRefreshTask = nil
+                    self.isLoadingRecentlyChanged = false
+                    self.commitRecentlyChangedSnapshot(snapshot)
+                    return nil
+                }
+                return (targetVersion, inputs)
+            }()
+
+            guard let prepared else { return }
+            let targetVersion = prepared.targetVersion
+            let inputs = prepared.inputs
+
+            let builtSnapshot: RecentlyChangedSnapshot?
+            if let customBuilder {
+                builtSnapshot = await customBuilder(inputs)
+            } else {
+                builtSnapshot = await Task.detached(priority: .userInitiated) {
+                    guard !Task.isCancelled else { return nil }
+                    let snapshot = RecentlyChangedPresentation.buildSnapshot(from: inputs)
+                    guard !Task.isCancelled else { return nil }
+                    return snapshot
+                }.value
+            }
+
+            guard !Task.isCancelled,
+                  let self,
+                  self.middlePane == .recentlyChanged,
+                  self.recentlyChangedRefreshToken == token,
+                  self.recentlyChangedDataVersion == targetVersion else {
+                return
+            }
+
+            self.recentlyChangedRefreshTask = nil
+            self.isLoadingRecentlyChanged = false
+            if let builtSnapshot {
+                self.commitRecentlyChangedSnapshot(builtSnapshot)
+            }
+        }
+    }
+
+    private func commitRecentlyChangedSnapshot(_ snapshot: RecentlyChangedSnapshot) {
+        recentlyChangedSnapshot = snapshot
+        recentlyChangedItems = snapshot.allItems
+        recentlyChangedNeedsRebuild = false
+        recentlyChangedRebuildCount += 1
+        applyRecentlyChangedScopeFilter()
+    }
+
+    private func applyRecentlyChangedScopeFilter() {
+        let availableLibraries = searchLibraryOptions
+        visibleRecentlyChangedItems = recentlyChangedSnapshot.items(
+            for: recentlyChangedScope,
+            availableLibraries: availableLibraries
+        )
+        recentlyChangedDuplicateFileNames = recentlyChangedSnapshot.duplicateFileNames(
+            for: recentlyChangedScope,
+            availableLibraries: availableLibraries
+        )
+    }
+
     // MARK: - Review Inbox Queries & Explicit Actions
 
     public func selectReviewInbox() {
@@ -866,27 +1238,44 @@ public final class AppStore {
     }
 
     public func refreshReviewInbox() {
+        refreshReviewInboxTask?.cancel()
+        let generation = monitoringGeneration
         isRefreshingReviewInbox = true
         let monitoringReady = ensureMonitoringEventLoopStarted()
         let libraryIDs = libraries.map(\.id)
         refreshReviewInboxTask = Task { [weak self] in
             guard let self else { return }
+            defer {
+                if self.monitoringGeneration == generation {
+                    self.isRefreshingReviewInbox = false
+                }
+            }
             await monitoringReady.value
+            guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
+
             for libID in libraryIDs {
+                guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
                 guard self.library(for: libID) != nil else { continue }
                 let isMonitored = await self.changeMonitor.isMonitoring(libraryID: libID)
+                guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
                 guard let currentLib = self.library(for: libID) else { continue }
                 if isMonitored {
                     _ = await self.changeMonitor.rescan(libraryID: currentLib.id, forceFullHash: true)
                 } else {
                     _ = await self.changeMonitor.startMonitoring(currentLib, baseline: self.libraryBaselines[currentLib.id])
                 }
+                if Task.isCancelled || self.monitoringGeneration != generation {
+                    await self.changeMonitor.stopMonitoring(libraryID: libID)
+                    return
+                }
                 if self.library(for: libID) == nil {
                     await self.changeMonitor.stopMonitoring(libraryID: libID)
                 }
             }
+            guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
+            _ = await self.consumePendingMCPReviewRequests(forLibraryID: nil)
+            guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
             await self.refreshReviewInboxFromStore()
-            self.isRefreshingReviewInbox = false
         }
     }
 
@@ -904,17 +1293,19 @@ public final class AppStore {
         let states = libraries.isEmpty ? [] : await reviewInboxStore.allLibraryStates()
         guard reviewInboxRefreshToken == refreshToken else { return }
 
+        let connectedIDs = Set(libraries.map(\.id)).subtracting(offlineLibraryIDs)
+        let connectedDocs = presentDocs.filter { connectedIDs.contains($0.id.libraryID) }
         let libraryNamesByID = Dictionary(uniqueKeysWithValues: libraries.map { ($0.id, $0.displayName) })
         reviewInboxEntries = ReviewInboxPresentationAdapter.makeRowItems(
-            from: presentDocs,
+            from: connectedDocs,
             libraryNamesByID: libraryNamesByID
         )
 
-        if libraries.isEmpty {
+        if connectedIDs.isEmpty {
             reviewBaselineEstablished = false
         } else {
             let baselinedIDs = Set(states.filter(\.isBaselined).map(\.libraryID))
-            reviewBaselineEstablished = libraries.contains { baselinedIDs.contains($0.id) }
+            reviewBaselineEstablished = connectedIDs.contains { baselinedIDs.contains($0) }
         }
 
         if let currentDocumentID {
@@ -1117,32 +1508,68 @@ public final class AppStore {
         exclusionsEditorLibrary = library(for: libraryID)
     }
 
-    public func updateLibraryExclusions(id: UUID, exclusions: [String]) {
-        guard let index = libraries.firstIndex(where: { $0.id == id }) else { return }
+    /// Defers opening the Exclusions sheet until SwiftUI finishes dismissing the Agent Access sheet.
+    public func transitionFromSharingToExclusions(for libraryID: UUID) {
+        guard library(for: libraryID) != nil else {
+            pendingExclusionsEditorLibraryID = nil
+            sharingEditorLibrary = nil
+            return
+        }
+        pendingExclusionsEditorLibraryID = libraryID
+        sharingEditorLibrary = nil
+    }
+
+    /// Invoked by SwiftUI's `.sheet(item:onDismiss:)` after the Agent Access sheet finishes dismissing.
+    public func handleSharingEditorDidDismiss() {
+        guard let libraryID = pendingExclusionsEditorLibraryID else { return }
+        pendingExclusionsEditorLibraryID = nil
+        openExclusionsEditor(for: libraryID)
+    }
+
+    @discardableResult
+    public func updateLibraryExclusions(id: UUID, exclusions: [String]) -> Bool {
+        guard let index = libraries.firstIndex(where: { $0.id == id }) else { return false }
         let cleaned = LibraryExclusionsDraft(patterns: exclusions).patterns
         guard libraries[index].exclusions != cleaned else {
             exclusionsEditorLibrary = nil
-            return
+            return true
         }
 
+        let previousExclusions = libraries[index].exclusions
         libraries[index].exclusions = cleaned
+        do {
+            try persistCurrentState()
+        } catch {
+            libraries[index].exclusions = previousExclusions
+            refreshMCPAccessState()
+            showBanner(
+                "Could not save exclusions for “\(libraries[index].displayName)”: \(error.localizedDescription)",
+                kind: .warning
+            )
+            return false
+        }
+
         let updatedLibrary = libraries[index]
         exclusionsEditorLibrary = nil
         pendingFullSearchResyncLibraryIDs.insert(id)
-        saveImmediately()
+        mcpCatchUpRescanAttemptsByLibrary.removeValue(forKey: id)
+        refreshMCPAccessState()
 
+        let generation = monitoringGeneration
         let monitoringReady = ensureMonitoringEventLoopStarted()
         scanningLibraryIDs.insert(id)
         lastMonitoringTask = Task { [weak self] in
             guard let self else { return }
             await monitoringReady.value
+            guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
             guard let currentLib = self.library(for: id) else { return }
             _ = await self.changeMonitor.updateLibrary(currentLib)
-            if self.library(for: id) == nil {
+            if Task.isCancelled || self.monitoringGeneration != generation || self.library(for: id) == nil {
                 await self.changeMonitor.stopMonitoring(libraryID: id)
             }
         }
         showBanner("Updated exclusions for “\(updatedLibrary.displayName)” and rescanning.", kind: .info)
+        return true
     }
 
     public func presentAddLibraryPanel() {
@@ -1220,15 +1647,18 @@ public final class AppStore {
         middlePane = .documents
         selectedSidebar = .library(record.id)
         saveImmediately()
+        refreshMCPAccessState()
 
+        let generation = monitoringGeneration
         let monitoringReady = ensureMonitoringEventLoopStarted()
         scanningLibraryIDs.insert(record.id)
         lastMonitoringTask = Task { [weak self] in
             guard let self else { return }
             await monitoringReady.value
+            guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
             guard let currentLib = self.library(for: record.id) else { return }
             _ = await self.changeMonitor.startMonitoring(currentLib, baseline: nil)
-            if self.library(for: record.id) == nil {
+            if Task.isCancelled || self.monitoringGeneration != generation || self.library(for: record.id) == nil {
                 await self.changeMonitor.stopMonitoring(libraryID: record.id)
             }
         }
@@ -1251,39 +1681,93 @@ public final class AppStore {
             return
         }
 
+        let revocationOutcome = prepareRevokeMCPAccess(for: id)
+        if case .failed(let error) = revocationOutcome {
+            refreshMCPAccessState()
+            showBanner(
+                "Could not reconnect “\(libraries[index].displayName)” because agent access could not be turned off: \(error.localizedDescription)",
+                kind: .warning
+            )
+            return
+        }
+
         let bookmark = try? canonical.bookmarkData(
             options: [],
             includingResourceValuesForKeys: nil,
             relativeTo: nil
         )
+        let previousRootPath = libraries[index].rootPath
+        let previousBookmark = libraries[index].bookmarkData
         libraries[index].rootPath = canonical.path
         libraries[index].bookmarkData = bookmark
+        do {
+            try persistCurrentState()
+        } catch {
+            libraries[index].rootPath = previousRootPath
+            libraries[index].bookmarkData = previousBookmark
+            refreshMCPAccessState()
+            let suffix: String
+            switch revocationOutcome {
+            case .revoked(hadConfiguredGrant: true):
+                suffix = " Agent access was turned off."
+            case .revoked(hadConfiguredGrant: false), .grantStoreInvalidFailClosed, .failed:
+                suffix = ""
+            }
+            showBanner(
+                "Could not save reconnected folder for “\(libraries[index].displayName)”: \(error.localizedDescription)\(suffix)",
+                kind: .warning
+            )
+            return
+        }
+
         offlineLibraryIDs.remove(id)
         let updatedLibrary = libraries[index]
         let savedBaseline = libraryBaselines[id]
         pendingFullSearchResyncLibraryIDs.insert(id)
-        saveImmediately()
-        showBanner("Reconnected “\(updatedLibrary.displayName)”.", kind: .info)
+        mcpCatchUpRescanAttemptsByLibrary.removeValue(forKey: id)
+        refreshMCPAccessState()
+        switch revocationOutcome {
+        case .revoked(hadConfiguredGrant: true):
+            showBanner(
+                "Reconnected “\(updatedLibrary.displayName)”. Agent access was turned off.",
+                kind: .info
+            )
+        case .grantStoreInvalidFailClosed:
+            showBanner(
+                "Reconnected “\(updatedLibrary.displayName)”. Agent sharing settings are invalid and all libraries remain private until reset.",
+                kind: .warning
+            )
+        case .revoked(hadConfiguredGrant: false), .failed:
+            showBanner("Reconnected “\(updatedLibrary.displayName)”.", kind: .info)
+        }
 
+        let generation = monitoringGeneration
         let monitoringReady = ensureMonitoringEventLoopStarted()
         scanningLibraryIDs.insert(id)
         lastMonitoringTask = Task { [weak self] in
             guard let self else { return }
             await monitoringReady.value
+            guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
             guard let currentLib = self.library(for: id) else { return }
             let result = await self.changeMonitor.reconnectLibrary(
                 currentLib,
                 baseline: self.libraryBaselines[id] ?? savedBaseline
             )
-            guard self.library(for: id) != nil else {
+            guard !Task.isCancelled, self.monitoringGeneration == generation, self.library(for: id) != nil else {
                 await self.changeMonitor.stopMonitoring(libraryID: id)
                 return
             }
-            if case .success = result,
-               let current = self.currentDocumentID,
-               current.libraryID == id,
-               self.loadedDocument == nil {
-                self.openDocument(current, recordHistory: false, userInitiated: false)
+            if case .success = result {
+                self.scanningLibraryIDs.remove(id)
+                let didMutate = await self.consumePendingMCPReviewRequests(forLibraryID: id)
+                if didMutate, !Task.isCancelled, self.monitoringGeneration == generation {
+                    await self.refreshReviewInboxFromStore()
+                }
+                if let current = self.currentDocumentID,
+                   current.libraryID == id,
+                   self.loadedDocument == nil {
+                    self.openDocument(current, recordHistory: false, userInitiated: false)
+                }
             }
         }
     }
@@ -1291,7 +1775,11 @@ public final class AppStore {
     public func renameLibrary(id: UUID, to newName: String) {
         let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let index = libraries.firstIndex(where: { $0.id == id }) else { return }
+        let nameChanged = libraries[index].displayName != trimmed
         libraries[index].displayName = trimmed
+        if nameChanged {
+            invalidateRecentlyChangedItems(purgeStaleCache: false)
+        }
         saveImmediately()
         Task { [weak self] in
             await self?.refreshReviewInboxFromStore()
@@ -1314,37 +1802,97 @@ public final class AppStore {
 
     public func removeLibrary(id: UUID) {
         guard let lib = library(for: id) else { return }
-        libraries.removeAll { $0.id == id }
+
+        let revocationOutcome = prepareRevokeMCPAccess(for: id)
+        if case .failed(let error) = revocationOutcome {
+            refreshMCPAccessState()
+            showBanner(
+                "Could not remove “\(lib.displayName)” because agent access could not be turned off: \(error.localizedDescription)",
+                kind: .warning
+            )
+            return
+        }
+
+        let candidateLibraries = libraries.filter { $0.id != id }
+        var candidateBaselines = libraryBaselines
+        candidateBaselines[id] = nil
+        let candidateSidebar: SidebarSelection = (selectedSidebar.libraryID == id) ? .allLibraries : selectedSidebar
+        let candidateDocument: DocumentID? = (currentDocumentID?.libraryID == id) ? nil : currentDocumentID
+
+        do {
+            try persistStateSnapshot(
+                libraries: candidateLibraries,
+                selectedSidebar: candidateSidebar,
+                currentDocument: candidateDocument,
+                libraryBaselines: candidateBaselines
+            )
+        } catch {
+            refreshMCPAccessState()
+            let suffix: String
+            switch revocationOutcome {
+            case .revoked(hadConfiguredGrant: true):
+                suffix = " Agent access was turned off."
+            case .revoked(hadConfiguredGrant: false), .grantStoreInvalidFailClosed, .failed:
+                suffix = ""
+            }
+            showBanner(
+                "Could not remove “\(lib.displayName)” because app state could not be saved: \(error.localizedDescription)\(suffix)",
+                kind: .warning
+            )
+            return
+        }
+
+        libraries = candidateLibraries
         documentsByLibrary[id] = nil
         folderTreesByLibrary[id] = nil
         latestSnapshotsByLibrary[id] = nil
-        libraryBaselines[id] = nil
+        libraryBaselines = candidateBaselines
         offlineLibraryIDs.remove(id)
         scanningLibraryIDs.remove(id)
         pendingFullSearchResyncLibraryIDs.remove(id)
+        mcpCatchUpRescanAttemptsByLibrary.removeValue(forKey: id)
         backHistory.removeAll { $0.documentID.libraryID == id }
         forwardHistory.removeAll { $0.documentID.libraryID == id }
 
         if exclusionsEditorLibrary?.id == id {
             exclusionsEditorLibrary = nil
         }
-        if selectedSidebar.libraryID == id {
-            selectedSidebar = .allLibraries
+        if sharingEditorLibrary?.id == id {
+            sharingEditorLibrary = nil
         }
+        if pendingExclusionsEditorLibraryID == id {
+            pendingExclusionsEditorLibraryID = nil
+        }
+        selectedSidebar = candidateSidebar
         if searchScope == .library(id) {
             searchScope = .allLibraries
         }
         if reviewInboxScope == .library(id) {
             reviewInboxScope = .allLibraries
         }
+        clearRecentlyChangedCache()
+        if recentlyChangedScope == .library(id) {
+            recentlyChangedScope = .allLibraries
+        }
+        invalidateRecentlyChangedItems(purgeStaleCache: true)
+        reviewInboxRefreshToken &+= 1
+        reviewInboxEntries.removeAll { $0.documentID.libraryID == id }
+        if libraries.isEmpty {
+            reviewBaselineEstablished = false
+        }
         if currentDocumentID?.libraryID == id {
             clearActiveDocument()
+            persistTask?.cancel()
         }
-        saveImmediately()
+        refreshMCPAccessState()
 
-        lastRemoveLibraryTask = Task { [weak self] in
+        let cleanupTask = Task { [weak self] in
             guard let self else { return }
+            defer {
+                self.activeRemoveLibraryTasks.removeValue(forKey: id)
+            }
             await self.changeMonitor.stopMonitoring(libraryID: id)
+            await self.purgeMCPReviewRequests(forLibraryID: id)
             try? await self.searchCoordinator.removeLibrary(id)
             if let reviewInboxStore = self.reviewInboxStore {
                 do {
@@ -1361,8 +1909,17 @@ public final class AppStore {
             }
             self.refreshBacklinksForCurrentDocument()
         }
+        activeRemoveLibraryTasks[id] = cleanupTask
+        lastRemoveLibraryTask = cleanupTask
 
-        showBanner("Removed “\(lib.displayName)” from Neon Ink. Folder on disk was left untouched.", kind: .info)
+        if case .grantStoreInvalidFailClosed = revocationOutcome {
+            showBanner(
+                "Removed “\(lib.displayName)” from Neon Ink. Folder on disk was left untouched. Agent sharing settings still need reset.",
+                kind: .warning
+            )
+        } else {
+            showBanner("Removed “\(lib.displayName)” from Neon Ink. Folder on disk was left untouched.", kind: .info)
+        }
     }
 
     public func refreshAllLibraries() {
@@ -1373,14 +1930,17 @@ public final class AppStore {
 
     public func scanLibrary(id: UUID, openRestoredDocumentIfCurrent: Bool = false) {
         guard library(for: id) != nil else { return }
+        let generation = monitoringGeneration
         let monitoringReady = ensureMonitoringEventLoopStarted()
         scanningLibraryIDs.insert(id)
         let savedBaseline = libraryBaselines[id]
         lastMonitoringTask = Task { [weak self] in
             guard let self else { return }
             await monitoringReady.value
+            guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
             guard self.library(for: id) != nil else { return }
             let isMonitored = await self.changeMonitor.isMonitoring(libraryID: id)
+            guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
             guard let currentLib = self.library(for: id) else { return }
             let result: Result<LibraryScanOutcome, LibraryScanError>
             if isMonitored {
@@ -1391,7 +1951,7 @@ public final class AppStore {
                     baseline: self.libraryBaselines[currentLib.id] ?? savedBaseline
                 )
             }
-            guard self.library(for: id) != nil else {
+            guard !Task.isCancelled, self.monitoringGeneration == generation, self.library(for: id) != nil else {
                 await self.changeMonitor.stopMonitoring(libraryID: id)
                 return
             }
@@ -2182,6 +2742,22 @@ public final class AppStore {
     }
 
     public func selectAdjacentDocument(offset: Int) {
+        if middlePane == .recentlyChanged {
+            let items = visibleRecentlyChangedItems
+            guard !items.isEmpty else { return }
+            guard let currentDocumentID,
+                  let idx = items.firstIndex(where: { $0.documentID == currentDocumentID }) else {
+                if let first = items.first {
+                    openDocument(first.documentID, keepMiddlePane: true)
+                }
+                return
+            }
+            let nextIdx = idx + offset
+            guard items.indices.contains(nextIdx) else { return }
+            openDocument(items[nextIdx].documentID, keepMiddlePane: true)
+            return
+        }
+
         let docs = visibleDocuments
         guard !docs.isEmpty else { return }
         guard let currentDocumentID,

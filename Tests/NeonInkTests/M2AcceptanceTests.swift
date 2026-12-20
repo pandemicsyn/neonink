@@ -128,9 +128,42 @@ final class M2AcceptanceTests: XCTestCase {
             ReviewSnapshotAdapter.makeReviewLibrarySnapshot(from: betaBase.snapshot, activeExclusions: betaLib.exclusions)
         )
 
+        let baselineCounts = await reviewStore.counts(in: alphaLib.id)
+        XCTAssertEqual(baselineCounts.pending, 0)
+        let baselinePending = await reviewStore.documents(in: alphaLib.id, filter: .pending)
+        XCTAssertTrue(baselinePending.isEmpty)
+
         let rolloutRev = try XCTUnwrap(alphaBase.snapshot.documents[rolloutID]?.revision)
-        _ = try await reviewStore.markRead(documentID: rolloutID, expectedRevision: rolloutRev, sourceText: rolloutV1)
-        _ = try await reviewStore.markReviewed(documentID: rolloutID, expectedRevision: rolloutRev)
+        let readResult = try await reviewStore.markRead(
+            documentID: rolloutID,
+            expectedRevision: rolloutRev,
+            sourceText: rolloutV1
+        )
+        XCTAssertTrue(readResult.isApplied)
+        XCTAssertEqual(readResult.documentState?.isCurrentRevisionRead, true)
+        XCTAssertEqual(readResult.documentState?.isPendingInInbox, false)
+        XCTAssertEqual(readResult.documentState?.hasChangesSinceLastRead, false)
+
+        // Explicitly submit the baseline document for Inbox review before marking it reviewed.
+        let reviewRequestOutcome = try await reviewStore.applyReviewRequest(
+            documentID: rolloutID,
+            expectedRevision: rolloutRev
+        )
+        guard case .requested(let requestedState) = reviewRequestOutcome else {
+            return XCTFail("Expected explicit review request on baseline document to enter Inbox, got \(reviewRequestOutcome)")
+        }
+        XCTAssertTrue(requestedState.isPendingInInbox)
+        XCTAssertTrue(requestedState.isCurrentRevisionRead)
+        XCTAssertFalse(requestedState.isCurrentRevisionReviewed)
+        XCTAssertFalse(requestedState.isModifiedSinceSubmission)
+
+        let reviewedResult = try await reviewStore.markReviewed(
+            documentID: rolloutID,
+            expectedRevision: rolloutRev
+        )
+        XCTAssertTrue(reviewedResult.isApplied)
+        XCTAssertEqual(reviewedResult.documentState?.isCurrentRevisionReviewed, true)
+        XCTAssertEqual(reviewedResult.documentState?.isPendingInInbox, false)
 
         try persistence.save(
             AppStateSnapshot(
@@ -193,10 +226,15 @@ final class M2AcceptanceTests: XCTestCase {
         XCTAssertEqual(reloadedState.libraries.first(where: { $0.id == alphaLib.id })?.readingPositions["plans/rollout.md"], anchor)
 
         let reviewStateAfter = await reviewStore.documentState(for: rolloutID)
+        XCTAssertEqual(reviewStateAfter?.currentRevision, rolloutRev)
         XCTAssertEqual(reviewStateAfter?.isCurrentRevisionRead, true)
         XCTAssertEqual(reviewStateAfter?.isCurrentRevisionReviewed, true)
+        XCTAssertEqual(reviewStateAfter?.isPendingInInbox, false)
+        XCTAssertEqual(reviewStateAfter?.hasChangesSinceLastRead, false)
         let retainedAfter = await reviewStore.retainedLastReadSource(for: rolloutID)
+        XCTAssertEqual(retainedAfter?.revision, rolloutRev)
         XCTAssertEqual(retainedAfter?.text, rolloutV1)
+        XCTAssertEqual(retainedAfter?.matchesCurrentRevision, true)
     }
 
     // MARK: - 2. Incremental Backlinks, Changes During Rebuild, and Non-Unlinking Transactional Rebuild

@@ -162,7 +162,8 @@ final class AppStoreReaderAndReviewTests: XCTestCase {
         XCTAssertEqual(store.currentDocumentComparison?.priorText, textV1)
         XCTAssertEqual(store.currentDocumentComparison?.currentText, textV2)
 
-        // 3. Reconcile R2 snapshot -> deferred read receipt must replay once for exact R2.
+        // 3. Reconcile R2 snapshot -> deferred read receipt must replay once for exact R2,
+        //    while passive watcher-only edits stay out of Inbox.
         let snap2 = try await scanSnapshot(for: library)
         let rec12 = LibraryReconciler.reconcile(previous: snap1, current: snap2)
         XCTAssertEqual(rec12.modified, [planID])
@@ -172,25 +173,56 @@ final class AppStoreReaderAndReviewTests: XCTestCase {
         XCTAssertFalse(store.hasDeferredReadReceipt, "Deferred read receipt must clear after replay.")
         let stateR2 = await reviewStore.documentState(for: planID)
         XCTAssertEqual(stateR2?.currentRevision, expectedRev2)
-        XCTAssertEqual(stateR2?.status, .readPendingReview, "Replayed read must mark R2 readPendingReview, never reviewed.")
+        XCTAssertEqual(stateR2?.status, .baseline, "Passive external edit must not enter Inbox even after deferred read replay.")
+        XCTAssertEqual(stateR2?.isPendingInInbox, false)
+        XCTAssertTrue(store.reviewInboxEntries.isEmpty)
         XCTAssertEqual(stateR2?.isCurrentRevisionRead, true)
         XCTAssertEqual(stateR2?.isCurrentRevisionReviewed, false)
         let retainedR2 = await reviewStore.retainedLastReadSource(for: planID)
         XCTAssertEqual(retainedR2?.revision, expectedRev2)
         XCTAssertEqual(retainedR2?.text, textV2)
 
-        // 4. Next revision R3 arrives -> Compare Changes Since Last Read has R2 -> R3!
+        // 4. Next passive revision R3 arrives -> Compare Changes Since Last Read has R2 -> R3,
+        //    R3 is not auto-marked read, and passive edit stays out of Inbox.
         _ = try writeUTF8(textV3, to: "plan.md", in: libRoot)
+        let expectedRev3 = DocumentRevisionHasher.sha256Hex(data: Data(textV3.utf8))
         let snap3 = try await scanSnapshot(for: library)
         let rec23 = LibraryReconciler.reconcile(previous: snap2, current: snap3)
         await store.applySuccessfulSnapshot(snap3, reconciliation: rec23, isInitialBaseline: false)
         await flushDocumentWork(store)
 
         let stateR3 = await reviewStore.documentState(for: planID)
-        XCTAssertEqual(stateR3?.status, .unread, "External reload of R3 must not auto-mark R3 read.")
+        XCTAssertEqual(stateR3?.currentRevision, expectedRev3)
+        XCTAssertEqual(stateR3?.status, .baseline, "Passive external edit must not create an Inbox entry.")
+        XCTAssertEqual(stateR3?.isPendingInInbox, false)
+        XCTAssertEqual(stateR3?.isCurrentRevisionRead, false, "External reload of R3 must not auto-mark R3 read.")
         XCTAssertEqual(stateR3?.canDiffSinceLastRead, true)
         XCTAssertEqual(store.currentDocumentComparison?.priorText, textV2)
         XCTAssertEqual(store.currentDocumentComparison?.currentText, textV3)
+
+        // 5. Explicit review request enters Inbox as unread, and explicit Mark Read preserves read vs reviewed.
+        let requestOutcome = try await reviewStore.applyReviewRequest(
+            documentID: planID,
+            expectedRevision: expectedRev3
+        )
+        guard case .requested = requestOutcome else {
+            return XCTFail("Expected explicit fixture review request to enter Inbox.")
+        }
+        await store.refreshReviewInboxFromStore()
+
+        let stateR3Requested = await reviewStore.documentState(for: planID)
+        XCTAssertEqual(stateR3Requested?.status, .unread)
+        XCTAssertEqual(stateR3Requested?.isPendingInInbox, true)
+        XCTAssertEqual(stateR3Requested?.isCurrentRevisionRead, false)
+        XCTAssertEqual(stateR3Requested?.isCurrentRevisionReviewed, false)
+
+        store.markCurrentDocumentRead()
+        await flushDocumentWork(store)
+
+        let stateR3Read = await reviewStore.documentState(for: planID)
+        XCTAssertEqual(stateR3Read?.status, .readPendingReview, "Marking R3 read must keep it pending review, never reviewed.")
+        XCTAssertEqual(stateR3Read?.isCurrentRevisionRead, true)
+        XCTAssertEqual(stateR3Read?.isCurrentRevisionReviewed, false)
     }
 
     func testB2OpenBaselineDocumentBeforeInitialBaselineReconciliationCapturesRetainedLastReadSource() async throws {
@@ -226,6 +258,7 @@ final class AppStoreReaderAndReviewTests: XCTestCase {
         XCTAssertFalse(store.hasDeferredReadReceipt)
         let postState = await reviewStore.documentState(for: noteID)
         XCTAssertEqual(postState?.status, .baseline, "Initial baseline document must stay silent (.baseline).")
+        XCTAssertEqual(postState?.isPendingInInbox, false)
         XCTAssertEqual(postState?.isCurrentRevisionRead, true)
         let retained = await reviewStore.retainedLastReadSource(for: noteID)
         XCTAssertEqual(retained?.text, baseText, "Retained last-read source must be captured after baseline reconciliation.")
@@ -271,7 +304,9 @@ final class AppStoreReaderAndReviewTests: XCTestCase {
         await store.applySuccessfulSnapshot(snap2, reconciliation: rec12, isInitialBaseline: false)
 
         let planAfterNavAway = await reviewStore.documentState(for: planID)
-        XCTAssertEqual(planAfterNavAway?.status, .unread, "R2 must remain unread after navigating away before reconciliation.")
+        XCTAssertEqual(planAfterNavAway?.isCurrentRevisionRead, false, "R2 must remain unread after navigating away before reconciliation.")
+        XCTAssertEqual(planAfterNavAway?.isPendingInInbox, false, "Passive edit must not enter Inbox.")
+        XCTAssertEqual(planAfterNavAway?.status, .baseline)
 
         // Case B: Open plan at R3 before reconcile, disk advances to R4 -> deferred receipt cleared, R4 NOT auto-read.
         let v4 = "# Plan\n\nVersion 4.\n"
@@ -288,11 +323,14 @@ final class AppStoreReaderAndReviewTests: XCTestCase {
 
         XCTAssertFalse(store.hasDeferredReadReceipt)
         let planAfterAdvance = await reviewStore.documentState(for: planID)
-        XCTAssertEqual(planAfterAdvance?.status, .unread, "Advancing past the opened revision must never mark the newer revision read.")
+        XCTAssertEqual(planAfterAdvance?.isCurrentRevisionRead, false, "Advancing past the opened revision must never mark the newer revision read.")
+        XCTAssertEqual(planAfterAdvance?.isPendingInInbox, false, "Passive edit must not enter Inbox.")
+        XCTAssertEqual(planAfterAdvance?.status, .baseline)
         XCTAssertEqual(store.loadedDocument?.sourceText, v4)
 
         // Case C: Stale in-flight snapshot (snap4) arrives before snap5 -> deferred receipt for v5 survives once and replays on snap5!
         let v5 = "# Plan\n\nVersion 5.\n"
+        let expectedRev5 = DocumentRevisionHasher.sha256Hex(data: Data(v5.utf8))
         _ = try writeUTF8(v5, to: "plan.md", in: libRoot)
         store.openDocument(planID, userInitiated: true)
         await flushDocumentWork(store)
@@ -302,15 +340,28 @@ final class AppStoreReaderAndReviewTests: XCTestCase {
         await store.applySuccessfulSnapshot(snap4, reconciliation: .empty(libraryID: library.id), isInitialBaseline: false)
         XCTAssertTrue(store.hasDeferredReadReceipt, "First stale snapshot matching rejectedStoreRevision must not drop deferred receipt.")
 
-        // Deliver actual v5 snapshot -> replays exact v5 read!
+        // Deliver actual v5 snapshot -> replays exact v5 read while staying out of Inbox until explicitly requested!
         let snap5 = try await scanSnapshot(for: library)
         let rec45 = LibraryReconciler.reconcile(previous: snap4, current: snap5)
         await store.applySuccessfulSnapshot(snap5, reconciliation: rec45, isInitialBaseline: false)
         XCTAssertFalse(store.hasDeferredReadReceipt)
         let planAtV5 = await reviewStore.documentState(for: planID)
-        XCTAssertEqual(planAtV5?.status, .readPendingReview)
+        XCTAssertEqual(planAtV5?.currentRevision, expectedRev5)
+        XCTAssertEqual(planAtV5?.isCurrentRevisionRead, true)
+        XCTAssertEqual(planAtV5?.isCurrentRevisionReviewed, false)
+        XCTAssertEqual(planAtV5?.isPendingInInbox, false)
+        XCTAssertEqual(planAtV5?.status, .baseline)
         let retainedV5 = await reviewStore.retainedLastReadSource(for: planID)
         XCTAssertEqual(retainedV5?.text, v5)
+
+        // Explicit review request for already-read v5 enters Inbox as readPendingReview (never reviewed).
+        let outcomeV5 = try await reviewStore.applyReviewRequest(
+            documentID: planID,
+            expectedRevision: expectedRev5
+        )
+        XCTAssertEqual(outcomeV5.documentState?.status, .readPendingReview)
+        XCTAssertEqual(outcomeV5.documentState?.isCurrentRevisionRead, true)
+        XCTAssertEqual(outcomeV5.documentState?.isCurrentRevisionReviewed, false)
     }
 
     // MARK: - B3 (P1): Cold-Start & Live Rename (Markdown + HTML + Relative Assets)
@@ -409,9 +460,11 @@ final class AppStoreReaderAndReviewTests: XCTestCase {
         XCTAssertEqual(storeMD.libraries.first?.readingPositions[newMDID.relativePath], savedAnchor)
         XCTAssertEqual(storeMD.currentLiveAnchor, savedAnchor)
 
-        // Modified HTML must remain unread in ReviewInboxStore.
+        // Modified HTML must remain unread and out of Inbox under passive watcher reconciliation.
         let htmlReviewState = await reviewStoreMD.documentState(for: newHTMLID)
-        XCTAssertEqual(htmlReviewState?.status, .unread)
+        XCTAssertEqual(htmlReviewState?.isCurrentRevisionRead, false)
+        XCTAssertEqual(htmlReviewState?.isPendingInInbox, false)
+        XCTAssertEqual(htmlReviewState?.status, .baseline)
 
         // Part 2: Cold-start relaunch with renamed + modified HTML document.
         let appSupport2 = workspace.appendingPathComponent("AppSupport2", isDirectory: true)
@@ -480,9 +533,11 @@ final class AppStoreReaderAndReviewTests: XCTestCase {
         XCTAssertEqual(storeHTML.presentationMode, .isolatedHTML)
         XCTAssertFalse(storeHTML.isLoadingDocument)
 
-        // Must NOT auto-mark-read a renamed+modified HTML report!
+        // Must NOT auto-mark-read or passively enqueue a renamed+modified HTML report!
         let htmlState2 = await reviewStoreHTML.documentState(for: htmlNewID2)
-        XCTAssertEqual(htmlState2?.status, .unread)
+        XCTAssertEqual(htmlState2?.isCurrentRevisionRead, false)
+        XCTAssertEqual(htmlState2?.isPendingInInbox, false)
+        XCTAssertEqual(htmlState2?.status, .baseline)
     }
 
     func testB3LiveRenameUpdatesLoadedDocumentRelativeAssetsAndHTMLPreviewWithoutAutoRead() async throws {
@@ -589,7 +644,9 @@ final class AppStoreReaderAndReviewTests: XCTestCase {
             newHTMLURL.resolvingSymlinksInPath().path
         )
         let htmlState = await reviewStore.documentState(for: newHTMLID)
-        XCTAssertEqual(htmlState?.status, .unread, "Live rename+edit of HTML report must not auto-mark the new revision read.")
+        XCTAssertEqual(htmlState?.isCurrentRevisionRead, false, "Live rename+edit of HTML report must not auto-mark the new revision read.")
+        XCTAssertEqual(htmlState?.isPendingInInbox, false, "Passive live rename+edit must not enter Inbox.")
+        XCTAssertEqual(htmlState?.status, .baseline)
     }
 
     func testB3CrossFormatIdentityRenameRejectedConsistentlyInReconcilerAndReviewStore() async throws {
@@ -657,14 +714,28 @@ final class AppStoreReaderAndReviewTests: XCTestCase {
         await store.applySuccessfulSnapshot(snapA, reconciliation: nil, isInitialBaseline: true)
         await store.applySuccessfulSnapshot(snapB1, reconciliation: nil, isInitialBaseline: true)
 
-        // Update b.md to v2 so it becomes .unread in ReviewInboxStore.
-        _ = try writeUTF8("# Doc B\n\nBeta v2 unread.\n", to: "b.md", in: rootB)
+        // Update b.md to v2 passively (stays out of Inbox), then submit an explicit fixture review request.
+        let textB2 = "# Doc B\n\nBeta v2 unread.\n"
+        _ = try writeUTF8(textB2, to: "b.md", in: rootB)
+        let revB2 = DocumentRevisionHasher.sha256Hex(data: Data(textB2.utf8))
         let snapB2 = try await scanSnapshot(for: libB)
         let recB = LibraryReconciler.reconcile(previous: snapB1, current: snapB2)
         await store.applySuccessfulSnapshot(snapB2, reconciliation: recB, isInitialBaseline: false)
 
+        let passiveStateB2 = await reviewStore.documentState(for: docBID)
+        XCTAssertEqual(passiveStateB2?.status, .baseline, "Passive watcher update must not enter Inbox.")
+        XCTAssertEqual(passiveStateB2?.isPendingInInbox, false)
+        XCTAssertEqual(passiveStateB2?.isCurrentRevisionRead, false)
+
+        let requestB2 = try await reviewStore.applyReviewRequest(documentID: docBID, expectedRevision: revB2)
+        guard case .requested = requestB2 else {
+            return XCTFail("Expected explicit review request for b.md v2 to enter Inbox.")
+        }
+        await store.refreshReviewInboxFromStore()
+
         let stateBeforeSwitch = await reviewStore.documentState(for: docBID)
         XCTAssertEqual(stateBeforeSwitch?.status, .unread)
+        XCTAssertEqual(stateBeforeSwitch?.isPendingInInbox, true)
 
         // Switch sidebar from LibA to LibB -> automatically restores b.md, MUST NOT auto-mark-read!
         store.selectSidebar(.library(libB.id))
@@ -904,12 +975,22 @@ final class AppStoreReaderAndReviewTests: XCTestCase {
         let snap1 = try await scanSnapshot(for: library)
         await store.applySuccessfulSnapshot(snap1, reconciliation: nil, isInitialBaseline: true)
 
-        // Update report.html to V2 and reconcile so it's .unread in inbox.
+        // Update report.html to V2 passively (stays out of Inbox), then explicitly request review so it is .unread in Inbox.
         _ = try writeUTF8(htmlV2, to: "report.html", in: libRoot)
         let rev2 = DocumentRevisionHasher.sha256Hex(data: Data(htmlV2.utf8))
         let snap2 = try await scanSnapshot(for: library)
         let rec12 = LibraryReconciler.reconcile(previous: snap1, current: snap2)
         await store.applySuccessfulSnapshot(snap2, reconciliation: rec12, isInitialBaseline: false)
+
+        let passiveV2 = await reviewStore.documentState(for: reportID)
+        XCTAssertEqual(passiveV2?.status, .baseline, "Passive HTML update must not enter Inbox.")
+        XCTAssertEqual(passiveV2?.isPendingInInbox, false)
+
+        let requestV2 = try await reviewStore.applyReviewRequest(documentID: reportID, expectedRevision: rev2)
+        guard case .requested = requestV2 else {
+            return XCTFail("Expected explicit fixture review request for report.html V2 to enter Inbox.")
+        }
+        await store.refreshReviewInboxFromStore()
 
         // Open report.html -> must NOT mark read until exact didFinish!
         store.openDocument(reportID, userInitiated: true)
@@ -961,7 +1042,11 @@ final class AppStoreReaderAndReviewTests: XCTestCase {
 
         XCTAssertFalse(store.hasDeferredReadReceipt)
         let stateV3 = await reviewStore.documentState(for: reportID)
+        XCTAssertEqual(stateV3?.currentRevision, rev3)
         XCTAssertEqual(stateV3?.status, .readPendingReview)
+        XCTAssertEqual(stateV3?.isPendingInInbox, true)
+        XCTAssertEqual(stateV3?.isCurrentRevisionRead, true)
+        XCTAssertEqual(stateV3?.isCurrentRevisionReviewed, false)
         let retainedV3 = await reviewStore.retainedLastReadSource(for: reportID)
         XCTAssertEqual(retainedV3?.text, htmlV3)
 
@@ -1022,5 +1107,222 @@ final class AppStoreReaderAndReviewTests: XCTestCase {
         controller.webView(webView, didFailProvisionalNavigation: nil, withError: URLError(.cancelled))
         controller.webView(webView, didFinish: nil)
         XCTAssertEqual(receipts.count, 1, "didFinish after navigation failure must never fire onDocumentNavigationDidFinish.")
+    }
+
+    // MARK: - Offline Library & Stale Persisted Inbox State
+
+    func testOfflineRegisteredLibraryExcludedFromInboxRowsAndCountsDespiteStalePersistedState() async throws {
+        let workspace = try makeTempDirectory(prefix: "OfflineInboxStaleState")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let rootOnline = workspace.appendingPathComponent("OnlineLib", isDirectory: true)
+        let rootOffline = workspace.appendingPathComponent("OfflineLib", isDirectory: true)
+        let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
+        try FileManager.default.createDirectory(at: rootOnline, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: rootOffline, withIntermediateDirectories: true)
+
+        let onlineText = "# Online Plan\n\nReady for review.\n"
+        let offlineText = "# Offline Plan\n\nPersisted while library was mounted.\n"
+        _ = try writeUTF8(onlineText, to: "online.md", in: rootOnline)
+        _ = try writeUTF8(offlineText, to: "offline.md", in: rootOffline)
+
+        let libOnline = LibraryRecord(displayName: "Online", rootPath: rootOnline.path)
+        let libOffline = LibraryRecord(displayName: "Offline", rootPath: rootOffline.path)
+        let onlineDocID = DocumentID(libraryID: libOnline.id, relativePath: "online.md")
+        let offlineDocID = DocumentID(libraryID: libOffline.id, relativePath: "offline.md")
+
+        let (store, _, reviewStore) = try makeStore(
+            appSupportDir: appSupport,
+            libraries: [libOnline, libOffline]
+        )
+        defer { store.shutdownMonitoring() }
+
+        let snapOnline = try await scanSnapshot(for: libOnline)
+        let snapOffline = try await scanSnapshot(for: libOffline)
+        await store.applySuccessfulSnapshot(snapOnline, reconciliation: nil, isInitialBaseline: true)
+        await store.applySuccessfulSnapshot(snapOffline, reconciliation: nil, isInitialBaseline: true)
+
+        let onlineRev = DocumentRevisionHasher.sha256Hex(data: Data(onlineText.utf8))
+        let offlineRev = DocumentRevisionHasher.sha256Hex(data: Data(offlineText.utf8))
+        _ = try await reviewStore.applyReviewRequest(documentID: onlineDocID, expectedRevision: onlineRev)
+        _ = try await reviewStore.applyReviewRequest(documentID: offlineDocID, expectedRevision: offlineRev)
+        await store.refreshReviewInboxFromStore()
+
+        XCTAssertEqual(Set(store.reviewInboxEntries.map(\.documentID)), [onlineDocID, offlineDocID])
+        XCTAssertEqual(store.reviewInboxCounts.needsReview, 2)
+        XCTAssertTrue(store.reviewBaselineEstablished)
+
+        // Simulate stale persisted state (reviewStore still has offlineDocID as .present & baselined)
+        // while AppStore knows libOffline is offline.
+        store.offlineLibraryIDs.insert(libOffline.id)
+        await store.refreshReviewInboxFromStore()
+
+        let stillPersistedPresent = await reviewStore.documents(in: libOffline.id, filter: .allPresent)
+        XCTAssertEqual(stillPersistedPresent.map(\.id), [offlineDocID], "Precondition: persisted store still holds stale .present row.")
+        XCTAssertEqual(store.reviewInboxEntries.map(\.documentID), [onlineDocID])
+        XCTAssertEqual(store.reviewInboxCounts.needsReview, 1)
+        XCTAssertEqual(store.reviewInboxCounts.total, 1)
+        XCTAssertTrue(store.reviewBaselineEstablished, "Remaining connected baselined library still satisfies baseline.")
+
+        // When all registered libraries are offline, Inbox exposes zero rows/counts and baselineEstablished is false.
+        store.offlineLibraryIDs.insert(libOnline.id)
+        await store.refreshReviewInboxFromStore()
+
+        XCTAssertTrue(store.reviewInboxEntries.isEmpty)
+        XCTAssertEqual(store.reviewInboxCounts.needsReview, 0)
+        XCTAssertEqual(store.reviewInboxCounts.total, 0)
+        XCTAssertFalse(store.reviewBaselineEstablished)
+
+        // Reconnecting libOffline restores its preserved persisted submission cleanly.
+        await store.applySuccessfulSnapshot(snapOffline, reconciliation: nil, isInitialBaseline: false)
+
+        XCTAssertFalse(store.offlineLibraryIDs.contains(libOffline.id))
+        XCTAssertEqual(store.reviewInboxEntries.map(\.documentID), [offlineDocID])
+        XCTAssertEqual(store.reviewInboxCounts.needsReview, 1)
+        XCTAssertTrue(store.reviewBaselineEstablished)
+    }
+
+    func testDisconnectedEventExcludesOfflineLibraryFromInboxEvenWhenMarkDisconnectedPersistenceFails() async throws {
+        let workspace = try makeTempDirectory(prefix: "OfflineDisconnectPersistFail")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let rootOnline = workspace.appendingPathComponent("OnlineLib", isDirectory: true)
+        let rootOffline = workspace.appendingPathComponent("OfflineLib", isDirectory: true)
+        let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
+        try FileManager.default.createDirectory(at: rootOnline, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: rootOffline, withIntermediateDirectories: true)
+
+        let onlineText = "# Online Plan\n\nConnected submission.\n"
+        let offlineText = "# Disconnected Plan\n\nShould not leak if markLibraryDisconnected fails.\n"
+        _ = try writeUTF8(onlineText, to: "online.md", in: rootOnline)
+        _ = try writeUTF8(offlineText, to: "offline.md", in: rootOffline)
+
+        let libOnline = LibraryRecord(displayName: "Online", rootPath: rootOnline.path)
+        let libOffline = LibraryRecord(displayName: "Offline", rootPath: rootOffline.path)
+        let onlineDocID = DocumentID(libraryID: libOnline.id, relativePath: "online.md")
+        let offlineDocID = DocumentID(libraryID: libOffline.id, relativePath: "offline.md")
+
+        let (store, persistence, reviewStore) = try makeStore(
+            appSupportDir: appSupport,
+            libraries: [libOnline, libOffline]
+        )
+        defer { store.shutdownMonitoring() }
+
+        let snapOnline = try await scanSnapshot(for: libOnline)
+        let snapOffline = try await scanSnapshot(for: libOffline)
+        await store.applySuccessfulSnapshot(snapOnline, reconciliation: nil, isInitialBaseline: true)
+        await store.applySuccessfulSnapshot(snapOffline, reconciliation: nil, isInitialBaseline: true)
+
+        let onlineRev = DocumentRevisionHasher.sha256Hex(data: Data(onlineText.utf8))
+        let offlineRev = DocumentRevisionHasher.sha256Hex(data: Data(offlineText.utf8))
+        _ = try await reviewStore.applyReviewRequest(documentID: onlineDocID, expectedRevision: onlineRev)
+        _ = try await reviewStore.applyReviewRequest(documentID: offlineDocID, expectedRevision: offlineRev)
+        await store.refreshReviewInboxFromStore()
+        XCTAssertEqual(store.reviewInboxCounts.needsReview, 2)
+
+        // Start monitoring while reviewDir is writable so both libraries are actively monitored
+        // before we lock persistence for the disconnect test.
+        store.refreshReviewInbox()
+        await store.refreshReviewInboxTask?.value
+        XCTAssertEqual(store.reviewInboxCounts.needsReview, 2)
+        XCTAssertNil(store.reviewStoreErrorMessage)
+
+        // Lock the durable review directory so ReviewInboxStore.markLibraryDisconnected cannot persist,
+        // then remove rootOffline and rescan libOffline so monitoring emits .unavailable.
+        let reviewDir = persistence.reviewStorageDirectoryURL
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: reviewDir.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: reviewDir.path)
+        }
+        try FileManager.default.removeItem(at: rootOffline)
+
+        _ = await store.changeMonitor.rescan(libraryID: libOffline.id, forceFullHash: true)
+
+        let deadline = Date().addingTimeInterval(2.0)
+        while Date() < deadline {
+            if store.offlineLibraryIDs.contains(libOffline.id),
+               store.reviewStoreErrorMessage?.contains("Could not persist offline state") == true,
+               store.reviewInboxEntries.map(\.documentID) == [onlineDocID] {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        XCTAssertTrue(store.offlineLibraryIDs.contains(libOffline.id))
+        XCTAssertTrue(
+            store.reviewStoreErrorMessage?.contains("Could not persist offline state") == true,
+            "Expected markLibraryDisconnected failure message, got \(String(describing: store.reviewStoreErrorMessage))"
+        )
+        let stalePersistedPresent = await reviewStore.documents(in: libOffline.id, filter: .allPresent)
+        XCTAssertEqual(
+            stalePersistedPresent.map(\.id),
+            [offlineDocID],
+            "Persisted review store should retain stale .present row after markLibraryDisconnected throws."
+        )
+        XCTAssertEqual(store.reviewInboxEntries.map(\.documentID), [onlineDocID])
+        XCTAssertEqual(store.reviewInboxCounts.needsReview, 1)
+        XCTAssertEqual(store.reviewInboxCounts.total, 1)
+
+        // Even a subsequent manual refresh keeps the offline library excluded despite stale persisted state.
+        await store.refreshReviewInboxFromStore()
+        XCTAssertEqual(store.reviewInboxEntries.map(\.documentID), [onlineDocID])
+        XCTAssertEqual(store.reviewInboxCounts.needsReview, 1)
+    }
+
+    func testReviewInboxOfflineScopeLabelsAndStatesDistinguishOfflineFromClearInbox() {
+        let onlineID = UUID()
+        let offlineID = UUID()
+        let onlineLib = SearchLibraryOption(id: onlineID, displayName: "Notes", isOffline: false)
+        let offlineLib = SearchLibraryOption(id: offlineID, displayName: "Archive", isOffline: true)
+
+        XCTAssertEqual(ReviewInboxView.scopeOptionLabel(for: onlineLib), "Notes")
+        XCTAssertEqual(ReviewInboxView.scopeOptionLabel(for: offlineLib), "Archive (Offline)")
+
+        // Normal online availability produces no offline state or notice.
+        XCTAssertNil(ReviewInboxView.offlineState(libraries: [onlineLib], scope: .allLibraries))
+        XCTAssertNil(ReviewInboxView.offlineNoticeMessage(libraries: [onlineLib], scope: .allLibraries))
+
+        // Scoped to an offline library shows scoped offline state (not "Inbox is clear") and no duplicate banner.
+        XCTAssertEqual(
+            ReviewInboxView.offlineState(libraries: [onlineLib, offlineLib], scope: .library(offlineID)),
+            .scopedLibraryOffline(libraryID: offlineID, libraryName: "Archive", hasOtherConnectedLibraries: true)
+        )
+        XCTAssertNil(
+            ReviewInboxView.offlineNoticeMessage(libraries: [onlineLib, offlineLib], scope: .library(offlineID))
+        )
+
+        // Scoped to the online library stays normal with no offline banner.
+        XCTAssertNil(
+            ReviewInboxView.offlineState(libraries: [onlineLib, offlineLib], scope: .library(onlineID))
+        )
+        XCTAssertNil(
+            ReviewInboxView.offlineNoticeMessage(libraries: [onlineLib, offlineLib], scope: .library(onlineID))
+        )
+
+        // All Libraries with mixed online + offline surfaces an offline notice banner instead of claiming everything is clear.
+        XCTAssertNil(
+            ReviewInboxView.offlineState(libraries: [onlineLib, offlineLib], scope: .allLibraries)
+        )
+        XCTAssertEqual(
+            ReviewInboxView.offlineNoticeMessage(libraries: [onlineLib, offlineLib], scope: .allLibraries),
+            "“Archive” is offline. Its submissions are hidden until it is reconnected."
+        )
+
+        // Single offline library or all libraries offline produces allLibrariesOffline state without duplicate banner.
+        XCTAssertEqual(
+            ReviewInboxView.offlineState(libraries: [offlineLib], scope: .allLibraries),
+            .allLibrariesOffline(singleLibraryID: offlineID, singleLibraryName: "Archive")
+        )
+        XCTAssertNil(ReviewInboxView.offlineNoticeMessage(libraries: [offlineLib], scope: .allLibraries))
+
+        let secondOffline = SearchLibraryOption(id: UUID(), displayName: "Specs", isOffline: true)
+        XCTAssertEqual(
+            ReviewInboxView.offlineState(libraries: [offlineLib, secondOffline], scope: .allLibraries),
+            .allLibrariesOffline(singleLibraryID: nil, singleLibraryName: nil)
+        )
+        XCTAssertEqual(
+            ReviewInboxView.offlineNoticeMessage(libraries: [onlineLib, offlineLib, secondOffline], scope: .allLibraries),
+            "2 libraries are offline. Their submissions are hidden until they are reconnected."
+        )
     }
 }

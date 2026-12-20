@@ -36,6 +36,8 @@ struct SidebarView: View {
 
                     reviewInboxRow(colors: colors)
 
+                    recentlyChangedRow(colors: colors)
+
                     sectionHeader("LIBRARIES", colors: colors)
                         .padding(.top, 12)
                         .padding(.bottom, 2)
@@ -155,7 +157,7 @@ struct SidebarView: View {
     private func footer(colors: ThemePaletteColors) -> some View {
         HStack(spacing: 8) {
             Button {
-                store.isSettingsPresented = true
+                store.requestsAppearanceSettings = true
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "paintpalette")
@@ -290,7 +292,7 @@ struct SidebarView: View {
                     .frame(width: 16)
                     .accessibilityHidden(true)
 
-                Text("Review Inbox")
+                Text("Inbox")
                     .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
                     .foregroundStyle(colors.text.swiftUIColor)
                     .lineLimit(1)
@@ -303,9 +305,40 @@ struct SidebarView: View {
             .padding(.vertical, 6)
         }
         .accessibilityLabel(
-            "Review Inbox, \(pendingCount) pending review, \(counts.unreadNeedsReview) unread, \(counts.readNeedsReview) read pending"
+            "Inbox, \(pendingCount) pending review, \(counts.unreadNeedsReview) unread, \(counts.readNeedsReview) read pending"
         )
-        .accessibilityHint("Open the review inbox for new and changed documents")
+        .accessibilityHint("Open Inbox for agent submissions awaiting review")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    private func recentlyChangedRow(colors: ThemePaletteColors) -> some View {
+        let isSelected = store.isRecentlyChangedSelected
+
+        return SidebarSelectableRow(
+            isSelected: isSelected,
+            colors: colors,
+            action: { store.selectRecentlyChanged() }
+        ) {
+            HStack(spacing: 7) {
+                Image(systemName: "clock")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(isSelected ? colors.accent.swiftUIColor : colors.mutedText.swiftUIColor)
+                    .frame(width: 16)
+                    .accessibilityHidden(true)
+
+                Text("Recently Changed")
+                    .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(colors.text.swiftUIColor)
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+        }
+        .accessibilityLabel("Recently Changed")
+        .accessibilityHint("Browse Markdown and HTML documents sorted by modification date")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private func sectionHeader(_ title: String, colors: ThemePaletteColors) -> some View {
@@ -345,6 +378,17 @@ struct SidebarView: View {
         let hasFolders = !folders.isEmpty
         let isExpanded = expandedLibraryIDs.contains(library.id)
         let docCount = store.documentsByLibrary[library.id]?.count ?? 0
+        let grantStatus = store.mcpGrantStatus(for: library.id)
+        let sharingAccessibilitySuffix: String = {
+            switch grantStatus {
+            case .off:
+                return ""
+            case .active(let level):
+                return ", shared with agents (\(level.displayName))"
+            case .inactiveRootUnavailable, .invalidatedRootMismatch:
+                return ", agent access paused"
+            }
+        }()
 
         VStack(alignment: .leading, spacing: 2) {
             SidebarSelectableRow(
@@ -392,6 +436,10 @@ struct SidebarView: View {
                             .truncationMode(.tail)
 
                         Spacer(minLength: 4)
+
+                        if grantStatus != .off && !isOffline {
+                            sharingIndicatorBadge(for: library, status: grantStatus, colors: colors)
+                        }
 
                         if isOffline {
                             Text("Offline")
@@ -446,9 +494,10 @@ struct SidebarView: View {
                 .padding(.vertical, 6)
             }
             .accessibilityLabel(
-                isOffline
+                (isOffline
                     ? "\(library.displayName), Offline library"
-                    : "\(library.displayName), \(docCount) documents"
+                    : "\(library.displayName), \(docCount) documents")
+                    + sharingAccessibilitySuffix
             )
             .accessibilityHint("Select to browse documents in \(library.displayName)")
             .contextMenu {
@@ -479,6 +528,39 @@ struct SidebarView: View {
                     store.openExclusionsEditor(for: library.id)
                 } label: {
                     Label("Exclusions…", systemImage: "folder.badge.minus")
+                }
+
+                Menu {
+                    ForEach(MCPAccessLevel.allCases, id: \.self) { level in
+                        Button {
+                            store.setMCPAccessLevel(level, for: library.id)
+                        } label: {
+                            if grantStatus.effectiveLevel == level && !grantStatus.isBlocked && store.mcpAccessStoreErrorMessage == nil {
+                                Label(level.displayName, systemImage: "checkmark")
+                            } else {
+                                Text(level.displayName)
+                            }
+                        }
+                        .disabled(store.mcpAccessStoreErrorMessage != nil || (isOffline && level != .off))
+                    }
+
+                    Divider()
+
+                    if store.canResetMCPAccessGrants {
+                        Button {
+                            _ = store.resetAllMCPAccessGrants()
+                        } label: {
+                            Label("Reset Sharing Settings", systemImage: "arrow.counterclockwise")
+                        }
+                    }
+
+                    Button {
+                        store.openSharingSettings(for: library.id)
+                    } label: {
+                        Label("Agent Access Settings…", systemImage: "slider.horizontal.3")
+                    }
+                } label: {
+                    Label("Agent Access", systemImage: "lock.shield")
                 }
 
                 Button {
@@ -528,6 +610,74 @@ struct SidebarView: View {
         } else {
             expandedLibraryIDs.insert(id)
         }
+    }
+
+    private func sharingIndicatorBadge(
+        for library: LibraryRecord,
+        status: MCPGrantStatus,
+        colors: ThemePaletteColors
+    ) -> some View {
+        let iconName: String
+        let badgeText: String
+        let helpText: String
+        let isWarning: Bool
+        let isReadWrite: Bool
+
+        switch status {
+        case .active(.readOnly):
+            iconName = "eye"
+            badgeText = "RO"
+            helpText = "Shared with agents (Read Only) — click to configure"
+            isWarning = false
+            isReadWrite = false
+        case .active(.readWrite):
+            iconName = "pencil"
+            badgeText = "RW"
+            helpText = "Shared with agents (Read & Write) — click to configure"
+            isWarning = false
+            isReadWrite = true
+        case .inactiveRootUnavailable, .invalidatedRootMismatch:
+            iconName = "exclamationmark.shield"
+            badgeText = "Paused"
+            helpText = "Agent access paused because the folder changed or is unavailable — click to configure"
+            isWarning = true
+            isReadWrite = false
+        case .off, .active(.off):
+            iconName = "lock"
+            badgeText = "Off"
+            helpText = "Agent access is off"
+            isWarning = false
+            isReadWrite = false
+        }
+
+        let foreground: Color = isWarning
+            ? .orange
+            : (isReadWrite ? colors.accent.swiftUIColor : colors.mutedText.swiftUIColor)
+        let background: Color = isWarning
+            ? Color.orange.opacity(0.14)
+            : (isReadWrite ? colors.accent.swiftUIColor.opacity(0.14) : colors.windowBackground.swiftUIColor.opacity(0.7))
+        let stroke: Color = isWarning
+            ? Color.orange.opacity(0.45)
+            : (isReadWrite ? colors.accent.swiftUIColor.opacity(0.35) : colors.border.swiftUIColor)
+
+        return Button {
+            store.openSharingSettings(for: library.id)
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: iconName)
+                    .font(.system(size: 8.5, weight: .semibold))
+                Text(badgeText)
+                    .font(.system(size: 9, weight: .semibold, design: .rounded))
+            }
+            .foregroundStyle(foreground)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1.5)
+            .background(Capsule().fill(background))
+            .overlay(Capsule().stroke(stroke, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .help(helpText)
+        .accessibilityLabel("Configure agent access for \(library.displayName)")
     }
 
     private func countBadge(_ count: Int, isSelected: Bool, colors: ThemePaletteColors) -> some View {

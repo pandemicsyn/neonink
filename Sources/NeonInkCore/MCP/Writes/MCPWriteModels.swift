@@ -1,0 +1,226 @@
+import Foundation
+
+/// Describes which write contract operation was requested or performed.
+public enum MCPWriteOperation: String, Codable, Equatable, Hashable, Sendable {
+    case create
+    case replaceSection = "replace_section"
+    case replaceDocument = "replace_document"
+}
+
+/// Configurable safety bounds for `MCPWriteService`.
+public struct MCPWriteLimits: Equatable, Hashable, Sendable {
+    /// Maximum UTF-8 byte length of incoming `content`.
+    public var maxInputBytes: Int
+    /// Maximum UTF-8 byte length of an existing or resulting document.
+    public var maxFileBytes: Int
+    /// Maximum UTF-8 byte length of the returned unified diff preview.
+    public var maxDiffBytes: Int
+    /// Maximum time in seconds to wait for a cooperating writer lock.
+    public var lockTimeoutSeconds: TimeInterval
+
+    public init(
+        maxInputBytes: Int = 2 * 1024 * 1024,
+        maxFileBytes: Int = 4 * 1024 * 1024,
+        maxDiffBytes: Int = 256 * 1024,
+        lockTimeoutSeconds: TimeInterval = 10.0
+    ) {
+        self.maxInputBytes = max(1, maxInputBytes)
+        self.maxFileBytes = max(self.maxInputBytes, maxFileBytes)
+        self.maxDiffBytes = max(256, maxDiffBytes)
+        self.lockTimeoutSeconds = max(0.05, lockTimeoutSeconds)
+    }
+
+    public static let `default` = MCPWriteLimits()
+}
+
+/// Bounded unified diff and summary statistics returned for both previews and committed writes.
+public struct MCPWriteDiff: Codable, Equatable, Hashable, Sendable {
+    public let unifiedDiff: String
+    public let truncated: Bool
+    public let addedLines: Int
+    public let removedLines: Int
+    public let totalHunks: Int
+    public let hasChanges: Bool
+    public let priorBytes: Int
+    public let newBytes: Int
+
+    public init(
+        unifiedDiff: String,
+        truncated: Bool,
+        addedLines: Int,
+        removedLines: Int,
+        totalHunks: Int,
+        hasChanges: Bool,
+        priorBytes: Int,
+        newBytes: Int
+    ) {
+        self.unifiedDiff = unifiedDiff
+        self.truncated = truncated
+        self.addedLines = addedLines
+        self.removedLines = removedLines
+        self.totalHunks = totalHunks
+        self.hasChanges = hasChanges
+        self.priorBytes = priorBytes
+        self.newBytes = newBytes
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case unifiedDiff = "unified_diff"
+        case truncated
+        case addedLines = "added_lines"
+        case removedLines = "removed_lines"
+        case totalHunks = "total_hunks"
+        case hasChanges = "has_changes"
+        case priorBytes = "prior_bytes"
+        case newBytes = "new_bytes"
+    }
+}
+
+/// Result returned by `MCPWriteService.apply(...)`.
+/// Contains only library UUID and relative path — never host filesystem paths or private root metadata.
+public struct MCPWriteResult: Codable, Equatable, Hashable, Sendable {
+    public let libraryID: UUID
+    public let path: String
+    public let format: DocumentFormat
+    public let operation: MCPWriteOperation
+    public let preview: Bool
+    public let applied: Bool
+    public let previousRevision: String?
+    public let revision: String
+    public let byteCount: Int
+    public let diff: MCPWriteDiff
+
+    public init(
+        libraryID: UUID,
+        path: String,
+        format: DocumentFormat,
+        operation: MCPWriteOperation,
+        preview: Bool,
+        applied: Bool,
+        previousRevision: String?,
+        revision: String,
+        byteCount: Int,
+        diff: MCPWriteDiff
+    ) {
+        self.libraryID = libraryID
+        self.path = path
+        self.format = format
+        self.operation = operation
+        self.preview = preview
+        self.applied = applied
+        self.previousRevision = previousRevision
+        self.revision = revision
+        self.byteCount = byteCount
+        self.diff = diff
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case libraryID = "library_id"
+        case path
+        case format
+        case operation
+        case preview
+        case applied
+        case previousRevision = "previous_revision"
+        case revision
+        case byteCount = "byte_count"
+        case diff
+    }
+}
+
+/// Categorizes why a write conflict occurred.
+public enum MCPWriteConflictReason: String, Codable, Equatable, Hashable, Sendable {
+    case revisionMismatch = "revision_mismatch"
+    case alreadyExists = "already_exists"
+    case changedBeforeCommit = "changed_before_commit"
+}
+
+/// Typed conflict payload carrying the fresh lowercase SHA-256 revision of the current bytes on disk.
+public struct MCPWriteConflict: Codable, Equatable, Hashable, Sendable {
+    public let libraryID: UUID
+    public let path: String
+    public let reason: MCPWriteConflictReason
+    public let expectedRevision: String?
+    public let currentRevision: String
+
+    public init(
+        libraryID: UUID,
+        path: String,
+        reason: MCPWriteConflictReason,
+        expectedRevision: String?,
+        currentRevision: String
+    ) {
+        self.libraryID = libraryID
+        self.path = path
+        self.reason = reason
+        self.expectedRevision = expectedRevision
+        self.currentRevision = currentRevision
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case libraryID = "library_id"
+        case path
+        case reason
+        case expectedRevision = "expected_revision"
+        case currentRevision = "current_revision"
+    }
+}
+
+/// Typed errors produced by `MCPWriteService`.
+/// Every case and `errorDescription` strictly avoids leaking host filesystem paths or private root metadata.
+public enum MCPWriteError: Error, LocalizedError, Equatable, Sendable {
+    case conflict(MCPWriteConflict)
+    case invalidPath(reason: String)
+    case excludedPath(path: String)
+    case symlinkNotAllowed(path: String)
+    case unsupportedFileType(path: String)
+    case invalidOperation(reason: String)
+    case fileNotFound(path: String)
+    case invalidFileType(path: String)
+    case inputTooLarge(actualBytes: Int, limitBytes: Int)
+    case invalidSectionRange(sectionID: String)
+    case libraryUnavailable(libraryID: UUID)
+    case rootIdentityChanged(libraryID: UUID)
+    case lockTimeout(path: String)
+    case ioFailure(operation: String, errno: Int32)
+
+    public var errorDescription: String? {
+        switch self {
+        case .conflict(let conflict):
+            switch conflict.reason {
+            case .alreadyExists:
+                return "Document already exists at \(conflict.path) (current revision: \(conflict.currentRevision))."
+            case .revisionMismatch:
+                return "Revision conflict for \(conflict.path); reread current revision \(conflict.currentRevision) before retrying."
+            case .changedBeforeCommit:
+                return "Document \(conflict.path) changed before commit; reread current revision \(conflict.currentRevision) before retrying."
+            }
+        case .invalidPath(let reason):
+            return "Invalid relative document path: \(reason)"
+        case .excludedPath(let path):
+            return "Document path is hidden or excluded by library policy: \(path)"
+        case .symlinkNotAllowed(let path):
+            return "Symbolic links are not allowed along document path: \(path)"
+        case .unsupportedFileType(let path):
+            return "Only Markdown and HTML files are supported: \(path)"
+        case .invalidOperation(let reason):
+            return "Invalid write operation: \(reason)"
+        case .fileNotFound(let path):
+            return "Document does not exist: \(path)"
+        case .invalidFileType(let path):
+            return "Target or ancestor is not a valid file or directory: \(path)"
+        case .inputTooLarge(let actualBytes, let limitBytes):
+            return "Document payload exceeds write size limit (\(actualBytes) > \(limitBytes) bytes)."
+        case .invalidSectionRange(let sectionID):
+            return "Resolved section range is out of bounds or invalid for section \(sectionID)."
+        case .libraryUnavailable(let libraryID):
+            return "Library \(libraryID.uuidString) is currently unavailable."
+        case .rootIdentityChanged(let libraryID):
+            return "Library \(libraryID.uuidString) root identity changed before commit."
+        case .lockTimeout(let path):
+            return "Timed out waiting for concurrent write lock on \(path)."
+        case .ioFailure(let operation, let code):
+            return "Filesystem error during \(operation) (errno \(code))."
+        }
+    }
+}

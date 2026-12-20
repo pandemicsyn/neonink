@@ -18,21 +18,27 @@ The same reader should feel right on a quiet Sunday with ten years of personal n
 
 Add a notes folder and a project repository. Find the right README by its path, follow a relative link and jump to a heading. Switch libraries, then return to the paragraph you were reading. Keep editing in your preferred tools. Removing a library leaves the folder untouched.
 
-This is the starting experience in the current reader. A first scan should never turn years of existing notes into a backlog of review requests.
+This is the starting experience in the current reader. A first scan should never turn years of existing notes into a backlog of review requests, and personal edits stay out of your **Inbox**.
 
 ### Review a document an agent wrote
 
 This is the **planned v1 workflow**. It should work with whichever agent you choose through the Model Context Protocol (MCP).
 
 1. You grant an agent access to one project library.
-2. It writes a Markdown migration plan and an HTML benchmark report to that folder, then requests review.
-3. Your inbox shows the two files. You open the plan and read the supporting report.
+2. It writes a Markdown migration plan and an HTML benchmark report through Neon Ink, or writes them directly to that folder and requests review.
+3. Your **Inbox** shows the two agent submissions. You open the plan and read the supporting report.
 4. You select the rollout paragraph and ask, “How do we roll back if the migration fails?” You share that comment and keep a separate highlight private.
 5. The agent reads the shared feedback and revises the plan. If you edited it in the meantime, the agent must reread the current revision before writing.
 6. You compare the revision with the one you commented on, check the rollback steps and resolve the thread.
-7. You approve that revision. Another change puts the document back in review.
+7. You approve that revision. Any later edit clears that approval, and a new agent submission returns the document to your **Inbox**.
 
 Opening a file, resolving a comment and approving a revision are three different decisions. Only the reviewer can give approval.
+
+## When an agent is working
+
+You decide when Neon Ink is available to agents. The server starts off, and adding a folder keeps it private. Turn on agent access and choose what to share. Give a research agent read access to a reference library or let it revise a specific project.
+
+Close the reader window and leave Neon Ink in the menu bar while the agent works. You can check what came in, reopen your **Inbox** or pause access there. Quitting the app ends the connection. An agent with its own filesystem tools can still edit files independently.
 
 ## Product principles
 

@@ -1,0 +1,2164 @@
+import Foundation
+@testable import NeonInk
+import NeonInkCore
+import XCTest
+
+/// Deterministic end-to-end acceptance tests exercising the embedded Streamable HTTP
+/// `MCPHTTPService` (MCP 2026-07-28 stateless protocol only) owned by a live `AppStore`
+/// across window-closed background running, live reader inspection, permission updates,
+/// and app quit/relaunch lifecycles with isolated synthetic temp fixtures.
+@MainActor
+final class MCPEmbeddedHTTPJourneyTests: XCTestCase {
+    private func startEmbeddedService(
+        for store: AppStore
+    ) async throws -> (service: MCPHTTPService, client: LoopbackMCPClient, token: String) {
+        let token = LoopbackMCPClient.makeBearerToken()
+        XCTAssertGreaterThanOrEqual(token.utf8.count, 32)
+        let service = MCPHTTPService(handler: store.makeMCPToolHandler(), token: token)
+        let port = try await service.start(port: 0)
+        XCTAssertGreaterThan(port, 0)
+        return (service, LoopbackMCPClient(port: port, token: token), token)
+    }
+
+    private func withEmbeddedService<T>(
+        for store: AppStore,
+        body: @MainActor (MCPHTTPService, LoopbackMCPClient, String) async throws -> T
+    ) async throws -> T {
+        let (service, client, token) = try await startEmbeddedService(for: store)
+        do {
+            let result = try await body(service, client, token)
+            client.invalidate()
+            await service.stop()
+            return result
+        } catch {
+            client.invalidate()
+            await service.stop()
+            throw error
+        }
+    }
+
+    private func assertEndpointRefused(port: Int, token: String, file: StaticString = #filePath, line: UInt = #line) async {
+        let probe = LoopbackMCPClient(port: port, token: token)
+        defer { probe.invalidate() }
+        do {
+            _ = try await probe.postRaw(method: "server/discover")
+            XCTFail("Expected stopped MCPHTTPService on port \(port) to refuse connections.", file: file, line: line)
+        } catch is URLError {
+            // Expected connection refused after service stop / app quit.
+        } catch {
+            XCTFail("Unexpected non-URLError probing stopped port \(port): \(error)", file: file, line: line)
+        }
+    }
+
+    // MARK: - Canonical Workspace Fixture
+
+    private struct CanonicalFixture {
+        let baseDir: URL
+        let appSupportDir: URL
+        let stateURL: URL
+        let privateRoot: URL
+        let sharedRoot: URL
+        let planURL: URL
+        let reportURL: URL
+        let initialPlanText: String
+    }
+
+    private func makeCanonicalFixture(prefix: String) throws -> CanonicalFixture {
+        let rawBaseDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: rawBaseDir, withIntermediateDirectories: true)
+
+        let baseDir = LibraryFileSystem.canonicalDirectoryURL(for: rawBaseDir)
+        let appSupportDir = baseDir.appendingPathComponent("AppSupport", isDirectory: true)
+        let privateRoot = baseDir.appendingPathComponent("PrivateVault", isDirectory: true)
+        let sharedRoot = baseDir.appendingPathComponent("SharedWorkspace", isDirectory: true)
+
+        let fm = FileManager.default
+        for dir in [appSupportDir, privateRoot, sharedRoot] {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+
+        let canonicalAppSupport = LibraryFileSystem.canonicalDirectoryURL(for: appSupportDir)
+        let canonicalPrivateRoot = LibraryFileSystem.canonicalDirectoryURL(for: privateRoot)
+        let canonicalSharedRoot = LibraryFileSystem.canonicalDirectoryURL(for: sharedRoot)
+        let stateURL = canonicalAppSupport.appendingPathComponent("state.json", isDirectory: false)
+
+        // Private library content (must never be discoverable via search, backlinks, traversal, or direct paths)
+        _ = try writeUTF8(
+            """
+            # Private Vault Notes
+
+            PRIVATE_VAULT_SECRET_TOKEN_42E4304
+
+            Cross-folder link: [Migration Plan](../SharedWorkspace/plans/migration.md).
+
+            """,
+            to: "secret.md",
+            in: canonicalPrivateRoot
+        )
+
+        // Shared library baseline notes, backlink source, multi-section plan, excluded files, and symlink escape
+        _ = try writeUTF8(
+            "# Archive Note\n\nExisting baseline document that must not flood the inbox.\n",
+            to: "notes/archive.md",
+            in: canonicalSharedRoot
+        )
+        _ = try writeUTF8(
+            "# Workspace Index\n\nSee [Migration Plan](plans/migration.md) for deployment details.\n",
+            to: "index.md",
+            in: canonicalSharedRoot
+        )
+
+        let initialPlanText = """
+        # Migration Plan
+
+        ## Phase 1
+
+        ### Rollout
+
+        First rollout instructions for phase one.
+
+        ## Phase 2
+
+        ### Rollout
+
+        Second rollout instructions for phase two.
+
+        ## Appendix
+
+        Preserve these exact bytes verbatim!
+
+        """
+        let planURL = try writeUTF8(initialPlanText, to: "plans/migration.md", in: canonicalSharedRoot)
+
+        _ = try writeUTF8(
+            "# Git Internal\n\nEXCLUDED_GIT_TOKEN_42E4304\n",
+            to: ".git/internal.md",
+            in: canonicalSharedRoot
+        )
+        _ = try writeUTF8(
+            "# Excluded Draft\n\nEXCLUDED_DRAFT_TOKEN_42E4304\n",
+            to: "private-drafts/scratch.md",
+            in: canonicalSharedRoot
+        )
+        try fm.createSymbolicLink(
+            at: canonicalSharedRoot.appendingPathComponent("escape-link.md", isDirectory: false),
+            withDestinationURL: canonicalPrivateRoot.appendingPathComponent("secret.md", isDirectory: false)
+        )
+
+        let reportURL = canonicalSharedRoot.appendingPathComponent("reports/benchmark.html", isDirectory: false)
+        return CanonicalFixture(
+            baseDir: baseDir,
+            appSupportDir: canonicalAppSupport,
+            stateURL: stateURL,
+            privateRoot: canonicalPrivateRoot,
+            sharedRoot: canonicalSharedRoot,
+            planURL: planURL,
+            reportURL: reportURL,
+            initialPlanText: initialPlanText
+        )
+    }
+
+    // MARK: - Helpers
+
+    @discardableResult
+    private func writeUTF8(_ text: String, to relativePath: String, in root: URL) throws -> URL {
+        let url = root.appendingPathComponent(relativePath, isDirectory: false)
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try Data(text.utf8).write(to: url, options: .atomic)
+        return url
+    }
+
+    private func makeAppStore(stateURL: URL) throws -> (store: AppStore, reviewStore: ReviewInboxStore) {
+        let persistence = PersistenceStore(fileURL: stateURL)
+        let reviewStore = try ReviewInboxStore(storageDirectoryURL: persistence.reviewStorageDirectoryURL)
+        let store = AppStore(
+            persistence: persistence,
+            changeMonitor: LibraryChangeMonitor(),
+            reviewInboxStore: reviewStore,
+            autoLaunchRestore: false
+        )
+        return (store, reviewStore)
+    }
+
+    private func shutdownAppStore(_ store: AppStore) async {
+        store.saveImmediately()
+        store.shutdownMonitoring()
+        await store.changeMonitor.shutdown()
+    }
+
+    private func flushDocumentWork(_ store: AppStore) async {
+        for _ in 0..<6 {
+            let load = store.loadTask
+            await load?.value
+            let render = store.renderTask
+            await render?.value
+            let markRead = store.markReadTask
+            await markRead?.value
+            if store.loadTask == nil || (store.loadTask == load && store.renderTask == render && store.markReadTask == markRead) {
+                break
+            }
+        }
+    }
+
+    private func waitUntil(
+        timeoutSeconds: TimeInterval = 5.0,
+        pollIntervalMilliseconds: Int = 20,
+        condition: @escaping @MainActor () async -> Bool
+    ) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeoutSeconds)
+        while Date() < deadline {
+            if await condition() {
+                return true
+            }
+            try? await Task.sleep(for: .milliseconds(pollIntervalMilliseconds))
+        }
+        return await condition()
+    }
+
+    private func directorySnapshot(at root: URL) throws -> [String: Data] {
+        var result: [String: Data] = [:]
+        let enumerator = FileManager.default.enumerator(
+            at: root,
+            includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
+            options: []
+        )
+        let prefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
+        while let url = enumerator?.nextObject() as? URL {
+            let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            if values.isRegularFile == true && values.isSymbolicLink != true {
+                let canonicalFile = LibraryFileSystem.canonicalDirectoryURL(for: url.deletingLastPathComponent())
+                    .appendingPathComponent(url.lastPathComponent, isDirectory: false)
+                let relative = canonicalFile.path.replacingOccurrences(of: prefix, with: "")
+                result[relative] = try Data(contentsOf: canonicalFile)
+            }
+        }
+        return result
+    }
+
+    private func assertNoMetadataLeaked(inside roots: [URL], file: StaticString = #filePath, line: UInt = #line) throws {
+        for root in roots {
+            let topEntries = try FileManager.default.contentsOfDirectory(atPath: root.path)
+            XCTAssertFalse(topEntries.contains("MCP"), "MCP metadata leaked into \(root.path)", file: file, line: line)
+            XCTAssertFalse(topEntries.contains("Review"), "Review metadata leaked into \(root.path)", file: file, line: line)
+            XCTAssertFalse(topEntries.contains("state.json"), "state.json leaked into \(root.path)", file: file, line: line)
+            XCTAssertFalse(topEntries.contains("search.sqlite"), "search.sqlite leaked into \(root.path)", file: file, line: line)
+
+            let enumerator = FileManager.default.enumerator(atPath: root.path)
+            while let relPath = enumerator?.nextObject() as? String {
+                let last = (relPath as NSString).lastPathComponent
+                XCTAssertFalse(
+                    last.hasPrefix(".neonink-tmp-"),
+                    "Temporary staging file leaked into \(root.path): \(relPath)",
+                    file: file,
+                    line: line
+                )
+            }
+        }
+    }
+
+    private func bootstrapBaselinedWorkspace(
+        prefix: String,
+        grantSharedReadWrite: Bool = true
+    ) async throws -> (
+        fixture: CanonicalFixture,
+        store: AppStore,
+        reviewStore: ReviewInboxStore,
+        privateLibraryID: UUID,
+        sharedLibraryID: UUID
+    ) {
+        let fixture = try makeCanonicalFixture(prefix: prefix)
+        let (store, reviewStore) = try makeAppStore(stateURL: fixture.stateURL)
+        store.restoreOnLaunch()
+        await store.restoreOnLaunchTask?.value
+
+        let privateLib = try XCTUnwrap(store.addLibrary(url: fixture.privateRoot, customName: "Private Vault"))
+        let sharedLib = try XCTUnwrap(store.addLibrary(url: fixture.sharedRoot, customName: "Shared Workspace"))
+        let privateLibraryID = privateLib.id
+        let sharedLibraryID = sharedLib.id
+
+        let baselined = await waitUntil {
+            guard store.scanningLibraryIDs.isEmpty else { return false }
+            let privState = await reviewStore.libraryState(for: privateLibraryID)
+            let sharedState = await reviewStore.libraryState(for: sharedLibraryID)
+            return privState?.isBaselined == true && sharedState?.isBaselined == true
+        }
+        XCTAssertTrue(baselined, "Initial baselines must complete for both libraries.")
+
+        if grantSharedReadWrite {
+            XCTAssertTrue(store.setMCPAccessLevel(.readWrite, for: sharedLibraryID))
+        }
+        XCTAssertEqual(store.mcpAccessLevel(for: privateLibraryID), .off)
+        XCTAssertTrue(store.reviewInboxEntries.isEmpty)
+
+        return (fixture, store, reviewStore, privateLibraryID, sharedLibraryID)
+    }
+
+    private func rescanAndWaitForRevision(
+        store: AppStore,
+        reviewStore: ReviewInboxStore,
+        libraryID: UUID,
+        documentID: DocumentID,
+        expectedRevision: String,
+        timeoutSeconds: TimeInterval = 5.0
+    ) async -> Bool {
+        _ = await store.changeMonitor.rescan(libraryID: libraryID, forceFullHash: true)
+        let settled = await waitUntil(timeoutSeconds: timeoutSeconds) {
+            guard store.scanningLibraryIDs.isEmpty, !store.isRefreshingReviewInbox else {
+                return false
+            }
+            let state = await reviewStore.documentState(for: documentID)
+            return state?.currentRevision == expectedRevision
+        }
+        await store.drainMCPReviewQueue()
+        await store.refreshReviewInboxFromStore()
+        return settled
+    }
+
+    private func makeMetaPayload(
+        title: String? = nil,
+        agent: String? = nil,
+        message: String? = nil,
+        sessionProvider: String? = nil,
+        sessionID: String? = nil,
+        sessionURL: String? = nil
+    ) -> MCPJSONValue {
+        var meta: [String: MCPJSONValue] = [:]
+        if let title { meta["title"] = .string(title) }
+        if let agent { meta["agent"] = .string(agent) }
+        if let message { meta["message"] = .string(message) }
+
+        var session: [String: MCPJSONValue] = [:]
+        if let sessionProvider { session["provider"] = .string(sessionProvider) }
+        if let sessionID { session["id"] = .string(sessionID) }
+        if let sessionURL { session["url"] = .string(sessionURL) }
+        if !session.isEmpty {
+            meta["session"] = .object(session)
+        }
+        return .object(meta)
+    }
+
+    private func requireDocumentState(
+        in reviewStore: ReviewInboxStore,
+        for documentID: DocumentID,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async throws -> ReviewDocumentState {
+        let state = await reviewStore.documentState(for: documentID)
+        return try XCTUnwrap(state, "Missing ReviewDocumentState for \(documentID.relativePath).", file: file, line: line)
+    }
+
+    private func assertSubmissionMetadata(
+        _ metadata: ReviewSubmissionMetadata?,
+        title: String? = nil,
+        agent: String? = nil,
+        message: String? = nil,
+        sessionProvider: String? = nil,
+        sessionID: String? = nil,
+        sessionURL: String? = nil,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        guard let metadata else {
+            XCTFail("Expected non-nil submissionMetadata.", file: file, line: line)
+            return
+        }
+        XCTAssertEqual(metadata.title, title, file: file, line: line)
+        XCTAssertEqual(metadata.agent, agent, file: file, line: line)
+        XCTAssertEqual(metadata.message, message, file: file, line: line)
+        if sessionProvider == nil && sessionID == nil && sessionURL == nil {
+            XCTAssertNil(metadata.session, file: file, line: line)
+        } else {
+            XCTAssertNotNil(metadata.session, file: file, line: line)
+            XCTAssertEqual(metadata.session?.provider, sessionProvider, file: file, line: line)
+            XCTAssertEqual(metadata.session?.id, sessionID, file: file, line: line)
+            XCTAssertEqual(metadata.session?.url, sessionURL, file: file, line: line)
+        }
+    }
+
+    // MARK: - 1. Full Embedded HTTP Journey (Window Closed -> Live Reader Diff -> HTML Re-Review -> Quit & Relaunch)
+
+    func testEmbeddedHTTPAppStoreReadyWhenJourney() async throws {
+        let fixture = try makeCanonicalFixture(prefix: "MCPEmbeddedHTTPJourney")
+        defer { try? FileManager.default.removeItem(at: fixture.baseDir) }
+
+        let privateSnapshotBefore = try directorySnapshot(at: fixture.privateRoot)
+        let initialPlanBytes = try Data(contentsOf: fixture.planURL)
+        let initialPlanRevision = DocumentRevisionHasher.sha256Hex(data: initialPlanBytes)
+
+        let htmlV1 = "<!doctype html><html><head><title>Benchmark v1</title></head><body><h1>Latency</h1><p>p99: 14ms</p></body></html>\n"
+        let htmlV2 = "<!doctype html><html><head><title>Benchmark v2</title></head><body><h1>Latency</h1><p>p99: 8ms</p></body></html>\n"
+
+        // MARK: Phase 1 — Live AppStore setup, baseline, read R1, explicit grant, close reader window (app stays running)
+
+        let (store1, reviewStore1) = try makeAppStore(stateURL: fixture.stateURL)
+        store1.restoreOnLaunch()
+        await store1.restoreOnLaunchTask?.value
+
+        let privateLib = try XCTUnwrap(store1.addLibrary(url: fixture.privateRoot, customName: "Private Vault"))
+        let sharedLib = try XCTUnwrap(store1.addLibrary(url: fixture.sharedRoot, customName: "Shared Workspace"))
+        let privateLibraryID = privateLib.id
+        let sharedLibraryID = sharedLib.id
+
+        XCTAssertEqual(privateLib.rootPath, fixture.privateRoot.path)
+        XCTAssertEqual(sharedLib.rootPath, fixture.sharedRoot.path)
+
+        let initialBaselined = await waitUntil {
+            guard store1.scanningLibraryIDs.isEmpty else { return false }
+            let privState = await reviewStore1.libraryState(for: privateLibraryID)
+            let sharedState = await reviewStore1.libraryState(for: sharedLibraryID)
+            return privState?.isBaselined == true && sharedState?.isBaselined == true
+        }
+        XCTAssertTrue(initialBaselined, "Initial baselines must complete for both libraries.")
+
+        // Configure custom exclusion on shared library and wait for rescan to exclude `private-drafts`.
+        store1.updateLibraryExclusions(id: sharedLibraryID, exclusions: ["private-drafts"])
+        await store1.lastMonitoringTask?.value
+        let exclusionsApplied = await waitUntil {
+            guard store1.scanningLibraryIDs.isEmpty else { return false }
+            let docs = store1.documentsByLibrary[sharedLibraryID] ?? []
+            return !docs.contains { $0.relativePath == "private-drafts/scratch.md" }
+        }
+        XCTAssertTrue(exclusionsApplied, "Custom library exclusions must settle before agent access.")
+
+        // Both libraries start private (Off) and silent baseline does not flood inbox.
+        XCTAssertEqual(store1.mcpAccessLevel(for: privateLibraryID), .off)
+        XCTAssertEqual(store1.mcpAccessLevel(for: sharedLibraryID), .off)
+        XCTAssertTrue(store1.reviewInboxEntries.isEmpty)
+
+        // User reads `plans/migration.md` at R1 so last-read source is retained for diffing on next open.
+        let planID = DocumentID(libraryID: sharedLibraryID, relativePath: "plans/migration.md")
+        let reportID = DocumentID(libraryID: sharedLibraryID, relativePath: "reports/benchmark.html")
+        let archiveID = DocumentID(libraryID: sharedLibraryID, relativePath: "notes/archive.md")
+        let secretID = DocumentID(libraryID: privateLibraryID, relativePath: "secret.md")
+
+        store1.openDocument(planID, userInitiated: true)
+        await flushDocumentWork(store1)
+        XCTAssertEqual(store1.loadedDocument?.contentRevision, initialPlanRevision)
+        let retainedR1 = await reviewStore1.retainedLastReadSource(for: planID)
+        XCTAssertEqual(retainedR1?.revision, initialPlanRevision)
+        XCTAssertEqual(retainedR1?.text, fixture.initialPlanText)
+
+        // Grant explicit Read & Write access ONLY to Shared Workspace; keep Private Vault Off.
+        XCTAssertTrue(store1.setMCPAccessLevel(.readWrite, for: sharedLibraryID))
+        XCTAssertEqual(store1.mcpAccessLevel(for: privateLibraryID), .off)
+        XCTAssertEqual(store1.mcpAccessLevel(for: sharedLibraryID), .readWrite)
+
+        // Simulate user closing the reader window while Neon Ink stays running in the background.
+        store1.clearActiveDocument()
+        XCTAssertNil(store1.currentDocumentID)
+        XCTAssertNil(store1.loadedDocument)
+
+        // MARK: Phase 2 — Live embedded MCPHTTPService owned by AppStore while reader window is closed
+
+        let (service1, client1, token1) = try await startEmbeddedService(for: store1)
+        let service1Port = try XCTUnwrap(client1.endpoint.port)
+        let sharedIDString = sharedLibraryID.uuidString
+        let privateIDString = privateLibraryID.uuidString
+        let codexThreadID = "0195f2c0-7a4b-7c8d-9e0f-112233445566"
+        let codexURL = "codex://threads/\(codexThreadID)"
+        let claudeSessionID = "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"
+        let htmlRev2: String
+
+        do {
+            // Bearer auth enforcement on embedded loopback endpoint.
+            let unauth = try await client1.postRaw(method: "server/discover", includeDefaultAuth: false)
+            XCTAssertEqual(unauth.statusCode, 401)
+            let wrongAuth = try await client1.postRaw(
+                method: "server/discover",
+                authorization: "Bearer \(LoopbackMCPClient.makeBearerToken())"
+            )
+            XCTAssertEqual(wrongAuth.statusCode, 401)
+
+            let discovery = try await client1.discover()
+            let supportedVersions = try XCTUnwrap(discovery["supportedVersions"]?.arrayValue?.compactMap(\.stringValue))
+            XCTAssertTrue(supportedVersions.contains(LoopbackMCPClient.protocolVersion))
+
+            // 1. Private library and excluded paths isolation
+            let libs = try await client1.callTool("list_libraries")
+            XCTAssertFalse(libs.isError)
+            XCTAssertFalse(libs.rawText.contains("Private Vault"))
+            XCTAssertFalse(libs.rawText.contains(fixture.privateRoot.path))
+            XCTAssertFalse(libs.rawText.contains(fixture.sharedRoot.path))
+            let libArray = try XCTUnwrap(libs.payload["libraries"]?.arrayValue)
+            XCTAssertEqual(libArray.count, 1)
+            XCTAssertEqual(libArray[0].objectValue?["library_id"]?.stringValue, sharedIDString.lowercased())
+            XCTAssertEqual(libArray[0].objectValue?["access_level"]?.stringValue, "read_write")
+
+            for secretToken in [
+                "PRIVATE_VAULT_SECRET_TOKEN_42E4304",
+                "EXCLUDED_GIT_TOKEN_42E4304",
+                "EXCLUDED_DRAFT_TOKEN_42E4304"
+            ] {
+                let searchResp = try await client1.callTool("search", arguments: [
+                    "query": .string(secretToken)
+                ])
+                XCTAssertFalse(searchResp.isError)
+                XCTAssertEqual(searchResp.payload["matches"]?.arrayValue, [], "Token \(secretToken) must never be searchable.")
+            }
+
+            let privateRead = try await client1.callTool("read_document", arguments: [
+                "library_id": .string(privateIDString),
+                "path": .string("secret.md")
+            ])
+            let unknownRead = try await client1.callTool("read_document", arguments: [
+                "library_id": .string(UUID().uuidString),
+                "path": .string("secret.md")
+            ])
+            XCTAssertTrue(privateRead.isError)
+            XCTAssertTrue(unknownRead.isError)
+            XCTAssertEqual(privateRead.payload, unknownRead.payload)
+            XCTAssertEqual(privateRead.payload["error"]?.objectValue?["code"]?.stringValue, "access_denied")
+            XCTAssertFalse(privateRead.rawText.contains("PrivateVault"))
+
+            for blockedPath in [
+                "../PrivateVault/secret.md",
+                "escape-link.md",
+                ".git/internal.md",
+                "private-drafts/scratch.md"
+            ] {
+                let blocked = try await client1.callTool("read_document", arguments: [
+                    "library_id": .string(sharedIDString),
+                    "path": .string(blockedPath)
+                ])
+                XCTAssertTrue(blocked.isError, "Blocked path \(blockedPath) must fail.")
+                XCTAssertEqual(blocked.payload["error"]?.objectValue?["code"]?.stringValue, "invalid_path")
+                XCTAssertFalse(blocked.rawText.contains("PRIVATE_VAULT_SECRET_TOKEN"))
+                XCTAssertFalse(blocked.rawText.contains("EXCLUDED_"))
+                XCTAssertFalse(blocked.rawText.contains("PrivateVault"))
+            }
+
+            // Writes to private libraries and excluded paths fail closed without touching disk.
+            let privateWrite = try await client1.callTool("create_document", arguments: [
+                "library_id": .string(privateIDString),
+                "path": .string("denied.md"),
+                "content": .string("# Denied\n"),
+                "preview": .bool(false)
+            ])
+            XCTAssertTrue(privateWrite.isError)
+            XCTAssertEqual(privateWrite.payload["error"]?.objectValue?["code"]?.stringValue, "access_denied")
+            XCTAssertFalse(FileManager.default.fileExists(
+                atPath: fixture.privateRoot.appendingPathComponent("denied.md").path
+            ))
+
+            for blockedWritePath in [".git/blocked.md", "private-drafts/blocked.md"] {
+                let excludedWrite = try await client1.callTool("create_document", arguments: [
+                    "library_id": .string(sharedIDString),
+                    "path": .string(blockedWritePath),
+                    "content": .string("# Blocked\n"),
+                    "preview": .bool(false)
+                ])
+                XCTAssertTrue(excludedWrite.isError, "Excluded write \(blockedWritePath) must fail.")
+                XCTAssertEqual(excludedWrite.payload["error"]?.objectValue?["code"]?.stringValue, "invalid_path")
+                XCTAssertFalse(FileManager.default.fileExists(
+                    atPath: fixture.sharedRoot.appendingPathComponent(blockedWritePath).path
+                ))
+            }
+
+            let listedDocs = try await client1.callTool("list_documents", arguments: [
+                "library_id": .string(sharedIDString)
+            ])
+            XCTAssertFalse(listedDocs.isError)
+            let listedPaths = Set(
+                try XCTUnwrap(listedDocs.payload["documents"]?.arrayValue)
+                    .compactMap { $0.objectValue?["path"]?.stringValue }
+            )
+            XCTAssertEqual(listedPaths, ["index.md", "notes/archive.md", "plans/migration.md"])
+
+            let backlinks = try await client1.callTool("get_backlinks", arguments: [
+                "library_id": .string(sharedIDString),
+                "path": .string("plans/migration.md")
+            ])
+            XCTAssertFalse(backlinks.isError)
+            let backlinkSources = try XCTUnwrap(backlinks.payload["backlinks"]?.arrayValue)
+                .compactMap { $0.objectValue?["source_path"]?.stringValue }
+            XCTAssertEqual(backlinkSources, ["index.md"])
+
+            // 2. Find and revise one Markdown section (default preview -> commit -> stale conflict preservation)
+            let planSearch = try await client1.callTool("search", arguments: [
+                "library_id": .string(sharedIDString),
+                "query": .string("Second rollout instructions")
+            ])
+            XCTAssertFalse(planSearch.isError)
+            XCTAssertEqual(planSearch.payload["matches"]?.arrayValue?.first?.objectValue?["path"]?.stringValue, "plans/migration.md")
+
+            let outline = try await client1.callTool("get_outline", arguments: [
+                "library_id": .string(sharedIDString),
+                "path": .string("plans/migration.md")
+            ])
+            XCTAssertFalse(outline.isError)
+            XCTAssertEqual(outline.payload["revision"]?.stringValue, initialPlanRevision)
+
+            let sections = try XCTUnwrap(outline.payload["sections"]?.arrayValue)
+            let rolloutSections = sections.filter { $0.objectValue?["title"]?.stringValue == "Rollout" }
+            XCTAssertEqual(rolloutSections.count, 2)
+            let phase2RolloutID = try XCTUnwrap(rolloutSections[1].objectValue?["section_id"]?.stringValue)
+            XCTAssertEqual(
+                rolloutSections[1].objectValue?["heading_path"]?.arrayValue?.compactMap(\.stringValue),
+                ["Migration Plan", "Phase 2", "Rollout"]
+            )
+
+            let readSec = try await client1.callTool("read_section", arguments: [
+                "library_id": .string(sharedIDString),
+                "path": .string("plans/migration.md"),
+                "section_id": .string(phase2RolloutID),
+                "expected_revision": .string(initialPlanRevision)
+            ])
+            XCTAssertFalse(readSec.isError)
+            XCTAssertTrue((readSec.payload["content"]?.stringValue ?? "").contains("Second rollout instructions for phase two."))
+
+            let replacementSection = """
+            ### Rollout
+
+            Second rollout updated with automated rollback verification.
+
+            """
+
+            let previewUpdate = try await client1.callTool("update_section", arguments: [
+                "library_id": .string(sharedIDString),
+                "path": .string("plans/migration.md"),
+                "expected_revision": .string(initialPlanRevision),
+                "section_id": .string(phase2RolloutID),
+                "content": .string(replacementSection),
+                "meta": makeMetaPayload(title: "Preview only", agent: "Codex")
+            ])
+            XCTAssertFalse(previewUpdate.isError)
+            XCTAssertEqual(previewUpdate.payload["preview"]?.boolValue, true)
+            XCTAssertEqual(previewUpdate.payload["applied"]?.boolValue, false)
+            XCTAssertTrue((previewUpdate.payload["diff"]?.stringValue ?? "").contains("+Second rollout updated"))
+            XCTAssertEqual(try Data(contentsOf: fixture.planURL), initialPlanBytes)
+            XCTAssertTrue(store1.reviewInboxEntries.isEmpty)
+
+            let commitUpdate = try await client1.callTool("update_section", arguments: [
+                "library_id": .string(sharedIDString),
+                "path": .string("plans/migration.md"),
+                "expected_revision": .string(initialPlanRevision),
+                "section_id": .string(phase2RolloutID),
+                "content": .string(replacementSection),
+                "preview": .bool(false),
+                "meta": makeMetaPayload(
+                    title: "Phase 2 rollback verification",
+                    agent: "Codex",
+                    message: "Added automated rollback verification steps to Phase 2.",
+                    sessionProvider: "codex",
+                    sessionID: codexThreadID,
+                    sessionURL: codexURL
+                )
+            ])
+            XCTAssertFalse(commitUpdate.isError)
+            XCTAssertEqual(commitUpdate.payload["preview"]?.boolValue, false)
+            XCTAssertEqual(commitUpdate.payload["applied"]?.boolValue, true)
+            let planRev2 = try XCTUnwrap(commitUpdate.payload["resulting_revision"]?.stringValue)
+            let updatedPlanBytes = try Data(contentsOf: fixture.planURL)
+            XCTAssertEqual(DocumentRevisionHasher.sha256Hex(data: updatedPlanBytes), planRev2)
+            let updatedPlanText = try XCTUnwrap(String(data: updatedPlanBytes, encoding: .utf8))
+            XCTAssertTrue(updatedPlanText.contains("First rollout instructions for phase one."))
+            XCTAssertTrue(updatedPlanText.contains("Second rollout updated with automated rollback verification."))
+            XCTAssertTrue(updatedPlanText.contains("Preserve these exact bytes verbatim!"))
+            XCTAssertFalse(updatedPlanText.contains("Second rollout instructions for phase two."))
+
+            let staleSectionUpdate = try await client1.callTool("update_section", arguments: [
+                "library_id": .string(sharedIDString),
+                "path": .string("plans/migration.md"),
+                "expected_revision": .string(initialPlanRevision),
+                "section_id": .string(phase2RolloutID),
+                "content": .string("### Rollout\n\nStale overwrite must be rejected.\n"),
+                "preview": .bool(false)
+            ])
+            XCTAssertTrue(staleSectionUpdate.isError)
+            XCTAssertEqual(staleSectionUpdate.payload["error"]?.objectValue?["code"]?.stringValue, "conflict")
+            XCTAssertEqual(staleSectionUpdate.payload["error"]?.objectValue?["current_revision"]?.stringValue, planRev2)
+            XCTAssertEqual(try Data(contentsOf: fixture.planURL), updatedPlanBytes)
+
+            // 3. Create & submit standalone HTML report (default preview -> commit -> duplicate conflict -> explicit request_review enrichment)
+            let htmlPreview = try await client1.callTool("create_document", arguments: [
+                "library_id": .string(sharedIDString),
+                "path": .string("reports/benchmark.html"),
+                "content": .string(htmlV1)
+            ])
+            XCTAssertFalse(htmlPreview.isError)
+            XCTAssertEqual(htmlPreview.payload["preview"]?.boolValue, true)
+            XCTAssertEqual(htmlPreview.payload["applied"]?.boolValue, false)
+            XCTAssertEqual(htmlPreview.payload["format"]?.stringValue, "html")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.reportURL.path))
+
+            let htmlCommit = try await client1.callTool("create_document", arguments: [
+                "library_id": .string(sharedIDString),
+                "path": .string("reports/benchmark.html"),
+                "content": .string(htmlV1),
+                "preview": .bool(false)
+            ])
+            XCTAssertFalse(htmlCommit.isError)
+            XCTAssertEqual(htmlCommit.payload["preview"]?.boolValue, false)
+            XCTAssertEqual(htmlCommit.payload["applied"]?.boolValue, true)
+            let htmlRev1 = try XCTUnwrap(htmlCommit.payload["resulting_revision"]?.stringValue)
+            XCTAssertEqual(DocumentRevisionHasher.sha256Hex(data: try Data(contentsOf: fixture.reportURL)), htmlRev1)
+
+            let dupCreate = try await client1.callTool("create_document", arguments: [
+                "library_id": .string(sharedIDString),
+                "path": .string("reports/benchmark.html"),
+                "content": .string(htmlV2),
+                "preview": .bool(false)
+            ])
+            XCTAssertTrue(dupCreate.isError)
+            XCTAssertEqual(dupCreate.payload["error"]?.objectValue?["code"]?.stringValue, "conflict")
+            XCTAssertEqual(dupCreate.payload["error"]?.objectValue?["current_revision"]?.stringValue, htmlRev1)
+            XCTAssertEqual(try Data(contentsOf: fixture.reportURL), Data(htmlV1.utf8))
+
+            let staleHTMLReview = try await client1.callTool("request_review", arguments: [
+                "library_id": .string(sharedIDString),
+                "path": .string("reports/benchmark.html"),
+                "expected_revision": .string(initialPlanRevision)
+            ])
+            XCTAssertTrue(staleHTMLReview.isError)
+            XCTAssertEqual(staleHTMLReview.payload["error"]?.objectValue?["code"]?.stringValue, "conflict")
+            XCTAssertEqual(staleHTMLReview.payload["error"]?.objectValue?["current_revision"]?.stringValue, htmlRev1)
+
+            let reportV1Meta = makeMetaPayload(
+                title: "Benchmark v1 report",
+                agent: "Claude Code",
+                message: "Initial latency benchmark before query tuning.",
+                sessionProvider: "claude-code",
+                sessionID: claudeSessionID
+            )
+            let reviewV1 = try await client1.callTool("request_review", arguments: [
+                "library_id": .string(sharedIDString),
+                "path": .string("reports/benchmark.html"),
+                "expected_revision": .string(htmlRev1),
+                "meta": reportV1Meta
+            ])
+            XCTAssertFalse(reviewV1.isError)
+            XCTAssertEqual(reviewV1.payload["status"]?.stringValue, "pending")
+            XCTAssertEqual(reviewV1.payload["format"]?.stringValue, "html")
+
+            let reviewV1Dup = try await client1.callTool("request_review", arguments: [
+                "library_id": .string(sharedIDString),
+                "path": .string("reports/benchmark.html"),
+                "expected_revision": .string(htmlRev1),
+                "meta": reportV1Meta
+            ])
+            XCTAssertFalse(reviewV1Dup.isError)
+            XCTAssertEqual(reviewV1Dup.payload["created"]?.boolValue, false)
+
+            // MARK: Phase 3 — Live AppStore reconciles edits while reader window was closed -> reopen & review
+
+            let inboxSettled = await waitUntil {
+                guard store1.reviewInboxEntries.count == 2,
+                      let planRow = store1.reviewInboxEntries.first(where: { $0.documentID == planID }),
+                      let reportRow = store1.reviewInboxEntries.first(where: { $0.documentID == reportID }),
+                      let planState = await reviewStore1.documentState(for: planID),
+                      let reportState = await reviewStore1.documentState(for: reportID) else {
+                    return false
+                }
+                return planRow.isUnread && planRow.needsReview && !planRow.isReviewRequested
+                    && planState.isAutomaticSubmission && !planState.isCurrentRevisionReviewRequested
+                    && reportRow.isUnread && reportRow.needsReview && reportRow.isReviewRequested
+                    && reportState.isCurrentRevisionReviewRequested && !reportState.isAutomaticSubmission
+                    && reportState.submissionMetadata?.title == "Benchmark v1 report"
+            }
+            XCTAssertTrue(inboxSettled, "Live AppStore must surface the auto-submitted Markdown edit and explicitly enriched HTML report in the inbox.")
+
+            XCTAssertFalse(store1.reviewInboxEntries.contains { $0.documentID == archiveID })
+            XCTAssertFalse(store1.reviewInboxEntries.contains { $0.documentID == secretID })
+
+            let planRow = try XCTUnwrap(store1.reviewInboxEntries.first { $0.documentID == planID })
+            XCTAssertEqual(planRow.format, .markdown)
+            XCTAssertFalse(planRow.isReviewRequested)
+
+            let planStateBeforeOpen = try await requireDocumentState(in: reviewStore1, for: planID)
+            XCTAssertTrue(planStateBeforeOpen.isAutomaticSubmission)
+            XCTAssertFalse(planStateBeforeOpen.isCurrentRevisionReviewRequested)
+            XCTAssertFalse(planStateBeforeOpen.isModifiedSinceSubmission)
+            assertSubmissionMetadata(
+                planStateBeforeOpen.submissionMetadata,
+                title: "Phase 2 rollback verification",
+                agent: "Codex",
+                message: "Added automated rollback verification steps to Phase 2.",
+                sessionProvider: "codex",
+                sessionID: codexThreadID,
+                sessionURL: codexURL
+            )
+
+            let reportRow = try XCTUnwrap(store1.reviewInboxEntries.first { $0.documentID == reportID })
+            XCTAssertEqual(reportRow.format, .html)
+            XCTAssertTrue(reportRow.isReviewRequested)
+
+            let reportStateBeforeOpen = try await requireDocumentState(in: reviewStore1, for: reportID)
+            XCTAssertTrue(reportStateBeforeOpen.isCurrentRevisionReviewRequested)
+            XCTAssertFalse(reportStateBeforeOpen.isAutomaticSubmission)
+            XCTAssertFalse(reportStateBeforeOpen.isModifiedSinceSubmission)
+            assertSubmissionMetadata(
+                reportStateBeforeOpen.submissionMetadata,
+                title: "Benchmark v1 report",
+                agent: "Claude Code",
+                message: "Initial latency benchmark before query tuning.",
+                sessionProvider: "claude-code",
+                sessionID: claudeSessionID,
+                sessionURL: nil
+            )
+
+            // User reopens `plans/migration.md` -> verifies reader diff against R1 & read/review separation.
+            store1.openDocument(planID, userInitiated: true)
+            await flushDocumentWork(store1)
+
+            XCTAssertEqual(store1.loadedDocument?.fileURL.path, fixture.planURL.path)
+            XCTAssertEqual(store1.loadedDocument?.contentRevision, planRev2)
+            XCTAssertTrue(store1.canCompareCurrentDocumentChanges)
+
+            let comparison = try XCTUnwrap(store1.currentDocumentComparison)
+            XCTAssertEqual(comparison.priorRevision, initialPlanRevision)
+            XCTAssertEqual(comparison.currentRevision, planRev2)
+            XCTAssertEqual(comparison.priorText, fixture.initialPlanText)
+            XCTAssertEqual(comparison.currentText, updatedPlanText)
+
+            let readerDiff = DocumentDiffEngine.diff(
+                prior: try XCTUnwrap(comparison.priorText),
+                current: comparison.currentText,
+                format: .markdown
+            )
+            XCTAssertFalse(readerDiff.hunks.isEmpty)
+            let addedLines = readerDiff.hunks.flatMap(\.lines).filter { $0.kind == .added }.map(\.text)
+            let removedLines = readerDiff.hunks.flatMap(\.lines).filter { $0.kind == .removed }.map(\.text)
+            XCTAssertTrue(addedLines.contains("Second rollout updated with automated rollback verification."))
+            XCTAssertTrue(removedLines.contains("Second rollout instructions for phase two."))
+            XCTAssertFalse(removedLines.contains("First rollout instructions for phase one."))
+            XCTAssertFalse(removedLines.contains("Preserve these exact bytes verbatim!"))
+
+            let planStateAfterUserOpen = await reviewStore1.documentState(for: planID)
+            XCTAssertEqual(planStateAfterUserOpen?.status, .readPendingReview)
+            XCTAssertEqual(planStateAfterUserOpen?.isCurrentRevisionRead, true)
+            XCTAssertEqual(planStateAfterUserOpen?.isCurrentRevisionReviewed, false)
+            XCTAssertEqual(planStateAfterUserOpen?.isAutomaticSubmission, true)
+            XCTAssertEqual(planStateAfterUserOpen?.isCurrentRevisionReviewRequested, false)
+
+            // Open standalone HTML report -> isolated preview, unread until navigation finishes, then readPendingReview.
+            store1.openDocument(reportID, userInitiated: true)
+            await flushDocumentWork(store1)
+            XCTAssertEqual(store1.presentationMode, .isolatedHTML)
+            XCTAssertEqual(store1.loadedDocument?.fileURL.path, fixture.reportURL.path)
+            XCTAssertEqual(store1.loadedDocument?.contentRevision, htmlRev1)
+            let reportStateBeforeNav = await reviewStore1.documentState(for: reportID)
+            XCTAssertEqual(reportStateBeforeNav?.status, .unread)
+
+            store1.handleIsolatedHTMLNavigationDidFinish(
+                url: fixture.reportURL,
+                contentRevision: htmlRev1,
+                for: reportID
+            )
+            await flushDocumentWork(store1)
+
+            let reportStateAfterRead = await reviewStore1.documentState(for: reportID)
+            XCTAssertEqual(reportStateAfterRead?.status, .readPendingReview)
+            XCTAssertEqual(reportStateAfterRead?.isCurrentRevisionRead, true)
+            XCTAssertEqual(reportStateAfterRead?.isCurrentRevisionReviewed, false)
+
+            // Mark HTML report reviewed via AppStore.
+            store1.markCurrentDocumentReviewed()
+            let reportMarkedReviewed = await waitUntil {
+                guard let state = await reviewStore1.documentState(for: reportID),
+                      let row = store1.reviewInboxEntries.first(where: { $0.documentID == reportID }) else {
+                    return false
+                }
+                return state.status == .reviewed
+                    && state.isCurrentRevisionReviewed
+                    && !row.needsReview
+                    && row.isReviewed
+            }
+            XCTAssertTrue(reportMarkedReviewed, "Marking HTML report reviewed must transition state and inbox row to reviewed.")
+
+            // MARK: Phase 4 — Update reviewed HTML report over live embedded HTTP service -> auto-submits fresh without old attribution, then enriches
+
+            let replacePreview = try await client1.callTool("replace_report", arguments: [
+                "library_id": .string(sharedIDString),
+                "path": .string("reports/benchmark.html"),
+                "expected_revision": .string(htmlRev1),
+                "content": .string(htmlV2)
+            ])
+            XCTAssertFalse(replacePreview.isError)
+            XCTAssertEqual(replacePreview.payload["preview"]?.boolValue, true)
+            XCTAssertEqual(replacePreview.payload["applied"]?.boolValue, false)
+            XCTAssertEqual(try Data(contentsOf: fixture.reportURL), Data(htmlV1.utf8))
+
+            let replaceCommit = try await client1.callTool("replace_report", arguments: [
+                "library_id": .string(sharedIDString),
+                "path": .string("reports/benchmark.html"),
+                "expected_revision": .string(htmlRev1),
+                "content": .string(htmlV2),
+                "preview": .bool(false)
+            ])
+            XCTAssertFalse(replaceCommit.isError)
+            XCTAssertEqual(replaceCommit.payload["preview"]?.boolValue, false)
+            XCTAssertEqual(replaceCommit.payload["applied"]?.boolValue, true)
+            htmlRev2 = try XCTUnwrap(replaceCommit.payload["resulting_revision"]?.stringValue)
+            XCTAssertNotEqual(htmlRev2, htmlRev1)
+            XCTAssertEqual(DocumentRevisionHasher.sha256Hex(data: try Data(contentsOf: fixture.reportURL)), htmlRev2)
+
+            // Wait for automatic submission of v2 and verify it does NOT inherit v1's Claude Code attribution.
+            let v2AutoSubmitted = await waitUntil {
+                guard let state = await reviewStore1.documentState(for: reportID),
+                      let row = store1.reviewInboxEntries.first(where: { $0.documentID == reportID }) else {
+                    return false
+                }
+                return state.currentRevision == htmlRev2
+                    && state.status == .unread
+                    && !state.isCurrentRevisionReviewed
+                    && state.isAutomaticSubmission
+                    && !state.isCurrentRevisionReviewRequested
+                    && row.isUnread
+                    && row.needsReview
+                    && !row.isReviewRequested
+            }
+            XCTAssertTrue(v2AutoSubmitted, "Committed replace_report must automatically return the reviewed HTML report to pending.")
+            let reportStateAfterAutoV2 = try await requireDocumentState(in: reviewStore1, for: reportID)
+            XCTAssertNil(reportStateAfterAutoV2.submissionMetadata, "Newer committed revision must not inherit prior revision attribution.")
+            XCTAssertFalse(reportStateAfterAutoV2.isModifiedSinceSubmission)
+
+            let staleReplace = try await client1.callTool("replace_report", arguments: [
+                "library_id": .string(sharedIDString),
+                "path": .string("reports/benchmark.html"),
+                "expected_revision": .string(htmlRev1),
+                "content": .string("<!doctype html><html><body>stale</body></html>\n"),
+                "preview": .bool(false)
+            ])
+            XCTAssertTrue(staleReplace.isError)
+            XCTAssertEqual(staleReplace.payload["error"]?.objectValue?["code"]?.stringValue, "conflict")
+            XCTAssertEqual(staleReplace.payload["error"]?.objectValue?["current_revision"]?.stringValue, htmlRev2)
+            XCTAssertEqual(try Data(contentsOf: fixture.reportURL), Data(htmlV2.utf8))
+
+            let reviewV2 = try await client1.callTool("request_review", arguments: [
+                "library_id": .string(sharedIDString),
+                "path": .string("reports/benchmark.html"),
+                "expected_revision": .string(htmlRev2),
+                "meta": makeMetaPayload(
+                    title: "Benchmark v2 report",
+                    agent: "Codex",
+                    message: "p99 reduced from 14ms to 8ms.",
+                    sessionProvider: "codex",
+                    sessionID: codexThreadID,
+                    sessionURL: codexURL
+                )
+            ])
+            XCTAssertFalse(reviewV2.isError)
+            XCTAssertEqual(reviewV2.payload["status"]?.stringValue, "pending")
+
+            let returnedToPending = await waitUntil {
+                guard store1.reviewInboxEntries.count == 2,
+                      let state = await reviewStore1.documentState(for: reportID),
+                      let row = store1.reviewInboxEntries.first(where: { $0.documentID == reportID }) else {
+                    return false
+                }
+                return state.currentRevision == htmlRev2
+                    && state.status == .unread
+                    && !state.isCurrentRevisionRead
+                    && !state.isCurrentRevisionReviewed
+                    && state.isCurrentRevisionReviewRequested
+                    && !state.isAutomaticSubmission
+                    && state.submissionMetadata?.title == "Benchmark v2 report"
+                    && row.isUnread
+                    && row.needsReview
+                    && row.isReviewRequested
+            }
+            XCTAssertTrue(returnedToPending, "Explicit request_review must enrich auto-submitted HTML v2 without duplicating its inbox entry.")
+
+            let reloadedV2 = await waitUntil {
+                store1.loadedDocument?.contentRevision == htmlRev2
+            }
+            XCTAssertTrue(reloadedV2)
+            await flushDocumentWork(store1)
+
+            // Open HTML report reloaded to v2 without auto-marking read and preserves v1 -> v2 comparison.
+            XCTAssertEqual(store1.loadedDocument?.contentRevision, htmlRev2)
+            XCTAssertEqual(store1.currentDocumentComparison?.priorRevision, htmlRev1)
+            XCTAssertEqual(store1.currentDocumentComparison?.currentRevision, htmlRev2)
+            let reportStateBeforeQuit = try await requireDocumentState(in: reviewStore1, for: reportID)
+            XCTAssertEqual(reportStateBeforeQuit.status, .unread)
+            assertSubmissionMetadata(
+                reportStateBeforeQuit.submissionMetadata,
+                title: "Benchmark v2 report",
+                agent: "Codex",
+                message: "p99 reduced from 14ms to 8ms.",
+                sessionProvider: "codex",
+                sessionID: codexThreadID,
+                sessionURL: codexURL
+            )
+
+            // MARK: Phase 5 — Quit stops embedded HTTP service; relaunch preserves inbox, metadata, unread state, and grants
+
+            client1.invalidate()
+            await service1.stop()
+            await shutdownAppStore(store1)
+        } catch {
+            client1.invalidate()
+            await service1.stop()
+            await shutdownAppStore(store1)
+            throw error
+        }
+
+        await assertEndpointRefused(port: service1Port, token: token1)
+
+        let (store2, reviewStore2) = try makeAppStore(stateURL: fixture.stateURL)
+        var store2ShutDown = false
+        defer {
+            if !store2ShutDown {
+                store2.shutdownMonitoring()
+            }
+        }
+
+        store2.restoreOnLaunch()
+        await store2.restoreOnLaunchTask?.value
+
+        let relaunchedSettled = await waitUntil {
+            guard store2.scanningLibraryIDs.isEmpty,
+                  let reportState = await reviewStore2.documentState(for: reportID),
+                  let reportRow = store2.reviewInboxEntries.first(where: { $0.documentID == reportID }) else {
+                return false
+            }
+            return reportState.currentRevision == htmlRev2
+                && reportState.status == .unread
+                && reportState.isCurrentRevisionReviewRequested
+                && !reportState.isAutomaticSubmission
+                && reportRow.isUnread
+                && reportRow.needsReview
+                && reportRow.isReviewRequested
+        }
+        XCTAssertTrue(relaunchedSettled, "Relaunched AppStore must preserve pending HTML v2 review state without auto-reading.")
+        await flushDocumentWork(store2)
+
+        XCTAssertEqual(store2.mcpAccessLevel(for: privateLibraryID), .off)
+        XCTAssertEqual(store2.mcpAccessLevel(for: sharedLibraryID), .readWrite)
+
+        let reportStateAfterRelaunch = try await requireDocumentState(in: reviewStore2, for: reportID)
+        assertSubmissionMetadata(
+            reportStateAfterRelaunch.submissionMetadata,
+            title: "Benchmark v2 report",
+            agent: "Codex",
+            message: "p99 reduced from 14ms to 8ms.",
+            sessionProvider: "codex",
+            sessionID: codexThreadID,
+            sessionURL: codexURL
+        )
+
+        let planStateAfterRelaunch = try await requireDocumentState(in: reviewStore2, for: planID)
+        XCTAssertEqual(planStateAfterRelaunch.status, .readPendingReview)
+        XCTAssertTrue(planStateAfterRelaunch.isAutomaticSubmission)
+        XCTAssertFalse(planStateAfterRelaunch.isCurrentRevisionReviewRequested)
+        assertSubmissionMetadata(
+            planStateAfterRelaunch.submissionMetadata,
+            title: "Phase 2 rollback verification",
+            agent: "Codex",
+            message: "Added automated rollback verification steps to Phase 2.",
+            sessionProvider: "codex",
+            sessionID: codexThreadID,
+            sessionURL: codexURL
+        )
+
+        let (service2, client2, _) = try await startEmbeddedService(for: store2)
+        do {
+            let relaunchedLibs = try await client2.callTool("list_libraries")
+            XCTAssertFalse(relaunchedLibs.isError)
+            let ids = try XCTUnwrap(relaunchedLibs.payload["libraries"]?.arrayValue)
+                .compactMap { $0.objectValue?["library_id"]?.stringValue }
+            XCTAssertEqual(ids, [sharedIDString.lowercased()])
+            client2.invalidate()
+            await service2.stop()
+        } catch {
+            client2.invalidate()
+            await service2.stop()
+            throw error
+        }
+
+        await shutdownAppStore(store2)
+        store2ShutDown = true
+
+        XCTAssertEqual(try directorySnapshot(at: fixture.privateRoot), privateSnapshotBefore)
+        try assertNoMetadataLeaked(inside: [fixture.privateRoot, fixture.sharedRoot])
+    }
+
+    // MARK: - 2. Live Permission Downgrade/Revoke & Relaunch HTML Re-Review After Mark Reviewed
+
+    func testEmbeddedHTTPPermissionsRevokeAndRelaunchHTMLReReview() async throws {
+        let fixture = try makeCanonicalFixture(prefix: "MCPEmbeddedPermissionsAndRelaunch")
+        defer { try? FileManager.default.removeItem(at: fixture.baseDir) }
+
+        let privateSnapshotBefore = try directorySnapshot(at: fixture.privateRoot)
+        let htmlV1 = "<!doctype html><html><head><title>Bench v1</title></head><body><p>p99: 15ms</p></body></html>\n"
+        let htmlV2 = "<!doctype html><html><head><title>Bench v2</title></head><body><p>p99: 7ms</p></body></html>\n"
+
+        // Session 1: Set up libraries, create & review HTML v1, test live downgrade/revoke via AppStore, then quit.
+        let sharedLibraryID: UUID
+        let htmlRev1: String
+        let session1Port: Int
+        let session1Token: String
+
+        do {
+            let (store1, reviewStore1) = try makeAppStore(stateURL: fixture.stateURL)
+            store1.restoreOnLaunch()
+            await store1.restoreOnLaunchTask?.value
+
+            let privateLib = try XCTUnwrap(store1.addLibrary(url: fixture.privateRoot, customName: "Private Vault"))
+            let sharedLib = try XCTUnwrap(store1.addLibrary(url: fixture.sharedRoot, customName: "Shared Workspace"))
+            sharedLibraryID = sharedLib.id
+
+            let baselined = await waitUntil {
+                guard store1.scanningLibraryIDs.isEmpty else { return false }
+                let privState = await reviewStore1.libraryState(for: privateLib.id)
+                let sharedState = await reviewStore1.libraryState(for: sharedLibraryID)
+                return privState?.isBaselined == true && sharedState?.isBaselined == true
+            }
+            XCTAssertTrue(baselined)
+            XCTAssertTrue(store1.setMCPAccessLevel(.readWrite, for: sharedLibraryID))
+
+            let (service1, client1, token1) = try await startEmbeddedService(for: store1)
+            session1Port = try XCTUnwrap(client1.endpoint.port)
+            session1Token = token1
+
+            do {
+                let reportID = DocumentID(libraryID: sharedLibraryID, relativePath: "reports/benchmark.html")
+
+                let created = try await client1.callTool("create_document", arguments: [
+                    "library_id": .string(sharedLibraryID.uuidString),
+                    "path": .string("reports/benchmark.html"),
+                    "content": .string(htmlV1),
+                    "preview": .bool(false)
+                ])
+                XCTAssertFalse(created.isError)
+                htmlRev1 = try XCTUnwrap(created.payload["resulting_revision"]?.stringValue)
+
+                let requested = try await client1.callTool("request_review", arguments: [
+                    "library_id": .string(sharedLibraryID.uuidString),
+                    "path": .string("reports/benchmark.html"),
+                    "expected_revision": .string(htmlRev1)
+                ])
+                XCTAssertFalse(requested.isError)
+                XCTAssertEqual(requested.payload["status"]?.stringValue, "pending")
+
+                let v1Surfaced = await waitUntil {
+                    guard store1.reviewInboxEntries.count == 1,
+                          let state = await reviewStore1.documentState(for: reportID),
+                          let row = store1.reviewInboxEntries.first(where: { $0.documentID == reportID }) else {
+                        return false
+                    }
+                    return state.isCurrentRevisionReviewRequested
+                        && !state.isAutomaticSubmission
+                        && row.isUnread
+                        && row.needsReview
+                        && row.isReviewRequested
+                }
+                XCTAssertTrue(v1Surfaced)
+
+                let v1Row = try XCTUnwrap(store1.reviewInboxEntries.first { $0.documentID == reportID })
+                store1.markInboxEntryReviewed(v1Row)
+                let v1MarkedReviewed = await waitUntil {
+                    let state = await reviewStore1.documentState(for: reportID)
+                    return state?.status == .reviewed && state?.currentRevision == htmlRev1
+                }
+                XCTAssertTrue(v1MarkedReviewed)
+
+                // Live downgrade (readWrite -> readOnly) blocks writes/reviews immediately while allowing reads.
+                XCTAssertTrue(store1.setMCPAccessLevel(.readOnly, for: sharedLibraryID))
+                await service1.notifyLibrariesChanged()
+
+                let roRead = try await client1.callTool("read_document", arguments: [
+                    "library_id": .string(sharedLibraryID.uuidString),
+                    "path": .string("reports/benchmark.html")
+                ])
+                XCTAssertFalse(roRead.isError)
+
+                let roReplace = try await client1.callTool("replace_report", arguments: [
+                    "library_id": .string(sharedLibraryID.uuidString),
+                    "path": .string("reports/benchmark.html"),
+                    "expected_revision": .string(htmlRev1),
+                    "content": .string(htmlV2),
+                    "preview": .bool(false)
+                ])
+                XCTAssertTrue(roReplace.isError)
+                XCTAssertEqual(roReplace.payload["error"]?.objectValue?["code"]?.stringValue, "write_access_required")
+                XCTAssertEqual(try Data(contentsOf: fixture.reportURL), Data(htmlV1.utf8))
+
+                // Live revoke (readOnly -> off) hides the library immediately.
+                XCTAssertTrue(store1.setMCPAccessLevel(.off, for: sharedLibraryID))
+                await service1.notifyLibrariesChanged()
+
+                let revokedLibs = try await client1.callTool("list_libraries")
+                XCTAssertFalse(revokedLibs.isError)
+                XCTAssertEqual(revokedLibs.payload["libraries"]?.arrayValue, [])
+
+                let revokedRead = try await client1.callTool("read_document", arguments: [
+                    "library_id": .string(sharedLibraryID.uuidString),
+                    "path": .string("reports/benchmark.html")
+                ])
+                XCTAssertTrue(revokedRead.isError)
+                XCTAssertEqual(revokedRead.payload["error"]?.objectValue?["code"]?.stringValue, "access_denied")
+
+                // Re-grant readWrite before quitting so session 2 can revise the reviewed report.
+                XCTAssertTrue(store1.setMCPAccessLevel(.readWrite, for: sharedLibraryID))
+                await service1.notifyLibrariesChanged()
+
+                client1.invalidate()
+                await service1.stop()
+                await shutdownAppStore(store1)
+            } catch {
+                client1.invalidate()
+                await service1.stop()
+                await shutdownAppStore(store1)
+                throw error
+            }
+        }
+
+        await assertEndpointRefused(port: session1Port, token: session1Token)
+
+        let reportID = DocumentID(libraryID: sharedLibraryID, relativePath: "reports/benchmark.html")
+
+        // Session 2: Relaunch AppStore (window closed), revise reviewed HTML report to v2 via embedded HTTP, verify pending.
+        let htmlRev2: String
+        do {
+            let (store2, reviewStore2) = try makeAppStore(stateURL: fixture.stateURL)
+            store2.restoreOnLaunch()
+            await store2.restoreOnLaunchTask?.value
+            store2.clearActiveDocument()
+
+            let stillReviewed = await waitUntil {
+                guard store2.scanningLibraryIDs.isEmpty else { return false }
+                let state = await reviewStore2.documentState(for: reportID)
+                return state?.status == .reviewed && state?.currentRevision == htmlRev1
+            }
+            XCTAssertTrue(stillReviewed)
+
+            let (service2, client2, _) = try await startEmbeddedService(for: store2)
+            do {
+                let preview = try await client2.callTool("replace_report", arguments: [
+                    "library_id": .string(sharedLibraryID.uuidString),
+                    "path": .string("reports/benchmark.html"),
+                    "expected_revision": .string(htmlRev1),
+                    "content": .string(htmlV2)
+                ])
+                XCTAssertFalse(preview.isError)
+                XCTAssertEqual(preview.payload["preview"]?.boolValue, true)
+                XCTAssertEqual(preview.payload["applied"]?.boolValue, false)
+                XCTAssertEqual(try Data(contentsOf: fixture.reportURL), Data(htmlV1.utf8))
+
+                let commit = try await client2.callTool("replace_report", arguments: [
+                    "library_id": .string(sharedLibraryID.uuidString),
+                    "path": .string("reports/benchmark.html"),
+                    "expected_revision": .string(htmlRev1),
+                    "content": .string(htmlV2),
+                    "preview": .bool(false)
+                ])
+                XCTAssertFalse(commit.isError)
+                htmlRev2 = try XCTUnwrap(commit.payload["resulting_revision"]?.stringValue)
+
+                let staleWrite = try await client2.callTool("replace_report", arguments: [
+                    "library_id": .string(sharedLibraryID.uuidString),
+                    "path": .string("reports/benchmark.html"),
+                    "expected_revision": .string(htmlRev1),
+                    "content": .string("<!doctype html><html><body>stale</body></html>\n"),
+                    "preview": .bool(false)
+                ])
+                XCTAssertTrue(staleWrite.isError)
+                XCTAssertEqual(staleWrite.payload["error"]?.objectValue?["code"]?.stringValue, "conflict")
+                XCTAssertEqual(staleWrite.payload["error"]?.objectValue?["current_revision"]?.stringValue, htmlRev2)
+                XCTAssertEqual(try Data(contentsOf: fixture.reportURL), Data(htmlV2.utf8))
+
+                let staleReview = try await client2.callTool("request_review", arguments: [
+                    "library_id": .string(sharedLibraryID.uuidString),
+                    "path": .string("reports/benchmark.html"),
+                    "expected_revision": .string(htmlRev1)
+                ])
+                XCTAssertTrue(staleReview.isError)
+                XCTAssertEqual(staleReview.payload["error"]?.objectValue?["code"]?.stringValue, "conflict")
+                XCTAssertEqual(staleReview.payload["error"]?.objectValue?["current_revision"]?.stringValue, htmlRev2)
+
+                let req = try await client2.callTool("request_review", arguments: [
+                    "library_id": .string(sharedLibraryID.uuidString),
+                    "path": .string("reports/benchmark.html"),
+                    "expected_revision": .string(htmlRev2)
+                ])
+                XCTAssertFalse(req.isError)
+                XCTAssertEqual(req.payload["status"]?.stringValue, "pending")
+
+                let returnedToPending = await waitUntil {
+                    guard store2.reviewInboxEntries.count == 1,
+                          let state = await reviewStore2.documentState(for: reportID),
+                          let row = store2.reviewInboxEntries.first(where: { $0.documentID == reportID }) else {
+                        return false
+                    }
+                    return state.currentRevision == htmlRev2
+                        && state.status == .unread
+                        && !state.isCurrentRevisionReviewed
+                        && state.isCurrentRevisionReviewRequested
+                        && !state.isAutomaticSubmission
+                        && row.isUnread
+                        && row.needsReview
+                        && row.isReviewRequested
+                }
+                XCTAssertTrue(returnedToPending)
+
+                client2.invalidate()
+                await service2.stop()
+                await shutdownAppStore(store2)
+            } catch {
+                client2.invalidate()
+                await service2.stop()
+                await shutdownAppStore(store2)
+                throw error
+            }
+        }
+
+        // Session 3: Relaunch AppStore once more and confirm v2 stays pending review.
+        let (store3, reviewStore3) = try makeAppStore(stateURL: fixture.stateURL)
+        defer { store3.shutdownMonitoring() }
+
+        store3.restoreOnLaunch()
+        await store3.restoreOnLaunchTask?.value
+
+        let v2PersistedPending = await waitUntil {
+            guard store3.scanningLibraryIDs.isEmpty,
+                  let state = await reviewStore3.documentState(for: reportID),
+                  let row = store3.reviewInboxEntries.first(where: { $0.documentID == reportID }) else {
+                return false
+            }
+            return state.currentRevision == htmlRev2
+                && state.status == .unread
+                && !state.isCurrentRevisionReviewed
+                && state.isCurrentRevisionReviewRequested
+                && row.isUnread
+                && row.needsReview
+                && row.isReviewRequested
+        }
+        XCTAssertTrue(v2PersistedPending, "Updated HTML v2 must remain pending review across quit and relaunch.")
+
+        await shutdownAppStore(store3)
+        XCTAssertEqual(try directorySnapshot(at: fixture.privateRoot), privateSnapshotBefore)
+        try assertNoMetadataLeaked(inside: [fixture.privateRoot, fixture.sharedRoot])
+    }
+
+    // MARK: - 3. Filesystem-Only Changes & Non-Mutating MCP Writes Stay Out of Inbox (Including Restart)
+
+    func testFilesystemOnlyChangesAndNonMutatingMCPWritesStayOutOfInboxAcrossRestart() async throws {
+        let workspace = try await bootstrapBaselinedWorkspace(prefix: "MCPFilesystemAndNonMutating")
+        let fixture = workspace.fixture
+        defer { try? FileManager.default.removeItem(at: fixture.baseDir) }
+
+        let store1 = workspace.store
+        let reviewStore1 = workspace.reviewStore
+        let sharedLibraryID = workspace.sharedLibraryID
+        let sharedIDString = sharedLibraryID.uuidString
+        let privateSnapshotBefore = try directorySnapshot(at: fixture.privateRoot)
+
+        let archiveID = DocumentID(libraryID: sharedLibraryID, relativePath: "notes/archive.md")
+        let personalNewMDID = DocumentID(libraryID: sharedLibraryID, relativePath: "notes/personal-new.md")
+        let personalHTMLID = DocumentID(libraryID: sharedLibraryID, relativePath: "reports/personal-report.html")
+        let planID = DocumentID(libraryID: sharedLibraryID, relativePath: "plans/migration.md")
+
+        let personalNewMDText = "# Personal Note\n\nCreated directly on disk outside MCP.\n"
+        let personalHTMLText = "<!doctype html><html><head><title>Personal</title></head><body><p>Local export</p></body></html>\n"
+        let editedArchiveText = "# Archive Note\n\nEdited personally on disk after baseline.\n"
+
+        let personalNewMDRev = DocumentRevisionHasher.sha256Hex(data: Data(personalNewMDText.utf8))
+        let personalHTMLRev = DocumentRevisionHasher.sha256Hex(data: Data(personalHTMLText.utf8))
+        let editedArchiveRev = DocumentRevisionHasher.sha256Hex(data: Data(editedArchiveText.utf8))
+        let personalEditedPlanRev: String
+
+        do {
+            // 1. Direct filesystem creations (Markdown + HTML) and baseline edit never enter Inbox.
+            _ = try writeUTF8(personalNewMDText, to: "notes/personal-new.md", in: fixture.sharedRoot)
+            _ = try writeUTF8(personalHTMLText, to: "reports/personal-report.html", in: fixture.sharedRoot)
+            _ = try writeUTF8(editedArchiveText, to: "notes/archive.md", in: fixture.sharedRoot)
+
+            let personalMDReconciled = await rescanAndWaitForRevision(
+                store: store1,
+                reviewStore: reviewStore1,
+                libraryID: sharedLibraryID,
+                documentID: personalNewMDID,
+                expectedRevision: personalNewMDRev
+            )
+            XCTAssertTrue(personalMDReconciled)
+
+            let personalHTMLReconciled = await rescanAndWaitForRevision(
+                store: store1,
+                reviewStore: reviewStore1,
+                libraryID: sharedLibraryID,
+                documentID: personalHTMLID,
+                expectedRevision: personalHTMLRev
+            )
+            XCTAssertTrue(personalHTMLReconciled)
+
+            let archiveReconciled = await rescanAndWaitForRevision(
+                store: store1,
+                reviewStore: reviewStore1,
+                libraryID: sharedLibraryID,
+                documentID: archiveID,
+                expectedRevision: editedArchiveRev
+            )
+            XCTAssertTrue(archiveReconciled)
+
+            for docID in [personalNewMDID, personalHTMLID, archiveID] {
+                let state = try await requireDocumentState(in: reviewStore1, for: docID)
+                XCTAssertFalse(state.isPendingInInbox, "Filesystem-only change for \(docID.relativePath) must not enter Inbox.")
+                XCTAssertFalse(state.isAutomaticSubmission)
+                XCTAssertFalse(state.isCurrentRevisionReviewRequested)
+                XCTAssertNil(state.submissionMetadata)
+                XCTAssertFalse(store1.reviewInboxEntries.contains { $0.documentID == docID })
+            }
+
+            // 2. Submit a plan change via MCP, mark it reviewed, then edit it personally on disk -> must not re-enter Inbox.
+            let initialPlanRev = DocumentRevisionHasher.sha256Hex(data: try Data(contentsOf: fixture.planURL))
+            personalEditedPlanRev = try await withEmbeddedService(for: store1) { _, client, _ in
+                let outline = try await client.callTool("get_outline", arguments: [
+                    "library_id": .string(sharedIDString),
+                    "path": .string("plans/migration.md")
+                ])
+                XCTAssertFalse(outline.isError)
+                let sections = try XCTUnwrap(outline.payload["sections"]?.arrayValue)
+                let appendixSection = try XCTUnwrap(sections.first { $0.objectValue?["title"]?.stringValue == "Appendix" })
+                let appendixID = try XCTUnwrap(appendixSection.objectValue?["section_id"]?.stringValue)
+
+                let commit = try await client.callTool("update_section", arguments: [
+                    "library_id": .string(sharedIDString),
+                    "path": .string("plans/migration.md"),
+                    "expected_revision": .string(initialPlanRev),
+                    "section_id": .string(appendixID),
+                    "content": .string("## Appendix\n\nAgent-revised appendix for review.\n"),
+                    "preview": .bool(false)
+                ])
+                XCTAssertFalse(commit.isError)
+                let agentPlanRev = try XCTUnwrap(commit.payload["resulting_revision"]?.stringValue)
+
+                let surfaced = await waitUntil {
+                    guard let state = await reviewStore1.documentState(for: planID),
+                          let row = store1.reviewInboxEntries.first(where: { $0.documentID == planID }) else {
+                        return false
+                    }
+                    return state.currentRevision == agentPlanRev
+                        && state.isAutomaticSubmission
+                        && !state.isCurrentRevisionReviewRequested
+                        && row.needsReview
+                }
+                XCTAssertTrue(surfaced)
+
+                let planRow = try XCTUnwrap(store1.reviewInboxEntries.first { $0.documentID == planID })
+                store1.markInboxEntryReviewed(planRow)
+                let markedReviewed = await waitUntil {
+                    let state = await reviewStore1.documentState(for: planID)
+                    return state?.status == .reviewed && state?.currentRevision == agentPlanRev
+                }
+                XCTAssertTrue(markedReviewed)
+
+                // Personal filesystem edit on the reviewed file must NOT reopen or re-enter Inbox.
+                let personalEditedPlanText = try String(contentsOf: fixture.planURL, encoding: .utf8)
+                    + "\nPersonal follow-up note written directly on disk.\n"
+                _ = try writeUTF8(personalEditedPlanText, to: "plans/migration.md", in: fixture.sharedRoot)
+                let nextPersonalPlanRev = DocumentRevisionHasher.sha256Hex(data: Data(personalEditedPlanText.utf8))
+
+                let personalEditSettled = await rescanAndWaitForRevision(
+                    store: store1,
+                    reviewStore: reviewStore1,
+                    libraryID: sharedLibraryID,
+                    documentID: planID,
+                    expectedRevision: nextPersonalPlanRev
+                )
+                XCTAssertTrue(personalEditSettled)
+
+                let stateAfterPersonalEdit = try await requireDocumentState(in: reviewStore1, for: planID)
+                XCTAssertEqual(stateAfterPersonalEdit.currentRevision, nextPersonalPlanRev)
+                XCTAssertFalse(stateAfterPersonalEdit.isPendingInInbox)
+                XCTAssertFalse(stateAfterPersonalEdit.isUnreadInInbox)
+                XCTAssertFalse(
+                    store1.reviewInboxEntries.contains { $0.documentID == planID && $0.needsReview }
+                )
+
+                // 3. Preview, no-op, and conflict MCP writes (even with `meta`) must NOT enter Inbox.
+                let previewCreate = try await client.callTool("create_document", arguments: [
+                    "library_id": .string(sharedIDString),
+                    "path": .string("plans/preview-only.md"),
+                    "content": .string("# Preview Only\n"),
+                    "meta": makeMetaPayload(title: "Preview create", agent: "Codex")
+                ])
+                XCTAssertFalse(previewCreate.isError)
+                XCTAssertEqual(previewCreate.payload["preview"]?.boolValue, true)
+                XCTAssertEqual(previewCreate.payload["applied"]?.boolValue, false)
+                XCTAssertFalse(FileManager.default.fileExists(
+                    atPath: fixture.sharedRoot.appendingPathComponent("plans/preview-only.md").path
+                ))
+
+                let outlineAfterPersonal = try await client.callTool("get_outline", arguments: [
+                    "library_id": .string(sharedIDString),
+                    "path": .string("plans/migration.md")
+                ])
+                XCTAssertFalse(outlineAfterPersonal.isError)
+                XCTAssertEqual(outlineAfterPersonal.payload["revision"]?.stringValue, nextPersonalPlanRev)
+                let freshSections = try XCTUnwrap(outlineAfterPersonal.payload["sections"]?.arrayValue)
+                let freshAppendix = try XCTUnwrap(freshSections.first { $0.objectValue?["title"]?.stringValue == "Appendix" })
+                let freshAppendixID = try XCTUnwrap(freshAppendix.objectValue?["section_id"]?.stringValue)
+
+                let readAppendix = try await client.callTool("read_section", arguments: [
+                    "library_id": .string(sharedIDString),
+                    "path": .string("plans/migration.md"),
+                    "section_id": .string(freshAppendixID),
+                    "expected_revision": .string(nextPersonalPlanRev)
+                ])
+                XCTAssertFalse(readAppendix.isError)
+                let exactAppendixContent = try XCTUnwrap(readAppendix.payload["content"]?.stringValue)
+
+                let previewSection = try await client.callTool("update_section", arguments: [
+                    "library_id": .string(sharedIDString),
+                    "path": .string("plans/migration.md"),
+                    "expected_revision": .string(nextPersonalPlanRev),
+                    "section_id": .string(freshAppendixID),
+                    "content": .string("## Appendix\n\nPreview edit only.\n"),
+                    "meta": makeMetaPayload(title: "Preview section", agent: "Codex")
+                ])
+                XCTAssertFalse(previewSection.isError)
+                XCTAssertEqual(previewSection.payload["preview"]?.boolValue, true)
+
+                let noopSection = try await client.callTool("update_section", arguments: [
+                    "library_id": .string(sharedIDString),
+                    "path": .string("plans/migration.md"),
+                    "expected_revision": .string(nextPersonalPlanRev),
+                    "section_id": .string(freshAppendixID),
+                    "content": .string(exactAppendixContent),
+                    "preview": .bool(false),
+                    "meta": makeMetaPayload(title: "No-op section", agent: "Codex")
+                ])
+                XCTAssertFalse(noopSection.isError)
+                XCTAssertEqual(noopSection.payload["applied"]?.boolValue, true)
+                XCTAssertEqual(noopSection.payload["resulting_revision"]?.stringValue, nextPersonalPlanRev)
+
+                let conflictSection = try await client.callTool("update_section", arguments: [
+                    "library_id": .string(sharedIDString),
+                    "path": .string("plans/migration.md"),
+                    "expected_revision": .string(initialPlanRev),
+                    "section_id": .string(freshAppendixID),
+                    "content": .string("## Appendix\n\nStale conflict.\n"),
+                    "preview": .bool(false),
+                    "meta": makeMetaPayload(title: "Conflict section", agent: "Codex")
+                ])
+                XCTAssertTrue(conflictSection.isError)
+                XCTAssertEqual(conflictSection.payload["error"]?.objectValue?["code"]?.stringValue, "conflict")
+
+                let previewReport = try await client.callTool("replace_report", arguments: [
+                    "library_id": .string(sharedIDString),
+                    "path": .string("reports/personal-report.html"),
+                    "expected_revision": .string(personalHTMLRev),
+                    "content": .string("<!doctype html><html><body>Preview</body></html>\n"),
+                    "meta": makeMetaPayload(title: "Preview report", agent: "Claude Code")
+                ])
+                XCTAssertFalse(previewReport.isError)
+                XCTAssertEqual(previewReport.payload["preview"]?.boolValue, true)
+
+                let noopReport = try await client.callTool("replace_report", arguments: [
+                    "library_id": .string(sharedIDString),
+                    "path": .string("reports/personal-report.html"),
+                    "expected_revision": .string(personalHTMLRev),
+                    "content": .string(personalHTMLText),
+                    "preview": .bool(false),
+                    "meta": makeMetaPayload(title: "No-op report", agent: "Claude Code")
+                ])
+                XCTAssertFalse(noopReport.isError)
+                XCTAssertEqual(noopReport.payload["applied"]?.boolValue, true)
+                XCTAssertEqual(noopReport.payload["resulting_revision"]?.stringValue, personalHTMLRev)
+
+                let conflictReport = try await client.callTool("replace_report", arguments: [
+                    "library_id": .string(sharedIDString),
+                    "path": .string("reports/personal-report.html"),
+                    "expected_revision": .string(initialPlanRev),
+                    "content": .string("<!doctype html><html><body>Conflict</body></html>\n"),
+                    "preview": .bool(false),
+                    "meta": makeMetaPayload(title: "Conflict report", agent: "Claude Code")
+                ])
+                XCTAssertTrue(conflictReport.isError)
+                XCTAssertEqual(conflictReport.payload["error"]?.objectValue?["code"]?.stringValue, "conflict")
+
+                await store1.drainMCPReviewQueue()
+                _ = await store1.changeMonitor.rescan(libraryID: sharedLibraryID, forceFullHash: true)
+                await store1.refreshReviewInboxFromStore()
+                XCTAssertTrue(try store1.mcpReviewQueue.pendingRequests(forLibraryID: sharedLibraryID).isEmpty)
+
+                for docID in [personalNewMDID, personalHTMLID, archiveID, planID] {
+                    let state = try await requireDocumentState(in: reviewStore1, for: docID)
+                    XCTAssertFalse(state.isPendingInInbox, "Non-mutating MCP call must not surface \(docID.relativePath).")
+                    XCTAssertFalse(state.isUnreadInInbox)
+                    XCTAssertNotEqual(state.submissionMetadata?.title, "No-op section")
+                    XCTAssertNotEqual(state.submissionMetadata?.title, "No-op report")
+                    XCTAssertNotEqual(state.submissionMetadata?.title, "Conflict section")
+                    XCTAssertNotEqual(state.submissionMetadata?.title, "Conflict report")
+                    if docID != planID {
+                        XCTAssertFalse(state.isAutomaticSubmission)
+                        XCTAssertFalse(state.isCurrentRevisionReviewRequested)
+                        XCTAssertNil(state.submissionMetadata)
+                        XCTAssertFalse(store1.reviewInboxEntries.contains { $0.documentID == docID })
+                    } else {
+                        XCTAssertFalse(
+                            store1.reviewInboxEntries.contains { $0.documentID == docID && $0.needsReview }
+                        )
+                    }
+                }
+
+                return nextPersonalPlanRev
+            }
+
+            await shutdownAppStore(store1)
+        } catch {
+            await shutdownAppStore(store1)
+            throw error
+        }
+
+        // 4. Relaunch AppStore and confirm none of the filesystem or non-mutating changes appear in Inbox.
+        let (store2, reviewStore2) = try makeAppStore(stateURL: fixture.stateURL)
+        defer { store2.shutdownMonitoring() }
+
+        store2.restoreOnLaunch()
+        await store2.restoreOnLaunchTask?.value
+
+        let relaunched = await waitUntil {
+            guard store2.scanningLibraryIDs.isEmpty, !store2.isRefreshingReviewInbox else { return false }
+            let planState = await reviewStore2.documentState(for: planID)
+            let mdState = await reviewStore2.documentState(for: personalNewMDID)
+            let htmlState = await reviewStore2.documentState(for: personalHTMLID)
+            return planState?.currentRevision == personalEditedPlanRev
+                && mdState?.currentRevision == personalNewMDRev
+                && htmlState?.currentRevision == personalHTMLRev
+        }
+        XCTAssertTrue(relaunched)
+
+        for docID in [personalNewMDID, personalHTMLID, archiveID, planID] {
+            let state = try await requireDocumentState(in: reviewStore2, for: docID)
+            XCTAssertFalse(state.isPendingInInbox, "Restart must not place \(docID.relativePath) into Inbox.")
+            XCTAssertFalse(state.isUnreadInInbox)
+            if docID != planID {
+                XCTAssertFalse(state.isAutomaticSubmission)
+                XCTAssertFalse(state.isCurrentRevisionReviewRequested)
+                XCTAssertNil(state.submissionMetadata)
+                XCTAssertFalse(store2.reviewInboxEntries.contains { $0.documentID == docID })
+            } else {
+                XCTAssertFalse(
+                    store2.reviewInboxEntries.contains { $0.documentID == docID && $0.needsReview }
+                )
+            }
+        }
+
+        await shutdownAppStore(store2)
+        XCTAssertEqual(try directorySnapshot(at: fixture.privateRoot), privateSnapshotBefore)
+        try assertNoMetadataLeaked(inside: [fixture.privateRoot, fixture.sharedRoot])
+    }
+
+    // MARK: - 4. Explicit request_review After On-Disk Edits, Dedup, Absent Metadata & Reviewed Guard
+
+    func testExplicitRequestReviewAfterOnDiskEditsDedupAndReviewedGuard() async throws {
+        let workspace = try await bootstrapBaselinedWorkspace(prefix: "MCPExplicitOnDiskReview")
+        let fixture = workspace.fixture
+        defer { try? FileManager.default.removeItem(at: fixture.baseDir) }
+
+        let store1 = workspace.store
+        let reviewStore1 = workspace.reviewStore
+        let sharedLibraryID = workspace.sharedLibraryID
+        let sharedIDString = sharedLibraryID.uuidString
+        let privateSnapshotBefore = try directorySnapshot(at: fixture.privateRoot)
+
+        let diskDocID = DocumentID(libraryID: sharedLibraryID, relativePath: "plans/on-disk-draft.md")
+        let diskHTMLID = DocumentID(libraryID: sharedLibraryID, relativePath: "reports/on-disk-report.html")
+        let codexThreadID = "0195f2c0-7a4b-7c8d-9e0f-abcdef012345"
+        let codexURL = "codex://threads/\(codexThreadID)"
+
+        let diskDocText = "# On-Disk Draft\n\nWritten directly to disk before explicit request_review.\n"
+        let diskHTMLText = "<!doctype html><html><head><title>On-Disk HTML</title></head><body><p>Generated locally</p></body></html>\n"
+        let diskDocRev = DocumentRevisionHasher.sha256Hex(data: Data(diskDocText.utf8))
+        let diskHTMLRev = DocumentRevisionHasher.sha256Hex(data: Data(diskHTMLText.utf8))
+
+        do {
+            _ = try writeUTF8(diskDocText, to: "plans/on-disk-draft.md", in: fixture.sharedRoot)
+            _ = try writeUTF8(diskHTMLText, to: "reports/on-disk-report.html", in: fixture.sharedRoot)
+
+            // Wait for disk scan and verify neither enters Inbox before explicit request_review.
+            let diskDocReconciled = await rescanAndWaitForRevision(
+                store: store1,
+                reviewStore: reviewStore1,
+                libraryID: sharedLibraryID,
+                documentID: diskDocID,
+                expectedRevision: diskDocRev
+            )
+            XCTAssertTrue(diskDocReconciled)
+            let diskHTMLReconciled = await rescanAndWaitForRevision(
+                store: store1,
+                reviewStore: reviewStore1,
+                libraryID: sharedLibraryID,
+                documentID: diskHTMLID,
+                expectedRevision: diskHTMLRev
+            )
+            XCTAssertTrue(diskHTMLReconciled)
+            XCTAssertTrue(store1.reviewInboxEntries.isEmpty)
+
+            try await withEmbeddedService(for: store1) { _, client, _ in
+                // 1. Explicit request_review with full Codex metadata on direct on-disk Markdown file.
+                let firstReq = try await client.callTool("request_review", arguments: [
+                    "library_id": .string(sharedIDString),
+                    "path": .string("plans/on-disk-draft.md"),
+                    "expected_revision": .string(diskDocRev),
+                    "meta": makeMetaPayload(
+                        title: "Review on-disk draft",
+                        agent: "Codex",
+                        message: "Generated via local CLI tool and ready for inspection.",
+                        sessionProvider: "codex",
+                        sessionID: codexThreadID,
+                        sessionURL: codexURL
+                    )
+                ])
+                XCTAssertFalse(firstReq.isError)
+                XCTAssertEqual(firstReq.payload["created"]?.boolValue, true)
+                XCTAssertEqual(firstReq.payload["status"]?.stringValue, "pending")
+
+                // Explicit-alone deduplication on identical revision returns created: false.
+                let dupReq = try await client.callTool("request_review", arguments: [
+                    "library_id": .string(sharedIDString),
+                    "path": .string("plans/on-disk-draft.md"),
+                    "expected_revision": .string(diskDocRev)
+                ])
+                XCTAssertFalse(dupReq.isError)
+                XCTAssertEqual(dupReq.payload["created"]?.boolValue, false)
+
+                // 2. Explicit request_review with metadata completely absent on direct on-disk HTML report.
+                let htmlReq = try await client.callTool("request_review", arguments: [
+                    "library_id": .string(sharedIDString),
+                    "path": .string("reports/on-disk-report.html"),
+                    "expected_revision": .string(diskHTMLRev)
+                ])
+                XCTAssertFalse(htmlReq.isError)
+                XCTAssertEqual(htmlReq.payload["created"]?.boolValue, true)
+                XCTAssertEqual(htmlReq.payload["status"]?.stringValue, "pending")
+
+                let htmlDupReq = try await client.callTool("request_review", arguments: [
+                    "library_id": .string(sharedIDString),
+                    "path": .string("reports/on-disk-report.html"),
+                    "expected_revision": .string(diskHTMLRev)
+                ])
+                XCTAssertFalse(htmlDupReq.isError)
+                XCTAssertEqual(htmlDupReq.payload["created"]?.boolValue, false)
+
+                let surfaced = await waitUntil {
+                    guard store1.reviewInboxEntries.count == 2,
+                          let mdState = await reviewStore1.documentState(for: diskDocID),
+                          let htmlState = await reviewStore1.documentState(for: diskHTMLID) else {
+                        return false
+                    }
+                    return mdState.isCurrentRevisionReviewRequested && !mdState.isAutomaticSubmission
+                        && htmlState.isCurrentRevisionReviewRequested && !htmlState.isAutomaticSubmission
+                }
+                XCTAssertTrue(surfaced)
+
+                let mdState = try await requireDocumentState(in: reviewStore1, for: diskDocID)
+                XCTAssertFalse(mdState.isModifiedSinceSubmission)
+                assertSubmissionMetadata(
+                    mdState.submissionMetadata,
+                    title: "Review on-disk draft",
+                    agent: "Codex",
+                    message: "Generated via local CLI tool and ready for inspection.",
+                    sessionProvider: "codex",
+                    sessionID: codexThreadID,
+                    sessionURL: codexURL
+                )
+
+                let htmlState = try await requireDocumentState(in: reviewStore1, for: diskHTMLID)
+                XCTAssertNil(htmlState.submissionMetadata, "Absent metadata must remain nil.")
+                XCTAssertFalse(htmlState.isModifiedSinceSubmission)
+
+                // 3. Mark Markdown doc reviewed; duplicate or stale request_review must NOT reopen it.
+                let mdRow = try XCTUnwrap(store1.reviewInboxEntries.first { $0.documentID == diskDocID })
+                store1.markInboxEntryReviewed(mdRow)
+                let mdReviewed = await waitUntil {
+                    let state = await reviewStore1.documentState(for: diskDocID)
+                    return state?.status == .reviewed && state?.isCurrentRevisionReviewed == true
+                }
+                XCTAssertTrue(mdReviewed)
+
+                let dupAfterReviewed = try await client.callTool("request_review", arguments: [
+                    "library_id": .string(sharedIDString),
+                    "path": .string("plans/on-disk-draft.md"),
+                    "expected_revision": .string(diskDocRev),
+                    "meta": makeMetaPayload(title: "Attempted reopen", agent: "Codex")
+                ])
+                XCTAssertFalse(dupAfterReviewed.isError)
+
+                let staleRev = String(repeating: "0", count: 64)
+                let staleAfterReviewed = try await client.callTool("request_review", arguments: [
+                    "library_id": .string(sharedIDString),
+                    "path": .string("plans/on-disk-draft.md"),
+                    "expected_revision": .string(staleRev)
+                ])
+                XCTAssertTrue(staleAfterReviewed.isError)
+                XCTAssertEqual(staleAfterReviewed.payload["error"]?.objectValue?["code"]?.stringValue, "conflict")
+                XCTAssertEqual(staleAfterReviewed.payload["error"]?.objectValue?["current_revision"]?.stringValue, diskDocRev)
+
+                await store1.drainMCPReviewQueue()
+                await store1.refreshReviewInboxFromStore()
+                XCTAssertTrue(try store1.mcpReviewQueue.pendingRequests(forLibraryID: sharedLibraryID).isEmpty)
+
+                let mdStateAfterReopenAttempt = try await requireDocumentState(in: reviewStore1, for: diskDocID)
+                XCTAssertEqual(mdStateAfterReopenAttempt.status, .reviewed)
+                XCTAssertTrue(mdStateAfterReopenAttempt.isCurrentRevisionReviewed)
+                XCTAssertFalse(mdStateAfterReopenAttempt.isPendingInInbox)
+                let mdRowAfter = try XCTUnwrap(store1.reviewInboxEntries.first { $0.documentID == diskDocID })
+                XCTAssertTrue(mdRowAfter.isReviewed)
+                XCTAssertFalse(mdRowAfter.needsReview)
+            }
+
+            await shutdownAppStore(store1)
+        } catch {
+            await shutdownAppStore(store1)
+            throw error
+        }
+
+        // 4. Relaunch confirms reviewed item stays reviewed and absent-metadata item stays pending.
+        let (store2, reviewStore2) = try makeAppStore(stateURL: fixture.stateURL)
+        defer { store2.shutdownMonitoring() }
+
+        store2.restoreOnLaunch()
+        await store2.restoreOnLaunchTask?.value
+
+        let relaunched = await waitUntil {
+            guard store2.scanningLibraryIDs.isEmpty,
+                  let mdState = await reviewStore2.documentState(for: diskDocID),
+                  let htmlState = await reviewStore2.documentState(for: diskHTMLID) else {
+                return false
+            }
+            return mdState.status == .reviewed
+                && !mdState.isPendingInInbox
+                && htmlState.status == .unread
+                && htmlState.isCurrentRevisionReviewRequested
+                && !htmlState.isAutomaticSubmission
+        }
+        XCTAssertTrue(relaunched)
+
+        let htmlStateAfterRelaunch = try await requireDocumentState(in: reviewStore2, for: diskHTMLID)
+        XCTAssertNil(htmlStateAfterRelaunch.submissionMetadata)
+
+        await shutdownAppStore(store2)
+        XCTAssertEqual(try directorySnapshot(at: fixture.privateRoot), privateSnapshotBefore)
+        try assertNoMetadataLeaked(inside: [fixture.privateRoot, fixture.sharedRoot])
+    }
+
+    // MARK: - 5. Enrichment of Delivered Auto Entry, Personal Edit of Pending Entry, Restart & Attribution Reset
+
+    func testSubmissionMetadataEnrichmentAttributionResetAndPersonalEditOfPendingEntry() async throws {
+        let workspace = try await bootstrapBaselinedWorkspace(prefix: "MCPMetadataLifecycle")
+        let fixture = workspace.fixture
+        defer { try? FileManager.default.removeItem(at: fixture.baseDir) }
+
+        let store1 = workspace.store
+        let reviewStore1 = workspace.reviewStore
+        let sharedLibraryID = workspace.sharedLibraryID
+        let sharedIDString = sharedLibraryID.uuidString
+        let privateSnapshotBefore = try directorySnapshot(at: fixture.privateRoot)
+
+        let rolloutID = DocumentID(libraryID: sharedLibraryID, relativePath: "plans/rollout-meta.md")
+        let benchID = DocumentID(libraryID: sharedLibraryID, relativePath: "reports/claude-bench.html")
+        let codexThreadID = "0195f2c0-7a4b-7c8d-9e0f-998877665544"
+        let codexURL = "codex://threads/\(codexThreadID)"
+        let claudeSessionID = "550e8400-e29b-41d4-a716-446655440000"
+
+        let rolloutInitialText = """
+        # Rollout Checklist
+
+        ## Canary
+
+        Verify error budget before promoting traffic.
+
+        """
+        let claudeBenchV1 = "<!doctype html><html><head><title>Claude Bench v1</title></head><body><p>p95: 19ms</p></body></html>\n"
+        let claudeBenchV2 = "<!doctype html><html><head><title>Claude Bench v2</title></head><body><p>p95: 11ms</p></body></html>\n"
+
+        let personalRolloutRev: String
+        let benchRev1: String
+
+        do {
+            (personalRolloutRev, benchRev1) = try await withEmbeddedService(for: store1) { _, client, _ in
+                // 1. Auto-submit via create_document with partial Codex metadata and wait for DELIVERY first.
+                let createdRollout = try await client.callTool("create_document", arguments: [
+                    "library_id": .string(sharedIDString),
+                    "path": .string("plans/rollout-meta.md"),
+                    "content": .string(rolloutInitialText),
+                    "preview": .bool(false),
+                    "meta": makeMetaPayload(
+                        agent: "Codex",
+                        sessionProvider: "codex",
+                        sessionID: codexThreadID,
+                        sessionURL: codexURL
+                    )
+                ])
+                XCTAssertFalse(createdRollout.isError)
+                let rolloutRev1 = try XCTUnwrap(createdRollout.payload["resulting_revision"]?.stringValue)
+
+                let autoDelivered = await waitUntil {
+                    guard store1.reviewInboxEntries.count == 1,
+                          let state = await reviewStore1.documentState(for: rolloutID),
+                          let row = store1.reviewInboxEntries.first(where: { $0.documentID == rolloutID }) else {
+                        return false
+                    }
+                    return state.currentRevision == rolloutRev1
+                        && state.isAutomaticSubmission
+                        && !state.isCurrentRevisionReviewRequested
+                        && !state.isModifiedSinceSubmission
+                        && state.submissionMetadata?.agent == "Codex"
+                        && row.needsReview
+                        && !row.isReviewRequested
+                }
+                XCTAssertTrue(autoDelivered, "Committed create_document must auto-deliver to Inbox before explicit enrichment.")
+
+                let deliveredAutoState = try await requireDocumentState(in: reviewStore1, for: rolloutID)
+                assertSubmissionMetadata(
+                    deliveredAutoState.submissionMetadata,
+                    title: nil,
+                    agent: "Codex",
+                    message: nil,
+                    sessionProvider: "codex",
+                    sessionID: codexThreadID,
+                    sessionURL: codexURL
+                )
+
+                // 2. Explicit request_review enriches the ALREADY DELIVERED auto entry for the same revision (no duplicate).
+                let enrichReq = try await client.callTool("request_review", arguments: [
+                    "library_id": .string(sharedIDString),
+                    "path": .string("plans/rollout-meta.md"),
+                    "expected_revision": .string(rolloutRev1),
+                    "meta": makeMetaPayload(
+                        title: "Rollout safety checks",
+                        agent: "Codex",
+                        message: "Added canary rollback gate and health checks.",
+                        sessionProvider: "codex",
+                        sessionID: codexThreadID,
+                        sessionURL: codexURL
+                    )
+                ])
+                XCTAssertFalse(enrichReq.isError)
+                XCTAssertEqual(enrichReq.payload["status"]?.stringValue, "pending")
+
+                let enriched = await waitUntil {
+                    guard store1.reviewInboxEntries.count == 1,
+                          let state = await reviewStore1.documentState(for: rolloutID),
+                          let row = store1.reviewInboxEntries.first(where: { $0.documentID == rolloutID }) else {
+                        return false
+                    }
+                    return state.currentRevision == rolloutRev1
+                        && state.isCurrentRevisionReviewRequested
+                        && !state.isAutomaticSubmission
+                        && state.submissionMetadata?.title == "Rollout safety checks"
+                        && row.isReviewRequested
+                        && row.needsReview
+                }
+                XCTAssertTrue(enriched, "Explicit request_review must enrich the already-delivered auto entry without duplicating it.")
+
+                let enrichedState = try await requireDocumentState(in: reviewStore1, for: rolloutID)
+                XCTAssertFalse(enrichedState.isModifiedSinceSubmission)
+                assertSubmissionMetadata(
+                    enrichedState.submissionMetadata,
+                    title: "Rollout safety checks",
+                    agent: "Codex",
+                    message: "Added canary rollback gate and health checks.",
+                    sessionProvider: "codex",
+                    sessionID: codexThreadID,
+                    sessionURL: codexURL
+                )
+
+                // 3. Personal on-disk edit of the pending entry preserves original context and marks Modified since submission.
+                let personalRolloutText = rolloutInitialText + "\nPersonal note: confirm paging escalation.\n"
+                _ = try writeUTF8(personalRolloutText, to: "plans/rollout-meta.md", in: fixture.sharedRoot)
+                let editedRolloutRev = DocumentRevisionHasher.sha256Hex(data: Data(personalRolloutText.utf8))
+
+                let personalEditReconciled = await rescanAndWaitForRevision(
+                    store: store1,
+                    reviewStore: reviewStore1,
+                    libraryID: sharedLibraryID,
+                    documentID: rolloutID,
+                    expectedRevision: editedRolloutRev
+                )
+                XCTAssertTrue(personalEditReconciled)
+
+                let modifiedPendingState = try await requireDocumentState(in: reviewStore1, for: rolloutID)
+                XCTAssertEqual(modifiedPendingState.currentRevision, editedRolloutRev)
+                XCTAssertTrue(modifiedPendingState.isPendingInInbox)
+                XCTAssertTrue(modifiedPendingState.isModifiedSinceSubmission)
+                assertSubmissionMetadata(
+                    modifiedPendingState.submissionMetadata,
+                    title: "Rollout safety checks",
+                    agent: "Codex",
+                    message: "Added canary rollback gate and health checks.",
+                    sessionProvider: "codex",
+                    sessionID: codexThreadID,
+                    sessionURL: codexURL
+                )
+                XCTAssertEqual(store1.reviewInboxEntries.filter { $0.documentID == rolloutID }.count, 1)
+                XCTAssertEqual(store1.reviewInboxEntries.first { $0.documentID == rolloutID }?.needsReview, true)
+
+                // 4. Auto-submit a Claude Code HTML report (UUID session id, no url) to test persistence & partial reset.
+                let createdBench = try await client.callTool("create_document", arguments: [
+                    "library_id": .string(sharedIDString),
+                    "path": .string("reports/claude-bench.html"),
+                    "content": .string(claudeBenchV1),
+                    "preview": .bool(false),
+                    "meta": makeMetaPayload(
+                        title: "Claude bench v1",
+                        agent: "Claude Code",
+                        message: "Baseline throughput run.",
+                        sessionProvider: "claude-code",
+                        sessionID: claudeSessionID
+                    )
+                ])
+                XCTAssertFalse(createdBench.isError)
+                let revBench1 = try XCTUnwrap(createdBench.payload["resulting_revision"]?.stringValue)
+
+                let benchSurfaced = await waitUntil {
+                    guard store1.reviewInboxEntries.count == 2,
+                          let state = await reviewStore1.documentState(for: benchID) else {
+                        return false
+                    }
+                    return state.currentRevision == revBench1
+                        && state.isAutomaticSubmission
+                        && !state.isCurrentRevisionReviewRequested
+                        && !state.isModifiedSinceSubmission
+                        && state.submissionMetadata?.session?.id == claudeSessionID
+                }
+                XCTAssertTrue(benchSurfaced)
+
+                return (editedRolloutRev, revBench1)
+            }
+
+            await shutdownAppStore(store1)
+        } catch {
+            await shutdownAppStore(store1)
+            throw error
+        }
+
+        // 5. Relaunch AppStore -> verify metadata and Modified-since-submission persist across restart.
+        let (store2, reviewStore2) = try makeAppStore(stateURL: fixture.stateURL)
+        var store2ShutDown = false
+        defer {
+            if !store2ShutDown {
+                store2.shutdownMonitoring()
+            }
+        }
+
+        store2.restoreOnLaunch()
+        await store2.restoreOnLaunchTask?.value
+
+        let persisted = await waitUntil {
+            guard store2.scanningLibraryIDs.isEmpty,
+                  store2.reviewInboxEntries.count == 2,
+                  let rolloutState = await reviewStore2.documentState(for: rolloutID),
+                  let benchState = await reviewStore2.documentState(for: benchID) else {
+                return false
+            }
+            return rolloutState.currentRevision == personalRolloutRev
+                && rolloutState.isPendingInInbox
+                && rolloutState.isModifiedSinceSubmission
+                && benchState.currentRevision == benchRev1
+                && benchState.isPendingInInbox
+                && benchState.isAutomaticSubmission
+                && !benchState.isModifiedSinceSubmission
+        }
+        XCTAssertTrue(persisted, "Persisted metadata and Modified-since-submission state must survive restart.")
+
+        let persistedRollout = try await requireDocumentState(in: reviewStore2, for: rolloutID)
+        assertSubmissionMetadata(
+            persistedRollout.submissionMetadata,
+            title: "Rollout safety checks",
+            agent: "Codex",
+            message: "Added canary rollback gate and health checks.",
+            sessionProvider: "codex",
+            sessionID: codexThreadID,
+            sessionURL: codexURL
+        )
+
+        let persistedBench = try await requireDocumentState(in: reviewStore2, for: benchID)
+        XCTAssertTrue(persistedBench.isAutomaticSubmission)
+        XCTAssertFalse(persistedBench.isCurrentRevisionReviewRequested)
+        assertSubmissionMetadata(
+            persistedBench.submissionMetadata,
+            title: "Claude bench v1",
+            agent: "Claude Code",
+            message: "Baseline throughput run.",
+            sessionProvider: "claude-code",
+            sessionID: claudeSessionID,
+            sessionURL: nil
+        )
+
+        // 6. Newer committed revisions do NOT inherit previous attribution (neither when meta omitted nor when partial).
+        try await withEmbeddedService(for: store2) { _, client, _ in
+            let outline = try await client.callTool("get_outline", arguments: [
+                "library_id": .string(sharedIDString),
+                "path": .string("plans/rollout-meta.md")
+            ])
+            XCTAssertFalse(outline.isError)
+            let sections = try XCTUnwrap(outline.payload["sections"]?.arrayValue)
+            let canarySection = try XCTUnwrap(sections.first { $0.objectValue?["title"]?.stringValue == "Canary" })
+            let canaryID = try XCTUnwrap(canarySection.objectValue?["section_id"]?.stringValue)
+
+            // Commit newer revision WITHOUT meta -> clears prior Codex attribution and clears isModifiedSinceSubmission.
+            let commitNoMeta = try await client.callTool("update_section", arguments: [
+                "library_id": .string(sharedIDString),
+                "path": .string("plans/rollout-meta.md"),
+                "expected_revision": .string(personalRolloutRev),
+                "section_id": .string(canaryID),
+                "content": .string("## Canary\n\nVerify error budget and automated alert thresholds.\n"),
+                "preview": .bool(false)
+            ])
+            XCTAssertFalse(commitNoMeta.isError)
+            let rolloutRevNoMeta = try XCTUnwrap(commitNoMeta.payload["resulting_revision"]?.stringValue)
+
+            let rolloutResetSettled = await waitUntil {
+                guard let state = await reviewStore2.documentState(for: rolloutID) else { return false }
+                return state.currentRevision == rolloutRevNoMeta
+                    && state.isAutomaticSubmission
+                    && !state.isCurrentRevisionReviewRequested
+                    && !state.isModifiedSinceSubmission
+            }
+            XCTAssertTrue(rolloutResetSettled)
+
+            let rolloutAfterNoMeta = try await requireDocumentState(in: reviewStore2, for: rolloutID)
+            XCTAssertNil(
+                rolloutAfterNoMeta.submissionMetadata,
+                "Newer committed revision without meta must not inherit prior revision attribution."
+            )
+
+            // Commit newer HTML revision WITH partial meta (title only) -> omitted fields must be nil, not inherited.
+            let commitPartialMeta = try await client.callTool("replace_report", arguments: [
+                "library_id": .string(sharedIDString),
+                "path": .string("reports/claude-bench.html"),
+                "expected_revision": .string(benchRev1),
+                "content": .string(claudeBenchV2),
+                "preview": .bool(false),
+                "meta": makeMetaPayload(title: "Bench v2 refresh")
+            ])
+            XCTAssertFalse(commitPartialMeta.isError)
+            let benchRev2 = try XCTUnwrap(commitPartialMeta.payload["resulting_revision"]?.stringValue)
+
+            let benchResetSettled = await waitUntil {
+                guard let state = await reviewStore2.documentState(for: benchID) else { return false }
+                return state.currentRevision == benchRev2
+                    && state.isAutomaticSubmission
+                    && !state.isCurrentRevisionReviewRequested
+                    && !state.isModifiedSinceSubmission
+                    && state.submissionMetadata?.title == "Bench v2 refresh"
+            }
+            XCTAssertTrue(benchResetSettled)
+
+            let benchAfterPartialMeta = try await requireDocumentState(in: reviewStore2, for: benchID)
+            assertSubmissionMetadata(
+                benchAfterPartialMeta.submissionMetadata,
+                title: "Bench v2 refresh",
+                agent: nil,
+                message: nil,
+                sessionProvider: nil,
+                sessionID: nil,
+                sessionURL: nil
+            )
+        }
+
+        await shutdownAppStore(store2)
+        store2ShutDown = true
+
+        XCTAssertEqual(try directorySnapshot(at: fixture.privateRoot), privateSnapshotBefore)
+        try assertNoMetadataLeaked(inside: [fixture.privateRoot, fixture.sharedRoot])
+    }
+}

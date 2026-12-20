@@ -8,24 +8,28 @@ public struct LibrarySnapshotScanner: Sendable {
     let beforeOpenRootForTesting: (@Sendable () -> Void)?
     let afterDiscoveryForTesting: (@Sendable () -> Void)?
     let beforeOpenFileForTesting: (@Sendable (String) -> Void)?
+    let filterDiscoveredItemsForTesting: (@Sendable ([DocumentItem]) -> [DocumentItem])?
 
     public init(chunkSize: Int = DocumentRevisionHasher.defaultChunkSize) {
         self.chunkSize = max(1024, chunkSize)
         self.beforeOpenRootForTesting = nil
         self.afterDiscoveryForTesting = nil
         self.beforeOpenFileForTesting = nil
+        self.filterDiscoveredItemsForTesting = nil
     }
 
     init(
         chunkSize: Int = DocumentRevisionHasher.defaultChunkSize,
         beforeOpenRootForTesting: (@Sendable () -> Void)? = nil,
         afterDiscoveryForTesting: (@Sendable () -> Void)? = nil,
-        beforeOpenFileForTesting: (@Sendable (String) -> Void)? = nil
+        beforeOpenFileForTesting: (@Sendable (String) -> Void)? = nil,
+        filterDiscoveredItemsForTesting: (@Sendable ([DocumentItem]) -> [DocumentItem])? = nil
     ) {
         self.chunkSize = max(1024, chunkSize)
         self.beforeOpenRootForTesting = beforeOpenRootForTesting
         self.afterDiscoveryForTesting = afterDiscoveryForTesting
         self.beforeOpenFileForTesting = beforeOpenFileForTesting
+        self.filterDiscoveredItemsForTesting = filterDiscoveredItemsForTesting
     }
 
     struct CachedFileEntry: Sendable {
@@ -87,6 +91,7 @@ public struct LibrarySnapshotScanner: Sendable {
         let beforeOpenRootForTesting = self.beforeOpenRootForTesting
         let afterDiscoveryForTesting = self.afterDiscoveryForTesting
         let beforeOpenFileForTesting = self.beforeOpenFileForTesting
+        let filterDiscoveredItemsForTesting = self.filterDiscoveredItemsForTesting
         let worker = Task.detached(priority: .utility) { () -> Result<ScanData, LibraryScanError> in
             Self.performBlockingScan(
                 library: library,
@@ -95,7 +100,8 @@ public struct LibrarySnapshotScanner: Sendable {
                 dirtyRelativePaths: dirtyRelativePaths,
                 beforeOpenRootForTesting: beforeOpenRootForTesting,
                 afterDiscoveryForTesting: afterDiscoveryForTesting,
-                beforeOpenFileForTesting: beforeOpenFileForTesting
+                beforeOpenFileForTesting: beforeOpenFileForTesting,
+                filterDiscoveredItemsForTesting: filterDiscoveredItemsForTesting
             )
         }
 
@@ -113,7 +119,8 @@ public struct LibrarySnapshotScanner: Sendable {
         dirtyRelativePaths: Set<String>?,
         beforeOpenRootForTesting: (@Sendable () -> Void)?,
         afterDiscoveryForTesting: (@Sendable () -> Void)?,
-        beforeOpenFileForTesting: (@Sendable (String) -> Void)?
+        beforeOpenFileForTesting: (@Sendable (String) -> Void)?,
+        filterDiscoveredItemsForTesting: (@Sendable ([DocumentItem]) -> [DocumentItem])?
     ) -> Result<ScanData, LibraryScanError> {
         if Task.isCancelled {
             return .failure(.cancelled)
@@ -140,7 +147,11 @@ public struct LibrarySnapshotScanner: Sendable {
         let discoveredItems: [DocumentItem]
         switch LibraryFileSystem.scanLibrary(library) {
         case .success(let items):
-            discoveredItems = items
+            if let filterDiscoveredItemsForTesting {
+                discoveredItems = filterDiscoveredItemsForTesting(items)
+            } else {
+                discoveredItems = items
+            }
         case .failure(let error):
             return .failure(error)
         }

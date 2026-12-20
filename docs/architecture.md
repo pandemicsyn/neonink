@@ -1,6 +1,6 @@
 # Proposed architecture
 
-Neon Ink opens multiple directories in place. Each directory is a library. A person can edit the same Markdown file in another editor, an agent can update it through MCP, and the Mac app can be closed during either operation. The files on disk remain authoritative.
+Neon Ink opens multiple directories in place. Each directory is a library. External editors can update files at any time. Agents using MCP can work while the reader window is closed as long as Neon Ink is running and access is enabled. The files on disk remain authoritative.
 
 ## Components
 
@@ -8,18 +8,24 @@ Neon Ink opens multiple directories in place. Each directory is a library. A per
 |---|---|
 | Mac app | SwiftUI library navigation, AppKit reader, TextKit 2 source editor and review UI |
 | Shared Swift package | Root permissions, relative paths, file revisions, Markdown structure, search and writes |
-| Local MCP server | A standalone stdio executable exposing scoped operations from the shared package |
+| Local MCP server | An opt-in Streamable HTTP endpoint in the Mac app, sharing its access store and review queue |
 | Local SQLite index | Rebuildable titles, headings, text search, outgoing links and backlinks |
 | Preview services | Mermaid snapshots through WebKit, HTML previews in a separate web view and STL rendering through Model I/O and Metal |
 
-Start the prototype on macOS 26, the platform used for the [reader experiments](research.md). Keep the shared package independent of the UI so an MCP client can launch the server without launching the app.
+## Server lifecycle
+
+The app owns one server across all reader windows. The server is off by default. When enabled it stays available in the menu bar after the last window closes. Pause, token changes and Quit close open HTTP and subscription streams. Launch at login is a separate choice for an installed app.
+
+SwiftNIO listens only on IPv4 loopback. Requests pass through host, origin and bearer-token checks before the [Swift MCP SDK](https://github.com/modelcontextprotocol/swift-sdk) handles the stateless `2026-07-28` protocol. Each POST supplies its own protocol metadata. A `subscriptions/listen` POST can stay open to receive server-sent events about changes to `neonink://libraries`. Grant changes affect the next read. Only shared catalog changes wake subscribers. A pending write rechecks the endpoint lifetime when it takes the document lock and before the atomic rename. The review queue rechecks that lifetime and the current grant after acquiring its lock.
+
+The app and tools use the same grant store and review queue. MCP reads use the live filesystem within each authorized root. The reader maintains a separate rebuildable search index. A review request wakes the app in process and is also saved outside the library so an interrupted scan can resume on relaunch. See the [setup and transport guide](mcp.md).
 
 ## Library boundaries
 
 **Add Library** registers a directory and its descendants. A project is an ordinary library. **All Libraries** combines results and has no directory of its own. Creating a note from that view requires a destination library.
 
 - Persist a stable library ID, folder reference, display name, sidebar order, exclusions and last reading location outside the source tree. Renaming a sidebar entry changes only its label.
-- Scan recursively for supported documents. Skip version control internals, dependency trees and build output by default. Let people adjust exclusions per library. Establish a baseline on first scan so old notes stay out of the new activity feed.
+- Scan recursively for supported documents. Skip version control internals, dependency trees and build output by default. Let people adjust exclusions per library. Establish a baseline on first scan so existing notes do not flood change tracking, keep ordinary filesystem edits out of your **Inbox**, and surface recent file updates from any source in **Recently Changed**.
 - Scope document paths, index queries and watch events by library ID. Show the library and relative path in search results. Resolve relative links from the containing document.
 - Detect duplicate folders by filesystem identity. For the first build, explain overlapping roots and offer to navigate to the existing subtree instead of indexing it twice.
 - If a folder becomes unavailable, retain its registration and offer Reconnect. On removal, stop watching it, revoke agent access and remove it from search. Never delete or move source files as part of library management.
@@ -40,7 +46,7 @@ Keep layout metrics separate from palette values. Reuse parsed content on color 
 
 ## An agent updates a section
 
-The proposed MCP interface starts with search, outline, read section and backlinks. An outline returns section identifiers scoped to the document revision. Reads return the current revision and enough context to distinguish repeated headings.
+The MCP interface exposes search, outlines, section reads and backlinks. An outline returns section identifiers scoped to the document revision. Reads return the current revision and enough context to distinguish repeated headings.
 
 For a write, the agent supplies the expected revision and a replacement range identified by section. The shared package checks that the target remains inside a writable root, rereads the file and prepares a diff. Preserve all bytes outside the selected range. Coordinate cooperating writers, recheck the revision before replacing the file atomically and return the resulting revision. On conflict, return a fresh revision and require a new read. Atomic replacement alone cannot prevent a race with an uncoordinated external writer.
 
@@ -50,9 +56,9 @@ Keep personal reading state and recovery drafts separate from disposable caches.
 
 ## An agent submits a report
 
-A Markdown document or a standalone HTML report can enter the same review queue. An agent can create the file through MCP or write it to an authorized library and request review by relative path and revision. One example is a benchmark report with interactive charts in a single HTML file. No companion Markdown file is required.
+Your **Inbox** is dedicated to agent submissions, covering both Markdown documents and standalone HTML reports. When an agent creates or revises a document through Neon Ink, that submission enters your **Inbox** automatically. Previews, unchanged or failed writes, and ordinary filesystem edits stay out of your **Inbox**. An agent with write access can also write a file directly to an authorized library and submit it through `request_review` using its relative path and current revision. One example is a benchmark report with interactive charts in a single HTML file. No companion Markdown file is required.
 
-Treat HTML as a complete file for replacement. Apply the same root checks and revision safeguards as Markdown edits. Record requests durably outside the disposable search index so the app can pick them up after launch. Deduplicate requests for the same path and revision. Opening a file marks it read. Only an explicit review action marks that revision reviewed. A replacement can never inherit review or script permissions from its predecessor.
+Treat HTML as a complete file for replacement. Apply the same root checks and revision safeguards as Markdown edits. Store submissions and any optional self-reported submission metadata durably in local app storage, outside user documents and outside the disposable search index, so the app can pick them up after launch. Treat those fields as unverified context and never launch external applications or run shell commands from them. Keep one pending entry per document in your **Inbox**. A follow-up `request_review` call can add submission details to an existing automatic entry without creating a duplicate. If a person later edits a pending submission, keep the entry in your **Inbox** and mark it **Modified since submission**. Edits from any source across libraries appear in **Recently Changed**, sorted by file modification time. Opening a file marks it read, an explicit review action marks that revision reviewed, and planned human approval remains separate. A replacement can never inherit review or script permissions from its predecessor.
 
 Show the report in the isolated preview. An agent’s review request grants no permission to run scripts. Keep feedback separate from the HTML so the agent can regenerate the report without overwriting comments.
 
@@ -62,4 +68,4 @@ Show the report in the isolated preview. An agent’s review request grants no p
 - **HTML** — Start with scripts and remote requests disabled. Allow an explicit trusted mode in a separate nonpersistent WKWebView. Restrict local assets, navigation and network access. Expose no native filesystem or MCP bridge to page scripts.
 - **STL** — Support standalone files and relative links in Markdown. Generate thumbnails asynchronously using a shared Metal pipeline. Open a live viewer on demand. Ask for scale before presenting physical dimensions because STL has no unit metadata.
 
-Store generated previews outside the library with bounded memory and disk usage. When the app is closed, the server can still work with files. The reader reconciles missed changes on the next launch without requiring a background rendering daemon.
+Store generated previews outside the library with bounded memory and disk usage. The reader reconciles external changes on the next launch. No renderer or MCP server runs after Quit.

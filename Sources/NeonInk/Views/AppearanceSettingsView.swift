@@ -6,8 +6,6 @@ import UniformTypeIdentifiers
 struct AppearanceSettingsView: View {
     let store: AppStore
 
-    @Environment(\.dismiss) private var dismiss
-
     @State private var editorMode: ThemeEditorMode?
     @State private var pendingImport: PendingThemeImport?
     @State private var importErrorMessage: String?
@@ -112,7 +110,9 @@ struct AppearanceSettingsView: View {
         } message: { theme in
             Text("“\(theme.name)” will be permanently removed. If it is currently selected, Neon Ink will fall back to the default theme.")
         }
+        .onAppear { store.isAppearanceSettingsVisible = true }
         .onDisappear {
+            store.isAppearanceSettingsVisible = false
             store.endLivePreview()
         }
     }
@@ -141,14 +141,6 @@ struct AppearanceSettingsView: View {
             } label: {
                 Label("Import Theme…", systemImage: "square.and.arrow.down")
             }
-
-            Button("Done") {
-                store.endLivePreview()
-                store.isSettingsPresented = false
-                dismiss()
-            }
-            .buttonStyle(.borderedProminent)
-            .keyboardShortcut(.defaultAction)
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 14)

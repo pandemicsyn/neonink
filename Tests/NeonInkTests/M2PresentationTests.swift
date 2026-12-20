@@ -477,13 +477,13 @@ final class M2PresentationTests: XCTestCase {
 
         let entries = [unreadPending, readPending, readReviewed, unreadReviewed, deletedUnreadPending]
 
-        // Counts distinguish unopened from read-but-pending accurately
+        // Counts scope unread strictly to pending review items (matching store Inbox unread counts)
         let allCounts = ReviewInboxPresentation.counts(for: entries)
         XCTAssertEqual(
             allCounts,
             ReviewInboxPresentationCounts(
                 needsReview: 3,       // unreadPending + readPending + deletedUnreadPending
-                unread: 3,            // unreadPending + unreadReviewed + deletedUnreadPending (NOT readPending!)
+                unread: 2,            // unreadPending + deletedUnreadPending (excludes readPending AND unreadReviewed)
                 unreadNeedsReview: 2, // unreadPending + deletedUnreadPending
                 readNeedsReview: 1,   // readPending
                 reviewed: 2           // readReviewed + unreadReviewed
@@ -495,10 +495,11 @@ final class M2PresentationTests: XCTestCase {
         let needsReviewVisible = ReviewInboxPresentation.filteredEntries(entries, filter: .needsReview)
         XCTAssertEqual(needsReviewVisible.map(\.id), [unreadPending.id, readPending.id, deletedUnreadPending.id])
 
-        // .unread excludes opened/read-but-pending entries!
+        // .unread excludes opened/read-but-pending AND reviewed entries (even unopened reviewed)
         let unreadVisible = ReviewInboxPresentation.filteredEntries(entries, filter: .unread)
-        XCTAssertEqual(unreadVisible.map(\.id), [unreadPending.id, unreadReviewed.id, deletedUnreadPending.id])
+        XCTAssertEqual(unreadVisible.map(\.id), [unreadPending.id, deletedUnreadPending.id])
         XCTAssertFalse(unreadVisible.contains(where: { $0.id == readPending.id }))
+        XCTAssertFalse(unreadVisible.contains(where: { $0.id == unreadReviewed.id }))
 
         // .readPending shows ONLY opened/read entries still needing review
         let readPendingVisible = ReviewInboxPresentation.filteredEntries(entries, filter: .readPending)
@@ -515,7 +516,7 @@ final class M2PresentationTests: XCTestCase {
         )
         XCTAssertEqual(
             ReviewInboxPresentation.counts(for: entries, scopeLibraryID: libB),
-            ReviewInboxPresentationCounts(needsReview: 1, unread: 2, unreadNeedsReview: 1, readNeedsReview: 0, reviewed: 2)
+            ReviewInboxPresentationCounts(needsReview: 1, unread: 1, unreadNeedsReview: 1, readNeedsReview: 0, reviewed: 2)
         )
 
         // Scoped bulk review actions only target currently visible pending entries
@@ -607,11 +608,11 @@ final class M2PresentationTests: XCTestCase {
             ReviewInboxPresentation.emptyState(
                 hasConnectedLibraries: true,
                 baselineEstablished: true,
-                allEntries: [readPending, readReviewed],
+                allEntries: [readPending, readReviewed, unreadReviewed],
                 visibleEntries: [],
                 filter: .unread
             ),
-            .noUnreadItems(readPendingCount: 1, reviewedCount: 1)
+            .noUnreadItems(readPendingCount: 1, reviewedCount: 2)
         )
         XCTAssertEqual(
             ReviewInboxPresentation.emptyState(
@@ -642,5 +643,457 @@ final class M2PresentationTests: XCTestCase {
                 filter: .needsReview
             )
         )
+    }
+
+    func testReviewedSubmissionAfterPersonalEditDoesNotInflateUnreadOrClaimNeverOpened() {
+        let libID = UUID()
+        let docID = DocumentID(libraryID: libID, relativePath: "plans/rollout.md")
+        let t1 = Date(timeIntervalSince1970: 1_765_000_100)
+        let t2 = Date(timeIntervalSince1970: 1_765_000_200)
+
+        // Opened & reviewed at rev-1, then personally edited on disk to rev-2:
+        // currentRevisionID != lastReadRevisionID (hasUpdatedSinceLastRead == true),
+        // status stays reviewed (lastReviewedRevisionID == currentRevisionID), modified flag true.
+        let reviewedThenEdited = ReviewInboxRowItem(
+            documentID: docID,
+            title: "Rollout Plan",
+            libraryName: "Platform",
+            revisionState: ReviewInboxRevisionState(
+                currentRevisionID: "rev-2",
+                lastReadRevisionID: "rev-1",
+                lastReviewedRevisionID: "rev-2",
+                lastReadAt: t1,
+                lastReviewedAt: t2
+            ),
+            isModifiedSinceSubmission: true,
+            submittedAt: t1,
+            submittedRevision: "rev-1"
+        )
+
+        let counts = ReviewInboxPresentation.counts(for: [reviewedThenEdited])
+        XCTAssertEqual(
+            counts,
+            ReviewInboxPresentationCounts(
+                needsReview: 0,
+                unread: 0,
+                unreadNeedsReview: 0,
+                readNeedsReview: 0,
+                reviewed: 1
+            )
+        )
+        XCTAssertTrue(ReviewInboxPresentation.filteredEntries([reviewedThenEdited], filter: .needsReview).isEmpty)
+        XCTAssertTrue(ReviewInboxPresentation.filteredEntries([reviewedThenEdited], filter: .unread).isEmpty)
+        XCTAssertEqual(
+            ReviewInboxPresentation.filteredEntries([reviewedThenEdited], filter: .reviewed).map(\.id),
+            [reviewedThenEdited.id]
+        )
+        XCTAssertNil(ReviewInboxPresentation.bulkReviewAction(entries: [reviewedThenEdited], filter: .unread))
+        XCTAssertEqual(
+            ReviewInboxPresentation.emptyState(
+                hasConnectedLibraries: true,
+                baselineEstablished: true,
+                allEntries: [reviewedThenEdited],
+                visibleEntries: [],
+                filter: .unread
+            ),
+            .noUnreadItems(readPendingCount: 0, reviewedCount: 1)
+        )
+
+        // Tooltip and VoiceOver must NEVER claim this previously opened document was never opened
+        XCTAssertFalse(reviewedThenEdited.statusIndicatorHelpText.localizedCaseInsensitiveContains("without opening"))
+        XCTAssertFalse(reviewedThenEdited.statusIndicatorHelpText.localizedCaseInsensitiveContains("never opened"))
+        XCTAssertTrue(reviewedThenEdited.statusIndicatorHelpText.contains("newer edits"))
+
+        XCTAssertFalse(reviewedThenEdited.accessibleStatusDescription.localizedCaseInsensitiveContains("without opening"))
+        XCTAssertFalse(reviewedThenEdited.accessibleStatusDescription.localizedCaseInsensitiveContains("never opened"))
+        XCTAssertTrue(reviewedThenEdited.accessibleStatusDescription.contains("previously read"))
+        XCTAssertTrue(reviewedThenEdited.accessibleStatusDescription.contains("Reviewed in Inbox"))
+
+        // Modified-since-submission reviewed row without prior read history also avoids claiming "without opening"
+        let reviewedUnopenedThenEdited = ReviewInboxRowItem(
+            documentID: DocumentID(libraryID: libID, relativePath: "plans/draft.md"),
+            title: "Draft Plan",
+            libraryName: "Platform",
+            revisionID: "rev-2",
+            readState: .unread,
+            reviewState: .reviewed,
+            isModifiedSinceSubmission: true
+        )
+        XCTAssertFalse(reviewedUnopenedThenEdited.statusIndicatorHelpText.localizedCaseInsensitiveContains("without opening"))
+        XCTAssertFalse(reviewedUnopenedThenEdited.accessibleStatusDescription.localizedCaseInsensitiveContains("without opening"))
+
+        // Contrast: genuinely unopened reviewed submission (not modified since submission) still reports "without opening"
+        let genuinelyUnopenedReviewed = ReviewInboxRowItem(
+            documentID: DocumentID(libraryID: libID, relativePath: "notes/summary.md"),
+            title: "Summary",
+            libraryName: "Platform",
+            revisionID: "rev-1",
+            readState: .unread,
+            reviewState: .reviewed,
+            isModifiedSinceSubmission: false
+        )
+        XCTAssertEqual(genuinelyUnopenedReviewed.statusIndicatorHelpText, "Marked reviewed in Inbox without opening")
+        XCTAssertEqual(genuinelyUnopenedReviewed.accessibleStatusDescription, "Reviewed in Inbox without opening")
+    }
+
+    func testInboxRowMetadataUsesCoreNormalizationPreservesFullPermittedLengthsAndSingleLinePreviews() {
+        let libID = UUID()
+        let docID = DocumentID(libraryID: libID, relativePath: "plans/migration.md")
+
+        // 1. Core sanitization strips controls/bidi/spoofing, preserves plain-text Markdown verbatim,
+        //    and single-line previews collapse internal whitespace without discarding characters.
+        let dirtyRow = ReviewInboxRowItem(
+            documentID: docID,
+            title: "Document Title",
+            libraryName: "Architecture",
+            revisionID: "rev-1",
+            readState: .unread,
+            reviewState: .needsReview,
+            documentTitle: "  \u{202E}Doc\tTitle\u{0007}  ",
+            submittedTitle: "  \u{202E}Rollback\tplan\n\nfor **staging**\u{0007}  ",
+            submissionMessage: "  First line\r\n\r\nSecond\tline with `code`\u{2066}\u{3164}  ",
+            agentName: "  Codex\nCLI\u{200F}\u{00AD}  "
+        )
+        XCTAssertEqual(dirtyRow.documentTitle, "Doc Title")
+        XCTAssertEqual(dirtyRow.submittedTitle, "Rollback plan  for **staging**")
+        XCTAssertEqual(dirtyRow.title, "Rollback plan  for **staging**")
+        XCTAssertEqual(dirtyRow.titlePreview, "Rollback plan for **staging**")
+        XCTAssertEqual(dirtyRow.submissionMessage, "First line\n\nSecond line with `code`")
+        XCTAssertEqual(dirtyRow.submissionMessagePreview, "First line Second line with `code`")
+        XCTAssertEqual(dirtyRow.agentName, "Codex CLI")
+        XCTAssertEqual(dirtyRow.agentNamePreview, "Codex CLI")
+
+        // 2. Empty / control-only metadata collapses to nil and display title falls back cleanly.
+        let emptyMetadataRow = ReviewInboxRowItem(
+            documentID: docID,
+            title: "   \n\t\u{202E}   ",
+            libraryName: "Architecture",
+            revisionID: "rev-1",
+            readState: .unread,
+            reviewState: .needsReview,
+            documentTitle: "   \u{0000}\u{202E}   ",
+            submittedTitle: "  \n\t\u{202E}  ",
+            submissionMessage: "   \r\n\u{200B}   ",
+            agentName: "  \u{0007}  "
+        )
+        XCTAssertEqual(emptyMetadataRow.documentTitle, "migration.md")
+        XCTAssertEqual(emptyMetadataRow.title, "migration.md")
+        XCTAssertNil(emptyMetadataRow.submittedTitle)
+        XCTAssertNil(emptyMetadataRow.submissionMessage)
+        XCTAssertNil(emptyMetadataRow.submissionMessagePreview)
+        XCTAssertNil(emptyMetadataRow.agentName)
+        XCTAssertNil(emptyMetadataRow.agentNamePreview)
+
+        // 3. Full permitted core UTF-8 byte lengths (160/80/1000/64/256) are preserved without
+        //    being truncated by old 140/60/280/40 character caps.
+        let title160 = String(repeating: "t", count: 160)
+        let docTitle160 = String(repeating: "d", count: 160)
+        let agent80 = String(repeating: "a", count: 80)
+        let message1000 = String(repeating: "m", count: 499) + "\n\n" + String(repeating: "n", count: 499)
+        let provider64 = String(repeating: "p", count: 64)
+        let sessionID256 = String(repeating: "s", count: 256)
+
+        XCTAssertEqual(title160.utf8.count, 160)
+        XCTAssertEqual(docTitle160.utf8.count, 160)
+        XCTAssertEqual(agent80.utf8.count, 80)
+        XCTAssertEqual(message1000.utf8.count, 1000)
+        XCTAssertEqual(provider64.utf8.count, 64)
+        XCTAssertEqual(sessionID256.utf8.count, 256)
+
+        let fullLengthRow = ReviewInboxRowItem(
+            documentID: docID,
+            title: docTitle160,
+            libraryName: "Architecture",
+            revisionID: "rev-max",
+            readState: .unread,
+            reviewState: .needsReview,
+            documentTitle: docTitle160,
+            submittedTitle: title160,
+            submissionMessage: message1000,
+            agentName: agent80,
+            session: ReviewSessionReference(provider: provider64, id: sessionID256)
+        )
+
+        XCTAssertEqual(fullLengthRow.submittedTitle, title160)
+        XCTAssertEqual(fullLengthRow.title, title160)
+        XCTAssertEqual(fullLengthRow.titlePreview, title160)
+        XCTAssertEqual(fullLengthRow.documentTitle, docTitle160)
+        XCTAssertEqual(fullLengthRow.agentName, agent80)
+        XCTAssertEqual(fullLengthRow.agentNamePreview, agent80)
+        XCTAssertEqual(fullLengthRow.submissionMessage, message1000)
+        XCTAssertEqual(
+            fullLengthRow.submissionMessagePreview,
+            String(repeating: "m", count: 499) + " " + String(repeating: "n", count: 499)
+        )
+        XCTAssertEqual(fullLengthRow.conversationAction?.kind, .copySessionID(sessionID: sessionID256))
+        XCTAssertEqual(fullLengthRow.conversationAction?.providerLabel, provider64)
+        XCTAssertEqual(fullLengthRow.conversationAction?.safeSessionID, sessionID256)
+        XCTAssertEqual(fullLengthRow.conversationAction?.directCopyValue, sessionID256)
+        XCTAssertTrue(fullLengthRow.conversationAction?.primaryHelpText.contains(provider64) == true)
+        XCTAssertTrue(fullLengthRow.conversationAction?.primaryAccessibilityLabel.contains(provider64) == true)
+
+        // 4. Multi-byte UTF-8 over-limit text respects exact core byte caps on Character boundaries.
+        let overTitle = String(repeating: "あ", count: 60) // 180 bytes -> 53 * 3 = 159 bytes
+        let overAgent = String(repeating: "é", count: 60) // 120 bytes -> 40 * 2 = 80 bytes
+        let overMessage = String(repeating: "🚀", count: 300) // 1200 bytes -> 250 * 4 = 1000 bytes
+        let boundedRow = ReviewInboxRowItem(
+            documentID: docID,
+            title: "Fallback",
+            libraryName: "Architecture",
+            revisionID: "rev-bounded",
+            readState: .unread,
+            reviewState: .needsReview,
+            submittedTitle: overTitle,
+            submissionMessage: overMessage,
+            agentName: overAgent,
+            session: ReviewSessionReference(
+                provider: String(repeating: "p", count: 65),
+                id: String(repeating: "s", count: 257)
+            )
+        )
+        XCTAssertEqual(boundedRow.submittedTitle?.utf8.count, 159)
+        XCTAssertEqual(boundedRow.agentName?.utf8.count, 80)
+        XCTAssertEqual(boundedRow.submissionMessage?.utf8.count, 1000)
+        XCTAssertNil(boundedRow.conversationAction, "Over-limit machine identifiers must be rejected, never truncated.")
+    }
+
+    func testInboxConversationActionResolutionForCodexClaudeOtherAndUnsafeSessions() {
+        let codexUUID = "22222222-2222-4222-8222-222222222222"
+        let claudeUUID = "550e8400-e29b-41d4-a716-446655440000"
+
+        // 1. Validated Codex URL resolves to Open in Codex with Copy Codex Link fallback and safe ID
+        let codexSession = ReviewSessionReference(
+            provider: "codex",
+            id: codexUUID,
+            url: "codex://threads/\(codexUUID)"
+        )
+        let codexAction = ReviewInboxConversationAction.resolve(from: codexSession)
+        XCTAssertEqual(
+            codexAction?.kind,
+            .openInCodex(url: URL(string: "codex://threads/\(codexUUID)")!)
+        )
+        XCTAssertEqual(codexAction?.primaryTitle, "Open in Codex")
+        XCTAssertEqual(codexAction?.unavailableFallbackTitle, "Copy Codex Link")
+        XCTAssertEqual(codexAction?.unavailableFallbackCopyValue, "codex://threads/\(codexUUID)")
+        XCTAssertNotNil(codexAction?.unavailableHelpText)
+        XCTAssertEqual(codexAction?.unavailableAccessibilityLabel, "Copy Codex link")
+        XCTAssertNotNil(codexAction?.unavailableAccessibilityHint)
+        XCTAssertEqual(codexAction?.safeSessionID, codexUUID)
+        XCTAssertEqual(codexAction?.primaryAccessibilityLabel, "Open in Codex")
+
+        // 2. Codex provider with arbitrary or tampered URLs is rejected completely (never opens arbitrary URLs)
+        let maliciousCodexURLs = [
+            "https://evil.example/threads/\(codexUUID)",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "codex://threads/\(codexUUID)?inject=1",
+            "codex://threads/\(codexUUID)#frag",
+            "codex://threads/new",
+            "codex://settings",
+            "CODEX://threads/\(codexUUID)",
+            "codex://threads/\(codexUUID)\u{202E}"
+        ]
+        for badURL in maliciousCodexURLs {
+            let spoofedCodex = ReviewSessionReference(provider: "codex", id: codexUUID, url: badURL)
+            XCTAssertNil(
+                ReviewInboxConversationAction.resolve(from: spoofedCodex),
+                "Malicious or non-canonical URL must be rejected: \(badURL)"
+            )
+        }
+
+        // 3. Validated Claude Code UUID resolves to copy-only Resume Command (never executes)
+        let claudeSession = ReviewSessionReference(
+            provider: "claude-code",
+            id: claudeUUID
+        )
+        let claudeAction = ReviewInboxConversationAction.resolve(from: claudeSession)
+        XCTAssertEqual(
+            claudeAction?.kind,
+            .copyClaudeResumeCommand(command: "claude --resume \(claudeUUID)")
+        )
+        XCTAssertEqual(claudeAction?.primaryTitle, "Copy Resume Command")
+        XCTAssertEqual(claudeAction?.directCopyValue, "claude --resume \(claudeUUID)")
+        XCTAssertEqual(claudeAction?.safeSessionID, claudeUUID)
+        XCTAssertEqual(claudeAction?.primaryAccessibilityLabel, "Copy Claude Code resume command")
+
+        // 4. Claude Code & Codex with non-UUID safe ID stay copy-only (no resume command or deep link)
+        let claudeOpaqueID = ReviewSessionReference(
+            provider: "claude-code",
+            id: "session_non_uuid_42"
+        )
+        let claudeFallback = ReviewInboxConversationAction.resolve(from: claudeOpaqueID)
+        XCTAssertEqual(claudeFallback?.kind, .copySessionID(sessionID: "session_non_uuid_42"))
+        XCTAssertEqual(claudeFallback?.primaryTitle, "Copy Session ID")
+
+        let codexOpaqueID = ReviewSessionReference(
+            provider: "codex",
+            id: "thread_opaque_42"
+        )
+        let codexOpaqueFallback = ReviewInboxConversationAction.resolve(from: codexOpaqueID)
+        XCTAssertEqual(codexOpaqueFallback?.kind, .copySessionID(sessionID: "thread_opaque_42"))
+        XCTAssertEqual(codexOpaqueFallback?.primaryTitle, "Copy Session ID")
+
+        // 5. Other / unavailable providers: safe ID resolves to Copy Session ID; arbitrary URL is ignored
+        let otherSafeSession = ReviewSessionReference(
+            provider: "cursor",
+            id: "chat_abc-99",
+            url: "https://cursor.example/chats/abc-99"
+        )
+        let otherAction = ReviewInboxConversationAction.resolve(from: otherSafeSession)
+        XCTAssertEqual(otherAction?.kind, .copySessionID(sessionID: "chat_abc-99"))
+        XCTAssertEqual(otherAction?.primaryTitle, "Copy Session ID")
+        XCTAssertEqual(otherAction?.providerLabel, "cursor")
+        XCTAssertEqual(otherAction?.primaryAccessibilityLabel, "Copy cursor session ID")
+
+        // Absent provider with bare UUID never guesses Codex or Claude
+        let bareUUIDAction = ReviewInboxConversationAction.resolve(from: ReviewSessionReference(id: claudeUUID))
+        XCTAssertEqual(bareUUIDAction?.kind, .copySessionID(sessionID: claudeUUID))
+        XCTAssertNil(bareUUIDAction?.providerLabel)
+        XCTAssertEqual(bareUUIDAction?.primaryAccessibilityLabel, "Copy session ID")
+        XCTAssertEqual(bareUUIDAction?.primaryHelpText, "Copy the self-reported session ID to the clipboard")
+
+        // Provider-only stub without safe ID or canonical Codex link yields nil
+        XCTAssertNil(ReviewInboxConversationAction.resolve(from: ReviewSessionReference(provider: "unknown-agent")))
+
+        // 6. Malicious providers, unsafe IDs, arbitrary URL without safe ID, and nil session
+        let maliciousProviders = [
+            "bad provider!",
+            "-codex",
+            ".hidden",
+            "codex; rm -rf /",
+            "cod\u{202E}ex",
+            "codex\nexec",
+            String(repeating: "p", count: 65)
+        ]
+        for badProvider in maliciousProviders {
+            // Paired with a Codex link, invalid provider rejects the entire session
+            let withCodexLink = ReviewSessionReference(
+                provider: badProvider,
+                url: "codex://threads/\(codexUUID)"
+            )
+            XCTAssertNil(
+                ReviewInboxConversationAction.resolve(from: withCodexLink),
+                "Invalid provider paired with Codex link must be rejected: \(badProvider)"
+            )
+
+            // Paired with a valid opaque ID, invalid provider is dropped while copy-only ID remains safe
+            let withSafeID = ReviewSessionReference(provider: badProvider, id: "ses_safe_1")
+            let action = ReviewInboxConversationAction.resolve(from: withSafeID)
+            XCTAssertEqual(action?.kind, .copySessionID(sessionID: "ses_safe_1"))
+            XCTAssertNil(action?.providerLabel)
+            XCTAssertEqual(action?.primaryAccessibilityLabel, "Copy session ID")
+        }
+
+        let unsafeIDs = [
+            "bad; rm -rf /",
+            "\(claudeUUID) && whoami",
+            "-rf",
+            "--exec=evil",
+            "../secret",
+            "ses:colon",
+            "line1\nline2",
+            "id\u{202E}spoof",
+            "https://evil.example/session",
+            String(repeating: "x", count: 257)
+        ]
+        for badID in unsafeIDs {
+            let unsafeSession = ReviewSessionReference(provider: "claude-code", id: badID)
+            XCTAssertNil(
+                ReviewInboxConversationAction.resolve(from: unsafeSession),
+                "Unsafe session ID must be rejected: \(badID)"
+            )
+        }
+
+        let urlOnlySession = ReviewSessionReference(provider: "custom", url: "https://example.com/chat/1")
+        XCTAssertNil(ReviewInboxConversationAction.resolve(from: urlOnlySession))
+
+        XCTAssertNil(ReviewInboxConversationAction.resolve(from: nil))
+    }
+
+    func testInboxRowItemPreservesSubmissionMetadataAndCompactTimestamps() {
+        let libID = UUID()
+        let docID = DocumentID(libraryID: libID, relativePath: "plans/migration.md")
+        let submittedDate = Date(timeIntervalSince1970: 1_765_000_000)
+        let earlierDiskDate = submittedDate.addingTimeInterval(-3_600)
+        let claudeUUID = "550e8400-e29b-41d4-a716-446655440000"
+
+        let row = ReviewInboxRowItem(
+            documentID: docID,
+            title: "Migration Plan",
+            libraryName: "Architecture",
+            revisionID: "rev-1",
+            readState: .unread,
+            reviewState: .needsReview,
+            detectedAt: earlierDiskDate,
+            documentTitle: "Migration Plan",
+            submittedTitle: "  Rollback verification steps  ",
+            submissionMessage: "Added staging rollback checklist\nand latency checks.",
+            agentName: "Claude Code",
+            session: ReviewSessionReference(provider: "claude-code", id: claudeUUID),
+            isAutomaticSubmission: false,
+            isModifiedSinceSubmission: true,
+            submittedAt: submittedDate,
+            submittedRevision: "rev-1"
+        )
+
+        // Prefers optional submitted title while preserving real file, library, and document title
+        XCTAssertEqual(row.title, "Rollback verification steps")
+        XCTAssertEqual(row.documentTitle, "Migration Plan")
+        XCTAssertEqual(row.submittedTitle, "Rollback verification steps")
+        XCTAssertEqual(row.fileName, "migration.md")
+        XCTAssertEqual(row.relativePath, "plans/migration.md")
+        XCTAssertEqual(row.libraryName, "Architecture")
+        XCTAssertEqual(row.submissionMessage, "Added staging rollback checklist\nand latency checks.")
+        XCTAssertEqual(row.submissionMessagePreview, "Added staging rollback checklist and latency checks.")
+        XCTAssertEqual(row.agentName, "Claude Code")
+        XCTAssertEqual(row.activityTimestamp, submittedDate)
+        XCTAssertTrue(row.isModifiedSinceSubmission)
+        XCTAssertFalse(row.isAutomaticSubmission)
+        XCTAssertEqual(
+            row.conversationAction?.kind,
+            .copyClaudeResumeCommand(command: "claude --resume \(claudeUUID)")
+        )
+
+        // Updating revision state preserves submission metadata & flags
+        let readRow = row.updatingRevisionState(row.revisionState.markingCurrentRevisionRead())
+        XCTAssertEqual(readRow.title, "Rollback verification steps")
+        XCTAssertEqual(readRow.documentTitle, "Migration Plan")
+        XCTAssertEqual(readRow.submissionMessage, row.submissionMessage)
+        XCTAssertEqual(readRow.agentName, "Claude Code")
+        XCTAssertEqual(readRow.conversationAction, row.conversationAction)
+        XCTAssertTrue(readRow.isModifiedSinceSubmission)
+        XCTAssertEqual(readRow.submittedAt, submittedDate)
+        XCTAssertEqual(readRow.submittedRevision, "rev-1")
+
+        // Compact timestamp formatting covers all ranges cleanly
+        var utcCalendar = Calendar(identifier: .gregorian)
+        utcCalendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let enLocale = Locale(identifier: "en_US_POSIX")
+        let anchor = Date(timeIntervalSince1970: 1_765_000_000)
+
+        XCTAssertEqual(
+            ReviewInboxPresentation.compactTimestamp(anchor.addingTimeInterval(-15), relativeTo: anchor, calendar: utcCalendar, locale: enLocale),
+            "Just now"
+        )
+        XCTAssertEqual(
+            ReviewInboxPresentation.compactTimestamp(anchor.addingTimeInterval(-12 * 60), relativeTo: anchor, calendar: utcCalendar, locale: enLocale),
+            "12m ago"
+        )
+        XCTAssertEqual(
+            ReviewInboxPresentation.compactTimestamp(anchor.addingTimeInterval(-3 * 3_600), relativeTo: anchor, calendar: utcCalendar, locale: enLocale),
+            "3h ago"
+        )
+        XCTAssertEqual(
+            ReviewInboxPresentation.compactTimestamp(anchor.addingTimeInterval(-25 * 3_600), relativeTo: anchor, calendar: utcCalendar, locale: enLocale),
+            "Yesterday"
+        )
+        XCTAssertEqual(
+            ReviewInboxPresentation.compactTimestamp(anchor.addingTimeInterval(-4 * 86_400), relativeTo: anchor, calendar: utcCalendar, locale: enLocale),
+            "4d ago"
+        )
+        let olderDate = anchor.addingTimeInterval(-20 * 86_400)
+        let formattedOlder = ReviewInboxPresentation.compactTimestamp(olderDate, relativeTo: anchor, calendar: utcCalendar, locale: enLocale)
+        XCTAssertFalse(formattedOlder.isEmpty)
+        XCTAssertFalse(formattedOlder.contains("ago"))
     }
 }

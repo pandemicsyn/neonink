@@ -90,35 +90,34 @@ const cardStyle = (c: Record<string, string>) =>
 
 		<section class="band" id="how">
 			<div class="wrap">
-				<p class="eyebrow">In the works · Agent review</p>
+				<p class="eyebrow">Agent review</p>
 				<h2 class="section-title">
-					<span class="md" aria-hidden="true">##</span>Leave feedback right where it belongs.
+					<span class="md" aria-hidden="true">##</span>Review what your agents write.
 				</h2>
 				<p class="section-lede">
-					Your agent wrote a migration plan. You spotted a missing step halfway through.
-					Imagine marking that paragraph once and coming back to see exactly what changed.
+					New Markdown and HTML from connected agents go straight to your Inbox today, ready to read with an optional connection back to the original chat. Inline annotations, agent responses and approvals are planned next.
 				</p>
 				<ol class="timeline">
 					<li>
-						<span class="when">01 · Inbox</span>
-						<p>Your agent sends the Markdown plan and an HTML benchmark report to your review inbox.</p>
+						<span class="when accent">01 · Inbox · Ready now</span>
+						<p>Your agent sends the Markdown plan and an HTML benchmark report to your Inbox.</p>
 					</li>
 					<li>
-						<span class="when">02 · Comment</span>
+						<span class="when">02 · Annotate · Planned</span>
 						<p>You highlight the rollout step and ask, “How do we roll back if the migration fails?”</p>
 					</li>
 					<li>
-						<span class="when">03 · Revision</span>
-						<p>Your agent reads the comment and adds a rollback procedure to the plan.</p>
+						<span class="when">03 · Respond · Planned</span>
+						<p>Your agent reads the shared comment, responds and adds a rollback procedure to the plan.</p>
 					</li>
 					<li>
-						<span class="when accent">04 · Review</span>
+						<span class="when">04 · Approve · Planned</span>
 						<p>You compare the two versions, check the new steps and approve the revision.</p>
 					</li>
 				</ol>
 				<p class="more">
-					We’re designing this workflow around the Model Context Protocol (MCP).
-					You’ll choose which libraries an agent can access and which comments to share.
+					Turn on the local opt-in server to share a project folder and receive agent submissions in your Inbox while the reader window is closed.
+					<a href="/mcp/">Connect an agent with MCP →</a>
 				</p>
 			</div>
 		</section>
@@ -132,8 +131,8 @@ const cardStyle = (c: Record<string, string>) =>
 						<div>
 							<h3>Open a folder. That’s your library.</h3>
 							<p>
-								Add your notes, a Git repository or one project’s docs. Keep writing in your favorite editor.
-								Removing a library leaves every file in place.
+								Add your notes, a Git repository or one project’s docs. Ordinary notes stay quiet and personal
+								edits stay out of your Inbox. Removing a library leaves every file in place.
 							</p>
 						</div>
 					</li>
@@ -150,10 +149,10 @@ const cardStyle = (c: Record<string, string>) =>
 					<li>
 						<span class="num">03</span>
 						<div>
-							<h3>Pick up where you left off</h3>
+							<h3>Catch up and keep your place</h3>
 							<p>
-								Use Quick Open to find a file across all your folders. Come back to a library and Neon Ink
-								remembers the document and the paragraph you were reading.
+								Search or use Quick Open across your folders, browse edits from any source in Recently Changed
+								and return to each library at the paragraph you were reading.
 							</p>
 						</div>
 					</li>
@@ -229,7 +228,7 @@ const cardStyle = (c: Record<string, string>) =>
 				<div class="section-head">
 					<h2 class="section-title"><span class="md" aria-hidden="true">##</span>Where things stand.</h2>
 					<p>
-						You can build the reader from source today. The review inbox, annotations and MCP integration are still ahead.
+						Build Neon Ink from source on macOS 27+ to read your notes, connect an agent and review submissions in your Inbox. Annotations, agent responses, approvals and in-app editing are next.
 					</p>
 				</div>
 				<ol class="milestones">

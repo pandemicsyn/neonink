@@ -804,11 +804,200 @@ public struct ReviewInboxRevisionState: Codable, Equatable, Hashable, Sendable {
     }
 }
 
+// MARK: - Inbox Conversation Actions
+
+/// Safe, explicit user-triggered conversation action derived exclusively from a
+/// validated `ReviewSessionReference`.
+///
+/// Only canonical Codex links (`.codexURL`), validated Claude Code resume commands
+/// (`.claudeResumeCommand`, copy-only), or validated safe session identifiers are surfaced.
+/// Arbitrary URLs or commands can never be constructed directly.
+public enum ReviewInboxConversationActionKind: Equatable, Hashable, Sendable {
+    /// Open a validated Codex deep link on explicit user click (never auto-launched).
+    case openInCodex(url: URL)
+    /// Copy a validated Claude Code resume command to the clipboard (copy only, never execute).
+    case copyClaudeResumeCommand(command: String)
+    /// Copy a validated session identifier to the clipboard.
+    case copySessionID(sessionID: String)
+}
+
+public struct ReviewInboxConversationAction: Equatable, Hashable, Sendable {
+    public let kind: ReviewInboxConversationActionKind
+    /// Self-reported provider label from `ReviewSessionReference` for context only; never implies verification.
+    public let providerLabel: String?
+    /// Validated session ID from `ReviewSessionReference` for secondary copy actions; never rendered verbatim in the main row.
+    public let safeSessionID: String?
+
+    private init(
+        kind: ReviewInboxConversationActionKind,
+        providerLabel: String?,
+        safeSessionID: String?
+    ) {
+        self.kind = kind
+        self.providerLabel = providerLabel
+        self.safeSessionID = safeSessionID
+    }
+
+    /// Factory method resolving a safe presentation action exclusively from a validated
+    /// `ReviewSessionReference`. Returns `nil` when no canonical Codex link, validated
+    /// Claude Code resume command, or safe session identifier is available.
+    public static func resolve(from session: ReviewSessionReference?) -> ReviewInboxConversationAction? {
+        guard let session, !session.isEmpty else { return nil }
+        let providerLabel = session.provider
+        let safeID = session.id
+
+        if let codexURL = session.codexURL {
+            return ReviewInboxConversationAction(
+                kind: .openInCodex(url: codexURL),
+                providerLabel: providerLabel,
+                safeSessionID: safeID
+            )
+        }
+
+        if let resumeCommand = session.claudeResumeCommand {
+            return ReviewInboxConversationAction(
+                kind: .copyClaudeResumeCommand(command: resumeCommand),
+                providerLabel: providerLabel,
+                safeSessionID: safeID
+            )
+        }
+
+        if let safeID {
+            return ReviewInboxConversationAction(
+                kind: .copySessionID(sessionID: safeID),
+                providerLabel: providerLabel,
+                safeSessionID: safeID
+            )
+        }
+
+        return nil
+    }
+
+    public var primaryTitle: String {
+        switch kind {
+        case .openInCodex:
+            return "Open in Codex"
+        case .copyClaudeResumeCommand:
+            return "Copy Resume Command"
+        case .copySessionID:
+            return "Copy Session ID"
+        }
+    }
+
+    public var primarySystemImage: String {
+        switch kind {
+        case .openInCodex:
+            return "arrow.up.forward.app"
+        case .copyClaudeResumeCommand, .copySessionID:
+            return "doc.on.doc"
+        }
+    }
+
+    /// Fallback button title when Codex is not installed / unable to handle the link on this Mac.
+    public var unavailableFallbackTitle: String? {
+        switch kind {
+        case .openInCodex:
+            return "Copy Codex Link"
+        case .copyClaudeResumeCommand, .copySessionID:
+            return nil
+        }
+    }
+
+    /// Fallback clipboard payload when Codex is unavailable (validated Codex link only, never arbitrary URLs).
+    public var unavailableFallbackCopyValue: String? {
+        switch kind {
+        case .openInCodex(let url):
+            return url.absoluteString
+        case .copyClaudeResumeCommand, .copySessionID:
+            return nil
+        }
+    }
+
+    /// Direct clipboard value for copy-based actions (nil for `.openInCodex`, which prefers opening first).
+    public var directCopyValue: String? {
+        switch kind {
+        case .openInCodex:
+            return nil
+        case .copyClaudeResumeCommand(let command):
+            return command
+        case .copySessionID(let sessionID):
+            return sessionID
+        }
+    }
+
+    public var primaryHelpText: String {
+        switch kind {
+        case .openInCodex:
+            return "Open the self-reported Codex conversation link"
+        case .copyClaudeResumeCommand:
+            return "Copy the Claude Code resume command to the clipboard (never runs automatically)"
+        case .copySessionID:
+            if let providerLabel {
+                return "Copy the self-reported \(providerLabel) session ID to the clipboard"
+            }
+            return "Copy the self-reported session ID to the clipboard"
+        }
+    }
+
+    public var unavailableHelpText: String? {
+        switch kind {
+        case .openInCodex:
+            return "Codex is unavailable on this Mac. Copy the validated Codex link to the clipboard instead."
+        case .copyClaudeResumeCommand, .copySessionID:
+            return nil
+        }
+    }
+
+    public var primaryAccessibilityLabel: String {
+        switch kind {
+        case .openInCodex:
+            return "Open in Codex"
+        case .copyClaudeResumeCommand:
+            return "Copy Claude Code resume command"
+        case .copySessionID:
+            if let providerLabel {
+                return "Copy \(providerLabel) session ID"
+            }
+            return "Copy session ID"
+        }
+    }
+
+    public var unavailableAccessibilityLabel: String? {
+        switch kind {
+        case .openInCodex:
+            return "Copy Codex link"
+        case .copyClaudeResumeCommand, .copySessionID:
+            return nil
+        }
+    }
+
+    public var primaryAccessibilityHint: String {
+        switch kind {
+        case .openInCodex:
+            return "Opens the validated Codex conversation link on click"
+        case .copyClaudeResumeCommand:
+            return "Copies the validated Claude Code resume command without executing it"
+        case .copySessionID:
+            return "Copies the self-reported session identifier to the clipboard"
+        }
+    }
+
+    public var unavailableAccessibilityHint: String? {
+        switch kind {
+        case .openInCodex:
+            return "Codex is not available to open this link. Copies the validated Codex link to the clipboard."
+        case .copyClaudeResumeCommand, .copySessionID:
+            return nil
+        }
+    }
+}
+
 public enum ReviewInboxChangeKind: Hashable, Codable, Sendable {
     case added
     case modified
     case renamed(previousRelativePath: String?)
     case deleted
+    case reviewRequested
 
     public var badgeLabel: String {
         switch self {
@@ -816,6 +1005,7 @@ public enum ReviewInboxChangeKind: Hashable, Codable, Sendable {
         case .modified: return "Changed"
         case .renamed: return "Renamed"
         case .deleted: return "Removed"
+        case .reviewRequested: return "Requested"
         }
     }
 
@@ -825,6 +1015,7 @@ public enum ReviewInboxChangeKind: Hashable, Codable, Sendable {
         case .modified: return "pencil.circle.fill"
         case .renamed: return "arrow.right.circle.fill"
         case .deleted: return "minus.circle.fill"
+        case .reviewRequested: return "tray.and.arrow.down.fill"
         }
     }
 }
@@ -854,7 +1045,18 @@ public enum ReviewInboxPresentationFilter: String, CaseIterable, Identifiable, H
 public struct ReviewInboxRowItem: Identifiable, Hashable, Sendable {
     public let id: String
     public let documentID: DocumentID
+    /// Preferred display title (uses sanitized `submittedTitle` when provided, otherwise `documentTitle`).
     public let title: String
+    /// Underlying document title on disk, preserved even when a submitted title overrides `title`.
+    public let documentTitle: String
+    /// Optional sanitized title provided by the submission metadata.
+    public let submittedTitle: String?
+    /// Optional sanitized short message provided by the submission metadata.
+    public let submissionMessage: String?
+    /// Optional self-reported agent attribution label (plain untrusted context, not verified).
+    public let agentName: String?
+    /// Optional validated conversation action derived from `ReviewSessionReference`.
+    public let conversationAction: ReviewInboxConversationAction?
     public let fileName: String
     public let relativePath: String
     public let libraryName: String
@@ -864,7 +1066,12 @@ public struct ReviewInboxRowItem: Identifiable, Hashable, Sendable {
     public let revisionLabel: String?
     public let changeSummary: String?
     public let detectedAt: Date?
+    public let submittedAt: Date?
+    public let submittedRevision: String?
     public let isDuplicateFileName: Bool
+    public let isReviewRequested: Bool
+    public let isAutomaticSubmission: Bool
+    public let isModifiedSinceSubmission: Bool
 
     public init(
         id: String? = nil,
@@ -879,15 +1086,51 @@ public struct ReviewInboxRowItem: Identifiable, Hashable, Sendable {
         revisionLabel: String? = nil,
         changeSummary: String? = nil,
         detectedAt: Date? = nil,
-        isDuplicateFileName: Bool = false
+        isDuplicateFileName: Bool = false,
+        isReviewRequested: Bool = false,
+        documentTitle: String? = nil,
+        submittedTitle: String? = nil,
+        submissionMessage: String? = nil,
+        agentName: String? = nil,
+        session: ReviewSessionReference? = nil,
+        conversationAction: ReviewInboxConversationAction? = nil,
+        isAutomaticSubmission: Bool = false,
+        isModifiedSinceSubmission: Bool = false,
+        submittedAt: Date? = nil,
+        submittedRevision: String? = nil
     ) {
         let resolvedRelativePath = relativePath ?? documentID.relativePath
         let resolvedFileName = fileName ?? documentID.fileName
         let resolvedFormat = format ?? documentID.format
 
+        let normalizedMetadata = ReviewSubmissionMetadata(
+            title: submittedTitle,
+            message: submissionMessage,
+            agent: agentName,
+            session: session
+        )
+        let cleanDocTitle = ReviewSubmissionMetadata.sanitizeText(
+            documentTitle ?? title,
+            maxUTF8Bytes: ReviewSubmissionMetadata.maxTitleUTF8Bytes,
+            allowNewlines: false
+        ) ?? resolvedFileName
+        let cleanSubmittedTitle = normalizedMetadata.title
+        let cleanDisplayTitle = cleanSubmittedTitle
+            ?? ReviewSubmissionMetadata.sanitizeText(
+                title,
+                maxUTF8Bytes: ReviewSubmissionMetadata.maxTitleUTF8Bytes,
+                allowNewlines: false
+            )
+            ?? cleanDocTitle
+
         self.id = id ?? "\(documentID.libraryID.uuidString)::\(resolvedRelativePath)::\(revisionState.currentRevisionID)"
         self.documentID = documentID
-        self.title = title
+        self.title = cleanDisplayTitle
+        self.documentTitle = cleanDocTitle
+        self.submittedTitle = cleanSubmittedTitle
+        self.submissionMessage = normalizedMetadata.message
+        self.agentName = normalizedMetadata.agent
+        self.conversationAction = conversationAction ?? ReviewInboxConversationAction.resolve(from: normalizedMetadata.session)
         self.fileName = resolvedFileName
         self.relativePath = resolvedRelativePath
         self.libraryName = libraryName
@@ -896,8 +1139,13 @@ public struct ReviewInboxRowItem: Identifiable, Hashable, Sendable {
         self.changeKind = changeKind
         self.revisionLabel = revisionLabel
         self.changeSummary = changeSummary
-        self.detectedAt = detectedAt
+        self.detectedAt = detectedAt ?? submittedAt
+        self.submittedAt = submittedAt
+        self.submittedRevision = submittedRevision
         self.isDuplicateFileName = isDuplicateFileName
+        self.isReviewRequested = isReviewRequested
+        self.isAutomaticSubmission = isAutomaticSubmission
+        self.isModifiedSinceSubmission = isModifiedSinceSubmission
     }
 
     public init(
@@ -917,7 +1165,18 @@ public struct ReviewInboxRowItem: Identifiable, Hashable, Sendable {
         detectedAt: Date? = nil,
         readAt: Date? = nil,
         reviewedAt: Date? = nil,
-        isDuplicateFileName: Bool = false
+        isDuplicateFileName: Bool = false,
+        isReviewRequested: Bool = false,
+        documentTitle: String? = nil,
+        submittedTitle: String? = nil,
+        submissionMessage: String? = nil,
+        agentName: String? = nil,
+        session: ReviewSessionReference? = nil,
+        conversationAction: ReviewInboxConversationAction? = nil,
+        isAutomaticSubmission: Bool = false,
+        isModifiedSinceSubmission: Bool = false,
+        submittedAt: Date? = nil,
+        submittedRevision: String? = nil
     ) {
         self.init(
             id: id,
@@ -938,7 +1197,18 @@ public struct ReviewInboxRowItem: Identifiable, Hashable, Sendable {
             revisionLabel: revisionLabel,
             changeSummary: changeSummary,
             detectedAt: detectedAt,
-            isDuplicateFileName: isDuplicateFileName
+            isDuplicateFileName: isDuplicateFileName,
+            isReviewRequested: isReviewRequested,
+            documentTitle: documentTitle,
+            submittedTitle: submittedTitle,
+            submissionMessage: submissionMessage,
+            agentName: agentName,
+            session: session,
+            conversationAction: conversationAction,
+            isAutomaticSubmission: isAutomaticSubmission,
+            isModifiedSinceSubmission: isModifiedSinceSubmission,
+            submittedAt: submittedAt,
+            submittedRevision: submittedRevision
         )
     }
 
@@ -953,8 +1223,93 @@ public struct ReviewInboxRowItem: Identifiable, Hashable, Sendable {
     public var readAt: Date? { revisionState.lastReadAt }
     public var reviewedAt: Date? { revisionState.lastReviewedAt }
 
+    /// Preferred timestamp for displaying when this item entered Inbox (prefers `submittedAt`).
+    public var activityTimestamp: Date? {
+        submittedAt ?? detectedAt
+    }
+
     public var canOpenDocument: Bool {
         changeKind != .deleted
+    }
+
+    /// Single-line plain-text preview of `title` with whitespace runs collapsed for compact rows.
+    /// Preserves all characters; visual clipping is applied by SwiftUI line limits while the full
+    /// `title` stays available for tooltips and accessibility.
+    public var titlePreview: String {
+        Self.collapsedSingleLinePreview(title)
+    }
+
+    /// Single-line plain-text preview of `agentName` for compact rows.
+    public var agentNamePreview: String? {
+        agentName.map(Self.collapsedSingleLinePreview)
+    }
+
+    /// Single-line plain-text preview of `submissionMessage` with newlines and whitespace runs
+    /// collapsed so compact row previews stay dense while the full `submissionMessage` remains
+    /// accessible via help and VoiceOver.
+    public var submissionMessagePreview: String? {
+        submissionMessage.map(Self.collapsedSingleLinePreview)
+    }
+
+    /// Accurate status indicator tooltip that never claims a reviewed document was never opened
+    /// when a later edit on disk makes the current revision unread.
+    public var statusIndicatorHelpText: String {
+        switch (readState, reviewState) {
+        case (.unread, .needsReview):
+            if revisionState.hasUpdatedSinceLastRead {
+                return "Newer revision not yet opened; awaiting review"
+            }
+            return "Unread submission awaiting review"
+
+        case (.read, .needsReview):
+            return "Read submission awaiting Mark Reviewed"
+
+        case (.read, .reviewed):
+            return "Read and marked reviewed in Inbox"
+
+        case (.unread, .reviewed):
+            if revisionState.hasUpdatedSinceLastRead {
+                return isModifiedSinceSubmission
+                    ? "Marked reviewed in Inbox; newer edits on disk have not been opened"
+                    : "Marked reviewed in Inbox; newer revision has not been opened"
+            }
+            if isModifiedSinceSubmission {
+                return "Marked reviewed in Inbox; modified on disk since submission"
+            }
+            return "Marked reviewed in Inbox without opening"
+        }
+    }
+
+    /// Accurate VoiceOver read/review status description that reflects prior reads across later edits.
+    public var accessibleStatusDescription: String {
+        switch (readState, reviewState) {
+        case (.unread, .needsReview):
+            if revisionState.hasUpdatedSinceLastRead {
+                return "Newer revision unread, Needs review"
+            }
+            return "Unread, Needs review"
+
+        case (.read, .needsReview):
+            return "Read, Needs review"
+
+        case (.read, .reviewed):
+            return "Read, Reviewed in Inbox"
+
+        case (.unread, .reviewed):
+            if revisionState.hasUpdatedSinceLastRead {
+                return isModifiedSinceSubmission
+                    ? "Reviewed in Inbox, previously read, newer edits unread"
+                    : "Reviewed in Inbox, previously read, newer revision unread"
+            }
+            if isModifiedSinceSubmission {
+                return "Reviewed in Inbox, current revision unread"
+            }
+            return "Reviewed in Inbox without opening"
+        }
+    }
+
+    private static func collapsedSingleLinePreview(_ text: String) -> String {
+        text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
     public func updatingRevisionState(_ next: ReviewInboxRevisionState, revisionLabel: String? = nil) -> ReviewInboxRowItem {
@@ -970,7 +1325,17 @@ public struct ReviewInboxRowItem: Identifiable, Hashable, Sendable {
             revisionLabel: revisionLabel ?? self.revisionLabel,
             changeSummary: changeSummary,
             detectedAt: detectedAt,
-            isDuplicateFileName: isDuplicateFileName
+            isDuplicateFileName: isDuplicateFileName,
+            isReviewRequested: isReviewRequested,
+            documentTitle: documentTitle,
+            submittedTitle: submittedTitle,
+            submissionMessage: submissionMessage,
+            agentName: agentName,
+            conversationAction: conversationAction,
+            isAutomaticSubmission: isAutomaticSubmission,
+            isModifiedSinceSubmission: isModifiedSinceSubmission,
+            submittedAt: submittedAt,
+            submittedRevision: submittedRevision
         )
     }
 }
@@ -978,13 +1343,14 @@ public struct ReviewInboxRowItem: Identifiable, Hashable, Sendable {
 public struct ReviewInboxPresentationCounts: Equatable, Sendable {
     /// Total entries awaiting explicit review (`unreadNeedsReview + readNeedsReview`).
     public let needsReview: Int
-    /// Total entries whose current revision has not yet been opened/read (independent of review state).
+    /// Total pending entries whose current revision has not yet been opened/read (`unreadNeedsReview`),
+    /// matching store Inbox unread counts and excluding reviewed submissions.
     public let unread: Int
     /// Entries whose current revision is unopened and still awaiting explicit review.
     public let unreadNeedsReview: Int
     /// Entries whose current revision has been opened/read and still awaits explicit review.
     public let readNeedsReview: Int
-    /// Total entries explicitly marked reviewed in the inbox at their current revision.
+    /// Total entries explicitly marked reviewed in Inbox.
     public let reviewed: Int
     /// Total entries in scope (`needsReview + reviewed`).
     public var total: Int { needsReview + reviewed }
@@ -1049,12 +1415,10 @@ public enum ReviewInboxPresentation {
         var reviewedCount = 0
 
         for entry in scoped {
-            if entry.isUnread {
-                unreadCount += 1
-            }
             if entry.needsReview {
                 needsReviewCount += 1
                 if entry.isUnread {
+                    unreadCount += 1
                     unreadPendingCount += 1
                 } else {
                     readPendingCount += 1
@@ -1086,7 +1450,7 @@ public enum ReviewInboxPresentation {
             case .needsReview:
                 return entry.needsReview
             case .unread:
-                return entry.isUnread
+                return entry.isUnreadPendingReview
             case .readPending:
                 return entry.isReadPendingReview
             case .reviewed:
@@ -1112,7 +1476,7 @@ public enum ReviewInboxPresentation {
 
         let count = targets.count
         let scopePhrase = scopeLibraryName.map { "in “\($0)”" } ?? "across all libraries"
-        let itemWord = count == 1 ? "revision" : "revisions"
+        let itemWord = count == 1 ? "submission" : "submissions"
 
         let buttonTitle: String
         let subsetDescription: String
@@ -1133,8 +1497,8 @@ public enum ReviewInboxPresentation {
         return ReviewInboxBulkReviewAction(
             targets: targets,
             buttonTitle: buttonTitle,
-            accessibilityLabel: "Mark \(count) \(subsetDescription) \(scopePhrase) as reviewed in inbox",
-            helpText: "Explicitly mark \(count) \(subsetDescription) \(scopePhrase) as reviewed in your inbox. Does not change read history or approve documents."
+            accessibilityLabel: "Mark \(count) \(subsetDescription) \(scopePhrase) as reviewed in Inbox",
+            helpText: "Explicitly mark \(count) \(subsetDescription) \(scopePhrase) as reviewed in your Inbox. Does not change read history or approve documents."
         )
     }
 
@@ -1144,6 +1508,48 @@ public enum ReviewInboxPresentation {
             counts[entry.fileName.lowercased(), default: 0] += 1
         }
         return Set(counts.filter { $0.value > 1 }.keys)
+    }
+
+    /// Formats a calm, compact submission timestamp suitable for narrow macOS list rows.
+    public static func compactTimestamp(
+        _ date: Date,
+        relativeTo now: Date = Date(),
+        calendar: Calendar = .current,
+        locale: Locale = .current
+    ) -> String {
+        let elapsed = now.timeIntervalSince(date)
+        if elapsed < 60 {
+            return "Just now"
+        }
+        if elapsed < 3_600 {
+            let minutes = Int(elapsed / 60)
+            return "\(minutes)m ago"
+        }
+        if elapsed < 86_400 {
+            let hours = Int(elapsed / 3_600)
+            return "\(hours)h ago"
+        }
+        if calendar.isDate(date, inSameDayAs: calendar.date(byAdding: .day, value: -1, to: now) ?? now) {
+            return "Yesterday"
+        }
+        if elapsed < 7 * 86_400 {
+            let days = max(2, Int(elapsed / 86_400))
+            return "\(days)d ago"
+        }
+
+        let sameYear = calendar.component(.year, from: date) == calendar.component(.year, from: now)
+        let formatStyle: Date.FormatStyle = sameYear
+            ? Date.FormatStyle(locale: locale).month(.abbreviated).day()
+            : Date.FormatStyle(locale: locale).month(.abbreviated).day().year()
+        return date.formatted(formatStyle)
+    }
+
+    /// Formats a full date and time for tooltips and accessibility labels.
+    public static func fullTimestamp(
+        _ date: Date,
+        locale: Locale = .current
+    ) -> String {
+        date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: locale))
     }
 
     public static func emptyState(

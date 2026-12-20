@@ -1,0 +1,433 @@
+import Foundation
+@testable import NeonInk
+@testable import NeonInkCore
+import XCTest
+
+@MainActor
+final class AgentUILogicTests: XCTestCase {
+    // MARK: - Port Validation
+
+    func testPortValidatorAcceptsValidNonPrivilegedPorts() {
+        XCTAssertEqual(AgentServerPortValidator.validate("1024"), .valid(1024))
+        XCTAssertEqual(AgentServerPortValidator.validate("24242"), .valid(24242))
+        XCTAssertEqual(AgentServerPortValidator.validate("65535"), .valid(65535))
+        XCTAssertEqual(AgentServerPortValidator.validate("  8080 \n"), .valid(8080))
+        XCTAssertNil(AgentServerPortValidator.helperMessage(for: .valid(8080)))
+    }
+
+    func testPortValidatorRejectsEmptyInvalidAndOutOfRangePorts() {
+        XCTAssertEqual(AgentServerPortValidator.validate(""), .empty)
+        XCTAssertEqual(AgentServerPortValidator.validate("   "), .empty)
+        XCTAssertNotNil(AgentServerPortValidator.helperMessage(for: .empty))
+
+        XCTAssertEqual(AgentServerPortValidator.validate("abc"), .invalidFormat)
+        XCTAssertEqual(AgentServerPortValidator.validate("24242.5"), .invalidFormat)
+        XCTAssertEqual(AgentServerPortValidator.validate("12a4"), .invalidFormat)
+        XCTAssertNotNil(AgentServerPortValidator.helperMessage(for: .invalidFormat))
+
+        XCTAssertEqual(AgentServerPortValidator.validate("0"), .outOfRange(0))
+        XCTAssertEqual(AgentServerPortValidator.validate("80"), .outOfRange(80))
+        XCTAssertEqual(AgentServerPortValidator.validate("1023"), .outOfRange(1023))
+        XCTAssertEqual(AgentServerPortValidator.validate("65536"), .outOfRange(65536))
+        XCTAssertEqual(AgentServerPortValidator.validate("-1"), .outOfRange(-1))
+        XCTAssertNotNil(AgentServerPortValidator.helperMessage(for: .outOfRange(80)))
+    }
+
+    func testPortValidatorCanApplyRespectsBusyUnchangedAndValidity() {
+        XCTAssertTrue(AgentServerPortValidator.canApply(draft: "24243", currentPort: 24242, isBusy: false))
+        XCTAssertFalse(AgentServerPortValidator.canApply(draft: "24242", currentPort: 24242, isBusy: false))
+        XCTAssertFalse(AgentServerPortValidator.canApply(draft: "24243", currentPort: 24242, isBusy: true))
+        XCTAssertFalse(AgentServerPortValidator.canApply(draft: "80", currentPort: 24242, isBusy: false))
+        XCTAssertFalse(AgentServerPortValidator.canApply(draft: "invalid", currentPort: 24242, isBusy: false))
+    }
+
+    // MARK: - Service Status & Menu Bar Presentation
+
+    func testStatusToneAndMenuBarSymbolReflectServerState() {
+        XCTAssertEqual(
+            AgentServicePresentation.statusTone(
+                enabled: false,
+                isRunning: false,
+                isPaused: false,
+                isBusy: false,
+                errorMessage: nil
+            ),
+            .inactive
+        )
+        XCTAssertEqual(
+            AgentServicePresentation.statusTone(
+                enabled: true,
+                isRunning: true,
+                isPaused: false,
+                isBusy: false,
+                errorMessage: nil
+            ),
+            .running
+        )
+        XCTAssertEqual(
+            AgentServicePresentation.statusTone(
+                enabled: true,
+                isRunning: true,
+                isPaused: true,
+                isBusy: false,
+                errorMessage: nil
+            ),
+            .paused
+        )
+        XCTAssertEqual(
+            AgentServicePresentation.statusTone(
+                enabled: true,
+                isRunning: false,
+                isPaused: false,
+                isBusy: true,
+                errorMessage: "Ignored while busy"
+            ),
+            .busy
+        )
+        XCTAssertEqual(
+            AgentServicePresentation.statusTone(
+                enabled: true,
+                isRunning: false,
+                isPaused: false,
+                isBusy: false,
+                errorMessage: "Port already in use"
+            ),
+            .error
+        )
+
+        XCTAssertEqual(
+            AgentServicePresentation.menuBarSymbolName(
+                enabled: true,
+                isRunning: true,
+                isPaused: false,
+                isBusy: false,
+                errorMessage: nil
+            ),
+            "dot.radiowaves.left.and.right"
+        )
+        XCTAssertEqual(
+            AgentServicePresentation.menuBarSymbolName(
+                enabled: true,
+                isRunning: true,
+                isPaused: true,
+                isBusy: false,
+                errorMessage: nil
+            ),
+            "pause.circle"
+        )
+        XCTAssertEqual(
+            AgentServicePresentation.menuBarSymbolName(
+                enabled: true,
+                isRunning: false,
+                isPaused: false,
+                isBusy: false,
+                errorMessage: "Keychain locked"
+            ),
+            "exclamationmark.triangle"
+        )
+    }
+
+    func testMenuBarStatusSummaryAndSubscriptionsPluralization() {
+        XCTAssertEqual(AgentServicePresentation.subscriptionsLabel(count: 0), "0 active subscriptions")
+        XCTAssertEqual(AgentServicePresentation.subscriptionsLabel(count: 1), "1 active subscription")
+        XCTAssertEqual(AgentServicePresentation.subscriptionsLabel(count: 3), "3 active subscriptions")
+        XCTAssertEqual(AgentServicePresentation.subscriptionsLabel(count: -2), "0 active subscriptions")
+
+        XCTAssertEqual(
+            AgentServicePresentation.menuBarStatusSummary(statusText: "Running on 127.0.0.1:24242", activeSubscriptions: 0),
+            "Running on 127.0.0.1:24242"
+        )
+        XCTAssertEqual(
+            AgentServicePresentation.menuBarStatusSummary(statusText: "Running", activeSubscriptions: 1),
+            "Running · 1 active subscription"
+        )
+        XCTAssertEqual(
+            AgentServicePresentation.menuBarStatusSummary(statusText: "   ", activeSubscriptions: 2),
+            "MCP Server · 2 active subscriptions"
+        )
+
+        XCTAssertEqual(AgentServicePresentation.reviewInboxMenuTitle(pendingCount: 0), "Inbox")
+        XCTAssertEqual(AgentServicePresentation.reviewInboxMenuTitle(pendingCount: 4), "Inbox (4)")
+        XCTAssertEqual(AgentServicePresentation.reviewInboxMenuTitle(pendingCount: -1), "Inbox")
+    }
+
+    func testSharedLibrariesSummaryAndLibraryStatusBadges() {
+        let libA = LibraryRecord(displayName: "Notes", rootPath: "/tmp/notes")
+        let libB = LibraryRecord(displayName: "Project", rootPath: "/tmp/project")
+
+        XCTAssertEqual(
+            AgentServicePresentation.sharedLibrariesSummary(
+                libraries: [],
+                grantStatuses: [:],
+                offlineLibraryIDs: [],
+                storeErrorMessage: nil
+            ),
+            "No libraries connected"
+        )
+
+        XCTAssertEqual(
+            AgentServicePresentation.sharedLibrariesSummary(
+                libraries: [libA, libB],
+                grantStatuses: [libA.id: .off, libB.id: .off],
+                offlineLibraryIDs: [],
+                storeErrorMessage: nil
+            ),
+            "All libraries private"
+        )
+
+        XCTAssertEqual(
+            AgentServicePresentation.sharedLibrariesSummary(
+                libraries: [libA, libB],
+                grantStatuses: [libA.id: .active(.readOnly), libB.id: .off],
+                offlineLibraryIDs: [],
+                storeErrorMessage: nil
+            ),
+            "1 of 2 libraries shared"
+        )
+
+        XCTAssertEqual(
+            AgentServicePresentation.sharedLibrariesSummary(
+                libraries: [libA, libB],
+                grantStatuses: [libA.id: .active(.readOnly), libB.id: .active(.readWrite)],
+                offlineLibraryIDs: [libA.id],
+                storeErrorMessage: nil
+            ),
+            "1 of 2 libraries shared"
+        )
+
+        XCTAssertEqual(
+            AgentServicePresentation.libraryStatusBadge(
+                grantStatus: .off,
+                isOffline: false,
+                storeErrorMessage: nil
+            ),
+            .init(label: "Off", tone: .neutral)
+        )
+        XCTAssertEqual(
+            AgentServicePresentation.libraryStatusBadge(
+                grantStatus: .active(.readWrite),
+                isOffline: false,
+                storeErrorMessage: nil
+            ),
+            .init(label: "Read & Write", tone: .active)
+        )
+        XCTAssertEqual(
+            AgentServicePresentation.libraryStatusBadge(
+                grantStatus: .invalidatedRootMismatch(configuredLevel: .readOnly),
+                isOffline: false,
+                storeErrorMessage: nil
+            ),
+            .init(label: "Blocked", tone: .warning)
+        )
+        XCTAssertEqual(
+            AgentServicePresentation.libraryStatusBadge(
+                grantStatus: .active(.readOnly),
+                isOffline: true,
+                storeErrorMessage: nil
+            ),
+            .init(label: "Offline", tone: .warning)
+        )
+        XCTAssertEqual(
+            AgentServicePresentation.libraryStatusBadge(
+                grantStatus: .active(.readOnly),
+                isOffline: false,
+                storeErrorMessage: "Corrupt grant store"
+            ),
+            .init(label: "Blocked", tone: .warning)
+        )
+    }
+
+    // MARK: - Activity Formatting
+
+    func testActivityFormattingCategoriesOperationLabelsAndTimestamps() {
+        XCTAssertEqual(AgentActivityFormatting.statusCategory(for: 200), .success)
+        XCTAssertEqual(AgentActivityFormatting.statusCategory(for: 204), .success)
+        XCTAssertEqual(AgentActivityFormatting.statusCategory(for: 401), .clientError)
+        XCTAssertEqual(AgentActivityFormatting.statusCategory(for: 409), .clientError)
+        XCTAssertEqual(AgentActivityFormatting.statusCategory(for: 503), .serverError)
+        XCTAssertEqual(AgentActivityFormatting.statusCategory(for: 302), .other)
+
+        XCTAssertEqual(
+            AgentActivityFormatting.operationLabel(method: "tools/call", tool: "read_section"),
+            "tools/call · read_section"
+        )
+        XCTAssertEqual(
+            AgentActivityFormatting.operationLabel(method: "tools/list", tool: nil),
+            "tools/list"
+        )
+        XCTAssertEqual(
+            AgentActivityFormatting.operationLabel(method: "tools/list", tool: "  "),
+            "tools/list"
+        )
+        XCTAssertEqual(
+            AgentActivityFormatting.operationLabel(method: " ", tool: nil),
+            "Request"
+        )
+
+        let fixedDate = Date(timeIntervalSince1970: 3661) // 01:01:01 UTC
+        let utc = TimeZone(secondsFromGMT: 0)!
+        XCTAssertEqual(AgentActivityFormatting.timestampText(fixedDate, timeZone: utc), "01:01:01")
+    }
+
+    // MARK: - App Lifecycle Policy & Coordinators
+
+    func testLifecyclePolicyKeepsAppRunningOnlyWhenEnabled() {
+        XCTAssertTrue(AppLifecyclePolicy.shouldTerminateAfterLastWindowClosed(agentServerEnabled: false))
+        XCTAssertFalse(AppLifecyclePolicy.shouldTerminateAfterLastWindowClosed(agentServerEnabled: true))
+    }
+
+    func testLifecyclePolicyDefersTerminationWhenCleanupOrServerActive() {
+        XCTAssertFalse(
+            AppLifecyclePolicy.shouldDeferTermination(
+                hasPendingLibraryRemovalCleanup: false,
+                agentServerIsRunning: false,
+                agentServerIsBusy: false
+            )
+        )
+        XCTAssertTrue(
+            AppLifecyclePolicy.shouldDeferTermination(
+                hasPendingLibraryRemovalCleanup: true,
+                agentServerIsRunning: false,
+                agentServerIsBusy: false
+            )
+        )
+        XCTAssertTrue(
+            AppLifecyclePolicy.shouldDeferTermination(
+                hasPendingLibraryRemovalCleanup: false,
+                agentServerIsRunning: true,
+                agentServerIsBusy: false
+            )
+        )
+        XCTAssertTrue(
+            AppLifecyclePolicy.shouldDeferTermination(
+                hasPendingLibraryRemovalCleanup: false,
+                agentServerIsRunning: false,
+                agentServerIsBusy: true
+            )
+        )
+    }
+
+    func testLifecyclePolicyReopenAndSettingsLaunchArguments() {
+        XCTAssertTrue(AppLifecyclePolicy.shouldReopenMainWindow(hasVisibleWindows: false))
+        XCTAssertFalse(AppLifecyclePolicy.shouldReopenMainWindow(hasVisibleWindows: true))
+
+        XCTAssertNil(AppLifecyclePolicy.parseInitialSettingsTab(arguments: ["NeonInk"]))
+        XCTAssertNil(AppLifecyclePolicy.parseInitialSettingsTab(arguments: ["NeonInk", "--open-settings"]))
+        XCTAssertNil(AppLifecyclePolicy.parseInitialSettingsTab(arguments: ["NeonInk", "--open-settings", "unknown"]))
+        XCTAssertEqual(
+            AppLifecyclePolicy.parseInitialSettingsTab(arguments: ["NeonInk", "--open-settings", "agents"]),
+            .agents
+        )
+        XCTAssertEqual(
+            AppLifecyclePolicy.parseInitialSettingsTab(arguments: ["NeonInk", "--open-settings", "Appearance"]),
+            .appearance
+        )
+
+        XCTAssertNil(AppLifecyclePolicy.parseInitialMiddlePane(arguments: ["NeonInk"]))
+        XCTAssertNil(AppLifecyclePolicy.parseInitialMiddlePane(arguments: ["NeonInk", "--open-pane"]))
+        XCTAssertNil(AppLifecyclePolicy.parseInitialMiddlePane(arguments: ["NeonInk", "--open-pane", "unknown"]))
+        XCTAssertEqual(
+            AppLifecyclePolicy.parseInitialMiddlePane(arguments: ["NeonInk", "--open-pane", "inbox"]),
+            .reviewInbox
+        )
+        XCTAssertEqual(
+            AppLifecyclePolicy.parseInitialMiddlePane(arguments: ["NeonInk", "--open-pane", "recently-changed"]),
+            .recentlyChanged
+        )
+        XCTAssertEqual(
+            AppLifecyclePolicy.parseInitialMiddlePane(arguments: ["NeonInk", "--open-pane", "search"]),
+            .search
+        )
+        XCTAssertEqual(
+            AppLifecyclePolicy.parseInitialMiddlePane(arguments: ["NeonInk", "--open-pane", "documents"]),
+            .documents
+        )
+    }
+
+    func testAppSceneCoordinatorStartsServiceOnceAndRoutesScenes() async {
+        let coordinator = AppSceneCoordinator()
+        XCTAssertEqual(coordinator.selectedSettingsTab, .appearance)
+        XCTAssertFalse(coordinator.openMainWindow())
+
+        var openedMainCount = 0
+        coordinator.registerMainWindow { openedMainCount += 1 }
+        XCTAssertTrue(coordinator.openMainWindow())
+        XCTAssertEqual(openedMainCount, 1)
+
+        var startCount = 0
+        coordinator.startAgentServiceOnce {
+            startCount += 1
+        }
+        coordinator.startAgentServiceOnce {
+            startCount += 1
+        }
+
+        await Task.yield()
+        XCTAssertTrue(coordinator.hasStartedAgentService)
+        XCTAssertEqual(startCount, 1)
+
+        XCTAssertEqual(coordinator.consumeInitialSettingsTabIfNeeded(.agents), .agents)
+        XCTAssertNil(coordinator.consumeInitialSettingsTabIfNeeded(.agents))
+    }
+
+    func testBoundedTerminationRepliesOnceWhenCleanupCompletesBeforeTimeout() async {
+        let coordinator = AppSceneCoordinator()
+        var replyCount = 0
+        let replied = expectation(description: "replied after fast cleanup")
+
+        let started = coordinator.beginBoundedTermination(
+            timeout: .seconds(5),
+            cleanup: {
+                try? await Task.sleep(for: .milliseconds(20))
+            },
+            reply: {
+                replyCount += 1
+                replied.fulfill()
+            }
+        )
+
+        XCTAssertTrue(started)
+        XCTAssertFalse(
+            coordinator.beginBoundedTermination(
+                timeout: .seconds(5),
+                cleanup: {},
+                reply: { replyCount += 1 }
+            )
+        )
+
+        await fulfillment(of: [replied], timeout: 1.0)
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(replyCount, 1)
+        XCTAssertTrue(coordinator.hasRepliedToTermination)
+    }
+
+    func testBoundedTerminationRepliesOnceOnTimeoutEvenWhenCleanupIgnoresCancellation() async {
+        let coordinator = AppSceneCoordinator()
+        var replyCount = 0
+        let replied = expectation(description: "replied on timeout")
+
+        let started = coordinator.beginBoundedTermination(
+            timeout: .milliseconds(60),
+            cleanup: {
+                // Deliberately ignore Task cancellation using a non-cooperative continuation
+                await withCheckedContinuation { continuation in
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                        continuation.resume()
+                    }
+                }
+            },
+            reply: {
+                replyCount += 1
+                replied.fulfill()
+            }
+        )
+
+        XCTAssertTrue(started)
+        await fulfillment(of: [replied], timeout: 1.0)
+        XCTAssertEqual(replyCount, 1)
+
+        // Wait past the delayed non-cooperative cleanup completion to verify no duplicate reply occurs.
+        try? await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(replyCount, 1)
+    }
+}

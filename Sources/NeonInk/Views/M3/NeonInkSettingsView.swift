@@ -1,0 +1,44 @@
+import NeonInkCore
+import SwiftUI
+
+struct NeonInkSettingsView: View {
+    let store: AppStore
+    @Bindable var coordinator: AppSceneCoordinator
+
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        TabView(selection: $coordinator.selectedSettingsTab) {
+            Tab(
+                NeonInkSettingsTab.appearance.title,
+                systemImage: NeonInkSettingsTab.appearance.systemImage,
+                value: NeonInkSettingsTab.appearance
+            ) {
+                AppearanceSettingsView(store: store)
+            }
+
+            Tab(
+                NeonInkSettingsTab.agents.title,
+                systemImage: NeonInkSettingsTab.agents.systemImage,
+                value: NeonInkSettingsTab.agents
+            ) {
+                AgentSettingsView(store: store)
+            }
+        }
+        .frame(minWidth: 760, idealWidth: 820, minHeight: 640, idealHeight: 740)
+        .preferredColorScheme(store.preferredSwiftUIColorScheme)
+        .onAppear {
+            coordinator.registerMainWindow { [openWindow] in
+                openWindow(id: NeonInkSceneID.mainWindow)
+            }
+        }
+        .onChange(of: coordinator.selectedSettingsTab) { _, newTab in
+            if newTab != .appearance {
+                store.endLivePreview()
+            }
+        }
+        .onDisappear {
+            store.endLivePreview()
+        }
+    }
+}

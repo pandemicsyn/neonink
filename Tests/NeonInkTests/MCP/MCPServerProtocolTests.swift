@@ -1,0 +1,495 @@
+import Foundation
+import MCP
+@testable import NeonInkCore
+import XCTest
+
+/// Protocol-level tests verifying that `NeonInkMCPTools.makeServer(handler:)` serves
+/// strictly the latest stateless MCP specification (`2026-07-28`) via the official Swift MCP SDK,
+/// rejects legacy handshake/session flows, and exposes complete tool schemas and metadata.
+final class MCPServerProtocolTests: XCTestCase {
+    // MARK: - Helpers
+
+    private func connectStatelessClient(
+        to server: MCP.Server,
+        mode: MCP.Client.ProtocolMode = .stateless(version: MCP.Version.v2026_07_28)
+    ) async throws -> MCP.Client {
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        try await server.start(transport: serverTransport)
+        let client = MCP.Client(
+            name: "test-client",
+            version: "1.0.0",
+            configuration: MCP.Client.Configuration(protocolMode: mode)
+        )
+        try await client.connect(transport: clientTransport)
+        return client
+    }
+
+    private func makeStatelessPOST(
+        id: Int,
+        method: String,
+        params: [String: MCP.Value] = [:],
+        protocolVersion: String? = MCP.Version.v2026_07_28,
+        headerProtocolVersion: String? = MCP.Version.v2026_07_28
+    ) throws -> MCP.HTTPRequest {
+        var params = params
+        if let protocolVersion {
+            params["_meta"] = .object([
+                MCP.MetaKey.protocolVersion: .string(protocolVersion),
+                MCP.MetaKey.clientCapabilities: .object([:])
+            ])
+        }
+        let body: MCP.Value = .object([
+            "jsonrpc": .string("2.0"),
+            "id": .int(id),
+            "method": .string(method),
+            "params": .object(params)
+        ])
+        var headers: [String: String] = [
+            MCP.HTTPHeaderName.contentType: "application/json",
+            MCP.HTTPHeaderName.accept: "application/json, text/event-stream",
+            MCP.HTTPHeaderName.mcpMethod: method
+        ]
+        if let headerProtocolVersion {
+            headers[MCP.HTTPHeaderName.protocolVersion] = headerProtocolVersion
+        }
+        let targetName: String? = switch method {
+        case MCP.CallTool.name: params["name"]?.stringValue
+        case MCP.ReadResource.name: params["uri"]?.stringValue
+        default: nil
+        }
+        if let targetName {
+            headers[MCP.HTTPHeaderName.mcpName] = targetName
+        }
+        return MCP.HTTPRequest(
+            method: "POST",
+            headers: headers,
+            body: try JSONEncoder().encode(body),
+            path: "/mcp"
+        )
+    }
+
+    private func decodeHTTPJSON(_ response: MCP.HTTPResponse) throws -> [String: MCP.Value] {
+        let data = try XCTUnwrap(response.bodyData, "Expected non-empty HTTP JSON body.")
+        let decoded = try JSONDecoder().decode(MCP.Value.self, from: data)
+        return try XCTUnwrap(decoded.objectValue)
+    }
+
+    // MARK: - Discovery & Latest-Only Enforcement (2026-07-28)
+
+    func testServerDiscoveryAdvertisesLatestOnlyStatelessMetadataAndCapabilities() async throws {
+        let server = try await NeonInkMCPTools.makeServer(handler: FakeMCPToolHandler())
+        let transport = MCP.StatelessHTTPServerTransport()
+        try await server.start(transport: transport)
+        defer { Task { await server.stop() } }
+
+        let response = await transport.handleRequest(
+            try makeStatelessPOST(id: 1, method: MCP.DiscoverServer.name)
+        )
+        XCTAssertEqual(response.statusCode, 200)
+
+        let envelope = try decodeHTTPJSON(response)
+        XCTAssertNil(envelope["error"])
+        let result = try XCTUnwrap(envelope["result"]?.objectValue)
+        XCTAssertEqual(result["supportedVersions"]?.arrayValue, [.string(MCP.Version.v2026_07_28)])
+        XCTAssertEqual(result["instructions"]?.stringValue, MCPServerConfiguration.defaultInstructions)
+
+        let capabilities = try XCTUnwrap(result["capabilities"]?.objectValue)
+        let toolsCap = try XCTUnwrap(capabilities["tools"]?.objectValue)
+        XCTAssertNotEqual(toolsCap["listChanged"]?.boolValue, true)
+        let resourcesCap = try XCTUnwrap(capabilities["resources"]?.objectValue)
+        XCTAssertEqual(resourcesCap["subscribe"]?.boolValue, true)
+        XCTAssertNotEqual(resourcesCap["listChanged"]?.boolValue, true)
+        XCTAssertNil(capabilities["prompts"])
+        XCTAssertNil(capabilities["logging"])
+
+        let meta = try XCTUnwrap(result["_meta"]?.objectValue)
+        let serverInfo = try XCTUnwrap(meta[MCP.MetaKey.serverInfo]?.objectValue)
+        XCTAssertEqual(serverInfo["name"]?.stringValue, MCPServerInfo.defaultName)
+        XCTAssertEqual(serverInfo["version"]?.stringValue, MCPServerInfo.defaultVersion)
+        XCTAssertEqual(serverInfo["title"]?.stringValue, MCPServerInfo.defaultTitle)
+    }
+
+    func testAutomaticAndStatelessClientsConnectAt20260728() async throws {
+        for mode in [MCP.Client.ProtocolMode.automatic, .stateless(version: MCP.Version.v2026_07_28)] {
+            let server = try await NeonInkMCPTools.makeServer(handler: FakeMCPToolHandler())
+            let client = try await connectStatelessClient(to: server, mode: mode)
+            let info = await client.connectionInfo
+            XCTAssertEqual(info?.isStateless, true)
+            XCTAssertEqual(info?.protocolVersion, MCP.Version.v2026_07_28)
+            XCTAssertEqual(info?.serverInfo?.name, MCPServerInfo.defaultName)
+            XCTAssertEqual(info?.serverInfo?.version, MCPServerInfo.defaultVersion)
+            XCTAssertEqual(info?.serverInfo?.title, MCPServerInfo.defaultTitle)
+            XCTAssertEqual(info?.instructions, MCPServerConfiguration.defaultInstructions)
+            XCTAssertEqual(info?.capabilities.resources?.subscribe, true)
+            XCTAssertEqual(info?.capabilities.tools?.listChanged, false)
+            await client.disconnect()
+            await server.stop()
+        }
+    }
+
+    func testRejectsLegacyHandshakeInitializeAndOlderProtocolVersions() async throws {
+        // 1. Handshake client fails to connect with -32022 unsupportedProtocolVersion.
+        let handshakeServer = try await NeonInkMCPTools.makeServer(handler: FakeMCPToolHandler())
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        try await handshakeServer.start(transport: serverTransport)
+        let handshakeClient = MCP.Client(
+            name: "legacy-client",
+            version: "1.0.0",
+            configuration: .handshake
+        )
+        do {
+            _ = try await handshakeClient.connect(transport: clientTransport)
+            XCTFail("Handshake client must be rejected by latest-only 2026-07-28 server.")
+        } catch let error as MCP.MCPError {
+            XCTAssertEqual(error.code, .unsupportedProtocolVersion)
+            if case .unsupportedProtocolVersion(let supported, _) = error {
+                XCTAssertEqual(supported, [MCP.Version.v2026_07_28])
+            } else {
+                XCTFail("Expected unsupportedProtocolVersion, got \(error)")
+            }
+        }
+        await handshakeClient.disconnect()
+        await handshakeServer.stop()
+
+        // 2. Over stateless HTTP transport, initialize, legacy versions, missing _meta, and legacy methods are rejected.
+        let server = try await NeonInkMCPTools.makeServer(handler: FakeMCPToolHandler())
+        let transport = MCP.StatelessHTTPServerTransport()
+        try await server.start(transport: transport)
+        defer { Task { await server.stop() } }
+
+        // initialize at 2026-07-28 -> -32601 (method not found)
+        let initAtLatest = await transport.handleRequest(
+            try makeStatelessPOST(
+                id: 1,
+                method: MCP.Initialize.name,
+                params: [
+                    "protocolVersion": .string(MCP.Version.v2025_11_25),
+                    "capabilities": .object([:]),
+                    "clientInfo": .object(["name": .string("legacy"), "version": .string("1.0")])
+                ]
+            )
+        )
+        XCTAssertEqual(initAtLatest.statusCode, 404)
+        XCTAssertEqual(
+            try decodeHTTPJSON(initAtLatest)["error"]?.objectValue?["code"]?.intValue,
+            MCP.MCPError.Code.methodNotFound.rawValue
+        )
+
+        // Legacy protocol versions -> -32022 (unsupportedProtocolVersion)
+        for (idx, legacyVersion) in MCP.Version.handshake.enumerated() {
+            let legacyResp = await transport.handleRequest(
+                try makeStatelessPOST(
+                    id: 10 + idx,
+                    method: MCP.ListTools.name,
+                    protocolVersion: legacyVersion,
+                    headerProtocolVersion: legacyVersion
+                )
+            )
+            XCTAssertEqual(legacyResp.statusCode, 400)
+            let errObj = try XCTUnwrap(try decodeHTTPJSON(legacyResp)["error"]?.objectValue)
+            XCTAssertEqual(errObj["code"]?.intValue, MCP.MCPError.Code.unsupportedProtocolVersion.rawValue)
+            XCTAssertEqual(
+                errObj["data"]?.objectValue?["supported"]?.arrayValue,
+                [.string(MCP.Version.v2026_07_28)]
+            )
+        }
+
+        // Header/body protocol version mismatch -> -32020 (headerMismatch)
+        let mismatchResp = await transport.handleRequest(
+            try makeStatelessPOST(
+                id: 25,
+                method: MCP.ListTools.name,
+                protocolVersion: MCP.Version.v2025_11_25,
+                headerProtocolVersion: MCP.Version.v2026_07_28
+            )
+        )
+        XCTAssertEqual(mismatchResp.statusCode, 400)
+        XCTAssertEqual(
+            try decodeHTTPJSON(mismatchResp)["error"]?.objectValue?["code"]?.intValue,
+            MCP.MCPError.Code.headerMismatch.rawValue
+        )
+
+        // Request missing _meta.protocolVersion -> -32602
+        let missingMetaResp = await transport.handleRequest(
+            try makeStatelessPOST(
+                id: 30,
+                method: MCP.ListTools.name,
+                protocolVersion: nil,
+                headerProtocolVersion: MCP.Version.v2026_07_28
+            )
+        )
+        XCTAssertEqual(missingMetaResp.statusCode, 400)
+        XCTAssertEqual(
+            try decodeHTTPJSON(missingMetaResp)["error"]?.objectValue?["code"]?.intValue,
+            MCP.MCPError.Code.invalidParams.rawValue
+        )
+
+        // Legacy handshake-only methods and undeclared capabilities -> -32601 (HTTP 404)
+        for (idx, method) in [
+            MCP.Ping.name,
+            MCP.SubscribeToResource.name,
+            MCP.UnsubscribeFromResource.name,
+            MCP.SetLoggingLevel.name,
+            MCP.ListPrompts.name
+        ].enumerated() {
+            let resp = await transport.handleRequest(
+                try makeStatelessPOST(id: 40 + idx, method: method)
+            )
+            XCTAssertEqual(resp.statusCode, 404, "Expected HTTP 404 for unsupported method '\(method)'")
+            XCTAssertEqual(
+                try decodeHTTPJSON(resp)["error"]?.objectValue?["code"]?.intValue,
+                MCP.MCPError.Code.methodNotFound.rawValue,
+                "Expected -32601 for unsupported method '\(method)'"
+            )
+        }
+    }
+
+    // MARK: - Tool Discovery & Schemas
+
+    func testToolsListExposesAllElevenToolsWithSchemasAnnotationsAndStatelessMetadata() async throws {
+        let server = try await NeonInkMCPTools.makeServer(handler: FakeMCPToolHandler())
+        let transport = MCP.StatelessHTTPServerTransport()
+        try await server.start(transport: transport)
+        defer { Task { await server.stop() } }
+
+        let listHTTPResp = await transport.handleRequest(
+            try makeStatelessPOST(id: 1, method: MCP.ListTools.name)
+        )
+        XCTAssertEqual(listHTTPResp.statusCode, 200)
+        let listEnvelope = try decodeHTTPJSON(listHTTPResp)
+        let listResult = try XCTUnwrap(listEnvelope["result"]?.objectValue)
+        XCTAssertEqual(
+            listResult["_meta"]?.objectValue?[MCP.MetaKey.serverInfo]?.objectValue?["name"]?.stringValue,
+            MCPServerInfo.defaultName
+        )
+
+        let toolsJSON = try XCTUnwrap(listResult["tools"]?.arrayValue)
+        let names = toolsJSON.compactMap { $0.objectValue?["name"]?.stringValue }
+        XCTAssertEqual(names, [
+            "list_libraries",
+            "list_documents",
+            "search",
+            "get_outline",
+            "read_document",
+            "read_section",
+            "get_backlinks",
+            "create_document",
+            "update_section",
+            "replace_report",
+            "request_review"
+        ])
+
+        for catalogTool in MCPToolCatalog.tools() {
+            XCTAssertTrue(MCP.Tool.isValidName(catalogTool.name))
+            XCTAssertTrue(try catalogTool.headerParameters().isEmpty)
+        }
+
+        for toolValue in toolsJSON {
+            let obj = try XCTUnwrap(toolValue.objectValue)
+            let name = try XCTUnwrap(obj["name"]?.stringValue)
+            let schema = try XCTUnwrap(obj["inputSchema"]?.objectValue)
+            XCTAssertEqual(schema["type"]?.stringValue, "object")
+            XCTAssertEqual(schema["additionalProperties"]?.boolValue, false)
+
+            let annotations = try XCTUnwrap(obj["annotations"]?.objectValue)
+            let expectedDestructive = name == "update_section" || name == "replace_report"
+            XCTAssertEqual(
+                annotations["destructiveHint"]?.boolValue,
+                expectedDestructive,
+                "Unexpected destructiveHint for tool '\(name)'"
+            )
+            XCTAssertEqual(annotations["openWorldHint"]?.boolValue, false)
+
+            let properties = try XCTUnwrap(schema["properties"]?.objectValue)
+            for (propName, propValue) in properties {
+                let propObj = try XCTUnwrap(propValue.objectValue)
+                if ["path", "path_prefix", "query", "section_id", "content"].contains(propName) {
+                    XCTAssertNil(
+                        propObj["maxLength"],
+                        "UTF-8-byte-bounded property '\(name).\(propName)' must not advertise code-point maxLength."
+                    )
+                    let desc = try XCTUnwrap(propObj["description"]?.stringValue)
+                    XCTAssertTrue(
+                        desc.contains("UTF-8 bytes"),
+                        "Property '\(name).\(propName)' description should document UTF-8 byte limit: \(desc)"
+                    )
+                } else if propName == "expected_revision" {
+                    XCTAssertEqual(propObj["minLength"]?.intValue, 64)
+                    XCTAssertEqual(propObj["maxLength"]?.intValue, 64)
+                    XCTAssertEqual(propObj["pattern"]?.stringValue, "^[0-9a-f]{64}$")
+                }
+            }
+        }
+
+        // Unsupported pagination cursor returns -32602
+        let cursorResp = await transport.handleRequest(
+            try makeStatelessPOST(id: 2, method: MCP.ListTools.name, params: ["cursor": .string("opaque")])
+        )
+        XCTAssertEqual(cursorResp.statusCode, 400)
+        XCTAssertEqual(
+            try decodeHTTPJSON(cursorResp)["error"]?.objectValue?["code"]?.intValue,
+            MCP.MCPError.Code.invalidParams.rawValue
+        )
+    }
+
+    func testWriteAndReviewToolSchemasExposeOptionalMetaAndSessionGuidance() async throws {
+        let server = try await NeonInkMCPTools.makeServer(handler: FakeMCPToolHandler())
+        let transport = MCP.StatelessHTTPServerTransport()
+        try await server.start(transport: transport)
+        defer { Task { await server.stop() } }
+
+        let listHTTPResp = await transport.handleRequest(
+            try makeStatelessPOST(id: 1, method: MCP.ListTools.name)
+        )
+        XCTAssertEqual(listHTTPResp.statusCode, 200)
+        let listEnvelope = try decodeHTTPJSON(listHTTPResp)
+        let listResult = try XCTUnwrap(listEnvelope["result"]?.objectValue)
+        let toolsJSON = try XCTUnwrap(listResult["tools"]?.arrayValue)
+
+        let metaEnabledTools: Set<String> = [
+            "create_document",
+            "update_section",
+            "replace_report",
+            "request_review"
+        ]
+
+        let expectedTopLevelMetaBytes: [String: Int] = [
+            "title": 160,
+            "message": 1000,
+            "agent": 80
+        ]
+        let expectedSessionBytes: [String: Int] = [
+            "provider": 64,
+            "id": 256,
+            "url": 512
+        ]
+
+        for toolValue in toolsJSON {
+            let obj = try XCTUnwrap(toolValue.objectValue)
+            let name = try XCTUnwrap(obj["name"]?.stringValue)
+            let description = try XCTUnwrap(obj["description"]?.stringValue)
+            let schema = try XCTUnwrap(obj["inputSchema"]?.objectValue)
+            let properties = try XCTUnwrap(schema["properties"]?.objectValue)
+            let required = Set((schema["required"]?.arrayValue ?? []).compactMap(\.stringValue))
+
+            if !metaEnabledTools.contains(name) {
+                XCTAssertNil(properties["meta"], "Read-only tool '\(name)' must not expose 'meta'.")
+                continue
+            }
+
+            XCTAssertFalse(required.contains("meta"), "'meta' must be optional on '\(name)'.")
+            XCTAssertTrue(
+                description.lowercased().contains("never invent"),
+                "Tool '\(name)' description must instruct agents never to invent session references."
+            )
+            XCTAssertTrue(
+                description.lowercased().contains("omit if unknown"),
+                "Tool '\(name)' description must instruct agents to omit unknown session references."
+            )
+
+            let metaSchema = try XCTUnwrap(
+                properties["meta"]?.objectValue,
+                "Tool '\(name)' must expose optional top-level 'meta' schema."
+            )
+            XCTAssertEqual(metaSchema["type"]?.stringValue, "object")
+            XCTAssertEqual(metaSchema["additionalProperties"]?.boolValue, false)
+            XCTAssertNil(metaSchema["required"])
+
+            let metaProps = try XCTUnwrap(metaSchema["properties"]?.objectValue)
+            XCTAssertEqual(Set(metaProps.keys), ["title", "message", "agent", "session"])
+
+            for (field, expectedMaxBytes) in expectedTopLevelMetaBytes {
+                let fieldSchema = try XCTUnwrap(metaProps[field]?.objectValue)
+                XCTAssertEqual(fieldSchema["type"]?.stringValue, "string")
+                XCTAssertNil(
+                    fieldSchema["maxLength"],
+                    "UTF-8-byte-bounded '\(name).meta.\(field)' must not set code-point maxLength."
+                )
+                let fieldDesc = try XCTUnwrap(fieldSchema["description"]?.stringValue)
+                XCTAssertTrue(
+                    fieldDesc.contains("Maximum \(expectedMaxBytes) UTF-8 bytes."),
+                    "Expected UTF-8 byte limit \(expectedMaxBytes) in '\(name).meta.\(field)' description: \(fieldDesc)"
+                )
+            }
+
+            let sessionSchema = try XCTUnwrap(metaProps["session"]?.objectValue)
+            XCTAssertEqual(sessionSchema["type"]?.stringValue, "object")
+            XCTAssertEqual(sessionSchema["additionalProperties"]?.boolValue, false)
+            XCTAssertNil(sessionSchema["required"])
+            let sessionDesc = try XCTUnwrap(sessionSchema["description"]?.stringValue)
+            XCTAssertTrue(sessionDesc.lowercased().contains("never invent"))
+
+            let sessionProps = try XCTUnwrap(sessionSchema["properties"]?.objectValue)
+            XCTAssertEqual(Set(sessionProps.keys), ["provider", "id", "url"])
+
+            for (field, expectedMaxBytes) in expectedSessionBytes {
+                let fieldSchema = try XCTUnwrap(sessionProps[field]?.objectValue)
+                XCTAssertEqual(fieldSchema["type"]?.stringValue, "string")
+                XCTAssertNil(
+                    fieldSchema["maxLength"],
+                    "UTF-8-byte-bounded '\(name).meta.session.\(field)' must not set code-point maxLength."
+                )
+                let fieldDesc = try XCTUnwrap(fieldSchema["description"]?.stringValue)
+                XCTAssertTrue(
+                    fieldDesc.contains("Maximum \(expectedMaxBytes) UTF-8 bytes."),
+                    "Expected UTF-8 byte limit \(expectedMaxBytes) in '\(name).meta.session.\(field)' description: \(fieldDesc)"
+                )
+            }
+        }
+    }
+
+    // MARK: - Protocol Errors for Malformed RPC Requests
+
+    func testMalformedRPCRequestsAndUnknownToolsReturnProtocolErrors() async throws {
+        let server = try await NeonInkMCPTools.makeServer(handler: FakeMCPToolHandler())
+        let transport = MCP.StatelessHTTPServerTransport()
+        try await server.start(transport: transport)
+        defer { Task { await server.stop() } }
+
+        // Malformed JSON -> -32700 parseError
+        let malformedReq = MCP.HTTPRequest(
+            method: "POST",
+            headers: [
+                MCP.HTTPHeaderName.contentType: "application/json",
+                MCP.HTTPHeaderName.accept: "application/json, text/event-stream",
+                MCP.HTTPHeaderName.protocolVersion: MCP.Version.v2026_07_28,
+                MCP.HTTPHeaderName.mcpMethod: MCP.ListTools.name
+            ],
+            body: Data("{not-json".utf8),
+            path: "/mcp"
+        )
+        let malformedResp = await transport.handleRequest(malformedReq)
+        XCTAssertEqual(
+            try decodeHTTPJSON(malformedResp)["error"]?.objectValue?["code"]?.intValue,
+            MCP.MCPError.Code.parseError.rawValue
+        )
+
+        // Unknown tool name -> -32602
+        let unknownToolResp = await transport.handleRequest(
+            try makeStatelessPOST(
+                id: 1,
+                method: MCP.CallTool.name,
+                params: ["name": .string("delete_everything"), "arguments": .object([:])]
+            )
+        )
+        XCTAssertEqual(unknownToolResp.statusCode, 400)
+        XCTAssertEqual(
+            try decodeHTTPJSON(unknownToolResp)["error"]?.objectValue?["code"]?.intValue,
+            MCP.MCPError.Code.invalidParams.rawValue
+        )
+
+        // Non-object arguments -> -32602
+        let badArgsResp = await transport.handleRequest(
+            try makeStatelessPOST(
+                id: 2,
+                method: MCP.CallTool.name,
+                params: ["name": .string("list_libraries"), "arguments": .array([])]
+            )
+        )
+        XCTAssertEqual(badArgsResp.statusCode, 400)
+        XCTAssertEqual(
+            try decodeHTTPJSON(badArgsResp)["error"]?.objectValue?["code"]?.intValue,
+            MCP.MCPError.Code.invalidParams.rawValue
+        )
+    }
+}

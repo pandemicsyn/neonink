@@ -10,7 +10,7 @@ The landing page lives in `src/pages/index.astro`. Every other page is generated
 | --- | --- |
 | `/overview/` | `README.md` |
 | `/roadmap/` | `ROADMAP.md` |
-| `/features/`, `/themes/`, `/architecture/`, `/research/` | `docs/*.md` |
+| `/features/`, `/themes/`, `/mcp/`, `/architecture/`, `/research/` | `docs/*.md` |
 | `/research/reader-study` | `docs/reader-study.html` |
 
 Edit the originals, not the generated copies (they are gitignored). Repo-relative links are rewritten to site routes, and anything not published links to GitHub. Milestone progress on the landing page is counted from the checkboxes in `ROADMAP.md`.
