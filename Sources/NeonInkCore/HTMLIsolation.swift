@@ -276,7 +276,9 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
     private let navigationLoadHandler: NavigationLoadHandler
     private let usesCustomLoadHandler: Bool
     private var requestGeneration: UInt64 = 0
-    private var installedContentRuleList: WKContentRuleList?
+    // WebKit keeps rules on the user content controller across detach/reattach.
+    // Retain just our last rule per live controller, without retaining the WebView.
+    private static let installedRules = NSMapTable<WKUserContentController, WKContentRuleList>.weakToStrongObjects()
     private var installedContentRuleScope: String?
     private weak var activeNavigation: WKNavigation?
     private weak var teardownNavigation: WKNavigation?
@@ -436,11 +438,11 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
                     return
                 }
                 let contentController = webView.configuration.userContentController
-                contentController.add(ruleList)
-                if let previous = self.installedContentRuleList, previous !== ruleList {
+                if let previous = Self.installedRules.object(forKey: contentController) {
                     contentController.remove(previous)
                 }
-                self.installedContentRuleList = ruleList
+                contentController.add(ruleList)
+                Self.installedRules.setObject(ruleList, forKey: contentController)
                 self.installedContentRuleScope = requiredRuleScope
                 self.hasInstalledContentRules = true
                 self.performLoad(
@@ -489,7 +491,6 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
             // to this retiring WebView until WebKit destroys its content world.
             unloadActivePageIfNeeded(in: webView, detachDelegates: true)
         }
-        installedContentRuleList = nil
         installedContentRuleScope = nil
         hasInstalledContentRules = false
         webView = nil
