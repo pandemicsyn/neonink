@@ -491,6 +491,227 @@ final class EditorViewModelsAndFormattingTests: XCTestCase {
         )
     }
 
+    func testConflictMergerRejectsTruncated6000LineDiffInsteadOfWipingDraft() throws {
+        // 6,000-line draft (~45 KB) vs 6,000 different disk lines (~45 KB):
+        // DocumentDiffEngine clips at maxDisplayedLines (6,000 deletes, 0 inserts).
+        let draft = (1...6_000).map { "d-\($0)" }.joined(separator: "\n") + "\n"
+        let disk = (1...6_000).map { "k-\($0)" }.joined(separator: "\n") + "\n"
+        XCTAssertGreaterThan(draft.utf8.count, 30_000)
+        XCTAssertLessThan(draft.utf8.count, DocumentDiffLimits.default.maxInputBytes)
+
+        let pair = EditorConflictDiffPair(draftText: draft, diskText: disk)
+        let diff = DocumentDiffEngine.diff(
+            prior: pair.draftText,
+            current: pair.diskText,
+            format: .markdown,
+            limits: .default
+        )
+        let clippedHunk = try XCTUnwrap(diff.hunks.first)
+        XCTAssertTrue(diff.isTruncated)
+        XCTAssertEqual(clippedHunk.removedCount, 6_000)
+        XCTAssertEqual(clippedHunk.addedCount, 0)
+        XCTAssertEqual(clippedHunk.currentLineCount, 0)
+
+        let snapshot = EditorConflictDiffSnapshot(inputPair: pair, result: diff)
+        XCTAssertTrue(snapshot.isIncompleteComparison)
+        XCTAssertFalse(snapshot.canMergeHunks)
+
+        let guidance = try XCTUnwrap(snapshot.incompleteComparisonGuidance)
+        XCTAssertTrue(guidance.contains("side by side"))
+
+        // Neither snapshot-backed nor direct hunk merge may wipe the draft.
+        XCTAssertNil(
+            EditorConflictMerger.applyDiskHunk(clippedHunk, from: snapshot, toDraft: draft, diskText: disk)
+        )
+        XCTAssertEqual(
+            EditorConflictMerger.applyDiskHunk(clippedHunk, toDraft: draft, diskText: disk),
+            draft
+        )
+    }
+
+    func testConflictMergerRejectsOmittedHunksBoundedFallbackAndDisplayLineClipping() throws {
+        // 1. Omitted hunks via maxHunks limit
+        var draftLines: [String] = []
+        var diskLines: [String] = []
+        for section in 0..<6 {
+            draftLines.append("## Section \(section)")
+            diskLines.append("## Section \(section)")
+            for row in 0..<6 {
+                let line = "Row \(section)-\(row)"
+                draftLines.append(row == 3 ? "\(line) draft" : line)
+                diskLines.append(row == 3 ? "\(line) disk" : line)
+            }
+        }
+        let omittedDraft = draftLines.joined(separator: "\n") + "\n"
+        let omittedDisk = diskLines.joined(separator: "\n") + "\n"
+        let omittedPair = EditorConflictDiffPair(draftText: omittedDraft, diskText: omittedDisk)
+        let omittedDiff = DocumentDiffEngine.diff(
+            prior: omittedPair.draftText,
+            current: omittedPair.diskText,
+            format: .markdown,
+            limits: DocumentDiffLimits(maxHunks: 2, contextLines: 1)
+        )
+        XCTAssertGreaterThan(omittedDiff.summary.omittedHunks, 0)
+        let omittedSnapshot = EditorConflictDiffSnapshot(inputPair: omittedPair, result: omittedDiff)
+        XCTAssertTrue(omittedSnapshot.isIncompleteComparison)
+        XCTAssertFalse(omittedSnapshot.canMergeHunks)
+        let omittedHunk = try XCTUnwrap(omittedDiff.hunks.first)
+        XCTAssertNil(
+            EditorConflictMerger.applyDiskHunk(omittedHunk, from: omittedSnapshot, toDraft: omittedDraft, diskText: omittedDisk)
+        )
+
+        // 2. Bounded fallback (> maxInputBytes) that still returns preview hunks
+        let fallbackLimits = DocumentDiffLimits(maxInputBytes: 2_048, fallbackPreviewBytes: 1_024)
+        let fallbackDraft = "Draft opening line.\n" + String(repeating: "Shared body line.\n", count: 200)
+        let fallbackDisk = "Disk opening line.\n" + String(repeating: "Shared body line.\n", count: 200)
+        let fallbackPair = EditorConflictDiffPair(draftText: fallbackDraft, diskText: fallbackDisk)
+        let fallbackDiff = DocumentDiffEngine.diff(
+            prior: fallbackPair.draftText,
+            current: fallbackPair.diskText,
+            format: .markdown,
+            limits: fallbackLimits
+        )
+        XCTAssertTrue(fallbackDiff.isBoundedFallback)
+        let fallbackHunk = try XCTUnwrap(fallbackDiff.hunks.first)
+        let fallbackSnapshot = EditorConflictDiffSnapshot(inputPair: fallbackPair, result: fallbackDiff)
+        XCTAssertTrue(fallbackSnapshot.isIncompleteComparison)
+        XCTAssertFalse(fallbackSnapshot.canMergeHunks)
+        XCTAssertNil(
+            EditorConflictMerger.applyDiskHunk(fallbackHunk, from: fallbackSnapshot, toDraft: fallbackDraft, diskText: fallbackDisk)
+        )
+
+        // 3. Display line clipping without hitting edit complexity budget
+        let clipDraft = (1...25).map { "draft-line-\($0)" }.joined(separator: "\n") + "\n"
+        let clipDisk = (1...25).map { "disk-line-\($0)" }.joined(separator: "\n") + "\n"
+        let clipPair = EditorConflictDiffPair(draftText: clipDraft, diskText: clipDisk)
+        let clipDiff = DocumentDiffEngine.diff(
+            prior: clipPair.draftText,
+            current: clipPair.diskText,
+            format: .markdown,
+            limits: DocumentDiffLimits(maxEditDistance: 200, maxDisplayedLines: 20)
+        )
+        XCTAssertTrue(clipDiff.isTruncated)
+        let clipHunk = try XCTUnwrap(clipDiff.hunks.first)
+        let clipSnapshot = EditorConflictDiffSnapshot(inputPair: clipPair, result: clipDiff)
+        XCTAssertTrue(clipSnapshot.isIncompleteComparison)
+        XCTAssertFalse(clipSnapshot.canMergeHunks)
+        XCTAssertNil(
+            EditorConflictMerger.applyDiskHunk(clipHunk, from: clipSnapshot, toDraft: clipDraft, diskText: clipDisk)
+        )
+        XCTAssertEqual(
+            EditorConflictMerger.applyDiskHunk(clipHunk, toDraft: clipDraft, diskText: clipDisk),
+            clipDraft
+        )
+    }
+
+    func testConflictMergerHandlesNormalInsertDeleteZeroContextLargeLineAndTrailingNewlines() throws {
+        // 1. Ordinary safe merge: pure middle insertion + pure middle deletion with default context
+        let baseLines = ["L1", "L2", "L3", "L4", "L5", "L6"]
+        let insertedDisk = ["L1", "L2", "L3", "NEW1", "NEW2", "L4", "L5", "L6"].joined(separator: "\n") + "\n"
+        let baseDraft = baseLines.joined(separator: "\n") + "\n"
+        let insertPair = EditorConflictDiffPair(draftText: baseDraft, diskText: insertedDisk)
+        let insertDiff = DocumentDiffEngine.diff(prior: insertPair.draftText, current: insertPair.diskText, format: .markdown)
+        let insertSnapshot = EditorConflictDiffSnapshot(inputPair: insertPair, result: insertDiff)
+        XCTAssertTrue(insertSnapshot.canMergeHunks)
+        let insertHunk = try XCTUnwrap(insertDiff.hunks.first)
+        let mergedInsert = try XCTUnwrap(
+            EditorConflictMerger.applyDiskHunk(insertHunk, from: insertSnapshot, toDraft: baseDraft, diskText: insertedDisk)
+        )
+        XCTAssertEqual(mergedInsert, insertedDisk)
+
+        let deletedDraft = insertedDisk
+        let deletedDisk = baseDraft
+        let deletePair = EditorConflictDiffPair(draftText: deletedDraft, diskText: deletedDisk)
+        let deleteDiff = DocumentDiffEngine.diff(prior: deletePair.draftText, current: deletePair.diskText, format: .markdown)
+        let deleteSnapshot = EditorConflictDiffSnapshot(inputPair: deletePair, result: deleteDiff)
+        XCTAssertTrue(deleteSnapshot.canMergeHunks)
+        let deleteHunk = try XCTUnwrap(deleteDiff.hunks.first)
+        let mergedDelete = try XCTUnwrap(
+            EditorConflictMerger.applyDiskHunk(deleteHunk, from: deleteSnapshot, toDraft: deletedDraft, diskText: deletedDisk)
+        )
+        XCTAssertEqual(mergedDelete, deletedDisk)
+
+        // 2. Legitimate full deletion when disk is actually empty succeeds
+        let nonEmptyDraft = "Only draft line 1\nOnly draft line 2\n"
+        let emptyDiskPair = EditorConflictDiffPair(draftText: nonEmptyDraft, diskText: "")
+        let emptyDiskDiff = DocumentDiffEngine.diff(prior: emptyDiskPair.draftText, current: "", format: .markdown)
+        let emptyDiskSnapshot = EditorConflictDiffSnapshot(inputPair: emptyDiskPair, result: emptyDiskDiff)
+        XCTAssertTrue(emptyDiskSnapshot.canMergeHunks)
+        let emptyDiskHunk = try XCTUnwrap(emptyDiskDiff.hunks.first)
+        XCTAssertEqual(
+            EditorConflictMerger.applyDiskHunk(emptyDiskHunk, from: emptyDiskSnapshot, toDraft: nonEmptyDraft, diskText: ""),
+            ""
+        )
+
+        // 3. Zero-context pure insertion after an earlier shifted hunk anchors accurately via snapshot,
+        //    and fails closed without snapshot instead of inserting at a shifted offset.
+        let zcDraft = "A\nB\nC\nD\nE\n"
+        let zcDisk = "X1\nX2\nA\nB\nC\nY1\nD\nE\n"
+        let zcPair = EditorConflictDiffPair(draftText: zcDraft, diskText: zcDisk)
+        let zcDiff = DocumentDiffEngine.diff(
+            prior: zcPair.draftText,
+            current: zcPair.diskText,
+            format: .markdown,
+            limits: DocumentDiffLimits(contextLines: 0)
+        )
+        XCTAssertEqual(zcDiff.hunks.count, 2)
+        let zcSnapshot = EditorConflictDiffSnapshot(inputPair: zcPair, result: zcDiff)
+        XCTAssertTrue(zcSnapshot.canMergeHunks)
+        let secondInsertHunk = zcDiff.hunks[1]
+        XCTAssertEqual(
+            EditorConflictMerger.applyDiskHunk(secondInsertHunk, from: zcSnapshot, toDraft: zcDraft, diskText: zcDisk),
+            "A\nB\nC\nY1\nD\nE\n"
+        )
+        XCTAssertEqual(
+            EditorConflictMerger.applyDiskHunk(secondInsertHunk, toDraft: zcDraft, diskText: zcDisk),
+            zcDraft
+        )
+
+        // 4. Long single line (> maxLineDisplayLength) merges full unclipped bytes without using displayText
+        let longPrefix = String(repeating: "a", count: 4_500)
+        let longDraft = "Header\n\(longPrefix)DRAFT_TAIL\nFooter\n"
+        let longDisk = "Header\n\(longPrefix)DISK_TAIL\nFooter\n"
+        let longPair = EditorConflictDiffPair(draftText: longDraft, diskText: longDisk)
+        let longDiff = DocumentDiffEngine.diff(prior: longPair.draftText, current: longPair.diskText, format: .markdown)
+        let longHunk = try XCTUnwrap(longDiff.hunks.first)
+        XCTAssertTrue(longHunk.lines.contains(where: \.isClipped))
+        let longSnapshot = EditorConflictDiffSnapshot(inputPair: longPair, result: longDiff)
+        XCTAssertTrue(longSnapshot.canMergeHunks)
+        XCTAssertEqual(EditorConflictMerger.diskCopyText(for: longHunk), "\(longPrefix)DISK_TAIL")
+        XCTAssertEqual(
+            EditorConflictMerger.applyDiskHunk(longHunk, from: longSnapshot, toDraft: longDraft, diskText: longDisk),
+            longDisk
+        )
+
+        // 5. Trailing newline handling: non-EOF hunk preserves draft's lack of trailing newline;
+        //    empty draft adopts disk's trailing newline state.
+        let noTrailingDraft = "Top draft\nM1\nM2\nM3\nM4\nBottom"
+        let trailingDisk = "Top disk\nM1\nM2\nM3\nM4\nBottom\n"
+        let nlPair = EditorConflictDiffPair(draftText: noTrailingDraft, diskText: trailingDisk)
+        let nlDiff = DocumentDiffEngine.diff(
+            prior: nlPair.draftText,
+            current: nlPair.diskText,
+            format: .markdown,
+            limits: DocumentDiffLimits(contextLines: 1)
+        )
+        let nlSnapshot = EditorConflictDiffSnapshot(inputPair: nlPair, result: nlDiff)
+        let topHunk = try XCTUnwrap(nlDiff.hunks.first)
+        XCTAssertEqual(
+            EditorConflictMerger.applyDiskHunk(topHunk, from: nlSnapshot, toDraft: noTrailingDraft, diskText: trailingDisk),
+            "Top disk\nM1\nM2\nM3\nM4\nBottom"
+        )
+
+        let noNewlineDisk = "Fresh single line"
+        let emptyPair = EditorConflictDiffPair(draftText: "", diskText: noNewlineDisk)
+        let emptyDiff = DocumentDiffEngine.diff(prior: "", current: noNewlineDisk, format: .markdown)
+        let emptySnapshot = EditorConflictDiffSnapshot(inputPair: emptyPair, result: emptyDiff)
+        let emptyHunk = try XCTUnwrap(emptyDiff.hunks.first)
+        XCTAssertEqual(
+            EditorConflictMerger.applyDiskHunk(emptyHunk, from: emptySnapshot, toDraft: "", diskText: noNewlineDisk),
+            noNewlineDisk
+        )
+    }
+
     // MARK: - Document Metrics
 
     func testDocumentMetricsComputesLineColumnAndEmojiSelection() {
