@@ -23,18 +23,70 @@ enum PassageHTMLBridgeScripts {
       ]);
 
       const CELL_TAGS = new Set(["TD", "TH"]);
-      const HIGHLIGHT_PREFIX = "neonink-passage-";
+
+      function protoGetter(proto, prop, fallbackProto) {
+        const desc = (proto && Object.getOwnPropertyDescriptor(proto, prop))
+          || (fallbackProto && Object.getOwnPropertyDescriptor(fallbackProto, prop));
+        const fn = desc && typeof desc.get === "function" ? desc.get : null;
+        return fn ? function(obj) { return fn.call(obj); } : function(obj) { return obj[prop]; };
+      }
+
+      const docCreateElement = Document.prototype.createElement;
+      const docCreateRange = Document.prototype.createRange;
+      const docHasFocus = Document.prototype.hasFocus;
+      const getDocBody = protoGetter(Document.prototype, "body", HTMLDocument.prototype);
+      const getDocHead = protoGetter(Document.prototype, "head", HTMLDocument.prototype);
+      const getDocElement = protoGetter(Document.prototype, "documentElement");
+      const eventAddListener = EventTarget.prototype.addEventListener;
+      const eventRemoveListener = EventTarget.prototype.removeEventListener;
+      const nodeContains = Node.prototype.contains;
+      const nodeAppendChild = Node.prototype.appendChild;
+      const nodeRemoveChild = Node.prototype.removeChild;
+      const getNodeType = protoGetter(Node.prototype, "nodeType");
+      const getNodeValue = protoGetter(Node.prototype, "nodeValue");
+      const getChildNodes = protoGetter(Node.prototype, "childNodes");
+      const getParentNode = protoGetter(Node.prototype, "parentNode");
+      const getParentElement = protoGetter(Node.prototype, "parentElement");
+      const isNodeConnected = protoGetter(Node.prototype, "isConnected");
+      const getTagName = protoGetter(Element.prototype, "tagName");
+      const elemHasAttribute = Element.prototype.hasAttribute;
+      const elemSetAttribute = Element.prototype.setAttribute;
+      const getElemChildren = protoGetter(Element.prototype, "children");
+      function getDocRoot() { return getDocBody(document) || getDocElement(document); }
+
+      function makeOpaqueHighlightPrefix() {
+        try {
+          if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+            const bytes = new Uint8Array(6);
+            crypto.getRandomValues(bytes);
+            let hex = "";
+            for (let i = 0; i < bytes.length; i += 1) {
+              hex += bytes[i].toString(16).padStart(2, "0");
+            }
+            return "h" + hex + "-";
+          }
+        } catch (_) {}
+        return "h" + Math.floor(Math.random() * 0xffffffffffff).toString(16) + "-";
+      }
 
       const state = {
         installed: true,
         token: "",
+        highlightPrefix: "h0-",
         maxPreviewLength: 240,
         lastNonEmptyRange: null,
+        lastSelectedText: "",
         lastPreview: "",
         lastPostedKind: "",
         lastPostedPreview: "",
         debounceTimer: null,
+        mutationReconcileTimer: null,
+        domMutationVersion: 0,
+        reconciledDomMutationVersion: 0,
+        lastCapturedVisibleText: null,
         ownedHighlightKeys: [],
+        activeHighlightSpecs: [],
+        highlightMode: "none",
         overlaySpecs: [],
         overlayPalette: {},
         ownedNodes: new WeakSet(),
@@ -42,6 +94,7 @@ enum PassageHTMLBridgeScripts {
         styleElement: null,
         appliedStyleSignature: "",
         walkCache: null,
+        pageScriptsEnabled: false,
         walkCount: 0,
         styleRewriteCount: 0,
         listenersAttached: false,
@@ -70,10 +123,83 @@ enum PassageHTMLBridgeScripts {
       function isRangeConnected(range) {
         if (!range) return false;
         try {
-          return document.contains(range.startContainer) && document.contains(range.endContainer);
+          return nodeContains.call(document, range.startContainer) && nodeContains.call(document, range.endContainer);
         } catch (_) {
           return false;
         }
+      }
+
+      function isNodeOrAncestorHidden(node) {
+        if (!node) return true;
+        try {
+          let current = getNodeType(node) === Node.ELEMENT_NODE ? node : getParentElement(node);
+          let childOfCurrent = node;
+          while (current) {
+            const info = inspectElement(current, false);
+            if (info.hidden) {
+              return true;
+            }
+            if (getTagName(current) === "DETAILS" && !elemHasAttribute.call(current, "open")) {
+              let firstSummary = null;
+              const kids = getElemChildren(current);
+              for (let i = 0; i < kids.length; i += 1) {
+                if (getTagName(kids[i]) === "SUMMARY") {
+                  firstSummary = kids[i];
+                  break;
+                }
+              }
+              if (!firstSummary || (childOfCurrent !== firstSummary && !nodeContains.call(firstSummary, childOfCurrent))) {
+                return true;
+              }
+            }
+            childOfCurrent = current;
+            current = getParentElement(current);
+          }
+          return false;
+        } catch (_) {
+          return true;
+        }
+      }
+
+      function isPreservedRangeValid(range, expectedText) {
+        if (!range || !expectedText || expectedText.length === 0) return false;
+        try {
+          if (range.collapsed) return false;
+          if (!isRangeConnected(range)) return false;
+          if (isNodeOrAncestorHidden(range.commonAncestorContainer)) return false;
+          const currentText = range.toString();
+          return currentText.length > 0 && currentText === expectedText;
+        } catch (_) {
+          return false;
+        }
+      }
+
+      function isHighlightSpecValid(spec) {
+        if (!spec || !spec.range) return false;
+        try {
+          const r = spec.range;
+          if (r.collapsed) return false;
+          if (!isRangeConnected(r)) return false;
+          if (
+            isNodeOrAncestorHidden(r.commonAncestorContainer) ||
+            isNodeOrAncestorHidden(r.startContainer) ||
+            isNodeOrAncestorHidden(r.endContainer)
+          ) {
+            return false;
+          }
+          if (typeof spec.expectedRangeText === "string" && r.toString() !== spec.expectedRangeText) {
+            return false;
+          }
+          return true;
+        } catch (_) {
+          return false;
+        }
+      }
+
+      function clearPreservedSelectionState() {
+        state.lastNonEmptyRange = null;
+        state.lastSelectedText = "";
+        state.lastPreview = "";
       }
 
       function flushSelectionChange() {
@@ -84,11 +210,13 @@ enum PassageHTMLBridgeScripts {
         if (sel && !sel.isCollapsed && sel.rangeCount > 0) {
           const range = sel.getRangeAt(0);
           const raw = sel.toString();
-          if (raw && raw.length > 0) {
+          if (raw && raw.length > 0 && isRangeConnected(range) && !isNodeOrAncestorHidden(range.commonAncestorContainer)) {
             try {
               state.lastNonEmptyRange = range.cloneRange();
+              state.lastSelectedText = state.lastNonEmptyRange.toString();
             } catch (_) {
               state.lastNonEmptyRange = null;
+              state.lastSelectedText = "";
             }
             const limit = Math.max(16, state.maxPreviewLength || 240);
             const preview = raw.length > limit ? raw.slice(0, limit) : raw;
@@ -98,15 +226,14 @@ enum PassageHTMLBridgeScripts {
           }
         }
 
-        // Selection is collapsed or empty. If focus moved outside the webView (e.g. to a SwiftUI
-        // toolbar button or inspector control), preserve the last non-empty DOM Range.
-        if (!document.hasFocus() && isRangeConnected(state.lastNonEmptyRange)) {
+        // Selection is collapsed, empty, or hidden. If focus moved outside the webView (e.g. to a SwiftUI
+        // toolbar button or inspector control), preserve the last non-empty DOM Range only if still valid.
+        if (!docHasFocus.call(document) && isPreservedRangeValid(state.lastNonEmptyRange, state.lastSelectedText)) {
           postSelectionMessage("preserved", state.lastPreview);
           return;
         }
 
-        state.lastNonEmptyRange = null;
-        state.lastPreview = "";
+        clearPreservedSelectionState();
         postSelectionMessage("cleared", "");
       }
 
@@ -127,6 +254,102 @@ enum PassageHTMLBridgeScripts {
 
       function invalidateWalkCache() {
         state.walkCache = null;
+      }
+
+      function reconcileHighlightsAfterMutation() {
+        if (state.activeHighlightSpecs.length === 0) {
+          return;
+        }
+        const validSpecs = [];
+        for (let i = 0; i < state.activeHighlightSpecs.length; i += 1) {
+          const spec = state.activeHighlightSpecs[i];
+          if (isHighlightSpecValid(spec)) {
+            validSpecs.push(spec);
+          }
+        }
+
+        const changed = (validSpecs.length !== state.activeHighlightSpecs.length);
+        state.activeHighlightSpecs = validSpecs;
+
+        if (state.highlightMode === "css") {
+          if (!changed) {
+            return;
+          }
+          if (typeof CSS !== "undefined" && CSS.highlights) {
+            for (let i = 0; i < state.ownedHighlightKeys.length; i += 1) {
+              try {
+                CSS.highlights.delete(state.ownedHighlightKeys[i]);
+              } catch (_) {}
+            }
+          }
+          state.ownedHighlightKeys = [];
+          if (validSpecs.length === 0) {
+            state.highlightMode = "none";
+            return;
+          }
+          const byBucket = {};
+          for (let i = 0; i < validSpecs.length; i += 1) {
+            const spec = validSpecs[i];
+            if (!byBucket[spec.bucket]) {
+              byBucket[spec.bucket] = [];
+            }
+            byBucket[spec.bucket].push(spec.range);
+          }
+          if (typeof CSS !== "undefined" && CSS.highlights && typeof Highlight !== "undefined") {
+            const buckets = Object.keys(byBucket);
+            for (let i = 0; i < buckets.length; i += 1) {
+              const bucket = buckets[i];
+              const key = state.highlightPrefix + bucket;
+              try {
+                CSS.highlights.set(key, new Highlight(...byBucket[bucket]));
+                state.ownedHighlightKeys.push(key);
+              } catch (_) {}
+            }
+          }
+        } else if (state.highlightMode === "overlay") {
+          state.overlaySpecs = validSpecs;
+          if (validSpecs.length === 0) {
+            removeOwnedOverlay();
+            state.highlightMode = "none";
+            return;
+          }
+          const outcome = renderOverlayRects(validSpecs, state.overlayPalette);
+          if (!outcome.ok) {
+            state.overlaySpecs = [];
+            state.activeHighlightSpecs = [];
+            state.highlightMode = "none";
+          }
+        }
+      }
+
+      function reconcileSelectionAfterMutation() {
+        if (!state.token) return;
+        const hadSelectionState = !!(
+          state.lastNonEmptyRange ||
+          state.lastPostedKind === "selected" ||
+          state.lastPostedKind === "preserved"
+        );
+        if (!hadSelectionState) return;
+        flushSelectionChange();
+      }
+
+      function reconcileAfterDOMMutation() {
+        if (state.mutationReconcileTimer !== null) {
+          clearTimeout(state.mutationReconcileTimer);
+          state.mutationReconcileTimer = null;
+        }
+        state.reconciledDomMutationVersion = state.domMutationVersion;
+        if (!state.token) return;
+        reconcileSelectionAfterMutation();
+        reconcileHighlightsAfterMutation();
+      }
+
+      function scheduleMutationReconciliation() {
+        if (!state.token) return;
+        if (state.mutationReconcileTimer !== null) {
+          return;
+        }
+        state.mutationReconcileTimer = setTimeout(reconcileAfterDOMMutation, 24);
       }
 
       function isOwnedNodeList(nodeList) {
@@ -150,7 +373,27 @@ enum PassageHTMLBridgeScripts {
             continue;
           }
           invalidateWalkCache();
+          state.domMutationVersion += 1;
+          scheduleMutationReconciliation();
           return;
+        }
+      }
+
+      function drainPendingMutationRecords() {
+        if (state.mutationObserver) {
+          try {
+            processMutationRecords(state.mutationObserver.takeRecords());
+          } catch (_) {
+            invalidateWalkCache();
+            state.domMutationVersion += 1;
+          }
+        }
+      }
+
+      function flushPendingMutationReconciliation() {
+        drainPendingMutationRecords();
+        if (state.mutationReconcileTimer !== null || state.reconciledDomMutationVersion !== state.domMutationVersion) {
+          reconcileAfterDOMMutation();
         }
       }
 
@@ -183,17 +426,17 @@ enum PassageHTMLBridgeScripts {
       }
 
       function inspectElement(el, alreadyPreformatted) {
-        if (!el || el.nodeType !== Node.ELEMENT_NODE) {
+        if (!el || getNodeType(el) !== Node.ELEMENT_NODE) {
           return { hidden: false, preformatted: alreadyPreformatted };
         }
-        const tag = el.tagName;
+        const tag = getTagName(el);
         if (SKIPPED_TAGS.has(tag)) {
           return { hidden: true, preformatted: alreadyPreformatted };
         }
         if (state.ownedNodes.has(el)) {
           return { hidden: true, preformatted: alreadyPreformatted };
         }
-        if (Element.prototype.hasAttribute.call(el, "hidden")) {
+        if (elemHasAttribute.call(el, "hidden")) {
           return { hidden: true, preformatted: alreadyPreformatted };
         }
         let pre = alreadyPreformatted || tag === "PRE";
@@ -222,7 +465,7 @@ enum PassageHTMLBridgeScripts {
       function walkVisibleDocument(options) {
         const collectSegments = !!(options && options.collectSegments);
         const targetRange = (options && options.targetRange) || null;
-        const root = document.body || document.documentElement;
+        const root = getDocRoot();
         if (!root) {
           return { visibleText: "", utf16Length: 0, segments: [], rangeStart: null, rangeEnd: null };
         }
@@ -310,7 +553,7 @@ enum PassageHTMLBridgeScripts {
         }
 
         function visitTextNode(node, preformatted) {
-          const raw = node.nodeValue || "";
+          const raw = getNodeValue(node) || "";
           const len = raw.length;
           const isStartNode = !!(targetRange && node === targetRange.startContainer);
           const isEndNode = !!(targetRange && node === targetRange.endContainer);
@@ -387,11 +630,12 @@ enum PassageHTMLBridgeScripts {
         }
 
         function visitNode(node, preformatted) {
-          if (node.nodeType === Node.TEXT_NODE) {
+          const nodeType = getNodeType(node);
+          if (nodeType === Node.TEXT_NODE) {
             visitTextNode(node, preformatted);
             return;
           }
-          if (node.nodeType !== Node.ELEMENT_NODE) {
+          if (nodeType !== Node.ELEMENT_NODE) {
             return;
           }
           const elementInfo = inspectElement(node, preformatted);
@@ -399,7 +643,7 @@ enum PassageHTMLBridgeScripts {
             return;
           }
 
-          const tag = node.tagName;
+          const tag = getTagName(node);
           if (tag === "BR") {
             discardPendingSpace();
             emitText("\n", null, 0, 0);
@@ -418,18 +662,39 @@ enum PassageHTMLBridgeScripts {
           }
 
           const nextPre = elementInfo.preformatted;
-          const children = node.childNodes;
+          const children = getChildNodes(node);
           const isStartEl = !!(targetRange && node === targetRange.startContainer);
           const isEndEl = !!(targetRange && node === targetRange.endContainer);
 
-          for (let k = 0; k < children.length; k += 1) {
-            if (isStartEl && selStart === null && targetRange.startOffset === k) {
-              pendingElementStart = true;
+          if (tag === "DETAILS" && !elemHasAttribute.call(node, "open")) {
+            let summaryIndex = -1;
+            for (let k = 0; k < children.length; k += 1) {
+              if (getNodeType(children[k]) === Node.ELEMENT_NODE && getTagName(children[k]) === "SUMMARY") {
+                summaryIndex = k;
+                break;
+              }
             }
-            if (isEndEl && selEnd === null && targetRange.endOffset === k) {
-              selEnd = visLen;
+            for (let k = 0; k < children.length; k += 1) {
+              if (isStartEl && selStart === null && targetRange.startOffset === k) {
+                pendingElementStart = true;
+              }
+              if (isEndEl && selEnd === null && targetRange.endOffset === k) {
+                selEnd = visLen;
+              }
+              if (k === summaryIndex) {
+                visitNode(children[k], nextPre);
+              }
             }
-            visitNode(children[k], nextPre);
+          } else {
+            for (let k = 0; k < children.length; k += 1) {
+              if (isStartEl && selStart === null && targetRange.startOffset === k) {
+                pendingElementStart = true;
+              }
+              if (isEndEl && selEnd === null && targetRange.endOffset === k) {
+                selEnd = visLen;
+              }
+              visitNode(children[k], nextPre);
+            }
           }
 
           if (isStartEl && selStart === null && targetRange.startOffset === children.length) {
@@ -498,7 +763,10 @@ enum PassageHTMLBridgeScripts {
       }
 
       function storeWalkCache(walked) {
-        const root = document.body || document.documentElement;
+        // CSSOM edits can change visible text without a DOM mutation or rule-count change.
+        // Only a script-free report can reuse the text walk across separate bridge calls.
+        if (state.pageScriptsEnabled) return;
+        const root = getDocRoot();
         if (!root) {
           state.walkCache = null;
           return;
@@ -515,14 +783,8 @@ enum PassageHTMLBridgeScripts {
       }
 
       function getCachedWalk() {
-        if (state.mutationObserver) {
-          try {
-            processMutationRecords(state.mutationObserver.takeRecords());
-          } catch (_) {
-            invalidateWalkCache();
-          }
-        }
-        const root = document.body || document.documentElement;
+        drainPendingMutationRecords();
+        const root = getDocRoot();
         const width = window.innerWidth || 0;
         const height = window.innerHeight || 0;
         const cached = state.walkCache;
@@ -539,6 +801,35 @@ enum PassageHTMLBridgeScripts {
         state.walkCount += 1;
         storeWalkCache(walked);
         return state.walkCache || walked;
+      }
+
+      function isRangeStaleAgainstLastCapture(curText, start, length) {
+        const prevText = state.lastCapturedVisibleText;
+        if (prevText === null || prevText === curText) {
+          return false;
+        }
+        if (length > 0) {
+          if (start < 0 || start + length > prevText.length || start + length > curText.length) {
+            return true;
+          }
+          if (curText.slice(start, start + length) !== prevText.slice(start, start + length)) {
+            return true;
+          }
+          if (start > 0) {
+            const ctxStart = Math.max(0, start - 16);
+            if (curText.slice(ctxStart, start) !== prevText.slice(ctxStart, start)) {
+              return true;
+            }
+          }
+          return false;
+        }
+        if (start < 0 || start > prevText.length || start > curText.length) {
+          return true;
+        }
+        const winStart = Math.max(0, start - 16);
+        const prevEnd = Math.min(prevText.length, start + 16);
+        const curEnd = Math.min(curText.length, start + 16);
+        return prevText.slice(winStart, prevEnd) !== curText.slice(winStart, curEnd);
       }
 
       function domRangeForUTF16(segments, totalLength, rawStart, rawLength) {
@@ -574,7 +865,7 @@ enum PassageHTMLBridgeScripts {
         }
 
         if (end <= start) {
-          const collapsed = document.createRange();
+          const collapsed = docCreateRange.call(document);
           collapsed.setStart(startSeg.node, startNodeOffset);
           collapsed.setEnd(startSeg.node, startNodeOffset);
           return { range: collapsed, resolvedStart: start, resolvedLength: 0 };
@@ -593,7 +884,7 @@ enum PassageHTMLBridgeScripts {
         }
         const endSegIndex = endLo - 1;
         if (endSegIndex < startSegIndex) {
-          const collapsed = document.createRange();
+          const collapsed = docCreateRange.call(document);
           collapsed.setStart(startSeg.node, startNodeOffset);
           collapsed.setEnd(startSeg.node, startNodeOffset);
           return { range: collapsed, resolvedStart: start, resolvedLength: 0 };
@@ -611,7 +902,7 @@ enum PassageHTMLBridgeScripts {
           endNodeOffset = endSeg.nodeEnd;
         }
 
-        const range = document.createRange();
+        const range = docCreateRange.call(document);
         range.setStart(startSeg.node, startNodeOffset);
         range.setEnd(endSeg.node, endNodeOffset);
         return { range: range, resolvedStart: start, resolvedLength: end - start };
@@ -619,8 +910,11 @@ enum PassageHTMLBridgeScripts {
 
       function removeOwnedOverlay() {
         if (state.overlayContainer) {
-          if (state.overlayContainer.parentNode) {
-            state.overlayContainer.parentNode.removeChild(state.overlayContainer);
+          const parent = getParentNode(state.overlayContainer);
+          if (parent) {
+            try {
+              nodeRemoveChild.call(parent, state.overlayContainer);
+            } catch (_) {}
           }
           state.overlayContainer = null;
         }
@@ -628,8 +922,11 @@ enum PassageHTMLBridgeScripts {
 
       function removeOwnedStyleElement() {
         if (state.styleElement) {
-          if (state.styleElement.parentNode) {
-            state.styleElement.parentNode.removeChild(state.styleElement);
+          const parent = getParentNode(state.styleElement);
+          if (parent) {
+            try {
+              nodeRemoveChild.call(parent, state.styleElement);
+            } catch (_) {}
           }
           state.styleElement = null;
         }
@@ -645,6 +942,8 @@ enum PassageHTMLBridgeScripts {
           }
         }
         state.ownedHighlightKeys = [];
+        state.activeHighlightSpecs = [];
+        state.highlightMode = "none";
         state.overlaySpecs = [];
         state.overlayPalette = {};
 
@@ -659,14 +958,14 @@ enum PassageHTMLBridgeScripts {
         if (!specs || specs.length === 0) {
           return { ok: true };
         }
-        const host = document.body || document.documentElement;
+        const host = getDocRoot();
         if (!host) {
           return { ok: false, reason: "Document body unavailable for highlight overlays." };
         }
 
-        const container = document.createElement("div");
+        const container = docCreateElement.call(document, "div");
         state.ownedNodes.add(container);
-        container.setAttribute("aria-hidden", "true");
+        elemSetAttribute.call(container, "aria-hidden", "true");
         container.style.position = "absolute";
         container.style.top = "0px";
         container.style.left = "0px";
@@ -675,12 +974,17 @@ enum PassageHTMLBridgeScripts {
         container.style.pointerEvents = "none";
         container.style.userSelect = "none";
         container.style.zIndex = "2147483640";
-        host.appendChild(container);
+        nodeAppendChild.call(host, container);
 
         // Verify inline styles were not stripped/blocked by a strict document CSP.
         const computed = window.getComputedStyle(container);
         if (computed && computed.pointerEvents !== "none") {
-          if (container.parentNode) container.parentNode.removeChild(container);
+          const parent = getParentNode(container);
+          if (parent) {
+            try {
+              nodeRemoveChild.call(parent, container);
+            } catch (_) {}
+          }
           return { ok: false, reason: "Document Content-Security-Policy blocked highlight styles." };
         }
         state.overlayContainer = container;
@@ -691,11 +995,16 @@ enum PassageHTMLBridgeScripts {
         for (let i = 0; i < specs.length; i += 1) {
           const spec = specs[i];
           const color = palette[spec.bucket] || "rgba(255, 77, 184, 0.24)";
-          const rects = spec.range.getClientRects();
+          let rects = [];
+          try {
+            rects = spec.range.getClientRects();
+          } catch (_) {
+            continue;
+          }
           for (let j = 0; j < rects.length; j += 1) {
             const r = rects[j];
             if (r.width <= 0 || r.height <= 0) continue;
-            const box = document.createElement("div");
+            const box = docCreateElement.call(document, "div");
             state.ownedNodes.add(box);
             box.style.position = "absolute";
             box.style.left = (r.left + scrollX) + "px";
@@ -706,7 +1015,7 @@ enum PassageHTMLBridgeScripts {
             box.style.borderRadius = "2px";
             box.style.pointerEvents = "none";
             box.style.userSelect = "none";
-            container.appendChild(box);
+            nodeAppendChild.call(container, box);
           }
         }
         return { ok: true };
@@ -723,7 +1032,7 @@ enum PassageHTMLBridgeScripts {
           if (typeof color !== "string" || !/^rgba\(\d{1,3},\s*\d{1,3},\s*\d{1,3},\s*[0-9.]+\)$/.test(color)) {
             continue;
           }
-          rules.push("::highlight(" + HIGHLIGHT_PREFIX + bucket + ") { background-color: " + color + "; }");
+          rules.push("::highlight(" + state.highlightPrefix + bucket + ") { background-color: " + color + "; }");
         }
         const cssText = rules.join("\n");
         if (!cssText) {
@@ -731,7 +1040,7 @@ enum PassageHTMLBridgeScripts {
           return false;
         }
 
-        if (state.styleElement && state.styleElement.isConnected && state.appliedStyleSignature === cssText) {
+        if (state.styleElement && isNodeConnected(state.styleElement) && state.appliedStyleSignature === cssText) {
           try {
             if (state.styleElement.sheet && state.styleElement.sheet.cssRules && state.styleElement.sheet.cssRules.length > 0) {
               return true;
@@ -739,13 +1048,13 @@ enum PassageHTMLBridgeScripts {
           } catch (_) {}
         }
 
-        if (!state.styleElement || !state.styleElement.isConnected) {
+        if (!state.styleElement || !isNodeConnected(state.styleElement)) {
           removeOwnedStyleElement();
-          const parent = document.head || document.documentElement;
+          const parent = getDocHead(document) || getDocElement(document);
           if (!parent) return false;
-          const styleEl = document.createElement("style");
+          const styleEl = docCreateElement.call(document, "style");
           state.ownedNodes.add(styleEl);
-          parent.appendChild(styleEl);
+          nodeAppendChild.call(parent, styleEl);
           state.styleElement = styleEl;
         }
 
@@ -768,52 +1077,60 @@ enum PassageHTMLBridgeScripts {
 
       function handleResize() {
         invalidateWalkCache();
-        if (state.overlaySpecs.length > 0) {
-          renderOverlayRects(state.overlaySpecs, state.overlayPalette);
+        if (state.highlightMode === "overlay" && state.overlaySpecs.length > 0) {
+          reconcileHighlightsAfterMutation();
         }
       }
 
       function attachDocumentListeners() {
         if (state.listenersAttached) return;
-        document.addEventListener("selectionchange", scheduleSelectionFlush, false);
-        document.addEventListener("mouseup", flushImmediatelyIfPending, false);
-        document.addEventListener("keyup", flushImmediatelyIfPending, false);
-        document.addEventListener("change", invalidateWalkCache, true);
-        document.addEventListener("toggle", invalidateWalkCache, true);
-        window.addEventListener("blur", handleBlur, false);
-        window.addEventListener("hashchange", invalidateWalkCache, { passive: true });
-        window.addEventListener("resize", handleResize, { passive: true });
+        eventAddListener.call(document, "selectionchange", scheduleSelectionFlush, false);
+        eventAddListener.call(document, "mouseup", flushImmediatelyIfPending, true);
+        eventAddListener.call(document, "keyup", flushImmediatelyIfPending, true);
+        eventAddListener.call(document, "change", invalidateWalkCache, true);
+        eventAddListener.call(document, "toggle", invalidateWalkCache, true);
+        eventAddListener.call(window, "blur", handleBlur, false);
+        eventAddListener.call(window, "hashchange", invalidateWalkCache, { passive: true });
+        eventAddListener.call(window, "resize", handleResize, { passive: true });
         state.listenersAttached = true;
       }
 
       function detachDocumentListeners() {
         if (!state.listenersAttached) return;
-        document.removeEventListener("selectionchange", scheduleSelectionFlush, false);
-        document.removeEventListener("mouseup", flushImmediatelyIfPending, false);
-        document.removeEventListener("keyup", flushImmediatelyIfPending, false);
-        document.removeEventListener("change", invalidateWalkCache, true);
-        document.removeEventListener("toggle", invalidateWalkCache, true);
-        window.removeEventListener("blur", handleBlur, false);
-        window.removeEventListener("hashchange", invalidateWalkCache, false);
-        window.removeEventListener("resize", handleResize, false);
+        eventRemoveListener.call(document, "selectionchange", scheduleSelectionFlush, false);
+        eventRemoveListener.call(document, "mouseup", flushImmediatelyIfPending, true);
+        eventRemoveListener.call(document, "keyup", flushImmediatelyIfPending, true);
+        eventRemoveListener.call(document, "change", invalidateWalkCache, true);
+        eventRemoveListener.call(document, "toggle", invalidateWalkCache, true);
+        eventRemoveListener.call(window, "blur", handleBlur, false);
+        eventRemoveListener.call(window, "hashchange", invalidateWalkCache, false);
+        eventRemoveListener.call(window, "resize", handleResize, false);
         state.listenersAttached = false;
       }
 
       globalThis.__neonInkPassageBridge = {
         installed: true,
-        activate: function(token, maxPreviewLength) {
+        activate: function(token, maxPreviewLength, pageScriptsEnabled) {
           if (state.debounceTimer !== null) {
             clearTimeout(state.debounceTimer);
             state.debounceTimer = null;
+          }
+          if (state.mutationReconcileTimer !== null) {
+            clearTimeout(state.mutationReconcileTimer);
+            state.mutationReconcileTimer = null;
           }
           clearHighlightsInternal(true);
           invalidateWalkCache();
           state.walkCount = 0;
           state.styleRewriteCount = 0;
+          state.domMutationVersion = 0;
+          state.reconciledDomMutationVersion = 0;
+          state.lastCapturedVisibleText = null;
           state.token = token || "";
+          state.highlightPrefix = makeOpaqueHighlightPrefix();
           state.maxPreviewLength = maxPreviewLength || 240;
-          state.lastNonEmptyRange = null;
-          state.lastPreview = "";
+          state.pageScriptsEnabled = pageScriptsEnabled;
+          clearPreservedSelectionState();
           state.lastPostedKind = "";
           state.lastPostedPreview = "";
           attachDocumentListeners();
@@ -829,13 +1146,17 @@ enum PassageHTMLBridgeScripts {
             clearTimeout(state.debounceTimer);
             state.debounceTimer = null;
           }
+          if (state.mutationReconcileTimer !== null) {
+            clearTimeout(state.mutationReconcileTimer);
+            state.mutationReconcileTimer = null;
+          }
           clearHighlightsInternal(true);
           invalidateWalkCache();
           detachDocumentListeners();
           stopMutationObserver();
           state.token = "";
-          state.lastNonEmptyRange = null;
-          state.lastPreview = "";
+          state.lastCapturedVisibleText = null;
+          clearPreservedSelectionState();
           state.lastPostedKind = "";
           state.lastPostedPreview = "";
           return { ok: true };
@@ -844,6 +1165,8 @@ enum PassageHTMLBridgeScripts {
           if (!token || token !== state.token) {
             return { stale: true };
           }
+          flushPendingMutationReconciliation();
+
           let targetRange = null;
           let selectionSource = "none";
 
@@ -851,17 +1174,27 @@ enum PassageHTMLBridgeScripts {
             const sel = window.getSelection();
             if (sel && !sel.isCollapsed && sel.rangeCount > 0) {
               const liveRange = sel.getRangeAt(0);
-              if (sel.toString().length > 0) {
+              if (
+                sel.toString().length > 0 &&
+                isRangeConnected(liveRange) &&
+                !isNodeOrAncestorHidden(liveRange.commonAncestorContainer)
+              ) {
                 targetRange = liveRange;
                 selectionSource = "live";
                 try {
                   state.lastNonEmptyRange = liveRange.cloneRange();
+                  state.lastSelectedText = state.lastNonEmptyRange.toString();
                 } catch (_) {}
               }
             }
-            if (!targetRange && isRangeConnected(state.lastNonEmptyRange)) {
-              targetRange = state.lastNonEmptyRange;
-              selectionSource = "preservedAcrossFocusLoss";
+            if (!targetRange) {
+              if (isPreservedRangeValid(state.lastNonEmptyRange, state.lastSelectedText)) {
+                targetRange = state.lastNonEmptyRange;
+                selectionSource = "preservedAcrossFocusLoss";
+              } else if (state.lastNonEmptyRange) {
+                clearPreservedSelectionState();
+                postSelectionMessage("cleared", "");
+              }
             }
           }
 
@@ -872,17 +1205,19 @@ enum PassageHTMLBridgeScripts {
               targetRange: targetRange
             });
             state.walkCount += 1;
-            if (state.mutationObserver) {
-              try {
-                state.mutationObserver.takeRecords();
-              } catch (_) {}
-            }
+            drainPendingMutationRecords();
             storeWalkCache(walked);
           } else {
             walked = getCachedWalk();
           }
 
+          state.lastCapturedVisibleText = walked.visibleText;
+
           if (!targetRange || walked.rangeStart === null || walked.rangeEnd === null || walked.rangeEnd <= walked.rangeStart) {
+            if (includeSelection && targetRange) {
+              clearPreservedSelectionState();
+              postSelectionMessage("cleared", "");
+            }
             return {
               visibleText: walked.visibleText,
               utf16Length: walked.utf16Length,
@@ -902,6 +1237,7 @@ enum PassageHTMLBridgeScripts {
           if (!token || token !== state.token) {
             return { stale: true };
           }
+          flushPendingMutationReconciliation();
           clearHighlightsInternal(false);
 
           if (!Array.isArray(highlights) || highlights.length === 0) {
@@ -924,8 +1260,12 @@ enum PassageHTMLBridgeScripts {
             const item = highlights[i];
             const start = typeof item.start === "number" ? item.start : -1;
             const length = typeof item.length === "number" ? item.length : 0;
-            const bucket = typeof item.bucket === "string" ? item.bucket : "sharedComment";
+            const bucket = typeof item.bucket === "string" ? item.bucket : "b0";
             if (start < 0 || length <= 0 || start >= totalLen) {
+              skippedCount += 1;
+              continue;
+            }
+            if (isRangeStaleAgainstLastCapture(walked.visibleText, start, length)) {
               skippedCount += 1;
               continue;
             }
@@ -935,12 +1275,32 @@ enum PassageHTMLBridgeScripts {
               skippedCount += 1;
               continue;
             }
+            let expectedRangeText = "";
+            try {
+              expectedRangeText = mapped.range.toString();
+            } catch (_) {
+              skippedCount += 1;
+              continue;
+            }
             appliedCount += 1;
             if (!byBucket[bucket]) {
               byBucket[bucket] = [];
             }
             byBucket[bucket].push(mapped.range);
-            resolvedSpecs.push({ bucket: bucket, range: mapped.range });
+            resolvedSpecs.push({
+              bucket: bucket,
+              range: mapped.range,
+              expectedRangeText: expectedRangeText
+            });
+          }
+
+          if (appliedCount === 0) {
+            const cssSupported = (typeof CSS !== "undefined" && !!CSS.highlights && typeof Highlight !== "undefined");
+            return {
+              mode: cssSupported ? "css" : "overlay",
+              appliedCount: 0,
+              skippedOutOfBoundsCount: skippedCount
+            };
           }
 
           const canUseCSSHighlight = (
@@ -954,10 +1314,12 @@ enum PassageHTMLBridgeScripts {
             const buckets = Object.keys(byBucket);
             for (let i = 0; i < buckets.length; i += 1) {
               const bucket = buckets[i];
-              const key = HIGHLIGHT_PREFIX + bucket;
+              const key = state.highlightPrefix + bucket;
               CSS.highlights.set(key, new Highlight(...byBucket[bucket]));
               state.ownedHighlightKeys.push(key);
             }
+            state.activeHighlightSpecs = resolvedSpecs;
+            state.highlightMode = "css";
             return {
               mode: "css",
               appliedCount: appliedCount,
@@ -967,6 +1329,8 @@ enum PassageHTMLBridgeScripts {
 
           const overlayOutcome = renderOverlayRects(resolvedSpecs, palette || {});
           if (overlayOutcome.ok) {
+            state.activeHighlightSpecs = resolvedSpecs;
+            state.highlightMode = "overlay";
             state.overlaySpecs = resolvedSpecs;
             state.overlayPalette = palette || {};
             return {
@@ -987,6 +1351,7 @@ enum PassageHTMLBridgeScripts {
           if (!token || token !== state.token) {
             return { stale: true };
           }
+          flushPendingMutationReconciliation();
           const walked = getCachedWalk();
           const totalLen = walked.utf16Length;
           if (totalLen <= 0) {
@@ -994,6 +1359,9 @@ enum PassageHTMLBridgeScripts {
           }
           if (start < 0 || start > totalLen || (length > 0 && start >= totalLen)) {
             return { error: "outOfBounds", documentUTF16Length: totalLen };
+          }
+          if (isRangeStaleAgainstLastCapture(walked.visibleText, start, length)) {
+            return { stale: true };
           }
 
           const effectiveLen = length > 0 ? Math.min(length, totalLen - start) : 0;
@@ -1012,7 +1380,9 @@ enum PassageHTMLBridgeScripts {
             didScroll = true;
           } else {
             const container = mapped.range.startContainer;
-            const el = container && container.nodeType === Node.ELEMENT_NODE ? container : (container && container.parentElement);
+            const el = container && getNodeType(container) === Node.ELEMENT_NODE
+              ? container
+              : (container && getParentElement(container));
             if (el && typeof el.scrollIntoView === "function") {
               el.scrollIntoView({ block: "center", inline: "nearest" });
               didScroll = true;
@@ -1029,8 +1399,7 @@ enum PassageHTMLBridgeScripts {
           if (!token || token !== state.token) {
             return { stale: true };
           }
-          state.lastNonEmptyRange = null;
-          state.lastPreview = "";
+          clearPreservedSelectionState();
           state.lastPostedKind = "cleared";
           state.lastPostedPreview = "";
           const sel = window.getSelection();
@@ -1040,15 +1409,18 @@ enum PassageHTMLBridgeScripts {
           return { ok: true };
         },
         inspectDiagnostics: function() {
+          flushPendingMutationReconciliation();
           let cssCount = 0;
           if (typeof CSS !== "undefined" && CSS.highlights) {
-            CSS.highlights.forEach(function(_, key) {
-              if (String(key).startsWith(HIGHLIGHT_PREFIX)) cssCount += 1;
-            });
+            for (let i = 0; i < state.ownedHighlightKeys.length; i += 1) {
+              if (CSS.highlights.has(state.ownedHighlightKeys[i])) {
+                cssCount += 1;
+              }
+            }
           }
-          const overlayConnected = !!(state.overlayContainer && state.overlayContainer.isConnected);
-          const overlayBoxCount = overlayConnected ? state.overlayContainer.children.length : 0;
-          const styleConnected = !!(state.styleElement && state.styleElement.isConnected);
+          const overlayConnected = !!(state.overlayContainer && isNodeConnected(state.overlayContainer));
+          const overlayBoxCount = overlayConnected ? getElemChildren(state.overlayContainer).length : 0;
+          const styleConnected = !!(state.styleElement && isNodeConnected(state.styleElement));
           return {
             cssCount: cssCount,
             overlayCount: overlayConnected ? (1 + overlayBoxCount) : 0,
@@ -1064,7 +1436,7 @@ enum PassageHTMLBridgeScripts {
     """#
 
     static let activateDocumentScript: String = bootstrapUserScript
-        + "\nreturn globalThis.__neonInkPassageBridge.activate(token, maxPreviewLength);"
+        + "\nreturn globalThis.__neonInkPassageBridge.activate(token, maxPreviewLength, pageScriptsEnabled);"
 
     static let captureSnapshotScript: String = """
     if (!globalThis.__neonInkPassageBridge) {

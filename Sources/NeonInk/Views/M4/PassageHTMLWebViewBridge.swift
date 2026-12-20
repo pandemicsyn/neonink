@@ -8,7 +8,8 @@ import WebKit
 /// scroll/jump navigation for `IsolatedHTMLPreviewView`.
 ///
 /// Security invariants:
-/// - Never enables page JavaScript (`allowsContentJavaScript` remains `false`).
+/// - Never alters page JavaScript settings (`allowsContentJavaScript` is owned by the
+///   isolated preview controller/settings); works identically with page JS on or off.
 /// - Never alters `WKContentRuleList` remote-blocking or navigation policies.
 /// - Never mutates source files or DOM text nodes.
 /// - Never evaluates user text or arbitrary strings as JavaScript; all scripts
@@ -16,6 +17,8 @@ import WebKit
 ///   `WKWebView.callAsyncJavaScript(_:arguments:in:contentWorld:)`.
 /// - Scopes its `WKUserScript` and `WKScriptMessageHandler` strictly to a private
 ///   named `WKContentWorld` (`app.neonink.m4.passage-bridge`), inaccessible to page JS.
+/// - Maps highlight roles to opaque, non-semantic bucket keys so annotation role names
+///   stay out of shared DOM styles and `CSS.highlights`.
 @MainActor
 final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
     static let contentWorldName = "app.neonink.m4.passage-bridge"
@@ -328,14 +331,24 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
         _ highlights: [PassageHighlight],
         expectedGeneration: UInt64
     ) async -> Result<PassageHighlightResult, PassageBridgeFailure> {
+        let rawPalette = PassageHighlightPalette.cssPaletteDictionary(for: themeColors)
+        let sortedRoleKeys = rawPalette.keys.sorted()
+        let bucketByRoleKey = Dictionary(
+            uniqueKeysWithValues: sortedRoleKeys.enumerated().map { ($0.element, "b\($0.offset)") }
+        )
+        let palette = Dictionary(
+            uniqueKeysWithValues: sortedRoleKeys.enumerated().compactMap { index, roleKey in
+                rawPalette[roleKey].map { ("b\(index)", $0) }
+            }
+        )
         let highlightPayloads: [[String: Any]] = highlights.map { item in
-            [
+            let roleKey = item.isEmphasized ? "\(item.role.rawValue)-emph" : item.role.rawValue
+            return [
                 "start": max(0, item.utf16Range.location),
                 "length": max(0, item.utf16Range.length),
-                "bucket": item.isEmphasized ? "\(item.role.rawValue)-emph" : item.role.rawValue
+                "bucket": bucketByRoleKey[roleKey] ?? "b0"
             ]
         }
-        let palette = PassageHighlightPalette.cssPaletteDictionary(for: themeColors)
 
         let dict: [String: Any]
         switch await callBridge(
@@ -458,8 +471,12 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
     // MARK: - Script Message Reception
 
     fileprivate func handleScriptMessage(_ message: WKScriptMessage) {
-        guard message.name == Self.selectionMessageHandlerName else { return }
-        if let webView, message.webView !== webView {
+        guard message.name == Self.selectionMessageHandlerName,
+              isDocumentLoaded,
+              let webView,
+              message.webView === webView,
+              message.frameInfo.isMainFrame,
+              message.world.name == Self.contentWorldName else {
             return
         }
         guard let body = message.body as? [String: Any],
@@ -604,7 +621,8 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
                     PassageHTMLBridgeScripts.activateDocumentScript,
                     arguments: [
                         "token": token,
-                        "maxPreviewLength": PassageSelectionSummary.maxPreviewUTF16Length
+                        "maxPreviewLength": PassageSelectionSummary.maxPreviewUTF16Length,
+                        "pageScriptsEnabled": self.webView?.configuration.defaultWebpagePreferences.allowsContentJavaScript ?? true
                     ]
                 )
                 guard !Task.isCancelled,
