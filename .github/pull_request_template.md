@@ -11,10 +11,8 @@ using synthetic content from the pr-assets branch. Otherwise mark this section N
 
 ## Testing
 
-- [ ] `script/format.sh --lint`
-- [ ] `swift build` / `swift build -c release`
-- [ ] `swift test`
-- [ ] Verified library directories are never modified unexpectedly
+<!-- For docs, demo or skill-only changes, list targeted checks here. Skip Swift.
+For app changes, report script/verify and any library safety checks. -->
 
 <!-- List exact commands run, test results, and any manual checks still needed. -->
 
