@@ -223,7 +223,9 @@ final class M6RecoveryRegressionTests: XCTestCase {
             }
 
             await coordinator.setHooks(onRebuildDidStart: {
-                // This lookup reopens the deleted cache before the retry scans disk.
+                // A quit in the gap between unlink and recreation also requires a full rebuild.
+                XCTAssertFalse(FileManager.default.fileExists(atPath: database.path))
+                XCTAssertTrue((try? SearchIndex(databaseURL: database).didRecoverFromCorruption) == true)
                 do {
                     _ = try await coordinator.searchWithSnippets("searchneedle", in: [library])
                     XCTFail("An empty replacement cache must stay unavailable during retry.")
@@ -247,11 +249,57 @@ final class M6RecoveryRegressionTests: XCTestCase {
             XCTAssertEqual(error as? SearchDatabaseError, .recoveryRequired)
         }
 
-        _ = try await coordinator.rebuild(libraries: [library])
-        let hits = try await coordinator.searchWithSnippets("searchneedle", in: [library])
-        let links = try await coordinator.backlinks(libraryID: library.id, relativePath: "guide.md", in: [library])
-        XCTAssertEqual(hits.map(\.result.documentID.relativePath), ["guide.md"])
-        XCTAssertEqual(links.map(\.relativePath), ["index.md"])
+        try await verifyRecoveryOnRelaunch(database, library: library, retryWith: coordinator)
+    }
+
+    @MainActor
+    func testCorruptionRecoveryGatePersistsAcrossRelaunchUntilRebuild() async throws {
+        let workspace = try makeWorkspace()
+        let root = workspace.appendingPathComponent("Library")
+        let library = LibraryRecord(displayName: "Guides", rootPath: root.path)
+        let database = workspace.appendingPathComponent("search.sqlite")
+        try writeUTF8("[Guide](guide.md)", to: "index.md", in: root)
+        try writeUTF8("searchneedle", to: "guide.md", in: root)
+        try Data(repeating: 0x3C, count: 4096).write(to: database)
+        do {
+            let recovered = SearchIndexCoordinator(databaseURL: database)
+            let (_, didRecover) = try await recovered.openIndex()
+            XCTAssertTrue(didRecover)
+        }
+        try await verifyRecoveryOnRelaunch(database, library: library)
+    }
+
+    @MainActor
+    private func verifyRecoveryOnRelaunch(
+        _ database: URL, library: LibraryRecord, retryWith original: SearchIndexCoordinator? = nil
+    ) async throws {
+        let relaunched = SearchIndexCoordinator(databaseURL: database)
+        let (_, needsRebuild) = try await relaunched.openIndex()
+        XCTAssertTrue(needsRebuild)
+        do {
+            _ = try await relaunched.searchWithSnippets("searchneedle", in: [library])
+            XCTFail("Relaunch must keep incomplete search results hidden.")
+        } catch {
+            XCTAssertEqual(error as? SearchDatabaseError, .recoveryRequired)
+        }
+        do {
+            _ = try await relaunched.backlinks(libraryID: library.id, relativePath: "guide.md", in: [library])
+            XCTFail("Relaunch must keep incomplete backlinks hidden.")
+        } catch {
+            XCTAssertEqual(error as? SearchDatabaseError, .recoveryRequired)
+        }
+
+        let retry = original ?? relaunched
+        _ = try await retry.rebuild(libraries: [library])
+        let reopened = SearchIndexCoordinator(databaseURL: database)
+        let (_, didRecover) = try await reopened.openIndex()
+        XCTAssertFalse(didRecover)
+        for coordinator in [retry, reopened] {
+            let hits = try await coordinator.searchWithSnippets("searchneedle", in: [library])
+            let links = try await coordinator.backlinks(libraryID: library.id, relativePath: "guide.md", in: [library])
+            XCTAssertEqual(hits.map(\.result.documentID.relativePath), ["guide.md"])
+            XCTAssertEqual(links.map(\.relativePath), ["index.md"])
+        }
     }
 
     @MainActor

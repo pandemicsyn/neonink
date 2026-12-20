@@ -880,7 +880,7 @@ public actor SearchIndexCoordinator {
                             } catch let dbError as SearchDatabaseError where dbError.isCorruption && drainCorruptionRecoveriesRemaining > 0 {
                                 drainCorruptionRecoveriesRemaining -= 1
                                 invalidateCorruptIndex()
-                                try SearchIndex.deleteDatabase(at: databaseURL)
+                                try SearchDatabase.discardCorruptDatabase(at: databaseURL)
                                 needsCorruptionRetry = true
                                 break
                             }

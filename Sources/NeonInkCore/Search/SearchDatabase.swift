@@ -154,6 +154,55 @@ final class SearchDatabase {
         sqlite3_column_int64(statement, column)
     }
 
+    /// Persist the recovery requirement before unlinking SQLite, including the interval
+    /// when no database exists. A new recovery supersedes any still-open older handle.
+    static func discardCorruptDatabase(at url: URL) throws {
+        let original = LibraryFileSystem.fileIdentity(of: url)
+        guard let directory = try AppStateFileStorage.openBaseDirectory(
+            at: url.deletingLastPathComponent(), createIfMissing: true
+        ) else { throw SearchDatabaseError.recoveryRequired }
+        defer { Darwin.close(directory) }
+        let marker = url.appendingPathExtension("rebuilding")
+        let previous = try recoveryID(in: directory, marker: marker)
+        try AppStateFileStorage.writeAtomically(
+            data: Data(UUID().uuidString.utf8),
+            inDirectoryFD: directory,
+            targetName: marker.lastPathComponent,
+            targetPath: marker.path,
+            noClobber: previous == nil,
+            operation: "mark search index for rebuild"
+        )
+        guard original == LibraryFileSystem.fileIdentity(of: url) else { throw POSIXError(.ESTALE) }
+        try removeDatabaseFiles(at: url)
+    }
+
+    static func pendingRecovery(at url: URL, completing completedID: UUID? = nil) throws -> UUID? {
+        guard let directory = try AppStateFileStorage.openBaseDirectory(
+            at: url.deletingLastPathComponent(), createIfMissing: false
+        ) else { throw SearchDatabaseError.recoveryRequired }
+        defer { Darwin.close(directory) }
+        let marker = url.appendingPathExtension("rebuilding")
+        let currentID = try recoveryID(in: directory, marker: marker)
+        guard let completedID, let currentID else { return currentID }
+        // Do not signal SQLite corruption here. Retrying by discarding the *newer*
+        // index would interrupt the recovery that superseded this handle.
+        guard completedID == currentID else { throw POSIXError(.ESTALE) }
+        if Darwin.unlinkat(directory, marker.lastPathComponent, 0) != 0, errno != ENOENT {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        return nil
+    }
+
+    private static func recoveryID(in directory: Int32, marker: URL) throws -> UUID? {
+        guard let file = try AppStateFileStorage.readBoundedRegularFile(
+            inDirectoryFD: directory, name: marker.lastPathComponent, fullPath: marker.path, maxBytes: 36
+        ) else { return nil }
+        guard let id = UUID(uuidString: String(decoding: file.data, as: UTF8.self)) else {
+            throw SearchDatabaseError.recoveryRequired
+        }
+        return id
+    }
+
     static func removeDatabaseFiles(at url: URL) throws {
         let basePath = url.path(percentEncoded: false)
         let candidates = [

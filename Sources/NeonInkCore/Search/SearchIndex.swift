@@ -87,6 +87,7 @@ public actor SearchIndex {
     public nonisolated let didRecoverFromCorruption: Bool
 
     private let database: SearchDatabase
+    private var pendingRecoveryID: UUID?
 
     public static func defaultDatabaseURL() -> URL {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -101,7 +102,7 @@ public actor SearchIndex {
     }
 
     public static func recreate(databaseURL: URL) throws -> SearchIndex {
-        try deleteDatabase(at: databaseURL)
+        try SearchDatabase.discardCorruptDatabase(at: databaseURL)
         return try SearchIndex(databaseURL: databaseURL)
     }
 
@@ -124,9 +125,10 @@ public actor SearchIndex {
 
     public init(databaseURL: URL) throws {
         self.databaseURL = databaseURL
-        let (db, recovered) = try Self.openAndInitializeDatabase(at: databaseURL)
-        self.database = db
-        self.didRecoverFromCorruption = recovered
+        self.database = try Self.openAndInitializeDatabase(at: databaseURL)
+        let recoveryID = try SearchDatabase.pendingRecovery(at: databaseURL)
+        self.pendingRecoveryID = recoveryID
+        self.didRecoverFromCorruption = recoveryID != nil
     }
 
     public func upsert(_ record: SearchRecord) throws {
@@ -200,8 +202,7 @@ public actor SearchIndex {
 
     /// Replaces the entire index across all libraries. Last duplicate wins.
     public func rebuild(_ records: [SearchRecord]) throws {
-        try database.transaction {
-            try database.run("DELETE FROM documents")
+        try performRebuild {
             for record in records {
                 try replace(record)
             }
@@ -531,8 +532,15 @@ public actor SearchIndex {
         try database.transaction(operation)
     }
 
-    func clearAllDocumentsInTransaction() throws {
-        try database.run("DELETE FROM documents")
+    func performRebuild(_ populate: () throws -> Void) throws {
+        try database.transaction {
+            try database.run("DELETE FROM documents")
+            try populate()
+        }
+        // Only a committed, full rebuild makes the replacement safe to reuse on launch.
+        if let pendingRecoveryID {
+            self.pendingRecoveryID = try SearchDatabase.pendingRecovery(at: databaseURL, completing: pendingRecoveryID)
+        }
     }
 
     func eraseInTransaction(libraryID: UUID, relativePath: String) throws {
@@ -708,18 +716,16 @@ public actor SearchIndex {
 
     // MARK: - Open & Recovery
 
-    private static func openAndInitializeDatabase(at databaseURL: URL) throws -> (SearchDatabase, Bool) {
+    private static func openAndInitializeDatabase(at databaseURL: URL) throws -> SearchDatabase {
         let original = LibraryFileSystem.fileIdentity(of: databaseURL)
         do {
-            let db = try openAndPrepareSchema(at: databaseURL, verifyExisting: original != nil)
-            return (db, false)
+            return try openAndPrepareSchema(at: databaseURL, verifyExisting: original != nil)
         } catch let error as SearchDatabaseError where error.isCorruption {
             // Only discard the corrupt cache we tried to open. A concurrently replaced file
             // or a non-regular entry is never a safe recovery target.
             guard let original, original == LibraryFileSystem.fileIdentity(of: databaseURL) else { throw error }
-            try SearchDatabase.removeDatabaseFiles(at: databaseURL)
-            let fresh = try openAndPrepareSchema(at: databaseURL, verifyExisting: false)
-            return (fresh, true)
+            try SearchDatabase.discardCorruptDatabase(at: databaseURL)
+            return try openAndPrepareSchema(at: databaseURL, verifyExisting: false)
         }
     }
 

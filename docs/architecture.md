@@ -33,7 +33,7 @@ Neon Ink keeps all app state, indexes, review data, annotations, baselines and d
 | Path | Contents and storage guarantees |
 |---|---|
 | `state.json` | Registered libraries, folder references, root directory identities (`LibraryRootIdentity` pairing `(st_dev, st_ino)` with persistent volume UUID when available), display names, sidebar order, exclusions, theme preferences, reading positions and cold-start library baselines (`PersistenceStore`) |
-| `search.sqlite` | Disposable SQLite FTS5 index for search and backlinks. If the database or its schema is damaged, Neon Ink rebuilds it from connected libraries. |
+| `search.sqlite` | Disposable SQLite FTS5 index for search and backlinks. If the database or its schema is damaged, Neon Ink rebuilds it from connected libraries. A temporary `search.sqlite.rebuilding` marker keeps incomplete results hidden if the app quits during recovery. |
 | `Caches/Mermaid/` | Owner-only diagram snapshots. Unreadable entries are cache misses and can be rendered again. |
 | `Review/` | Agent-only **Inbox** state and bounded last-read source snapshots (`ReviewInboxStore`) |
 | `MCP/` | Explicit library grants (`access.json`), durable agent review queue (`ReviewQueue/`) and per-document write locks (`locks/`) using `0o700` directories, `0o600` files and `O_NOFOLLOW` where enforced |
