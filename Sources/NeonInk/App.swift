@@ -295,6 +295,11 @@ struct NeonInkCommands: Commands {
             }
             .keyboardShortcut("o", modifiers: [.command, .shift])
 
+            Button("Open STL Model…") {
+                openMainReaderWindow()
+                store.presentOpenSTLPanel()
+            }
+
             Button("Quick Open…") {
                 openMainReaderWindow()
                 store.isQuickOpenPresented = true
@@ -653,6 +658,23 @@ struct MainContentView: View {
         }
         .sheet(isPresented: $store.isQuickOpenPresented) {
             QuickOpenSheet(store: store)
+        }
+        .sheet(item: $store.activeSTLPreview) { request in
+            STLPreviewSheetView(
+                request: request,
+                libraryLookup: { store.library(for: $0) },
+                isContextValid: {
+                    store.activeSTLPreview == request &&
+                        (request.sourceDocumentID == nil || store.currentDocumentID == request.sourceDocumentID)
+                },
+                themeSnapshot: store.activeThemeSnapshot,
+                onClose: { store.activeSTLPreview = nil }
+            )
+            .onChange(of: store.currentDocumentID) { _, currentID in
+                if let source = request.sourceDocumentID, source != currentID {
+                    store.activeSTLPreview = nil
+                }
+            }
         }
         .sheet(item: $store.exclusionsEditorLibrary) { library in
             LibraryExclusionsEditorView(

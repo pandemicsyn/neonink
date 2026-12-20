@@ -124,6 +124,7 @@ public final class AppStore {
     public var reviewBaselineEstablished: Bool = false
     public var isRefreshingReviewInbox: Bool = false
     public var exclusionsEditorLibrary: LibraryRecord?
+    var activeSTLPreview: STLPreviewRequest?
 
     // MARK: - Recently Changed UI State
 
@@ -1882,6 +1883,16 @@ public final class AppStore {
         }
     }
 
+    func presentOpenSTLPanel() {
+        let panel = NSOpenPanel()
+        panel.title = "Open STL Model"
+        panel.prompt = "Open"
+        panel.allowedContentTypes = [STLPreviewRequest.contentType]
+        if panel.runModal() == .OK, let url = panel.url { openStandaloneSTL(url: url) }
+    }
+
+    func openStandaloneSTL(url: URL) { activeSTLPreview = .standalone(url: url) }
+
     public func presentReconnectPanel(for libraryID: UUID) {
         guard let lib = library(for: libraryID) else { return }
         let panel = NSOpenPanel()
@@ -2233,6 +2244,7 @@ public final class AppStore {
         if exclusionsEditorLibrary?.id == id {
             exclusionsEditorLibrary = nil
         }
+        if activeSTLPreview?.libraryID == id { activeSTLPreview = nil }
         if sharingEditorLibrary?.id == id {
             sharingEditorLibrary = nil
         }
@@ -3234,6 +3246,15 @@ public final class AppStore {
 
     public func handleLinkTap(rawHref: String) {
         guard let docID = currentDocumentID, let lib = library(for: docID.libraryID) else { return }
+        do {
+            if let model = try STLPreviewRequest.resolve(rawHref: rawHref, from: docID) {
+                activeSTLPreview = model
+                return
+            }
+        } catch {
+            showBanner(error.localizedDescription, kind: .warning)
+            return
+        }
         let resolved = LibraryFileSystem.resolveLink(href: rawHref, from: docID, in: lib)
         switch resolved {
         case .internalAnchor(let fragment):
