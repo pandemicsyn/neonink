@@ -1033,7 +1033,8 @@ final class AppStoreMCPReviewTests: XCTestCase {
                 items.filter { $0.relativePath != "undiscoverable.md" }
             }
         )
-        let monitor = LibraryChangeMonitor(scanner: scanner)
+        // Discover fresh.md through the queue's catch-up scan alone.
+        let monitor = LibraryChangeMonitor(scanner: scanner, deliverLiveEvents: false)
 
         let persistence = PersistenceStore(fileURL: appSupport.appendingPathComponent("state.json"))
         try persistence.save(AppStateSnapshot(libraries: [library]))

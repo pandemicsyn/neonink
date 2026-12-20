@@ -19,6 +19,7 @@ final class HTMLPreviewSettingsTests: XCTestCase {
 
         let key = HTMLPreviewPreferences.javaScriptEnabledKey
         XCTAssertNil(defaults.object(forKey: key))
+        var finishedRevision: String?
         func report(_ revision: String, at library: URL? = nil) throws -> some View {
             let folder = library ?? root
             let url = folder.appending(path: "report.html")
@@ -30,7 +31,8 @@ final class HTMLPreviewSettingsTests: XCTestCase {
                 onBlockedNavigation: { XCTFail($0) }, onViewSource: {},
                 onStateChange: { state in
                     if case .failed(let failure) = state { XCTFail(failure.message) }
-                }
+                },
+                onDocumentNavigationDidFinish: { _, revision in finishedRevision = revision }
             ).defaultAppStorage(defaults)
         }
 
@@ -50,41 +52,56 @@ final class HTMLPreviewSettingsTests: XCTestCase {
             return nil
         }
 
-        func expectPage(_ title: String, line: UInt = #line) async throws {
-            let deadline = ContinuousClock.now + .seconds(5)
+        // The script can set the title before WebKit finishes the navigation.
+        // Wait for both signals before replacing a report or its WebContent process.
+        func expectPage(
+            _ revision: String,
+            scriptsEnabled: Bool = true,
+            replacing previous: WKWebView? = nil,
+            line: UInt = #line
+        ) async throws -> IsolatedHTMLWebView {
+            let title = (scriptsEnabled ? "Interactive " : "Static ") + revision
+            let deadline = ContinuousClock.now + .seconds(10)
+            var ready: IsolatedHTMLWebView?
             repeat {
                 host.layoutSubtreeIfNeeded()
-                if webView(in: host)?.title == title { return }
-                try await Task.sleep(for: .milliseconds(10))
+                if finishedRevision == revision, let page = webView(in: host) as? IsolatedHTMLWebView, page.title == title {
+                    ready = page
+                    break
+                }
+                try await Task.sleep(for: .milliseconds(25))
             } while ContinuousClock.now < deadline
-            XCTFail("Expected \(title), saw \(webView(in: host)?.title ?? "no preview")", line: line)
+
+            let current = webView(in: host)
+            let page = try XCTUnwrap(
+                ready, "Expected \(title), saw \(current?.title ?? "no preview"), "
+                    + "loading=\(current?.isLoading ?? false), finished=\(finishedRevision ?? "none")",
+                line: line
+            )
+            finishedRevision = nil
+            XCTAssertEqual(page.configuration.defaultWebpagePreferences.allowsContentJavaScript, scriptsEnabled, line: line)
+            if let previous {
+                XCTAssertFalse(page === previous, line: line)
+                XCTAssertFalse(page.configuration.websiteDataStore === previous.configuration.websiteDataStore, line: line)
+                XCTAssertNil(previous.navigationDelegate, line: line)
+            }
+            return page
         }
-        try await expectPage("Interactive one")
+        _ = try await expectPage("one")
         host.rootView = try report("two")
-        try await expectPage("Interactive two")
-        let first = try XCTUnwrap(webView(in: host) as? IsolatedHTMLWebView)
-        XCTAssertEqual(first.configuration.defaultWebpagePreferences.securityRestrictionMode, .lockdown)
+        var current = try await expectPage("two")
+        XCTAssertEqual(current.configuration.defaultWebpagePreferences.securityRestrictionMode, .lockdown)
         defaults.set(false, forKey: key)
-        try await expectPage("Static two")
-        let disabled = try XCTUnwrap(webView(in: host))
-        XCTAssertFalse(disabled === first)
-        XCTAssertFalse(disabled.configuration.websiteDataStore === first.configuration.websiteDataStore)
-        XCTAssertNil(first.navigationDelegate)
+        current = try await expectPage("two", scriptsEnabled: false, replacing: current)
         host.rootView = try report("three")
-        try await expectPage("Static three")
+        let sameView = try await expectPage("three", scriptsEnabled: false)
+        XCTAssertTrue(current === sameView)
         defaults.set(true, forKey: key)
-        try await expectPage("Interactive three")
-        let current = try XCTUnwrap(webView(in: host))
-        XCTAssertFalse(current === disabled)
-        XCTAssertNil(disabled.navigationDelegate)
+        current = try await expectPage("three", replacing: current)
 
         let second = root.appending(path: "Other Library", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: second, withIntermediateDirectories: true)
         host.rootView = try report("other", at: second)
-        try await expectPage("Interactive other")
-        let next = try XCTUnwrap(webView(in: host))
-        XCTAssertFalse(next === current)
-        XCTAssertFalse(next.configuration.websiteDataStore === current.configuration.websiteDataStore)
-        XCTAssertNil(current.navigationDelegate)
+        _ = try await expectPage("other", replacing: current)
     }
 }
