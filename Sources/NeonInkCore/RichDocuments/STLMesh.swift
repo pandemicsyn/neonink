@@ -90,6 +90,9 @@ public enum STLMeshError: Error, LocalizedError, Equatable, Sendable {
     case emptyInput, emptyMesh, truncatedData, malformedData(String), nonFiniteValue
     case fileTooLarge(actualBytes: Int64, limitBytes: Int)
     case triangleLimitExceeded(actualCount: Int, limitCount: Int)
+    case invalidPath(String), pathTraversal(String), unsupportedFileType(String)
+    case excludedPath(String), symlinkNotAllowed(String), notRegularFile(String), fileNotFound(String)
+    case libraryUnavailable(libraryID: UUID), rootIdentityMismatch(libraryID: UUID), ioFailure(String)
 
     public var errorDescription: String? {
         switch self {
@@ -100,6 +103,16 @@ public enum STLMeshError: Error, LocalizedError, Equatable, Sendable {
         case .nonFiniteValue: return "STL mesh contains non-finite coordinates or normals."
         case .fileTooLarge(let actual, let limit): return "STL file exceeds the \(limit)-byte limit (\(actual) bytes)."
         case .triangleLimitExceeded(let actual, let limit): return "STL mesh exceeds the \(limit)-triangle limit (\(actual) triangles)."
+        case .invalidPath(let reason): return "Invalid STL path: \(reason)"
+        case .pathTraversal(let path): return "Path escapes the allowed location: \(path)"
+        case .unsupportedFileType(let path): return "Unsupported file type: \(path)"
+        case .excludedPath(let path): return "STL file is excluded by library rules: \(path)"
+        case .symlinkNotAllowed(let path): return "Symbolic links are not allowed: \(path)"
+        case .notRegularFile(let path): return "Target is not a regular file: \(path)"
+        case .fileNotFound(let path): return "STL file was not found: \(path)"
+        case .libraryUnavailable: return "The library is unavailable. Reconnect it to open this model."
+        case .rootIdentityMismatch: return "The library folder has changed. Reconnect it before opening this model."
+        case .ioFailure(let detail): return "Could not read STL file: \(detail)"
         }
     }
 }
