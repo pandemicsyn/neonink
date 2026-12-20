@@ -321,7 +321,8 @@ public actor LibraryChangeMonitor {
     @discardableResult
     public func rescan(
         libraryID: UUID,
-        forceFullHash: Bool = true
+        forceFullHash: Bool = true,
+        dirtyRelativePaths: Set<String> = []
     ) async -> Result<LibraryScanOutcome, LibraryScanError> {
         guard var state = states[libraryID] else {
             return .failure(.folderUnavailable("Library \(libraryID.uuidString) is not monitored."))
@@ -335,6 +336,7 @@ public actor LibraryChangeMonitor {
         if state.isScanning && !state.activeScanNeedsFullScan {
             preservedDirtyPaths.formUnion(state.activeScanDirtyPaths)
         }
+        preservedDirtyPaths.formUnion(dirtyRelativePaths)
 
         state.debounceTask?.cancel()
         state.debounceTask = nil

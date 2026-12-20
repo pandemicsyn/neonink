@@ -241,7 +241,13 @@ extension AppStore {
     func makeMCPToolHandler() -> MCPLiveToolHandler {
         MCPLiveToolHandler(
             accessStore: mcpAccessStore,
-            reviewQueue: mcpReviewQueue
+            reviewQueue: mcpReviewQueue,
+            commentStore: sharedCommentStore,
+            onFeedbackChange: { [weak self] documentID in
+                Task { @MainActor [weak self] in
+                    await self?.handleAgentFeedbackChange(for: documentID)
+                }
+            }
         )
     }
 }

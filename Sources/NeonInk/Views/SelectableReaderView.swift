@@ -73,6 +73,7 @@ struct SelectableReaderView: NSViewRepresentable {
     let documentID: DocumentID?
     let documentURL: URL?
     let renderedDocument: RenderedMarkdownDocument?
+    let renderedDocumentBinding: AppStore.RenderedDocumentBinding?
     let sourceText: String?
     let sourceRevision: String?
     let documentFormat: DocumentFormat
@@ -92,6 +93,7 @@ struct SelectableReaderView: NSViewRepresentable {
         documentID: DocumentID? = nil,
         documentURL: URL? = nil,
         renderedDocument: RenderedMarkdownDocument?,
+        renderedDocumentBinding: AppStore.RenderedDocumentBinding? = nil,
         sourceText: String?,
         sourceRevision: String?,
         documentFormat: DocumentFormat,
@@ -110,6 +112,7 @@ struct SelectableReaderView: NSViewRepresentable {
         self.documentID = documentID
         self.documentURL = documentURL?.standardizedFileURL
         self.renderedDocument = renderedDocument
+        self.renderedDocumentBinding = renderedDocumentBinding
         self.sourceText = sourceText
         self.sourceRevision = sourceRevision
         self.documentFormat = documentFormat
@@ -124,6 +127,20 @@ struct SelectableReaderView: NSViewRepresentable {
         self.onContentWidthChange = onContentWidthChange
         self.onReadingPositionChange = onReadingPositionChange
         self.onLinkTap = onLinkTap
+    }
+
+    var effectiveRenderedDocument: RenderedMarkdownDocument? {
+        guard !isSourceMode, let renderedDocument else { return nil }
+        if let renderedDocumentBinding {
+            guard renderedDocumentBinding.matches(
+                documentID: documentID,
+                contentRevision: sourceRevision,
+                renderedDocument: renderedDocument
+            ) else {
+                return nil
+            }
+        }
+        return renderedDocument
     }
 
     func makeCoordinator() -> Coordinator {
@@ -295,6 +312,7 @@ struct SelectableReaderView: NSViewRepresentable {
 
             updateColumnInsets()
 
+            let effectiveRenderedDocument = view.effectiveRenderedDocument
             let contentSignature = ContentSignature(
                 documentID: view.documentID,
                 documentURL: view.documentURL?.standardizedFileURL,
@@ -302,7 +320,7 @@ struct SelectableReaderView: NSViewRepresentable {
                 documentFormat: view.documentFormat,
                 sourceRevision: view.sourceRevision,
                 sourceLength: view.isSourceMode ? (view.sourceText?.utf16.count ?? 0) : 0,
-                renderedIdentity: view.isSourceMode ? nil : view.renderedDocument.map { ObjectIdentifier($0.attributedString) },
+                renderedIdentity: effectiveRenderedDocument.map { ObjectIdentifier($0.attributedString) },
                 themeSnapshot: view.isSourceMode ? view.themeSnapshot : nil
             )
 
@@ -341,7 +359,7 @@ struct SelectableReaderView: NSViewRepresentable {
                     layoutManager.codeBlockRanges = []
                     layoutManager.blockquoteRanges = []
                     textView.textStorage?.setAttributedString(attr)
-                } else if let renderedDocument = view.renderedDocument {
+                } else if let renderedDocument = effectiveRenderedDocument {
                     layoutManager.codeBlockRanges = renderedDocument.codeBlockRanges
                     layoutManager.blockquoteRanges = renderedDocument.blockquoteRanges
                     textView.textStorage?.setAttributedString(renderedDocument.attributedString)
@@ -380,7 +398,9 @@ struct SelectableReaderView: NSViewRepresentable {
                 reapplyTemporaryHighlights()
             }
 
-            if lastScrollRequestRevision != view.scrollRequestRevision, let target = view.scrollTarget {
+            if lastScrollRequestRevision != view.scrollRequestRevision,
+               let target = view.scrollTarget,
+               hasLoadedDocumentContent {
                 lastScrollRequestRevision = view.scrollRequestRevision
                 applyScrollTarget(target)
             }
@@ -473,7 +493,7 @@ struct SelectableReaderView: NSViewRepresentable {
         ) {
             let documentAvailable: Bool = parent.isSourceMode
                 ? (parent.sourceText != nil)
-                : (parent.renderedDocument != nil)
+                : (parent.effectiveRenderedDocument != nil)
 
             let isSameDocumentReflow: Bool = {
                 guard let previousSignature,
@@ -529,7 +549,7 @@ struct SelectableReaderView: NSViewRepresentable {
         }
 
         func handleFirstResponderChange(isFirstResponder: Bool) {
-            guard let textView, let storage = textView.textStorage else { return }
+            guard hasLoadedDocumentContent, let textView, let storage = textView.textStorage else { return }
             let liveRange = textView.selectedRange()
 
             if !isFirstResponder {
@@ -589,6 +609,7 @@ struct SelectableReaderView: NSViewRepresentable {
 
         func textViewDidChangeSelection(_ notification: Notification) {
             guard !isApplyingTextStorageUpdate,
+                  hasLoadedDocumentContent,
                   let textView,
                   let storage = textView.textStorage else {
                 return
@@ -642,6 +663,14 @@ struct SelectableReaderView: NSViewRepresentable {
         ) async -> Result<PassageDocumentSnapshot, PassageBridgeFailure> {
             guard expectedGeneration == activePassageGeneration else {
                 return .failure(.staleDocumentGeneration(expected: expectedGeneration, current: activePassageGeneration))
+            }
+            guard hasLoadedDocumentContent else {
+                return .failure(
+                    .surfaceNotReady(
+                        surface: surfaceKind,
+                        reason: "The document is still loading. Try again once rendering finishes."
+                    )
+                )
             }
             guard let textView, let storage = textView.textStorage else {
                 return .failure(.noActiveSurface)
@@ -703,6 +732,14 @@ struct SelectableReaderView: NSViewRepresentable {
             guard expectedGeneration == activePassageGeneration else {
                 return .failure(.staleDocumentGeneration(expected: expectedGeneration, current: activePassageGeneration))
             }
+            guard hasLoadedDocumentContent else {
+                return .failure(
+                    .surfaceNotReady(
+                        surface: surfaceKind,
+                        reason: "The document is still loading. Try again once rendering finishes."
+                    )
+                )
+            }
             guard let storage = textView?.textStorage else {
                 return .failure(.noActiveSurface)
             }
@@ -724,6 +761,14 @@ struct SelectableReaderView: NSViewRepresentable {
         ) async -> Result<PassageHighlightResult, PassageBridgeFailure> {
             guard expectedGeneration == activePassageGeneration else {
                 return .failure(.staleDocumentGeneration(expected: expectedGeneration, current: activePassageGeneration))
+            }
+            guard hasLoadedDocumentContent else {
+                return .failure(
+                    .surfaceNotReady(
+                        surface: surfaceKind,
+                        reason: "The document is still loading. Try again once rendering finishes."
+                    )
+                )
             }
             guard let storage = textView?.textStorage else {
                 return .failure(.noActiveSurface)
@@ -776,6 +821,14 @@ struct SelectableReaderView: NSViewRepresentable {
             guard expectedGeneration == activePassageGeneration else {
                 return .failure(.staleDocumentGeneration(expected: expectedGeneration, current: activePassageGeneration))
             }
+            guard hasLoadedDocumentContent else {
+                return .failure(
+                    .surfaceNotReady(
+                        surface: surfaceKind,
+                        reason: "The document is still loading. Try again once rendering finishes."
+                    )
+                )
+            }
             guard let storage = textView?.textStorage else {
                 return .failure(.noActiveSurface)
             }
@@ -811,6 +864,14 @@ struct SelectableReaderView: NSViewRepresentable {
             guard expectedGeneration == activePassageGeneration else {
                 return .failure(.staleDocumentGeneration(expected: expectedGeneration, current: activePassageGeneration))
             }
+            guard hasLoadedDocumentContent else {
+                return .failure(
+                    .surfaceNotReady(
+                        surface: surfaceKind,
+                        reason: "The document is still loading. Try again once rendering finishes."
+                    )
+                )
+            }
             guard let storage = textView?.textStorage else {
                 return .failure(.noActiveSurface)
             }
@@ -819,7 +880,7 @@ struct SelectableReaderView: NSViewRepresentable {
             }
 
             let resolution: PassageParagraphResolution?
-            if !parent.isSourceMode, let rendered = parent.renderedDocument {
+            if !parent.isSourceMode, let rendered = parent.effectiveRenderedDocument {
                 resolution = PassageParagraphResolver.resolve(target: target, in: rendered)
             } else {
                 resolution = PassageParagraphResolver.resolve(
@@ -955,7 +1016,7 @@ struct SelectableReaderView: NSViewRepresentable {
             case .characterOffset(let offset):
                 targetOffset = min(max(0, offset), max(0, totalLength - 1))
             case .anchor(let anchor):
-                if !parent.isSourceMode, let rendered = parent.renderedDocument {
+                if !parent.isSourceMode, let rendered = parent.effectiveRenderedDocument {
                     targetOffset = rendered.resolveCharacterOffset(for: anchor)
                 } else if parent.isSourceMode,
                           let sourceText = parent.sourceText,
@@ -966,7 +1027,7 @@ struct SelectableReaderView: NSViewRepresentable {
                     targetOffset = min(max(0, anchor.characterOffset), max(0, totalLength - 1))
                 }
             case .headingSlug(let slug):
-                if let heading = parent.renderedDocument?.heading(forSlug: slug) {
+                if let heading = parent.effectiveRenderedDocument?.heading(forSlug: slug) {
                     targetOffset = min(max(0, heading.range.location), max(0, totalLength - 1))
                 } else {
                     targetOffset = 0

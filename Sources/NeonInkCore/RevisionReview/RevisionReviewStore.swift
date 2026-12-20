@@ -243,6 +243,13 @@ public actor RevisionReviewStore {
 
     // MARK: - Baseline Queries & DocumentDiffEngine Comparison
 
+    /// Returns whether `documentID` currently has a persisted review record (baseline, approval,
+    /// observed authority, or deletion tombstone) in this store.
+    public func hasTrackedRecord(for documentID: DocumentID) -> Bool {
+        let libKey = state.libraryKey(for: documentID.libraryID)
+        return state.libraries[libKey]?.documents[documentID.relativePath] != nil
+    }
+
     /// Returns metadata for the pinned review baseline of `documentID`, if one is set.
     public func baseline(for documentID: DocumentID) -> RevisionBaselineMetadata? {
         let libKey = state.libraryKey(for: documentID.libraryID)

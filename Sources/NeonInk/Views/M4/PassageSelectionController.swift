@@ -602,7 +602,7 @@ public final class PassageSelectionController {
         previewText: String,
         source: PassageSelectionSource
     ) {
-        guard activeAdapter === adapter, generation == documentGeneration else { return }
+        guard activeAdapter === adapter, generation == documentGeneration, isReady else { return }
 
         let boundedPreview = Self.truncateUTF16(previewText, limit: PassageSelectionSummary.maxPreviewUTF16Length)
         let summary = PassageSelectionSummary(
