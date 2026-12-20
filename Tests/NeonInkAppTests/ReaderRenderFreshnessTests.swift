@@ -1,0 +1,560 @@
+import AppKit
+import Foundation
+@testable import NeonInk
+import NeonInkCore
+import XCTest
+
+@MainActor
+final class ReaderRenderFreshnessTests: XCTestCase {
+    // MARK: - Helpers
+
+    private func makeTempDirectory(prefix: String) throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    @discardableResult
+    private func writeUTF8(_ text: String, to relativePath: String, in root: URL) throws -> URL {
+        let url = root.appendingPathComponent(relativePath, isDirectory: false)
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try Data(text.utf8).write(to: url, options: .atomic)
+        return url
+    }
+
+    private func makeStore(
+        appSupportDir: URL,
+        libraries: [LibraryRecord]
+    ) throws -> (store: AppStore, reviewStore: ReviewInboxStore) {
+        let persistence = PersistenceStore(fileURL: appSupportDir.appendingPathComponent("state.json"))
+        try persistence.save(
+            AppStateSnapshot(
+                libraries: libraries,
+                selectedSidebar: libraries.first.map { .library($0.id) } ?? .allLibraries,
+                currentDocument: nil,
+                appearance: .default,
+                libraryBaselines: [:]
+            )
+        )
+        let reviewStore = try ReviewInboxStore(storageDirectoryURL: persistence.reviewStorageDirectoryURL)
+        let store = AppStore(
+            persistence: persistence,
+            changeMonitor: LibraryChangeMonitor(),
+            reviewInboxStore: reviewStore,
+            autoLaunchRestore: false
+        )
+        return (store, reviewStore)
+    }
+
+    private func reconcileLibrary(
+        _ library: LibraryRecord,
+        into store: AppStore,
+        previousSnapshot: LibrarySnapshot? = nil
+    ) async throws -> LibrarySnapshot {
+        let scanner = LibrarySnapshotScanner()
+        let snapshot = try await scanner.scanSnapshot(for: library).get()
+        let reconciliation = previousSnapshot.map {
+            LibraryReconciler.reconcile(previous: $0, current: snapshot)
+        }
+        await store.applySuccessfulSnapshot(
+            snapshot,
+            reconciliation: reconciliation,
+            isInitialBaseline: previousSnapshot == nil
+        )
+        return snapshot
+    }
+
+    private func flushDocumentWork(_ store: AppStore) async {
+        for _ in 0..<4 {
+            let load = store.loadTask
+            await load?.value
+            let render = store.renderTask
+            await render?.value
+            let markRead = store.markReadTask
+            await markRead?.value
+            if store.loadTask == nil
+                || (store.loadTask == load && store.renderTask == render && store.markReadTask == markRead) {
+                break
+            }
+        }
+    }
+
+    private func waitUntil(
+        timeout: TimeInterval = 5.0,
+        condition: @MainActor () -> Bool
+    ) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() {
+                return true
+            }
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        return condition()
+    }
+
+    private func makeReaderView(
+        for store: AppStore,
+        loaded: LoadedDocument,
+        isSourceMode: Bool = false,
+        useRawStoreRender: Bool = false
+    ) -> SelectableReaderView {
+        let renderedDocument: RenderedMarkdownDocument? = if isSourceMode {
+            nil
+        } else if useRawStoreRender {
+            store.renderedDocument
+        } else {
+            store.currentRenderedDocument(for: loaded)
+        }
+        return SelectableReaderView(
+            documentID: loaded.id,
+            documentURL: loaded.fileURL,
+            renderedDocument: renderedDocument,
+            renderedDocumentBinding: isSourceMode ? nil : store.renderedDocumentBinding,
+            sourceText: loaded.sourceText,
+            sourceRevision: loaded.contentRevision,
+            documentFormat: loaded.format,
+            isSourceMode: isSourceMode,
+            themeSnapshot: store.activeThemeSnapshot,
+            findMatches: store.findMatches,
+            activeFindMatchIndex: store.currentFindMatchIndex,
+            findRevision: store.findRevision,
+            scrollTarget: store.pendingScrollTarget,
+            scrollRequestRevision: store.scrollRequestRevision,
+            passageSelectionController: store.passageSelection,
+            onContentWidthChange: { _ in },
+            onReadingPositionChange: { _, _ in },
+            onLinkTap: { _ in }
+        )
+    }
+
+    // MARK: - 1. Mid-Render Stale Selection & Annotation Guard
+
+    func testMidRenderReloadRejectsStaleSelectionAndAnnotationAsNewRevision() async throws {
+        let tempRoot = try makeTempDirectory(prefix: "ReaderFreshnessAnnotation")
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let libraryDir = tempRoot.appendingPathComponent("Docs", isDirectory: true)
+        let appSupportDir = tempRoot.appendingPathComponent("AppSupport", isDirectory: true)
+        try FileManager.default.createDirectory(at: libraryDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: appSupportDir, withIntermediateDirectories: true)
+
+        let v1 = """
+        # Rollout Plan
+
+        Legacy v1 canary checklist paragraph.
+        """
+        let v2 = """
+        # Rollout Plan
+
+        Updated v2 automated rollback verification paragraph.
+        """
+        _ = try writeUTF8(v1, to: "plan.md", in: libraryDir)
+
+        let library = LibraryRecord(displayName: "Docs", rootPath: libraryDir.path)
+        let docID = DocumentID(libraryID: library.id, relativePath: "plan.md")
+        let (store, _) = try makeStore(appSupportDir: appSupportDir, libraries: [library])
+        let snapshotV1 = try await reconcileLibrary(library, into: store)
+
+        store.selectedInspectorTab = .review
+        store.showOutline = true
+        store.openDocument(docID, recordHistory: false, userInitiated: false)
+        await flushDocumentWork(store)
+
+        let loadedV1 = try XCTUnwrap(store.loadedDocument)
+        let renderedV1 = try XCTUnwrap(store.currentRenderedDocument(for: loadedV1))
+        XCTAssertEqual(store.renderedDocumentBinding?.documentID, docID)
+        XCTAssertEqual(store.renderedDocumentBinding?.contentRevision, loadedV1.contentRevision)
+
+        let initialView = makeReaderView(for: store, loaded: loadedV1)
+        let coordinator = initialView.makeCoordinator()
+        let scrollView = coordinator.makeScrollView()
+        scrollView.frame = NSRect(x: 0, y: 0, width: 720, height: 320)
+        coordinator.applyViewUpdate(initialView)
+        let textView = try XCTUnwrap(coordinator.textView)
+        defer { withExtendedLifetime((coordinator, scrollView)) {} }
+
+        let controller = store.documentReview
+        await controller.refresh()
+        await controller.waitForPendingTasks()
+
+        let v1NS = renderedV1.attributedString.string as NSString
+        let v1Range = v1NS.range(of: "Legacy v1 canary checklist paragraph.")
+        XCTAssertNotEqual(v1Range.location, NSNotFound)
+        textView.setSelectedRange(v1Range)
+
+        let docV1 = try XCTUnwrap(controller.state.document)
+        let staleSelV1 = try XCTUnwrap(controller.state.activeSelectionForCurrentDocument)
+        XCTAssertTrue(store.passageSelection.isReady)
+
+        // Reload disk to v2 and enter the mid-render window: loadedDocument is v2 while renderedDocument is still v1.
+        _ = try writeUTF8(v2, to: "plan.md", in: libraryDir)
+        let loadedV2 = try DocumentLoader.load(documentID: docID, in: library)
+        XCTAssertNotEqual(loadedV2.contentRevision, loadedV1.contentRevision)
+
+        store.loadedDocument = loadedV2
+        store.currentDocumentRevision = loadedV2.contentRevision
+        store.isRenderingDocument = true
+        _ = try await reconcileLibrary(library, into: store, previousSnapshot: snapshotV1)
+
+        XCTAssertNil(store.currentRenderedDocument(for: loadedV2))
+
+        // Even if a caller feeds raw store.renderedDocument (v1) alongside store.renderedDocumentBinding (v1)
+        // and loadedV2's revision, SelectableReaderView must reject the stale render and stay preparing.
+        let midRenderRawView = makeReaderView(for: store, loaded: loadedV2, useRawStoreRender: true)
+        XCTAssertNil(midRenderRawView.effectiveRenderedDocument)
+        coordinator.applyViewUpdate(midRenderRawView)
+
+        XCTAssertEqual(textView.textStorage?.string, "")
+        XCTAssertFalse(store.passageSelection.isReady)
+        XCTAssertFalse(store.passageSelection.hasActionableSelection)
+        XCTAssertNil(controller.state.currentSelection)
+
+        let midRenderCapture = await store.passageSelection.capturePassageSnapshot()
+        guard case .failure(.surfaceNotReady) = midRenderCapture else {
+            return XCTFail("Expected surfaceNotReady during mid-render reload, got \(midRenderCapture)")
+        }
+
+        // Refreshing review controller during mid-render (and even if isRenderingDocument drops transiently)
+        // must not accept v1 text or allow annotating stale v1 as v2.
+        await controller.refresh()
+        XCTAssertNil(controller.state.currentSelection)
+
+        store.isRenderingDocument = false
+        XCTAssertNil(store.currentRenderedDocument(for: loadedV2))
+        await controller.refresh()
+        XCTAssertNil(controller.state.currentSelection)
+
+        let docV2MidRender = try XCTUnwrap(controller.state.document)
+        XCTAssertEqual(docV2MidRender.availability, .available)
+        XCTAssertEqual(docV2MidRender.version.currentRevision.revision, loadedV2.contentRevision)
+
+        let staleCreateOp = UUID()
+        controller.send(
+            .createAnnotation(
+                ReviewCreateAnnotationRequest(
+                    operationID: staleCreateOp,
+                    documentID: docV1.documentID,
+                    revision: docV2MidRender.version.currentRevision,
+                    selectionID: staleSelV1.selectionID,
+                    audience: .privateNote,
+                    body: "Must not attach v1 text to v2"
+                )
+            )
+        )
+        await controller.waitForPendingTasks()
+
+        XCTAssertFalse(controller.state.operations.isCompleted(staleCreateOp))
+        let notesMidRender = try await store.privateNoteStore.notes(for: docID)
+        XCTAssertTrue(notesMidRender.isEmpty, "Stale v1 selection must never persist an annotation on v2.")
+
+        // Finish rendering v2 and apply the fresh view update.
+        store.reRenderPreservingAnchor()
+        await store.renderTask?.value
+        await controller.waitForPendingTasks()
+
+        let renderedV2 = try XCTUnwrap(store.currentRenderedDocument(for: loadedV2))
+        XCTAssertEqual(store.renderedDocumentBinding?.contentRevision, loadedV2.contentRevision)
+        XCTAssertTrue(renderedV2.attributedString !== renderedV1.attributedString)
+
+        let freshV2View = makeReaderView(for: store, loaded: loadedV2)
+        coordinator.applyViewUpdate(freshV2View)
+        await controller.refresh()
+        await controller.waitForPendingTasks()
+
+        XCTAssertTrue(store.passageSelection.isReady)
+        let v2NS = renderedV2.attributedString.string as NSString
+        let v2Range = v2NS.range(of: "Updated v2 automated rollback verification paragraph.")
+        XCTAssertNotEqual(v2Range.location, NSNotFound)
+        textView.setSelectedRange(v2Range)
+
+        let docV2 = try XCTUnwrap(controller.state.document)
+        let freshSelV2 = try XCTUnwrap(controller.state.activeSelectionForCurrentDocument)
+        let validCreateOp = UUID()
+        controller.send(
+            .createAnnotation(
+                ReviewCreateAnnotationRequest(
+                    operationID: validCreateOp,
+                    documentID: docV2.documentID,
+                    revision: docV2.version.currentRevision,
+                    selectionID: freshSelV2.selectionID,
+                    audience: .privateNote,
+                    body: "Anchored on fresh v2 render"
+                )
+            )
+        )
+        await controller.waitForPendingTasks()
+
+        XCTAssertTrue(controller.state.operations.isCompleted(validCreateOp))
+        let notesAfterV2 = try await store.privateNoteStore.notes(for: docID)
+        XCTAssertEqual(notesAfterV2.count, 1)
+        XCTAssertEqual(notesAfterV2.first?.anchor.anchoredRevision, loadedV2.contentRevision)
+        XCTAssertEqual(notesAfterV2.first?.anchor.quote, "Updated v2 automated rollback verification paragraph.")
+    }
+
+    // MARK: - 2. Delayed Post-Save Jump Lands on Correct Revision
+
+    func testMidRenderReloadDefersPostSaveParagraphJumpUntilNewRevisionRenderCompletes() async throws {
+        let tempRoot = try makeTempDirectory(prefix: "ReaderFreshnessJump")
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let libraryDir = tempRoot.appendingPathComponent("Docs", isDirectory: true)
+        let appSupportDir = tempRoot.appendingPathComponent("AppSupport", isDirectory: true)
+        try FileManager.default.createDirectory(at: libraryDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: appSupportDir, withIntermediateDirectories: true)
+
+        let v1 = """
+        # Service Migration
+
+        ## Overview
+
+        Initial v1 summary before rollback steps were written.
+        """
+        let v2 = """
+        # Service Migration
+
+        ## Overview
+
+        Initial v1 summary before rollback steps were written.
+
+        ## Rollback
+
+        Drain canary traffic first and restore snapshot alpha-42 before reopening writes.
+        """
+        _ = try writeUTF8(v1, to: "migration.md", in: libraryDir)
+
+        let library = LibraryRecord(displayName: "Docs", rootPath: libraryDir.path)
+        let docID = DocumentID(libraryID: library.id, relativePath: "migration.md")
+        let (store, _) = try makeStore(appSupportDir: appSupportDir, libraries: [library])
+        _ = try await reconcileLibrary(library, into: store)
+
+        store.openDocument(docID, recordHistory: false, userInitiated: false)
+        await flushDocumentWork(store)
+
+        let loadedV1 = try XCTUnwrap(store.loadedDocument)
+        let v1View = makeReaderView(for: store, loaded: loadedV1)
+        let coordinator = v1View.makeCoordinator()
+        let scrollView = coordinator.makeScrollView()
+        scrollView.frame = NSRect(x: 0, y: 0, width: 720, height: 320)
+        coordinator.applyViewUpdate(v1View)
+        defer { withExtendedLifetime((coordinator, scrollView)) {} }
+        XCTAssertTrue(store.passageSelection.isReady)
+
+        // Write v2 and simulate post-save reload entering mid-render before v2 render finishes.
+        _ = try writeUTF8(v2, to: "migration.md", in: libraryDir)
+        let loadedV2 = try DocumentLoader.load(documentID: docID, in: library)
+        store.loadedDocument = loadedV2
+        store.currentDocumentRevision = loadedV2.contentRevision
+        store.isRenderingDocument = true
+
+        let targetNeedle = "restore snapshot alpha-42"
+        let utf16Offset = (v2 as NSString).range(of: targetNeedle).location
+        XCTAssertNotEqual(utf16Offset, NSNotFound)
+        let jumpTarget = PassageParagraphJumpTarget(sourceText: v2, sourceUTF16Offset: utf16Offset)
+
+        store.passageSelection.scheduleJumpToRenderedParagraph(
+            jumpTarget,
+            expectedRevision: loadedV2.contentRevision,
+            expectedDocumentURL: loadedV2.fileURL
+        )
+
+        // Apply mid-render view update (loadedV2 with stale v1 renderedDocument still on store).
+        let midRenderView = makeReaderView(for: store, loaded: loadedV2, useRawStoreRender: true)
+        coordinator.applyViewUpdate(midRenderView)
+
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertFalse(store.passageSelection.isReady)
+        XCTAssertNil(
+            store.passageSelection.lastNavigationResult,
+            "Mid-render stale v1 view must not consume pending v2 paragraph jump."
+        )
+
+        // Now finish rendering v2 and apply the fresh view update: deferred jump executes on v2.
+        store.reRenderPreservingAnchor()
+        await store.renderTask?.value
+
+        let renderedV2 = try XCTUnwrap(store.currentRenderedDocument(for: loadedV2))
+        let readyV2View = makeReaderView(for: store, loaded: loadedV2)
+        coordinator.applyViewUpdate(readyV2View)
+
+        let jumped = await waitUntil { store.passageSelection.lastNavigationResult != nil }
+        XCTAssertTrue(jumped, "Deferred post-save jump must execute once v2 render completes.")
+
+        let navResult = try XCTUnwrap(store.passageSelection.lastNavigationResult)
+        XCTAssertEqual(navResult.surface, .renderedMarkdown)
+        let landedText = (renderedV2.attributedString.string as NSString).substring(with: navResult.resolvedRange)
+        XCTAssertTrue(landedText.contains(targetNeedle))
+        XCTAssertEqual(store.passageSelection.transientHighlight?.utf16Range, navResult.resolvedRange)
+    }
+
+    // MARK: - 3. Same-Revision Reflow Preserves Selection, Highlights & Generation
+
+    func testSameRevisionReflowPreservesSelectionHighlightsAndGeneration() async throws {
+        let tempRoot = try makeTempDirectory(prefix: "ReaderFreshnessReflow")
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let libraryDir = tempRoot.appendingPathComponent("Docs", isDirectory: true)
+        let appSupportDir = tempRoot.appendingPathComponent("AppSupport", isDirectory: true)
+        try FileManager.default.createDirectory(at: libraryDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: appSupportDir, withIntermediateDirectories: true)
+
+        let markdown = """
+        # Reflow Check
+
+        Preserve this selected passage across theme and width reflows.
+        """
+        _ = try writeUTF8(markdown, to: "reflow.md", in: libraryDir)
+
+        let library = LibraryRecord(displayName: "Docs", rootPath: libraryDir.path)
+        let docID = DocumentID(libraryID: library.id, relativePath: "reflow.md")
+        let (store, _) = try makeStore(appSupportDir: appSupportDir, libraries: [library])
+        _ = try await reconcileLibrary(library, into: store)
+
+        store.openDocument(docID, recordHistory: false, userInitiated: false)
+        await flushDocumentWork(store)
+
+        let loaded = try XCTUnwrap(store.loadedDocument)
+        let renderedLight = try XCTUnwrap(store.currentRenderedDocument(for: loaded))
+
+        let lightView = makeReaderView(for: store, loaded: loaded)
+        let coordinator = lightView.makeCoordinator()
+        let scrollView = coordinator.makeScrollView()
+        scrollView.frame = NSRect(x: 0, y: 0, width: 720, height: 320)
+        coordinator.applyViewUpdate(lightView)
+        let textView = try XCTUnwrap(coordinator.textView)
+        defer { withExtendedLifetime((coordinator, scrollView)) {} }
+
+        let targetRange = (renderedLight.attributedString.string as NSString).range(of: "selected passage")
+        XCTAssertNotEqual(targetRange.location, NSNotFound)
+        let noteAnchor = try XCTUnwrap(
+            TextQuoteAnchor.capture(
+                in: renderedLight.attributedString.string,
+                range: targetRange,
+                surface: .renderedMarkdown,
+                revision: loaded.contentRevision
+            )
+        )
+        let seededNote = try await store.privateNoteStore.createNote(
+            documentID: docID,
+            anchor: noteAnchor,
+            body: "Preserve across reflow"
+        )
+        await store.documentReview.refresh()
+        await store.documentReview.waitForPendingTasks()
+
+        let expectedHighlightID = "private:\(seededNote.id.uuidString)"
+        XCTAssertEqual(store.passageSelection.persistentHighlights.count, 1)
+        XCTAssertEqual(store.passageSelection.persistentHighlights.first?.id, expectedHighlightID)
+        XCTAssertEqual(store.passageSelection.persistentHighlights.first?.utf16Range, targetRange)
+        textView.setSelectedRange(targetRange)
+
+        let generationBeforeReflow = store.passageSelection.documentGeneration
+        XCTAssertTrue(store.passageSelection.hasActionableSelection)
+
+        // While a same-revision reflow is in flight, currentRenderedDocument(for:) stays fresh (non-nil).
+        store.isRenderingDocument = true
+        XCTAssertNotNil(store.currentRenderedDocument(for: loaded))
+        let midReflowView = makeReaderView(for: store, loaded: loaded)
+        coordinator.applyViewUpdate(midReflowView)
+        XCTAssertEqual(store.passageSelection.documentGeneration, generationBeforeReflow)
+        XCTAssertTrue(store.passageSelection.hasActionableSelection)
+
+        // Complete same-revision theme reflow and apply updated renderedDocument.
+        store.systemColorScheme = .dark
+        store.reRenderPreservingAnchor()
+        await store.renderTask?.value
+        await store.documentReview.waitForPendingTasks()
+
+        let renderedDark = try XCTUnwrap(store.currentRenderedDocument(for: loaded))
+        XCTAssertTrue(renderedDark.attributedString !== renderedLight.attributedString)
+        XCTAssertEqual(store.renderedDocumentBinding?.contentRevision, loaded.contentRevision)
+
+        let darkView = makeReaderView(for: store, loaded: loaded)
+        coordinator.applyViewUpdate(darkView)
+        await store.documentReview.waitForPendingTasks()
+
+        XCTAssertEqual(store.passageSelection.documentGeneration, generationBeforeReflow)
+        XCTAssertTrue(store.passageSelection.hasActionableSelection)
+        XCTAssertEqual(textView.selectedRange(), targetRange)
+        XCTAssertEqual(store.passageSelection.persistentHighlights.count, 1)
+        XCTAssertEqual(store.passageSelection.persistentHighlights.first?.id, expectedHighlightID)
+        XCTAssertEqual(store.passageSelection.persistentHighlights.first?.utf16Range, targetRange)
+        XCTAssertNotNil(
+            coordinator.layoutManager?.temporaryAttribute(
+                .backgroundColor,
+                atCharacterIndex: targetRange.location,
+                effectiveRange: nil
+            )
+        )
+    }
+
+    // MARK: - 4. Source Mode & Deferred Scroll Preservation
+
+    func testSourceModeStaysReadyDuringStaleRichRenderAndDeferredScrollAppliesOnReady() async throws {
+        let tempRoot = try makeTempDirectory(prefix: "ReaderFreshnessSourceScroll")
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let libraryDir = tempRoot.appendingPathComponent("Docs", isDirectory: true)
+        let appSupportDir = tempRoot.appendingPathComponent("AppSupport", isDirectory: true)
+        try FileManager.default.createDirectory(at: libraryDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: appSupportDir, withIntermediateDirectories: true)
+
+        let v1 = "# Title\n\nFirst revision body.\n"
+        let v2 = "# Title\n\nSecond revision body with extra content.\n"
+        _ = try writeUTF8(v1, to: "notes.md", in: libraryDir)
+
+        let library = LibraryRecord(displayName: "Docs", rootPath: libraryDir.path)
+        let docID = DocumentID(libraryID: library.id, relativePath: "notes.md")
+        let (store, _) = try makeStore(appSupportDir: appSupportDir, libraries: [library])
+        _ = try await reconcileLibrary(library, into: store)
+
+        store.openDocument(docID, recordHistory: false, userInitiated: false)
+        await flushDocumentWork(store)
+
+        // Reload to v2 while store.renderedDocument is still stale v1.
+        _ = try writeUTF8(v2, to: "notes.md", in: libraryDir)
+        let loadedV2 = try DocumentLoader.load(documentID: docID, in: library)
+        store.loadedDocument = loadedV2
+        store.currentDocumentRevision = loadedV2.contentRevision
+        store.isRenderingDocument = true
+
+        // 1. Source mode stays immediately ready with v2 source text regardless of stale rich render.
+        let sourceView = makeReaderView(for: store, loaded: loadedV2, isSourceMode: true)
+        let coordinator = sourceView.makeCoordinator()
+        let scrollView = coordinator.makeScrollView()
+        scrollView.frame = NSRect(x: 0, y: 0, width: 720, height: 320)
+        coordinator.applyViewUpdate(sourceView)
+        let textView = try XCTUnwrap(coordinator.textView)
+        defer { withExtendedLifetime((coordinator, scrollView)) {} }
+
+        XCTAssertTrue(store.passageSelection.isReady)
+        XCTAssertEqual(store.passageSelection.activeSurface, .markdownSource)
+        XCTAssertEqual(textView.textStorage?.string, v2)
+
+        // 2. Switching to rich mode while v2 render is still pending defers scroll consumption until v2 is ready.
+        store.pendingScrollTarget = .characterOffset(12)
+        store.scrollRequestRevision += 1
+        let pendingScrollRevision = store.scrollRequestRevision
+
+        let pendingRichView = makeReaderView(for: store, loaded: loadedV2, isSourceMode: false, useRawStoreRender: true)
+        coordinator.applyViewUpdate(pendingRichView)
+        XCTAssertFalse(store.passageSelection.isReady)
+        XCTAssertNotEqual(
+            coordinator.lastScrollRequestRevision,
+            pendingScrollRevision,
+            "Scroll request must not be consumed while rich Markdown render is still pending."
+        )
+
+        store.reRenderPreservingAnchor()
+        await store.renderTask?.value
+
+        let readyRichView = makeReaderView(for: store, loaded: loadedV2, isSourceMode: false)
+        coordinator.applyViewUpdate(readyRichView)
+        XCTAssertTrue(store.passageSelection.isReady)
+        XCTAssertEqual(coordinator.lastScrollRequestRevision, store.scrollRequestRevision)
+    }
+}
