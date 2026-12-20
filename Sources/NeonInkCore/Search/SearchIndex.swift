@@ -739,47 +739,57 @@ public actor SearchIndex {
             }
         }
 
-        try db.transaction {
-            try db.run(
-                """
-                CREATE TABLE IF NOT EXISTS documents (
-                    id INTEGER PRIMARY KEY, library TEXT NOT NULL, path TEXT NOT NULL,
-                    revision TEXT NOT NULL, title TEXT NOT NULL, UNIQUE(library, path)
+        do {
+            try db.transaction {
+                try db.run(
+                    """
+                    CREATE TABLE IF NOT EXISTS documents (
+                        id INTEGER PRIMARY KEY, library TEXT NOT NULL, path TEXT NOT NULL,
+                        revision TEXT NOT NULL, title TEXT NOT NULL, UNIQUE(library, path)
+                    )
+                    """
                 )
-                """
-            )
-            try db.run("CREATE VIRTUAL TABLE IF NOT EXISTS content_fts USING fts5(title, headings, body)")
-            try db.run(
-                """
-                CREATE TRIGGER IF NOT EXISTS remove_content AFTER DELETE ON documents BEGIN
-                    DELETE FROM content_fts WHERE rowid = old.id;
-                END
-                """
-            )
-            try db.run(
-                """
-                CREATE TABLE IF NOT EXISTS links (
-                    source INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-                    target TEXT NOT NULL, PRIMARY KEY(source, target)
-                ) WITHOUT ROWID
-                """
-            )
-            try db.run("CREATE INDEX IF NOT EXISTS links_by_target ON links(target)")
-            try db.run(
-                """
-                CREATE TABLE IF NOT EXISTS link_candidates (
-                    source INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-                    candidate_target TEXT NOT NULL,
-                    raw_href TEXT NOT NULL,
-                    PRIMARY KEY(source, candidate_target, raw_href)
-                ) WITHOUT ROWID
-                """
-            )
-            try db.run("CREATE INDEX IF NOT EXISTS link_candidates_by_target ON link_candidates(candidate_target)")
-        }
+                try db.run("CREATE VIRTUAL TABLE IF NOT EXISTS content_fts USING fts5(title, headings, body)")
+                try db.run(
+                    """
+                    CREATE TRIGGER IF NOT EXISTS remove_content AFTER DELETE ON documents BEGIN
+                        DELETE FROM content_fts WHERE rowid = old.id;
+                    END
+                    """
+                )
+                try db.run(
+                    """
+                    CREATE TABLE IF NOT EXISTS links (
+                        source INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+                        target TEXT NOT NULL, PRIMARY KEY(source, target)
+                    ) WITHOUT ROWID
+                    """
+                )
+                try db.run("CREATE INDEX IF NOT EXISTS links_by_target ON links(target)")
+                try db.run(
+                    """
+                    CREATE TABLE IF NOT EXISTS link_candidates (
+                        source INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+                        candidate_target TEXT NOT NULL,
+                        raw_href TEXT NOT NULL,
+                        PRIMARY KEY(source, candidate_target, raw_href)
+                    ) WITHOUT ROWID
+                    """
+                )
+                try db.run("CREATE INDEX IF NOT EXISTS link_candidates_by_target ON link_candidates(candidate_target)")
+            }
 
-        if verifyExisting {
-            try db.run("INSERT INTO content_fts(content_fts) VALUES('integrity-check')")
+            if verifyExisting {
+                try db.run("SELECT id, library, path, revision, title FROM documents LIMIT 0")
+                try db.run("SELECT source, target FROM links LIMIT 0")
+                try db.run("SELECT source, candidate_target, raw_href FROM link_candidates LIMIT 0")
+                try db.run("INSERT INTO content_fts(content_fts) VALUES('integrity-check')")
+            }
+        } catch let error as SearchDatabaseError where verifyExisting && (error.code & 0xFF) == SQLITE_ERROR {
+            throw SearchDatabaseError(
+                code: SQLITE_CORRUPT,
+                message: "Damaged or incompatible search index schema: \(error.message)"
+            )
         }
         return db
     }

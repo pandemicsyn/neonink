@@ -19,6 +19,7 @@ public final class SearchSessionController {
     public var onSearchStateChange: (@MainActor (FullTextSearchState) -> Void)?
     public var onBacklinksStateChange: (@MainActor (BacklinksPanelState) -> Void)?
     public var onBanner: (@MainActor (_ message: String, _ isWarning: Bool) -> Void)?
+    public var onCorruptionDetected: (@MainActor () -> Void)?
 
     private var searchQueryToken: UInt64 = 0
     private var backlinksQueryToken: UInt64 = 0
@@ -160,7 +161,11 @@ public final class SearchSessionController {
                 self.setSearchState(.results(rows))
             } catch let dbError as SearchDatabaseError where dbError.isCorruption {
                 guard self.searchQueryToken == token, !self.isRebuildingSearchIndex else { return }
-                self.setSearchState(.error("Local search index needs recovery (\(dbError.message))."))
+                if let onCorruptionDetected = self.onCorruptionDetected {
+                    onCorruptionDetected()
+                } else {
+                    self.setSearchState(.error("Local search index needs recovery (\(dbError.message))."))
+                }
             } catch {
                 guard self.searchQueryToken == token, !self.isRebuildingSearchIndex else { return }
                 self.setSearchState(.error("Search failed: \(error.localizedDescription)"))
@@ -229,6 +234,18 @@ public final class SearchSessionController {
                     targetLibraryID: docID.libraryID
                 )
                 self.setBacklinksState(.loaded(rows))
+            } catch let dbError as SearchDatabaseError where dbError.isCorruption {
+                guard !Task.isCancelled,
+                      self.backlinksQueryToken == token,
+                      !self.isRebuildingSearchIndex,
+                      currentDocumentProvider() == docID else {
+                    return
+                }
+                if let onCorruptionDetected = self.onCorruptionDetected {
+                    onCorruptionDetected()
+                } else {
+                    self.setBacklinksState(.unavailable("Local search index needs recovery (\(dbError.message))."))
+                }
             } catch {
                 guard !Task.isCancelled,
                       self.backlinksQueryToken == token,

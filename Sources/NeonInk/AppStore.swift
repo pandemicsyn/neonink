@@ -1183,6 +1183,9 @@ public final class AppStore {
         searchSession.onBanner = { [weak self] message, isWarning in
             self?.showBanner(message, kind: isWarning ? .warning : .info)
         }
+        searchSession.onCorruptionDetected = { [weak self] in
+            self?.rebuildSearchIndex()
+        }
     }
 
     public func selectSearch(scope: FullTextSearchScope? = nil) {

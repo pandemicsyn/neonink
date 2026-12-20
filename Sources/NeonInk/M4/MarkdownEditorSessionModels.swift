@@ -437,6 +437,10 @@ actor MarkdownEditorDiskIO {
             return "Timed out waiting for another write to finish. Try saving again."
         case .conflict(let conflict):
             return "The file changed on disk (revision \(String(conflict.currentRevision.prefix(8)))). Review both versions before saving."
+        case .ioFailure(_, let code) where code == EACCES || code == EPERM:
+            return "Could not save because permission to modify this file or folder was denied. Your draft was kept safely."
+        case .ioFailure(_, let code) where code == EROFS:
+            return "Could not save because this volume is read-only. Your draft was kept safely."
         case .invalidPath, .unsupportedFileType, .invalidOperation, .invalidFileType, .invalidSectionRange, .ioFailure:
             return error.localizedDescription
         }

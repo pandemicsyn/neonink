@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 @testable import NeonInk
 import NeonInkCore
@@ -1531,5 +1532,161 @@ final class MarkdownEditorSessionTests: XCTestCase {
         XCTAssertEqual(returnEvents.first?.0, loaded.id)
         XCTAssertEqual(returnEvents.first?.1, 5)
         XCTAssertEqual(returnEvents.first?.2, true)
+    }
+
+    // MARK: - 17. Permission Changes & Interrupted Atomic Save Recovery
+
+    func testPermissionChangeDuringSavePreservesDraftAndAllowsRetryAfterRestore() async throws {
+        guard Darwin.geteuid() != 0 else {
+            return
+        }
+
+        let workspace = try makeScratchWorkspace(prefix: "EditorSavePermissionChange")
+        let initialText = "# Permissions\n\nOriginal paragraph.\n"
+        let editedText = "# Permissions\n\nUnsaved edits kept across permission denial.\n"
+        let fileURL = try writeUTF8(initialText, to: "notes/permissions.md", in: workspace)
+        let parentDir = fileURL.deletingLastPathComponent()
+        defer {
+            _ = Darwin.chmod(parentDir.path, 0o755)
+            _ = Darwin.chmod(fileURL.path, 0o644)
+        }
+
+        let loaded = try loadDocument(relativePath: "notes/permissions.md", in: workspace)
+        let session = MarkdownEditorSession(
+            stateURL: workspace.stateURL,
+            draftStore: workspace.draftStore,
+            draftDebounceNanoseconds: 10_000_000_000
+        )
+
+        guard case .opened = await session.open(document: loaded, in: workspace.library) else {
+            return XCTFail("Expected document to open")
+        }
+
+        session.updateText(editedText)
+        session.updateSelection(EditorSelection(location: 20, length: 7))
+
+        // Lock target file read-only (0o444) before save.
+        XCTAssertEqual(Darwin.chmod(fileURL.path, 0o444), 0)
+
+        let deniedFileOutcome = await session.save()
+        guard case .failed(let fileMessage) = deniedFileOutcome else {
+            return XCTFail("Expected save to fail on 0o444 file, got \(deniedFileOutcome)")
+        }
+        XCTAssertTrue(fileMessage.lowercased().contains("permission"))
+        XCTAssertTrue(fileMessage.contains("draft was kept safely"))
+        XCTAssertTrue(session.hasUnsavedChanges)
+        XCTAssertEqual(session.text, editedText)
+        XCTAssertEqual(try String(contentsOf: fileURL, encoding: .utf8), initialText)
+
+        let draftAfterFileDeny = await workspace.draftStore.loadDraft(for: loaded.id)
+        XCTAssertEqual(draftAfterFileDeny?.editedText, editedText)
+
+        // Restore file permissions, then lock parent directory read-only (0o555).
+        XCTAssertEqual(Darwin.chmod(fileURL.path, 0o644), 0)
+        XCTAssertEqual(Darwin.chmod(parentDir.path, 0o555), 0)
+
+        let deniedDirOutcome = await session.save()
+        guard case .failed(let dirMessage) = deniedDirOutcome else {
+            return XCTFail("Expected save to fail on 0o555 parent directory, got \(deniedDirOutcome)")
+        }
+        XCTAssertTrue(dirMessage.lowercased().contains("permission"))
+        XCTAssertEqual(try String(contentsOf: fileURL, encoding: .utf8), initialText)
+
+        // Restore parent directory permissions -> retry save commits cleanly and discards draft.
+        XCTAssertEqual(Darwin.chmod(parentDir.path, 0o755), 0)
+        guard case .saved(let writeResult) = await session.save() else {
+            return XCTFail("Expected retry save after restoring permissions to succeed")
+        }
+        XCTAssertTrue(writeResult.applied)
+        XCTAssertFalse(session.hasUnsavedChanges)
+        XCTAssertEqual(try String(contentsOf: fileURL, encoding: .utf8), editedText)
+
+        _ = await session.flushDraft()
+        let draftAfterSave = await workspace.draftStore.loadDraft(for: loaded.id)
+        XCTAssertNil(draftAfterSave)
+    }
+
+    func testInterruptedAtomicSaveWithInFlightEditPreservesOriginalFileAndRecoversDraftOnRelaunch() async throws {
+        let workspace = try makeScratchWorkspace(prefix: "EditorInterruptedAtomicSave")
+        let initialText = "# Recovery\n\nOriginal on disk.\n"
+        let firstEdit = "# Recovery\n\nEdit before interrupted save.\n"
+        let inFlightEdit = "# Recovery\n\nEdit before interrupted save.\nTyped while save was failing.\n"
+        let fileURL = try writeUTF8(initialText, to: "notes/interrupted.md", in: workspace)
+        let loaded = try loadDocument(relativePath: "notes/interrupted.md", in: workspace)
+
+        let (enteredStream, enteredContinuation) = AsyncStream<Void>.makeStream()
+        let releaseInterruptedSave = DispatchSemaphore(value: 0)
+
+        let session = MarkdownEditorSession(
+            stateURL: workspace.stateURL,
+            draftStore: workspace.draftStore,
+            draftDebounceNanoseconds: 10_000_000_000,
+            saveAction: { _, _, _, _, _, _ in
+                enteredContinuation.yield()
+                enteredContinuation.finish()
+                releaseInterruptedSave.wait()
+                throw MCPWriteError.ioFailure(operation: "rename", errno: EIO)
+            }
+        )
+
+        guard case .opened = await session.open(document: loaded, in: workspace.library) else {
+            return XCTFail("Expected document to open")
+        }
+
+        session.updateText(firstEdit)
+        let saveTask = Task { await session.save() }
+
+        var enteredIterator = enteredStream.makeAsyncIterator()
+        let didEnterSave = await enteredIterator.next() != nil
+        XCTAssertTrue(didEnterSave, "Expected interrupted save action to start.")
+
+        // Type another edit and move selection while the failing save is still in flight.
+        session.updateText(inFlightEdit)
+        let expectedSelection = EditorSelection(location: 42, length: 5)
+        session.updateSelection(expectedSelection)
+
+        releaseInterruptedSave.signal()
+        let outcome = await saveTask.value
+        guard case .failed = outcome else {
+            return XCTFail("Expected interrupted save to fail, got \(outcome)")
+        }
+
+        // Flush queued draft (mirroring quit/relaunch) and verify disk source is untouched.
+        let flushed = await session.prepareForQuit()
+        XCTAssertTrue(flushed)
+        XCTAssertEqual(try String(contentsOf: fileURL, encoding: .utf8), initialText)
+
+        // Relaunch with a fresh EditorDraftStore and fresh MarkdownEditorSession using real saves.
+        let relaunchedDraftStore = EditorDraftStore(stateURL: workspace.stateURL)
+        let relaunchedSession = MarkdownEditorSession(
+            stateURL: workspace.stateURL,
+            draftStore: relaunchedDraftStore,
+            draftDebounceNanoseconds: 10_000_000_000
+        )
+        let reloaded = try loadDocument(relativePath: "notes/interrupted.md", in: workspace)
+
+        guard case .opened(_, _, let hasRecoverable) = await relaunchedSession.open(
+            document: reloaded,
+            in: workspace.library
+        ) else {
+            return XCTFail("Expected relaunched document to open")
+        }
+        XCTAssertTrue(hasRecoverable)
+
+        let recoveryOutcome = await relaunchedSession.recoverDraft()
+        XCTAssertEqual(recoveryOutcome, .recovered(hasConflict: false))
+        XCTAssertEqual(relaunchedSession.text, inFlightEdit)
+        XCTAssertEqual(relaunchedSession.selection, expectedSelection)
+        XCTAssertTrue(relaunchedSession.hasUnsavedChanges)
+
+        guard case .saved(let finalWrite) = await relaunchedSession.save() else {
+            return XCTFail("Expected save after relaunch draft recovery to succeed")
+        }
+        XCTAssertTrue(finalWrite.applied)
+        XCTAssertEqual(try String(contentsOf: fileURL, encoding: .utf8), inFlightEdit)
+
+        _ = await relaunchedSession.flushDraft()
+        let remainingDraft = await relaunchedDraftStore.loadDraft(for: loaded.id)
+        XCTAssertNil(remainingDraft)
     }
 }

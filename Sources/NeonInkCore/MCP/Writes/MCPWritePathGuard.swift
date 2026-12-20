@@ -791,6 +791,25 @@ enum MCPWritePathGuard {
         return normL.caseInsensitiveCompare(normR) == .orderedSame
     }
 
+    /// Verifies that an existing regular file inside `parentFD` permits writing under the effective
+    /// user/group credentials, ACLs, immutable flags, and volume mount state without following symlinks.
+    static func verifyRegularFileWritable(
+        in parentFD: Int32,
+        fileName: String,
+        relativePath: String
+    ) throws {
+        guard Darwin.faccessat(parentFD, fileName, W_OK, AT_EACCESS | AT_SYMLINK_NOFOLLOW) == 0 else {
+            let err = errno
+            if err == ENOENT {
+                throw MCPWriteError.fileNotFound(path: relativePath)
+            }
+            if err == ELOOP {
+                throw MCPWriteError.symlinkNotAllowed(path: relativePath)
+            }
+            throw MCPWriteError.ioFailure(operation: "access", errno: err)
+        }
+    }
+
     /// Streams SHA-256 of an existing regular file without loading it all into memory.
     /// Used to return a fresh revision in conflict errors even if the existing file is large.
     static func streamRevisionOfRegularFile(

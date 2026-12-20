@@ -239,6 +239,14 @@ enum PinnedDocumentWriteTransaction {
             }
         }
 
+        if !isCreate {
+            try MCPWritePathGuard.verifyRegularFileWritable(
+                in: stagingParentDir.fd,
+                fileName: prepared.onDiskFileName,
+                relativePath: prepared.canonicalRelativePath
+            )
+        }
+
         if !isNoOpEdit {
             stagedTemp = try stageTempFile(
                 parentFD: stagingParentDir.fd,
@@ -363,6 +371,12 @@ enum PinnedDocumentWriteTransaction {
                     )
                 )
             }
+
+            try MCPWritePathGuard.verifyRegularFileWritable(
+                in: verifiedParentDir.fd,
+                fileName: revalidated.onDiskFileName,
+                relativePath: revalidated.canonicalRelativePath
+            )
 
             if isNoOpEdit {
                 committed = true

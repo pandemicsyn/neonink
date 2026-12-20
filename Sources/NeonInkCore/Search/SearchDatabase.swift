@@ -20,6 +20,11 @@ public struct SearchDatabaseError: Error, Equatable, LocalizedError, Sendable {
             || primaryCode == SQLITE_NOTADB
             || primaryCode == SQLITE_FORMAT
     }
+
+    static let recoveryRequired = SearchDatabaseError(
+        code: SQLITE_CORRUPT,
+        message: "Search index was reset after corruption and requires rebuild."
+    )
 }
 
 enum SQLiteBinding {

@@ -43,6 +43,33 @@ Open your **Inbox** (`⇧⌘I`) from the sidebar or menu bar. Standalone HTML re
 - **Launch at Login** is optional in the installed app. Check System Settings if macOS requires approval.
 - **Activity** shows recent requests and active subscriptions in this app session. Entries distinguish previews from saved edits, new review requests from duplicates and tool errors from successful HTTP exchanges. Client names are self-reported. The log keeps up to 100 entries in memory and omits arguments, file contents, comment bodies and tokens.
 
+## What agents can access
+
+When the MCP server is **Off**, **Paused** or Neon Ink is quit, the loopback listener stops and no MCP requests are accepted. While the server is running, every authorized client with the bearer token receives the same per-library grants below, and every request rechecks server lifetime, library registration, verified root folder identity, exclusions and symlink containment fail-closed.
+
+### Per-library access matrix
+
+| Surface | Off (default) | Read Only (`read_only`) | Read & Write (`read_write`) |
+| --- | --- | --- | --- |
+| Library catalog (`list_libraries`, `neonink://libraries`) | Hidden | Listed as `read_only` | Listed as `read_write` |
+| Discovery & reads (`list_documents`, `search`, `get_outline`, `read_document`, `read_section`, `get_backlinks`) | Blocked (`access_denied`); omitted from all-library search | Allowed on non-excluded Markdown & HTML files in the verified root | Allowed on non-excluded Markdown & HTML files in the verified root |
+| Shared comment reads (`get_comments`) | Blocked (`access_denied`) | Allowed on active (non-archived) explicitly shared threads only | Allowed on active (non-archived) explicitly shared threads only |
+| Comment replies (`reply_to_comment`) | Blocked (`access_denied`) | Blocked (`write_access_required`) | Allowed on active shared threads with matching `expected_revision`; leaves files and **Inbox** unchanged |
+| File writes (`create_document`, `update_section`, `replace_report`) | Blocked (`access_denied`) | Blocked (`write_access_required`), including `preview: true` | Allowed with revision checks and atomic replacement (`preview` defaults to `true`) |
+| Review queue & **Inbox** (`MCP/ReviewQueue/`, `request_review`) | Blocked (`access_denied`) | Blocked (`write_access_required`) | Committed byte-changing writes auto-enqueue; `request_review` submits or adds `meta` for verified disk revisions. Previews, unchanged/failed writes, comment replies and human edits do not enqueue |
+| Excluded, hidden, package & symlink paths | Blocked (`access_denied`) | Blocked (`invalid_path`) | Blocked (`invalid_path`) |
+| Private local data & human-only decisions | Never exposed | Never exposed | Never exposed |
+
+### Shared data versus private local data
+
+- **Exposed over MCP (shared libraries only):** Library UUID, display name, access level, canonical relative paths, document titles, formats, byte sizes, modification timestamps, SHA-256 revisions, Markdown outlines and sections, Markdown/HTML text, intra-library backlinks and active explicitly shared comment threads (bounded quote, anchored revision, resolution flag, message IDs, author, bounded message bodies and timestamps).
+- **Always private on your Mac (even with `read_write`):** Unshared (**Off**) libraries, excluded/hidden/package/symlink paths, host filesystem paths, device/inode or volume identities and bookmarks, private notes and unshared highlights (`Annotations/Private/notes.json`), archived shared threads until human restoration, anchor prefix/suffix context and UTF-16 ranges, thread resolution timestamps, local editor drafts (`Drafts/`), reading history (`state.json`), pinned review baselines and human approval records (`RevisionReview/`), **Inbox** read/reviewed state (`Review/`), the local search index (`search.sqlite`), the Mermaid cache (`Caches/Mermaid/`), the in-memory activity log and the Keychain bearer token.
+- **Human-only actions (no MCP tool):** Starting, resolving or reopening threads, reattaching anchors, restoring archived threads, marking **Inbox** submissions reviewed, approving or revoking revisions, changing the HTML JavaScript setting and changing library grants or exclusions.
+
+### Independent filesystem tools
+
+Neon Ink’s MCP grants apply **only** to calls through Neon Ink’s local MCP endpoint. Setting a library to **Off** or **Read Only**, or pausing/stopping the MCP server, does not restrict agents or external tools that have direct macOS filesystem access to those folders. Direct disk writes bypass MCP grants and never enter your **Inbox** automatically (a `read_write` agent can call `request_review` with the current `expected_revision` to submit a direct write). When Neon Ink observes a direct disk change, it preserves any unsaved local Markdown draft side by side on conflict and clears prior exact-revision human approval.
+
 ## HTTP and notifications
 
 Neon Ink serves one endpoint on IPv4 loopback. It checks the host, origin and bearer token. Each POST contains one JSON-RPC request with protocol metadata and returns either a JSON response or a request-scoped server-sent event stream. No session bootstrap or separate executable is needed.

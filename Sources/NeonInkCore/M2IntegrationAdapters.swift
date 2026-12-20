@@ -559,6 +559,7 @@ public actor SearchIndexCoordinator {
     private var index: SearchIndex?
     private var openedDatabaseIdentity: FilesystemIdentity?
     private var didReportInitialRecovery: Bool = false
+    private var requiresRebuildAfterRecovery: Bool = false
 
     private var isRebuilding: Bool = false
     private var isRunningRebuildPass: Bool = false
@@ -589,6 +590,7 @@ public actor SearchIndexCoordinator {
         self.databaseURL = databaseURL
         self.index = initialIndex
         self.openedDatabaseIdentity = initialIndex != nil ? LibraryFileSystem.fileIdentity(of: databaseURL) : nil
+        self.requiresRebuildAfterRecovery = initialIndex?.didRecoverFromCorruption ?? false
         self.incrementalBatchLimit = max(1, incrementalBatchLimit)
     }
 
@@ -615,6 +617,9 @@ public actor SearchIndexCoordinator {
         self.index = opened
         self.openedDatabaseIdentity = LibraryFileSystem.fileIdentity(of: databaseURL)
         self.didReportInitialRecovery = true
+        if opened.didRecoverFromCorruption {
+            self.requiresRebuildAfterRecovery = true
+        }
         return (opened, opened.didRecoverFromCorruption)
     }
 
@@ -780,6 +785,7 @@ public actor SearchIndexCoordinator {
                             throw SearchDatabaseError(code: 1, message: "Search index unavailable for rebuild.")
                         }
                         lastSummary = try await activeTarget.rebuild(libraries: librariesToBuild)
+                        self.requiresRebuildAfterRecovery = false
                     } catch let dbError as SearchDatabaseError where dbError.isCorruption {
                         // Release every reference to the live handle before unlinking & recreating.
                         targetIndex = nil
@@ -788,8 +794,10 @@ public actor SearchIndexCoordinator {
                         self.index = recreated
                         self.openedDatabaseIdentity = LibraryFileSystem.fileIdentity(of: databaseURL)
                         self.didReportInitialRecovery = true
+                        self.requiresRebuildAfterRecovery = true
                         let retryLibraries = librariesToBuild.filter { !removedLibraryIDs.contains($0.id) }
                         lastSummary = try await recreated.rebuild(libraries: retryLibraries)
+                        self.requiresRebuildAfterRecovery = false
                     }
 
                     if let onRebuildDidScanDisk {
@@ -952,7 +960,10 @@ public actor SearchIndexCoordinator {
         limit: Int = 100
     ) async throws -> [SearchSnippetResult] {
         do {
-            let (activeIndex, _) = try openIndex()
+            let (activeIndex, didRecover) = try openIndex()
+            if didRecover || requiresRebuildAfterRecovery {
+                throw SearchDatabaseError.recoveryRequired
+            }
             return try await activeIndex.searchWithSnippets(
                 query,
                 in: libraries,
@@ -960,7 +971,9 @@ public actor SearchIndexCoordinator {
                 limit: limit
             )
         } catch let dbError as SearchDatabaseError where dbError.isCorruption {
-            invalidateOpenIndex()
+            if !requiresRebuildAfterRecovery {
+                invalidateOpenIndex()
+            }
             throw dbError
         }
     }
@@ -972,7 +985,10 @@ public actor SearchIndexCoordinator {
         allowedLibraryIDs: Set<UUID>? = nil
     ) async throws -> [SearchResult] {
         do {
-            let (activeIndex, _) = try openIndex()
+            let (activeIndex, didRecover) = try openIndex()
+            if didRecover || requiresRebuildAfterRecovery {
+                throw SearchDatabaseError.recoveryRequired
+            }
             return try await activeIndex.backlinks(
                 libraryID: libraryID,
                 relativePath: relativePath,
@@ -980,7 +996,9 @@ public actor SearchIndexCoordinator {
                 allowedLibraryIDs: allowedLibraryIDs
             )
         } catch let dbError as SearchDatabaseError where dbError.isCorruption {
-            invalidateOpenIndex()
+            if !requiresRebuildAfterRecovery {
+                invalidateOpenIndex()
+            }
             throw dbError
         }
     }
@@ -1094,7 +1112,10 @@ public actor SearchIndexCoordinator {
                     pendingWorkByLibrary.removeValue(forKey: libraryID)
                     break
                 }
-                let (activeIndex, _) = try openIndex()
+                let (activeIndex, didRecover) = try openIndex()
+                if !allowDuringRebuildDrain && (didRecover || requiresRebuildAfterRecovery) {
+                    throw SearchDatabaseError.recoveryRequired
+                }
 
                 if work.requiresFullSync {
                     _ = try await activeIndex.syncLibrary(work.library)
@@ -1136,7 +1157,9 @@ public actor SearchIndexCoordinator {
                 onLibrarySyncCompleted?(libraryID)
             }
         } catch let dbError as SearchDatabaseError where dbError.isCorruption {
-            invalidateOpenIndex()
+            if !requiresRebuildAfterRecovery {
+                invalidateOpenIndex()
+            }
             if !allowDuringRebuildDrain && !isRebuilding {
                 pendingWorkByLibrary.removeValue(forKey: libraryID)
             }
