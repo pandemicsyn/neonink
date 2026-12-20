@@ -12,6 +12,14 @@ You can close the reader window while an agent updates a plan or sends a report 
 
 The server and every library start **Off**. Turning on the server alone shares nothing. All callers with the token have the same grants. These controls apply to operations through Neon Ink. Other tools with filesystem access can still read or edit files directly.
 
+### Claude Desktop
+
+Claude Desktop starts local servers as programs, so it reaches Neon Ink through the [`mcp-remote`](https://www.npmjs.com/package/mcp-remote) bridge. Install Node.js, then choose **Claude Desktop** in **Client Setup** and copy the snippet into `~/Library/Application Support/Claude/claude_desktop_config.json`. Replace the placeholder with the value from **Copy Token** and restart Claude Desktop.
+
+The snippet pins `mcp-remote@0.19.0` and passes `--protocol auto`, which lets the bridge speak MCP 2026-07-28 to Neon Ink. Without that flag, the bridge sends an older handshake and never connects. Claude Desktop does not read your shell environment, so the token is stored in that config file. Keep the file private and use **Rotate…** if it is exposed. If Claude Desktop cannot find `npx`, replace `npx` with its full path from `which npx`.
+
+The **Code** tab in Claude Desktop uses the **Claude Code** snippet instead and connects without a bridge.
+
 ## Try a review
 
 Start with a scratch library containing a Markdown plan. Ask your agent to find the rollout heading, read its section and preview a change. Review the diff before asking the agent to save with `preview` set to `false`. A section replacement includes the heading. If the file changes in the meantime, read the new revision and prepare a fresh preview.
