@@ -43,4 +43,14 @@ Run from `site/`:
 
 ## Deployment
 
-`cloudflare.config.ts` defines an assets-only Worker named `neonink-site` with no server code. `cf deploy ./dist` uploads the prerendered pages, serves Starlight's `404.html` for unknown paths, and attaches the `neonink.app` custom domain. The domain's zone must be in the same Cloudflare account. Sign in once with `pnpm exec cf auth login`, or set `CLOUDFLARE_API_TOKEN` in CI.
+`cloudflare.config.ts` defines an assets-only Worker named `neonink-site` with no server code. `cf deploy ./dist` uploads the prerendered pages, serves Starlight's `404.html` for unknown paths, and attaches the `neonink.app` custom domain. The domain's zone must be in the same Cloudflare account.
+
+To publish locally from `site/`, sign in with `pnpm exec cf auth login` and run `pnpm run deploy`. Use `pnpm run deploy:dry-run` to check the build without uploading it.
+
+### GitHub Actions publishing
+
+The [Site workflow](../.github/workflows/site.yml) builds pull requests without giving them deployment credentials. On `main`, changes to the site, synced guides, theme catalog or workflow publish the same build to [neonink.app](https://neonink.app/) with `pnpm exec cf deploy ./dist`. To republish without a commit, choose **Actions → Site → Run workflow** and select `main`. Manual runs on other refs only build.
+
+In **Settings → Secrets and variables → Actions**, add `CLOUDFLARE_API_TOKEN` as a repository secret. Use a Cloudflare Workers deployment token scoped to the target account and the `neonink.app` zone. If the token can access several accounts, set `CLOUDFLARE_ACCOUNT_ID` as a second secret.
+
+Without a token, pushes to `main` still build and show a warning in the workflow summary. A manual publish on `main` fails so the person requesting it knows the live site is unchanged.
