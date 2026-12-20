@@ -28,6 +28,7 @@ public actor SharedCommentStore {
     private let maxThreadsPerDocument: Int
     private let maxMessagesPerThread: Int
     private let maxTotalThreads: Int
+    private var readCache: AnnotationReadCache<SharedCommentThread>
 
     public init(stateURL: URL) {
         self.init(
@@ -42,7 +43,8 @@ public actor SharedCommentStore {
         stateURL: URL,
         maxThreadsPerDocument: Int,
         maxMessagesPerThread: Int,
-        maxTotalThreads: Int
+        maxTotalThreads: Int,
+        maxCachedBytes: Int = AnnotationReadCache<SharedCommentThread>.defaultMaxCachedBytes
     ) {
         let storage = AnnotationFileStorage(
             stateURL: stateURL,
@@ -56,6 +58,15 @@ public actor SharedCommentStore {
         self.maxThreadsPerDocument = max(1, maxThreadsPerDocument)
         self.maxMessagesPerThread = max(1, maxMessagesPerThread)
         self.maxTotalThreads = max(1, maxTotalThreads)
+        self.readCache = AnnotationReadCache(maxCachedBytes: maxCachedBytes)
+    }
+
+    var debugDecodeCount: Int {
+        readCache.decodeCount
+    }
+
+    var debugCachedByteCount: Int {
+        readCache.cachedByteCount
     }
 
     // MARK: - Queries
@@ -63,20 +74,24 @@ public actor SharedCommentStore {
     /// Returns all shared comment threads anchored to `documentID`, ordered by creation time.
     public func threads(for documentID: DocumentID) throws -> [SharedCommentThread] {
         try AnnotationValidation.validateDocumentID(documentID)
-        let persisted = try loadThreads()
-        return Self.sortForDisplay(persisted.filter { $0.documentID == documentID })
+        let snapshot = try loadSnapshot()
+        return snapshot.records(
+            for: documentID,
+            documentID: \.documentID,
+            sortForDisplay: Self.sortForDisplay
+        )
     }
 
     /// Returns a specific shared comment thread only if it belongs to `documentID`.
     public func thread(documentID: DocumentID, threadID: UUID) throws -> SharedCommentThread? {
         try AnnotationValidation.validateDocumentID(documentID)
-        let persisted = try loadThreads()
-        return persisted.first { $0.id == threadID && $0.documentID == documentID }
+        let snapshot = try loadSnapshot()
+        return snapshot.record(for: documentID, documentID: \.documentID) { $0.id == threadID }
     }
 
     /// Returns all persisted shared comment threads, optionally scoped to `libraryID`.
     public func allThreads(in libraryID: UUID? = nil) throws -> [SharedCommentThread] {
-        let persisted = try loadThreads()
+        let persisted = try loadSnapshot().records
         let filtered: [SharedCommentThread]
         if let libraryID {
             filtered = persisted.filter { $0.documentID.libraryID == libraryID }
@@ -310,7 +325,7 @@ public actor SharedCommentStore {
     @discardableResult
     public func deleteThreads(for documentID: DocumentID) throws -> Int {
         try AnnotationValidation.validateDocumentID(documentID)
-        guard try storage.fileExists() else {
+        guard try storageFileExists() else {
             return 0
         }
 
@@ -338,7 +353,7 @@ public actor SharedCommentStore {
             throw AnnotationStoreError.invalidDocumentRename
         }
 
-        guard try storage.fileExists() else {
+        guard try storageFileExists() else {
             return 0
         }
 
@@ -385,7 +400,7 @@ public actor SharedCommentStore {
         guard !plan.isEmpty else {
             return .empty
         }
-        guard try storage.fileExists() else {
+        guard try storageFileExists() else {
             return .empty
         }
 
@@ -402,7 +417,7 @@ public actor SharedCommentStore {
     /// Removes all shared comment threads belonging to `libraryID` without accessing any library folder.
     @discardableResult
     public func purgeLibrary(_ libraryID: UUID) throws -> Int {
-        guard try storage.fileExists() else {
+        guard try storageFileExists() else {
             return 0
         }
 
@@ -427,11 +442,59 @@ public actor SharedCommentStore {
 
     // MARK: - Persistence
 
+    private func storageFileExists() throws -> Bool {
+        do {
+            let exists = try storage.fileExists()
+            if !exists {
+                readCache.clear()
+            }
+            return exists
+        } catch {
+            readCache.clear()
+            throw error
+        }
+    }
+
     private func loadThreads() throws -> [SharedCommentThread] {
-        guard let data = try storage.readDataIfExists() else {
-            return []
+        try loadSnapshot().records
+    }
+
+    private func loadSnapshot() throws -> AnnotationReadSnapshot<SharedCommentThread> {
+        let data: Data?
+        do {
+            data = try storage.readDataIfExists()
+        } catch {
+            readCache.clear()
+            throw error
         }
 
+        guard let data else {
+            readCache.clear()
+            return .empty
+        }
+
+        if let cached = readCache.snapshot(matching: data) {
+            return cached
+        }
+
+        readCache.clear()
+        readCache.recordDecode()
+
+        let threads = try decodeAndValidateThreads(from: data)
+        if data.count <= readCache.maxCachedBytes {
+            let snapshot = AnnotationReadSnapshot(
+                records: threads,
+                documentID: \.documentID,
+                sortForDisplay: Self.sortForDisplay
+            )
+            readCache.store(rawData: data, snapshot: snapshot)
+            return snapshot
+        }
+
+        return AnnotationReadSnapshot(uncachedRecords: threads)
+    }
+
+    private func decodeAndValidateThreads(from data: Data) throws -> [SharedCommentThread] {
         try AnnotationFileStorage.validateSchemaHeader(
             data: data,
             expectedVersion: PersistedSharedCommentsFile.currentSchemaVersion,
@@ -504,7 +567,23 @@ public actor SharedCommentStore {
             throw AnnotationStoreError.persistenceFailed
         }
 
-        try storage.writeDataAtomically(data)
+        do {
+            try storage.writeDataAtomically(data)
+        } catch {
+            readCache.clear()
+            throw error
+        }
+
+        if data.count <= readCache.maxCachedBytes {
+            let snapshot = AnnotationReadSnapshot(
+                records: sorted,
+                documentID: \.documentID,
+                sortForDisplay: Self.sortForDisplay
+            )
+            readCache.store(rawData: data, snapshot: snapshot)
+        } else {
+            readCache.clear()
+        }
     }
 
     private static func sortForDisplay(_ threads: [SharedCommentThread]) -> [SharedCommentThread] {

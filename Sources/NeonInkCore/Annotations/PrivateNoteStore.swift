@@ -26,6 +26,7 @@ public actor PrivateNoteStore {
     private let storage: AnnotationFileStorage
     private let maxNotesPerDocument: Int
     private let maxTotalNotes: Int
+    private var readCache: AnnotationReadCache<PrivateNote>
 
     public init(stateURL: URL) {
         self.init(
@@ -38,7 +39,8 @@ public actor PrivateNoteStore {
     init(
         stateURL: URL,
         maxNotesPerDocument: Int,
-        maxTotalNotes: Int
+        maxTotalNotes: Int,
+        maxCachedBytes: Int = AnnotationReadCache<PrivateNote>.defaultMaxCachedBytes
     ) {
         let storage = AnnotationFileStorage(
             stateURL: stateURL,
@@ -50,6 +52,15 @@ public actor PrivateNoteStore {
         self.storage = storage
         self.maxNotesPerDocument = max(1, maxNotesPerDocument)
         self.maxTotalNotes = max(1, maxTotalNotes)
+        self.readCache = AnnotationReadCache(maxCachedBytes: maxCachedBytes)
+    }
+
+    var debugDecodeCount: Int {
+        readCache.decodeCount
+    }
+
+    var debugCachedByteCount: Int {
+        readCache.cachedByteCount
     }
 
     // MARK: - Queries
@@ -57,20 +68,24 @@ public actor PrivateNoteStore {
     /// Returns all private notes anchored to `documentID`, ordered by creation time.
     public func notes(for documentID: DocumentID) throws -> [PrivateNote] {
         try AnnotationValidation.validateDocumentID(documentID)
-        let persisted = try loadNotes()
-        return Self.sortForDisplay(persisted.filter { $0.documentID == documentID })
+        let snapshot = try loadSnapshot()
+        return snapshot.records(
+            for: documentID,
+            documentID: \.documentID,
+            sortForDisplay: Self.sortForDisplay
+        )
     }
 
     /// Returns a specific private note only if it belongs to `documentID`.
     public func note(documentID: DocumentID, noteID: UUID) throws -> PrivateNote? {
         try AnnotationValidation.validateDocumentID(documentID)
-        let persisted = try loadNotes()
-        return persisted.first { $0.id == noteID && $0.documentID == documentID }
+        let snapshot = try loadSnapshot()
+        return snapshot.record(for: documentID, documentID: \.documentID) { $0.id == noteID }
     }
 
     /// Returns all persisted private notes, optionally scoped to `libraryID`.
     public func allNotes(in libraryID: UUID? = nil) throws -> [PrivateNote] {
-        let persisted = try loadNotes()
+        let persisted = try loadSnapshot().records
         let filtered: [PrivateNote]
         if let libraryID {
             filtered = persisted.filter { $0.documentID.libraryID == libraryID }
@@ -192,7 +207,7 @@ public actor PrivateNoteStore {
     @discardableResult
     public func deleteNotes(for documentID: DocumentID) throws -> Int {
         try AnnotationValidation.validateDocumentID(documentID)
-        guard try storage.fileExists() else {
+        guard try storageFileExists() else {
             return 0
         }
 
@@ -220,7 +235,7 @@ public actor PrivateNoteStore {
             throw AnnotationStoreError.invalidDocumentRename
         }
 
-        guard try storage.fileExists() else {
+        guard try storageFileExists() else {
             return 0
         }
 
@@ -267,7 +282,7 @@ public actor PrivateNoteStore {
         guard !plan.isEmpty else {
             return .empty
         }
-        guard try storage.fileExists() else {
+        guard try storageFileExists() else {
             return .empty
         }
 
@@ -284,7 +299,7 @@ public actor PrivateNoteStore {
     /// Removes all private notes belonging to `libraryID` without accessing any library folder.
     @discardableResult
     public func purgeLibrary(_ libraryID: UUID) throws -> Int {
-        guard try storage.fileExists() else {
+        guard try storageFileExists() else {
             return 0
         }
 
@@ -309,11 +324,59 @@ public actor PrivateNoteStore {
 
     // MARK: - Persistence
 
+    private func storageFileExists() throws -> Bool {
+        do {
+            let exists = try storage.fileExists()
+            if !exists {
+                readCache.clear()
+            }
+            return exists
+        } catch {
+            readCache.clear()
+            throw error
+        }
+    }
+
     private func loadNotes() throws -> [PrivateNote] {
-        guard let data = try storage.readDataIfExists() else {
-            return []
+        try loadSnapshot().records
+    }
+
+    private func loadSnapshot() throws -> AnnotationReadSnapshot<PrivateNote> {
+        let data: Data?
+        do {
+            data = try storage.readDataIfExists()
+        } catch {
+            readCache.clear()
+            throw error
         }
 
+        guard let data else {
+            readCache.clear()
+            return .empty
+        }
+
+        if let cached = readCache.snapshot(matching: data) {
+            return cached
+        }
+
+        readCache.clear()
+        readCache.recordDecode()
+
+        let notes = try decodeAndValidateNotes(from: data)
+        if data.count <= readCache.maxCachedBytes {
+            let snapshot = AnnotationReadSnapshot(
+                records: notes,
+                documentID: \.documentID,
+                sortForDisplay: Self.sortForDisplay
+            )
+            readCache.store(rawData: data, snapshot: snapshot)
+            return snapshot
+        }
+
+        return AnnotationReadSnapshot(uncachedRecords: notes)
+    }
+
+    private func decodeAndValidateNotes(from data: Data) throws -> [PrivateNote] {
         try AnnotationFileStorage.validateSchemaHeader(
             data: data,
             expectedVersion: PersistedPrivateNotesFile.currentSchemaVersion,
@@ -374,7 +437,23 @@ public actor PrivateNoteStore {
             throw AnnotationStoreError.persistenceFailed
         }
 
-        try storage.writeDataAtomically(data)
+        do {
+            try storage.writeDataAtomically(data)
+        } catch {
+            readCache.clear()
+            throw error
+        }
+
+        if data.count <= readCache.maxCachedBytes {
+            let snapshot = AnnotationReadSnapshot(
+                records: sorted,
+                documentID: \.documentID,
+                sortForDisplay: Self.sortForDisplay
+            )
+            readCache.store(rawData: data, snapshot: snapshot)
+        } else {
+            readCache.clear()
+        }
     }
 
     private static func sortForDisplay(_ notes: [PrivateNote]) -> [PrivateNote] {

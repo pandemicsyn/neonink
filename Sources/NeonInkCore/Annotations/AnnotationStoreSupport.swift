@@ -512,3 +512,108 @@ struct AnnotationFileStorage: Sendable {
         }
     }
 }
+
+// MARK: - Internal Bounded Per-Actor Read Cache
+
+struct AnnotationReadSnapshot<Record: Sendable>: Sendable {
+    let records: [Record]
+    private let recordsByDocument: [DocumentID: [Record]]?
+
+    static var empty: Self {
+        Self(records: [], recordsByDocument: [:])
+    }
+
+    init(
+        records: [Record],
+        documentID: (Record) -> DocumentID,
+        sortForDisplay: ([Record]) -> [Record]
+    ) {
+        self.records = records
+        var grouped: [DocumentID: [Record]] = [:]
+        for record in records {
+            grouped[documentID(record), default: []].append(record)
+        }
+        for key in grouped.keys {
+            if let bucket = grouped[key], bucket.count > 1 {
+                grouped[key] = sortForDisplay(bucket)
+            }
+        }
+        self.recordsByDocument = grouped
+    }
+
+    init(uncachedRecords records: [Record]) {
+        self.records = records
+        self.recordsByDocument = nil
+    }
+
+    private init(records: [Record], recordsByDocument: [DocumentID: [Record]]?) {
+        self.records = records
+        self.recordsByDocument = recordsByDocument
+    }
+
+    func records(
+        for documentID: DocumentID,
+        documentID keyPath: KeyPath<Record, DocumentID>,
+        sortForDisplay: ([Record]) -> [Record]
+    ) -> [Record] {
+        if let recordsByDocument {
+            return recordsByDocument[documentID] ?? []
+        }
+        return sortForDisplay(records.filter { $0[keyPath: keyPath] == documentID })
+    }
+
+    func record(
+        for documentID: DocumentID,
+        documentID keyPath: KeyPath<Record, DocumentID>,
+        where predicate: (Record) -> Bool
+    ) -> Record? {
+        if let recordsByDocument {
+            return recordsByDocument[documentID]?.first(where: predicate)
+        }
+        return records.first { $0[keyPath: keyPath] == documentID && predicate($0) }
+    }
+}
+
+struct AnnotationReadCache<Record: Sendable>: Sendable {
+    static var defaultMaxCachedBytes: Int { 4 * 1024 * 1024 }
+
+    private struct Entry: Sendable {
+        let rawData: Data
+        let snapshot: AnnotationReadSnapshot<Record>
+    }
+
+    let maxCachedBytes: Int
+    private var entry: Entry?
+    private(set) var decodeCount: Int = 0
+
+    init(maxCachedBytes: Int = Self.defaultMaxCachedBytes) {
+        self.maxCachedBytes = max(0, maxCachedBytes)
+    }
+
+    var cachedByteCount: Int {
+        entry?.rawData.count ?? 0
+    }
+
+    func snapshot(matching rawData: Data) -> AnnotationReadSnapshot<Record>? {
+        guard let entry, entry.rawData == rawData else {
+            return nil
+        }
+        return entry.snapshot
+    }
+
+    mutating func store(rawData: Data, snapshot: AnnotationReadSnapshot<Record>) {
+        guard rawData.count <= maxCachedBytes else {
+            entry = nil
+            return
+        }
+        entry = Entry(rawData: rawData, snapshot: snapshot)
+    }
+
+    mutating func recordDecode() {
+        decodeCount += 1
+    }
+
+    mutating func clear() {
+        entry = nil
+    }
+}
