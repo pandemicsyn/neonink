@@ -455,6 +455,371 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
         XCTAssertFalse(coordinator.editorUndoManager.canUndo)
     }
 
+    // MARK: - Canonical-Equivalent Byte Fidelity & UTF-16 Boundary Safety
+
+    func testLiveBridgePreservesCanonicalEquivalentByteChangesAcrossBindingSyncAndUndoRedo() {
+        let nfc = "caf\u{00E9}"
+        let nfd = "cafe\u{0301}"
+        XCTAssertEqual(nfc, nfd)
+        XCTAssertFalse(SourceTextCodec.utf8BytesEqual(nfc, nfd))
+
+        var text = nfc
+        var selection = EditorSelection(location: 3, length: 1)
+        var textWriteCount = 0
+
+        let bridge = EditorTextViewBridge(
+            text: Binding(
+                get: { text },
+                set: {
+                    text = $0
+                    textWriteCount += 1
+                }
+            ),
+            selection: Binding(get: { selection }, set: { selection = $0 }),
+            documentID: "doc-unicode",
+            undoResetRevision: 0,
+            isEditable: true,
+            themeSnapshot: lightTheme
+        )
+        let coordinator = bridge.makeCoordinator()
+        let textView = MarkdownSourceTextView.makeTextKit2Editor()
+        textView.delegate = coordinator
+        textView.fallbackUndoManager = coordinator.editorUndoManager
+        textView.applyThemeSnapshot(lightTheme, restyleStorage: false)
+        coordinator.textView = textView
+
+        coordinator.syncInitialContent(
+            text: text,
+            selection: selection,
+            documentID: "doc-unicode",
+            undoResetRevision: 0,
+            themeSnapshot: lightTheme
+        )
+        XCTAssertTrue(SourceTextCodec.utf8BytesEqual(textView.string, nfc))
+
+        // Byte-identical external sync is a synchronous no-op.
+        coordinator.syncExternalStateIfNeeded(
+            incomingText: nfc,
+            incomingSelection: selection,
+            documentID: "doc-unicode",
+            undoResetRevision: 0
+        )
+        XCTAssertFalse(coordinator.editorUndoManager.canUndo)
+        XCTAssertEqual(textWriteCount, 0)
+
+        // 1. Live edit NFC -> NFD propagates exact bytes to binding and round-trips undo/redo.
+        textView.setSelectedRange(NSRange(location: 3, length: 1))
+        textView.insertText("e\u{0301}", replacementRange: NSRange(location: NSNotFound, length: 0))
+        finishEventTurn()
+        XCTAssertTrue(SourceTextCodec.utf8BytesEqual(textView.string, nfd))
+        XCTAssertTrue(SourceTextCodec.utf8BytesEqual(text, nfd))
+        XCTAssertEqual(textWriteCount, 1)
+
+        // Echoing the updated binding back into the bridge stays a synchronous no-op.
+        coordinator.syncExternalStateIfNeeded(
+            incomingText: text,
+            incomingSelection: selection,
+            documentID: "doc-unicode",
+            undoResetRevision: 0
+        )
+
+        coordinator.editorUndoManager.undo()
+        finishEventTurn()
+        XCTAssertTrue(SourceTextCodec.utf8BytesEqual(textView.string, nfc))
+        XCTAssertTrue(SourceTextCodec.utf8BytesEqual(text, nfc))
+
+        coordinator.editorUndoManager.redo()
+        finishEventTurn()
+        XCTAssertTrue(SourceTextCodec.utf8BytesEqual(textView.string, nfd))
+        XCTAssertTrue(SourceTextCodec.utf8BytesEqual(text, nfd))
+
+        // 2. Live edit NFD -> NFC propagates exact bytes to binding and round-trips undo/redo.
+        textView.setSelectedRange(NSRange(location: 3, length: 2))
+        textView.insertText("\u{00E9}", replacementRange: NSRange(location: NSNotFound, length: 0))
+        finishEventTurn()
+        XCTAssertTrue(SourceTextCodec.utf8BytesEqual(textView.string, nfc))
+        XCTAssertTrue(SourceTextCodec.utf8BytesEqual(text, nfc))
+
+        coordinator.editorUndoManager.undo()
+        finishEventTurn()
+        XCTAssertTrue(SourceTextCodec.utf8BytesEqual(textView.string, nfd))
+        XCTAssertTrue(SourceTextCodec.utf8BytesEqual(text, nfd))
+
+        coordinator.editorUndoManager.redo()
+        finishEventTurn()
+        XCTAssertTrue(SourceTextCodec.utf8BytesEqual(textView.string, nfc))
+        XCTAssertTrue(SourceTextCodec.utf8BytesEqual(text, nfc))
+
+        // 3. Same-document external sync applies NFC -> NFD and NFD -> NFC undoably.
+        text = nfd
+        let writesBeforeExternalSync = textWriteCount
+        coordinator.syncExternalStateIfNeeded(
+            incomingText: nfd,
+            incomingSelection: EditorSelection(location: 5, length: 0),
+            documentID: "doc-unicode",
+            undoResetRevision: 0
+        )
+        finishEventTurn()
+        XCTAssertTrue(SourceTextCodec.utf8BytesEqual(textView.string, nfd))
+        XCTAssertEqual(textWriteCount, writesBeforeExternalSync)
+
+        coordinator.editorUndoManager.undo()
+        finishEventTurn()
+        XCTAssertTrue(SourceTextCodec.utf8BytesEqual(textView.string, nfc))
+        XCTAssertTrue(SourceTextCodec.utf8BytesEqual(text, nfc))
+
+        coordinator.editorUndoManager.redo()
+        finishEventTurn()
+        XCTAssertTrue(SourceTextCodec.utf8BytesEqual(textView.string, nfd))
+        XCTAssertTrue(SourceTextCodec.utf8BytesEqual(text, nfd))
+
+        text = nfc
+        coordinator.syncExternalStateIfNeeded(
+            incomingText: nfc,
+            incomingSelection: EditorSelection(location: 4, length: 0),
+            documentID: "doc-unicode",
+            undoResetRevision: 0
+        )
+        finishEventTurn()
+        XCTAssertTrue(SourceTextCodec.utf8BytesEqual(textView.string, nfc))
+
+        coordinator.editorUndoManager.undo()
+        finishEventTurn()
+        XCTAssertTrue(SourceTextCodec.utf8BytesEqual(textView.string, nfd))
+        XCTAssertTrue(SourceTextCodec.utf8BytesEqual(text, nfd))
+
+        coordinator.editorUndoManager.redo()
+        finishEventTurn()
+        XCTAssertTrue(SourceTextCodec.utf8BytesEqual(textView.string, nfc))
+        XCTAssertTrue(SourceTextCodec.utf8BytesEqual(text, nfc))
+
+        // 4. Active IME composition is never clobbered by a canonical-equivalent external sync.
+        textView.setMarkedText(
+            "かんじ",
+            selectedRange: NSRange(location: 3, length: 0),
+            replacementRange: NSRange(location: NSNotFound, length: 0)
+        )
+        coordinator.syncExternalStateIfNeeded(
+            incomingText: nfd,
+            incomingSelection: EditorSelection(location: 0, length: 0),
+            documentID: "doc-unicode",
+            undoResetRevision: 0
+        )
+        XCTAssertTrue(textView.hasMarkedText())
+    }
+
+    func testLiveBridgeUndoRedoSynchronizesOrdinaryTypingFormattingIMEAndAvoidsEcho() {
+        var text = "Rollback"
+        var selection = EditorSelection(location: 8, length: 0)
+        var textWriteCount = 0
+        var savedSnapshot: String?
+
+        let bridge = EditorTextViewBridge(
+            text: Binding(
+                get: { text },
+                set: {
+                    text = $0
+                    textWriteCount += 1
+                }
+            ),
+            selection: Binding(get: { selection }, set: { selection = $0 }),
+            documentID: "doc-undo-sync",
+            undoResetRevision: 0,
+            isEditable: true,
+            themeSnapshot: lightTheme,
+            onSaveShortcut: { savedSnapshot = text }
+        )
+        let coordinator = bridge.makeCoordinator()
+        let textView = MarkdownSourceTextView.makeTextKit2Editor()
+        textView.delegate = coordinator
+        textView.fallbackUndoManager = coordinator.editorUndoManager
+        textView.applyThemeSnapshot(lightTheme, restyleStorage: false)
+        textView.onSaveShortcut = { [weak coordinator] in
+            coordinator?.syncTextAndSelectionToParentIfNeeded()
+            coordinator?.parent.onSaveShortcut()
+        }
+        coordinator.textView = textView
+
+        coordinator.syncInitialContent(
+            text: text,
+            selection: selection,
+            documentID: "doc-undo-sync",
+            undoResetRevision: 0,
+            themeSnapshot: lightTheme
+        )
+
+        // 1. Ordinary typing -> undo -> echo check -> immediate Save -> redo.
+        textView.insertText(" plan", replacementRange: NSRange(location: NSNotFound, length: 0))
+        finishEventTurn()
+        XCTAssertEqual(textView.string, "Rollback plan")
+        XCTAssertEqual(text, "Rollback plan")
+        XCTAssertEqual(textWriteCount, 1)
+
+        coordinator.editorUndoManager.undo()
+        XCTAssertEqual(textView.string, "Rollback")
+        XCTAssertEqual(text, "Rollback")
+        XCTAssertEqual(selection, EditorSelection(textView.selectedRange()))
+        XCTAssertEqual(textWriteCount, 2)
+        XCTAssertTrue(coordinator.editorUndoManager.canRedo)
+
+        // Echoing the post-undo binding back into the bridge stays a no-op and preserves redo.
+        coordinator.syncExternalStateIfNeeded(
+            incomingText: text,
+            incomingSelection: selection,
+            documentID: "doc-undo-sync",
+            undoResetRevision: 0
+        )
+        XCTAssertEqual(textWriteCount, 2)
+        XCTAssertTrue(coordinator.editorUndoManager.canRedo)
+
+        // Saving immediately after undo observes the exact visible post-undo text.
+        textView.onSaveShortcut?()
+        XCTAssertEqual(savedSnapshot, "Rollback")
+        finishEventTurn()
+
+        coordinator.editorUndoManager.redo()
+        XCTAssertEqual(textView.string, "Rollback plan")
+        XCTAssertEqual(text, "Rollback plan")
+        XCTAssertEqual(textWriteCount, 3)
+        finishEventTurn()
+
+        // 2. Formatting command -> undo -> redo keeps binding aligned and preserves groupsByEvent.
+        textView.setSelectedRange(NSRange(location: 0, length: 8))
+        XCTAssertTrue(textView.applyMarkdownCommand(.bold))
+        finishEventTurn()
+        XCTAssertEqual(text, "**Rollback** plan")
+        XCTAssertTrue(coordinator.editorUndoManager.groupsByEvent)
+        XCTAssertEqual(coordinator.editorUndoManager.groupingLevel, 0)
+
+        let writesAfterBold = textWriteCount
+        coordinator.editorUndoManager.undo()
+        finishEventTurn()
+        XCTAssertEqual(textView.string, "Rollback plan")
+        XCTAssertEqual(text, "Rollback plan")
+        XCTAssertEqual(textWriteCount, writesAfterBold + 1)
+
+        coordinator.editorUndoManager.redo()
+        finishEventTurn()
+        XCTAssertEqual(textView.string, "**Rollback** plan")
+        XCTAssertEqual(text, "**Rollback** plan")
+        XCTAssertEqual(textWriteCount, writesAfterBold + 2)
+
+        // 3. IME marked text stays out of binding; commit + undo/redo stay aligned.
+        textView.setSelectedRange(NSRange(location: (textView.string as NSString).length, length: 0))
+        let writesBeforeIME = textWriteCount
+        textView.setMarkedText(
+            "かんじ",
+            selectedRange: NSRange(location: 3, length: 0),
+            replacementRange: NSRange(location: NSNotFound, length: 0)
+        )
+        finishEventTurn()
+        XCTAssertTrue(textView.hasMarkedText())
+        XCTAssertEqual(text, "**Rollback** plan")
+        XCTAssertEqual(textWriteCount, writesBeforeIME)
+
+        textView.insertText("漢字", replacementRange: NSRange(location: NSNotFound, length: 0))
+        finishEventTurn()
+        XCTAssertFalse(textView.hasMarkedText())
+        XCTAssertEqual(text, "**Rollback** plan漢字")
+        XCTAssertEqual(textWriteCount, writesBeforeIME + 1)
+
+        coordinator.editorUndoManager.undo()
+        finishEventTurn()
+        XCTAssertEqual(textView.string, "**Rollback** plan")
+        XCTAssertEqual(text, "**Rollback** plan")
+        XCTAssertEqual(textWriteCount, writesBeforeIME + 2)
+
+        coordinator.editorUndoManager.redo()
+        finishEventTurn()
+        XCTAssertEqual(textView.string, "**Rollback** plan漢字")
+        XCTAssertEqual(text, "**Rollback** plan漢字")
+        XCTAssertEqual(textWriteCount, writesBeforeIME + 3)
+        XCTAssertTrue(coordinator.editorUndoManager.groupsByEvent)
+        XCTAssertEqual(coordinator.editorUndoManager.groupingLevel, 0)
+    }
+
+    func testCanonicalEquivalentReadOnlySyncAndMinimalUTF16ReplacementBoundaries() {
+        let nfc = "caf\u{00E9}"
+        let nfd = "cafe\u{0301}"
+
+        // Direct applyExternalTextChangeUndoably honors exact bytes and preserves no-op.
+        let undoManager = UndoManager()
+        let editableView = MarkdownSourceTextView.makeTextKit2Editor()
+        editableView.fallbackUndoManager = undoManager
+        editableView.applyThemeSnapshot(lightTheme, restyleStorage: false)
+        editableView.replaceDocumentTextWithoutUndo(
+            nfc,
+            selection: EditorSelection(location: 0, length: 0),
+            clearUndoStack: true
+        )
+        XCTAssertFalse(
+            editableView.applyExternalTextChangeUndoably(
+                to: nfc,
+                selection: EditorSelection(location: 0, length: 0)
+            )
+        )
+        XCTAssertFalse(undoManager.canUndo)
+
+        XCTAssertTrue(
+            editableView.applyExternalTextChangeUndoably(
+                to: nfd,
+                selection: EditorSelection(location: 5, length: 0)
+            )
+        )
+        finishEventTurn()
+        XCTAssertTrue(SourceTextCodec.utf8BytesEqual(editableView.string, nfd))
+        undoManager.undo()
+        finishEventTurn()
+        XCTAssertTrue(SourceTextCodec.utf8BytesEqual(editableView.string, nfc))
+        undoManager.redo()
+        finishEventTurn()
+        XCTAssertTrue(SourceTextCodec.utf8BytesEqual(editableView.string, nfd))
+
+        // Read-only disk pane updates exact UTF-8 bytes in both directions and skips identical syncs.
+        let readOnlyView = EditorReadOnlySourceView(
+            text: nfc,
+            themeSnapshot: lightTheme,
+            accessibilityLabel: "Disk source"
+        )
+        let readOnlyCoordinator = readOnlyView.makeCoordinator()
+        let diskTextView = MarkdownSourceTextView.makeTextKit2Editor(accessibilityLabel: "Disk source")
+        diskTextView.isEditable = false
+        diskTextView.allowsUndo = false
+        diskTextView.applyThemeSnapshot(lightTheme, restyleStorage: false)
+        readOnlyCoordinator.textView = diskTextView
+
+        readOnlyCoordinator.syncIfNeeded(text: nfc, themeSnapshot: lightTheme, accessibilityLabel: "Disk source")
+        XCTAssertTrue(SourceTextCodec.utf8BytesEqual(diskTextView.string, nfc))
+
+        diskTextView.setSelectedRange(NSRange(location: 1, length: 2))
+        readOnlyCoordinator.syncIfNeeded(text: nfc, themeSnapshot: lightTheme, accessibilityLabel: "Disk source")
+        XCTAssertEqual(diskTextView.selectedRange(), NSRange(location: 1, length: 2))
+
+        readOnlyCoordinator.syncIfNeeded(text: nfd, themeSnapshot: lightTheme, accessibilityLabel: "Disk source")
+        XCTAssertTrue(SourceTextCodec.utf8BytesEqual(diskTextView.string, nfd))
+
+        readOnlyCoordinator.syncIfNeeded(text: nfc, themeSnapshot: lightTheme, accessibilityLabel: "Disk source")
+        XCTAssertTrue(SourceTextCodec.utf8BytesEqual(diskTextView.string, nfc))
+
+        // Minimal UTF-16 replacement never splits composed sequences on either old or new boundaries.
+        let boundaryPairs: [(String, String, NSRange, String)] = [
+            ("caf\u{00E9}!", "cafe\u{0301}!", NSRange(location: 3, length: 1), "e\u{0301}"),
+            ("cafe\u{0301}!", "caf\u{00E9}!", NSRange(location: 3, length: 2), "\u{00E9}"),
+            ("ex", "e\u{0301}x", NSRange(location: 0, length: 1), "e\u{0301}"),
+            ("e\u{0301}x", "ex", NSRange(location: 0, length: 2), "e"),
+            ("a👦", "👩\u{200D}👦", NSRange(location: 0, length: 3), "👩\u{200D}👦"),
+            ("😀", "😁", NSRange(location: 0, length: 2), "😁")
+        ]
+        for (old, new, expectedRange, expectedReplacement) in boundaryPairs {
+            let (range, replacement) = MarkdownSourceTextView.minimalUTF16Replacement(from: old, to: new)
+            XCTAssertEqual(range, expectedRange)
+            XCTAssertTrue(SourceTextCodec.utf8BytesEqual(replacement, expectedReplacement))
+            XCTAssertEqual(EditorSelection.safeRange(range, in: old as NSString), range)
+            let applied = (old as NSString).replacingCharacters(in: range, with: replacement)
+            XCTAssertTrue(SourceTextCodec.utf8BytesEqual(applied, new))
+        }
+    }
+
     // MARK: - Composable EditorPane & Conflict View Smoke Check
 
     func testEditorPaneAndConflictViewConstructCleanlyInLightAndDarkThemes() {

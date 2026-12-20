@@ -200,7 +200,7 @@ public final class MarkdownSourceTextView: NSTextView {
     ) -> Bool {
         let normalized = EditorSourceNormalizer.normalizeToLF(rawText)
         let current = string
-        guard normalized != current else {
+        guard !SourceTextCodec.utf8BytesEqual(normalized, current) else {
             let safeSel = selection.clamped(to: current).nsRange
             if !hasMarkedText(), selectedRange() != safeSel {
                 setSelectedRange(safeSel)
@@ -389,12 +389,15 @@ public final class MarkdownSourceTextView: NSTextView {
         while prefix < minLen, oldNS.character(at: prefix) == newNS.character(at: prefix) {
             prefix += 1
         }
-        // Avoid splitting surrogate pairs at prefix boundary.
-        if prefix > 0, prefix < oldLen {
-            let composed = oldNS.rangeOfComposedCharacterSequence(at: prefix)
-            if composed.location < prefix {
-                prefix = composed.location
+        // Keep the prefix boundary on a valid composed character boundary in both strings.
+        while prefix > 0 {
+            let oldSafe = UTF16TextUtilities.snapToInsertionBoundary(prefix, in: oldNS)
+            let newSafe = UTF16TextUtilities.snapToInsertionBoundary(prefix, in: newNS)
+            let snapped = min(oldSafe, newSafe)
+            guard snapped < prefix else {
+                break
             }
+            prefix = snapped
         }
 
         var oldSuffixEnd = oldLen
@@ -405,13 +408,27 @@ public final class MarkdownSourceTextView: NSTextView {
             oldSuffixEnd -= 1
             newSuffixEnd -= 1
         }
-        if oldSuffixEnd < oldLen {
-            let composed = oldNS.rangeOfComposedCharacterSequence(at: oldSuffixEnd)
-            if composed.location < oldSuffixEnd {
-                let delta = NSMaxRange(composed) - oldSuffixEnd
-                oldSuffixEnd = min(oldLen, oldSuffixEnd + delta)
-                newSuffixEnd = min(newLen, newSuffixEnd + delta)
+        // Keep the suffix boundary on a valid composed character boundary in both strings.
+        while oldSuffixEnd < oldLen && newSuffixEnd < newLen {
+            let oldComposed = oldNS.rangeOfComposedCharacterSequence(at: oldSuffixEnd)
+            let oldDelta = oldComposed.location != NSNotFound && oldComposed.location < oldSuffixEnd
+                ? NSMaxRange(oldComposed) - oldSuffixEnd
+                : 0
+            let newComposed = newNS.rangeOfComposedCharacterSequence(at: newSuffixEnd)
+            let newDelta = newComposed.location != NSNotFound && newComposed.location < newSuffixEnd
+                ? NSMaxRange(newComposed) - newSuffixEnd
+                : 0
+            let delta = max(oldDelta, newDelta)
+            guard delta > 0 else {
+                break
             }
+            let maxStep = min(oldLen - oldSuffixEnd, newLen - newSuffixEnd)
+            let step = min(delta, maxStep)
+            guard step > 0 else {
+                break
+            }
+            oldSuffixEnd += step
+            newSuffixEnd += step
         }
 
         let replaceRange = NSRange(location: prefix, length: max(0, oldSuffixEnd - prefix))
@@ -483,9 +500,11 @@ public struct EditorTextViewBridge: NSViewRepresentable {
 
         let coordinator = context.coordinator
         textView.onSaveShortcut = { [weak coordinator] in
+            coordinator?.syncTextAndSelectionToParentIfNeeded()
             coordinator?.parent.onSaveShortcut()
         }
         textView.onReturnToReaderShortcut = { [weak coordinator] in
+            coordinator?.syncTextAndSelectionToParentIfNeeded()
             coordinator?.parent.onReturnToReaderShortcut()
         }
 
@@ -578,14 +597,41 @@ public struct EditorTextViewBridge: NSViewRepresentable {
         var isApplyingProgrammaticUpdate = false
 
         private var frameObserver: NSObjectProtocol?
+        private var undoObservers: [NSObjectProtocol] = []
 
         public init(_ parent: EditorTextViewBridge) {
             self.parent = parent
+            super.init()
+            installUndoObservers()
         }
 
         isolated deinit {
             if let frameObserver {
                 NotificationCenter.default.removeObserver(frameObserver)
+            }
+            for observer in undoObservers {
+                NotificationCenter.default.removeObserver(observer)
+            }
+        }
+
+        private func installUndoObservers() {
+            // TextKit 2 `NSTextView` mutates `NSTextStorage` during `UndoManager.undo()` and
+            // `redo()` without invoking `didChangeText()` or `NSTextViewDelegate.textDidChange(_:)`.
+            // Observing the editor's `UndoManager` synchronously keeps the SwiftUI bindings aligned
+            // with the visible text (including exact NFC/NFD UTF-8 bytes) without duplicating writes
+            // when AppKit also delivers `textDidChange(_:)`.
+            let center = NotificationCenter.default
+            for name in [Notification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange] {
+                let observer = center.addObserver(
+                    forName: name,
+                    object: editorUndoManager,
+                    queue: nil
+                ) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        self?.syncTextAndSelectionToParentIfNeeded()
+                    }
+                }
+                undoObservers.append(observer)
             }
         }
 
@@ -659,7 +705,7 @@ public struct EditorTextViewBridge: NSViewRepresentable {
                 return
             }
 
-            if textView.string != normalizedIncoming {
+            if !SourceTextCodec.utf8BytesEqual(textView.string, normalizedIncoming) {
                 isApplyingProgrammaticUpdate = true
                 defer { isApplyingProgrammaticUpdate = false }
 
@@ -740,7 +786,7 @@ public struct EditorTextViewBridge: NSViewRepresentable {
             return false
         }
 
-        public func textDidChange(_ notification: Notification) {
+        func syncTextAndSelectionToParentIfNeeded() {
             guard !isApplyingProgrammaticUpdate,
                   let textView,
                   !textView.hasMarkedText() else {
@@ -749,7 +795,7 @@ public struct EditorTextViewBridge: NSViewRepresentable {
             let updatedText = textView.string
             let updatedSelection = EditorSelection(textView.selectedRange())
 
-            if parent.text != updatedText {
+            if !SourceTextCodec.utf8BytesEqual(parent.text, updatedText) {
                 parent.text = updatedText
             }
             if parent.selection != updatedSelection {
@@ -757,8 +803,14 @@ public struct EditorTextViewBridge: NSViewRepresentable {
             }
         }
 
+        public func textDidChange(_ notification: Notification) {
+            syncTextAndSelectionToParentIfNeeded()
+        }
+
         public func textViewDidChangeSelection(_ notification: Notification) {
             guard !isApplyingProgrammaticUpdate,
+                  !editorUndoManager.isUndoing,
+                  !editorUndoManager.isRedoing,
                   let textView,
                   !textView.hasMarkedText() else {
                 return
@@ -806,38 +858,11 @@ struct EditorReadOnlySourceView: NSViewRepresentable {
     }
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
-        let coordinator = context.coordinator
-        guard let textView = coordinator.textView else { return }
-
-        scrollView.backgroundColor = themeSnapshot.colors.readerBackground.nsColor
-        if textView.accessibilityLabel() != accessibilityLabel {
-            textView.setAccessibilityLabel(accessibilityLabel)
-        }
-
-        let styleSignature = EditorTextViewBridge.StyleSignature(
-            colors: themeSnapshot.colors,
-            fontSize: themeSnapshot.typography.fontSize,
-            lineSpacingMultiple: themeSnapshot.typography.lineSpacingMultiple
+        context.coordinator.syncIfNeeded(
+            text: text,
+            themeSnapshot: themeSnapshot,
+            accessibilityLabel: accessibilityLabel
         )
-        let normalized = EditorSourceNormalizer.normalizeToLF(text)
-
-        let styleChanged = coordinator.lastStyleSignature != styleSignature
-        let textChanged = coordinator.lastText != normalized
-
-        if styleChanged {
-            coordinator.lastStyleSignature = styleSignature
-            textView.applyThemeSnapshot(themeSnapshot, restyleStorage: !textChanged)
-        }
-
-        if textChanged {
-            coordinator.lastText = normalized
-            let savedSelection = textView.selectedRange()
-            textView.replaceDocumentTextWithoutUndo(
-                normalized,
-                selection: EditorSelection(savedSelection),
-                clearUndoStack: true
-            )
-        }
     }
 
     @MainActor
@@ -846,5 +871,43 @@ struct EditorReadOnlySourceView: NSViewRepresentable {
         weak var textView: MarkdownSourceTextView?
         var lastStyleSignature: EditorTextViewBridge.StyleSignature?
         var lastText: String?
+
+        func syncIfNeeded(
+            text: String,
+            themeSnapshot: ResolvedThemeSnapshot,
+            accessibilityLabel: String
+        ) {
+            guard let textView else { return }
+
+            scrollView?.backgroundColor = themeSnapshot.colors.readerBackground.nsColor
+            if textView.accessibilityLabel() != accessibilityLabel {
+                textView.setAccessibilityLabel(accessibilityLabel)
+            }
+
+            let styleSignature = EditorTextViewBridge.StyleSignature(
+                colors: themeSnapshot.colors,
+                fontSize: themeSnapshot.typography.fontSize,
+                lineSpacingMultiple: themeSnapshot.typography.lineSpacingMultiple
+            )
+            let normalized = EditorSourceNormalizer.normalizeToLF(text)
+
+            let styleChanged = lastStyleSignature != styleSignature
+            let textChanged = lastText.map { !SourceTextCodec.utf8BytesEqual($0, normalized) } ?? true
+
+            if styleChanged {
+                lastStyleSignature = styleSignature
+                textView.applyThemeSnapshot(themeSnapshot, restyleStorage: !textChanged)
+            }
+
+            if textChanged {
+                lastText = normalized
+                let savedSelection = textView.selectedRange()
+                textView.replaceDocumentTextWithoutUndo(
+                    normalized,
+                    selection: EditorSelection(savedSelection),
+                    clearUndoStack: true
+                )
+            }
+        }
     }
 }
