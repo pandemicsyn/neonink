@@ -74,19 +74,40 @@ public final class MermaidWebViewSnapshotRenderer: NSObject, MermaidSnapshotRend
     struct SnapshotLayoutLimits: Equatable, Sendable { let maxContentWidth, maxContentHeight, padding: CGFloat }
     struct SnapshotPlan: Equatable, Sendable { let contentSize: CGSize; let snapshotWidthPoints: CGFloat; let expectedPixelSize: CGSize }
 
+    private enum StepFailure: Error, Sendable {
+        case cancelled
+        case invalidated
+        case timedOut
+        case failed(MermaidFailureReason)
+
+        var reason: MermaidFailureReason {
+            switch self {
+            case .cancelled: .renderFailed("Cancelled")
+            case .invalidated: .renderFailed("Renderer invalidated")
+            case .timedOut: .timedOut
+            case .failed(let reason): reason
+            }
+        }
+    }
+
+    @MainActor
+    private final class RenderState {
+        var hasOutstandingDOMMutation = false
+    }
+
     @MainActor
     private final class Step<Value: Sendable> {
-        private var continuation: CheckedContinuation<Result<Value, MermaidFailureReason>, Never>?
+        private var continuation: CheckedContinuation<Result<Value, StepFailure>, Never>?
         private var onDone: (@MainActor () -> Void)?
         var timeoutTask: Task<Void, Never>?
         var workTask: Task<Void, Never>?
 
-        init(_ cont: CheckedContinuation<Result<Value, MermaidFailureReason>, Never>, onDone: @escaping @MainActor () -> Void) {
+        init(_ cont: CheckedContinuation<Result<Value, StepFailure>, Never>, onDone: @escaping @MainActor () -> Void) {
             self.continuation = cont
             self.onDone = onDone
         }
 
-        func finish(_ result: Result<Value, MermaidFailureReason>) {
+        func finish(_ result: Result<Value, StepFailure>) {
             guard let continuation else { return }
             self.continuation = nil
             timeoutTask?.cancel(); timeoutTask = nil
@@ -103,6 +124,9 @@ public final class MermaidWebViewSnapshotRenderer: NSObject, MermaidSnapshotRend
     private let ruleCompiler: ContentRuleCompiler
     private var resources: MermaidBundledResources?
     private var webView: WKWebView?
+    // These rules cover only the fixed Mermaid bundle. Each replacement view
+    // installs them before it can navigate, even after a cancelled bootstrap.
+    private var compiledContentRuleList: WKContentRuleList?
     private var hasInstalledRules = false
     private var isReady = false
     private var isInvalidated = false
@@ -110,8 +134,8 @@ public final class MermaidWebViewSnapshotRenderer: NSObject, MermaidSnapshotRend
     private var slotWaiters: [(id: UUID, cont: CheckedContinuation<Bool, Never>)] = []
     private var stepSeq: UInt64 = 0
     private var diagramSeq: UInt64 = 0
-    private var activeStep: (id: UInt64, viewID: ObjectIdentifier, fail: @MainActor (MermaidFailureReason) -> Void)?
-    private var pendingBootstrap: (stepID: UInt64, viewID: ObjectIdentifier, nav: WKNavigation?, finish: @MainActor (Result<Void, MermaidFailureReason>) -> Void)?
+    private var activeStep: (id: UInt64, viewID: ObjectIdentifier, fail: @MainActor (StepFailure) -> Void)?
+    private var pendingBootstrap: (stepID: UInt64, viewID: ObjectIdentifier, nav: WKNavigation?, finish: @MainActor (Result<Void, StepFailure>) -> Void)?
 
     public nonisolated static func isAllowedNavigation(url: URL, bootstrapURL: URL) -> Bool {
         if url.absoluteString.lowercased() == "about:blank" { return true }
@@ -183,7 +207,8 @@ public final class MermaidWebViewSnapshotRenderer: NSObject, MermaidSnapshotRend
         let activeFail = activeStep?.fail
         activeStep = nil
         retireWebView()
-        activeFail?(.renderFailed("Renderer invalidated"))
+        compiledContentRuleList = nil
+        activeFail?(.invalidated)
         let waiters = slotWaiters
         slotWaiters.removeAll()
         waiters.forEach { $0.cont.resume(returning: false) }
@@ -234,53 +259,66 @@ public final class MermaidWebViewSnapshotRenderer: NSObject, MermaidSnapshotRend
         webView = nil
     }
 
+    private func immediateStepFailure(until deadline: ContinuousClock.Instant) -> StepFailure? {
+        if isInvalidated { return .invalidated }
+        if Task.isCancelled { return .cancelled }
+        return deadline > ContinuousClock.now ? nil : .timedOut
+    }
+
     private func ensureReady(until deadline: ContinuousClock.Instant) async -> Result<WKWebView, MermaidFailureReason> {
-        if isReady, hasInstalledRules, let existing = webView { return .success(existing) }
+        if isReady, hasInstalledRules, compiledContentRuleList != nil, let existing = webView { return .success(existing) }
         if resources == nil { resources = MermaidBundledResources.locate() }
         guard let resources else { return .failure(.resourcesUnavailable) }
+        if let failure = immediateStepFailure(until: deadline) { return .failure(failure.reason) }
         let view = webView ?? { let v = makeWebView(); webView = v; return v }()
 
         if !hasInstalledRules {
-            let rulesResult: Result<Void, MermaidFailureReason> = await runStep(until: deadline, webView: view) { stepID, finish in
-                ruleCompiler(Self.blockRemoteRuleListIdentifier, Self.contentRuleListJSON) { [weak self, weak view] compiled in
-                    guard let self, let view, self.webView === view, self.activeStep?.id == stepID else { return }
-                    switch compiled {
-                    case .compiled(let list):
-                        view.configuration.userContentController.add(list)
-                        self.hasInstalledRules = true
-                        finish(.success(()))
-                    case .missingStore: finish(.failure(.isolationUnavailable("Content rule store unavailable.")))
-                    case .failed(let detail): finish(.failure(.isolationUnavailable(detail)))
-                    case .emptyRuleList: finish(.failure(.isolationUnavailable("Empty remote-blocking rule list.")))
+            if let list = compiledContentRuleList {
+                view.configuration.userContentController.add(list)
+                hasInstalledRules = true
+            } else {
+                let rulesResult: Result<Void, StepFailure> = await runStep(until: deadline, webView: view) { stepID, finish in
+                    ruleCompiler(Self.blockRemoteRuleListIdentifier, Self.contentRuleListJSON) { [weak self, weak view] compiled in
+                        guard let self, !self.isInvalidated, let view, self.webView === view, self.activeStep?.id == stepID else { return }
+                        switch compiled {
+                        case .compiled(let list):
+                            self.compiledContentRuleList = list
+                            view.configuration.userContentController.add(list)
+                            self.hasInstalledRules = true
+                            finish(.success(()))
+                        case .missingStore: finish(.failure(.failed(.isolationUnavailable("Content rule store unavailable."))))
+                        case .failed(let detail): finish(.failure(.failed(.isolationUnavailable(detail))))
+                        case .emptyRuleList: finish(.failure(.failed(.isolationUnavailable("Empty remote-blocking rule list."))))
+                        }
                     }
+                    return nil
                 }
-                return nil
+                if case .failure(let failure) = rulesResult { retireWebView(); return .failure(failure.reason) }
             }
-            if case .failure(let reason) = rulesResult { retireWebView(); return .failure(reason) }
         }
 
-        let navResult: Result<Void, MermaidFailureReason> = await runStep(until: deadline, webView: view) { stepID, finish in
+        let navResult: Result<Void, StepFailure> = await runStep(until: deadline, webView: view) { stepID, finish in
             pendingBootstrap = (stepID, ObjectIdentifier(view), nil, finish)
             if let nav = view.loadFileURL(resources.bootstrapURL, allowingReadAccessTo: resources.resourceDirectoryURL) {
                 if pendingBootstrap?.stepID == stepID { pendingBootstrap?.nav = nav }
             } else {
-                finish(.failure(.resourcesUnavailable))
+                finish(.failure(.failed(.resourcesUnavailable)))
             }
             return nil
         }
-        if case .failure(let reason) = navResult { retireWebView(); return .failure(reason) }
+        if case .failure(let failure) = navResult { retireWebView(); return .failure(failure.reason) }
 
-        let probeResult: Result<Void, MermaidFailureReason> = await runStep(until: deadline, webView: view) { stepID, finish in
+        let probeResult: Result<Void, StepFailure> = await runStep(until: deadline, webView: view) { stepID, finish in
             Task { @MainActor [weak self, weak view] in
                 guard let self, let view, self.webView === view, self.activeStep?.id == stepID else { return }
                 let raw = try? await view.callAsyncJavaScript("return typeof window.mermaid?.render === 'function';", arguments: [:], in: nil, contentWorld: .page)
                 guard self.webView === view, self.activeStep?.id == stepID else { return }
-                finish((raw as? Bool) == true ? .success(()) : .failure(.resourcesUnavailable))
+                finish((raw as? Bool) == true ? .success(()) : .failure(.failed(.resourcesUnavailable)))
             }
         }
-        guard case .success = probeResult, webView === view, !isInvalidated, hasInstalledRules else {
+        guard case .success = probeResult, webView === view, !isInvalidated, hasInstalledRules, compiledContentRuleList != nil else {
             retireWebView()
-            if case .failure(let reason) = probeResult { return .failure(reason) }
+            if case .failure(let failure) = probeResult { return .failure(failure.reason) }
             return .failure(.renderFailed(isInvalidated ? "Renderer invalidated" : "Cancelled"))
         }
         isReady = true
@@ -322,10 +360,12 @@ public final class MermaidWebViewSnapshotRenderer: NSObject, MermaidSnapshotRend
         }
 
         let diagramID = "neonink-mermaid-\(diagramSeq)"
-        let outcome: Result<RenderOutcome, MermaidFailureReason> = await runStep(until: deadline, webView: webView) { stepID, finish in
+        let state = RenderState()
+        let outcome: Result<RenderOutcome, StepFailure> = await runStep(until: deadline, webView: webView) { stepID, finish in
             Task { @MainActor [weak self, weak webView] in
                 guard let self, let webView, self.webView === webView, self.activeStep?.id == stepID else { return }
                 do {
+                    state.hasOutstandingDOMMutation = true
                     let raw = try await webView.callAsyncJavaScript(
                         Self.renderScript,
                         arguments: [
@@ -336,7 +376,8 @@ public final class MermaidWebViewSnapshotRenderer: NSObject, MermaidSnapshotRend
                         in: nil, contentWorld: .page
                     )
                     guard self.webView === webView, self.activeStep?.id == stepID else { return }
-                    guard let dict = raw as? [String: Any] else { finish(.failure(.renderFailed("Unexpected Mermaid renderer response."))); return }
+                    state.hasOutstandingDOMMutation = false
+                    guard let dict = raw as? [String: Any] else { finish(.failure(.failed(.renderFailed("Unexpected Mermaid renderer response.")))); return }
                     guard (dict["ok"] as? Bool) == true else {
                         finish(.success(.syntaxError(.renderFailed((dict["error"] as? String) ?? "Mermaid rendering failed."))))
                         return
@@ -344,7 +385,7 @@ public final class MermaidWebViewSnapshotRenderer: NSObject, MermaidSnapshotRend
                     let backing = max(1.0, webView.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 1.0)
                     guard let rw = (dict["width"] as? NSNumber)?.doubleValue, let rh = (dict["height"] as? NSNumber)?.doubleValue,
                           let plan = Self.snapshotPlan(measuredSize: CGSize(width: rw, height: rh), scale: scale, backingScale: backing) else {
-                        finish(.failure(.renderFailed("Invalid Mermaid SVG bounds.")))
+                        finish(.failure(.failed(.renderFailed("Invalid Mermaid SVG bounds."))))
                         return
                     }
                     webView.frame = CGRect(origin: .zero, size: plan.contentSize)
@@ -357,19 +398,19 @@ public final class MermaidWebViewSnapshotRenderer: NSObject, MermaidSnapshotRend
                     let image = try await webView.takeSnapshot(configuration: snapCfg)
                     guard self.webView === webView, self.activeStep?.id == stepID else { return }
                     guard let rawCG = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
-                        finish(.failure(.renderFailed("Invalid snapshot image.")))
+                        finish(.failure(.failed(.renderFailed("Invalid snapshot image."))))
                         return
                     }
                     let snapshot = await Self.prepareSnapshot(rawCG, size: plan.contentSize, scale: scale)
                     guard self.webView === webView, self.activeStep?.id == stepID else { return }
                     guard let snap = snapshot else {
-                        finish(.failure(.renderFailed("Could not prepare the diagram image.")))
+                        finish(.failure(.failed(.renderFailed("Could not prepare the diagram image."))))
                         return
                     }
                     finish(.success(.snapshot(snap)))
                 } catch {
                     guard self.webView === webView, self.activeStep?.id == stepID else { return }
-                    finish(.failure(.renderFailed(error.localizedDescription)))
+                    finish(.failure(.failed(.renderFailed(error.localizedDescription))))
                 }
             }
         }
@@ -377,27 +418,28 @@ public final class MermaidWebViewSnapshotRenderer: NSObject, MermaidSnapshotRend
         switch outcome {
         case .success(.snapshot(let snapshot)): return .success(snapshot)
         case .success(.syntaxError(let reason)): return .failure(reason)
-        case .failure(let reason): retireWebView(); return .failure(reason)
+        case .failure(.cancelled) where !state.hasOutstandingDOMMutation && !isInvalidated && self.webView === webView:
+            // Once JavaScript has returned, only a read-only snapshot can still
+            // finish. The step ID rejects its result if a new diagram has started.
+            return .failure(.renderFailed("Cancelled"))
+        case .failure(let failure):
+            retireWebView()
+            return .failure(failure.reason)
         }
     }
 
     private func runStep<Value: Sendable>(
         until deadline: ContinuousClock.Instant,
         webView: WKWebView,
-        start: (UInt64, @escaping @MainActor (Result<Value, MermaidFailureReason>) -> Void) -> Task<Void, Never>?
-    ) async -> Result<Value, MermaidFailureReason> {
-        let immediate: () -> MermaidFailureReason? = {
-            if self.isInvalidated { return .renderFailed("Renderer invalidated") }
-            if Task.isCancelled { return .renderFailed("Cancelled") }
-            return deadline > ContinuousClock.now ? nil : .timedOut
-        }
-        if let reason = immediate() { return .failure(reason) }
+        start: (UInt64, @escaping @MainActor (Result<Value, StepFailure>) -> Void) -> Task<Void, Never>?
+    ) async -> Result<Value, StepFailure> {
+        if let failure = immediateStepFailure(until: deadline) { return .failure(failure) }
         stepSeq &+= 1
         let stepID = stepSeq, viewID = ObjectIdentifier(webView)
 
         return await withTaskCancellationHandler {
             await withCheckedContinuation { cont in
-                if let reason = immediate() { cont.resume(returning: .failure(reason)); return }
+                if let failure = immediateStepFailure(until: deadline) { cont.resume(returning: .failure(failure)); return }
                 let step = Step<Value>(cont) { [weak self] in
                     if self?.activeStep?.id == stepID { self?.activeStep = nil }
                     if self?.pendingBootstrap?.stepID == stepID { self?.pendingBootstrap = nil }
@@ -414,7 +456,7 @@ public final class MermaidWebViewSnapshotRenderer: NSObject, MermaidSnapshotRend
         } onCancel: {
             Task { @MainActor [weak self] in
                 guard let self, self.activeStep?.id == stepID else { return }
-                self.activeStep?.fail(.renderFailed("Cancelled"))
+                self.activeStep?.fail(.cancelled)
             }
         }
     }
@@ -427,7 +469,7 @@ public final class MermaidWebViewSnapshotRenderer: NSObject, MermaidSnapshotRend
         preferences: WKWebpagePreferences,
         decisionHandler: @MainActor @escaping (WKNavigationActionPolicy, WKWebpagePreferences) -> Void
     ) {
-        guard self.webView === webView, !isInvalidated, hasInstalledRules, !isReady,
+        guard self.webView === webView, !isInvalidated, hasInstalledRules, compiledContentRuleList != nil, !isReady,
               navigationAction.targetFrame?.isMainFrame == true,
               let res = resources, let url = navigationAction.request.url,
               Self.isAllowedNavigation(url: url, bootstrapURL: res.bootstrapURL) else {
@@ -448,22 +490,22 @@ public final class MermaidWebViewSnapshotRenderer: NSObject, MermaidSnapshotRend
     }
 
     public func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        finishBootstrap(in: webView, navigation: navigation, result: .failure(.renderFailed(error.localizedDescription)))
+        finishBootstrap(in: webView, navigation: navigation, result: .failure(.failed(.renderFailed(error.localizedDescription))))
     }
 
     public func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        finishBootstrap(in: webView, navigation: navigation, result: .failure(.renderFailed(error.localizedDescription)))
+        finishBootstrap(in: webView, navigation: navigation, result: .failure(.failed(.renderFailed(error.localizedDescription))))
     }
 
     public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         guard self.webView === webView else { return }
         let fail = activeStep?.viewID == ObjectIdentifier(webView) ? activeStep?.fail : nil
         retireWebView()
-        fail?(.renderFailed("WebContent process terminated."))
+        fail?(.failed(.renderFailed("WebContent process terminated.")))
     }
 
-    private func finishBootstrap(in webView: WKWebView, navigation: WKNavigation?, result: Result<Void, MermaidFailureReason>) {
-        guard self.webView === webView, hasInstalledRules, let pending = pendingBootstrap,
+    private func finishBootstrap(in webView: WKWebView, navigation: WKNavigation?, result: Result<Void, StepFailure>) {
+        guard self.webView === webView, hasInstalledRules, compiledContentRuleList != nil, let pending = pendingBootstrap,
               pending.viewID == ObjectIdentifier(webView), pending.nav === navigation,
               activeStep?.id == pending.stepID else { return }
         pendingBootstrap = nil

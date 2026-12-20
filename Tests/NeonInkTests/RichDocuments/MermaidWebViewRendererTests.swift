@@ -187,6 +187,97 @@ final class MermaidWebViewRendererTests: XCTestCase {
     }
 
     @MainActor
+    func testRetainedContentRuleListReusedAndEnforcedAcrossRetiredWebViews() async throws {
+        let realRes = try XCTUnwrap(MermaidBundledResources.locate())
+        let tempDir = try makeTempDir()
+        let bundleDir = tempDir.appendingPathComponent("Bundle", isDirectory: true).resolvingSymlinksInPath()
+        try FileManager.default.createDirectory(at: bundleDir, withIntermediateDirectories: true)
+
+        let bootstrapURL = bundleDir.appendingPathComponent("mermaid-bootstrap.html")
+        let scriptURL = bundleDir.appendingPathComponent("mermaid.min.js")
+        let blockedScriptURL = bundleDir.appendingPathComponent("blocked.js")
+        try "window.mermaid = { render: async () => ({ svg: '<svg viewBox=\"0 0 40 40\"></svg>' }) };".write(
+            to: blockedScriptURL, atomically: true, encoding: .utf8
+        )
+        try "<!doctype html><html><body><div id=\"mermaid-root\"></div><script src=\"blocked.js\"></script></body></html>".write(
+            to: bootstrapURL, atomically: true, encoding: .utf8
+        )
+        try Data().write(to: scriptURL)
+
+        let harness = RuleHarness()
+        let renderer = MermaidWebViewSnapshotRenderer(
+            configuration: MermaidSnapshotConfiguration(renderTimeout: .seconds(20)),
+            resources: MermaidBundledResources(bootstrapURL: bootstrapURL, scriptURL: scriptURL),
+            ruleCompiler: try makeRealRuleCompiler(in: tempDir, harness: harness)
+        )
+
+        // WebView #1 compiles rules, blocks `blocked.js`, fails the probe, and retires.
+        let first = await renderer.render(source: "graph TD\nA-->B", theme: .lightDefault, targetWidth: 640, scale: 2)
+        XCTAssertEqual(first.failureReason, .resourcesUnavailable)
+        XCTAssertEqual(harness.callCount, 1)
+
+        // WebView #2 must install the retained rule list before loading (still blocking `blocked.js`) without recompiling.
+        let second = await renderer.render(source: "graph TD\nA-->B", theme: .lightDefault, targetWidth: 640, scale: 2)
+        XCTAssertEqual(second.failureReason, .resourcesUnavailable)
+        XCTAssertEqual(harness.callCount, 1, "Retained content rule list must be reused and enforced on replacement WKWebView.")
+
+        // Restoring the real bundle lets WebView #3 bootstrap and render using the same retained rule list.
+        try Data(contentsOf: realRes.bootstrapURL).write(to: bootstrapURL, options: .atomic)
+        try Data(contentsOf: realRes.scriptURL).write(to: scriptURL, options: .atomic)
+        let third = await renderer.render(source: "flowchart LR\nA[Start] --> B[Reused]", theme: .lightDefault, targetWidth: 640, scale: 2)
+        switch third {
+        case .success(let snap):
+            XCTAssertGreaterThan(snap.intrinsicSize.width, 20)
+            XCTAssertGreaterThan(snap.intrinsicSize.height, 20)
+            XCTAssertEqual(harness.callCount, 1, "Replacement WKWebView after retirement must not recompile content rules.")
+        case .failure(let reason):
+            XCTFail("Expected replacement WKWebView render to succeed with retained rule list, got \(reason)")
+        }
+
+        await renderer.invalidate()
+        let afterInvalidate = await renderer.render(source: "graph TD\nA-->B", theme: .lightDefault, targetWidth: 640, scale: 2)
+        XCTAssertEqual(afterInvalidate.failureReason, .renderFailed("Renderer invalidated"))
+    }
+
+    @MainActor
+    func testStaleCompiledRuleCallbackDoesNotPopulateRetainedRuleList() async throws {
+        let res = try XCTUnwrap(MermaidBundledResources.locate())
+        let tempDir = try makeTempDir()
+        let ruleStore = try XCTUnwrap(WKContentRuleListStore(url: tempDir.appendingPathComponent("RuleStore", isDirectory: true)))
+        let rawCompiled = try await ruleStore.compileContentRuleList(
+            forIdentifier: "neonink-mermaid-stale-rule-test",
+            encodedContentRuleList: #"[{"trigger":{"url-filter":".*"},"action":{"type":"block"}}]"#
+        )
+        let compiledRule = try XCTUnwrap(rawCompiled)
+
+        let harness = RuleHarness()
+        let renderer = MermaidWebViewSnapshotRenderer(
+            configuration: MermaidSnapshotConfiguration(renderTimeout: .milliseconds(150)),
+            resources: res,
+            ruleCompiler: { _, _, completion in
+                harness.callCount += 1
+                if harness.callCount == 1 {
+                    harness.staleCompletion = completion
+                } else {
+                    Task { @MainActor in completion(.failed("fresh-compile-required")) }
+                }
+            }
+        )
+
+        let timedOut = await renderer.render(source: "graph TD\nA-->B", theme: .lightDefault, targetWidth: 640, scale: 2)
+        XCTAssertEqual(timedOut.failureReason, .timedOut)
+
+        // Late `.compiled` callback for timed-out op #1 must be ignored and not retained.
+        harness.staleCompletion?(.compiled(compiledRule))
+        harness.staleCompletion = nil
+
+        let second = await renderer.render(source: "graph TD\nA-->B", theme: .lightDefault, targetWidth: 640, scale: 2)
+        XCTAssertEqual(second.failureReason, .isolationUnavailable("fresh-compile-required"))
+        XCTAssertEqual(harness.callCount, 2, "Stale rule compilation callback must not populate the retained rule list.")
+        await renderer.invalidate()
+    }
+
+    @MainActor
     func testSnapshotSizingMathPreservesAspectWithoutCropping() throws {
         XCTAssertEqual(
             MermaidWebViewSnapshotRenderer.layoutLimits(targetWidth: 640, scale: 2.0, maxPixelDimension: 4_096),
