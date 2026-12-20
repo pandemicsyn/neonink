@@ -496,6 +496,63 @@ final class STLMetalTests: XCTestCase {
     }
 
     @MainActor
+    func testLiveCanvasInputMappingMath() throws {
+        XCTAssertNil(STLMetalCanvasView.dragOrbitDelta(from: CGPoint(x: 10, y: 10), to: CGPoint(x: 10, y: 10), viewportSize: CGSize(width: 300, height: 300)))
+        XCTAssertNil(STLMetalCanvasView.dragOrbitDelta(from: .zero, to: CGPoint(x: CGFloat.nan, y: 1), viewportSize: CGSize(width: 300, height: 300)))
+
+        let clampedDrag = try XCTUnwrap(STLMetalCanvasView.dragOrbitDelta(
+            from: CGPoint(x: 0, y: 0), to: CGPoint(x: 12, y: -6), viewportSize: CGSize(width: 40, height: 40)
+        ))
+        let clampedRadPerPt = Float((Double.pi * 1.4) / 120.0)
+        XCTAssertEqual(clampedDrag.deltaYaw, -12 * clampedRadPerPt, accuracy: 1e-5)
+        XCTAssertEqual(clampedDrag.deltaPitch, 6 * clampedRadPerPt, accuracy: 1e-5)
+
+        let scaledDrag = try XCTUnwrap(STLMetalCanvasView.dragOrbitDelta(
+            from: CGPoint(x: 10, y: 20), to: CGPoint(x: 30, y: 30), viewportSize: CGSize(width: 600, height: 240)
+        ))
+        let scaledRadPerPt = Float((Double.pi * 1.4) / 240.0)
+        XCTAssertEqual(scaledDrag.deltaYaw, -20 * scaledRadPerPt, accuracy: 1e-5)
+        XCTAssertEqual(scaledDrag.deltaPitch, -10 * scaledRadPerPt, accuracy: 1e-5)
+
+        // Scroll bubbling filters: horizontal, momentum, and non-finite deltas yield nil.
+        XCTAssertNil(STLMetalCanvasView.scrollZoomFactor(deltaX: 12, deltaY: 0, hasPreciseDeltas: true, isMomentum: false))
+        XCTAssertNil(STLMetalCanvasView.scrollZoomFactor(deltaX: 15, deltaY: 4, hasPreciseDeltas: true, isMomentum: false))
+        XCTAssertNil(STLMetalCanvasView.scrollZoomFactor(deltaX: 0, deltaY: 10, hasPreciseDeltas: true, isMomentum: true))
+        XCTAssertNil(STLMetalCanvasView.scrollZoomFactor(deltaX: 0, deltaY: .nan, hasPreciseDeltas: false, isMomentum: false))
+
+        // Precise vs line multipliers, direction inversion, and ±2 exponent clamp.
+        let precise = try XCTUnwrap(STLMetalCanvasView.scrollZoomFactor(deltaX: 0, deltaY: 10, hasPreciseDeltas: true, isMomentum: false))
+        let line = try XCTUnwrap(STLMetalCanvasView.scrollZoomFactor(deltaX: 0, deltaY: 10, hasPreciseDeltas: false, isMomentum: false))
+        XCTAssertEqual(precise, Float(exp(0.08)), accuracy: 1e-5)
+        XCTAssertEqual(line, Float(exp(0.8)), accuracy: 1e-5)
+
+        let invertedIn = try XCTUnwrap(STLMetalCanvasView.scrollZoomFactor(
+            deltaX: 0, deltaY: -10, hasPreciseDeltas: true, isMomentum: false, isDirectionInverted: true
+        ))
+        let invertedOut = try XCTUnwrap(STLMetalCanvasView.scrollZoomFactor(
+            deltaX: 0, deltaY: 10, hasPreciseDeltas: true, isMomentum: false, isDirectionInverted: true
+        ))
+        XCTAssertEqual(invertedIn, Float(exp(0.08)), accuracy: 1e-5)
+        XCTAssertEqual(invertedOut, Float(exp(-0.08)), accuracy: 1e-5)
+
+        XCTAssertEqual(
+            try XCTUnwrap(STLMetalCanvasView.scrollZoomFactor(deltaX: 0, deltaY: 10_000, hasPreciseDeltas: false, isMomentum: false)),
+            Float(exp(2.0)), accuracy: 1e-4
+        )
+        XCTAssertEqual(
+            try XCTUnwrap(STLMetalCanvasView.scrollZoomFactor(deltaX: 0, deltaY: -10_000, hasPreciseDeltas: false, isMomentum: false)),
+            Float(exp(-2.0)), accuracy: 1e-5
+        )
+
+        // Magnify zoom mapping and ±2 clamp.
+        XCTAssertNil(STLMetalCanvasView.magnifyZoomFactor(magnification: 0))
+        XCTAssertNil(STLMetalCanvasView.magnifyZoomFactor(magnification: .infinity))
+        XCTAssertEqual(try XCTUnwrap(STLMetalCanvasView.magnifyZoomFactor(magnification: 0.5)), Float(exp(0.5)), accuracy: 1e-5)
+        XCTAssertEqual(try XCTUnwrap(STLMetalCanvasView.magnifyZoomFactor(magnification: 9.0)), Float(exp(2.0)), accuracy: 1e-4)
+        XCTAssertEqual(try XCTUnwrap(STLMetalCanvasView.magnifyZoomFactor(magnification: -9.0)), Float(exp(-2.0)), accuracy: 1e-5)
+    }
+
+    @MainActor
     func testCanvasPresentsTheUnavailableGPUFallback() async {
         var failure: STLMetalError?
         let host = NSHostingView(rootView: STLMetalView(
@@ -525,13 +582,39 @@ final class STLMetalTests: XCTestCase {
         let view = STLMetalCanvasView(frame: CGRect(x: 0, y: 0, width: 320, height: 240), pipeline: pipeline)
         XCTAssertTrue(view.isPaused)
         XCTAssertTrue(view.enableSetNeedsDisplay)
+        XCTAssertFalse(view.presentsWithTransaction)
         XCTAssertEqual(view.colorPixelFormat, .bgra8Unorm_srgb)
         XCTAssertEqual(view.depthStencilPixelFormat, .depth32Float)
+        XCTAssertEqual(view.colorspace?.name, CGColorSpace.sRGB)
+
+        // Focus ring and VoiceOver accessibility controls.
+        XCTAssertTrue(view.acceptsFirstResponder)
+        XCTAssertEqual(view.focusRingMaskBounds, view.bounds.insetBy(dx: 2, dy: 2))
+        XCTAssertTrue(view.isAccessibilityElement())
+        XCTAssertEqual(view.accessibilityValue() as? String, "100% zoom")
+
+        let actions = try XCTUnwrap(view.accessibilityCustomActions())
+        XCTAssertEqual(
+            actions.map(\.name),
+            ["Rotate left", "Rotate right", "Rotate up", "Rotate down", "Zoom in", "Zoom out", "Reset view"]
+        )
+        XCTAssertTrue(view.accessibilityPerformIncrement())
+        XCTAssertGreaterThan(view.camera.zoom, STLMetalCamera.defaultZoom)
+        XCTAssertTrue(view.accessibilityPerformDecrement())
+        XCTAssertEqual(view.camera.zoom, STLMetalCamera.defaultZoom, accuracy: 1e-5)
+
+        let rotateLeft = try XCTUnwrap(actions.first { $0.name == "Rotate left" })
+        let resetView = try XCTUnwrap(actions.first { $0.name == "Reset view" })
+        XCTAssertTrue(rotateLeft.handler?() ?? false)
+        XCTAssertNotEqual(view.camera.yaw, STLMetalCamera.defaultYaw)
+        XCTAssertTrue(resetView.handler?() ?? false)
+        XCTAssertEqual(view.camera, .default)
 
         view.updateMesh(cube)
         let firstBuffer = try XCTUnwrap(view.vertexBuffer)
         let firstID = ObjectIdentifier(firstBuffer as AnyObject)
         XCTAssertEqual(view.uploadedVertexCount, 36)
+        XCTAssertEqual(view.uploadState, .ready)
 
         // Updating camera, appearance or re-passing same COW mesh reuses the GPU buffer.
         view.updateAppearance(.dark)
@@ -551,15 +634,119 @@ final class STLMetalTests: XCTestCase {
         XCTAssertEqual(view.camera, .default)
         XCTAssertFalse(view.handleKeyAction(specialKey: nil, characters: "r", modifiers: [.command]))
 
-        // A slow upload for the next model cannot render the previous mesh, even for one frame.
-        let large = STLMesh(format: .binary, vertices: Array(repeating: cube.vertices[0], count: 100_002), bounds: cube.bounds)
-        view.updateMesh(large)
-        XCTAssertNil(view.vertexBuffer)
-        XCTAssertEqual(view.uploadedVertexCount, 0)
-        view.updateMesh(cube)
-        XCTAssertEqual(view.uploadedVertexCount, 36)
+        // Scroll bubbling for horizontal, momentum, and clamped zoom limits.
+        XCTAssertFalse(view.handleScrollZoom(deltaX: 12, deltaY: 0, hasPreciseDeltas: true, isMomentum: false))
+        XCTAssertFalse(view.handleScrollZoom(deltaX: 12, deltaY: 4, hasPreciseDeltas: true, isMomentum: false))
+        XCTAssertFalse(view.handleScrollZoom(deltaX: 0, deltaY: 12, hasPreciseDeltas: true, isMomentum: true))
+        XCTAssertTrue(view.handleScrollZoom(deltaX: 0, deltaY: 12, hasPreciseDeltas: true, isMomentum: false))
+        XCTAssertGreaterThan(view.camera.zoom, STLMetalCamera.defaultZoom)
+
+        view.updateCamera(STLMetalCamera(zoom: STLMetalCamera.maxZoom))
+        XCTAssertFalse(view.handleScrollZoom(deltaX: 0, deltaY: 10, hasPreciseDeltas: false, isMomentum: false))
+        XCTAssertTrue(view.handleScrollZoom(deltaX: 0, deltaY: -10, hasPreciseDeltas: false, isMomentum: false))
+
+        view.updateCamera(STLMetalCamera(zoom: STLMetalCamera.minZoom))
+        XCTAssertFalse(view.handleScrollZoom(deltaX: 0, deltaY: -10, hasPreciseDeltas: false, isMomentum: false))
+        XCTAssertTrue(view.handleScrollZoom(deltaX: 0, deltaY: 10, hasPreciseDeltas: false, isMomentum: false))
+
         view.releaseResources()
         XCTAssertNil(view.vertexBuffer)
+    }
+
+    @MainActor
+    func testLiveCanvasAsyncUploadLifecycleAndStaleUploadDiscard() async throws {
+        try XCTSkipIf(MTLCreateSystemDefaultDevice() == nil, "Metal GPU unavailable on this host")
+        let pipeline = try STLMetalPipeline.shared()
+        let cube = makeBoxMesh(min: SIMD3(-1, -1, -1), max: SIMD3(1, 1, 1))
+        let large = STLMesh(format: .binary, vertices: Array(repeating: cube.vertices[0], count: 100_002), bounds: cube.bounds)
+
+        // Positive case: real async upload transitions uploading -> ready and publishes the large buffer.
+        let view = STLMetalCanvasView(frame: CGRect(x: 0, y: 0, width: 320, height: 240), pipeline: pipeline)
+        var transitions: [STLMetalCanvasView.UploadState] = []
+        view.onUploadStateChange = { transitions.append($0) }
+
+        view.updateMesh(large)
+        XCTAssertEqual(view.uploadState, .uploading)
+        XCTAssertEqual(view.accessibilityValue() as? String, "Loading 3D model")
+        XCTAssertNil(view.vertexBuffer)
+        XCTAssertEqual(view.uploadedVertexCount, 0)
+
+        let uploadTask = try XCTUnwrap(view.uploadTask)
+        await uploadTask.value
+        XCTAssertEqual(view.uploadState, .ready)
+        XCTAssertEqual(view.uploadedVertexCount, 100_002)
+        XCTAssertNotNil(view.vertexBuffer)
+        XCTAssertEqual(transitions, [.uploading, .ready])
+        view.releaseResources()
+
+        actor UploadGate {
+            private var startedContinuation: CheckedContinuation<Void, Never>?
+            private var hasStarted = false
+            private var releaseContinuation: CheckedContinuation<Void, Never>?
+            private var isReleased = false
+
+            func signalStartedAndWait() async {
+                hasStarted = true
+                startedContinuation?.resume()
+                startedContinuation = nil
+                guard !isReleased else { return }
+                await withCheckedContinuation { releaseContinuation = $0 }
+            }
+
+            func waitUntilStarted() async {
+                guard !hasStarted else { return }
+                await withCheckedContinuation { startedContinuation = $0 }
+            }
+
+            func release() {
+                isReleased = true
+                releaseContinuation?.resume()
+                releaseContinuation = nil
+            }
+        }
+
+        // Stale upload returning a buffer after switching to cube must not overwrite cube.
+        let successGate = UploadGate()
+        let successView = STLMetalCanvasView(frame: CGRect(x: 0, y: 0, width: 320, height: 240), pipeline: pipeline) { pipeline, mesh in
+            await successGate.signalStartedAndWait()
+            return try pipeline.makeVertexBuffer(for: mesh).buffer
+        }
+        successView.updateMesh(large)
+        let staleSuccessTask = try XCTUnwrap(successView.uploadTask)
+        await successGate.waitUntilStarted()
+        XCTAssertEqual(successView.uploadState, .uploading)
+        XCTAssertNil(successView.vertexBuffer)
+
+        successView.updateMesh(cube)
+        let cubeBufferID = ObjectIdentifier(try XCTUnwrap(successView.vertexBuffer) as AnyObject)
+        XCTAssertEqual(successView.uploadState, .ready)
+        XCTAssertEqual(successView.uploadedVertexCount, 36)
+
+        await successGate.release()
+        await staleSuccessTask.value
+        XCTAssertEqual(successView.uploadState, .ready)
+        XCTAssertEqual(successView.uploadedVertexCount, 36)
+        XCTAssertEqual(ObjectIdentifier(try XCTUnwrap(successView.vertexBuffer) as AnyObject), cubeBufferID)
+        successView.releaseResources()
+
+        // Stale upload failing with a non-cancellation error after switching to cube must not clobber cube.
+        let errorGate = UploadGate()
+        let errorView = STLMetalCanvasView(frame: CGRect(x: 0, y: 0, width: 320, height: 240), pipeline: pipeline) { _, _ in
+            await errorGate.signalStartedAndWait()
+            throw STLMetalError.failed("stale upload failed")
+        }
+        errorView.updateMesh(large)
+        let staleErrorTask = try XCTUnwrap(errorView.uploadTask)
+        await errorGate.waitUntilStarted()
+
+        errorView.updateMesh(cube)
+        let errorViewCubeID = ObjectIdentifier(try XCTUnwrap(errorView.vertexBuffer) as AnyObject)
+        await errorGate.release()
+        await staleErrorTask.value
+        XCTAssertEqual(errorView.uploadState, .ready)
+        XCTAssertEqual(errorView.uploadedVertexCount, 36)
+        XCTAssertEqual(ObjectIdentifier(try XCTUnwrap(errorView.vertexBuffer) as AnyObject), errorViewCubeID)
+        errorView.releaseResources()
     }
 
     // MARK: - Synthetic geometry & PNG pixel helpers
