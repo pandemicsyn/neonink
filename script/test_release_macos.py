@@ -1,5 +1,5 @@
 """Offline release checks. No signing credentials, uploads or real git changes."""
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 import os
 import plistlib
 from pathlib import Path
@@ -23,6 +23,7 @@ class ReleaseTests(unittest.TestCase):
             "SENTRY_DSN": "https://key@example.invalid/1",
         }))
         stack.enter_context(patch.object(release, "build_app"))
+        self.verify_installer = stack.enter_context(patch.object(release, "verify_installer"))
         stack.enter_context(patch.object(release.appcast, "check_key"))
         stack.enter_context(patch.object(release.appcast, "create", return_value=root / "appcast.xml"))
         self.commands = []
@@ -41,10 +42,19 @@ class ReleaseTests(unittest.TestCase):
 
     def test_local_never_uploads_even_with_signing_settings(self):
         self.build()
-        self.assertEqual([cmd[0] for cmd in self.commands], ["dsymutil", "hdiutil", "hdiutil"])
+        self.verify_installer.assert_called_once()
+        self.assertEqual([cmd[0] for cmd in self.commands], ["dsymutil", "hdiutil"])
+
+    def test_invalid_final_image_stops_before_uploads(self):
+        self.verify_installer.side_effect = SystemExit("invalid image")
+        with self.assertRaisesRegex(SystemExit, "invalid image"):
+            self.build("--draft")
+        self.assertIn(("xcrun", "stapler", "validate"), [cmd[:3] for cmd in self.commands])
+        self.assertFalse(any(cmd[0] == "sentry" or cmd[:2] == ("gh", "release") for cmd in self.commands))
 
     def test_draft_targets_commit_after_ticket_validation(self):
         self.build("--draft")
+        self.verify_installer.assert_called_once()
         upload = self.commands[-1]
         self.assertEqual(upload[:3], ("gh", "release", "create"))
         self.assertIn("--draft", upload)
@@ -161,6 +171,40 @@ class BuildAppPackagingTests(unittest.TestCase):
         if args[:2] == ("git", "rev-list"):
             return "42"
         return ""
+
+    def test_installer_checks_the_mounted_copy_and_always_detaches(self):
+        version, commit = "0.1.0-beta.1", "a" * 40
+        build = release.build_app(self.stage, version, commit, "-")
+        contents = self.stage / "Neon Ink.app/Contents"
+        (contents / "Frameworks/Sparkle.framework/Sparkle").write_bytes(b"sparkle")
+        mermaid = contents / "Resources/MarkdownKit_MarkdownKit.bundle/Contents/Resources"
+        mermaid.mkdir(parents=True)
+        (mermaid / "mermaid-bootstrap.html").write_text("bootstrap")
+        (mermaid / "mermaid.min.js").write_text("script")
+        uuid = f"UUID: {'A' * 36} ({release.platform.machine()})"
+        image, symbols = self.root / "NeonInk.dmg", self.root / "NeonInk.dSYM"
+
+        def check(symbol_uuid=uuid, expected_commit=commit):
+            self.commands.clear()
+            with patch.object(release.tempfile, "TemporaryDirectory",
+                              return_value=nullcontext(str(self.stage))), \
+                    patch.object(release, "read", side_effect=[uuid, symbol_uuid]):
+                try:
+                    release.verify_installer(image, symbols, version, build, expected_commit)
+                finally:
+                    self.assertEqual(self.commands[0], ("hdiutil", "verify", "-quiet", image))
+                    self.assertIn("-readonly", self.commands[1])
+                    self.assertEqual(self.commands[2][-1], contents.parent)
+                    self.assertEqual(self.commands[-1], ("hdiutil", "detach", "-quiet", self.stage))
+
+        check()
+        with self.assertRaisesRegex(SystemExit, "debug symbols"):
+            check(symbol_uuid=uuid.replace("A", "B"))
+        with self.assertRaisesRegex(SystemExit, "NeonInkCommit"):
+            check(expected_commit="b" * 40)
+        (mermaid / "mermaid.min.js").write_bytes(b"")
+        with self.assertRaisesRegex(SystemExit, "mermaid.min.js"):
+            check()
 
     def test_build_app_embeds_mcp_and_sentry_in_signed_release(self):
         with patch.dict(os.environ, {"SENTRY_DSN": "https://key@example.invalid/1"}):

@@ -4,7 +4,7 @@
 
 A native Markdown workspace for your Mac. Beautiful to read, effortless to navigate, and built for working alongside AI agents.
 
-**Available from source** — Build Neon Ink from source on macOS 27 or later with Xcode 27 or later using `swift run NeonInk`. There is no packaged release yet. See the [roadmap](ROADMAP.md) for current milestones and planned features.
+**Available from source** — You can run Neon Ink on macOS 27 or later with Xcode 27 or later. There is no published installer yet. See the [roadmap](ROADMAP.md) for release progress.
 
 [neonink.app](https://neonink.app) · [Product vision](PRODUCT.md) · [Roadmap](ROADMAP.md)
 
@@ -13,6 +13,22 @@ A native Markdown workspace for your Mac. Beautiful to read, effortless to navig
 Your agent sends a Markdown migration plan and an HTML benchmark report to your **Inbox**. Halfway through the plan, you highlight a paragraph and ask, “How do we roll back if the migration fails?”
 
 Share that comment with the agent and keep separate notes or highlights private on your Mac. The agent reads shared threads, replies in context and revises the plan or regenerates the HTML report. When the revision arrives, compare it against the version under review, check the rollback steps, resolve the thread and approve that revision. Opening a document, marking an **Inbox** submission reviewed, resolving a thread and approving a revision are four separate decisions. Only the reviewer can approve a revision, and any later change clears it.
+
+## Install and try Neon Ink
+
+Open Xcode once to finish setup. Then run these commands in Terminal.
+
+```sh
+git clone https://github.com/pandemicsyn/neonink.git
+cd neonink
+swift run NeonInk
+```
+
+To install a local app instead, use the [local build instructions](RELEASING.md#local-build) from the same checkout. Open the disk image, drag **Neon Ink** to **Applications**, eject the image and open **Neon Ink** from Applications. The app includes its own MCP server.
+
+For a first review, duplicate the [sample library](demo/README.md) at `demo/Field Notes` in Finder and choose **Add Library** on that copy. Open **Iceland → Shoot-Plan.md** and select a sentence under **Scout the shore**. In **Review**, choose **Share…**, ask a question and choose **Share Comment**. You can do this with agent access off.
+
+To try an agent revision, follow [Set up access](docs/mcp.md#set-up-access) and grant **Read & Write** only to the copy. Ask your agent to read the shared question, reply and revise the relevant section through Neon Ink. Open the submission in **Inbox**, compare the change in **Review**, resolve the thread and approve the revision if it looks right.
 
 ## Start with your own notes
 
@@ -41,6 +57,14 @@ Try asking your agent to find the rollout section of a plan and preview a change
 Close the reader window and the server stays available in the menu bar. Pause access there whenever you like. Quitting Neon Ink stops the server and disconnects agents.
 
 All clients using the same token share these permissions. They govern access through Neon Ink. An agent with separate filesystem access can still use its own tools.
+
+## Remove Neon Ink
+
+1. Save any drafts you want to keep. If you connected an agent, choose **Settings → Agents → Revoke… → Revoke & Turn Off**. Remove the connection and any copied token from your agent’s configuration.
+2. Choose **Neon Ink → Quit Neon Ink**. Closing the reader alone can leave the server running.
+3. Move **Neon Ink.app** from **Applications** to the Trash. If you used only `swift run`, there’s no installed app to remove. Keep your library folders, including any notes you saved inside the source checkout.
+
+To keep local notes, shared discussions, approvals, drafts and reading positions for a reinstall, leave the app’s data in place. To remove that data from the default setup, use **Finder → Go → Go to Folder…** and open `~/Library/Application Support/`. Back up the **NeonInk** folder, check that it contains no library you want to keep, then move just that folder to the Trash. This removes local review history for **all** libraries.
 
 ## Explore the project
 

@@ -133,6 +133,45 @@ def build_app(stage, version, commit, identity):
     return info["CFBundleVersion"]
 
 
+def verify_installer(dmg, dsym, version, build, commit):
+    """Check the files a tester receives before handing off the image or symbols."""
+    run("hdiutil", "verify", "-quiet", dmg)
+    with tempfile.TemporaryDirectory(dir=dmg.parent) as tmp:
+        mount = Path(tmp)
+        run("hdiutil", "attach", "-readonly", "-nobrowse", "-noautoopen", "-quiet",
+            "-mountpoint", mount, dmg)
+        try:
+            if os.readlink(mount / "Applications") != "/Applications":
+                raise SystemExit("The installer shortcut must point to /Applications.")
+            app = mount / "Neon Ink.app"
+            run("codesign", "--verify", "--strict", "--deep", app)
+            contents = app / "Contents"
+            info = plistlib.loads((contents / "Info.plist").read_bytes())
+            expected = dict(CFBundleIdentifier=BUNDLE_ID, CFBundleExecutable="NeonInk",
+                            NeonInkVersion=version, CFBundleVersion=build, NeonInkCommit=commit,
+                            LSMinimumSystemVersion=appcast.MINIMUM_MACOS)
+            for key, value in expected.items():
+                if info.get(key) != value:
+                    raise SystemExit(f"Incorrect {key} in the packaged app.")
+            resources = contents / "Resources"
+            mermaid = resources / "MarkdownKit_MarkdownKit.bundle/Contents/Resources"
+            for asset in (mermaid / "mermaid-bootstrap.html", mermaid / "mermaid.min.js",
+                          resources / "Neon.icns", contents / "Frameworks/Sparkle.framework/Sparkle"):
+                if not asset.is_file() or not asset.stat().st_size:
+                    raise SystemExit(f"Missing or empty packaged resource: {asset.name}")
+            # dsymutil reads the SwiftPM output. Compare against the executable
+            # after install_name_tool, code signing and disk image creation.
+            def uuids(path):
+                output = read("xcrun", "dwarfdump", "--uuid", path)
+                return re.findall(r"^UUID: ([0-9A-Fa-f-]+) \(([^)]+)\)", output, re.MULTILINE)
+
+            binary = uuids(contents / "MacOS/NeonInk")
+            if len(binary) != 1 or binary[0][1] != platform.machine() or binary != uuids(dsym):
+                raise SystemExit("The mounted executable, host architecture and debug symbols must match.")
+        finally:
+            run("hdiutil", "detach", "-quiet", mount)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("version", help="e.g. 0.1.0-beta.1")
@@ -175,9 +214,7 @@ def main():
             run("xcrun", "notarytool", "submit", dmg, "--keychain-profile", profile, "--wait")
             run("xcrun", "stapler", "staple", dmg)
             run("xcrun", "stapler", "validate", dmg)
-            # SENTRY_DSN names the project; sign in with `sentry auth login` or SENTRY_AUTH_TOKEN.
-            run("sentry", "debug-files", "upload", dsym, "--type", "dsym", "--wait")
-        run("hdiutil", "verify", "-quiet", dmg)
+        verify_installer(dmg, dsym, args.version, build, commit)
         checksum = dmg.with_suffix(".dmg.sha256")
         checksum.write_text(f"{hashlib.sha256(dmg.read_bytes()).hexdigest()}  {dmg.name}\n")
         dmg = dmg.replace(output / dmg.name)
@@ -186,6 +223,8 @@ def main():
     if args.draft:
         check_source(commit, tag)
         feed = appcast.create(dmg, args.version, build, platform.machine())
+        # SENTRY_DSN names the project. Upload only after the final image and feed pass.
+        run("sentry", "debug-files", "upload", dsym, "--type", "dsym", "--wait")
         run("gh", "release", "create", tag, dmg, checksum, feed, "--repo", REPO,
             "--draft", "--prerelease", "--target", commit, "--title", f"Neon Ink {args.version}",
             "--notes", f"macOS {appcast.MINIMUM_MACOS} or later · {platform.machine()} · {commit}")
