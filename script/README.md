@@ -28,11 +28,17 @@ Explicitly runs the full app checks in order, failing fast with one build. Conte
 
 ## `script/bench`
 
-Runs optimized release-mode 2 MiB Markdown renderer benchmarks in a separate `.build/bench` scratch directory so debug builds stay untouched. Each invocation runs 1 warmup followed by 5 measured samples by default.
+Runs opt-in, release-mode reader performance benchmarks in a separate `.build/bench` scratch directory so debug builds stay untouched. Each invocation runs 1 warmup followed by 5 fresh-process measured samples per workload by default. Normal `swift test` and `script/verify` runs skip benchmark tests unless `NEONINK_RUN_BENCHMARKS=1` is set.
 
-- `script/bench` runs the built-in synthetic 2 MiB workload.
-- `script/bench --json` writes machine-readable results to standard output. Progress goes to standard error.
-- `--runs N` sets the sample count, and `--skip-build` reuses the existing `.build/bench` test bundle.
-- `--corpus [PATH]` or `NEONINK_CORPUS_DIR` adds the external synthetic two-library reader walkthrough. Omitting `PATH` uses `NEONINK_CORPUS_DIR` when set, or `Benchmarks/Generated` in an existing `test/reader-corpus` worktree. Keep synthetic fixtures out of feature branches and `main`, and never point benchmarks at a private library.
+- `script/bench` runs the built-in temporary synthetic 2 MiB Markdown workload (`first readable`, scroll hitches vs frame budget, memory footprint) and a temporary Mermaid cache lifecycle workload (prose-first open, real cold WebKit render, warm memory hit, and warm persistent disk reopen in an isolated temporary cache).
+- `--corpus [PATH]` or `NEONINK_CORPUS_DIR` adds the external synthetic Harbor/Ridge corpus workloads (`Harbor/archive/2097152.md` and read-only Mermaid cache runs on Harbor's diagram documents). Omitting `PATH` uses `NEONINK_CORPUS_DIR` when set, or `Benchmarks/Generated` in an existing `test/reader-corpus` worktree. Keep synthetic fixtures out of feature branches and `main`, and never point benchmarks at a private library.
+- `--runs N` sets the sample count, `--skip-build` reuses the existing `.build/bench` test bundle, and `--frame-budget-ms MS` sets the primary scroll hitch deadline (default `16.67` ms for 60 Hz; use `8.33` for 120 Hz ProMotion; both 60 Hz and 120 Hz stats are recorded in JSON).
+- `--json` writes machine-readable JSON (including git, Swift, macOS, CPU, RAM and methodology metadata) to standard output while progress goes to standard error. `--output PATH` writes the same JSON report to a file.
+- `--baseline PATH` compares the current run against a previously saved JSON report. `--compare BASELINE CANDIDATE` compares two saved JSON reports directly without building or running benchmarks, surfacing deltas and hardware/OS/budget mismatch warnings.
 
-Timings cover in-process loading, rendering and programmatic scrolling. They exclude compilation, test startup and physical display frame delivery.
+### Measurement scope and proxies
+
+- **First readable content** measures disk load, Markdown parsing and attributed rendering, plus native AppKit `NSTextView` layout and synchronous offscreen `cacheDisplay(in:to:)` draw callbacks in a non-ordered borderless `NSWindow`. This is a native layout and display-callback proxy; it excludes app launch, WindowServer compositing, GPU scanout and physical display pixels.
+- **Scroll hitches** measure 30 programmatic 240 pt viewport scroll steps across top, middle and near-end regions (non-contiguous layout plus offscreen `cacheDisplay`) against the frame budget. They exclude trackpad input latency, AppKit scroll momentum physics and physical display VSync.
+- **Memory** reports in-process Darwin `task_vm_info` physical footprint (`phys_footprint`) and resident size per fresh `xctest` process. It does not include out-of-process WebKit `WebContent` or GPU helper processes during Mermaid rendering.
+- **Mermaid cache behavior** exercises the real `MermaidSnapshotService`, bundled `MermaidWebViewSnapshotRenderer` and `MermaidSnapshotDiskCache` inside a temporary private directory and temporary `WKContentRuleListStore`, verifying real cold misses, warm memory hits and warm disk reopens after service invalidation without touching user caches, user settings or library directories.
