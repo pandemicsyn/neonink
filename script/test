@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# Build debug tests once, then run NeonInkAppTests alongside core + Swift Testing.
+set -euo pipefail
+
+usage() {
+    cat <<'EOF'
+Usage: script/test [--serial] [--skip-build]
+
+Build debug tests once (swift build --build-tests -Xswiftc -warnings-as-errors),
+then run xcrun xctest .build/debug/NeonInkAppTests.xctest alongside
+swift test --skip-build --skip NeonInkAppTests (serial fallback without bundle/xcrun).
+  --serial      Run canonical serial swift test --skip-build
+  --skip-build  Reuse prebuilt debug test products without rebuilding
+  -h, --help    Show this help
+EOF
+}
+
+SERIAL=0 SKIP_BUILD=0
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --serial) SERIAL=1 ;;
+        --skip-build) SKIP_BUILD=1 ;;
+        -h|--help) usage; exit 0 ;;
+        *) echo "error: unknown option: $1" >&2; exit 2 ;;
+    esac
+    shift
+done
+
+D="${BASH_SOURCE[0]}"; [[ "$D" == */* ]] && D="${D%/*}" || D="."
+cd "$(cd "$D/.." && pwd)"
+
+if [[ $SKIP_BUILD -eq 0 ]]; then
+    echo "==> swift build --build-tests -Xswiftc -warnings-as-errors"
+    swift build --build-tests -Xswiftc -warnings-as-errors
+fi
+
+BUNDLE=".build/debug/NeonInkAppTests.xctest"
+if [[ $SERIAL -eq 1 ]]; then
+    echo "==> swift test --skip-build"
+    exec swift test --skip-build
+fi
+if [[ ! -d "$BUNDLE" || ! -f "$BUNDLE/Contents/MacOS/NeonInkAppTests" ]] || ! command -v xcrun >/dev/null 2>&1; then
+    echo "Note: $BUNDLE or xcrun unavailable; falling back to serial swift test --skip-build." >&2
+    exec swift test --skip-build
+fi
+
+TMP_DIR="$(mktemp -d)"
+APP_PID="" CORE_PID=""
+trap 'rm -rf "$TMP_DIR"' EXIT
+on_signal() { kill ${APP_PID:+$APP_PID} ${CORE_PID:+$CORE_PID} 2>/dev/null || true; wait 2>/dev/null || true; exit "$1"; }
+trap 'on_signal 130' INT
+trap 'on_signal 143' TERM
+
+show_result() {
+    local label="$1" status="$2" log="$3"
+    if [[ $status -eq 0 ]]; then
+        echo "PASS $label"
+        # SwiftPM also prints totals for filtered-out bundles. Keep only the
+        # populated bundle summaries, plus the separate Swift Testing result.
+        awk '
+            /Test Suite .*NeonInk(App)?Tests(\.xctest)?.* passed/ { suite = $0; next }
+            /Executed [0-9]+ tests?/ {
+                if (suite && /Executed [1-9]/) { print suite; print; found = 1 }
+                suite = ""
+            }
+            /Test run with [1-9][0-9]* tests?/ { print; found = 1 }
+            END { exit !found }
+        ' "$log" \
+            || { [[ -s "$log" ]] && cat "$log" || echo "  (no output)"; }
+    else
+        echo "FAIL $label (exit $status)" >&2
+        [[ -s "$log" ]] && cat "$log" >&2 || echo "  (no output)" >&2
+    fi
+}
+
+echo "==> Running concurrently: xcrun xctest $BUNDLE | swift test --skip-build --skip NeonInkAppTests"
+xcrun xctest "$BUNDLE" >"$TMP_DIR/app.log" 2>&1 & APP_PID=$!
+swift test --skip-build --skip NeonInkAppTests >"$TMP_DIR/core.log" 2>&1 & CORE_PID=$!
+
+APP_STATUS=0; wait "$APP_PID" || APP_STATUS=$?
+CORE_STATUS=0; wait "$CORE_PID" || CORE_STATUS=$?
+
+show_result "NeonInkAppTests" "$APP_STATUS" "$TMP_DIR/app.log"
+show_result "core + Swift Testing" "$CORE_STATUS" "$TMP_DIR/core.log"
+
+STATUS=$(( APP_STATUS ? APP_STATUS : CORE_STATUS ))
+if [[ $STATUS -ne 0 ]]; then exit "$STATUS"; fi
+echo "All tests passed."

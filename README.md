@@ -46,6 +46,7 @@ All clients using the same token share these permissions. They govern access thr
 - [Themes](docs/themes.md) — appearance settings and custom themes for the first reader build
 - [Research notes](docs/research.md) — Swift renderer comparisons, prototypes and large-file tests
 - [Architecture](docs/architecture.md) — how the reader, local editor, review workflow and embedded MCP server share a library
+- [Development scripts](script/README.md) — local commands for targeted checks, full test runs, pre-PR verification and renderer benchmarks
 - [Interactive study](docs/reader-study.html) — download the HTML and open it locally to explore the benchmarks and rotate the sample model
 
 ## License

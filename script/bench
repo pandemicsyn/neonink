@@ -1,0 +1,353 @@
+#!/usr/bin/env python3
+"""Run release-mode 2 MiB Markdown renderer benchmarks for Neon Ink."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import platform
+import re
+import statistics
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRATCH = ".build/bench"
+BUNDLE = ".build/bench/release/NeonInkTests.xctest"
+SYN_FILTER = "testParserSizeGuardAndTwoMiBBoundary"
+CORPUS_FILTER = "CorpusWalkthroughTests"
+SYN_XCTEST = "NeonInkTests.ReaderAndHTMLTests/testParserSizeGuardAndTwoMiBBoundary"
+CORPUS_XCTEST = "NeonInkTests.CorpusWalkthroughTests"
+AUTO_CORPUS = object()
+
+SYN_RE = re.compile(
+    r"^\[NeonInkTests\] 2 MiB Markdown load=(\d+(?:\.\d+)?)s render=(\d+(?:\.\d+)?)s chars=(\d+)$"
+)
+CORPUS_RE = re.compile(
+    r"^\[CorpusWalkthrough\] 2097152\.md load=(\d+(?:\.\d+)?)s render=(\d+(?:\.\d+)?)s "
+    r"medianScrollStep=(\d+(?:\.\d+)?)ms headings=(\d+)$"
+)
+
+
+class BenchError(Exception):
+    pass
+
+
+def run_cmd(cmd: list[str], cwd: Path, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    try:
+        return subprocess.run(
+            cmd, cwd=cwd, env=env, capture_output=True, text=True, errors="replace", check=False
+        )
+    except OSError as exc:
+        raise BenchError(f"Failed to run {' '.join(cmd)}: {exc}") from exc
+
+
+def _fail_cmd(headline: str, cmd: list[str], res: subprocess.CompletedProcess[str]) -> BenchError:
+    parts = [headline, f"Command: {' '.join(cmd)}", f"Exit code: {res.returncode}"]
+    for name, text in (("stdout", res.stdout.strip()), ("stderr", res.stderr.strip())):
+        if text:
+            parts.append(f"--- {name} ---\n{text}")
+    return BenchError("\n".join(parts if len(parts) > 3 else parts + ["(no stdout or stderr output)"]))
+
+
+def _positive_int(raw: str) -> int:
+    try:
+        val = int(raw)
+        if val >= 1:
+            return val
+    except ValueError:
+        pass
+    raise argparse.ArgumentTypeError(f"expected positive integer (>= 1), got {raw!r}")
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    p = argparse.ArgumentParser(
+        prog="script/bench",
+        description="Run release-mode 2 MiB Markdown renderer benchmarks (1 fixed warmup + N fresh samples).",
+    )
+    p.add_argument(
+        "--runs", type=_positive_int, default=5, metavar="N", help="Measured samples (default: 5)."
+    )
+    p.add_argument(
+        "--corpus",
+        nargs="?",
+        const=AUTO_CORPUS,
+        default=None,
+        metavar="PATH",
+        help="Also run dense 2 MiB corpus (PATH, NEONINK_CORPUS_DIR, or test/reader-corpus worktree).",
+    )
+    p.add_argument(
+        "--skip-build", action="store_true", help="Skip rebuild and reuse .build/bench test bundle."
+    )
+    p.add_argument("--json", action="store_true", dest="json_output", help="Emit JSON summary to stdout.")
+    args = p.parse_args(argv)
+    if isinstance(args.corpus, str) and not args.corpus.strip():
+        raise BenchError("--corpus PATH cannot be empty.")
+    return args
+
+
+def _validate_corpus(path: Path, origin: str) -> Path:
+    resolved = path.expanduser().resolve()
+    for candidate in (resolved, resolved / "Benchmarks" / "Generated"):
+        if (candidate / "Harbor" / "archive" / "2097152.md").is_file() and (candidate / "Ridge").is_dir():
+            return candidate
+    raise BenchError(
+        f"Invalid corpus directory from {origin}: {resolved} (expected Harbor/archive/2097152.md and Ridge/)."
+    )
+
+
+def resolve_corpus(corpus_arg: object, env: dict[str, str], repo_root: Path, runner=run_cmd) -> Path | None:
+    env_dir = env.get("NEONINK_CORPUS_DIR", "").strip()
+    if corpus_arg is None:
+        return _validate_corpus(Path(env_dir), "NEONINK_CORPUS_DIR") if env_dir else None
+    if isinstance(corpus_arg, str):
+        return _validate_corpus(Path(corpus_arg), "--corpus")
+    if env_dir:
+        return _validate_corpus(Path(env_dir), "NEONINK_CORPUS_DIR")
+    cmd = ["git", "worktree", "list", "-z", "--porcelain"]
+    res = runner(cmd, repo_root, env)
+    if res.returncode != 0:
+        raise _fail_cmd("Could not inspect git worktrees for --corpus.", cmd, res)
+    entry: dict[str, str] = {}
+    for token in res.stdout.split("\x00") + [""]:
+        if token:
+            k, _, v = token.partition(" ")
+            entry[k] = v
+            continue
+        if entry.get("branch") == "refs/heads/test/reader-corpus" and "prunable" not in entry:
+            wt = Path(entry.get("worktree", ""))
+            if wt.is_dir():
+                return _validate_corpus(wt / "Benchmarks" / "Generated", "worktree test/reader-corpus")
+        entry = {}
+    raise BenchError(
+        "Could not locate corpus: set NEONINK_CORPUS_DIR, pass --corpus PATH, or check out test/reader-corpus."
+    )
+
+
+def _match_one(output: str, pattern: re.Pattern[str], label: str) -> re.Match[str]:
+    matches = [m for line in output.splitlines() if (m := pattern.match(line.strip()))]
+    if len(matches) != 1:
+        raise BenchError(f"Expected 1 {label} timing line, found {len(matches)}.")
+    return matches[0]
+
+
+def parse_synthetic(output: str) -> dict[str, float | int]:
+    m = _match_one(output, SYN_RE, "synthetic 2 MiB")
+    load_ms, render_ms, chars = (
+        round(float(m.group(1)) * 1000.0, 2),
+        round(float(m.group(2)) * 1000.0, 2),
+        int(m.group(3)),
+    )
+    if chars <= 0:
+        raise BenchError(f"Invalid synthetic timing values: {m.group(0)!r}")
+    return {
+        "load_ms": load_ms,
+        "render_ms": render_ms,
+        "total_ms": round(load_ms + render_ms, 2),
+        "chars": chars,
+    }
+
+
+def parse_corpus(output: str) -> dict[str, float | int]:
+    m = _match_one(output, CORPUS_RE, "corpus 2097152.md")
+    load_ms, render_ms, scroll_ms, headings = (
+        round(float(m.group(1)) * 1000.0, 2),
+        round(float(m.group(2)) * 1000.0, 2),
+        round(float(m.group(3)), 2),
+        int(m.group(4)),
+    )
+    if headings <= 0:
+        raise BenchError(f"Invalid corpus timing values: {m.group(0)!r}")
+    return {
+        "load_ms": load_ms,
+        "render_ms": render_ms,
+        "total_ms": round(load_ms + render_ms, 2),
+        "scroll_step_ms": scroll_ms,
+        "headings": headings,
+    }
+
+
+def summarize_ms(values: list[float]) -> dict[str, float]:
+    if not values:
+        raise BenchError("Cannot summarize empty benchmark samples.")
+    ordered = sorted(values)
+    return {
+        "median": round(float(statistics.median(ordered)), 2),
+        "min": round(ordered[0], 2),
+        "max": round(ordered[-1], 2),
+    }
+
+
+def _run_and_parse(
+    label: str, cmd: list[str], parsers: list, repo_root: Path, env: dict[str, str], runner, err
+) -> list[dict]:
+    print(f"[{label}] running...", file=err, flush=True)
+    res = runner(cmd, repo_root, env)
+    if res.returncode != 0:
+        raise _fail_cmd(f"{label} failed.", cmd, res)
+    combined = f"{res.stdout}\n{res.stderr}"
+    try:
+        return [fn(combined) for fn in parsers]
+    except BenchError as exc:
+        raise _fail_cmd(f"{label} timing validation failed: {exc}", cmd, res) from exc
+
+
+def run_benchmark(
+    argv: list[str] | None = None,
+    *,
+    env: dict[str, str] | None = None,
+    runner=run_cmd,
+    repo_root: Path = ROOT,
+    err=sys.stderr,
+):
+    args = parse_args(argv)
+    base_env = dict(os.environ if env is None else env)
+    corpus_dir = resolve_corpus(args.corpus, base_env, repo_root, runner)
+    run_env = (
+        {**base_env, "NEONINK_CORPUS_DIR": str(corpus_dir)}
+        if corpus_dir
+        else {k: v for k, v in base_env.items() if k != "NEONINK_CORPUS_DIR"}
+    )
+    syn_cmd = ["xcrun", "xctest", "-XCTest", SYN_XCTEST, BUNDLE]
+    cor_cmd = ["xcrun", "xctest", "-XCTest", CORPUS_XCTEST, BUNDLE]
+
+    if args.skip_build:
+        if not (repo_root / BUNDLE).exists():
+            raise BenchError(
+                f"--skip-build requested, but {repo_root / BUNDLE} is missing. Run once without --skip-build."
+            )
+        _run_and_parse("synthetic warmup", syn_cmd, [parse_synthetic], repo_root, run_env, runner, err)
+        if corpus_dir:
+            _run_and_parse("corpus warmup", cor_cmd, [parse_corpus], repo_root, run_env, runner, err)
+    else:
+        filt = f"{SYN_FILTER}|{CORPUS_FILTER}" if corpus_dir else SYN_FILTER
+        warmup_cmd = [
+            "swift",
+            "test",
+            "--scratch-path",
+            SCRATCH,
+            "-c",
+            "release",
+            "-Xswiftc",
+            "-warnings-as-errors",
+            "--filter",
+            filt,
+        ]
+        _run_and_parse(
+            "build + warmup",
+            warmup_cmd,
+            [parse_synthetic, parse_corpus] if corpus_dir else [parse_synthetic],
+            repo_root,
+            run_env,
+            runner,
+            err,
+        )
+
+    syn_samples = [
+        _run_and_parse(
+            f"synthetic {i}/{args.runs}", syn_cmd, [parse_synthetic], repo_root, run_env, runner, err
+        )[0]
+        for i in range(1, args.runs + 1)
+    ]
+    workloads: dict[str, dict] = {
+        "synthetic_2mib": {
+            "chars": syn_samples[-1]["chars"],
+            "metrics_ms": {
+                k: summarize_ms([float(s[f"{k}_ms"]) for s in syn_samples])
+                for k in ("load", "render", "total")
+            },
+        }
+    }
+    if corpus_dir:
+        cor_samples = [
+            _run_and_parse(
+                f"corpus {i}/{args.runs}", cor_cmd, [parse_corpus], repo_root, run_env, runner, err
+            )[0]
+            for i in range(1, args.runs + 1)
+        ]
+        workloads["corpus_2mib"] = {
+            "headings": cor_samples[-1]["headings"],
+            "metrics_ms": {
+                k: summarize_ms([float(s[f"{k}_ms"]) for s in cor_samples])
+                for k in ("load", "render", "total", "scroll_step")
+            },
+        }
+
+    try:
+        git_res = runner(["git", "rev-parse", "--short", "HEAD"], repo_root, base_env)
+        commit = (
+            git_res.stdout.strip().splitlines()[0]
+            if git_res.returncode == 0 and git_res.stdout.strip()
+            else "unknown"
+        )
+    except BenchError:
+        commit = "unknown"
+    report = {
+        "context": {
+            "commit": commit,
+            "macos": platform.mac_ver()[0] or "unknown",
+            "arch": platform.machine() or "unknown",
+            "runs": args.runs,
+            "warmup": 1,
+            "skip_build": args.skip_build,
+            "corpus_dir": str(corpus_dir) if corpus_dir else None,
+        },
+        "workloads": workloads,
+    }
+    return args, report
+
+
+def format_report(report: dict) -> str:
+    ctx, w = report["context"], report["workloads"]
+    mode = "release (skip-build)" if ctx["skip_build"] else "release"
+    hdr = f"  {'Metric':<18}{'Median':>11}{'Min':>11}{'Max':>11}"
+
+    def row(label: str, m: dict[str, float], dec: int = 1) -> str:
+        return f"  {label:<18}{m['median']:>8.{dec}f} ms{m['min']:>8.{dec}f} ms{m['max']:>8.{dec}f} ms"
+
+    syn = w["synthetic_2mib"]
+    lines = [
+        f"Neon Ink Benchmark | commit {ctx['commit']} | macOS {ctx['macos']} ({ctx['arch']})",
+        f"Config: {mode}, warmup=1, runs={ctx['runs']}"
+        + (f", corpus={ctx['corpus_dir']}" if ctx["corpus_dir"] else ""),
+        f"\nSynthetic 2 MiB (chars={syn['chars']:,}, n={ctx['runs']})",
+        hdr,
+        row("Load", syn["metrics_ms"]["load"]),
+        row("Render", syn["metrics_ms"]["render"]),
+        row("Load + render", syn["metrics_ms"]["total"]),
+    ]
+    if "corpus_2mib" in w:
+        cor = w["corpus_2mib"]
+        lines += [
+            f"\nDense 2 MiB Corpus (headings={cor['headings']:,}, n={ctx['runs']})",
+            hdr,
+            row("Load", cor["metrics_ms"]["load"]),
+            row("Render", cor["metrics_ms"]["render"]),
+            row("Load + render", cor["metrics_ms"]["total"]),
+            row("Scroll step", cor["metrics_ms"]["scroll_step"], 2),
+        ]
+    return "\n".join(lines)
+
+
+def main(
+    argv: list[str] | None = None,
+    *,
+    env: dict[str, str] | None = None,
+    runner=run_cmd,
+    repo_root: Path = ROOT,
+    out=sys.stdout,
+    err=sys.stderr,
+) -> int:
+    try:
+        args, report = run_benchmark(argv, env=env, runner=runner, repo_root=repo_root, err=err)
+    except BenchError as exc:
+        print(f"error: {exc}", file=err)
+        return 1
+    print(json.dumps(report, indent=2) if args.json_output else format_report(report), file=out)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
