@@ -15,6 +15,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import reader_corpus
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRATCH = ".build/bench"
 BUNDLE = ".build/bench/release/NeonInkAppTests.xctest"
@@ -40,7 +42,17 @@ PHASE_MEMORY = (
     "after_first_readable_footprint", "after_scroll_footprint",
     "after_cold_render_footprint", "after_disk_reopen_footprint",
 )
-FINE_MS_KEYS = frozenset({"memory_hit", "disk_hit"})
+FINE_MS_KEYS = frozenset({"memory_hit", "disk_hit", "over_budget_ms", "over_budget_120hz_ms"})
+CONTEXT_COMPARE_FIELDS = (
+    ("arch", "Architecture"), ("cpu_brand", "CPU"), ("cpu_cores", "CPU cores"),
+    ("memory_gib", "Memory (GiB)"), ("macos", "macOS"), ("macos_build", "macOS build"),
+    ("swift_version", "Swift version"), ("build_configuration", "Build config"),
+    ("frame_budget_ms", "Frame budget (ms)"), ("runs", "Runs"), ("warmup", "Warmup"),
+)
+COMMON_WORKLOAD_FIELDS = ("document_revision", "viewport_points", "backing_scale")
+DOC_WORKLOAD_FIELDS = (*COMMON_WORKLOAD_FIELDS, "document_path", "document_bytes", "chars", "headings")
+MERMAID_WORKLOAD_FIELDS = (*COMMON_WORKLOAD_FIELDS, "document_paths", "diagrams", "total_diagram_blocks", "renderer_version")
+CORPUS_WORKLOAD_KEYS = frozenset({"corpus_2mib", "corpus_mermaid"})
 PROXIES_AND_LIMITS = [
     "First readable measures loading, rendering and the first offscreen draw. It excludes compositing and panel presentation.",
     "Scroll hitches count programmatic layout and draw steps over budget. They exclude trackpad input, momentum and VSync.",
@@ -98,26 +110,56 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return args
 
 
-def _validate_corpus(path: Path, origin: str) -> Path:
-    resolved = path.expanduser().resolve()
+def _is_local_build_corpus(path: Path, repo_root: Path) -> bool:
+    default_local = repo_root / ".build" / "reader-corpus"
+    return path == default_local or (
+        path.name == default_local.name
+        and path.parent.name == default_local.parent.name
+        and path.parent.parent.resolve() == repo_root.resolve()
+    )
+
+
+def _validate_corpus(path: Path, origin: str, repo_root: Path = ROOT) -> tuple[Path, str]:
+    expanded = path.expanduser()
+    if origin == ".build/reader-corpus" or _is_local_build_corpus(expanded, repo_root):
+        if expanded.parent.is_symlink():
+            raise BenchError(f"Invalid generated corpus from {origin}: {expanded} (Expected a real directory at {expanded.parent})")
+        try:
+            fp = reader_corpus.validate(expanded)
+        except (OSError, ValueError) as exc:
+            raise BenchError(f"Invalid generated corpus from {origin}: {expanded} ({exc})") from exc
+        return expanded.resolve(), fp
+    if expanded.is_symlink():
+        raise BenchError(f"Invalid corpus directory from {origin}: {expanded} is a symbolic link.")
+    resolved = expanded.resolve()
     for candidate in (resolved, resolved / "Benchmarks" / "Generated"):
         if (candidate / "Harbor" / "archive" / "2097152.md").is_file() and (candidate / "Ridge").is_dir():
-            return candidate
+            try:
+                # Older worktrees have a different layout but still need an ID
+                # covering the actual input bytes, including referenced images.
+                try:
+                    fingerprint = reader_corpus.validate(candidate)
+                except ValueError:
+                    fingerprint = reader_corpus.fingerprint(candidate)
+                return candidate, fingerprint
+            except (OSError, ValueError) as exc:
+                raise BenchError(f"Invalid corpus directory from {origin}: {candidate} ({exc})") from exc
     raise BenchError(f"Invalid corpus directory from {origin}: {resolved} (expected Harbor/archive/2097152.md and Ridge/).")
 
 
 def _resolve_corpus_with_source(
     corpus_arg: object, env: dict[str, str], repo_root: Path, runner=run_cmd
-) -> tuple[Path | None, str | None]:
+) -> tuple[Path | None, str | None, str | None]:
     env_dir = env.get("NEONINK_CORPUS_DIR", "").strip()
     if corpus_arg is None:
-        return (_validate_corpus(Path(env_dir), "NEONINK_CORPUS_DIR"), "env") if env_dir else (None, None)
+        return (*_validate_corpus(Path(env_dir), "NEONINK_CORPUS_DIR", repo_root), "env") if env_dir else (None, None, None)
     if isinstance(corpus_arg, str):
-        return _validate_corpus(Path(corpus_arg), "--corpus"), "arg"
+        return (*_validate_corpus(Path(corpus_arg), "--corpus", repo_root), "arg")
     if env_dir:
-        return _validate_corpus(Path(env_dir), "NEONINK_CORPUS_DIR"), "env"
-    if (local_dir := repo_root / ".build" / "reader-corpus").exists():
-        return _validate_corpus(local_dir, ".build/reader-corpus"), "local_build"
+        return (*_validate_corpus(Path(env_dir), "NEONINK_CORPUS_DIR", repo_root), "env")
+    local_dir = repo_root / ".build" / "reader-corpus"
+    if local_dir.exists() or local_dir.is_symlink():
+        return (*_validate_corpus(local_dir, ".build/reader-corpus", repo_root), "local_build")
     cmd = ["git", "worktree", "list", "-z", "--porcelain"]
     res = runner(cmd, repo_root, env)
     if res.returncode != 0:
@@ -129,7 +171,7 @@ def _resolve_corpus_with_source(
             entry[k] = v
         else:
             if entry.get("branch") == "refs/heads/test/reader-corpus" and "prunable" not in entry and (wt := Path(entry.get("worktree", ""))).is_dir():
-                return _validate_corpus(wt, "worktree test/reader-corpus"), "worktree"
+                return (*_validate_corpus(wt, "worktree test/reader-corpus", repo_root), "worktree")
             entry = {}
     raise BenchError(
         "Could not locate corpus: set NEONINK_CORPUS_DIR, pass --corpus PATH, "
@@ -167,17 +209,21 @@ def _extract_metadata(raw: dict, workload: str) -> dict:
     meta: dict = {}
     for src in ([raw["metadata"], raw] if isinstance(raw.get("metadata"), dict) else [raw]):
         if "viewport_points" not in meta and src.get("viewport_points") is not None:
-            vp = [src["viewport_points"].get("width"), src["viewport_points"].get("height")] if isinstance(src["viewport_points"], dict) else src["viewport_points"]
+            raw_vp = src["viewport_points"]
+            vp = [raw_vp.get("width"), raw_vp.get("height")] if isinstance(raw_vp, dict) else raw_vp
             if not (isinstance(vp, list) and len(vp) == 2 and all(not isinstance(x, bool) and isinstance(x, (int, float)) and math.isfinite(x) and x > 0 for x in vp)):
-                raise BenchError(f"Invalid viewport_points in {workload}: {src['viewport_points']!r}.")
+                raise BenchError(f"Invalid viewport_points in {workload}: {raw_vp!r}.")
             meta["viewport_points"] = [round(float(vp[0]), 2), round(float(vp[1]), 2)]
         if "backing_scale" not in meta and src.get("backing_scale") is not None:
             meta["backing_scale"] = _num(src, "backing_scale", workload, allow_zero=False)
-    revision = raw.get("document_revision")
-    if revision is not None:
-        if not isinstance(revision, str) or not re.fullmatch("[a-f0-9]{64}", revision):
-            raise BenchError(f"Invalid document_revision in {workload}.")
-        meta["document_revision"] = revision
+        if "document_revision" not in meta and src.get("document_revision") is not None:
+            revision = src["document_revision"]
+            if not isinstance(revision, str) or not re.fullmatch("[a-f0-9]{64}", revision):
+                raise BenchError(f"Invalid document_revision in {workload}.")
+            meta["document_revision"] = revision
+    for required in COMMON_WORKLOAD_FIELDS:
+        if required not in meta:
+            raise BenchError(f"Missing {required} in {workload}.")
     return meta
 
 
@@ -311,7 +357,10 @@ def _aggregate_samples(kind: str, samples: list[dict]) -> dict:
         return {
             **{k: last[k] for k in ("document_path", "document_bytes", "chars", "headings")}, **meta, "displayed_native_pixels": True,
             "metrics_ms": {k: summarize_series([s[f"{k}_ms"] for s in samples]) for k in ("load", "render", "layout_display", "first_readable", "total")},
-            "scroll": {**{k: last["scroll"][k] for k in ("step_count", "step_points", "frame_budget_ms")}, **{k: summarize_series([s["scroll"][k] for s in samples]) for k in sc_keys}},
+            "scroll": {
+                **{k: last["scroll"][k] for k in ("step_count", "step_points", "frame_budget_ms")},
+                **{k: summarize_series([s["scroll"][k] for s in samples], decimals=4 if k in FINE_MS_KEYS else 2) for k in sc_keys},
+            },
             "memory_mib": memory_mib,
         }
     ms_keys = ("load", "render", "layout_display", "first_readable", "cold_render", "memory_hit", "disk_hit")
@@ -331,7 +380,9 @@ def _aggregate_samples(kind: str, samples: list[dict]) -> dict:
     }
 
 
-def _collect_context(args: argparse.Namespace, corpus_source: str | None, repo_root: Path, env: dict[str, str], runner) -> dict:
+def _collect_context(
+    args: argparse.Namespace, corpus_source: str | None, corpus_fingerprint: str | None, repo_root: Path, env: dict[str, str], runner
+) -> dict:
     def probe(cmd: list[str]) -> str | None:
         try:
             res = runner(cmd, repo_root, env)
@@ -358,7 +409,8 @@ def _collect_context(args: argparse.Namespace, corpus_source: str | None, repo_r
         "cpu_cores": os.cpu_count(),
         "memory_gib": round(int(mem) / (1024**3), 1) if mem and mem.isdigit() else None,
         "runs": args.runs, "warmup": 1, "skip_build": args.skip_build,
-        "frame_budget_ms": args.frame_budget_ms, "corpus_enabled": corpus_source is not None, "corpus_source": corpus_source,
+        "frame_budget_ms": args.frame_budget_ms, "corpus_enabled": corpus_source is not None,
+        "corpus_source": corpus_source, "corpus_fingerprint": corpus_fingerprint,
     }
 
 
@@ -407,7 +459,11 @@ def _metric_rows(w: dict) -> list[tuple[str, str, str, float, int]]:
         ("memory_mib", mem, (("peak_footprint", "Peak footprint", "MiB"), ("delta_footprint", "Delta footprint", "MiB"), ("resident", "Resident", "MiB"))),
     ]
     if sc is not None:
-        groups.insert(1, ("scroll", sc, (("step_median_ms", "Scroll median", "ms"), ("step_p95_ms", "Scroll p95", "ms"), ("step_max_ms", "Scroll max", "ms"), ("hitch_count", f"Hitches (>{b}ms)", "count"), ("over_budget_ms", f"Over-budget ({b}ms)", "ms"), ("hitch_count_120hz", "Hitches 120Hz", "count"))))
+        groups.insert(1, ("scroll", sc, (
+            ("step_median_ms", "Scroll median", "ms"), ("step_p95_ms", "Scroll p95", "ms"), ("step_max_ms", "Scroll max", "ms"),
+            ("hitch_count", f"Hitches (>{b}ms)", "count"), ("over_budget_ms", f"Over-budget ({b}ms)", "ms"),
+            ("hitch_count_120hz", "Hitches 120Hz", "count"), ("over_budget_120hz_ms", "Over-budget 120Hz", "ms"),
+        )))
     elif isinstance(v := ms.get("scroll_step"), dict) and isinstance(v.get("median"), (int, float)):
         rows.append(("scroll.step_median_ms", "Scroll median", "ms", float(v["median"]), 2))
     for prefix, section, specs in groups:
@@ -417,18 +473,59 @@ def _metric_rows(w: dict) -> list[tuple[str, str, str, float, int]]:
     return rows
 
 
+def _is_missing_meta(val: object) -> bool:
+    if val is None or isinstance(val, bool):
+        return True
+    if isinstance(val, (int, float)):
+        return not math.isfinite(val)
+    if isinstance(val, str):
+        return not val.strip() or val.strip().lower() == "unknown"
+    if isinstance(val, list):
+        return not val or any(_is_missing_meta(x) for x in val)
+    if isinstance(val, dict):
+        return not val
+    return False
+
+
+def _fmt_meta(val: object) -> str:
+    if val is None or (isinstance(val, str) and not val.strip()):
+        return "missing"
+    return str(val)
+
+
+def _check_meta(warnings: list[str], label: str, bv: object, cv: object, *, require_known: bool) -> None:
+    if _is_missing_meta(bv) or _is_missing_meta(cv):
+        if require_known:
+            warnings.append(f"{label} missing or unknown ({_fmt_meta(bv)} -> {_fmt_meta(cv)})")
+    elif bv != cv:
+        warnings.append(f"{label} differs ({bv} -> {cv})")
+
+
+def _workload_kind(name: str, bw: dict, cw: dict) -> str:
+    if name in WORKLOAD_SPECS:
+        return WORKLOAD_SPECS[name][0]
+    if any(k in w for w in (bw, cw) for k in ("cache", "diagrams", "total_diagram_blocks", "renderer_version")):
+        return "mermaid"
+    return "doc"
+
+
 def compare_reports(baseline: dict, candidate: dict) -> dict:
     b_ctx = baseline.get("context") if isinstance(baseline.get("context"), dict) else {}
     c_ctx = candidate.get("context") if isinstance(candidate.get("context"), dict) else {}
     b_work, c_work = baseline.get("workloads"), candidate.get("workloads")
     if not isinstance(b_work, dict) or not isinstance(c_work, dict):
         raise BenchError("Both reports must contain a workloads dictionary.")
-    warnings = [
-        f"{label} differs ({bv} -> {cv})"
-        for field, label in (("arch", "Architecture"), ("cpu_brand", "CPU"), ("macos", "macOS"), ("build_configuration", "Build config"), ("frame_budget_ms", "Frame budget (ms)"), ("runs", "Runs"))
-        if (bv := b_ctx.get(field)) not in (None, "unknown") and (cv := c_ctx.get(field)) not in (None, "unknown") and bv != cv
-    ]
-    if baseline.get("schema_version", 1) != candidate.get("schema_version", 1):
+    b_ver, c_ver = baseline.get("schema_version", 1), candidate.get("schema_version", 1)
+    both_v2 = b_ver == SCHEMA_VERSION and c_ver == SCHEMA_VERSION
+    warnings: list[str] = []
+    for field, label in CONTEXT_COMPARE_FIELDS:
+        _check_meta(warnings, label, b_ctx.get(field), c_ctx.get(field), require_known=both_v2)
+    if (
+        (bool(b_ctx.get("corpus_enabled")) and bool(c_ctx.get("corpus_enabled")))
+        or any(k in CORPUS_WORKLOAD_KEYS for k in c_work if k in b_work)
+    ):
+        _check_meta(warnings, "Corpus fingerprint", b_ctx.get("corpus_fingerprint"), c_ctx.get("corpus_fingerprint"), require_known=both_v2)
+    if b_ver != c_ver:
         warnings.append("Benchmark methods differ across report versions.")
     if b_work.keys() != c_work.keys():
         warnings.append("Workloads differ. Only shared workloads are compared.")
@@ -436,14 +533,21 @@ def compare_reports(baseline: dict, candidate: dict) -> dict:
     workloads_diff: dict[str, list[dict]] = {}
     for name in (k for k in c_work if k in b_work):
         bw, cw = b_work[name], c_work[name]
-        for field in ("document_bytes", "document_revision", "chars", "headings", "diagrams",
-                      "renderer_version", "document_path", "document_paths", "viewport_points", "backing_scale"):
-            if bw.get(field) is not None and cw.get(field) is not None and bw.get(field) != cw.get(field):
-                warnings.append(f"{name}.{field} differs ({bw.get(field)} -> {cw.get(field)})")
-        if isinstance(bw.get("scroll"), dict) and isinstance(cw.get("scroll"), dict):
-            for field in ("step_count", "step_points", *( () if ctx_budget_warned else ("frame_budget_ms",) )):
-                if (bv := bw["scroll"].get(field)) is not None and (cv := cw["scroll"].get(field)) is not None and bv != cv:
-                    warnings.append(f"{name}.scroll.{field} differs ({bv} -> {cv})")
+        kind = _workload_kind(name, bw, cw)
+        if bw.get("displayed_native_pixels") is False or cw.get("displayed_native_pixels") is False:
+            warnings.append(f"{name}.displayed_native_pixels must be true ({bw.get('displayed_native_pixels')} -> {cw.get('displayed_native_pixels')})")
+        fields = DOC_WORKLOAD_FIELDS if kind == "doc" else MERMAID_WORKLOAD_FIELDS
+        for field in fields:
+            _check_meta(warnings, f"{name}.{field}", bw.get(field), cw.get(field), require_known=both_v2)
+        if kind == "doc":
+            b_sc = bw.get("scroll") if isinstance(bw.get("scroll"), dict) else {}
+            c_sc = cw.get("scroll") if isinstance(cw.get("scroll"), dict) else {}
+            if both_v2 or (b_sc and c_sc):
+                scroll_fields: tuple[str, ...] = ("step_count", "step_points")
+                if not ctx_budget_warned or _is_missing_meta(b_sc.get("frame_budget_ms")) or _is_missing_meta(c_sc.get("frame_budget_ms")):
+                    scroll_fields = (*scroll_fields, "frame_budget_ms")
+                for field in scroll_fields:
+                    _check_meta(warnings, f"{name}.scroll.{field}", b_sc.get(field), c_sc.get(field), require_known=both_v2)
         b_map = {m_id: val for m_id, _, _, val, _ in _metric_rows(bw)}
         diffs = [
             {"metric": m_id, "label": label, "unit": unit, "baseline": round(b_map[m_id], dec), "candidate": round(c_val, dec), "delta": round(c_val - b_map[m_id], dec), "delta_pct": round((c_val - b_map[m_id]) / b_map[m_id] * 100.0, 1) if b_map[m_id] != 0 else None}
@@ -455,7 +559,10 @@ def compare_reports(baseline: dict, candidate: dict) -> dict:
         warnings.append("The reports have no matching measurements.")
     return {
         "compatible": not warnings, "baseline_commit": b_ctx.get("commit", "unknown"),
-        "candidate_commit": c_ctx.get("commit", "unknown"), "warnings": warnings,
+        "candidate_commit": c_ctx.get("commit", "unknown"),
+        "baseline_provenance": {"git_dirty": b_ctx.get("git_dirty"), "skip_build": b_ctx.get("skip_build")},
+        "candidate_provenance": {"git_dirty": c_ctx.get("git_dirty"), "skip_build": c_ctx.get("skip_build")},
+        "warnings": warnings,
         "only_in_baseline": [k for k in b_work if k not in c_work],
         "only_in_candidate": [k for k in c_work if k not in b_work], "workloads": workloads_diff,
     }
@@ -483,7 +590,7 @@ def run_benchmark(
         return args, compare_reports(load_report(Path(args.compare[0])), load_report(Path(args.compare[1])))
     baseline_report = load_report(Path(args.baseline)) if args.baseline else None
     base_env = dict(os.environ if env is None else env)
-    corpus_dir, corpus_source = _resolve_corpus_with_source(args.corpus, base_env, repo_root, runner)
+    corpus_dir, corpus_fingerprint, corpus_source = _resolve_corpus_with_source(args.corpus, base_env, repo_root, runner)
     if args.output and corpus_dir and corpus_dir in Path(args.output).expanduser().resolve().parents:
         raise BenchError("Save reports outside the benchmark corpus.")
     run_env = {
@@ -509,7 +616,7 @@ def run_benchmark(
     }
     report: dict = {
         "schema_version": SCHEMA_VERSION,
-        "context": _collect_context(args, corpus_source, repo_root, base_env, runner),
+        "context": _collect_context(args, corpus_source, corpus_fingerprint, repo_root, base_env, runner),
         "methodology": {"frame_budgets_ms": {"primary": args.frame_budget_ms, "hz_120": BUDGET_120HZ_MS}, "proxies_and_limits": list(PROXIES_AND_LIMITS)},
         "workloads": workloads,
     }
@@ -526,8 +633,25 @@ def _fmt_val(val: float, unit: str, *, fine: bool = False) -> str:
     return f"{val:.1f} MiB" if unit == "MiB" else f"{val:.1f}"
 
 
+def _fmt_provenance(commit: str, prov: object) -> str:
+    if not isinstance(prov, dict):
+        return commit
+    tags: list[str] = []
+    if prov.get("git_dirty") is True:
+        tags.append("dirty")
+    elif prov.get("git_dirty") is not False:
+        tags.append("dirty=unknown")
+    if prov.get("skip_build") is True:
+        tags.append("skip-build")
+    elif prov.get("skip_build") is not False:
+        tags.append("skip-build=unknown")
+    return f"{commit} [{', '.join(tags)}]" if tags else commit
+
+
 def format_comparison(comp: dict) -> str:
-    lines = [f"Comparison ({comp['baseline_commit']} -> {comp['candidate_commit']})" + ("" if comp.get("compatible", True) else " [INCOMPATIBLE]")]
+    b_lbl = _fmt_provenance(comp["baseline_commit"], comp.get("baseline_provenance"))
+    c_lbl = _fmt_provenance(comp["candidate_commit"], comp.get("candidate_provenance"))
+    lines = [f"Comparison ({b_lbl} -> {c_lbl})" + ("" if comp.get("compatible", True) else " [INCOMPATIBLE]")]
     lines += [f"  Warning: {w}" for w in comp.get("warnings", [])]
     for name, diffs in comp.get("workloads", {}).items():
         title = WORKLOAD_SPECS[name][1] if name in WORKLOAD_SPECS else name
@@ -546,10 +670,13 @@ def format_report(report: dict) -> str:
     hw = ", ".join(p for p in (ctx.get("cpu_brand"), f"{ctx['memory_gib']} GiB" if ctx.get("memory_gib") else None) if p and p != "unknown")
     hdr = f"  {'Metric':<24}{'Median':>13}{'Min':>13}{'Max':>13}"
     row = lambda lbl, m, u, fine=False: f"  {lbl:<24}{_fmt_val(m['median'], u, fine=fine):>13}{_fmt_val(m['min'], u, fine=fine):>13}{_fmt_val(m['max'], u, fine=fine):>13}"
+    corpus_lbl = ""
+    if ctx.get("corpus_enabled"):
+        fp = ctx.get("corpus_fingerprint")
+        corpus_lbl = f", corpus={ctx['corpus_source']}" + (f" ({fp[:12]})" if isinstance(fp, str) and fp else "")
     lines = [
         f"Neon Ink Benchmark | commit {ctx['commit']}{' (dirty)' if ctx.get('git_dirty') else ''} | macOS {ctx['macos']} ({ctx['arch']})" + (f" | {hw}" if hw else ""),
-        f"Config: {'release (skip-build)' if ctx['skip_build'] else 'release'}, warmup={ctx['warmup']}, runs={ctx['runs']}, budget={ctx['frame_budget_ms']:.5g}ms"
-        + (f", corpus={ctx['corpus_source']}" if ctx.get("corpus_enabled") else ""),
+        f"Config: {'release (skip-build)' if ctx['skip_build'] else 'release'}, warmup={ctx['warmup']}, runs={ctx['runs']}, budget={ctx['frame_budget_ms']:.5g}ms{corpus_lbl}",
     ]
     for key, d in w.items():
         kind, title, _ = WORKLOAD_SPECS.get(key, ("doc", key, ""))

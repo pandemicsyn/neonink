@@ -105,7 +105,11 @@ flowchart LR
 
 def generate(root):
     # Refuse an existing path, including an empty directory or a dangling symlink.
-    if root == DEFAULT_OUTPUT:
+    root = Path(root)
+    if (root.name == DEFAULT_OUTPUT.name and root.parent.name == DEFAULT_OUTPUT.parent.name
+            and ".." not in root.parts and root.parent.parent.resolve() == DEFAULT_OUTPUT.parent.parent.resolve()):
+        if root.parent.is_symlink():
+            raise ValueError(f"Expected a real directory at {root.parent}")
         root.parent.mkdir(exist_ok=True)
     root.mkdir(mode=0o700)
     for name, content in fixtures():
@@ -117,8 +121,40 @@ def generate(root):
         output.write((REPO / "LICENSE").read_bytes())
 
 
+def fingerprint(root):
+    """Hash regular files under Harbor/ and Ridge/ without following symlinks."""
+    root = Path(root)
+    if root.is_symlink() or not root.is_dir():
+        raise ValueError(f"Expected a real directory at {root}")
+    files = []
+    for library in ("Harbor", "Ridge"):
+        lib_dir = root / library
+        if lib_dir.is_symlink() or not lib_dir.is_dir():
+            raise ValueError(f"Expected a real directory at {lib_dir}")
+        for path in lib_dir.rglob("*"):
+            relative = path.relative_to(root)
+            if path.is_symlink():
+                raise ValueError(f"Unexpected symlink at {relative}")
+            if path.is_dir():
+                continue
+            if not path.is_file():
+                raise ValueError(f"Unexpected non-file at {relative}")
+            if path.name != ".DS_Store":
+                files.append((relative, path))
+    digest = hashlib.sha256()
+    for relative, path in sorted(files):
+        digest.update(relative.as_posix().encode() + b"\0")
+        content = hashlib.sha256()
+        with path.open("rb") as source:
+            for block in iter(lambda: source.read(128 * 1024), b""):
+                content.update(block)
+        digest.update(content.digest())
+    return digest.hexdigest()
+
+
 def validate(root):
     """Check only a synthetic tree. Return a stable workload ID for comparisons."""
+    root = Path(root)
     if root.is_symlink() or not root.is_dir():
         raise ValueError(f"Expected a real directory at {root}")
     expected = dict(fixtures())
@@ -171,7 +207,7 @@ if __name__ == "__main__":
     try:
         if args.command == "generate":
             generate(args.output)
-        fingerprint = validate(args.output)
-        print(f"Verified reader corpus {fingerprint} in {args.output}")
+        workload_id = validate(args.output)
+        print(f"Verified reader corpus {workload_id} in {args.output}")
     except (OSError, ValueError) as error:
         parser.exit(1, f"{error}\n")

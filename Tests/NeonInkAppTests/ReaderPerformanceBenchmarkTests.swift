@@ -198,16 +198,17 @@ final class ReaderPerformanceBenchmarkTests: XCTestCase {
             viewportPoints: [rect.width, rect.height],
             memoryMib: ["baseline_footprint": initial.current, "after_first_readable_footprint": first.current]
         )
+        let final: (current: Double, peak: Double, resident: Double)
         if let lastHeading {
             XCTAssertEqual(loaded.fileSizeBytes, 2_097_152)
             XCTAssertEqual(rendered.headings.last?.outline.title, lastHeading)
             sample.documentPath = path
             sample.scroll = try measureScroll(text, bitmap: bitmap)
+            final = try footprint()
         } else {
             sample.documentPaths = [path]
-            try await measureCache(rendered.mermaidDiagrams, in: cacheDirectory, sample: &sample)
+            final = try await measureCache(rendered.mermaidDiagrams, in: cacheDirectory, sample: &sample)
         }
-        let final = try footprint()
         let key = lastHeading == nil ? "after_disk_reopen_footprint" : "after_scroll_footprint"
         sample.memoryMib[key] = final.current
         sample.memoryMib["peak_footprint"] = final.peak
@@ -274,7 +275,9 @@ final class ReaderPerformanceBenchmarkTests: XCTestCase {
                 Double(info.resident_size) / mib)
     }
 
-    private func measureCache(_ diagrams: [RenderedMermaidDiagram], in root: URL, sample: inout Sample) async throws {
+    private func measureCache(
+        _ diagrams: [RenderedMermaidDiagram], in root: URL, sample: inout Sample
+    ) async throws -> (current: Double, peak: Double, resident: Double) {
         func service(_ name: String) throws -> MermaidSnapshotService {
             let rules = root.appendingPathComponent(name)
             try FileManager.default.createDirectory(at: rules, withIntermediateDirectories: false)
@@ -291,7 +294,7 @@ final class ReaderPerformanceBenchmarkTests: XCTestCase {
         sample.rendererVersion = cold.rendererVersion
         sample.totalDiagramBlocks = diagrams.count
         sample.diagrams = requests.count
-        func run(_ service: MermaidSnapshotService, expectHit: Bool) async throws -> (ms: Double, images: [Data]) {
+        func run(_ service: MermaidSnapshotService, expectHit: Bool) async throws -> (ms: Double, digests: [String]) {
             var images: [Data] = []
             let start = CACurrentMediaTime()
             for request in requests {
@@ -304,7 +307,9 @@ final class ReaderPerformanceBenchmarkTests: XCTestCase {
                 }
                 images.append(snapshot.pngData)
             }
-            return ((CACurrentMediaTime() - start) * 1000, images)
+            // Keep only the hashes between phases. Exclude hashing from the measured time.
+            let elapsed = (CACurrentMediaTime() - start) * 1000
+            return (elapsed, images.map { DocumentRevisionHasher.sha256Hex(data: $0) })
         }
         let first = try await run(cold, expectHit: false)
         sample.memoryMib["after_cold_render_footprint"] = try footprint().current
@@ -318,13 +323,15 @@ final class ReaderPerformanceBenchmarkTests: XCTestCase {
         let fresh = try service("warm-rules")
         XCTAssertTrue(requests.allSatisfy { fresh.cachedSnapshot(for: $0) == nil })
         let disk = try await run(fresh, expectHit: true)
+        let afterReopen = try footprint()
         await fresh.invalidate()
-        XCTAssertEqual(first.images, memory.images)
-        XCTAssertEqual(first.images, disk.images)
+        XCTAssertEqual(first.digests, memory.digests)
+        XCTAssertEqual(first.digests, disk.digests)
         sample.cache = Cache(
             coldRenderMs: first.ms, memoryHitMs: memory.ms, diskHitMs: disk.ms,
-            coldMisses: first.images.count, memoryHits: memory.images.count, diskHits: disk.images.count,
+            coldMisses: first.digests.count, memoryHits: memory.digests.count, diskHits: disk.digests.count,
             diskCacheEntries: files.count, diskCacheBytes: bytes
         )
+        return afterReopen
     }
 }

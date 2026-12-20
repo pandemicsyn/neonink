@@ -1,6 +1,8 @@
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 if __package__:
     from . import reader_corpus as corpus
@@ -51,3 +53,67 @@ class ReaderCorpusTests(unittest.TestCase):
         (self.root / "Ridge" / "other.md").touch()
         with self.assertRaisesRegex(ValueError, "unexpected files"):
             corpus.validate(self.root)
+
+    def test_fingerprint_matches_validate_and_detects_altered_png_or_symlink(self):
+        expected_fp = corpus.validate(self.root)
+        self.assertEqual(corpus.fingerprint(self.root), expected_fp)
+        (self.root / "Ridge" / ".DS_Store").touch()
+        self.assertEqual(corpus.fingerprint(self.root), expected_fp)
+
+        flag = self.root / "Harbor" / "assets" / "flag.png"
+        flag.write_bytes(flag.read_bytes() + b"\x00")
+        with self.assertRaisesRegex(ValueError, "Changed file"):
+            corpus.validate(self.root)
+        self.assertNotEqual(corpus.fingerprint(self.root), expected_fp)
+
+        (self.root / "Ridge" / "loop").symlink_to(self.root / "Harbor")
+        with self.assertRaisesRegex(ValueError, "symlink"):
+            corpus.fingerprint(self.root)
+
+    def test_relative_default_output_from_fresh_root_preserves_no_follow(self):
+        orig_cwd = Path.cwd()
+        with tempfile.TemporaryDirectory() as tmp:
+            fresh = Path(tmp) / "fresh-repo"
+            fresh.mkdir()
+            default_out = fresh / ".build" / "reader-corpus"
+            try:
+                os.chdir(fresh)
+                with mock.patch.object(corpus, "DEFAULT_OUTPUT", default_out):
+                    corpus.generate(Path(".build/reader-corpus"))
+                    self.assertEqual(corpus.validate(Path(".build/reader-corpus")), corpus.validate(self.root))
+            finally:
+                os.chdir(orig_cwd)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fresh = Path(tmp) / "linked-parent"
+            outside = Path(tmp) / "outside"
+            fresh.mkdir()
+            outside.mkdir()
+            (fresh / ".build").symlink_to(outside, target_is_directory=True)
+            default_out = fresh / ".build" / "reader-corpus"
+            try:
+                os.chdir(fresh)
+                with mock.patch.object(corpus, "DEFAULT_OUTPUT", default_out):
+                    for target in (Path(".build/reader-corpus"), default_out):
+                        with self.assertRaisesRegex(ValueError, "real directory"):
+                            corpus.generate(target)
+            finally:
+                os.chdir(orig_cwd)
+            self.assertFalse((outside / "reader-corpus").exists())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fresh = Path(tmp) / "linked-target"
+            fresh.mkdir()
+            default_out = fresh / ".build" / "reader-corpus"
+            (fresh / "alias").symlink_to(default_out)
+            (fresh / "sub").symlink_to(fresh, target_is_directory=True)
+            try:
+                os.chdir(fresh)
+                with mock.patch.object(corpus, "DEFAULT_OUTPUT", default_out):
+                    with self.assertRaises(FileExistsError):
+                        corpus.generate(Path("alias"))
+                    with self.assertRaises(FileNotFoundError):
+                        corpus.generate(Path("sub/../.build/reader-corpus"))
+            finally:
+                os.chdir(orig_cwd)
+            self.assertFalse((fresh / ".build").exists())
