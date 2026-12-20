@@ -152,6 +152,13 @@ public struct EditorConflictState: Equatable, Sendable {
         self.diskModifiedAt = diskModifiedAt
         self.reason = reason
     }
+
+    public static func == (lhs: EditorConflictState, rhs: EditorConflictState) -> Bool {
+        SourceTextCodec.utf8BytesEqual(lhs.diskText, rhs.diskText)
+            && lhs.diskRevisionLabel == rhs.diskRevisionLabel
+            && lhs.diskModifiedAt == rhs.diskModifiedAt
+            && lhs.reason == rhs.reason
+    }
 }
 
 // MARK: - Composable EditorPane State & Actions
@@ -908,6 +915,43 @@ public enum EditorMarkdownFormatter {
 
 // MARK: - Conflict Merge Helpers
 
+/// Exact UTF-8-normalized `(draftText, diskText)` pair used to validate conflict diffs and merges.
+public struct EditorConflictDiffPair: Equatable, Sendable {
+    public let draftText: String
+    public let diskText: String
+
+    public init(draftText: String, diskText: String) {
+        self.draftText = EditorSourceNormalizer.normalizeToLF(draftText)
+        self.diskText = EditorSourceNormalizer.normalizeToLF(diskText)
+    }
+
+    public static func == (lhs: EditorConflictDiffPair, rhs: EditorConflictDiffPair) -> Bool {
+        SourceTextCodec.utf8BytesEqual(lhs.draftText, rhs.draftText)
+            && SourceTextCodec.utf8BytesEqual(lhs.diskText, rhs.diskText)
+    }
+}
+
+/// A computed conflict diff paired with the exact normalized `(draftText, diskText)` it was derived from.
+public struct EditorConflictDiffSnapshot: Equatable, Sendable {
+    public let inputPair: EditorConflictDiffPair
+    public let result: DocumentDiffResult
+
+    public init(inputPair: EditorConflictDiffPair, result: DocumentDiffResult) {
+        self.inputPair = inputPair
+        self.result = result
+    }
+
+    /// Returns true only when this snapshot matches the exact UTF-8 bytes of `currentPair`.
+    public func matches(_ currentPair: EditorConflictDiffPair) -> Bool {
+        inputPair == currentPair
+    }
+
+    /// Returns true only when this snapshot matches the exact LF-normalized UTF-8 bytes of `draftText` and `diskText`.
+    public func matches(draftText: String, diskText: String) -> Bool {
+        matches(EditorConflictDiffPair(draftText: draftText, diskText: diskText))
+    }
+}
+
 /// Deterministic helpers for comparing and merging "Your draft" with "On disk" in `EditorConflictView`.
 public enum EditorConflictMerger {
     /// Extracts the disk-side text from a diff hunk for copying to the clipboard.
@@ -919,6 +963,23 @@ public enum EditorConflictMerger {
         }
         let diskLines = hunk.lines.filter { $0.kind == .context }
         return diskLines.map(\.text).joined(separator: "\n")
+    }
+
+    /// Applies `hunk` from `snapshot` only when `snapshot` still matches the exact UTF-8 bytes
+    /// of `(draftText, diskText)` and `hunk` belongs to `snapshot.result.hunks`.
+    /// Returns `nil` when the snapshot is stale so callers never apply outdated line offsets.
+    public static func applyDiskHunk(
+        _ hunk: DiffHunk,
+        from snapshot: EditorConflictDiffSnapshot,
+        toDraft draftText: String,
+        diskText: String
+    ) -> String? {
+        let livePair = EditorConflictDiffPair(draftText: draftText, diskText: diskText)
+        guard snapshot.matches(livePair),
+              snapshot.result.hunks.contains(hunk) else {
+            return nil
+        }
+        return applyDiskHunk(hunk, toDraft: livePair.draftText, diskText: livePair.diskText)
     }
 
     /// Replaces the draft lines spanned by `hunk` (computed with `prior: draftText, current: diskText`)
@@ -981,7 +1042,125 @@ public enum EditorConflictMerger {
     }
 }
 
-// MARK: - Document Metrics (Status Bar)
+// MARK: - Cursor & Document Metrics (Status Bar)
+
+/// Cursor-only status bar summary (1-based line, 1-based grapheme column, selected grapheme count).
+public struct EditorCursorMetrics: Equatable, Sendable {
+    public let line: Int
+    public let column: Int
+    public let selectedCharacterCount: Int
+
+    public init(line: Int, column: Int, selectedCharacterCount: Int) {
+        self.line = line
+        self.column = column
+        self.selectedCharacterCount = selectedCharacterCount
+    }
+}
+
+/// Lightweight UTF-16 line-start index for O(log L) cursor line/column lookups
+/// without rescanning the full document on selection changes.
+public struct EditorLineIndex: Equatable, Sendable {
+    /// Sorted 0-based UTF-16 starting offsets for each line (`lineStarts[0] == 0`).
+    public let lineStarts: [Int]
+    public let utf16Length: Int
+
+    public init(text: String) {
+        let utf16 = text.utf16
+        let totalLength = utf16.count
+        self.utf16Length = totalLength
+
+        var starts: [Int] = [0]
+        if totalLength > 0 {
+            var offset = 0
+            for unit in utf16 {
+                offset += 1
+                if unit == 0x0A { // \n
+                    starts.append(offset)
+                }
+            }
+        }
+        self.lineStarts = starts
+    }
+
+    public var lineCount: Int {
+        lineStarts.count
+    }
+
+    /// Computes 1-based line, 1-based grapheme column, and selected grapheme count
+    /// using only the indexed line start and the active line/selection slice.
+    public func cursorMetrics(in text: String, selection: EditorSelection) -> EditorCursorMetrics {
+        let nsString = text as NSString
+        let safeSelection = EditorSelection.safeRange(
+            selection.clamped(toUTF16Length: nsString.length).nsRange,
+            in: nsString
+        )
+
+        var low = 0
+        var high = lineStarts.count - 1
+        var lineIndex = 0
+        while low <= high {
+            let mid = low + (high - low) / 2
+            if lineStarts[mid] <= safeSelection.location {
+                lineIndex = mid
+                low = mid + 1
+            } else {
+                high = mid - 1
+            }
+        }
+
+        let lineStart = lineStarts[lineIndex]
+        let columnPrefixLength = max(0, safeSelection.location - lineStart)
+        let column = columnPrefixLength > 0
+            ? nsString.substring(with: NSRange(location: lineStart, length: columnPrefixLength)).count + 1
+            : 1
+
+        let selectedCharacterCount = safeSelection.length > 0
+            ? nsString.substring(with: safeSelection).count
+            : 0
+
+        return EditorCursorMetrics(
+            line: lineIndex + 1,
+            column: column,
+            selectedCharacterCount: selectedCharacterCount
+        )
+    }
+}
+
+/// Main-actor cache holding the latest `EditorLineIndex` for a text value so cursor-only
+/// updates avoid rescanning the document.
+@MainActor
+final class EditorLineIndexCache {
+    private var cachedText: String?
+    private var cachedIndex: EditorLineIndex?
+    private(set) var rebuildCount = 0
+
+    func cursorMetrics(for text: String, selection: EditorSelection) -> EditorCursorMetrics {
+        lineIndex(for: text).cursorMetrics(in: text, selection: selection)
+    }
+
+    func lineIndex(for text: String) -> EditorLineIndex {
+        if let cachedText, let cachedIndex, Self.isSameText(cachedText, text) {
+            return cachedIndex
+        }
+        let index = EditorLineIndex(text: text)
+        cachedText = text
+        cachedIndex = index
+        rebuildCount += 1
+        return index
+    }
+
+    private static func isSameText(_ lhs: String, _ rhs: String) -> Bool {
+        let sameBuffer = lhs.utf8.withContiguousStorageIfAvailable { lhsBuf in
+            rhs.utf8.withContiguousStorageIfAvailable { rhsBuf in
+                lhsBuf.baseAddress == rhsBuf.baseAddress && lhsBuf.count == rhsBuf.count
+            } ?? false
+        } ?? false
+        if sameBuffer {
+            return true
+        }
+        return lhs.utf8.count == rhs.utf8.count && SourceTextCodec.utf8BytesEqual(lhs, rhs)
+    }
+}
 
 /// Lightweight line/column/selection summary for the editor status bar.
 public struct EditorDocumentMetrics: Equatable, Sendable {
@@ -992,44 +1171,14 @@ public struct EditorDocumentMetrics: Equatable, Sendable {
     public let selectedCharacterCount: Int
 
     public static func compute(text: String, selection: EditorSelection) -> EditorDocumentMetrics {
-        let nsString = text as NSString
-        let totalUTF16 = nsString.length
-        let safeSelection = selection.clamped(to: text)
-
-        var line = 1
-        var lastLineStart = 0
-        var totalLines = 1
-
-        if totalUTF16 > 0 {
-            var index = 0
-            while index < totalUTF16 {
-                let ch = nsString.character(at: index)
-                if ch == 0x0A { // \n
-                    totalLines += 1
-                    if index < safeSelection.location {
-                        line += 1
-                        lastLineStart = index + 1
-                    }
-                }
-                index += 1
-            }
-        }
-
-        let columnPrefixRange = NSRange(
-            location: lastLineStart,
-            length: max(0, safeSelection.location - lastLineStart)
-        )
-        let columnPrefix = columnPrefixRange.length > 0 ? nsString.substring(with: columnPrefixRange) : ""
-        let column = columnPrefix.count + 1
-
-        let selectedText = safeSelection.length > 0 ? nsString.substring(with: safeSelection.nsRange) : ""
-
+        let index = EditorLineIndex(text: text)
+        let cursor = index.cursorMetrics(in: text, selection: selection)
         return EditorDocumentMetrics(
-            line: line,
-            column: column,
-            lineCount: totalLines,
+            line: cursor.line,
+            column: cursor.column,
+            lineCount: index.lineCount,
             characterCount: text.count,
-            selectedCharacterCount: selectedText.count
+            selectedCharacterCount: cursor.selectedCharacterCount
         )
     }
 }

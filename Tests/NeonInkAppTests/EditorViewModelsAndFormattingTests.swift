@@ -419,6 +419,78 @@ final class EditorViewModelsAndFormattingTests: XCTestCase {
         XCTAssertEqual(merged, disk)
     }
 
+    func testConflictStateAndDiffPairDistinguishCanonicallyEquivalentUnicodeBytes() {
+        let nfd = "cafe\u{0301}\n"
+        let nfc = "caf\u{00E9}\n"
+        XCTAssertEqual(nfd, nfc)
+        XCTAssertFalse(SourceTextCodec.utf8BytesEqual(nfd, nfc))
+
+        let nfdConflict = EditorConflictState(diskText: nfd, diskRevisionLabel: "rev-1")
+        let nfcConflict = EditorConflictState(diskText: nfc, diskRevisionLabel: "rev-1")
+        XCTAssertNotEqual(nfdConflict, nfcConflict)
+        XCTAssertEqual(nfdConflict, EditorConflictState(diskText: nfd, diskRevisionLabel: "rev-1"))
+
+        let nfdPair = EditorConflictDiffPair(draftText: "draft\n", diskText: nfd)
+        let nfcPair = EditorConflictDiffPair(draftText: "draft\n", diskText: nfc)
+        XCTAssertNotEqual(nfdPair, nfcPair)
+    }
+
+    func testConflictMergerSnapshotAppliesValidHunkAndRejectsStaleDraftDoubleClickAndDiskChanges() throws {
+        let draft = [
+            "# Plan",
+            "Intro draft",
+            "Alpha",
+            "Beta",
+            "Gamma",
+            "Draft rollback"
+        ].joined(separator: "\n")
+
+        let disk = [
+            "# Plan",
+            "Intro disk",
+            "Alpha",
+            "Beta",
+            "Gamma",
+            "Disk rollback cafe\u{0301}"
+        ].joined(separator: "\n")
+
+        let pair = EditorConflictDiffPair(draftText: draft, diskText: disk)
+        let diff = DocumentDiffEngine.diff(
+            prior: pair.draftText,
+            current: pair.diskText,
+            format: .markdown,
+            limits: DocumentDiffLimits(contextLines: 1)
+        )
+        let snapshot = EditorConflictDiffSnapshot(inputPair: pair, result: diff)
+        XCTAssertEqual(diff.hunks.count, 2)
+        let rollbackHunk = diff.hunks[1]
+
+        // Valid merge succeeds for the exact matching (draft, disk) snapshot.
+        let merged = try XCTUnwrap(
+            EditorConflictMerger.applyDiskHunk(rollbackHunk, from: snapshot, toDraft: draft, diskText: disk)
+        )
+        XCTAssertTrue(merged.contains("Intro draft"))
+        XCTAssertTrue(merged.contains("Disk rollback cafe\u{0301}"))
+
+        // Stale after inserting a line in the draft before recompute finishes.
+        let editedDraft = "Added line\n" + draft
+        XCTAssertNil(
+            EditorConflictMerger.applyDiskHunk(rollbackHunk, from: snapshot, toDraft: editedDraft, diskText: disk)
+        )
+
+        // Stale on double-click against the already-merged draft.
+        XCTAssertNil(
+            EditorConflictMerger.applyDiskHunk(rollbackHunk, from: snapshot, toDraft: merged, diskText: disk)
+        )
+
+        // Stale after a third disk change, including a Unicode canonically equivalent disk revision.
+        let thirdDisk = disk.replacingOccurrences(of: "cafe\u{0301}", with: "caf\u{00E9}")
+        XCTAssertEqual(disk, thirdDisk)
+        XCTAssertNil(
+            EditorConflictMerger.applyDiskHunk(rollbackHunk, from: snapshot, toDraft: draft, diskText: thirdDisk)
+        )
+    }
+
     // MARK: - Document Metrics
 
     func testDocumentMetricsComputesLineColumnAndEmojiSelection() {
@@ -432,5 +504,62 @@ final class EditorViewModelsAndFormattingTests: XCTestCase {
         XCTAssertEqual(metrics.column, 6) // H(1) i(2) ' '(3) 🚀(4) ' '(5) -> col 6
         XCTAssertEqual(metrics.lineCount, 3)
         XCTAssertEqual(metrics.selectedCharacterCount, 5)
+    }
+
+    func testLineIndexCacheReusesIndexAcrossCursorMovesOnLargeUnicodeDocument() {
+        let prefixLines = (1...2000).map { "Line \($0): plain markdown content." }
+        let unicodeLine = "Hi e\u{0301} 👨‍👩‍👧‍👦 🇺🇸 end"
+        let prefixText = prefixLines.joined(separator: "\n") + "\n"
+        let text = prefixText + unicodeLine + "\nFinal line"
+        let unicodeLineStart = (prefixText as NSString).length
+        let finalLineStart = unicodeLineStart + (unicodeLine as NSString).length + 1
+
+        let cache = EditorLineIndexCache()
+
+        // Start of document
+        let atStart = cache.cursorMetrics(for: text, selection: EditorSelection(location: 0, length: 0))
+        XCTAssertEqual(atStart, EditorCursorMetrics(line: 1, column: 1, selectedCharacterCount: 0))
+
+        // Collapsed caret inside ZWJ family emoji snaps cleanly to grapheme start without selection.
+        let midZWJ = cache.cursorMetrics(
+            for: text,
+            selection: EditorSelection(location: unicodeLineStart + 10, length: 0)
+        )
+        XCTAssertEqual(midZWJ, EditorCursorMetrics(line: 2001, column: 6, selectedCharacterCount: 0))
+
+        // Non-empty selection starting inside combining accent and ending inside flag expands to 5 graphemes.
+        let unicodeSelection = cache.cursorMetrics(
+            for: text,
+            selection: EditorSelection(location: unicodeLineStart + 4, length: 16)
+        )
+        XCTAssertEqual(unicodeSelection, EditorCursorMetrics(line: 2001, column: 4, selectedCharacterCount: 5))
+
+        // Selection at "end" after multi-unit graphemes.
+        let endWordSelection = EditorSelection(location: unicodeLineStart + 23, length: 3)
+        let endWord = cache.cursorMetrics(for: text, selection: endWordSelection)
+        let fullMetrics = EditorDocumentMetrics.compute(text: text, selection: endWordSelection)
+        XCTAssertEqual(endWord, EditorCursorMetrics(line: 2001, column: 10, selectedCharacterCount: 3))
+        XCTAssertEqual(endWord.line, fullMetrics.line)
+        XCTAssertEqual(endWord.column, fullMetrics.column)
+        XCTAssertEqual(endWord.selectedCharacterCount, fullMetrics.selectedCharacterCount)
+
+        // Final line caret.
+        let atFinalLine = cache.cursorMetrics(
+            for: text,
+            selection: EditorSelection(location: finalLineStart, length: 0)
+        )
+        XCTAssertEqual(atFinalLine, EditorCursorMetrics(line: 2002, column: 1, selectedCharacterCount: 0))
+
+        // All cursor moves reused the same index without rescanning.
+        XCTAssertEqual(cache.rebuildCount, 1)
+
+        // Replacing NFD with canonically equivalent NFC shifts UTF-16 offsets and rebuilds the index.
+        let nfcText = prefixText + "Hi \u{00E9} 👨‍👩‍👧‍👦 🇺🇸 end\nFinal line"
+        let nfcEndWord = cache.cursorMetrics(
+            for: nfcText,
+            selection: EditorSelection(location: unicodeLineStart + 22, length: 3)
+        )
+        XCTAssertEqual(nfcEndWord, EditorCursorMetrics(line: 2001, column: 10, selectedCharacterCount: 3))
+        XCTAssertEqual(cache.rebuildCount, 2)
     }
 }

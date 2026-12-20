@@ -48,10 +48,10 @@ public struct EditorConflictView: View {
     @State private var isHunkStripExpanded = true
     @State private var copiedFeedbackLabel: String?
     @State private var copiedFeedbackToken = 0
-    @State private var diffResult: DocumentDiffResult?
-    @State private var computedInputKey: ConflictDiffKey?
-
-    private static let synchronousDiffByteThreshold = 256 * 1024
+    @State private var diffSnapshot: EditorConflictDiffSnapshot?
+    @State private var diffGeneration = 0
+    @State private var draftLineIndexCache = EditorLineIndexCache()
+    @State private var diskLineIndexCache = EditorLineIndexCache()
 
     public init(
         draftText: Binding<String>,
@@ -79,28 +79,6 @@ public struct EditorConflictView: View {
         self.onReturnToReaderShortcut = onReturnToReaderShortcut
         self.onSaveAfterReview = onSaveAfterReview
         self.onUseDiskVersion = onUseDiskVersion
-
-        let initialDraft = EditorSourceNormalizer.normalizeToLF(draftText.wrappedValue)
-        let initialDisk = EditorSourceNormalizer.normalizeToLF(conflict.diskText)
-        let key = ConflictDiffKey(
-            draftHash: initialDraft.hashValue,
-            draftLength: initialDraft.utf8.count,
-            diskHash: initialDisk.hashValue,
-            diskLength: initialDisk.utf8.count
-        )
-        if initialDraft.utf8.count + initialDisk.utf8.count <= Self.synchronousDiffByteThreshold {
-            let computed = DocumentDiffEngine.diff(
-                prior: initialDraft,
-                current: initialDisk,
-                format: .markdown,
-                limits: .default
-            )
-            self._diffResult = State(initialValue: computed)
-            self._computedInputKey = State(initialValue: key)
-        } else {
-            self._diffResult = State(initialValue: nil)
-            self._computedInputKey = State(initialValue: nil)
-        }
     }
 
     private var colors: ThemePaletteColors {
@@ -119,15 +97,8 @@ public struct EditorConflictView: View {
         max(11, min(18, CGFloat(themeSnapshot.typography.fontSize) * 0.86))
     }
 
-    private var diffTaskKey: ConflictDiffKey {
-        let normalizedDraft = EditorSourceNormalizer.normalizeToLF(draftText)
-        let normalizedDisk = EditorSourceNormalizer.normalizeToLF(conflict.diskText)
-        return ConflictDiffKey(
-            draftHash: normalizedDraft.hashValue,
-            draftLength: normalizedDraft.utf8.count,
-            diskHash: normalizedDisk.hashValue,
-            diskLength: normalizedDisk.utf8.count
-        )
+    private var currentDiffPair: EditorConflictDiffPair {
+        EditorConflictDiffPair(draftText: draftText, diskText: conflict.diskText)
     }
 
     private var canSaveReviewedDraft: Bool {
@@ -135,8 +106,11 @@ public struct EditorConflictView: View {
     }
 
     public var body: some View {
+        let pair = currentDiffPair
+        let activeDiff = diffSnapshot.flatMap { $0.matches(pair) ? $0 : nil }
+
         VStack(spacing: 0) {
-            conflictHeaderBar
+            conflictHeaderBar(diffResult: activeDiff?.result)
 
             Rectangle()
                 .fill(colors.border.swiftUIColor)
@@ -145,9 +119,9 @@ public struct EditorConflictView: View {
             Group {
                 switch displayMode {
                 case .sideBySideMerge:
-                    sideBySideMergeWorkspace
+                    sideBySideMergeWorkspace(activeDiff: activeDiff)
                 case .sideBySideDiff:
-                    sideBySideDiffWorkspace
+                    sideBySideDiffWorkspace(activeDiff: activeDiff)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -159,8 +133,8 @@ public struct EditorConflictView: View {
             resolutionFooterBar
         }
         .background(colors.readerBackground.swiftUIColor)
-        .task(id: diffTaskKey) {
-            await recomputeDiffIfNeeded()
+        .task(id: pair) {
+            await recomputeDiff(for: pair)
         }
         .task(id: copiedFeedbackToken) {
             guard copiedFeedbackToken > 0 else { return }
@@ -170,6 +144,9 @@ public struct EditorConflictView: View {
         }
         .onChange(of: conflict) { _, _ in
             // Require fresh review whenever the disk revision changes again.
+            hasConfirmedReview = false
+        }
+        .onChange(of: documentID) { _, _ in
             hasConfirmedReview = false
         }
         .confirmationDialog(
@@ -188,7 +165,7 @@ public struct EditorConflictView: View {
 
     // MARK: - Conflict Header Bar
 
-    private var conflictHeaderBar: some View {
+    private func conflictHeaderBar(diffResult: DocumentDiffResult?) -> some View {
         HStack(alignment: .center, spacing: 12) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 14, weight: .semibold))
@@ -313,7 +290,7 @@ public struct EditorConflictView: View {
 
     // MARK: - Side-by-Side Merge Workspace
 
-    private var sideBySideMergeWorkspace: some View {
+    private func sideBySideMergeWorkspace(activeDiff: EditorConflictDiffSnapshot?) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
                 draftColumn
@@ -328,18 +305,18 @@ public struct EditorConflictView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            if let diffResult, !diffResult.hunks.isEmpty {
+            if let activeDiff, !activeDiff.result.hunks.isEmpty {
                 Rectangle()
                     .fill(colors.border.swiftUIColor)
                     .frame(height: 1)
 
-                mergeHunkStrip(hunks: diffResult.hunks)
+                mergeHunkStrip(snapshot: activeDiff)
             }
         }
     }
 
     private var draftColumn: some View {
-        let metrics = EditorDocumentMetrics.compute(text: draftText, selection: selection)
+        let metrics = draftLineIndexCache.cursorMetrics(for: draftText, selection: selection)
         return VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Text("Your draft")
@@ -408,8 +385,14 @@ public struct EditorConflictView: View {
         }
     }
 
+    private var diskLineCount: Int {
+        guard !conflict.diskText.isEmpty else { return 1 }
+        let index = diskLineIndexCache.lineIndex(for: conflict.diskText)
+        return conflict.diskText.utf8.last == 0x0A ? max(1, index.lineCount - 1) : index.lineCount
+    }
+
     private var diskColumn: some View {
-        let diskLines = UTF16TextUtilities.splitLines(conflict.diskText).lines.count
+        let diskLines = diskLineCount
         return VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Text("On disk")
@@ -473,8 +456,9 @@ public struct EditorConflictView: View {
         }
     }
 
-    private func mergeHunkStrip(hunks: [DiffHunk]) -> some View {
-        VStack(spacing: 0) {
+    private func mergeHunkStrip(snapshot: EditorConflictDiffSnapshot) -> some View {
+        let hunks = snapshot.result.hunks
+        return VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Button {
                     isHunkStripExpanded.toggle()
@@ -505,7 +489,7 @@ public struct EditorConflictView: View {
                 ScrollView(.horizontal, showsIndicators: true) {
                     HStack(spacing: 8) {
                         ForEach(hunks) { hunk in
-                            hunkQuickMergeChip(hunk: hunk)
+                            hunkQuickMergeChip(hunk: hunk, snapshot: snapshot)
                         }
                     }
                     .padding(.horizontal, 12)
@@ -516,7 +500,7 @@ public struct EditorConflictView: View {
         }
     }
 
-    private func hunkQuickMergeChip(hunk: DiffHunk) -> some View {
+    private func hunkQuickMergeChip(hunk: DiffHunk, snapshot: EditorConflictDiffSnapshot) -> some View {
         let diskSnippet = EditorConflictMerger.diskCopyText(for: hunk)
         return HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
@@ -555,7 +539,7 @@ public struct EditorConflictView: View {
 
             if isEditable {
                 Button {
-                    applyDiskHunk(hunk)
+                    applyDiskHunk(hunk, from: snapshot)
                 } label: {
                     Text("Merge into Draft")
                         .font(.system(size: 10.5, weight: .semibold))
@@ -587,8 +571,9 @@ public struct EditorConflictView: View {
     // MARK: - Side-by-Side Diff Workspace
 
     @ViewBuilder
-    private var sideBySideDiffWorkspace: some View {
-        if let result = diffResult {
+    private func sideBySideDiffWorkspace(activeDiff: EditorConflictDiffSnapshot?) -> some View {
+        if let snapshot = activeDiff {
+            let result = snapshot.result
             if !result.summary.hasChanges {
                 VStack(spacing: 10) {
                     Spacer()
@@ -629,7 +614,7 @@ public struct EditorConflictView: View {
                 ScrollView(.vertical) {
                     LazyVStack(alignment: .leading, spacing: 14) {
                         ForEach(result.hunks) { hunk in
-                            conflictDiffHunkCard(hunk: hunk)
+                            conflictDiffHunkCard(hunk: hunk, snapshot: snapshot)
                         }
                     }
                     .padding(16)
@@ -646,7 +631,7 @@ public struct EditorConflictView: View {
         }
     }
 
-    private func conflictDiffHunkCard(hunk: DiffHunk) -> some View {
+    private func conflictDiffHunkCard(hunk: DiffHunk, snapshot: EditorConflictDiffSnapshot) -> some View {
         let rows = buildSplitRows(from: hunk.lines)
         let diskCopy = EditorConflictMerger.diskCopyText(for: hunk)
 
@@ -688,7 +673,7 @@ public struct EditorConflictView: View {
 
                 if isEditable {
                     Button {
-                        applyDiskHunk(hunk)
+                        applyDiskHunk(hunk, from: snapshot)
                     } label: {
                         Label("Merge into Draft", systemImage: "arrow.left.to.line")
                             .font(.system(size: 10.5, weight: .semibold))
@@ -875,12 +860,19 @@ public struct EditorConflictView: View {
 
     // MARK: - Actions & Diff Helpers
 
-    private func applyDiskHunk(_ hunk: DiffHunk) {
-        let merged = EditorConflictMerger.applyDiskHunk(
-            hunk,
-            toDraft: draftText,
-            diskText: conflict.diskText
-        )
+    private func applyDiskHunk(_ hunk: DiffHunk, from snapshot: EditorConflictDiffSnapshot) {
+        guard isEditable,
+              diffSnapshot == snapshot,
+              let merged = EditorConflictMerger.applyDiskHunk(
+                  hunk,
+                  from: snapshot,
+                  toDraft: draftText,
+                  diskText: conflict.diskText
+              ) else {
+            return
+        }
+        diffGeneration += 1
+        diffSnapshot = nil
         draftText = merged
         selection = selection.clamped(to: merged)
     }
@@ -968,38 +960,35 @@ public struct EditorConflictView: View {
         return rows
     }
 
-    private func recomputeDiffIfNeeded() async {
-        let key = diffTaskKey
-        if computedInputKey == key, diffResult != nil {
+    private func recomputeDiff(for pair: EditorConflictDiffPair) async {
+        if let diffSnapshot, diffSnapshot.matches(pair) {
             return
         }
 
-        let normalizedDraft = EditorSourceNormalizer.normalizeToLF(draftText)
-        let normalizedDisk = EditorSourceNormalizer.normalizeToLF(conflict.diskText)
+        diffGeneration += 1
+        let generation = diffGeneration
+        diffSnapshot = nil
 
         let computed = await Task.detached(priority: .userInitiated) {
             DocumentDiffEngine.diff(
-                prior: normalizedDraft,
-                current: normalizedDisk,
+                prior: pair.draftText,
+                current: pair.diskText,
                 format: .markdown,
                 limits: .default
             )
         }.value
 
-        guard !Task.isCancelled else { return }
-        diffResult = computed
-        computedInputKey = key
+        guard !Task.isCancelled,
+              generation == diffGeneration,
+              currentDiffPair == pair else {
+            return
+        }
+
+        diffSnapshot = EditorConflictDiffSnapshot(inputPair: pair, result: computed)
     }
 }
 
 // MARK: - Supporting Private Types
-
-private struct ConflictDiffKey: Equatable {
-    let draftHash: Int
-    let draftLength: Int
-    let diskHash: Int
-    let diskLength: Int
-}
 
 private struct ConflictDiffPalette {
     let draftBackground: Color

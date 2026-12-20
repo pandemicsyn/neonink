@@ -16,6 +16,7 @@ public struct EditorPane: View {
     @State private var nextCommandID: Int = 1
     @State private var isRecoverDraftConfirmationPresented = false
     @State private var isDiscardDraftConfirmationPresented = false
+    @State private var lineIndexCache = EditorLineIndexCache()
 
     public init(
         text: Binding<String>,
@@ -502,7 +503,7 @@ public struct EditorPane: View {
     // MARK: - Bottom Status Bar
 
     private var statusBar: some View {
-        let metrics = EditorDocumentMetrics.compute(text: text, selection: selection)
+        let metrics = lineIndexCache.cursorMetrics(for: text, selection: selection)
 
         return HStack(spacing: 12) {
             Text("Ln \(metrics.line), Col \(metrics.column)")
