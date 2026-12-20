@@ -178,22 +178,62 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
         XCTAssertEqual(wideMetrics.effectiveTextWidth, 720)
     }
 
-    // MARK: - 2. Mermaid Overlay Reachability in AXTextArea Accessibility Tree
+    private func axRole(of element: Any) -> String? {
+        if let proto = element as? any NSAccessibilityProtocol,
+           let role = proto.accessibilityRole() {
+            return role.rawValue
+        }
+        let object = element as AnyObject
+        let selector = NSSelectorFromString("accessibilityAttributeValue:")
+        guard object.responds(to: selector) else { return nil }
+        return object.perform(selector, with: NSAccessibility.Attribute.role.rawValue)?
+            .takeUnretainedValue() as? String
+    }
+
+    private func makeCustomDarkSurfaceLightTaggedSnapshot() -> ResolvedThemeSnapshot {
+        let dark = AppearancePreferences.default.snapshot(for: .dark)
+        let customTheme = ThemeDefinition(
+            id: "custom-midnight-light-tagged",
+            name: "Custom Dark Surface",
+            appearance: .light,
+            group: .custom,
+            basePaletteID: dark.theme.id
+        )
+        return ResolvedThemeSnapshot(
+            theme: customTheme,
+            colors: dark.colors,
+            useExtendedPalette: false,
+            typography: dark.typography
+        )
+    }
+
+    // MARK: - 2. Mermaid Overlay + Mixed Image Attachment AX Hierarchy & Stale Action Guards
 
     func testMermaidReaderExposesMountedOverlayAndCustomActionsOnDocumentReaderTextView() async throws {
         let root = try makeTempDir(prefix: "MermaidA11y")
-        let md = "# Architecture\n\nIntro paragraph.\n\n```mermaid\nflowchart LR\n    A --> B\n```\n\nClosing paragraph.\n"
-        try Data(md.utf8).write(to: root.appendingPathComponent("arch.md"), options: .atomic)
+        let mdA = "# Architecture\n\nIntro paragraph.\n\n```mermaid\nflowchart LR\n    A --> B\n```\n\nClosing paragraph.\n"
+        let mdB = "# Second Doc\n\nDifferent prose.\n\n```mermaid\nflowchart TD\n    X --> Y\n```\n\nEnd prose.\n"
+        try Data(mdA.utf8).write(to: root.appendingPathComponent("arch.md"), options: .atomic)
+        try Data(mdB.utf8).write(to: root.appendingPathComponent("second.md"), options: .atomic)
         let lib = LibraryRecord(displayName: "Docs", rootPath: root.path)
-        let loaded = try DocumentLoader.load(
+        let loadedA = try DocumentLoader.load(
             documentID: DocumentID(libraryID: lib.id, relativePath: "arch.md"),
             in: lib
         )
-        let parsed = try XCTUnwrap(loaded.parsedDocument)
+        let loadedB = try DocumentLoader.load(
+            documentID: DocumentID(libraryID: lib.id, relativePath: "second.md"),
+            in: lib
+        )
         let light = AppearancePreferences.default.snapshot(for: .light)
-        let rendered = await MarkdownDocumentRenderer.render(
-            document: parsed,
-            outline: loaded.outline,
+        let renderedA = await MarkdownDocumentRenderer.render(
+            document: try XCTUnwrap(loadedA.parsedDocument),
+            outline: loadedA.outline,
+            snapshot: light,
+            contentWidth: 680
+        )
+        let renderedB = await MarkdownDocumentRenderer.render(
+            document: try XCTUnwrap(loadedB.parsedDocument),
+            outline: loadedB.outline,
             snapshot: light,
             contentWidth: 680
         )
@@ -203,17 +243,17 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
             renderer: ImmediateMermaidRenderer(result: .success(snapshot)),
             configuration: MermaidSnapshotConfiguration(maxDiskEntries: 0, maxDiskBytes: 0)
         )
-        let view = makeReaderView(
-            documentID: loaded.id,
-            documentURL: loaded.fileURL,
-            rendered: rendered,
-            sourceText: loaded.sourceText,
-            sourceRevision: loaded.contentRevision,
+        let viewA = makeReaderView(
+            documentID: loadedA.id,
+            documentURL: loadedA.fileURL,
+            rendered: renderedA,
+            sourceText: loadedA.sourceText,
+            sourceRevision: loadedA.contentRevision,
             isSourceMode: false,
             theme: light,
             service: service
         )
-        let coordinator = view.makeCoordinator()
+        let coordinator = viewA.makeCoordinator()
         let scrollView = coordinator.makeScrollView()
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 760, height: 480),
@@ -224,35 +264,60 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
         window.isReleasedWhenClosed = false
         scrollView.frame = NSRect(x: 0, y: 0, width: 760, height: 480)
         window.contentView = scrollView
+        scrollView.layoutSubtreeIfNeeded()
         defer {
             SelectableReaderView.dismantleNSView(scrollView, coordinator: coordinator)
             window.contentView = nil
             window.close()
         }
 
-        coordinator.applyViewUpdate(view)
+        coordinator.applyViewUpdate(viewA)
         let controller = try XCTUnwrap(coordinator.mermaidController)
-        let didRender = await waitUntil { controller.slot(for: "mermaid-0")?.isShowingDiagram == true }
-        XCTAssertTrue(didRender)
+        let didRenderA = await waitUntil { controller.slot(for: "mermaid-0")?.isShowingDiagram == true }
+        XCTAssertTrue(didRenderA)
 
         let textView = try XCTUnwrap(coordinator.textView)
+        let storage = try XCTUnwrap(textView.textStorage)
+
+        // Append a real ordinary image attachment cell (informal AXImage proxy) alongside the mounted
+        // Mermaid card so we verify mixed attachment + overlay AX hierarchy without losing children.
+        let ordinaryImage = try makeSnapshot(width: 48, height: 48, scale: 1.0).makeNSImage()
+        let imageAttachment = NSTextAttachment()
+        let imageCell = NSTextAttachmentCell(imageCell: ordinaryImage)
+        imageCell.attachment = imageAttachment
+        imageAttachment.attachmentCell = imageCell
+        storage.append(NSAttributedString(string: "\n"))
+        storage.append(NSAttributedString(attachment: imageAttachment))
+        coordinator.layoutManager?.ensureLayout(for: try XCTUnwrap(textView.textContainer))
+        let settledAfterAppend = await waitUntil { controller.slot(for: "mermaid-0")?.isShowingDiagram == true }
+        XCTAssertTrue(settledAfterAppend)
+
         let overlay = try XCTUnwrap(controller.slot(for: "mermaid-0")?.overlayView)
+        overlay.layoutSubtreeIfNeeded()
+        XCTAssertEqual(overlay.accessibilityRole(), .group)
         XCTAssertEqual(overlay.accessibilityLabel(), "Mermaid diagram 1")
+        XCTAssertFalse(overlay.subviews.isEmpty, "Hosted Mermaid card should mount visible controls")
 
-        // AXTextArea must expose the mounted Mermaid overlay in both children lists and filter out
-        // unlabeled AXUnknown spacer proxies.
-        let axChildren = textView.accessibilityChildren() ?? []
-        XCTAssertTrue(axChildren.contains { ($0 as AnyObject) === overlay })
-        let unlabeledUnknowns = axChildren.filter { element in
-            guard let proto = element as? any NSAccessibilityProtocol else { return false }
-            return proto.accessibilityRole() == .unknown
-                && (proto.accessibilityLabel()?.isEmpty ?? true)
-                && (proto.accessibilityTitle()?.isEmpty ?? true)
-        }
-        XCTAssertTrue(unlabeledUnknowns.isEmpty)
+        // Real unignored AX hierarchy must include BOTH the ordinary AXImage proxy AND the hosted
+        // Mermaid AXGroup overlay, while excluding AXUnknown placeholder cells (verified via informal AXRole).
+        let rawChildren = textView.accessibilityChildren() ?? []
+        let unignored = NSAccessibility.unignoredChildren(from: rawChildren)
+        let unignoredRoles = unignored.compactMap { axRole(of: $0) }
+        XCTAssertTrue(unignored.contains { ($0 as AnyObject) === overlay })
+        XCTAssertTrue(
+            unignoredRoles.contains(NSAccessibility.Role.image.rawValue),
+            "Ordinary image attachment proxy must remain exposed alongside Mermaid overlays; saw \(unignoredRoles)"
+        )
+        XCTAssertFalse(
+            unignoredRoles.contains(NSAccessibility.Role.unknown.rawValue),
+            "Mermaid placeholder cells must be ignored instead of surfacing AXUnknown; saw \(unignoredRoles)"
+        )
 
-        let navChildren = textView.accessibilityChildrenInNavigationOrder() ?? []
-        XCTAssertTrue(navChildren.contains { ($0 as AnyObject) === overlay })
+        // Normal text selection stays intact alongside mounted overlays and attachments.
+        let proseRange = (textView.string as NSString).range(of: "Intro paragraph.")
+        XCTAssertNotEqual(proseRange.location, NSNotFound)
+        textView.setSelectedRange(proseRange)
+        XCTAssertEqual(textView.selectedRange(), proseRange)
 
         // Hit-testing over the overlay routes to the diagram overlay instead of stopping at AXTextArea.
         let overlayMidInWindow = textView.convert(
@@ -265,44 +330,95 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
         XCTAssertNotNil(hitResult)
 
         // Custom actions on the Document reader text view reach Source toggle, Copy, and Zoom.
-        let actions = textView.accessibilityCustomActions() ?? []
-        let actionNames = actions.map(\.name)
+        let actionsDocA = textView.accessibilityCustomActions() ?? []
+        let actionNames = actionsDocA.map(\.name)
         XCTAssertTrue(actionNames.contains("Show Mermaid diagram 1 source"))
         XCTAssertTrue(actionNames.contains("Zoom Mermaid diagram 1"))
         XCTAssertTrue(actionNames.contains("Copy Mermaid diagram 1 source"))
 
-        let toggleAction = try XCTUnwrap(actions.first { $0.name == "Show Mermaid diagram 1 source" })
-        XCTAssertTrue(toggleAction.handler?() == true)
+        let showSourceDocA = try XCTUnwrap(actionsDocA.first { $0.name == "Show Mermaid diagram 1 source" })
+        let zoomDocA = try XCTUnwrap(actionsDocA.first { $0.name == "Zoom Mermaid diagram 1" })
+        let copyDocA = try XCTUnwrap(actionsDocA.first { $0.name == "Copy Mermaid diagram 1 source" })
+
+        XCTAssertTrue(showSourceDocA.handler?() == true)
         XCTAssertEqual(controller.slot(for: "mermaid-0")?.isShowingDiagram, false)
 
-        let actionsAfterToggle = textView.accessibilityCustomActions() ?? []
-        XCTAssertTrue(actionsAfterToggle.map(\.name).contains("Show rendered Mermaid diagram 1"))
+        // Repeating the now-ineligible "Show source" action while already in source mode must return false.
+        XCTAssertEqual(showSourceDocA.handler?(), false)
 
-        let zoomAction = try XCTUnwrap(actionsAfterToggle.first { $0.name == "Zoom Mermaid diagram 1" })
-        XCTAssertTrue(zoomAction.handler?() == true)
+        let actionsAfterToggle = textView.accessibilityCustomActions() ?? []
+        let showDiagramDocA = try XCTUnwrap(actionsAfterToggle.first { $0.name == "Show rendered Mermaid diagram 1" })
+        XCTAssertTrue(showDiagramDocA.handler?() == true)
+        XCTAssertEqual(controller.slot(for: "mermaid-0")?.isShowingDiagram, true)
+
+        XCTAssertTrue(zoomDocA.handler?() == true)
         XCTAssertEqual(controller.zoomWindowController?.activeDiagramID, "mermaid-0")
         controller.closeZoomWindow()
 
-        // Switching to source mode clears overlay accessibility entries cleanly.
+        // Switch to Document B, which reuses diagram ID "mermaid-0". Stale actions from Doc A must
+        // return false and must NOT mutate Document B's diagram.
+        let viewB = makeReaderView(
+            documentID: loadedB.id,
+            documentURL: loadedB.fileURL,
+            rendered: renderedB,
+            sourceText: loadedB.sourceText,
+            sourceRevision: loadedB.contentRevision,
+            isSourceMode: false,
+            theme: light,
+            service: service
+        )
+        coordinator.applyViewUpdate(viewB)
+        let didRenderB = await waitUntil {
+            controller.slot(for: "mermaid-0")?.isShowingDiagram == true
+                && controller.slot(for: "mermaid-0")?.descriptor.source.contains("X --> Y") == true
+        }
+        XCTAssertTrue(didRenderB)
+
+        XCTAssertEqual(showSourceDocA.handler?(), false)
+        XCTAssertEqual(zoomDocA.handler?(), false)
+        XCTAssertEqual(copyDocA.handler?(), false)
+        XCTAssertEqual(controller.slot(for: "mermaid-0")?.isShowingDiagram, true)
+        XCTAssertNil(controller.zoomWindowController)
+
+        let actionsDocB = textView.accessibilityCustomActions() ?? []
+        let showSourceDocB = try XCTUnwrap(actionsDocB.first { $0.name == "Show Mermaid diagram 1 source" })
+
+        // Switching to source mode removes the card; previously captured Doc B actions must return false.
         coordinator.applyViewUpdate(makeReaderView(
-            documentID: loaded.id,
-            documentURL: loaded.fileURL,
+            documentID: loadedB.id,
+            documentURL: loadedB.fileURL,
             rendered: nil,
-            sourceText: loaded.sourceText,
-            sourceRevision: loaded.contentRevision,
+            sourceText: loadedB.sourceText,
+            sourceRevision: loadedB.contentRevision,
             isSourceMode: true,
             theme: light,
             service: service
         ))
         XCTAssertTrue(textView.accessibleOverlayViews.isEmpty)
         XCTAssertNil(textView.accessibilityCustomActions())
+        XCTAssertEqual(showSourceDocB.handler?(), false)
+
+        // Custom light-tagged theme with dark readerBackground uses isDarkSurface (.darkAqua).
+        let customDarkSurface = makeCustomDarkSurfaceLightTaggedSnapshot()
+        coordinator.applyViewUpdate(makeReaderView(
+            documentID: loadedB.id,
+            documentURL: loadedB.fileURL,
+            rendered: nil,
+            sourceText: loadedB.sourceText,
+            sourceRevision: loadedB.contentRevision,
+            isSourceMode: true,
+            theme: customDarkSurface,
+            service: service
+        ))
+        XCTAssertEqual(scrollView.appearance?.name, .darkAqua)
+        XCTAssertEqual(textView.appearance?.name, .darkAqua)
     }
 
     // MARK: - 3. Mermaid Zoom Window Canvas Accessibility, Focus Ring, Light/Dark & Resizing
 
     func testMermaidZoomWindowCanvasAccessibilityFocusRingAndResponsiveResizing() throws {
         let light = AppearancePreferences.default.snapshot(for: .light)
-        let dark = AppearancePreferences.default.snapshot(for: .dark)
+        let customDarkSurface = makeCustomDarkSurfaceLightTaggedSnapshot()
         let image = try makeSnapshot(width: 480, height: 280).makeNSImage()
 
         let zoom = MermaidDiagramZoomWindowController()
@@ -327,6 +443,7 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
         let scrollView = try XCTUnwrap(firstSubview(of: NSScrollView.self, in: contentView))
         let canvas = try XCTUnwrap(scrollView.documentView as? NSImageView)
 
+        XCTAssertEqual(scrollView.appearance?.name, .aqua)
         XCTAssertTrue(canvas.acceptsFirstResponder)
         XCTAssertEqual(canvas.focusRingType, .default)
         XCTAssertEqual(canvas.accessibilityRole(), .image)
@@ -352,17 +469,45 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
             "Toggle source", "Copy source"
         ]))
 
+        let zoomInAction = try XCTUnwrap(customActions.first { $0.name == "Zoom in" })
         let toggleSource = try XCTUnwrap(customActions.first { $0.name == "Toggle source" })
+
+        // Entering Source mode hides the scroll view, clears canvas focus, rejects canvas zoom actions,
+        // and leaves Cmd+C unhandled so source text copy works normally.
         XCTAssertTrue(toggleSource.handler?() == true)
         XCTAssertTrue(zoom.isShowingSource)
+        XCTAssertTrue(scrollView.isHidden)
+        XCTAssertFalse(window.firstResponder === canvas)
+        XCTAssertFalse(canvas.accessibilityPerformIncrement())
+        XCTAssertEqual(zoomInAction.handler?(), false)
+        let cmdC = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [.command],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            characters: "c",
+            charactersIgnoringModifiers: "c",
+            isARepeat: false,
+            keyCode: 8
+        ))
+        XCTAssertFalse(zoom.handleKeyEvent(cmdC))
+
+        // Leaving Source mode unhides the scroll view BEFORE returning first responder to canvas.
         XCTAssertTrue(toggleSource.handler?() == true)
         XCTAssertFalse(zoom.isShowingSource)
+        XCTAssertFalse(scrollView.isHidden)
+        XCTAssertTrue(window.firstResponder === canvas)
 
-        // Apply Dark theme and verify narrow (minimum 480x340) & wide (1040x720) window resizes.
-        zoom.applyTheme(dark)
+        // Custom light-tagged dark surface switches window, host, and scrollView to darkAqua.
+        zoom.applyTheme(customDarkSurface)
         XCTAssertEqual(window.appearance?.name, .darkAqua)
         XCTAssertEqual(contentView.appearance?.name, .darkAqua)
+        XCTAssertEqual(scrollView.appearance?.name, .darkAqua)
 
+        // Minimum narrow size (480x340) and wide size (1040x720) both lay out cleanly with a single
+        // toolbar button tree (no duplicate ViewThatFits shortcuts).
         window.setContentSize(NSSize(width: 480, height: 340))
         contentView.layoutSubtreeIfNeeded()
         XCTAssertEqual(contentView.bounds.width, 480, accuracy: 1.0)
@@ -370,6 +515,23 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
         window.setContentSize(NSSize(width: 1040, height: 720))
         contentView.layoutSubtreeIfNeeded()
         XCTAssertEqual(contentView.bounds.width, 1040, accuracy: 1.0)
+
+        // Reconfiguring to a new diagram or closing invalidates earlier cached custom actions.
+        zoom.configure(
+            diagramID: "mermaid-1",
+            title: "Mermaid Diagram 2",
+            source: "flowchart TD\n    C --> D",
+            image: image,
+            themeSnapshot: customDarkSurface,
+            initiallyShowSource: false
+        )
+        XCTAssertEqual(zoomInAction.handler?(), false)
+        XCTAssertEqual(toggleSource.handler?(), false)
+
+        let secondActions = canvas.accessibilityCustomActions() ?? []
+        let secondZoomIn = try XCTUnwrap(secondActions.first { $0.name == "Zoom in" })
+        zoom.close()
+        XCTAssertEqual(secondZoomIn.handler?(), false)
     }
 
     // MARK: - 4. Isolated HTML Preview Appearance, AX Container & Highlight Overlay Transparency

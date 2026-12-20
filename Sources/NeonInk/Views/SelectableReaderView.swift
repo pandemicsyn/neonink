@@ -74,30 +74,13 @@ final class NeonInkTextView: NSTextView {
         accessibleOverlayViews.filter { $0.superview === self && !$0.isHidden }
     }
 
-    private static func isUnlabeledUnknownPlaceholder(_ element: Any) -> Bool {
-        guard let accessible = element as? any NSAccessibilityProtocol else { return false }
-        guard accessible.accessibilityRole() == .unknown else { return false }
-        let hasLabel = !(accessible.accessibilityLabel()?.isEmpty ?? true)
-        let hasTitle = !(accessible.accessibilityTitle()?.isEmpty ?? true)
-        let hasChildren = !(accessible.accessibilityChildren()?.isEmpty ?? true)
-        return !hasLabel && !hasTitle && !hasChildren
-    }
-
     override func accessibilityChildren() -> [Any]? {
         let base = super.accessibilityChildren() ?? []
         let overlays = visibleAccessibleOverlays()
         guard !overlays.isEmpty else { return base }
-        let filteredBase = base.filter { !Self.isUnlabeledUnknownPlaceholder($0) }
-        let existing = Set(filteredBase.compactMap { $0 as AnyObject? }.map(ObjectIdentifier.init))
+        let existing = Set(base.compactMap { $0 as AnyObject? }.map(ObjectIdentifier.init))
         let extra = overlays.filter { !existing.contains(ObjectIdentifier($0)) }
-        return filteredBase + extra
-    }
-
-    override func accessibilityChildrenInNavigationOrder() -> [any NSAccessibilityElementProtocol]? {
-        let overlays = visibleAccessibleOverlays()
-        guard !overlays.isEmpty else { return nil }
-        let children = accessibilityChildren() ?? []
-        return children.compactMap { $0 as? any NSAccessibilityElementProtocol }
+        return base + extra
     }
 
     private func hitOverlay(atScreenPoint point: NSPoint) -> NSView? {
@@ -449,6 +432,12 @@ struct SelectableReaderView: NSViewRepresentable {
                     layoutManager.codeBlockRanges = renderedDocument.codeBlockRanges
                     layoutManager.blockquoteRanges = renderedDocument.blockquoteRanges
                     textView.textStorage?.setAttributedString(renderedDocument.attributedString)
+                    if let storage = textView.textStorage, !renderedDocument.mermaidDiagrams.isEmpty {
+                        MermaidReaderController.installIgnoredPlaceholderAttachments(
+                            for: renderedDocument.mermaidDiagrams,
+                            in: storage
+                        )
+                    }
                 } else {
                     layoutManager.codeBlockRanges = []
                     layoutManager.blockquoteRanges = []
@@ -775,8 +764,7 @@ struct SelectableReaderView: NSViewRepresentable {
         // MARK: - Layout, Highlights & Scrolling
 
         static func nsAppearance(for snapshot: ResolvedThemeSnapshot) -> NSAppearance? {
-            let isDark = snapshot.theme.appearance == .dark || snapshot.colors.readerBackground.relativeLuminance < 0.35
-            return NSAppearance(named: isDark ? .darkAqua : .aqua)
+            NSAppearance(named: snapshot.isDarkSurface ? .darkAqua : .aqua)
         }
 
         static func accessibilityLabel(documentName: String?, isSourceMode: Bool) -> String {

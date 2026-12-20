@@ -7,6 +7,7 @@ import SwiftUI
 struct MermaidDiagramCardView: View {
     weak var controller: MermaidReaderController?
     let diagramID: String
+    let diagramNumber: Int
     let state: MermaidDiagramRenderState
     let showsSourceOverride: Bool
     let theme: ResolvedThemeSnapshot
@@ -52,7 +53,10 @@ struct MermaidDiagramCardView: View {
                     }
                 }
                 .accessibilityElement(children: .combine)
-                .accessibilityLabel(statusText.map { "Mermaid diagram, \($0)" } ?? "Mermaid diagram")
+                .accessibilityLabel(
+                    statusText.map { "Mermaid diagram \(diagramNumber), \($0)" }
+                        ?? "Mermaid diagram \(diagramNumber)"
+                )
                 .accessibilityAddTraits(.isHeader)
 
                 Spacer(minLength: 4)
@@ -89,7 +93,8 @@ struct MermaidDiagramCardView: View {
         )
         .overlay { if showingDiagram { RoundedRectangle(cornerRadius: 8).stroke(colors.border.swiftUIColor.opacity(0.6), lineWidth: 1) } }
         .accessibilityElement(children: .contain)
-        .environment(\.colorScheme, theme.theme.appearance == .dark ? .dark : .light)
+        .accessibilityLabel("Mermaid diagram \(diagramNumber)")
+        .environment(\.colorScheme, theme.isDarkSurface ? .dark : .light)
         .task(id: copied) {
             guard copied else { return }
             try? await Task.sleep(for: .seconds(1.2))
@@ -163,6 +168,7 @@ final class MermaidDiagramZoomWindowController: NSWindowController {
     var isShowingSource: Bool { state.isShowingSource }
     var currentMagnification: CGFloat { imageScrollView.magnification }
 
+    private var configurationGeneration: UInt64 = 0
     private let imageScrollView: NSScrollView
     private let canvasView = MermaidPannableImageView()
     private let contentHost: NSHostingView<MermaidZoomWindowBody>
@@ -194,8 +200,8 @@ final class MermaidDiagramZoomWindowController: NSWindowController {
         imageScrollView.documentView = canvasView
         imageScrollView.setAccessibilityLabel("Mermaid diagram zoom canvas")
         canvasView.onKeyCommand = { [weak self] event in self?.handleKeyEvent(event) ?? false }
-        canvasView.onAccessibilityAction = { [weak self] action in
-            self?.performCanvasAccessibilityAction(action) ?? false
+        canvasView.onAccessibilityAction = { [weak self] action, expectedGeneration in
+            self?.performCanvasAccessibilityAction(action, expectedGeneration: expectedGeneration) ?? false
         }
         window.contentView = contentHost
 
@@ -217,6 +223,13 @@ final class MermaidDiagramZoomWindowController: NSWindowController {
 
     isolated deinit { if let magnificationObserver { NotificationCenter.default.removeObserver(magnificationObserver) } }
 
+    override func close() {
+        configurationGeneration &+= 1
+        canvasView.actionGeneration = configurationGeneration
+        state.diagramID = nil
+        super.close()
+    }
+
     func configure(
         diagramID: String,
         title: String,
@@ -225,6 +238,8 @@ final class MermaidDiagramZoomWindowController: NSWindowController {
         themeSnapshot: ResolvedThemeSnapshot,
         initiallyShowSource: Bool
     ) {
+        configurationGeneration &+= 1
+        canvasView.actionGeneration = configurationGeneration
         state = ZoomState(
             diagramID: diagramID,
             source: source,
@@ -234,6 +249,7 @@ final class MermaidDiagramZoomWindowController: NSWindowController {
         )
         window?.title = title
         canvasView.setAccessibilityLabel(title)
+        imageScrollView.isHidden = state.isShowingSource
         updateCanvasImage(image)
         applyTheme(themeSnapshot)
         if !state.isShowingSource {
@@ -248,6 +264,7 @@ final class MermaidDiagramZoomWindowController: NSWindowController {
         updateCanvasImage(image)
         if image == nil {
             state.isShowingSource = true
+            imageScrollView.isHidden = true
             if window?.firstResponder === canvasView {
                 window?.makeFirstResponder(nil)
             }
@@ -264,9 +281,10 @@ final class MermaidDiagramZoomWindowController: NSWindowController {
                 window.center()
             }
         }
+        imageScrollView.isHidden = state.isShowingSource || state.image == nil
         window.makeKeyAndOrderFront(nil)
         contentHost.layoutSubtreeIfNeeded()
-        if !state.isShowingSource {
+        if !state.isShowingSource, state.image != nil {
             fitDiagramToWindow()
             window.makeFirstResponder(canvasView)
         }
@@ -274,9 +292,10 @@ final class MermaidDiagramZoomWindowController: NSWindowController {
 
     func applyTheme(_ snapshot: ResolvedThemeSnapshot) {
         state.theme = snapshot
-        let appearance = NSAppearance(named: snapshot.theme.appearance == .dark ? .darkAqua : .aqua)
+        let appearance = NSAppearance(named: snapshot.isDarkSurface ? .darkAqua : .aqua)
         window?.appearance = appearance
         contentHost.appearance = appearance
+        imageScrollView.appearance = appearance
         window?.backgroundColor = snapshot.colors.readerBackground.nsColor
         imageScrollView.backgroundColor = snapshot.colors.readerBackground.nsColor
         refreshContent()
@@ -311,38 +330,44 @@ final class MermaidDiagramZoomWindowController: NSWindowController {
         }
     }
 
-    private func performCanvasAccessibilityAction(_ action: MermaidPannableImageView.AccessibilityAction) -> Bool {
+    private func performCanvasAccessibilityAction(
+        _ action: MermaidPannableImageView.AccessibilityAction,
+        expectedGeneration: UInt64
+    ) -> Bool {
+        guard expectedGeneration == configurationGeneration, state.diagramID != nil else {
+            return false
+        }
         switch action {
         case .panLeft:
-            guard !state.isShowingSource, state.image != nil else { return false }
+            guard !state.isShowingSource, !imageScrollView.isHidden, state.image != nil else { return false }
             panBy(dx: -48, dy: 0)
             return true
         case .panRight:
-            guard !state.isShowingSource, state.image != nil else { return false }
+            guard !state.isShowingSource, !imageScrollView.isHidden, state.image != nil else { return false }
             panBy(dx: 48, dy: 0)
             return true
         case .panUp:
-            guard !state.isShowingSource, state.image != nil else { return false }
+            guard !state.isShowingSource, !imageScrollView.isHidden, state.image != nil else { return false }
             panBy(dx: 0, dy: -48)
             return true
         case .panDown:
-            guard !state.isShowingSource, state.image != nil else { return false }
+            guard !state.isShowingSource, !imageScrollView.isHidden, state.image != nil else { return false }
             panBy(dx: 0, dy: 48)
             return true
         case .zoomIn:
-            guard !state.isShowingSource, state.image != nil else { return false }
+            guard !state.isShowingSource, !imageScrollView.isHidden, state.image != nil else { return false }
             zoomIn()
             return true
         case .zoomOut:
-            guard !state.isShowingSource, state.image != nil else { return false }
+            guard !state.isShowingSource, !imageScrollView.isHidden, state.image != nil else { return false }
             zoomOut()
             return true
         case .fitToWindow:
-            guard !state.isShowingSource, state.image != nil else { return false }
+            guard !state.isShowingSource, !imageScrollView.isHidden, state.image != nil else { return false }
             fitDiagramToWindow()
             return true
         case .actualSize:
-            guard !state.isShowingSource, state.image != nil else { return false }
+            guard !state.isShowingSource, !imageScrollView.isHidden, state.image != nil else { return false }
             resetActualSize()
             return true
         case .toggleSource:
@@ -350,6 +375,7 @@ final class MermaidDiagramZoomWindowController: NSWindowController {
             toggleSourceView()
             return true
         case .copySource:
+            guard !state.source.isEmpty else { return false }
             copySource()
             return true
         }
@@ -369,11 +395,16 @@ final class MermaidDiagramZoomWindowController: NSWindowController {
         guard state.image != nil else { return }
         state.isShowingSource.toggle()
         if state.isShowingSource {
+            imageScrollView.isHidden = true
             if window?.firstResponder === canvasView { window?.makeFirstResponder(nil) }
+            refreshContent()
         } else {
+            // Unhide the scroll view before requesting first responder so AppKit accepts canvas focus.
+            imageScrollView.isHidden = false
+            refreshContent()
+            contentHost.layoutSubtreeIfNeeded()
             window?.makeFirstResponder(canvasView)
         }
-        refreshContent()
     }
 
     func copySource() {
@@ -445,19 +476,26 @@ private struct MermaidZoomWindowBody: View {
     let scrollView: NSScrollView
 
     @State private var copied = false
+    @State private var isCompactToolbar = false
+
+    private nonisolated static let compactToolbarThreshold: CGFloat = 620
 
     var body: some View {
         let showSource = state.isShowingSource || state.image == nil
         VStack(spacing: 0) {
-            ViewThatFits(in: .horizontal) {
-                toolbarRow(showSource: showSource, compact: false)
-                toolbarRow(showSource: showSource, compact: true)
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .padding(.horizontal, 12)
-            .frame(height: 42)
-            .background(state.theme.colors.sidebarBackground.swiftUIColor)
+            toolbarRow(showSource: showSource, compact: isCompactToolbar)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .padding(.horizontal, 12)
+                .frame(height: 42)
+                .background(state.theme.colors.sidebarBackground.swiftUIColor)
+                .onGeometryChange(for: Bool.self) { proxy in
+                    proxy.size.width > 0 && proxy.size.width < Self.compactToolbarThreshold
+                } action: { compact in
+                    if isCompactToolbar != compact {
+                        isCompactToolbar = compact
+                    }
+                }
 
             Rectangle().fill(state.theme.colors.border.swiftUIColor.opacity(0.6)).frame(height: 1)
 
@@ -480,7 +518,7 @@ private struct MermaidZoomWindowBody: View {
                 }
             }
         }
-        .environment(\.colorScheme, state.theme.theme.appearance == .dark ? .dark : .light)
+        .environment(\.colorScheme, state.theme.isDarkSurface ? .dark : .light)
         .onExitCommand { controller?.dismissOrExitFullScreen() }
         .task(id: copied) {
             guard copied else { return }
@@ -589,7 +627,8 @@ private final class MermaidPannableImageView: NSImageView {
     }
 
     var onKeyCommand: ((NSEvent) -> Bool)?
-    var onAccessibilityAction: ((AccessibilityAction) -> Bool)?
+    var onAccessibilityAction: ((AccessibilityAction, UInt64) -> Bool)?
+    var actionGeneration: UInt64 = 0
     private var dragStart: (point: NSPoint, origin: NSPoint)?
     private var hasPushedClosedHandCursor = false
 
@@ -639,14 +678,17 @@ private final class MermaidPannableImageView: NSImageView {
     }
 
     override func accessibilityPerformIncrement() -> Bool {
-        onAccessibilityAction?(.zoomIn) ?? false
+        guard !isHiddenOrHasHiddenAncestor else { return false }
+        return onAccessibilityAction?(.zoomIn, actionGeneration) ?? false
     }
 
     override func accessibilityPerformDecrement() -> Bool {
-        onAccessibilityAction?(.zoomOut) ?? false
+        guard !isHiddenOrHasHiddenAncestor else { return false }
+        return onAccessibilityAction?(.zoomOut, actionGeneration) ?? false
     }
 
     override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
+        let expectedGeneration = actionGeneration
         let specs: [(String, AccessibilityAction)] = [
             ("Pan left", .panLeft),
             ("Pan right", .panRight),
@@ -661,7 +703,7 @@ private final class MermaidPannableImageView: NSImageView {
         ]
         return specs.map { name, action in
             NSAccessibilityCustomAction(name: name) { [weak self] in
-                self?.onAccessibilityAction?(action) ?? false
+                self?.onAccessibilityAction?(action, expectedGeneration) ?? false
             }
         }
     }
