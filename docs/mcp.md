@@ -1,47 +1,45 @@
 # Connect an agent to Neon Ink
 
-You can close the reader window while an agent updates a plan or sends a report for review. Neon Ink stays in the menu bar while the MCP server is enabled. **Quit Neon Ink** closes the local endpoint and disconnects agents.
+You can close the reader window while an agent updates a plan or sends a report for review. Neon Ink stays in the menu bar while the MCP server is enabled. **Quit Neon Ink** closes the local endpoint and disconnects agents. Check the [roadmap](../ROADMAP.md) for delivery and verification status.
 
 ## Set up access
 
 1. Open **Settings → Agents** in Neon Ink and turn on the MCP server. The default endpoint is `http://127.0.0.1:7483/mcp`. If the port is busy, choose an available port from 1024 to 65535 and copy the new URL.
-2. Choose **Copy Token**. Supply the value to the process running your agent as `NEON_INK_MCP_TOKEN`. Treat the token as a password. Keep it out of documents, shell history and version control.
-3. Copy the configuration from **Client Setup** or configure the endpoint with an `Authorization: Bearer <token>` header. Use a client that supports [MCP 2026-07-28 over Streamable HTTP](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http). This is the only protocol revision Neon Ink serves.
-4. In the sidebar, right-click a library and choose **Agent Access**. Select **Read Only** for research or **Read & Write** for edits and review requests. Check your exclusions before granting access.
-5. Ask your agent to list the shared libraries. Verify the result before giving it a writing task.
+2. Choose **Copy Token**. Supply the value to the process running your agent as `NEON_INK_MCP_TOKEN`. Treat the token as a password and keep it out of documents, shell history and version control.
+3. Copy the configuration from **Client Setup** or configure the endpoint with an `Authorization: Bearer <token>` header. Use a client that supports [MCP 2026-07-28 over Streamable HTTP](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http), which is the only protocol revision Neon Ink serves.
+4. In the sidebar, right-click a library and choose **Exclusions…** to check which folders and patterns stay hidden from scanning and agents. Then right-click the library, choose **Agent Access** and select **Read Only** for research or **Read & Write** for edits and review requests.
+5. Ask your agent to list the shared libraries and verify the result before giving it a writing task.
 
 The server and every library start **Off**. Turning on the server alone shares nothing. All callers with the token have the same grants. These controls apply to operations through Neon Ink. Other tools with filesystem access can still read or edit files directly.
 
 ## Try a review
 
-Use a scratch library with a Markdown plan. Ask your agent to find the rollout heading, read its section and preview a change. Review the diff before asking the agent to save it. A section replacement includes the heading. If the file changes in the meantime, read the new revision and prepare a fresh preview.
+Start with a scratch library containing a Markdown plan. Ask your agent to find the rollout heading, read its section and preview a change. Review the diff before asking the agent to save with `preview` set to `false`. A section replacement includes the heading. If the file changes in the meantime, read the new revision and prepare a fresh preview.
 
-When an agent saves a new or revised document through Neon Ink (with `preview` set to `false`), it appears in your **Inbox** automatically. Previews, unchanged or failed writes, and your own edits stay out of your **Inbox**. Use **Recently Changed** to browse edits from any source across your libraries by modification time.
+Committed writes saved through Neon Ink appear in your **Inbox** automatically. Previews, unchanged or failed writes and your own edits stay out of your **Inbox**. Use **Recently Changed** to browse edits from any source across your libraries by modification time.
 
-If an agent writes a Markdown file or standalone HTML report directly to disk inside a library with a `read_write` grant, it can call `request_review` with the current `expected_revision` to submit that revision. Neon Ink keeps one pending entry per document in your **Inbox**. Calling `request_review` after saving can add optional `meta` details to that entry without creating a duplicate item. If you later edit a pending submission yourself, the entry stays in your **Inbox** marked **Modified since submission**.
+If an agent writes a Markdown file or standalone HTML report directly to disk inside a `read_write` library, it can call `request_review` with the current `expected_revision` to submit that revision. Neon Ink keeps one pending entry per document in your **Inbox**. Calling `request_review` after saving can add optional `meta` details without creating a duplicate item. If you later edit a pending submission yourself, the entry stays in your **Inbox** labeled **Modified since submission**.
 
-Open your **Inbox** from the sidebar or menu bar. The same workflow works for a standalone HTML report saved with `create_document` or `replace_report`, and its preview keeps scripts disabled. Opening a submission marks it read, and marking a revision reviewed is a separate action.
+Open your **Inbox** (`⇧⌘I`) from the sidebar or menu bar. Standalone HTML reports saved with `create_document` or `replace_report` follow the same loop, and their previews keep scripts disabled.
 
-Shared review comments extend that loop for both Markdown plans and standalone HTML reports.
-
-- **Question** — Select a passage in `plans/migration.md` or `reports/benchmark.html` and share a comment asking for rollback steps or a latency breakdown. Separate private notes stay local.
-- **Reply** — The agent calls `get_comments` to read shared threads on the document and answers a clarification question with `reply_to_comment` using the current `expected_revision`.
-- **Revision** — When feedback calls for document edits, the agent reads the current revision, updates the Markdown section with `update_section` or regenerates the HTML report with `replace_report`, and can reply against the new `resulting_revision` to note what changed.
-- **Review** — The saved revision returns to your **Inbox**, where you inspect the changes and thread replies, resolve the thread, and approve the revision in Neon Ink.
+1. **Annotate a passage.** Select text in `plans/migration.md` or an isolated report such as `reports/benchmark.html`, click **Annotate in Review** (`⌥⌘N`) or open the **Review** inspector (`⌥⌘R`), and choose **Private** (default, stays on your Mac) or **Shared** to ask for rollback steps or a latency breakdown. Shared comments expose only the shared quote and thread messages, never private notes or surrounding context.
+2. **Let the agent reply.** The agent calls `get_comments` to read shared threads on the document and answers with `reply_to_comment` using the current `expected_revision`.
+3. **Revise safely.** When edits are needed, the agent reads the current revision, updates the Markdown section with `update_section` or regenerates the HTML report with `replace_report`, and can reply against the new `resulting_revision` to note what changed. If you are editing that Markdown file in Neon Ink’s source editor (`⌥⌘E`) when an agent saves, your unsaved draft stays in local recovery storage and opens beside the disk file in **Side-by-Side Merge** and **Side-by-Side Diff** views so neither edit is lost.
+4. **Compare, resolve and approve.** The saved revision returns to your **Inbox**. In **Review**, click **Compare** to diff the current document against the pinned baseline (or advance that baseline explicitly), inspect replies, resolve or reopen the thread and approve that exact revision in Neon Ink. Opening a document, marking it reviewed, resolving a thread and approving a revision are separate decisions. Approval is human-only and bound to the exact revision (content hash and generation), so any later edit clears only approval while resolved threads stay resolved.
 
 ## Control or stop access
 
 - **Close the reader** to keep working in the background. **Pause MCP Server** stops the listener until you resume or relaunch. Turn the server off to keep it off across launches.
 - **Turn off a library** to remove it from the shared catalog. Removing or reconnecting a library also clears its grant. A folder whose identity changes needs a new grant.
-- **Rotate…** to replace the server credential. Update every authorized client. **Revoke…** deletes the credential and disables the server. The app stores the credential in the macOS Keychain. The copy action uses a local clipboard and clears the token after one minute if it is still there.
+- **Rotate…** replaces the server credential and requires updating every authorized client. **Revoke…** deletes the credential and disables the server. Credentials live in the macOS Keychain, and copying uses a local clipboard that clears the token after one minute if it is still there.
 - **Launch at Login** is optional in the installed app. Check System Settings if macOS requires approval.
-- **Activity** shows recent requests and active subscriptions in this app session. The result distinguishes a preview from a saved edit, a new review request from a duplicate, and a tool error from a successful HTTP exchange. Client names are self-reported. The log keeps up to 100 entries in memory and omits arguments, file contents, comment bodies and tokens.
+- **Activity** shows recent requests and active subscriptions in this app session. Entries distinguish previews from saved edits, new review requests from duplicates and tool errors from successful HTTP exchanges. Client names are self-reported. The log keeps up to 100 entries in memory and omits arguments, file contents, comment bodies and tokens.
 
 ## HTTP and notifications
 
-Neon Ink serves one endpoint on IPv4 loopback. It checks the host, origin and bearer token. Each POST contains one JSON-RPC request with protocol metadata. It can return a JSON response or a request-scoped server-sent event stream. No session bootstrap or separate executable is needed.
+Neon Ink serves one endpoint on IPv4 loopback. It checks the host, origin and bearer token. Each POST contains one JSON-RPC request with protocol metadata and returns either a JSON response or a request-scoped server-sent event stream. No session bootstrap or separate executable is needed.
 
-To verify the endpoint directly, run the following in a shell where the token is already available. Adjust the port if you changed it.
+To verify the endpoint directly, run the following command in a shell where the token is already available. Adjust the port if you changed it.
 
 ```sh
 printf 'Authorization: Bearer %s\n' "$NEON_INK_MCP_TOKEN" | \
@@ -54,7 +52,7 @@ printf 'Authorization: Bearer %s\n' "$NEON_INK_MCP_TOKEN" | \
     --data '{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}'
 ```
 
-Use `Mcp-Method` to match the JSON-RPC method. For `tools/call`, set `Mcp-Name` to the tool name. For `resources/read`, use the resource URI. Keep the protocol version in the header and body identical.
+Set `Mcp-Method` to match the JSON-RPC method. For `tools/call`, set `Mcp-Name` to the tool name. For `resources/read`, use the resource URI. Keep the protocol version in the header and body identical.
 
 The `neonink://libraries` resource lists the currently shared libraries. Subscribe by sending a `subscriptions/listen` POST with the following body and matching headers.
 
@@ -75,21 +73,23 @@ The `neonink://libraries` resource lists the currently shared libraries. Subscri
 
 After `notifications/subscriptions/acknowledged`, keep the stream open. On `notifications/resources/updated`, read the catalog again. Closing the stream cancels that subscription. Reconnect and read the current catalog after a restart. This feed covers library sharing changes. Shared comment activity and revision approvals do not emit subscription events.
 
-The HTTP request limit is 4 MiB. Tool input limits include 2 MiB of UTF-8 content, 16 KiB (16,384 bytes) for a comment reply body, 1,024 bytes for a path or path prefix, and 512 bytes each for a query or section ID. Returned comment quotes cap at 4 KiB and returned comment message bodies cap at 32 KiB. Each file write defaults to preview, and committing a file edit requires setting `preview` to `false`.
+The HTTP request limit is 4 MiB. Tool input limits include 2 MiB of UTF-8 content, 16 KiB (16,384 bytes) for a comment reply body, 1,024 bytes for a path or path prefix and 512 bytes each for a query or section ID. Returned comment quotes cap at 4 KiB and returned comment message bodies cap at 32 KiB. Each file write defaults to preview, and committing a file edit requires setting `preview` to `false`.
 
 ## Tools
 
-All wire names and fields use `snake_case`, and every tool schema rejects unknown fields and wrong types with `invalid_arguments`. `library_id` and `thread_id` are UUID strings, `path` is a forward-slash relative path inside the library (no leading `/`, `~`, `\`, `.`, `..`, or control characters), and `revision` / `expected_revision` are lowercase 64-character SHA-256 hex digests of the actual file bytes.
+Neon Ink exposes 13 tools (8 read and discovery tools, plus 5 write and review tools requiring a `read_write` grant). There is no `resolve_comment` tool and no approval tool. Starting threads, resolving or reopening threads, reattaching anchors and approving revisions remain human-only in Neon Ink. See the [feature catalog](features.md) for future tool ideas outside the current set.
+
+All wire names and fields use `snake_case`, and every tool schema rejects unknown fields and wrong types with `invalid_arguments`. `library_id` and `thread_id` are UUID strings, `path` is a forward-slash relative path inside the library (no leading `/`, `~`, `\`, `.`, `..` or control characters), and `revision` and `expected_revision` are lowercase 64-character SHA-256 hex digests of the actual file bytes.
 
 ### Read and discovery tools
 
 | Tool | Required arguments | Optional arguments | Purpose |
 | --- | --- | --- | --- |
-| `list_libraries` | — | — | Lists explicitly shared libraries (`library_id`, `display_name`, `access_level`: `read_only` or `read_write`). |
+| `list_libraries` | None | None | Lists explicitly shared libraries (`library_id`, `display_name` and `access_level` set to `read_only` or `read_write`). |
 | `list_documents` | `library_id` | `path_prefix`, `format`, `limit`, `offset` | Lists Markdown and HTML documents in one shared library. |
 | `search` | `query` | `library_id`, `format`, `limit` | Searches across one shared library or all shared libraries. |
-| `get_outline` | `library_id`, `path` | — | Returns headings, disambiguating occurrence counts, byte ranges, opaque revision-bound `section_id` values, and current `revision`. |
-| `read_document` | `library_id`, `path` | `max_bytes` | Reads document text and returns its current `revision`, `byte_count`, and `truncated` flag. |
+| `get_outline` | `library_id`, `path` | None | Returns headings, disambiguating occurrence counts, byte ranges, opaque revision-bound `section_id` values and current `revision`. |
+| `read_document` | `library_id`, `path` | `max_bytes` | Reads document text and returns its current `revision`, `byte_count` and `truncated` flag. |
 | `read_section` | `library_id`, `path`, `section_id` | `expected_revision` | Reads one Markdown section (heading through nested content up to the next same-or-higher heading). |
 | `get_backlinks` | `library_id`, `path` | `limit` | Lists documents in the shared library that link to the target document. |
 | `get_comments` | `library_id`, `path` | `include_resolved` (default `true`), `limit` (default `50`), `offset` (default `0`), `max_messages_per_thread` (default `50`) | Lists explicitly shared comment threads anchored to a Markdown or HTML document with current `revision` and bounded messages. |
@@ -101,36 +101,36 @@ All wire names and fields use `snake_case`, and every tool schema rejects unknow
 | `create_document` | `library_id`, `path`, `content` | `preview` (default `true`), `meta` | Markdown or HTML (create only, conflicts if file exists). Saving with `preview` set to `false` adds the document to your **Inbox** automatically. |
 | `update_section` | `library_id`, `path`, `expected_revision`, `section_id`, `content` | `preview` (default `true`), `meta` | Markdown only. Replaces the section including its heading line. Saving a changed section adds the document to your **Inbox** automatically. |
 | `replace_report` | `library_id`, `path`, `expected_revision`, `content` | `preview` (default `true`), `meta` | HTML only (`.html`, `.htm`). Replaces the complete file atomically. Saving a changed report adds the document to your **Inbox** automatically. |
-| `request_review` | `library_id`, `path`, `expected_revision` | `meta` | Markdown or HTML. Verifies current bytes for direct disk writes or follow-up submissions, creating or updating the document’s single pending **Inbox** entry without duplicates (`created: true` or `false`). |
-| `reply_to_comment` | `library_id`, `path`, `expected_revision`, `thread_id`, `body` | — | Markdown or HTML. Appends an `agent` reply to an existing shared thread after verifying `expected_revision`. Leaves document bytes and **Inbox** unchanged. |
+| `request_review` | `library_id`, `path`, `expected_revision` | `meta` | Markdown or HTML. Verifies current bytes for direct disk writes or follow-up submissions, creating or updating the document’s single pending **Inbox** entry without duplicates (`created` set to `true` or `false`). |
+| `reply_to_comment` | `library_id`, `path`, `expected_revision`, `thread_id`, `body` | None | Markdown or HTML. Appends an `agent` reply to an existing shared thread after verifying `expected_revision`. Leaves document bytes and **Inbox** unchanged. |
 
-Write responses report Inbox delivery with optional `review_queued` and `review_warning` fields. Previews omit both fields. Committed saves that leave file bytes unchanged return `review_queued` set to `false` and omit `review_warning`. Committed creates and byte-changing saves that queue for your Inbox return `review_queued` set to `true` and omit `review_warning`. When a save succeeds on disk and automatic Inbox delivery fails, the write succeeds with `applied` set to `true`, `review_queued` set to `false`, and a `review_warning` message. In that case, or whenever a follow-up `request_review` call is needed, pass the returned `path` and `resulting_revision` as `expected_revision` without repeating the successful write.
+Write responses report Inbox delivery with optional `review_queued` and `review_warning` fields. Previews omit both fields. Committed saves that leave file bytes unchanged return `review_queued` set to `false` and omit `review_warning`. Committed creates and byte-changing saves that queue for your Inbox return `review_queued` set to `true` and omit `review_warning`. When a save succeeds on disk and automatic Inbox delivery fails, the write returns `applied` set to `true`, `review_queued` set to `false` and a `review_warning` message. In that case, or whenever a follow-up `request_review` call is needed, pass the returned `path` and `resulting_revision` as `expected_revision` without repeating the successful write.
 
-Tool annotations set `destructiveHint` to `true` on `update_section` and `replace_report` because committing with `preview` set to `false` overwrites existing file content. Additive tools (`create_document`, `request_review`, and `reply_to_comment`) and all read-only tools set `destructiveHint` to `false`.
+Tool annotations set `destructiveHint` to `true` on `update_section` and `replace_report` because committing with `preview` set to `false` overwrites existing file content. Additive tools (`create_document`, `request_review` and `reply_to_comment`) and all read-only tools set `destructiveHint` to `false`.
 
 ### Submission metadata (`meta`)
 
-`create_document`, `update_section`, `replace_report`, and `request_review` accept an optional `meta` tool argument inside `params.arguments`. This is separate from the JSON-RPC protocol `params._meta` object.
+`create_document`, `update_section`, `replace_report` and `request_review` accept an optional `meta` tool argument inside `params.arguments`. This is separate from the JSON-RPC protocol `params._meta` object.
 
 | Field | Type | UTF-8 byte limit | Purpose |
 | --- | --- | --- | --- |
 | `meta.title` | string (optional) | 160 | Short summary shown on the Inbox submission. |
 | `meta.message` | string (optional) | 1,000 | Note explaining what changed or what to review. |
 | `meta.agent` | string (optional) | 80 | Self-reported agent name. |
-| `meta.session` | object (optional) | — | Originating agent chat reference (all subfields optional). |
+| `meta.session` | object (optional) | None | Originating agent chat reference (all subfields optional). |
 | `meta.session.provider` | string (optional) | 64 | Provider identifier (for example `codex` or `claude-code`). |
 | `meta.session.id` | string (optional) | 256 | Originating chat identifier or UUID from the agent app or CLI. |
 | `meta.session.url` | string (optional) | 512 | Canonical session link when applicable. |
 
-Every field in `meta` is optional and self-reported. Supply `meta.session` only when you know the originating agent chat details. A `session.id` identifies that originating conversation in your agent app or CLI, independent of the stateless MCP HTTP transport. Leave out `session` or any unknown subfield whenever that information is unavailable, and keep transcripts and secrets out of `meta`.
+Every field in `meta` is optional and self-reported. Supply `meta.session` only when you know the originating agent chat details. A `session.id` identifies that conversation in your agent app or CLI, independent of the stateless MCP HTTP transport. Leave out `session` or any unknown subfield whenever that information is unavailable, and keep transcripts and secrets out of `meta`.
 
 Neon Ink stores `meta` in local app storage outside your library folders and treats every field as self-reported context. It never automatically launches external applications or executes shell commands from `meta`. If an agent already saved a document through Neon Ink, a follow-up `request_review` call for that revision can add `meta` fields to the existing pending entry without creating a duplicate item.
 
-- **`codex`** — supply a thread UUID in `session.id` or a canonical `codex://threads/<uuid>` link in `session.url` ([Codex app commands](https://developers.openai.com/codex/app/commands/)).
-- **`claude-code`** — a UUID in `session.id` enables a copy-only `claude --resume <uuid>` command ([Claude Code CLI reference](https://code.claude.com/docs/en/cli-reference)).
-- **Other providers** — Neon Ink offers copying `session.id` only.
+- **`codex`.** Supply a thread UUID in `session.id` or a canonical `codex://threads/<uuid>` link in `session.url` ([Codex app commands](https://developers.openai.com/codex/app/commands/)).
+- **`claude-code`.** A UUID in `session.id` enables a copy-only `claude --resume <uuid>` command ([Claude Code CLI reference](https://code.claude.com/docs/en/cli-reference)).
+- **Other providers.** Neon Ink offers copying `session.id` only.
 
-`meta.session.id` accepts up to 256 UTF-8 bytes as a UUID or an ASCII identifier starting with a letter or digit and using only letters, digits, `-`, `.`, and `_`. `meta.session.provider` uses the same ASCII identifier shape up to 64 UTF-8 bytes. `meta.session.url` accepts up to 512 UTF-8 bytes on the wire, and Neon Ink keeps only canonical `codex://threads/<uuid>` links. Unknown keys, wrong types, NUL bytes, and values over the byte limits return `invalid_arguments` or `payload_too_large`. Unsupported `meta.session` values are dropped during normalization, and a mismatched `codex://threads/<uuid>` link or an invalid `session.url` for `codex` drops the `session` reference.
+`meta.session.id` accepts up to 256 UTF-8 bytes as a UUID or an ASCII identifier starting with a letter or digit and using only letters, digits, `-`, `.` and `_`. `meta.session.provider` uses the same ASCII identifier shape up to 64 UTF-8 bytes. `meta.session.url` accepts up to 512 UTF-8 bytes on the wire, and Neon Ink keeps only canonical `codex://threads/<uuid>` links. Unknown keys, wrong types, NUL bytes and values over the byte limits return `invalid_arguments` or `payload_too_large`. Unsupported `meta.session` values are dropped during normalization, and a mismatched `codex://threads/<uuid>` link or an invalid `session.url` for `codex` drops the `session` reference.
 
 The following `request_review` arguments use synthetic IDs to show a Codex submission with a title, note and thread link.
 
@@ -183,26 +183,26 @@ A preview includes a diff and both revisions.
 
 ### Shared comments
 
-`get_comments` and `reply_to_comment` operate on explicitly shared comment threads attached to Markdown or HTML documents. Every call verifies live library registration, root folder identity, library exclusions, symlink containment, and the canonical on-disk relative path before touching stored comments and again before returning results.
+`get_comments` and `reply_to_comment` operate on explicitly shared comment threads attached to Markdown or HTML documents. Every call verifies library access, root folder identity, exclusions, symlink containment and the canonical relative path before reading stored comments and again before returning results.
 
 #### Access and write versus reply
 
-- **Off** keeps a library hidden from MCP and returns `access_denied` for all document and comment calls.
-- **Read Only** (`read_only`) allows `get_comments` alongside read and discovery tools. Calling `reply_to_comment` on a `read_only` library returns `write_access_required`.
-- **Read & Write** (`read_write`) allows `get_comments`, `reply_to_comment`, file writes, and `request_review`.
-- **Replying versus writing** — `reply_to_comment` appends one `agent` message to an existing shared thread in Neon Ink’s local annotation store. It commits immediately with no `preview` flag, takes no `meta` argument, leaves file bytes untouched, and creates no **Inbox** entry. File writes (`create_document`, `update_section`, and `replace_report`) default to preview mode, accept optional `meta`, update files atomically when `preview` is `false`, and queue changed documents in your **Inbox**.
+- **Off.** Keeps a library hidden from MCP and returns `access_denied` for all document and comment calls.
+- **Read Only (`read_only`).** Allows `get_comments` alongside read and discovery tools. Calling `reply_to_comment` returns `write_access_required`.
+- **Read & Write (`read_write`).** Allows `get_comments`, `reply_to_comment`, file writes and `request_review`.
+- **Replying versus writing.** `reply_to_comment` appends one `agent` message to an existing shared thread in local app storage. It commits immediately with no `preview` flag or `meta` argument, leaves file bytes untouched and creates no **Inbox** entry. File writes (`create_document`, `update_section` and `replace_report`) default to preview mode, accept optional `meta`, update files atomically when `preview` is `false` and queue changed documents in your **Inbox**.
 
 #### What stays local and human-only
 
-Shared comment threads live in local app storage outside your library folders, separated from private notes. Private notes, unshared highlights, local editor drafts, revision approval state, thread resolution timestamps, surrounding anchor context (`prefix`, `suffix`, UTF-16 ranges, and anchor surface kind), host paths, excluded paths, and unshared libraries stay local and never appear in MCP responses, even with a `read_write` grant.
+Shared comment threads live in local app storage outside your library folders, separated from private notes. Private notes, unshared highlights, local editor drafts, revision approval state, thread resolution timestamps, surrounding anchor context (`prefix`, `suffix`, UTF-16 ranges and anchor surface kind), host paths, excluded paths and unshared libraries stay local and never appear in MCP responses, even with a `read_write` grant.
 
-Starting a comment thread, choosing which notes to share, resolving or reopening a thread, reattaching a moved anchor, and approving a revision stay human actions in Neon Ink. Every reply posted through `reply_to_comment` records `author` as `agent` and preserves the thread’s current `is_resolved` state.
+Starting a comment thread, choosing which quotes and notes to share, resolving or reopening a thread, reattaching a **Missing** or **Ambiguous** anchor and granting or revoking exact-version approval stay human-only actions in Neon Ink. Every reply posted through `reply_to_comment` records `author` as `agent` and preserves the thread’s current `is_resolved` state.
 
 #### Reading threads and pagination (`get_comments`)
 
-Pass `include_resolved` as `false` to list only unresolved threads (default `true`). Matching threads for the document are sorted by earliest message timestamp ascending, with lowercase `thread_id` as tie-breaker, and paged with `limit` (1 to 100, default 50) and `offset` (0 to 100,000, default 0). Use `max_messages_per_thread` (1 to 100, default 50) to cap how many recent messages each thread includes.
+Pass `include_resolved` as `false` to list only unresolved threads (default `true`). Matching threads are sorted by earliest message timestamp ascending, with lowercase `thread_id` as tie-breaker, and paged with `limit` (1 to 100, default 50) and `offset` (0 to 100,000, default 0). Use `max_messages_per_thread` (1 to 100, default 50) to cap how many recent messages each thread includes.
 
-The response returns `library_id`, canonical `path`, `format` (`markdown` or `html`), current `revision`, `threads`, `total_count`, `limit`, `offset`, `has_more`, and `truncated`. `truncated` is `true` when `has_more` is `true` or when any returned quote, message list, or message body was capped. Each thread includes `thread_id`, `anchor` (containing only `quote`, capped at 4 KiB UTF-8, and `anchored_revision`), `is_resolved`, `messages` (up to `max_messages_per_thread` most recent messages in chronological order), `message_count`, and `messages_truncated`. Each message includes `message_id`, `author` (`human` or `agent`), `body` (capped at 32 KiB UTF-8), and an ISO-8601 `created_at` timestamp.
+The response returns `library_id`, canonical `path`, `format` (`markdown` or `html`), current `revision`, `threads`, `total_count`, `limit`, `offset`, `has_more` and `truncated`. `truncated` is `true` when `has_more` is `true` or when any returned quote, message list or message body was capped. Each thread includes `thread_id`, `anchor` (containing only `quote`, capped at 4 KiB UTF-8, and `anchored_revision`), `is_resolved`, `messages` (up to `max_messages_per_thread` most recent messages in chronological order), `message_count` and `messages_truncated`. Each message includes `message_id`, `author` (`human` or `agent`), `body` (capped at 32 KiB UTF-8) and an ISO-8601 `created_at` timestamp.
 
 The following `get_comments` arguments fetch open threads on a Markdown plan with synthetic IDs.
 
@@ -217,7 +217,7 @@ The following `get_comments` arguments fetch open threads on a Markdown plan wit
 }
 ```
 
-A `get_comments` response returns the live file revision, bounded thread context, and pagination fields.
+A `get_comments` response returns the live file revision, bounded thread context and pagination fields.
 
 ```json
 {
@@ -255,11 +255,11 @@ A `get_comments` response returns the live file revision, bounded thread context
 
 #### Replying and conflicts (`reply_to_comment`)
 
-`reply_to_comment` requires `library_id`, `path`, `expected_revision`, `thread_id`, and a non-blank `body` without NUL bytes up to 16 KiB (16,384 UTF-8 bytes). Leading and trailing whitespace is trimmed on save.
+`reply_to_comment` requires `library_id`, `path`, `expected_revision`, `thread_id` and a non-blank `body` without NUL bytes up to 16 KiB (16,384 UTF-8 bytes). Leading and trailing whitespace is trimmed on save.
 
-Neon Ink checks `expected_revision` against the live file before locking and re-verifies server lifetime, write grant, root identity, exclusions, canonical path, and live file bytes inside the comment store lock immediately before saving. If the document changed on disk, the call returns `conflict` with `current_revision` so the agent can reread the document and threads before retrying. A missing `thread_id`, or one belonging to another document or library, returns `not_found` without disclosing whether that thread exists elsewhere.
+Neon Ink checks `expected_revision` against the live file and rechecks server state, write access, root identity, exclusions, canonical path and live file bytes inside the store lock right before saving. If the document changed on disk, the call returns `conflict` with `current_revision` so the agent can reread the document and threads before retrying. A missing `thread_id`, or one belonging to another document or library, returns `not_found` without disclosing whether that thread exists elsewhere.
 
-A successful call returns `library_id`, canonical `path`, `format`, the verified `revision`, the updated `thread` (with up to 50 recent messages), and the appended `reply` message. The following `reply_to_comment` arguments answer a question on a standalone HTML report using synthetic IDs.
+A successful call returns `library_id`, canonical `path`, `format`, the verified `revision`, the updated `thread` (with up to 50 recent messages) and the appended `reply` message. The following `reply_to_comment` arguments answer a question on a standalone HTML report using synthetic IDs.
 
 ```json
 {
@@ -275,7 +275,7 @@ A successful call returns `library_id`, canonical `path`, `format`, the verified
 
 Check the endpoint and port if the connection fails. If authentication fails, check the bearer header and replace any stale token. The protocol version and request metadata must match the current specification.
 
-A failed tool call includes `isError: true` and a structured error. A conflict includes the current revision so the agent can reread the file.
+A failed tool call sets `isError` to `true` and returns a structured error. A conflict includes the current revision so the agent can reread the file.
 
 ```json
 {
@@ -287,6 +287,6 @@ A failed tool call includes `isError: true` and a structured error. A conflict i
 }
 ```
 
-Tool errors include `invalid_arguments`, `access_denied`, `write_access_required`, `not_found`, `conflict`, `unsupported_format`, `invalid_path`, `payload_too_large`, `service_unavailable`, and `internal_error`. Unexpected errors use a generic message.
+Tool errors include `invalid_arguments`, `access_denied`, `write_access_required`, `not_found`, `conflict`, `unsupported_format`, `invalid_path`, `payload_too_large`, `service_unavailable` and `internal_error`. Unexpected errors use a generic message.
 
-See the [architecture](architecture.md) for how reads, atomic writes, and durable review requests fit alongside the Mac reader, and the [roadmap](../ROADMAP.md) for the broader project plan.
+See the [architecture](architecture.md) for how reads, atomic writes and durable review requests fit alongside the Mac reader, and the [roadmap](../ROADMAP.md) for the broader project plan.

@@ -22,17 +22,17 @@ This is the starting experience in the current reader. A first scan should never
 
 ### Review a document an agent wrote
 
-This is the **planned v1 workflow**. It should work with whichever agent you choose through the Model Context Protocol (MCP).
+This workflow runs in the current source build on macOS 27 or later through the optional local Model Context Protocol (MCP) server. You can edit Markdown right in Neon Ink, and HTML reports stay read-only with scripts disabled.
 
 1. You grant an agent access to one project library.
 2. It writes a Markdown migration plan and an HTML benchmark report through Neon Ink, or writes them directly to that folder and requests review.
 3. Your **Inbox** shows the two agent submissions. You open the plan and read the supporting report.
 4. You select the rollout paragraph and ask, “How do we roll back if the migration fails?” You share that comment and keep a separate highlight private.
-5. The agent reads the shared feedback and revises the plan. If you edited it in the meantime, the agent must reread the current revision before writing.
+5. The agent reads the shared feedback, replies in the thread and revises the plan. If you edited the plan in the meantime, the agent must reread the current revision before writing, and any unsaved draft opens beside the saved file so neither edit is lost.
 6. You compare the revision with the one you commented on, check the rollback steps and resolve the thread.
 7. You approve that revision. Any later edit clears that approval, and a new agent submission returns the document to your **Inbox**.
 
-Opening a file, resolving a comment and approving a revision are three different decisions. Only the reviewer can give approval.
+Opening a file, marking an **Inbox** submission reviewed, resolving a comment and approving a revision are four separate decisions. Only the reviewer can approve a revision.
 
 ## When an agent is working
 

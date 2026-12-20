@@ -1,45 +1,49 @@
 # Neon Ink feature catalog
 
-The [product vision](../PRODUCT.md) explains who Neon Ink is for. This catalog covers the current reader, planned v1 work and longer-term ideas. Check the [roadmap](../ROADMAP.md) for delivery status.
+The [product vision](../PRODUCT.md) explains who Neon Ink is for. This catalog covers the reader, review and editing workflows, and longer-term ideas. Check the [roadmap](../ROADMAP.md) for delivery and verification status.
 
 Two workflows should feel equally natural. Open years of existing notes and find a paragraph without setting up an agent. Or ask an agent for a report, review it in Neon Ink and follow the revisions as they arrive.
 
 ## Reading
 
-- Choose fonts, size, line spacing and reading width. Use a distraction-free mode that hides the sidebar and other controls.
-- Pair independent light and dark themes, including a sepia option. Preview, customize, import and export [themes](themes.md) from the first build.
-- Navigate with a floating outline, collapsible sections, back and forward history, tabs, split views and pinned documents.
-- Show reading progress and restore a paragraph after reopening, resizing or an external edit.
-- Support native selection across blocks, Find, keyboard navigation and VoiceOver.
-- Highlight syntax, copy code in one click, expand wide tables, scroll them horizontally and zoom images or diagrams.
+- Choose a typeface, text size, line spacing and reading column width in **Settings → Appearance**. Switch to distraction-free mode (`⇧⌘F`) to hide the sidebar and window controls.
+- Pair independent light and dark themes, including the warm sepia Parchment theme. Preview, customize, import and export [themes](themes.md).
+- Navigate with the heading outline (`⌥⌘O`), back and forward history (`⌘[` and `⌘]`), Find (`⌘F`) and keyboard navigation, plus source view (`⌥⌘U`) for oversized files.
+- Restore each library’s last document and reading position across launches and external edits, with native text selection across blocks and VoiceOver support.
+- **Future ideas.** Collapsible sections, tabs, split views, pinned documents, one-click code copy, expandable wide tables and image or diagram zoom.
 
 ## Libraries and discovery
 
-- Add directories in place. Browse a whole repository, a project’s documentation folder or a personal collection. Customize each library’s name, icon, color, order and exclusions.
-- Watch for changes, remember each library’s reading position and reconnect missing folders. Removing a library leaves the files alone.
-- Search one library or all libraries. Offer full-text search, fuzzy filenames and Quick Open with ⌘K. Include paths to distinguish identically named notes.
-- Organize with favorites, recents, pins, nested tags such as `#projects/neonink`, YAML frontmatter and smart collections built from saved filters.
-- Follow relative Markdown links and wiki links. Find backlinks, broken links and unlinked mentions.
-- Drag files between folders and preview link updates before moving or renaming a document.
-- Start from templates, create daily notes and capture a thought with a global shortcut.
+- Add folders in place (`⇧⌘O`) to browse a whole repository, a project’s documentation folder or a personal notes collection. Right-click a library in the sidebar to choose **Rename…**, **Move Up**, **Move Down**, **Exclusions…**, **Reconnect Folder…** or **Remove from Neon Ink…**.
+- Removing a library asks for confirmation after any active, saving or pending editor changes in that library finish or close. It leaves the source folder and files on disk intact, revokes any agent access grant and permanently clears Neon Ink’s local drafts, private notes, shared comments, review baselines, revision approvals, queued Inbox submissions and index entries for that library.
+- Reconnecting a moved or offline library via **Reconnect Folder…** or **Reconnect** turns off any active agent access grant. When a library has local drafts, private notes, shared comments, review baselines, revision approvals or active editor or review work, reconnecting requires the original folder (add a different folder separately with **Add Library**).
+- Set per-library exclusions to skip folders or relative patterns during scanning, search indexing, Inbox checks and agent access without modifying files on disk.
+- Watch for external changes and remember each library’s last open document and reading position.
+- Search one library or all libraries with full-text search (`⌥⌘F`) and Quick Open (`⌘K`), showing the library and relative path to distinguish identically named notes.
+- Follow relative Markdown links and inspect backlinks (`⌥⌘B`) in the local index.
+- **Future ideas.** Favorites, recents, pins, nested tags such as `#projects/neonink`, YAML frontmatter filters, smart collections, wiki links, broken-link and unlinked-mention discovery, drag-to-move with link-update previews, templates, daily notes and global quick capture.
 
 ## Inbox and review
 
-Your **Inbox** is dedicated to agent submissions. A Markdown plan and a standalone HTML report can each go through the full review cycle. When an agent saves a new or revised document through Neon Ink, it appears in your **Inbox** automatically. An agent that writes directly to a shared library can also request review for that revision, while previews and your own edits stay out of your **Inbox**.
+Your **Inbox** (`⇧⌘I`) is dedicated to agent submissions for Markdown plans and standalone HTML reports. When an agent saves a new or revised document through Neon Ink with `preview` set to `false`, it appears in your **Inbox** automatically. An agent that writes directly to a shared library can also call `request_review` for that revision. Previews and your own edits stay out of your **Inbox**.
 
-- Keep one pending entry per document in your **Inbox**, let follow-up review requests add an optional title, note, agent label or session reference without creating duplicate items, and mark later personal edits to a pending submission as **Modified since submission**.
-- Use **Recently Changed** to browse edits from any source across your libraries, sorted by modification time.
-- Show what changed since the last read using inline or side-by-side differences. For regenerated reports, offer the earlier and current previews when available.
-- Keep reading, review and future approval separate. Opening a document marks it read, marking a revision reviewed is an explicit action, and only the human reviewer will be able to approve a revision once approval ships. Resolving a thread leaves approval unchanged.
+- **Track pending submissions.** Neon Ink keeps one pending entry per document in your **Inbox**. Follow-up review requests can add an optional title, note, agent label or session reference without creating duplicate items. If you edit a pending submission yourself, the entry stays in your **Inbox** labeled **Modified since submission**.
+- **Follow all edits in Recently Changed.** Open **Recently Changed** in the sidebar to browse edits from any source across your libraries, sorted by modification time.
+- **Inspect changes since your last read.** Press `⇧⌘D` (**Compare Changes Since Last Read**) or click **Compare Changes** in the reader banner to compare the current file against the last version you read in **Unified** or **Split** view and click **Jump** on a changed section.
+- **Compare against the pinned review baseline.** Opening the **Review** inspector (`⌥⌘R`), opening a pending **Inbox** submission or leaving a comment pins that version as your review baseline separately from last-read tracking so later revisions stay comparable. Click **Compare** in the **Review** inspector to view **Unified** or **Split** diffs against the pinned version, click **Jump** to move to a changed line, or choose **Set Current (…) as Baseline** from the baseline menu to advance it explicitly.
+- **Keep review decisions separate.** Opening a document marks it read, clicking **Mark Reviewed** clears your **Inbox**, resolving a comment closes a thread and clicking **Approve** signs off on that exact version. Only you can click **Approve** or **Revoke** in Neon Ink. Approval is bound to the exact revision (content hash and generation), so any later edit requires fresh approval while resolved threads stay resolved.
+- **Future ideas.** Visual side-by-side comparison of earlier and current rendered HTML report previews (current comparison shows unified or split source diffs for both Markdown and HTML).
 
-## Annotations and feedback (planned for v1)
+## Annotations and feedback
 
-Select a paragraph, highlight it and ask a question. An authorized agent can read a shared thread, respond and submit an updated document. The reviewer sees the changes and can accept or reject suggested edits before resolving the thread.
+Passage annotations and shared feedback work in both rendered Markdown documents and isolated, script-free HTML reports.
 
-- Anchor comments to headings, paragraphs or selections. Keep open and resolved threads discoverable.
-- Distinguish private highlights and notes from feedback explicitly shared with agents.
-- Explore Markdown sidecar files for portable shared comments. Keep private annotations outside agent-accessible roots. Preserve feedback when an HTML report is regenerated.
-- If a passage disappears or matches more than once, flag the comment for reattachment.
+- **Annotate a selected passage.** Select text in a Markdown document or HTML report, then click **Annotate in Review** (`⌥⌘N`) or open the **Review** inspector (`⌥⌘R`) to attach a note or comment to that passage.
+- **Keep notes private by default.** The composer defaults to **Private**, saving a highlight or personal note on your Mac that agents can never read, even when a library has read-write access. Switch to **Shared** to start a comment thread. For feedback, authorized agents see only the explicitly shared quote, its anchored revision, thread resolution state and thread messages. Surrounding context, character ranges, private notes, drafts and approval state stay local.
+- **Keep decisions human-only.** Starting a thread, choosing what to share, editing or deleting private notes, resolving or reopening threads, reattaching moved anchors and approving revisions happen only in Neon Ink. Agents can read shared threads with `get_comments` and post replies with `reply_to_comment`.
+- **Follow passages across revisions.** Anchors track quoted passages across Markdown edits and regenerated HTML reports. If a passage disappears or matches more than once, Neon Ink flags the annotation as **Missing** or **Ambiguous** so you can select the updated passage and reattach it.
+- **Store annotations outside your folders.** Private notes and shared comment threads live in local app storage outside your library directories.
+- **Future ideas.** Portable Markdown sidecar files for shared comments and inline accept or reject suggestions.
 
 ## Rich documents and embeds
 
@@ -72,29 +76,31 @@ Embedded HTML follows the same trust rules as a standalone report. A library lin
 
 ## Writing
 
-- Switch between rendered content and Markdown source at the current paragraph. Explore live formatting, focus and typewriter modes.
-- Add slash commands, automatic list continuation, interactive checkboxes and table editing.
-- Complete links and filenames, manage pasted images and edit frontmatter.
-- Support undo, autosave, local revision history, draft recovery and conflict review when another writer changes the file.
-- Export to HTML and PDF.
+Neon Ink pairs the reader with a native TextKit 2 Markdown source editor. HTML reports remain read-only previews.
+
+- **Edit Markdown and return to your place.** Click **Edit** or press `⌥⌘E` to open the source editor with native undo, a formatting toolbar and Markdown shortcuts (`⌘B` bold, `⌘I` italic, `⌘E` inline code, `⇧⌘K` link, `⌥⌘1` to `⌥⌘6` headings, `⌥⌘0` plain paragraph). Save with `⌘S` and jump back to the rendered paragraph at your cursor with `⌘⏎`.
+- **Preserve untouched bytes.** Atomic, revision-checked saves keep UTF-8 BOMs, line endings (LF, CRLF, CR or mixed), trailing newlines and untouched lines byte-for-byte. Opening and closing a document without edits leaves its bytes unchanged.
+- **Recover unsaved drafts.** Unsaved edits are stored in a local draft store outside your library folders and flushed across document switches, renames, window closes and quits. When a saved draft exists, a reader banner offers **Review Draft** to open the editor, where a recovery banner lets you confirm **Recover Draft…** or **Discard Draft…**.
+- **Reconcile disk conflicts side by side.** If an agent or external editor saves the file on disk while you have unsaved edits, `⌘S` stops so newer disk changes are never overwritten silently. Neon Ink opens **Your draft** beside **On disk** in **Side-by-Side Merge** and **Side-by-Side Diff** views so you can merge individual changed sections into your draft, confirm you reviewed the differences before clicking **Save Reviewed Draft**, or switch to **Use Disk Version…** after confirmation.
+- **Future ideas.** Live inline formatting, focus and typewriter modes, slash commands, automatic list continuation, interactive checkboxes, table editing, link and filename completion, pasted image management, frontmatter editing, local revision history and HTML or PDF export.
 
 ## Agent tools
 
-Enable the [embedded MCP server](mcp.md) in Neon Ink and choose read-only or read/write access per library. Closing the reader window leaves the app in the menu bar. Pause access there or quit to disconnect. The table includes ideas beyond the current tool set.
+Enable the [embedded MCP server](mcp.md) in **Settings → Agents**, then right-click a library in the sidebar and choose **Read Only** or **Read & Write** under **Agent Access**. Closing the reader window leaves Neon Ink in the menu bar where you can pause access or quit to disconnect.
 
-| Task | Candidate tools |
+The server exposes 13 tools (8 read and discovery tools, plus 5 write and review tools requiring `read_write` access). Thread creation, thread resolution, anchor reattachment and revision approval remain human-only in Neon Ink.
+
+| Task | Tools |
 | --- | --- |
 | Discover | `list_libraries`, `list_documents`, `search` |
 | Read | `read_document`, `get_outline`, `read_section` |
-| Write | `create_document`, `update_section`, `append`, `replace_report` |
-| Organize | `move_document`, `rename`, `tag` |
-| Explore links | `get_backlinks`, `find_related`, `find_broken_links` |
-| Review | `request_review`, `get_comments`, `resolve_comment` |
-| Inspect history | `get_changes`, `get_revision`, `diff` |
-| Present | `open_document`, `reveal_section` |
-| Manage assets | `list_assets`, `attach_asset`, `get_metadata` |
+| Explore links | `get_backlinks` |
+| Write (`read_write`) | `create_document`, `update_section`, `replace_report` |
+| Review and shared feedback | `request_review` (`read_write`), `get_comments`, `reply_to_comment` (`read_write`) |
 
-An agent could open a proposal directly at “Alternatives” after finishing its research. Opening a document should respect user preferences and never grant script execution. See [architecture](architecture.md) for revision checks, file replacement and trust boundaries.
+Future tool ideas outside the current set include `append`, `move_document`, `rename`, `tag`, `find_related`, `find_broken_links`, `get_changes`, `get_revision`, `diff`, `open_document`, `reveal_section`, `list_assets`, `attach_asset` and `get_metadata`.
+
+For example, a future tool could open a proposal directly at “Alternatives” after finishing research while respecting user preferences and never granting script execution. See [architecture](architecture.md) for revision checks, file replacement and trust boundaries.
 
 ## Mac integration
 
@@ -108,7 +114,7 @@ neonink search "authentication migration"
 
 ## Priorities
 
-- **Core v1 workflow** — reading, libraries, themes, full-text search, Quick Open, Markdown editing, HTML reports, Inbox, annotations, shared agent feedback over MCP, revision comparisons and human approval.
-- **Also in the v1 roadmap** — backlinks, Mermaid diagrams and STL previews.
-- **Follow-up candidates** — tabs, CLI, deep links, tags, smart collections, PDF, structured data and additional embeds.
-- **Longer term** — knowledge graph, semantic search and iPhone and iPad clients.
+- **Core v1 workflow.** Reading, libraries, themes, full-text search, Quick Open, Markdown editing, HTML reports, Inbox, annotations, shared agent feedback over MCP, revision comparisons and human approval.
+- **Also in the v1 roadmap.** Backlinks, Mermaid diagrams and STL previews.
+- **Follow-up candidates.** Tabs, CLI, deep links, tags, smart collections, PDF, structured data and additional embeds.
+- **Longer term.** Knowledge graph, semantic search and iPhone and iPad clients.

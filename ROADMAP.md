@@ -44,16 +44,18 @@ Read the [product vision](PRODUCT.md) for the review workflow and the [feature c
 
 ## 4. Write, annotate and review revisions
 
-- [ ] Anchor private notes and shared comments to Markdown passages or HTML report selections. Preserve threads across revisions and flag missing or ambiguous anchors for reattachment.
-- [ ] Let authorized agents retrieve explicitly shared feedback and respond through MCP. Test that private notes stay inaccessible, even with library write access.
-- [ ] Compare a revision with the version under review. Keep read status, thread resolution and human approval separate. Require fresh approval after a change.
-- [ ] Add a TextKit 2 source editor with undo, Markdown shortcuts and a jump back to the rendered paragraph.
-- [ ] Preserve formatting, line endings and untouched source. Keep a recoverable draft when disk content changes.
-- [ ] Show local and external edits side by side and let the writer choose how to reconcile them.
+- [x] Anchor private notes and shared comments to Markdown passages or HTML report selections. Preserve threads across revisions and flag missing or ambiguous anchors for reattachment.
+- [x] Let authorized agents retrieve explicitly shared feedback and respond through MCP. Test that private notes stay inaccessible, even with library write access.
+- [x] Compare a revision with the version under review. Keep read status, thread resolution and human approval separate. Require fresh approval after a change.
+- [x] Add a TextKit 2 source editor with undo, Markdown shortcuts and a jump back to the rendered paragraph.
+- [x] Preserve formatting, line endings and untouched source. Keep a recoverable draft when disk content changes.
+- [x] Show local and external edits side by side and let the writer choose how to reconcile them.
 
 **Ready when** a reviewer can share a question about a passage, receive an agent revision, inspect the changes, resolve the thread and approve that version. Repeat with a regenerated HTML report. Verify that private notes stay private, any later revision clears that approval, and a new agent submission returns previously reviewed work to your Inbox.
 
 An agent edit during an unsaved human edit leaves both versions recoverable. Opening and closing a document without edits leaves its bytes unchanged.
+
+**Verified locally** with a warnings-as-errors build and the full Swift test suite including the reader corpus. The [review acceptance tests](Tests/NeonInkAppTests/M4ReviewAcceptanceTests.swift), [MCP feedback journey tests](Tests/NeonInkAppTests/MCPFeedbackJourneyTests.swift), [HTML passage lifecycle tests](Tests/NeonInkAppTests/HTMLPassageLifecycleTests.swift), [editor session tests](Tests/NeonInkAppTests/MarkdownEditorSessionTests.swift) and [source codec tests](Tests/NeonInkTests/Editing/SourceTextCodecTests.swift) cover anchoring, shared feedback isolation, revision baselines, human approval, conflict recovery and byte preservation. See the [MCP setup guide](docs/mcp.md) and [architecture guide](docs/architecture.md) for workflow and storage details.
 
 ## 5. Read rich documents
 
