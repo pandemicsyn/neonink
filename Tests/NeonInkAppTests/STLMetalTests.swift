@@ -1,9 +1,11 @@
+import AppKit
 import CoreGraphics
 import ImageIO
 import Metal
 @testable import NeonInk
 @testable import NeonInkCore
 import simd
+import SwiftUI
 import XCTest
 
 final class STLMetalTests: XCTestCase {
@@ -254,6 +256,73 @@ final class STLMetalTests: XCTestCase {
         for data in results.dropFirst() {
             XCTAssertEqual(data, results[0])
         }
+    }
+
+    @MainActor
+    func testCanvasPresentsTheUnavailableGPUFallback() async {
+        var failure: STLMetalError?
+        let host = NSHostingView(rootView: STLMetalView(
+            mesh: makeBoxMesh(min: SIMD3(-1, -1, -1), max: SIMD3(1, 1, 1)),
+            appearance: .dark,
+            pipelineProvider: { .failure(.metalUnavailable) },
+            onFailure: { failure = $0 }
+        ))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 240),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.contentView = nil }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while failure == nil && ContinuousClock.now < deadline {
+            host.layoutSubtreeIfNeeded()
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertEqual(failure, .metalUnavailable)
+    }
+
+    @MainActor
+    func testLiveCanvasViewOnDemandConfigurationBufferReuseAndKeyboard() throws {
+        let cube = makeBoxMesh(min: SIMD3(-1, -1, -1), max: SIMD3(1, 1, 1))
+        try XCTSkipIf(MTLCreateSystemDefaultDevice() == nil, "Metal GPU unavailable on this host")
+        let pipeline = try STLMetalPipeline.shared()
+        let view = STLMetalCanvasView(frame: CGRect(x: 0, y: 0, width: 320, height: 240), pipeline: pipeline)
+        XCTAssertTrue(view.isPaused)
+        XCTAssertTrue(view.enableSetNeedsDisplay)
+        XCTAssertEqual(view.colorPixelFormat, .bgra8Unorm)
+        XCTAssertEqual(view.depthStencilPixelFormat, .depth32Float)
+
+        view.updateMesh(cube)
+        let firstBuffer = try XCTUnwrap(view.vertexBuffer)
+        let firstID = ObjectIdentifier(firstBuffer as AnyObject)
+        XCTAssertEqual(view.uploadedVertexCount, 36)
+
+        // Updating camera, appearance or re-passing same COW mesh reuses the GPU buffer.
+        view.updateAppearance(.dark)
+        view.updateCamera(STLMetalCamera(yaw: 1.1, pitch: 0.2, zoom: 1.5))
+        view.updateMesh(cube)
+        XCTAssertEqual(ObjectIdentifier(try XCTUnwrap(view.vertexBuffer) as AnyObject), firstID)
+
+        // Keyboard orbit, zoom, reset and modifier pass-through.
+        var lastReported: STLMetalCamera?
+        view.onCameraChange = { lastReported = $0 }
+        XCTAssertTrue(view.handleKeyAction(specialKey: .leftArrow, characters: nil, modifiers: []))
+        XCTAssertNotNil(lastReported)
+        let zoomBefore = view.camera.zoom
+        XCTAssertTrue(view.handleKeyAction(specialKey: nil, characters: "+", modifiers: []))
+        XCTAssertGreaterThan(view.camera.zoom, zoomBefore)
+        XCTAssertTrue(view.handleKeyAction(specialKey: nil, characters: "r", modifiers: []))
+        XCTAssertEqual(view.camera, .default)
+        XCTAssertFalse(view.handleKeyAction(specialKey: nil, characters: "r", modifiers: [.command]))
+
+        // A slow upload for the next model cannot render the previous mesh, even for one frame.
+        let large = STLMesh(format: .binary, vertices: Array(repeating: cube.vertices[0], count: 100_002), bounds: cube.bounds)
+        view.updateMesh(large)
+        XCTAssertNil(view.vertexBuffer)
+        XCTAssertEqual(view.uploadedVertexCount, 0)
+        view.updateMesh(cube)
+        XCTAssertEqual(view.uploadedVertexCount, 36)
+        view.releaseResources()
+        XCTAssertNil(view.vertexBuffer)
     }
 
     // MARK: - Synthetic geometry & PNG pixel helpers
