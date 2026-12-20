@@ -73,3 +73,30 @@ NEONINK_RUN_BENCHMARKS=1 NEONINK_RUN_LIVE_DISPLAY=1 \
 ```
 
 The `[NeonInkDisplay]` JSON lines report display-link timestamps and main-thread callback intervals during idle, scrolling, fast scrolling and two jumps into unseen text. Compare p95, maximum and the count above 1.5 frame periods. These timings measure callback cadence and scheduling delays. They cannot establish when pixels reach the panel. The refresh target comes from the screen. Watch for lower observed rates on adaptive displays. Check the XCTest output for skipped measurements. No display settings are changed.
+
+### December 2026 baseline
+
+The release build at `9208010` ran on an Apple M3 with 16 GiB of memory and macOS 27.3. The viewport was 780 × 700 points at 2×. The corpus ID was `a8bd3c8a6ef4679a207ccf96cc950f9edc3a6204cfa6985c0912ee8d34631219`. Each result is the median of five fresh processes after one warmup.
+
+| Markdown input | First readable | Scroll p95 | Peak footprint |
+| --- | ---: | ---: | ---: |
+| 2 MiB, 2 headings | 107.5 ms | 1.64 ms | 64.1 MiB |
+| 2 MiB, 9,344 headings | 558.6 ms | 1.14 ms | 111.3 MiB |
+
+All 300 offscreen scroll steps finished within 6.9444 ms. Opening the dense survey spent most of its time loading and rendering the document before the first draw.
+
+| Mermaid input | First readable prose | Cold render | Memory hit | Disk reopen |
+| --- | ---: | ---: | ---: | ---: |
+| Synthetic plan, 2 diagrams | 51.4 ms | 364.4 ms | 0.096 ms | 3.039 ms |
+| Harbor guide, 1 diagram | 59.7 ms | 336.9 ms | 0.051 ms | 0.435 ms |
+
+Three separate live runs on a Mac mini used the dense survey on a 144 Hz display at 3360 × 1890 points and 2× backing scale. Each phase contributed 432 intervals across the runs. A long interval exceeded 10.42 ms (1.5 frame periods).
+
+| Phase | Long display-link intervals | Long main-thread intervals |
+| --- | ---: | ---: |
+| Idle | 1 | 3 |
+| Scroll | 0 | 57 |
+| Fast scroll | 2 | 55 |
+| Jump to 50% and 85% | 7 | 9 |
+
+The longest display-link interval during jumps was 27.47 ms. In separate instrumented runs, the first jump spent about 17 ms preparing previously unseen glyphs and 5 ms scrolling to the new viewport. Switching to line-fragment lookup or `scrollRangeToVisible` did not reduce that first jump. Measure this case separately when evaluating changes to large-document layout.

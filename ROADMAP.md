@@ -67,7 +67,7 @@ An agent edit during an unsaved human edit leaves both versions recoverable. Ope
 
 ## 6. Prepare the first release
 
-- [ ] Create a redistributable benchmark corpus with prose, tables, code, diagrams and large files. Track first readable frame, scroll hitches, memory and cache behavior across releases.
+- [x] Create a [redistributable benchmark corpus](script/README.md#reader-corpus) with prose, tables, code, diagrams and large files. Track first readable frame, scroll hitches, memory and cache behavior across releases.
 - [ ] Test VoiceOver, keyboard-only use, light and dark appearance, window resizing and high refresh rate displays.
 - [ ] Verify recovery from cache corruption, permission changes and interrupted saves. Document exactly what agents can access.
 - [ ] Package, sign and notarize the app with its embedded server. Publish installation, MCP setup and removal instructions.
