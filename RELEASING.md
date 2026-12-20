@@ -3,11 +3,17 @@
 To build a beta, use macOS 27 or later, Xcode 27 or later and Python 3.9 or later.
 Build on the architecture you want to distribute. Each DMG contains one architecture.
 
+The current release line is **1.0 beta**. Use `1.0.0-beta.N`, incrementing N for
+each public build until the project owner changes the release line. Publish each
+beta as a **prerelease** on GitHub Releases. Keep the public installation guide
+and release notes in [Starlight](site/README.md). Link readers to
+[neonink.app](https://neonink.app/) and its download routes.
+
 ## Local build
 
 ```sh
-./script/release_macos.py 0.1.0-beta.1
-cd .build/releases/v0.1.0-beta.1-local
+./script/release_macos.py 1.0.0-beta.1
+cd .build/releases/v1.0.0-beta.1-local
 shasum -a 256 -c *.sha256
 open *.dmg
 ```
@@ -25,8 +31,8 @@ stay together and the script stops before uploading them.
 
 ## Check a downloaded beta on a second Mac
 
-On the **build Mac**, run `./demo/prepare-review` at the commit being tested.
-Give the tester the resulting `NeonInk-Review.zip` alongside the beta. It contains
+Use the `NeonInk-Review.zip` from the same GitHub release as the installer.
+For a local check, run `./demo/prepare-review` at the commit being tested. It contains
 two disposable libraries, an oversized report and the original checksums.
 The **test Mac** needs macOS 27 or later, a fresh account and an MCP client.
 
@@ -105,12 +111,12 @@ diff -u final.sha256 removed.sha256
 export NEONINK_SIGN_IDENTITY='Developer ID Application: Your Name (TEAMID)'
 export NEONINK_NOTARY_PROFILE='neonink-notary'
 export SENTRY_DSN='https://<key>@o<org>.ingest.us.sentry.io/<project>'
-./script/release_macos.py 0.1.0-beta.1 --notarize
+./script/release_macos.py 1.0.0-beta.1 --notarize
 ```
 
 The script signs the app with hardened runtime, submits the DMG to Apple, staples
 and validates the ticket, then verifies the mounted app. The DMG, checksum and
-symbols stay in `.build/releases/v0.1.0-beta.1-notarized/`. This build has production
+symbols stay in `.build/releases/v1.0.0-beta.1-notarized/`. This build has production
 updates and crash reporting enabled. The command skips GitHub and symbol uploads.
 
 ## Stage a beta for testers
@@ -122,18 +128,31 @@ and use `sentry auth login` or `SENTRY_AUTH_TOKEN`. Check `sentry auth status` a
 confirm the account can upload debug files to the project named by `SENTRY_DSN`.
 
 ```sh
-./script/release_macos.py 0.1.0-beta.1 --draft
+./script/release_macos.py 1.0.0-beta.1 --draft
 ```
 
 This builds and notarizes a fresh DMG, signs the update feed and uploads matching
 debug symbols to Sentry. The GitHub **draft prerelease**
-contains the DMG, SHA-256 checksum and signed appcast XML for the current commit.
+contains the DMG, SHA-256 checksum, signed appcast XML and disposable review samples
+for the current commit.
 Local artifacts remain under
-`.build/releases/v0.1.0-beta.1/`. The script never publishes a release.
+`.build/releases/v1.0.0-beta.1/`. The script never publishes a release.
 
-Before publishing manually, verify the checksum, test a downloaded build on a
-second Mac, confirm the target commit and architecture, and write the release
-notes. Keep the prerelease flag enabled. Increment the beta number for each cut.
+## Publish a beta
+
+Verify the downloaded files, run the [second Mac checklist](#check-a-downloaded-beta-on-a-second-mac)
+and confirm the target commit and architecture. Prepare [release notes](docs/releases.md)
+for the site and a short, version-specific summary for GitHub. Publish the tested
+draft in place so the installer, checksum and feed keep their original bytes.
+
+```sh
+gh release edit v1.0.0-beta.1 --repo pandemicsyn/neonink \
+  --notes-file /path/to/beta-notes.md --prerelease --latest=false --draft=false
+```
+
+Finish by [staging the feed and download links](#sparkle-updates) and
+[deploying the site](site/README.md#deployment). The GitHub “latest” URL does
+not select a prerelease.
 
 ## Crash reporting
 
@@ -171,12 +190,14 @@ After the GitHub prerelease is public, use an up-to-date checkout with the
 Astro site and the same local artifacts. Run on the same architecture as the build.
 
 ```sh
-./script/release_macos.py 0.1.0-beta.1 --stage-feed
+./script/release_macos.py 1.0.0-beta.1 --stage-feed
 ```
 
-This verifies the signatures, release status, asset URL, length and GitHub
-SHA-256 digest. It stages the XML in the site directory for review without
-running git add or deploying. Commit the file and deploy the site normally.
+This verifies both signatures, the prerelease status, the checksum and all four
+GitHub asset URLs, lengths and SHA-256 digests. It stages the XML in the site
+directory. On Apple silicon it also updates the three download routes in
+`site/public/_redirects`. Review and commit those files together, then deploy
+the site normally.
 The assets-only Worker serves `https://neonink.app/updates/appcast-arm64.xml`
 (or `appcast-x86_64.xml` for Intel). GitHub Releases serves the DMG.
 Keep the XML byte-for-byte intact, including during site rollbacks. Verify after deployment:
@@ -184,6 +205,10 @@ Keep the XML byte-for-byte intact, including during site rollbacks. Verify after
 ```sh
 arch=$(uname -m)
 curl -fsSL "https://neonink.app/updates/appcast-$arch.xml" | cmp - "site/public/updates/appcast-$arch.xml"
+dir=.build/releases/v1.0.0-beta.1
+curl -fsSL https://neonink.app/download | cmp - "$dir"/NeonInk-1.0.0-beta.1-arm64.dmg
+curl -fsSL https://neonink.app/download/checksum | cmp - "$dir"/*.dmg.sha256
+curl -fsSL https://neonink.app/download/samples | cmp - "$dir"/NeonInk-Review.zip
 ```
 
 Test Check for Updates from an older installed beta on another Mac. Verify that

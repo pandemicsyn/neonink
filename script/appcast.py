@@ -52,7 +52,7 @@ def create(dmg, version, build, arch):
     ET.SubElement(item, SU + "shortVersionString").text = version
     ET.SubElement(item, SU + "channel").text = "beta"
     ET.SubElement(item, SU + "minimumSystemVersion").text = MINIMUM_MACOS
-    ET.SubElement(item, SU + "fullReleaseNotesLink").text = f"https://github.com/{REPO}/releases/tag/v{version}"
+    ET.SubElement(item, SU + "fullReleaseNotesLink").text = "https://neonink.app/releases/"
     signature = sign("-p", dmg)
     sign("--verify", dmg, signature)
     ET.SubElement(item, "enclosure", {
@@ -67,8 +67,8 @@ def create(dmg, version, build, arch):
     return feed
 
 
-def stage(output, version, arch):
-    """Only expose a signed feed after the exact DMG is publicly downloadable."""
+def verify_release(output, version, arch):
+    """Only offer downloads when GitHub has every byte of the signed release."""
     feed = output / filename(arch)
     sign("--verify", feed)
     channel = ET.parse(feed).find("channel")
@@ -77,18 +77,35 @@ def stage(output, version, arch):
         raise SystemExit("The feed minimum macOS version does not match this release.")
     enclosure = item.find("enclosure")
     name = f"NeonInk-{version}-{arch}.dmg"
-    url = f"https://github.com/{REPO}/releases/download/v{version}/{name}"
+    base = f"https://github.com/{REPO}/releases/download/v{version}/"
+    url = base + name
     if (channel.findtext(SU + "bundleIdentifier") != BUNDLE_ID or
             item.findtext(SU + "shortVersionString") != version or enclosure.get("url") != url):
         raise SystemExit("Unexpected feed target.")
     dmg = output / name
     sign("--verify", dmg, enclosure.attrib[SU + "edSignature"])
     release = json.loads(subprocess.check_output(["gh", "api", f"repos/{REPO}/releases/tags/v{version}"]))
-    digest = "sha256:" + hashlib.sha256(dmg.read_bytes()).hexdigest()
-    if release["draft"] or not release["prerelease"] or not any(
-            a["browser_download_url"] == url and a.get("digest") == digest and
-            a["size"] == int(enclosure.attrib["length"]) for a in release["assets"]):
+    digest = hashlib.sha256(dmg.read_bytes()).hexdigest()
+    if release["draft"] or not release["prerelease"]:
         raise SystemExit("Publish the matching GitHub prerelease before staging its feed.")
+    checksum = output / (name + ".sha256")
+    if (dmg.stat().st_size != int(enclosure.attrib["length"]) or
+            checksum.read_text() != f"{digest}  {name}\n"):
+        raise SystemExit("Installer length or checksum mismatch.")
+    assets = {asset["browser_download_url"]: asset for asset in release["assets"]}
+    samples = output / "NeonInk-Review.zip"
+    for path in (dmg, checksum, feed, samples):
+        asset = assets.get(base + path.name)
+        expected = digest if path == dmg else hashlib.sha256(path.read_bytes()).hexdigest()
+        if not asset or asset.get("digest") != "sha256:" + expected or asset["size"] != path.stat().st_size:
+            raise SystemExit(f"Missing or mismatched GitHub release asset: {path.name}")
+    return feed, item.findtext(SU + "version"), {
+        "/download": url, "/download/checksum": base + checksum.name, "/download/samples": base + samples.name,
+    }
+
+
+def stage(output, version, arch):
+    feed, build, links = verify_release(output, version, arch)
     public = Path("site/public")
     if not public.is_dir():
         raise SystemExit("Run from a checkout containing the Astro site.")
@@ -97,7 +114,15 @@ def stage(output, version, arch):
     if dest.exists():
         sign("--verify", dest)
         previous = ET.parse(dest).findtext("channel/item/" + SU + "version")
-        if int(previous) >= int(item.findtext(SU + "version")):
+        if int(previous) >= int(build):
             raise SystemExit("The site already has this build or a newer one.")
+    if arch == "arm64":
+        # The public Mac download is for Apple silicon. Keep unrelated redirect rules intact.
+        redirects = public / "_redirects"
+        rules = redirects.read_text().splitlines() if redirects.exists() else []
+        rules = [line for line in rules if not line.split() or line.split()[0] not in links]
+        rules.extend(f"{route} {url} 302" for route, url in links.items())
+        redirects.write_text("\n".join(rules) + "\n")
+        print(f"Review and deploy {redirects} with the site.")
     dest.write_bytes(feed.read_bytes())
     print(f"Review and deploy {dest} with the site.")

@@ -281,7 +281,7 @@ def verify_installer(dmg, dsym, version, build, commit, identity="-"):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("version", help="e.g. 0.1.0-beta.1")
+    parser.add_argument("version", help="e.g. 1.0.0-beta.1")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--stage-feed", action="store_true", help="copy a published beta feed into site/public")
     mode.add_argument("--notarize", action="store_true", help="submit to Apple and keep the verified installer locally")
@@ -336,9 +336,12 @@ def main():
     if args.draft:
         check_source(commit, tag)
         feed = appcast.create(dmg, args.version, build, platform.machine())
+        samples = Path(read("bash", "demo/prepare-review"))
+        check_source(commit)
+        samples, = promote_artifacts(output, samples)
         # SENTRY_DSN names the project. Upload only after the final image and feed pass.
         run("sentry", "debug-files", "upload", dsym, "--type", "dsym", "--wait")
-        run("gh", "release", "create", tag, dmg, checksum, feed, "--repo", REPO,
+        run("gh", "release", "create", tag, dmg, checksum, feed, samples, "--repo", REPO,
             "--draft", "--prerelease", "--target", commit, "--title", f"Neon Ink {args.version}",
             "--notes", f"macOS {appcast.MINIMUM_MACOS} or later · {platform.machine()} · {commit}")
 
