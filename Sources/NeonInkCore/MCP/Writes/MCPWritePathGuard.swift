@@ -12,11 +12,19 @@ struct ValidatedWriteTarget: Sendable {
 struct OpenedRootDirectory {
     let fd: Int32
     let canonicalRootURL: URL
+    let realPath: String
     let identity: FilesystemIdentity
 
     func close() {
         _ = Darwin.close(fd)
     }
+}
+
+struct VerifiedRegularFileRead {
+    let data: Data
+    let mode: mode_t
+    let canonicalRelativePath: String
+    let onDiskFileName: String
 }
 
 struct CreatedDirectoryRecord: Sendable {
@@ -201,11 +209,21 @@ enum MCPWritePathGuard {
             throw MCPWriteError.libraryUnavailable(libraryID: library.id)
         }
 
+        guard let realPath = MCPFileAccess.realPathForFD(fd) else {
+            _ = Darwin.close(fd)
+            throw MCPWriteError.libraryUnavailable(libraryID: library.id)
+        }
+
         let identity = FilesystemIdentity(
             systemNumber: UInt64(bitPattern: Int64(st.st_dev)),
             fileNumber: UInt64(st.st_ino)
         )
-        return OpenedRootDirectory(fd: fd, canonicalRootURL: canonicalRoot, identity: identity)
+        return OpenedRootDirectory(
+            fd: fd,
+            canonicalRootURL: canonicalRoot,
+            realPath: realPath,
+            identity: identity
+        )
     }
 
     /// Re-opens the library root and confirms that both its canonical path and `(dev, ino)` identity
@@ -546,13 +564,19 @@ enum MCPWritePathGuard {
     }
 
     /// Opens an existing regular file strictly with `O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC`,
-    /// checks size before allocating, and reads up to `maxBytes` into memory.
+    /// verifies descriptor containment and canonical on-disk spelling via `F_GETPATH` before
+    /// and after reading, checks size before allocating, and reads up to `maxBytes` into memory.
     static func readRegularFileBounded(
         in parentFD: Int32,
         fileName: String,
         relativePath: String,
+        root: OpenedRootDirectory,
+        libraryID: UUID,
+        exclusions: [String],
+        caseInsensitive: Bool,
+        expectedFormat: DocumentFormat,
         maxBytes: Int
-    ) throws -> (data: Data, mode: mode_t) {
+    ) throws -> VerifiedRegularFileRead {
         let fd = Darwin.openat(parentFD, fileName, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         if fd < 0 {
             let err = errno
@@ -576,6 +600,19 @@ enum MCPWritePathGuard {
         guard (st.st_mode & S_IFMT) == S_IFREG else {
             throw MCPWriteError.invalidFileType(path: relativePath)
         }
+
+        // Verify descriptor containment, exclusions, package policy, and canonical on-disk
+        // spelling before checking size or allocating memory.
+        _ = try verifyOpenedRegularFileWithinRoot(
+            fd: fd,
+            parentFD: parentFD,
+            requestedPath: relativePath,
+            root: root,
+            libraryID: libraryID,
+            exclusions: exclusions,
+            caseInsensitive: caseInsensitive,
+            expectedFormat: expectedFormat
+        )
 
         if st.st_size > Int64(maxBytes) {
             throw MCPWriteError.inputTooLarge(
@@ -619,7 +656,126 @@ enum MCPWritePathGuard {
             result.append(buffer, count: outcome.bytesRead)
         }
 
-        return (result, st.st_mode & 0o777)
+        // Re-verify descriptor containment and canonical on-disk spelling after reading.
+        let verifiedPath = try verifyOpenedRegularFileWithinRoot(
+            fd: fd,
+            parentFD: parentFD,
+            requestedPath: relativePath,
+            root: root,
+            libraryID: libraryID,
+            exclusions: exclusions,
+            caseInsensitive: caseInsensitive,
+            expectedFormat: expectedFormat
+        )
+
+        return VerifiedRegularFileRead(
+            data: result,
+            mode: st.st_mode & 0o777,
+            canonicalRelativePath: verifiedPath.canonicalRelativePath,
+            onDiskFileName: verifiedPath.onDiskFileName
+        )
+    }
+
+    private static func verifyOpenedRegularFileWithinRoot(
+        fd: Int32,
+        parentFD: Int32,
+        requestedPath: String,
+        root: OpenedRootDirectory,
+        libraryID: UUID,
+        exclusions: [String],
+        caseInsensitive: Bool,
+        expectedFormat: DocumentFormat
+    ) throws -> (canonicalRelativePath: String, onDiskFileName: String) {
+        let isCaseSensitive = !caseInsensitive
+
+        guard let currentRootRealPath = MCPFileAccess.realPathForFD(root.fd),
+              pathsMatch(currentRootRealPath, root.realPath, isCaseSensitive: isCaseSensitive) else {
+            throw MCPWriteError.rootIdentityChanged(libraryID: libraryID)
+        }
+
+        guard let realFilePath = MCPFileAccess.realPathForFD(fd) else {
+            let err = errno
+            throw MCPWriteError.ioFailure(operation: "fcntl(F_GETPATH)", errno: err != 0 ? err : EIO)
+        }
+
+        guard let canonicalRelativePath = MCPFileAccess.relativePath(
+            fromRootRealPath: root.realPath,
+            toFileRealPath: realFilePath,
+            isCaseSensitive: isCaseSensitive
+        ) else {
+            throw MCPWriteError.ioFailure(operation: "path_confinement", errno: ESTALE)
+        }
+
+        guard pathsMatch(canonicalRelativePath, requestedPath, isCaseSensitive: isCaseSensitive) else {
+            throw MCPWriteError.ioFailure(operation: "path_confinement", errno: ESTALE)
+        }
+
+        let canonicalComponents = canonicalRelativePath
+            .split(separator: "/", omittingEmptySubsequences: false)
+            .map(String.init)
+        try enforceExclusions(
+            relativePath: canonicalRelativePath,
+            components: canonicalComponents,
+            exclusions: exclusions,
+            caseInsensitive: caseInsensitive
+        )
+        if MCPFileAccess.hasPackageAncestorOnDisk(
+            realRelativePath: canonicalRelativePath,
+            pinnedRootRealPath: root.realPath,
+            includeLeaf: false
+        ) {
+            throw MCPWriteError.excludedPath(path: canonicalRelativePath)
+        }
+
+        let canonicalExt = (canonicalRelativePath as NSString).pathExtension
+        guard DocumentFormat.from(fileExtension: canonicalExt) == expectedFormat else {
+            throw MCPWriteError.unsupportedFileType(path: canonicalRelativePath)
+        }
+
+        guard let parentRealPath = MCPFileAccess.realPathForFD(parentFD) else {
+            let err = errno
+            throw MCPWriteError.ioFailure(operation: "fcntl(F_GETPATH)", errno: err != 0 ? err : EIO)
+        }
+        guard let (fileParentPath, onDiskFileName) = rawParentAndFileName(of: realFilePath),
+              pathsMatch(fileParentPath, parentRealPath, isCaseSensitive: isCaseSensitive),
+              let canonicalFileName = canonicalComponents.last,
+              onDiskFileName.precomposedStringWithCanonicalMapping == canonicalFileName else {
+            throw MCPWriteError.ioFailure(operation: "canonical_filename", errno: ESTALE)
+        }
+
+        return (canonicalRelativePath: canonicalRelativePath, onDiskFileName: onDiskFileName)
+    }
+
+    private static func rawParentAndFileName(
+        of realPath: String
+    ) -> (parentPath: String, fileName: String)? {
+        guard realPath.hasPrefix("/") else { return nil }
+        let scalars = realPath.unicodeScalars
+        guard let lastSlash = scalars.lastIndex(of: "/") else { return nil }
+        let afterSlash = scalars.index(after: lastSlash)
+        let fileName = String(String.UnicodeScalarView(scalars[afterSlash...]))
+        guard !fileName.isEmpty,
+              fileName != ".",
+              fileName != "..",
+              !fileName.utf8.contains(0) else {
+            return nil
+        }
+        let parentPath: String
+        if lastSlash == scalars.startIndex {
+            parentPath = "/"
+        } else {
+            parentPath = String(String.UnicodeScalarView(scalars[..<lastSlash]))
+        }
+        return (parentPath: parentPath, fileName: fileName)
+    }
+
+    private static func pathsMatch(_ lhs: String, _ rhs: String, isCaseSensitive: Bool) -> Bool {
+        let normL = lhs.precomposedStringWithCanonicalMapping
+        let normR = rhs.precomposedStringWithCanonicalMapping
+        if isCaseSensitive {
+            return normL == normR
+        }
+        return normL.caseInsensitiveCompare(normR) == .orderedSame
     }
 
     /// Streams SHA-256 of an existing regular file without loading it all into memory.

@@ -158,7 +158,9 @@ public enum MCPWriteService {
         if preview {
             return try runPreview(
                 libraryID: library.id,
-                rootFD: initialRoot.fd,
+                root: initialRoot,
+                exclusions: initialAuthorizedLibrary.exclusions,
+                caseInsensitive: rootCaseInsensitive,
                 target: target,
                 operation: operation,
                 expectedRevision: expectedRevision,
@@ -206,7 +208,9 @@ public enum MCPWriteService {
         // 6. Prepare proposed bytes under lock (no disk mutation yet).
         let prepared = try prepareWrite(
             libraryID: library.id,
-            rootFD: initialRoot.fd,
+            root: initialRoot,
+            exclusions: lockedAuthorizedLibrary.exclusions,
+            caseInsensitive: lockedCaseInsensitive,
             target: target,
             operation: operation,
             expectedRevision: expectedRevision,
@@ -346,18 +350,26 @@ public enum MCPWriteService {
                 )
             }
         } else {
-            let (revalidatedBytes, _) = try MCPWritePathGuard.readRegularFileBounded(
+            let revalidated = try MCPWritePathGuard.readRegularFileBounded(
                 in: verifiedParentDir.fd,
-                fileName: target.fileName,
-                relativePath: target.relativePath,
+                fileName: prepared.onDiskFileName,
+                relativePath: prepared.canonicalRelativePath,
+                root: commitRoot,
+                libraryID: library.id,
+                exclusions: commitAuthorizedLibrary.exclusions,
+                caseInsensitive: commitCaseInsensitive,
+                expectedFormat: target.format,
                 maxBytes: limits.maxFileBytes
             )
-            let revalidatedRevision = DocumentRevisionHasher.sha256Hex(data: revalidatedBytes)
-            if revalidatedRevision != expectedRevision || revalidatedBytes != prepared.priorBytes {
+            let revalidatedRevision = DocumentRevisionHasher.sha256Hex(data: revalidated.data)
+            if revalidatedRevision != expectedRevision
+                || revalidated.data != prepared.priorBytes
+                || revalidated.canonicalRelativePath != prepared.canonicalRelativePath
+                || revalidated.onDiskFileName != prepared.onDiskFileName {
                 throw MCPWriteError.conflict(
                     MCPWriteConflict(
                         libraryID: library.id,
-                        path: target.relativePath,
+                        path: revalidated.canonicalRelativePath,
                         reason: .changedBeforeCommit,
                         expectedRevision: expectedRevision,
                         currentRevision: revalidatedRevision
@@ -369,7 +381,7 @@ public enum MCPWriteService {
                 committed = true
                 return MCPWriteResult(
                     libraryID: library.id,
-                    path: target.relativePath,
+                    path: revalidated.canonicalRelativePath,
                     format: target.format,
                     operation: operation,
                     preview: false,
@@ -387,10 +399,14 @@ public enum MCPWriteService {
             throw MCPWriteError.ioFailure(operation: "stage_missing", errno: EIO)
         }
 
+        let commitFileName = isCreate ? target.fileName : prepared.onDiskFileName
+        let resultPath = isCreate ? target.relativePath : prepared.canonicalRelativePath
+
         let committedViaLink = try commitStagedFile(
             libraryID: library.id,
             parentFD: verifiedParentDir.fd,
             tempName: tempToCommit.name,
+            targetFileName: commitFileName,
             target: target,
             isCreate: isCreate,
             hooks: hooks
@@ -407,7 +423,7 @@ public enum MCPWriteService {
 
         return MCPWriteResult(
             libraryID: library.id,
-            path: target.relativePath,
+            path: resultPath,
             format: target.format,
             operation: operation,
             preview: false,
@@ -468,6 +484,8 @@ public enum MCPWriteService {
     }
 
     private struct PreparedWrite {
+        let canonicalRelativePath: String
+        let onDiskFileName: String
         let priorBytes: Data?
         let existingMode: mode_t?
         let proposedBytes: Data
@@ -482,7 +500,9 @@ public enum MCPWriteService {
 
     private static func runPreview(
         libraryID: UUID,
-        rootFD: Int32,
+        root: OpenedRootDirectory,
+        exclusions: [String],
+        caseInsensitive: Bool,
         target: ValidatedWriteTarget,
         operation: MCPWriteOperation,
         expectedRevision: String?,
@@ -493,7 +513,9 @@ public enum MCPWriteService {
     ) throws -> MCPWriteResult {
         let prepared = try prepareWrite(
             libraryID: libraryID,
-            rootFD: rootFD,
+            root: root,
+            exclusions: exclusions,
+            caseInsensitive: caseInsensitive,
             target: target,
             operation: operation,
             expectedRevision: expectedRevision,
@@ -504,7 +526,7 @@ public enum MCPWriteService {
         )
         return MCPWriteResult(
             libraryID: libraryID,
-            path: target.relativePath,
+            path: prepared.canonicalRelativePath,
             format: target.format,
             operation: operation,
             preview: true,
@@ -518,7 +540,9 @@ public enum MCPWriteService {
 
     private static func prepareWrite(
         libraryID: UUID,
-        rootFD: Int32,
+        root: OpenedRootDirectory,
+        exclusions: [String],
+        caseInsensitive: Bool,
         target: ValidatedWriteTarget,
         operation: MCPWriteOperation,
         expectedRevision: String?,
@@ -530,7 +554,7 @@ public enum MCPWriteService {
         switch operation {
         case .create:
             if let parentDir = try MCPWritePathGuard.walkToParentDirectory(
-                rootFD: rootFD,
+                rootFD: root.fd,
                 target: target,
                 createMissing: false,
                 stopOnMissingForPreview: true
@@ -575,6 +599,8 @@ public enum MCPWriteService {
                 maxDiffBytes: limits.maxDiffBytes
             )
             return PreparedWrite(
+                canonicalRelativePath: target.relativePath,
+                onDiskFileName: target.fileName,
                 priorBytes: nil,
                 existingMode: nil,
                 proposedBytes: proposedBytes,
@@ -584,7 +610,7 @@ public enum MCPWriteService {
 
         case .replaceSection, .replaceDocument:
             guard let parentDir = try MCPWritePathGuard.walkToParentDirectory(
-                rootFD: rootFD,
+                rootFD: root.fd,
                 target: target,
                 createMissing: false,
                 stopOnMissingForPreview: false
@@ -593,18 +619,26 @@ public enum MCPWriteService {
             }
             defer { parentDir.close() }
 
-            let (existingData, existingMode) = try MCPWritePathGuard.readRegularFileBounded(
+            let existingRead = try MCPWritePathGuard.readRegularFileBounded(
                 in: parentDir.fd,
                 fileName: target.fileName,
                 relativePath: target.relativePath,
+                root: root,
+                libraryID: libraryID,
+                exclusions: exclusions,
+                caseInsensitive: caseInsensitive,
+                expectedFormat: target.format,
                 maxBytes: limits.maxFileBytes
             )
+            let existingData = existingRead.data
+            let existingMode = existingRead.mode
+            let canonicalPath = existingRead.canonicalRelativePath
             let currentRevision = DocumentRevisionHasher.sha256Hex(data: existingData)
             if currentRevision != expectedRevision {
                 throw MCPWriteError.conflict(
                     MCPWriteConflict(
                         libraryID: libraryID,
-                        path: target.relativePath,
+                        path: canonicalPath,
                         reason: .revisionMismatch,
                         expectedRevision: expectedRevision,
                         currentRevision: currentRevision
@@ -644,12 +678,14 @@ public enum MCPWriteService {
             let diff = MCPWriteContentBuilder.buildDiff(
                 priorData: existingData,
                 newData: proposedBytes,
-                relativePath: target.relativePath,
+                relativePath: canonicalPath,
                 format: target.format,
                 isCreate: false,
                 maxDiffBytes: limits.maxDiffBytes
             )
             return PreparedWrite(
+                canonicalRelativePath: canonicalPath,
+                onDiskFileName: existingRead.onDiskFileName,
                 priorBytes: existingData,
                 existingMode: existingMode,
                 proposedBytes: proposedBytes,
@@ -738,6 +774,7 @@ public enum MCPWriteService {
         libraryID: UUID,
         parentFD: Int32,
         tempName: String,
+        targetFileName: String,
         target: ValidatedWriteTarget,
         isCreate: Bool,
         hooks: MCPWriteHooks
@@ -750,7 +787,7 @@ public enum MCPWriteService {
                 parentFD,
                 tempName,
                 parentFD,
-                target.fileName,
+                targetFileName,
                 UInt32(RENAME_EXCL)
             )
             if renameResult == 0 {
@@ -761,7 +798,7 @@ public enum MCPWriteService {
             let err = errno
             if err == ENOTSUP {
                 // POSIX atomic no-clobber fallback: linkat fails with EEXIST if target appeared.
-                if Darwin.linkat(parentFD, tempName, parentFD, target.fileName, 0) == 0 {
+                if Darwin.linkat(parentFD, tempName, parentFD, targetFileName, 0) == 0 {
                     _ = Darwin.fsync(parentFD)
                     return true
                 }
@@ -784,7 +821,7 @@ public enum MCPWriteService {
                 throw MCPWriteError.ioFailure(operation: "rename", errno: err)
             }
         } else {
-            if Darwin.renameat(parentFD, tempName, parentFD, target.fileName) != 0 {
+            if Darwin.renameat(parentFD, tempName, parentFD, targetFileName) != 0 {
                 throw MCPWriteError.ioFailure(operation: "rename", errno: errno)
             }
             _ = Darwin.fsync(parentFD)
