@@ -1,0 +1,1247 @@
+import Foundation
+@testable import NeonInk
+import NeonInkCore
+import os
+import XCTest
+
+@MainActor
+final class MarkdownEditorSessionTests: XCTestCase {
+    // MARK: - Scratch Workspace Helpers
+
+    private struct ScratchWorkspace {
+        let rootURL: URL
+        let appSupportURL: URL
+        let stateURL: URL
+        let libraryURL: URL
+        let library: LibraryRecord
+        let persistence: PersistenceStore
+        let draftStore: EditorDraftStore
+    }
+
+    private func makeScratchWorkspace(
+        prefix: String = "MarkdownEditorSessionTests",
+        exclusions: [String] = LibraryRecord.defaultExclusions
+    ) throws -> ScratchWorkspace {
+        let rootURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
+        let appSupportURL = rootURL.appendingPathComponent("AppSupport", isDirectory: true)
+        let libraryURL = rootURL.appendingPathComponent("Library", isDirectory: true)
+        try FileManager.default.createDirectory(at: appSupportURL, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: libraryURL, withIntermediateDirectories: true)
+
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: rootURL)
+        }
+
+        let stateURL = appSupportURL.appendingPathComponent("state.json", isDirectory: false)
+        let library = LibraryRecord(
+            displayName: "Scratch Notes",
+            rootPath: libraryURL.path,
+            exclusions: exclusions
+        )
+        let persistence = PersistenceStore(fileURL: stateURL)
+        try persistence.save(
+            AppStateSnapshot(
+                libraries: [library],
+                selectedSidebar: .library(library.id)
+            )
+        )
+        let draftStore = EditorDraftStore(stateURL: stateURL)
+
+        return ScratchWorkspace(
+            rootURL: rootURL,
+            appSupportURL: appSupportURL,
+            stateURL: stateURL,
+            libraryURL: libraryURL,
+            library: library,
+            persistence: persistence,
+            draftStore: draftStore
+        )
+    }
+
+    @discardableResult
+    private func writeBytes(
+        _ data: Data,
+        to relativePath: String,
+        in workspace: ScratchWorkspace
+    ) throws -> URL {
+        let url = workspace.libraryURL.appendingPathComponent(relativePath, isDirectory: false)
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try data.write(to: url, options: .atomic)
+        return url
+    }
+
+    @discardableResult
+    private func writeUTF8(
+        _ text: String,
+        to relativePath: String,
+        in workspace: ScratchWorkspace
+    ) throws -> URL {
+        try writeBytes(Data(text.utf8), to: relativePath, in: workspace)
+    }
+
+    private func loadDocument(
+        relativePath: String,
+        in workspace: ScratchWorkspace,
+        maxRenderBytes: Int = DocumentLoader.defaultMaxRenderBytes
+    ) throws -> LoadedDocument {
+        let docID = DocumentID(libraryID: workspace.library.id, relativePath: relativePath)
+        return try DocumentLoader.load(
+            documentID: docID,
+            in: workspace.library,
+            maxRenderBytes: maxRenderBytes
+        )
+    }
+
+    // MARK: - 1. Unchanged Open / Close Leaves Bytes & Drafts Untouched
+
+    func testUnchangedOpenAndCloseLeavesExactBytesUntouchedAndWritesNoDraft() async throws {
+        let workspace = try makeScratchWorkspace()
+        var originalBytes = Data(SourceTextCodec.utf8BOM)
+        originalBytes.append(Data("# Mixed Endings\r\nLine two\nLine three\rFinal line without newline".utf8))
+        let fileURL = try writeBytes(originalBytes, to: "notes/mixed.md", in: workspace)
+        let originalRevision = DocumentRevisionHasher.sha256Hex(data: originalBytes)
+        let originalAttrs = try FileManager.default.attributesOfItem(atPath: fileURL.path)
+        let originalModDate = originalAttrs[.modificationDate] as? Date
+        let originalInode = (originalAttrs[.systemFileNumber] as? NSNumber)?.uint64Value
+
+        let loaded = try loadDocument(relativePath: "notes/mixed.md", in: workspace)
+        let session = MarkdownEditorSession(stateURL: workspace.stateURL, draftStore: workspace.draftStore)
+
+        let openResult = await session.open(document: loaded, in: workspace.library)
+        XCTAssertEqual(
+            openResult,
+            .opened(documentID: loaded.id, revision: originalRevision, hasRecoverableDraft: false)
+        )
+        XCTAssertTrue(session.isOpen)
+        XCTAssertEqual(session.documentID, loaded.id)
+        XCTAssertFalse(session.hasUnsavedChanges)
+        XCTAssertEqual(session.saveState, .clean)
+        XCTAssertEqual(session.paneState.lineEndingDisplayLabel, "BOM · Mixed")
+        XCTAssertFalse(session.paneState.canSave)
+
+        // Moving selection without editing must not dirty or create a draft.
+        session.updateSelection(EditorSelection(location: 4, length: 5))
+        XCTAssertFalse(session.hasUnsavedChanges)
+
+        // Standard save on clean buffer is a no-op.
+        let saveOutcome = await session.save()
+        XCTAssertEqual(saveOutcome, .noChanges)
+
+        let closedCleanly = await session.close()
+        XCTAssertTrue(closedCleanly)
+        XCTAssertFalse(session.isOpen)
+        XCTAssertNil(session.documentID)
+
+        let afterBytes = try Data(contentsOf: fileURL)
+        let afterAttrs = try FileManager.default.attributesOfItem(atPath: fileURL.path)
+        XCTAssertEqual(afterBytes, originalBytes)
+        XCTAssertEqual(afterAttrs[.modificationDate] as? Date, originalModDate)
+        XCTAssertEqual((afterAttrs[.systemFileNumber] as? NSNumber)?.uint64Value, originalInode)
+
+        let savedDrafts = await workspace.draftStore.listDrafts()
+        XCTAssertTrue(savedDrafts.isEmpty)
+    }
+
+    // MARK: - 2. Exact Byte Preservation (BOM + Mixed Endings), Private Library & No MCP Inbox
+
+    func testSavePreservesMixedLineEndingsAndBOMWithoutMCPGrantOrInboxEntry() async throws {
+        let workspace = try makeScratchWorkspace()
+        var originalBytes = Data(SourceTextCodec.utf8BOM)
+        originalBytes.append(Data("# Plan\r\nAlpha line\nBeta line\rGamma line".utf8))
+        let fileURL = try writeBytes(originalBytes, to: "plan.md", in: workspace)
+
+        let loaded = try loadDocument(relativePath: "plan.md", in: workspace)
+        let session = MarkdownEditorSession(stateURL: workspace.stateURL, draftStore: workspace.draftStore)
+
+        var completions: [MarkdownEditorSaveCompletion] = []
+        session.onSaveCompleted = { completions.append($0) }
+
+        let openResult = await session.open(document: loaded, in: workspace.library)
+        guard case .opened = openResult else {
+            return XCTFail("Expected open to succeed, got \(openResult)")
+        }
+
+        // Edit only line 2 ("Alpha line" -> "Alpha revised") via the real binding.
+        session.textBinding.wrappedValue = "# Plan\nAlpha revised\nBeta line\nGamma line"
+        XCTAssertTrue(session.hasUnsavedChanges)
+        XCTAssertEqual(session.saveState, .dirty)
+        XCTAssertTrue(session.paneState.isStandardSaveEnabled)
+
+        let outcome = await session.save()
+        guard case .saved(let writeResult) = outcome else {
+            return XCTFail("Expected save to succeed on private library, got \(outcome)")
+        }
+        XCTAssertTrue(writeResult.applied)
+        XCTAssertFalse(session.hasUnsavedChanges)
+        if case .saved = session.saveState {
+            // Expected
+        } else {
+            XCTFail("Expected .saved state, got \(session.saveState)")
+        }
+
+        var expectedBytes = Data(SourceTextCodec.utf8BOM)
+        expectedBytes.append(Data("# Plan\r\nAlpha revised\nBeta line\rGamma line".utf8))
+        let diskBytes = try Data(contentsOf: fileURL)
+        XCTAssertEqual(diskBytes, expectedBytes)
+        XCTAssertEqual(writeResult.revision, DocumentRevisionHasher.sha256Hex(data: expectedBytes))
+
+        XCTAssertEqual(completions.count, 1)
+        XCTAssertEqual(completions.first?.documentID, loaded.id)
+        XCTAssertEqual(completions.first?.hasRemainingUnsavedChanges, false)
+
+        // Draft cleaned up after committed save.
+        _ = await session.flushDraft()
+        let remainingDraft = await workspace.draftStore.loadDraft(for: loaded.id)
+        XCTAssertNil(remainingDraft)
+
+        // Human saves must not require an MCP grant or enqueue automatic MCP Inbox entries.
+        let accessStore = MCPAccessStore(stateURL: workspace.stateURL)
+        let accessLevel = try accessStore.accessLevel(for: workspace.library.id)
+        XCTAssertEqual(accessLevel, .off)
+        let reviewQueue = MCPReviewQueue(stateURL: workspace.stateURL)
+        let pendingRequests = try reviewQueue.pendingRequests(forLibraryID: nil)
+        XCTAssertTrue(pendingRequests.isEmpty)
+    }
+
+    // MARK: - 3. Input Validation Rejects HTML, Truncated, Fallback, Invalid UTF-8 & Symlinks
+
+    func testRejectsHTMLTruncatedInvalidUTF8SymlinkAndLibraryMismatchWithoutCrashing() async throws {
+        let workspace = try makeScratchWorkspace()
+        _ = try writeUTF8("<html><body><h1>Benchmark</h1></body></html>", to: "report.html", in: workspace)
+        _ = try writeUTF8("# Valid\nBody\n", to: "valid.md", in: workspace)
+        _ = try writeBytes(Data([0xFF, 0xFE, 0x00, 0x80]), to: "corrupt.md", in: workspace)
+
+        let outsideURL = workspace.rootURL.appendingPathComponent("outside.md", isDirectory: false)
+        try Data("# Outside\n".utf8).write(to: outsideURL, options: .atomic)
+        let symlinkURL = workspace.libraryURL.appendingPathComponent("linked.md", isDirectory: false)
+        try FileManager.default.createSymbolicLink(at: symlinkURL, withDestinationURL: outsideURL)
+
+        let session = MarkdownEditorSession(stateURL: workspace.stateURL, draftStore: workspace.draftStore)
+
+        // HTML document must be rejected.
+        let htmlDoc = try loadDocument(relativePath: "report.html", in: workspace)
+        let htmlResult = await session.open(document: htmlDoc, in: workspace.library)
+        XCTAssertEqual(htmlResult, .rejected(.unsupportedFormat(.html)))
+        XCTAssertFalse(session.isOpen)
+
+        // Truncated excerpt must be rejected.
+        let validDoc = try loadDocument(relativePath: "valid.md", in: workspace)
+        let truncatedDoc = LoadedDocument(
+            id: validDoc.id,
+            fileURL: validDoc.fileURL,
+            format: .markdown,
+            fileSizeBytes: 5 * 1024 * 1024,
+            contentRevision: validDoc.contentRevision,
+            sourceText: validDoc.sourceText,
+            isTruncatedExcerpt: true,
+            parsedDocument: nil,
+            outline: [],
+            fallbackReason: .fileTooLarge(actualBytes: 5 * 1024 * 1024, limitBytes: DocumentLoader.defaultMaxRenderBytes),
+            parseDiagnostics: []
+        )
+        let truncatedResult = await session.open(document: truncatedDoc, in: workspace.library)
+        XCTAssertEqual(truncatedResult, .rejected(.truncatedExcerpt))
+        XCTAssertFalse(session.isOpen)
+
+        // Invalid UTF-8 loaded document must be rejected.
+        let corruptDoc = try loadDocument(relativePath: "corrupt.md", in: workspace)
+        let corruptResult = await session.open(document: corruptDoc, in: workspace.library)
+        XCTAssertEqual(corruptResult, .rejected(.documentFallback(.invalidUTF8)))
+        XCTAssertFalse(session.isOpen)
+
+        // Even if a forged LoadedDocument claims valid Markdown, disk read rejects symlink & invalid UTF-8.
+        let forgedSymlinkDoc = LoadedDocument(
+            id: DocumentID(libraryID: workspace.library.id, relativePath: "linked.md"),
+            fileURL: symlinkURL,
+            format: .markdown,
+            fileSizeBytes: 10,
+            sourceText: "# Outside\n",
+            isTruncatedExcerpt: false,
+            parsedDocument: nil,
+            outline: [],
+            fallbackReason: nil,
+            parseDiagnostics: []
+        )
+        let symlinkResult = await session.open(document: forgedSymlinkDoc, in: workspace.library)
+        XCTAssertEqual(symlinkResult, .rejected(.symlinkOrNonRegularFile))
+        XCTAssertFalse(session.isOpen)
+
+        // Library mismatch must be rejected.
+        let otherLibrary = LibraryRecord(displayName: "Other", rootPath: workspace.libraryURL.path)
+        let mismatchResult = await session.open(document: validDoc, in: otherLibrary)
+        XCTAssertEqual(mismatchResult, .rejected(.libraryMismatch))
+        XCTAssertFalse(session.isOpen)
+    }
+
+    // MARK: - 4. Draft Recovery & Relaunch (Flush Before Debounce + Reopen Preservation)
+
+    func testDraftFlushOnQuitAndRecoveryAcrossRelaunchPreservesSelectionAndText() async throws {
+        let workspace = try makeScratchWorkspace()
+        let fileURL = try writeUTF8("# Roadmap\n\nOriginal paragraph.\n", to: "roadmap.md", in: workspace)
+        let loaded = try loadDocument(relativePath: "roadmap.md", in: workspace)
+
+        // Use a long debounce (10s) to prove quit/close guarantees an immediate flush.
+        let session1 = MarkdownEditorSession(
+            stateURL: workspace.stateURL,
+            draftStore: workspace.draftStore,
+            draftDebounceNanoseconds: 10_000_000_000
+        )
+        _ = await session1.open(document: loaded, in: workspace.library)
+        session1.updateText("# Roadmap\n\nRecovered draft paragraph.\n")
+        session1.updateSelection(EditorSelection(location: 11, length: 9))
+        XCTAssertTrue(session1.needsFlushBeforeQuit)
+
+        let quitFlushed = await session1.prepareForQuit()
+        XCTAssertTrue(quitFlushed)
+        _ = await session1.close()
+
+        // File on disk must still contain the original bytes.
+        XCTAssertEqual(try String(contentsOf: fileURL, encoding: .utf8), "# Roadmap\n\nOriginal paragraph.\n")
+
+        // Simulate app relaunch with brand new EditorDraftStore and MarkdownEditorSession.
+        let relaunchedDraftStore = EditorDraftStore(stateURL: workspace.stateURL)
+        let session2 = MarkdownEditorSession(
+            stateURL: workspace.stateURL,
+            draftStore: relaunchedDraftStore
+        )
+
+        let reopenResult = await session2.open(document: loaded, in: workspace.library)
+        guard case .opened(_, _, let hasRecoverable) = reopenResult else {
+            return XCTFail("Expected open to succeed on relaunch, got \(reopenResult)")
+        }
+        XCTAssertTrue(hasRecoverable)
+        XCTAssertTrue(session2.hasRecoverableDraft)
+        XCTAssertEqual(session2.text, "# Roadmap\n\nOriginal paragraph.\n")
+
+        // Closing without clicking Recover or Discard must NOT delete the draft.
+        _ = await session2.close()
+        let stillPersisted = await relaunchedDraftStore.loadDraft(for: loaded.id)
+        XCTAssertNotNil(stillPersisted)
+
+        // Reopen again and explicitly recover the draft.
+        _ = await session2.open(document: loaded, in: workspace.library)
+        let recoverOutcome = await session2.recoverDraft()
+        XCTAssertEqual(recoverOutcome, .recovered(hasConflict: false))
+        XCTAssertEqual(session2.text, "# Roadmap\n\nRecovered draft paragraph.\n")
+        XCTAssertEqual(session2.selection.location, 11)
+        XCTAssertEqual(session2.selection.length, 9)
+        XCTAssertEqual(session2.saveState, .dirty)
+        XCTAssertFalse(session2.hasRecoverableDraft)
+
+        // Commit recovered draft to disk.
+        let saveOutcome = await session2.save()
+        guard case .saved = saveOutcome else {
+            return XCTFail("Expected save after recovery to succeed, got \(saveOutcome)")
+        }
+        XCTAssertEqual(try String(contentsOf: fileURL, encoding: .utf8), "# Roadmap\n\nRecovered draft paragraph.\n")
+    }
+
+    // MARK: - 5. Another Agent Write During Edit -> Conflict, Third-Edit Detection & Resolution
+
+    func testAnotherAgentWritePreservesBothVersionsAndSaveAfterReviewDetectsThirdEdit() async throws {
+        let workspace = try makeScratchWorkspace()
+        let initialText = "# Migration\n\n## Rollout\n\nInitial step.\n"
+        let fileURL = try writeUTF8(initialText, to: "migration.md", in: workspace)
+        let initialRevision = DocumentRevisionHasher.sha256Hex(data: Data(initialText.utf8))
+        let loaded = try loadDocument(relativePath: "migration.md", in: workspace)
+
+        let session = MarkdownEditorSession(
+            stateURL: workspace.stateURL,
+            draftStore: workspace.draftStore,
+            draftDebounceNanoseconds: 10_000_000
+        )
+        _ = await session.open(document: loaded, in: workspace.library)
+
+        // Human edits locally.
+        session.updateText("# Migration\n\n## Rollout\n\nHuman edited rollout notes.\n")
+        let flushed = await session.flushDraft()
+        XCTAssertTrue(flushed)
+
+        // An agent writes a new revision using MCPWriteService (revision B).
+        let agentWriteResult = try MCPWriteService.apply(
+            library: workspace.library,
+            path: "migration.md",
+            expectedRevision: initialRevision,
+            content: "## Rollout\n\nAgent added rollback checklist.\n",
+            sectionID: "rollout",
+            preview: false,
+            stateURL: workspace.stateURL,
+            resolveSection: { rawData, sectionID in
+                guard let headingRange = rawData.range(of: Data("## Rollout".utf8)) else {
+                    throw MCPWriteError.invalidSectionRange(sectionID: sectionID)
+                }
+                return headingRange.lowerBound..<rawData.count
+            },
+            reauthorize: { workspace.library }
+        )
+        let agentRevB = agentWriteResult.revision
+
+        // External change notification transitions dirty editor into side-by-side conflict.
+        let refreshOutcome = await session.handleExternalChange(for: loaded.id, currentRevision: agentRevB)
+        XCTAssertEqual(refreshOutcome, .conflictDetected(diskRevision: agentRevB))
+        XCTAssertEqual(session.saveState, .conflict)
+        XCTAssertTrue(session.hasActiveConflict)
+        XCTAssertEqual(session.comparedDiskRevision, agentRevB)
+        XCTAssertEqual(session.text, "# Migration\n\n## Rollout\n\nHuman edited rollout notes.\n")
+        XCTAssertEqual(session.conflict?.diskText, "# Migration\n\n## Rollout\n\nAgent added rollback checklist.\n")
+        XCTAssertFalse(session.paneState.isStandardSaveEnabled)
+
+        // Ordinary save refuses to overwrite an active conflict.
+        let blockedSave = await session.save()
+        XCTAssertEqual(blockedSave, .unavailable)
+
+        // Human merges both edits into their draft.
+        let mergedText = "# Migration\n\n## Rollout\n\nHuman edited rollout notes.\nAgent added rollback checklist.\n"
+        session.updateText(mergedText)
+
+        // Before the human clicks "Save Reviewed Draft", a THIRD edit lands on disk (revision C).
+        let thirdEditText = "# Migration\n\n## Rollout\n\nThird external edit from another agent.\n"
+        _ = try writeUTF8(thirdEditText, to: "migration.md", in: workspace)
+        let thirdRevC = DocumentRevisionHasher.sha256Hex(data: Data(thirdEditText.utf8))
+
+        // Explicit save-after-review passes agentRevB and MUST detect the third edit instead of overwriting it!
+        let thirdEditConflict = await session.saveAfterConflictReview()
+        XCTAssertEqual(thirdEditConflict, .conflict(currentDiskRevision: thirdRevC))
+        XCTAssertEqual(session.saveState, .conflict)
+        XCTAssertEqual(session.comparedDiskRevision, thirdRevC)
+        XCTAssertEqual(session.conflict?.diskText, thirdEditText)
+        XCTAssertEqual(session.text, mergedText)
+        XCTAssertEqual(try String(contentsOf: fileURL, encoding: .utf8), thirdEditText)
+
+        // After reviewing revision C, explicit save-after-review uses thirdRevC and succeeds.
+        let finalMerged = "# Migration\n\n## Rollout\n\nHuman + Agent + Third edit reconciled.\n"
+        session.updateText(finalMerged)
+        let finalSave = await session.saveAfterConflictReview()
+        guard case .saved(let finalResult) = finalSave else {
+            return XCTFail("Expected saveAfterConflictReview against rev C to succeed, got \(finalSave)")
+        }
+        XCTAssertEqual(finalResult.previousRevision, thirdRevC)
+        XCTAssertFalse(session.hasActiveConflict)
+        XCTAssertEqual(try String(contentsOf: fileURL, encoding: .utf8), finalMerged)
+    }
+
+    // MARK: - 6. Failed Conflicting Save Preserves Draft & Fails Visibly
+
+    func testFailedConflictingSaveAndRevokedLibraryReauthorizationPreserveDraft() async throws {
+        let workspace = try makeScratchWorkspace()
+        let fileURL = try writeUTF8("# Spec\n\nVersion 1.\n", to: "spec.md", in: workspace)
+        let loaded = try loadDocument(relativePath: "spec.md", in: workspace)
+
+        let session = MarkdownEditorSession(
+            stateURL: workspace.stateURL,
+            draftStore: workspace.draftStore,
+            draftDebounceNanoseconds: 10_000_000
+        )
+        _ = await session.open(document: loaded, in: workspace.library)
+        session.updateText("# Spec\n\nUnsaved human revision.\n")
+
+        // External write creates a conflict before human clicks Save (without prior FSEvents refresh).
+        _ = try writeUTF8("# Spec\n\nAgent version on disk.\n", to: "spec.md", in: workspace)
+        let diskRev = DocumentRevisionHasher.sha256Hex(data: Data("# Spec\n\nAgent version on disk.\n".utf8))
+
+        let conflictOutcome = await session.save()
+        XCTAssertEqual(conflictOutcome, .conflict(currentDiskRevision: diskRev))
+        XCTAssertEqual(session.saveState, .conflict)
+        XCTAssertEqual(session.text, "# Spec\n\nUnsaved human revision.\n")
+        XCTAssertEqual(session.conflict?.diskText, "# Spec\n\nAgent version on disk.\n")
+
+        // Now remove the library from persisted state.json so reauthorization fails during conflict save.
+        try workspace.persistence.save(AppStateSnapshot(libraries: []))
+
+        let failedSave = await session.saveAfterConflictReview()
+        guard case .failed(let message) = failedSave else {
+            return XCTFail("Expected reauthorization failure, got \(failedSave)")
+        }
+        XCTAssertFalse(message.isEmpty)
+        XCTAssertEqual(session.saveState, .failed(message))
+        XCTAssertTrue(session.hasActiveConflict)
+        XCTAssertEqual(session.text, "# Spec\n\nUnsaved human revision.\n")
+
+        // On-disk file untouched and draft preserved durably in EditorDraftStore.
+        XCTAssertEqual(try String(contentsOf: fileURL, encoding: .utf8), "# Spec\n\nAgent version on disk.\n")
+        _ = await session.flushDraft()
+        let persistedDraft = await workspace.draftStore.loadDraft(for: loaded.id)
+        XCTAssertEqual(persistedDraft?.editedText, "# Spec\n\nUnsaved human revision.\n")
+    }
+
+    // MARK: - 7. Real User Changes During Asynchronous Saving
+
+    func testUserEditsDuringAsyncSaveArePreservedAndRebasedOntoSavedRevision() async throws {
+        let workspace = try makeScratchWorkspace()
+        let fileURL = try writeUTF8("# Notes\n\nStart.\n", to: "notes.md", in: workspace)
+        let loaded = try loadDocument(relativePath: "notes.md", in: workspace)
+
+        let (enteredStream, enteredContinuation) = AsyncStream.makeStream(of: Void.self)
+        let releaseSave = DispatchSemaphore(value: 0)
+        defer { releaseSave.signal() }
+
+        let session = MarkdownEditorSession(
+            stateURL: workspace.stateURL,
+            draftStore: workspace.draftStore,
+            draftDebounceNanoseconds: 10_000_000,
+            saveAction: { library, path, expectedRevision, data, stateURL, reauthorize in
+                enteredContinuation.yield()
+                _ = releaseSave.wait(timeout: .now() + 5)
+                return try HumanMarkdownSaveService.save(
+                    library: library,
+                    path: path,
+                    expectedRevision: expectedRevision,
+                    data: data,
+                    stateURL: stateURL,
+                    reauthorize: reauthorize
+                )
+            }
+        )
+
+        var completions: [MarkdownEditorSaveCompletion] = []
+        session.onSaveCompleted = { completions.append($0) }
+
+        _ = await session.open(document: loaded, in: workspace.library)
+        session.updateText("# Notes\n\nFirst edit.\n")
+
+        let saveTask = Task { @MainActor in
+            await session.save()
+        }
+
+        // Wait deterministically until the background save is in flight.
+        var iterator = enteredStream.makeAsyncIterator()
+        _ = await iterator.next()
+        XCTAssertEqual(session.saveState, .saving)
+
+        // User keeps typing while the async save is executing off MainActor.
+        session.updateText("# Notes\n\nFirst edit + live typing during save.\n")
+        releaseSave.signal()
+
+        let outcome = await saveTask.value
+        guard case .saved(let writeResult) = outcome else {
+            return XCTFail("Expected in-flight save to succeed, got \(outcome)")
+        }
+
+        // Disk has the snapshot that was saved, while live buffer preserves concurrent typing.
+        XCTAssertEqual(try String(contentsOf: fileURL, encoding: .utf8), "# Notes\n\nFirst edit.\n")
+        XCTAssertEqual(session.text, "# Notes\n\nFirst edit + live typing during save.\n")
+        XCTAssertEqual(session.baseRevision, writeResult.revision)
+        XCTAssertTrue(session.hasUnsavedChanges)
+        XCTAssertEqual(session.saveState, .dirty)
+        XCTAssertEqual(completions.first?.hasRemainingUnsavedChanges, true)
+
+        // Rebased draft must be persisted with the new baseRevision and latest editedText.
+        let flushed = await session.flushDraft()
+        XCTAssertTrue(flushed)
+        let rebasedDraft = await workspace.draftStore.loadDraft(for: loaded.id)
+        XCTAssertEqual(rebasedDraft?.baseRevision, writeResult.revision)
+        XCTAssertEqual(rebasedDraft?.editedText, "# Notes\n\nFirst edit + live typing during save.\n")
+    }
+
+    // MARK: - 8. Isolation Across Different Docs, Discard, Rename, Stale Save & Return Callback
+
+    func testDraftsPreservedAcrossSwitchDiscardRenameStaleSaveAndReturnToReader() async throws {
+        let workspace = try makeScratchWorkspace()
+        _ = try writeUTF8("# Doc A\n\nOriginal A.\n", to: "a.md", in: workspace)
+        _ = try writeUTF8("# Doc B\n\nOriginal B.\n", to: "b.md", in: workspace)
+
+        let docA = try loadDocument(relativePath: "a.md", in: workspace)
+        let docB = try loadDocument(relativePath: "b.md", in: workspace)
+
+        let (enteredStream, enteredContinuation) = AsyncStream.makeStream(of: Void.self)
+        let releaseSave = DispatchSemaphore(value: 0)
+        let saveCounter = OSAllocatedUnfairLock(initialState: 0)
+        defer { releaseSave.signal() }
+
+        let session = MarkdownEditorSession(
+            stateURL: workspace.stateURL,
+            draftStore: workspace.draftStore,
+            draftDebounceNanoseconds: 10_000_000_000,
+            saveAction: { library, path, expectedRevision, data, stateURL, reauthorize in
+                let invocation = saveCounter.withLock { count -> Int in
+                    count += 1
+                    return count
+                }
+                if invocation == 1 {
+                    enteredContinuation.yield()
+                    _ = releaseSave.wait(timeout: .now() + 5)
+                }
+                return try HumanMarkdownSaveService.save(
+                    library: library,
+                    path: path,
+                    expectedRevision: expectedRevision,
+                    data: data,
+                    stateURL: stateURL,
+                    reauthorize: reauthorize
+                )
+            }
+        )
+
+        // Edit Doc A and trigger an in-flight save, then type extra text and switch to Doc B!
+        _ = await session.open(document: docA, in: workspace.library)
+        session.updateText("# Doc A\n\nSaved A1.\n")
+
+        let staleSaveTask = Task { @MainActor in
+            await session.save()
+        }
+
+        var iterator = enteredStream.makeAsyncIterator()
+        _ = await iterator.next()
+
+        // Type more into Doc A while save is in flight, then switch to Doc B.
+        session.updateText("# Doc A\n\nUnsaved A2 after click.\n")
+        let openBResult = await session.open(document: docB, in: workspace.library)
+        guard case .opened(let openedID, _, _) = openBResult else {
+            return XCTFail("Expected Doc B to open, got \(openBResult)")
+        }
+        XCTAssertEqual(openedID, docB.id)
+
+        // Release Doc A's stale save: must NOT mutate Doc B and must NOT discard Doc A's newer A2 draft.
+        releaseSave.signal()
+        let staleOutcome = await staleSaveTask.value
+        XCTAssertEqual(staleOutcome, .superseded)
+        XCTAssertEqual(session.documentID, docB.id)
+        XCTAssertEqual(session.text, "# Doc B\n\nOriginal B.\n")
+
+        // Wait for queued stale discard check to settle, then verify A2 draft survived intact.
+        _ = await session.flushDraft()
+        let draftA = await workspace.draftStore.loadDraft(for: docA.id)
+        XCTAssertEqual(draftA?.editedText, "# Doc A\n\nUnsaved A2 after click.\n")
+
+        // Edit Doc B and test returnToReader callback flushes draft cleanly.
+        var returnRequests: [MarkdownEditorReturnToReaderRequest] = []
+        session.onReturnToReader = { returnRequests.append($0) }
+        session.updateText("# Doc B\n\nEdited B.\n")
+        session.updateSelection(EditorSelection(location: 9, length: 0))
+
+        let returnReq = await session.returnToReader(sourceUTF16Offset: 9)
+        XCTAssertEqual(returnReq?.documentID, docB.id)
+        XCTAssertEqual(returnReq?.sourceUTF16Offset, 9)
+        XCTAssertEqual(returnReq?.hasUnsavedChanges, true)
+        XCTAssertEqual(returnReq?.draftFlushed, true)
+        XCTAssertEqual(returnRequests.count, 1)
+
+        // External rename of Doc A -> renamed-a.md preserves Doc A's draft without affecting Doc B.
+        let renamedAID = DocumentID(libraryID: workspace.library.id, relativePath: "renamed-a.md")
+        let renameSucceeded = await session.handleExternalRenames([docA.id: renamedAID])
+        XCTAssertTrue(renameSucceeded)
+        let relocatedDraftA = await workspace.draftStore.loadDraft(for: renamedAID)
+        XCTAssertEqual(relocatedDraftA?.editedText, "# Doc A\n\nUnsaved A2 after click.\n")
+
+        // Discarding Doc B's draft after reopen must not delete renamed-a.md's draft.
+        _ = await session.close()
+        _ = await session.open(document: docB, in: workspace.library)
+        let discardB = await session.discardDraft()
+        XCTAssertEqual(discardB, .discarded)
+        let docBDraft = await workspace.draftStore.loadDraft(for: docB.id)
+        XCTAssertNil(docBDraft)
+        let renamedDraft = await workspace.draftStore.loadDraft(for: renamedAID)
+        XCTAssertNotNil(renamedDraft)
+    }
+
+    // MARK: - 9. Draft Store Failure Surfaces Visibly Without Dropping In-Memory Edits
+
+    func testDraftPersistenceFailureSurfacesVisiblyAndPreservesInMemoryEdits() async throws {
+        let workspace = try makeScratchWorkspace()
+        _ = try writeUTF8("# Safe\n\nInitial.\n", to: "safe.md", in: workspace)
+        let loaded = try loadDocument(relativePath: "safe.md", in: workspace)
+
+        // Replace Drafts directory path with a regular file before open so storage is genuinely blocked.
+        let draftsURL = workspace.draftStore.draftsDirectoryURL
+        try Data("blocker".utf8).write(to: draftsURL, options: .atomic)
+
+        let session = MarkdownEditorSession(
+            stateURL: workspace.stateURL,
+            draftStore: workspace.draftStore,
+            draftDebounceNanoseconds: 5_000_000
+        )
+        let openResult = await session.open(document: loaded, in: workspace.library)
+        guard case .opened(_, _, let hasRecoverable) = openResult else {
+            return XCTFail("Expected open to succeed with visible storage error, got \(openResult)")
+        }
+        // Blocked storage must never masquerade as a recoverable draft.
+        XCTAssertFalse(hasRecoverable)
+        XCTAssertFalse(session.hasRecoverableDraft)
+        XCTAssertNil(session.draftRecovery)
+        XCTAssertTrue(session.isEditable)
+        XCTAssertNotNil(session.lastDraftPersistenceError)
+        XCTAssertNotNil(session.statusMessage)
+
+        session.updateText("# Safe\n\nEdited despite draft store failure.\n")
+
+        let flushResult = await session.flushDraft()
+        XCTAssertFalse(flushResult)
+        XCTAssertNotNil(session.lastDraftPersistenceError)
+        XCTAssertNotNil(session.statusMessage)
+        XCTAssertEqual(session.text, "# Safe\n\nEdited despite draft store failure.\n")
+        XCTAssertTrue(session.hasUnsavedChanges)
+
+        // Closing while blocked keeps edits safely in memory instead of dropping them.
+        let blockedClose = await session.close()
+        XCTAssertFalse(blockedClose)
+        XCTAssertTrue(session.isOpen)
+        XCTAssertEqual(session.text, "# Safe\n\nEdited despite draft store failure.\n")
+
+        // Removing the blocker allows subsequent flush to succeed and clear the draft error.
+        try FileManager.default.removeItem(at: draftsURL)
+        let retryFlush = await session.flushDraft()
+        XCTAssertTrue(retryFlush)
+        XCTAssertNil(session.lastDraftPersistenceError)
+        XCTAssertNil(session.statusMessage)
+        let recovered = await workspace.draftStore.loadDraft(for: loaded.id)
+        XCTAssertEqual(recovered?.editedText, "# Safe\n\nEdited despite draft store failure.\n")
+
+        let closedCleanly = await session.close()
+        XCTAssertTrue(closedCleanly)
+    }
+
+    func testDraftPersistenceFailureInstalledAfterOpenIsVisibleRetryableAndBlocksUnsafeCloseOrSwitch() async throws {
+        let workspace = try makeScratchWorkspace()
+        _ = try writeUTF8("# Doc A\n\nInitial A.\n", to: "after-open-a.md", in: workspace)
+        _ = try writeUTF8("# Doc B\n\nInitial B.\n", to: "after-open-b.md", in: workspace)
+        let docA = try loadDocument(relativePath: "after-open-a.md", in: workspace)
+        let docB = try loadDocument(relativePath: "after-open-b.md", in: workspace)
+
+        let session = MarkdownEditorSession(
+            stateURL: workspace.stateURL,
+            draftStore: workspace.draftStore,
+            draftDebounceNanoseconds: 10_000_000_000
+        )
+        let openResult = await session.open(document: docA, in: workspace.library)
+        guard case .opened(_, _, let hasRecoverable) = openResult else {
+            return XCTFail("Expected clean open, got \(openResult)")
+        }
+        XCTAssertFalse(hasRecoverable)
+        XCTAssertNil(session.lastDraftPersistenceError)
+        XCTAssertNil(session.statusMessage)
+        XCTAssertTrue(session.isEditable)
+
+        // Install blocker AFTER successful open.
+        let draftsURL = workspace.draftStore.draftsDirectoryURL
+        try Data("blocker".utf8).write(to: draftsURL, options: .atomic)
+
+        session.updateText("# Doc A\n\nEdited after blocker installed.\n")
+
+        let failedFlush = await session.flushDraft()
+        XCTAssertFalse(failedFlush)
+        XCTAssertNotNil(session.lastDraftPersistenceError)
+        XCTAssertNotNil(session.statusMessage)
+        XCTAssertEqual(session.text, "# Doc A\n\nEdited after blocker installed.\n")
+
+        // Switching and closing must fail visibly without dropping in-memory edits.
+        let blockedSwitch = await session.open(document: docB, in: workspace.library)
+        guard case .rejected(.readFailed) = blockedSwitch else {
+            return XCTFail("Expected switch to fail closed while draft storage is blocked, got \(blockedSwitch)")
+        }
+        XCTAssertEqual(session.documentID, docA.id)
+        XCTAssertEqual(session.text, "# Doc A\n\nEdited after blocker installed.\n")
+
+        let blockedClose = await session.close()
+        XCTAssertFalse(blockedClose)
+        XCTAssertEqual(session.documentID, docA.id)
+
+        // Clearing the blocker makes retry succeed cleanly and unlocks switching.
+        try FileManager.default.removeItem(at: draftsURL)
+        let retryFlush = await session.flushDraft()
+        XCTAssertTrue(retryFlush)
+        XCTAssertNil(session.lastDraftPersistenceError)
+        XCTAssertNil(session.statusMessage)
+
+        let draftA = await workspace.draftStore.loadDraft(for: docA.id)
+        XCTAssertEqual(draftA?.editedText, "# Doc A\n\nEdited after blocker installed.\n")
+
+        let switchResult = await session.open(document: docB, in: workspace.library)
+        guard case .opened(let openedID, _, _) = switchResult else {
+            return XCTFail("Expected switch to succeed once draft persisted, got \(switchResult)")
+        }
+        XCTAssertEqual(openedID, docB.id)
+    }
+
+    func testPriorUnreadableDraftIsPreservedAndCannotBeOverwrittenUntilDiscarded() async throws {
+        let workspace = try makeScratchWorkspace()
+        _ = try writeUTF8("# Preserved\n\nOriginal.\n", to: "unreadable-draft.md", in: workspace)
+        let loaded = try loadDocument(relativePath: "unreadable-draft.md", in: workspace)
+
+        let draftsURL = workspace.draftStore.draftsDirectoryURL
+        try FileManager.default.createDirectory(at: draftsURL, withIntermediateDirectories: true)
+        let draftFileURL = workspace.draftStore.draftFileURL(for: loaded.id)
+        let priorBytes = Data("{\"corrupt\":true}".utf8)
+        try priorBytes.write(to: draftFileURL, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: draftFileURL.path)
+        addTeardownBlock {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: draftFileURL.path)
+        }
+
+        let session = MarkdownEditorSession(
+            stateURL: workspace.stateURL,
+            draftStore: workspace.draftStore,
+            draftDebounceNanoseconds: 10_000_000_000
+        )
+        let openResult = await session.open(document: loaded, in: workspace.library)
+        guard case .opened(_, _, let hasRecoverable) = openResult else {
+            return XCTFail("Expected open to surface unreadable prior draft, got \(openResult)")
+        }
+        XCTAssertTrue(hasRecoverable)
+        XCTAssertTrue(session.hasRecoverableDraft)
+        XCTAssertEqual(session.draftRecovery?.canRecover, false)
+        XCTAssertEqual(session.draftRecovery?.canDiscard, true)
+        XCTAssertFalse(session.isEditable)
+        XCTAssertFalse(session.paneState.isEditable)
+        XCTAssertNil(session.lastDraftPersistenceError)
+
+        // Edits and save must be gated while the unreadable prior draft is pending.
+        session.updateText("# Preserved\n\nAttempted overwrite.\n")
+        session.text = "# Preserved\n\nDirect overwrite attempt.\n"
+        XCTAssertEqual(session.text, "# Preserved\n\nOriginal.\n")
+        XCTAssertFalse(session.hasUnsavedChanges)
+        let gatedSaveOutcome = await session.save()
+        XCTAssertEqual(gatedSaveOutcome, .unavailable)
+
+        let recoverOutcome = await session.recoverDraft()
+        guard case .failed = recoverOutcome else {
+            return XCTFail("Expected unreadable draft recovery to fail, got \(recoverOutcome)")
+        }
+
+        // Closing without discarding must preserve the unreadable draft file untouched on disk.
+        let closed = await session.close()
+        XCTAssertTrue(closed)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: draftFileURL.path))
+
+        // Reopen and explicitly discard to remove the unreadable draft and unlock editing.
+        _ = await session.open(document: loaded, in: workspace.library)
+        XCTAssertFalse(session.isEditable)
+        let discardOutcome = await session.discardDraft()
+        XCTAssertEqual(discardOutcome, .discarded)
+        XCTAssertFalse(session.hasRecoverableDraft)
+        XCTAssertTrue(session.isEditable)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: draftFileURL.path))
+
+        session.updateText("# Preserved\n\nFresh edit after deliberate discard.\n")
+        XCTAssertEqual(session.text, "# Preserved\n\nFresh edit after deliberate discard.\n")
+        let freshFlushed = await session.flushDraft()
+        XCTAssertTrue(freshFlushed)
+        let freshDraft = await workspace.draftStore.loadDraft(for: loaded.id)
+        XCTAssertEqual(freshDraft?.editedText, "# Preserved\n\nFresh edit after deliberate discard.\n")
+    }
+
+    func testPendingRecoveryGatesEditsUntilDeliberateChoicePreventingSilentLoss() async throws {
+        let workspace = try makeScratchWorkspace()
+        _ = try writeUTF8("# Draft Gate\n\nBase v1.\n", to: "gated.md", in: workspace)
+        let loaded = try loadDocument(relativePath: "gated.md", in: workspace)
+
+        let session1 = MarkdownEditorSession(
+            stateURL: workspace.stateURL,
+            draftStore: workspace.draftStore,
+            draftDebounceNanoseconds: 10_000_000_000
+        )
+        _ = await session1.open(document: loaded, in: workspace.library)
+        session1.updateText("# Draft Gate\n\nSaved draft from earlier.\n")
+        let session1Closed = await session1.close()
+        XCTAssertTrue(session1Closed)
+
+        let session2 = MarkdownEditorSession(
+            stateURL: workspace.stateURL,
+            draftStore: EditorDraftStore(stateURL: workspace.stateURL),
+            draftDebounceNanoseconds: 10_000_000_000
+        )
+        let reopenResult = await session2.open(document: loaded, in: workspace.library)
+        guard case .opened(_, _, let hasRecoverable) = reopenResult else {
+            return XCTFail("Expected reopen with recoverable draft, got \(reopenResult)")
+        }
+        XCTAssertTrue(hasRecoverable)
+        XCTAssertFalse(session2.isEditable)
+        XCTAssertFalse(session2.paneState.isEditable)
+        XCTAssertFalse(session2.paneState.canSave)
+
+        // All edit surfaces are gated until the writer clicks Recover or Discard.
+        session2.updateText("# Draft Gate\n\nWould be lost.\n")
+        session2.textBinding.wrappedValue = "# Draft Gate\n\nBinding edit.\n"
+        session2.text = "# Draft Gate\n\nDirect edit.\n"
+        XCTAssertEqual(session2.text, "# Draft Gate\n\nBase v1.\n")
+        XCTAssertFalse(session2.hasUnsavedChanges)
+        XCTAssertEqual(session2.saveState, .clean)
+        XCTAssertNotNil(session2.statusMessage)
+        let gatedSaveOutcome = await session2.save()
+        XCTAssertEqual(gatedSaveOutcome, .unavailable)
+
+        // External reload while recovery is pending must keep edits gated.
+        _ = try writeUTF8("# Draft Gate\n\nBase v2 on disk.\n", to: "gated.md", in: workspace)
+        let reloadOutcome = await session2.handleExternalChange(for: loaded.id)
+        guard case .reloaded = reloadOutcome else {
+            return XCTFail("Expected clean reload while recovery pending, got \(reloadOutcome)")
+        }
+        XCTAssertFalse(session2.isEditable)
+        XCTAssertTrue(session2.hasRecoverableDraft)
+
+        // Navigating away/closing leaves the prior draft intact on disk.
+        let session2Closed = await session2.close()
+        XCTAssertTrue(session2Closed)
+        let intactDraft = await workspace.draftStore.loadDraft(for: loaded.id)
+        XCTAssertEqual(intactDraft?.editedText, "# Draft Gate\n\nSaved draft from earlier.\n")
+
+        // Deliberate recovery unlocks editing.
+        let loadedV2 = try loadDocument(relativePath: "gated.md", in: workspace)
+        _ = await session2.open(document: loadedV2, in: workspace.library)
+        let recovered = await session2.recoverDraft()
+        XCTAssertEqual(recovered, .recovered(hasConflict: true))
+        XCTAssertTrue(session2.isEditable)
+        session2.updateText("# Draft Gate\n\nMerged after deliberate recovery.\n")
+        XCTAssertEqual(session2.text, "# Draft Gate\n\nMerged after deliberate recovery.\n")
+    }
+
+    // MARK: - 10. Relaunch Recovery With External Disk Change -> Conflict & Use Disk Version
+
+    func testRelaunchRecoveryWithExternalDiskChangeEntersConflictAndUseDiskVersionResolves() async throws {
+        let workspace = try makeScratchWorkspace()
+        _ = try writeUTF8("# Plan\n\nBase v1.\n", to: "relaunch-conflict.md", in: workspace)
+        let loadedV1 = try loadDocument(relativePath: "relaunch-conflict.md", in: workspace)
+
+        let session1 = MarkdownEditorSession(
+            stateURL: workspace.stateURL,
+            draftStore: workspace.draftStore,
+            draftDebounceNanoseconds: 10_000_000_000
+        )
+        _ = await session1.open(document: loadedV1, in: workspace.library)
+        session1.updateText("# Plan\n\nHuman draft before quit.\n")
+        let quitPrepared = await session1.prepareForQuit()
+        XCTAssertTrue(quitPrepared)
+        _ = await session1.close()
+
+        // While app is closed, an agent updates the file on disk to v2.
+        _ = try writeUTF8("# Plan\n\nAgent revision while closed.\n", to: "relaunch-conflict.md", in: workspace)
+        let loadedV2 = try loadDocument(relativePath: "relaunch-conflict.md", in: workspace)
+
+        let session2 = MarkdownEditorSession(
+            stateURL: workspace.stateURL,
+            draftStore: EditorDraftStore(stateURL: workspace.stateURL)
+        )
+        let openResult = await session2.open(document: loadedV2, in: workspace.library)
+        guard case .opened(_, _, let hasRecoverable) = openResult else {
+            return XCTFail("Expected open to succeed, got \(openResult)")
+        }
+        XCTAssertTrue(hasRecoverable)
+
+        let recovery = await session2.recoverDraft()
+        XCTAssertEqual(recovery, .recovered(hasConflict: true))
+        XCTAssertEqual(session2.saveState, .conflict)
+        XCTAssertEqual(session2.text, "# Plan\n\nHuman draft before quit.\n")
+        XCTAssertEqual(session2.conflict?.diskText, "# Plan\n\nAgent revision while closed.\n")
+
+        // Choosing "Use Disk Version" adopts v2 and discards the persisted draft.
+        let usedDisk = await session2.useDiskVersion()
+        XCTAssertTrue(usedDisk)
+        XCTAssertFalse(session2.hasActiveConflict)
+        XCTAssertEqual(session2.saveState, .clean)
+        XCTAssertEqual(session2.text, "# Plan\n\nAgent revision while closed.\n")
+        let discardedDraft = await workspace.draftStore.loadDraft(for: loadedV2.id)
+        XCTAssertNil(discardedDraft)
+    }
+
+    // MARK: - 11. Clean External Reload Without Losing Cursor Safety
+
+    func testCleanExternalChangeReloadsWithoutConflictAndIgnoresDifferentDocument() async throws {
+        let workspace = try makeScratchWorkspace()
+        _ = try writeUTF8("# Guide\n\nV1.\n", to: "guide.md", in: workspace)
+        let loaded = try loadDocument(relativePath: "guide.md", in: workspace)
+
+        let session = MarkdownEditorSession(stateURL: workspace.stateURL, draftStore: workspace.draftStore)
+        _ = await session.open(document: loaded, in: workspace.library)
+        session.updateSelection(EditorSelection(location: 8, length: 0))
+
+        // Different document notifications are ignored.
+        let otherID = DocumentID(libraryID: workspace.library.id, relativePath: "other.md")
+        let ignored = await session.handleExternalChange(for: otherID)
+        XCTAssertEqual(ignored, .ignored)
+
+        // External write to clean document reloads automatically.
+        let v2Text = "# Guide\n\nV2 updated by agent.\n"
+        _ = try writeUTF8(v2Text, to: "guide.md", in: workspace)
+        let v2Rev = DocumentRevisionHasher.sha256Hex(data: Data(v2Text.utf8))
+
+        let reloadOutcome = await session.handleExternalChange(for: loaded.id, currentRevision: v2Rev)
+        XCTAssertEqual(reloadOutcome, .reloaded(revision: v2Rev))
+        XCTAssertEqual(session.text, v2Text)
+        XCTAssertEqual(session.baseRevision, v2Rev)
+        XCTAssertEqual(session.saveState, .clean)
+        XCTAssertFalse(session.hasActiveConflict)
+    }
+
+    // MARK: - 12. Regression Tests: No Spin, Undo Before Autosave, Switch While Saving & Save/Rename
+
+    func testAlreadyPersistedDirtyDraftCloseAndSwitchDoNotSpinOrRewrite() async throws {
+        let workspace = try makeScratchWorkspace()
+        _ = try writeUTF8("# Alpha\n\nOriginal.\n", to: "alpha.md", in: workspace)
+        _ = try writeUTF8("# Beta\n\nOriginal.\n", to: "beta.md", in: workspace)
+        let docA = try loadDocument(relativePath: "alpha.md", in: workspace)
+        let docB = try loadDocument(relativePath: "beta.md", in: workspace)
+
+        let session = MarkdownEditorSession(
+            stateURL: workspace.stateURL,
+            draftStore: workspace.draftStore,
+            draftDebounceNanoseconds: 10_000_000_000
+        )
+        _ = await session.open(document: docA, in: workspace.library)
+        session.updateText("# Alpha\n\nDirty draft.\n")
+        XCTAssertTrue(session.needsFlushBeforeQuit)
+
+        let flushedA = await session.flushDraft()
+        XCTAssertTrue(flushedA)
+        XCTAssertTrue(session.hasUnsavedChanges)
+        XCTAssertFalse(session.needsFlushBeforeQuit)
+        let versionBeforeSwitch = await workspace.draftStore.loadDraft(for: docA.id)?.version
+        XCTAssertEqual(versionBeforeSwitch, 1)
+
+        // Switching away from an already-persisted dirty draft must not spin or bump version.
+        let openB = await session.open(document: docB, in: workspace.library)
+        guard case .opened(let openedID, _, _) = openB else {
+            return XCTFail("Expected Doc B to open cleanly, got \(openB)")
+        }
+        XCTAssertEqual(openedID, docB.id)
+        let versionAfterSwitch = await workspace.draftStore.loadDraft(for: docA.id)?.version
+        XCTAssertEqual(versionAfterSwitch, 1)
+
+        // Closing after prepareForQuit on an already-persisted dirty draft must not spin or rewrite.
+        session.updateText("# Beta\n\nDirty beta.\n")
+        let quitPrepared = await session.prepareForQuit()
+        XCTAssertTrue(quitPrepared)
+        XCTAssertFalse(session.needsFlushBeforeQuit)
+        let betaVersionBeforeClose = await workspace.draftStore.loadDraft(for: docB.id)?.version
+        XCTAssertEqual(betaVersionBeforeClose, 1)
+
+        let betaClosed = await session.close()
+        XCTAssertTrue(betaClosed)
+        let betaVersionAfterClose = await workspace.draftStore.loadDraft(for: docB.id)?.version
+        XCTAssertEqual(betaVersionAfterClose, 1)
+    }
+
+    func testUndoToCleanBeforeInFlightAutosaveCompletesLeavesNoStaleDraft() async throws {
+        let workspace = try makeScratchWorkspace()
+        let baseText = "# Undo\n\nClean base.\n"
+        _ = try writeUTF8(baseText, to: "undo.md", in: workspace)
+        let loaded = try loadDocument(relativePath: "undo.md", in: workspace)
+
+        let session = MarkdownEditorSession(
+            stateURL: workspace.stateURL,
+            draftStore: workspace.draftStore,
+            draftDebounceNanoseconds: 10_000_000_000
+        )
+        _ = await session.open(document: loaded, in: workspace.library)
+        session.updateText("# Undo\n\nTemporary edit.\n")
+
+        // Kick off draft persistence, then immediately undo back to the clean base before it finishes.
+        let inFlightFlush = Task { @MainActor in
+            await session.flushDraft()
+        }
+        await Task.yield()
+        session.updateText(baseText)
+        XCTAssertFalse(session.hasUnsavedChanges)
+        XCTAssertEqual(session.saveState, .clean)
+
+        _ = await inFlightFlush.value
+        let closedCleanly = await session.close()
+        XCTAssertTrue(closedCleanly)
+
+        let staleDraft = await workspace.draftStore.loadDraft(for: loaded.id)
+        XCTAssertNil(staleDraft)
+
+        let reopenResult = await session.open(document: loaded, in: workspace.library)
+        guard case .opened(_, _, let hasRecoverable) = reopenResult else {
+            return XCTFail("Expected clean reopen after undo, got \(reopenResult)")
+        }
+        XCTAssertFalse(hasRecoverable)
+    }
+
+    func testSwitchAwayWhileSavingWithoutExtraEditsLeavesNoStaleRecovery() async throws {
+        let workspace = try makeScratchWorkspace()
+        _ = try writeUTF8("# Doc A\n\nBase A.\n", to: "switch-save-a.md", in: workspace)
+        _ = try writeUTF8("# Doc B\n\nBase B.\n", to: "switch-save-b.md", in: workspace)
+        let docA = try loadDocument(relativePath: "switch-save-a.md", in: workspace)
+        let docB = try loadDocument(relativePath: "switch-save-b.md", in: workspace)
+
+        let (enteredStream, enteredContinuation) = AsyncStream.makeStream(of: Void.self)
+        let releaseSave = DispatchSemaphore(value: 0)
+        defer { releaseSave.signal() }
+
+        let session = MarkdownEditorSession(
+            stateURL: workspace.stateURL,
+            draftStore: workspace.draftStore,
+            draftDebounceNanoseconds: 10_000_000_000,
+            saveAction: { library, path, expectedRevision, data, stateURL, reauthorize in
+                enteredContinuation.yield()
+                _ = releaseSave.wait(timeout: .now() + 5)
+                return try HumanMarkdownSaveService.save(
+                    library: library,
+                    path: path,
+                    expectedRevision: expectedRevision,
+                    data: data,
+                    stateURL: stateURL,
+                    reauthorize: reauthorize
+                )
+            }
+        )
+
+        _ = await session.open(document: docA, in: workspace.library)
+        session.updateText("# Doc A\n\nSaved A1.\n")
+
+        let saveTask = Task { @MainActor in
+            await session.save()
+        }
+        var iterator = enteredStream.makeAsyncIterator()
+        _ = await iterator.next()
+        XCTAssertEqual(session.saveState, .saving)
+
+        let preSaveVersion = await workspace.draftStore.loadDraft(for: docA.id)?.version
+        XCTAssertEqual(preSaveVersion, 1)
+
+        // Switch away while save is in flight without additional edits.
+        let openB = await session.open(document: docB, in: workspace.library)
+        guard case .opened(let openedID, _, _) = openB else {
+            return XCTFail("Expected Doc B to open while Doc A saves, got \(openB)")
+        }
+        XCTAssertEqual(openedID, docB.id)
+        // Switching must not have written a bogus v2 draft for unchanged text.
+        let versionBeforeSaveCompletes = await workspace.draftStore.loadDraft(for: docA.id)?.version
+        XCTAssertEqual(versionBeforeSaveCompletes, 1)
+
+        releaseSave.signal()
+        let staleOutcome = await saveTask.value
+        XCTAssertEqual(staleOutcome, .superseded)
+        let drainedAfterSave = await session.flushDraft()
+        XCTAssertTrue(drainedAfterSave)
+
+        // Completed save must clean up Doc A's pre-save draft so reopening shows no stale recovery.
+        let remainingDraftA = await workspace.draftStore.loadDraft(for: docA.id)
+        XCTAssertNil(remainingDraftA)
+        let reloadedDocA = try loadDocument(relativePath: "switch-save-a.md", in: workspace)
+        let reopenA = await session.open(document: reloadedDocA, in: workspace.library)
+        guard case .opened(_, _, let hasRecoverable) = reopenA else {
+            return XCTFail("Expected clean reopen of Doc A, got \(reopenA)")
+        }
+        XCTAssertFalse(hasRecoverable)
+        XCTAssertEqual(session.text, "# Doc A\n\nSaved A1.\n")
+    }
+
+    func testConcurrentSaveAndExternalRenameSerializeCleanlyWithoutHanging() async throws {
+        let workspace = try makeScratchWorkspace()
+        _ = try writeUTF8("# Rename Me\n\nOriginal.\n", to: "old-name.md", in: workspace)
+        let docOld = try loadDocument(relativePath: "old-name.md", in: workspace)
+        let docNewID = DocumentID(libraryID: workspace.library.id, relativePath: "new-name.md")
+
+        let (enteredStream, enteredContinuation) = AsyncStream.makeStream(of: Void.self)
+        let releaseSave = DispatchSemaphore(value: 0)
+        defer { releaseSave.signal() }
+
+        let session = MarkdownEditorSession(
+            stateURL: workspace.stateURL,
+            draftStore: workspace.draftStore,
+            draftDebounceNanoseconds: 10_000_000_000,
+            saveAction: { library, path, expectedRevision, data, stateURL, reauthorize in
+                enteredContinuation.yield()
+                _ = releaseSave.wait(timeout: .now() + 5)
+                return try HumanMarkdownSaveService.save(
+                    library: library,
+                    path: path,
+                    expectedRevision: expectedRevision,
+                    data: data,
+                    stateURL: stateURL,
+                    reauthorize: reauthorize
+                )
+            }
+        )
+
+        _ = await session.open(document: docOld, in: workspace.library)
+        session.updateText("# Rename Me\n\nSaved snapshot.\n")
+
+        let saveTask = Task { @MainActor in
+            await session.save()
+        }
+        var iterator = enteredStream.makeAsyncIterator()
+        _ = await iterator.next()
+        XCTAssertEqual(session.saveState, .saving)
+
+        // Type concurrent edits and trigger external rename while save is still in flight.
+        session.updateText("# Rename Me\n\nTyped during save.\n")
+        let renameTask = Task { @MainActor in
+            await session.handleExternalRenames([docOld.id: docNewID])
+        }
+        await Task.yield()
+
+        releaseSave.signal()
+        let saveOutcome = await saveTask.value
+        let renameOK = await renameTask.value
+
+        guard case .saved(let writeResult) = saveOutcome else {
+            return XCTFail("Expected in-flight save to succeed before rename settles, got \(saveOutcome)")
+        }
+        XCTAssertTrue(renameOK)
+        XCTAssertEqual(session.documentID, docNewID)
+        XCTAssertEqual(session.saveState, .dirty)
+        XCTAssertEqual(session.text, "# Rename Me\n\nTyped during save.\n")
+        XCTAssertEqual(session.baseRevision, writeResult.revision)
+
+        let relocatedDraft = await workspace.draftStore.loadDraft(for: docNewID)
+        XCTAssertEqual(relocatedDraft?.editedText, "# Rename Me\n\nTyped during save.\n")
+        XCTAssertEqual(relocatedDraft?.baseRevision, writeResult.revision)
+        let oldDraft = await workspace.draftStore.loadDraft(for: docOld.id)
+        XCTAssertNil(oldDraft)
+    }
+
+    func testTemporarilyBlockedDraftsDirectoryPreservesHiddenPriorDraftAfterUnblock() async throws {
+        let workspace = try makeScratchWorkspace()
+        _ = try writeUTF8("# Hidden Draft\n\nBase.\n", to: "hidden-draft.md", in: workspace)
+        let loaded = try loadDocument(relativePath: "hidden-draft.md", in: workspace)
+
+        let session1 = MarkdownEditorSession(
+            stateURL: workspace.stateURL,
+            draftStore: workspace.draftStore,
+            draftDebounceNanoseconds: 10_000_000_000
+        )
+        _ = await session1.open(document: loaded, in: workspace.library)
+        session1.updateText("# Hidden Draft\n\nImportant earlier draft.\n")
+        let closed1 = await session1.close()
+        XCTAssertTrue(closed1)
+
+        // Temporarily block Drafts/ permissions before relaunching with a fresh draft store.
+        let draftsURL = workspace.draftStore.draftsDirectoryURL
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: draftsURL.path)
+        addTeardownBlock {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: draftsURL.path)
+        }
+
+        let relaunchedStore = EditorDraftStore(stateURL: workspace.stateURL)
+        let session2 = MarkdownEditorSession(
+            stateURL: workspace.stateURL,
+            draftStore: relaunchedStore,
+            draftDebounceNanoseconds: 10_000_000_000
+        )
+        let openResult = await session2.open(document: loaded, in: workspace.library)
+        guard case .opened(_, _, let hasRecoverable) = openResult else {
+            return XCTFail("Expected open to succeed with visible storage error, got \(openResult)")
+        }
+        XCTAssertFalse(hasRecoverable)
+        XCTAssertTrue(session2.isEditable)
+        XCTAssertNotNil(session2.lastDraftPersistenceError)
+
+        session2.updateText("# Hidden Draft\n\nNew edit while blocked.\n")
+        let blockedFlush = await session2.flushDraft()
+        XCTAssertFalse(blockedFlush)
+
+        // Restoring Drafts/ permissions must not silently overwrite the hidden prior draft.
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: draftsURL.path)
+        let retryFlush = await session2.flushDraft()
+        XCTAssertFalse(retryFlush)
+        XCTAssertNotNil(session2.lastDraftPersistenceError)
+        XCTAssertEqual(session2.text, "# Hidden Draft\n\nNew edit while blocked.\n")
+
+        let preservedPriorDraft = await relaunchedStore.loadDraft(for: loaded.id)
+        XCTAssertEqual(preservedPriorDraft?.editedText, "# Hidden Draft\n\nImportant earlier draft.\n")
+
+        // Undoing back to clean base when no draft was persisted for session2 allows clean close.
+        session2.updateText("# Hidden Draft\n\nBase.\n")
+        XCTAssertFalse(session2.hasUnsavedChanges)
+        let closed2 = await session2.close()
+        XCTAssertTrue(closed2)
+
+        let stillPreserved = await relaunchedStore.loadDraft(for: loaded.id)
+        XCTAssertEqual(stillPreserved?.editedText, "# Hidden Draft\n\nImportant earlier draft.\n")
+    }
+}
