@@ -1,0 +1,113 @@
+import AppKit
+import NeonInkCore
+import SwiftUI
+
+struct STLPreviewSheetView: View {
+    let request: STLPreviewRequest
+    let libraryLookup: @MainActor (UUID) -> LibraryRecord?
+    let isContextValid: @MainActor () -> Bool
+    let themeSnapshot: ResolvedThemeSnapshot
+    let onClose: () -> Void
+
+    @State private var controller = STLPreviewController()
+    private var colors: ThemePaletteColors { themeSnapshot.colors }
+    private var metalAppearance: STLMetalAppearance {
+        let bg = colors.codeBackground, isDark = themeSnapshot.theme.appearance == .dark || colors.readerBackground.relativeLuminance < 0.35
+        return .custom(background: SIMD4<Float>(Float(bg.red), Float(bg.green), Float(bg.blue), 1), isDark: isDark)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(request.displayTitle).font(.headline).foregroundStyle(colors.text.swiftUIColor).lineLimit(1)
+                    Text(request.subtitle).font(.caption).foregroundStyle(colors.mutedText.swiftUIColor).lineLimit(1).truncationMode(.middle)
+                }
+                Spacer(minLength: 8)
+                if case .loaded = controller.state {
+                    Picker("View Mode", selection: $controller.viewMode) {
+                        Text("Thumbnail").tag(STLPreviewController.ViewMode.thumbnail)
+                        Text("3D View").tag(STLPreviewController.ViewMode.interactive)
+                    }.pickerStyle(.segmented).labelsHidden().frame(width: 170).accessibilityLabel("STL preview mode")
+                }
+                Button("Done", action: onClose).keyboardShortcut(.cancelAction)
+            }.padding(.horizontal, 16).padding(.vertical, 10)
+            Divider().overlay(colors.border.swiftUIColor)
+            viewport.frame(maxWidth: .infinity, maxHeight: .infinity).padding(14)
+            Divider().overlay(colors.border.swiftUIColor)
+            footerBar.padding(.horizontal, 16).padding(.vertical, 10)
+        }
+        .background(colors.windowBackground.swiftUIColor)
+        .frame(minWidth: 620, idealWidth: 740, minHeight: 480, idealHeight: 580)
+        .task(id: request) { controller.start(request: request, libraryLookup: libraryLookup, appearance: metalAppearance, isContextValid: isContextValid) }
+        .onChange(of: request.libraryID.flatMap(libraryLookup)) { old, new in
+            if old?.rootPath != new?.rootPath || old?.rootIdentity != new?.rootIdentity || old?.exclusions != new?.exclusions {
+                onClose()
+            }
+        }
+        .onChange(of: metalAppearance) { _, updated in controller.updateAppearance(updated) }
+        .onDisappear { controller.release() }
+    }
+
+    private var viewport: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 8).fill(colors.codeBackground.swiftUIColor)
+            switch controller.state {
+            case .loading: ProgressView("Loading STL model…").foregroundStyle(colors.mutedText.swiftUIColor)
+            case .failed(let msg): fallback("exclamationmark.triangle", "Could Not Open STL Model", msg, reload: true)
+            case .loaded(let loaded):
+                let dims = STLDisplayUnit.formatDimensions(bounds: loaded.mesh.bounds, unit: controller.selectedUnit)
+                if controller.viewMode == .interactive {
+                    STLMetalView(mesh: loaded.mesh, appearance: metalAppearance, camera: $controller.camera)
+                        .help("Drag to orbit, scroll or pinch to zoom, and double-click to reset.")
+                } else if let img = controller.thumbnailImage {
+                    Image(nsImage: img).resizable().interpolation(.high).aspectRatio(contentMode: .fit)
+                        .accessibilityLabel("STL thumbnail for \(request.displayTitle), \(loaded.mesh.triangleCount) triangles, \(dims)")
+                } else if controller.thumbnailState == .rendering {
+                    ProgressView("Generating thumbnail…").foregroundStyle(colors.mutedText.swiftUIColor)
+                } else {
+                    let detail = if case .failed(let reason) = controller.thumbnailState { reason } else { "\(loaded.mesh.triangleCount) triangles · \(dims)" }
+                    fallback("cube.transparent", "Preview Thumbnail Unavailable", detail, reload: false)
+                }
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(colors.border.swiftUIColor, lineWidth: 1))
+    }
+
+    private func fallback(_ icon: String, _ title: String, _ detail: String, reload: Bool) -> some View {
+        VStack(spacing: 8) {
+            Image(systemName: icon).font(.system(size: 26)).foregroundStyle(colors.mutedText.swiftUIColor).accessibilityHidden(true)
+            Text(title).font(.headline).foregroundStyle(colors.text.swiftUIColor)
+            Text(detail).font(.callout).foregroundStyle(colors.mutedText.swiftUIColor).multilineTextAlignment(.center).frame(maxWidth: 380)
+            if reload { Button("Reload") { controller.reload() } }
+        }.padding(18)
+    }
+
+    private var footerBar: some View {
+        HStack(spacing: 12) {
+            if case .loaded(let loaded) = controller.state {
+                let dims = STLDisplayUnit.formatDimensions(bounds: loaded.mesh.bounds, unit: controller.selectedUnit)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("\(loaded.mesh.triangleCount.formatted()) triangles · \(loaded.mesh.format.rawValue.uppercased())").font(.caption).foregroundStyle(colors.mutedText.swiftUIColor)
+                    Text(dims).font(.caption.monospacedDigit()).foregroundStyle(colors.text.swiftUIColor)
+                }
+                Spacer(minLength: 8)
+                Picker("Units", selection: $controller.selectedUnit) { ForEach(STLDisplayUnit.allCases) { Text($0.label).tag($0) } }
+                    .pickerStyle(.menu).fixedSize().help("STL files have no units. Choose the unit used when the model was exported.")
+                if controller.viewMode == .interactive {
+                    Button { controller.camera.zoom(by: 1 / 1.18) } label: { Image(systemName: "minus.magnifyingglass") }
+                        .disabled(controller.camera.zoom <= STLMetalCamera.minZoom).help("Zoom Out").accessibilityLabel("Zoom Out")
+                    Button { controller.camera.zoom(by: 1.18) } label: { Image(systemName: "plus.magnifyingglass") }
+                        .disabled(controller.camera.zoom >= STLMetalCamera.maxZoom).help("Zoom In").accessibilityLabel("Zoom In")
+                    Button("Reset") { controller.camera.reset() }.help("Reset 3D camera")
+                } else {
+                    Button("Interactive 3D") { controller.viewMode = .interactive }.buttonStyle(.borderedProminent).tint(colors.accent.swiftUIColor)
+                }
+            } else {
+                Text("STL model preview").font(.caption).foregroundStyle(colors.mutedText.swiftUIColor)
+                Spacer()
+            }
+        }
+    }
+}
