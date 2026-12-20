@@ -18,9 +18,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 RESOURCE_BUNDLES = (
     "MarkdownKit_MarkdownKit.bundle", "MathJaxSwift_MathJaxSwift.bundle",
+    "Sentry_SentryObjCInternal.bundle",
     "swift-crypto_Crypto.bundle", "swift-nio_NIOPosix.bundle",
 )
-MCP_DEPENDENCIES = (
+THIRD_PARTY_PACKAGES = (
+    "sentry-cocoa",
     "swift-sdk", "swift-nio", "swift-system", "swift-atomics", "swift-collections",
     "swift-crypto", "swift-asn1", "swift-log", "Yams",
 )
@@ -44,8 +46,29 @@ def check_source(commit, tag):
         raise SystemExit(f"{tag} already exists. Increment the beta number.")
 
 
+def sentry_settings(identity):
+    """Crash reporting stays off in builds made without SENTRY_DSN."""
+    dsn = os.getenv("SENTRY_DSN", "").strip()
+    if not dsn:
+        return {}
+    return dict(NeonInkSentryDSN=dsn,
+                NeonInkSentryEnvironment="production" if identity != "-" else "local")
+
+
+BUILD_FLAGS = ["-c", "release", "--disable-automatic-resolution"]
+
+
+def write_dsym(output):
+    """Keep debug symbols beside the DMG so Sentry can name Neon Ink's stack frames."""
+    binary_dir = Path(read("swift", "build", *BUILD_FLAGS, "--show-bin-path"))
+    dsym = output / "NeonInk.dSYM"
+    shutil.rmtree(dsym, ignore_errors=True)
+    run("dsymutil", binary_dir / "NeonInk", "-o", dsym)
+    return dsym
+
+
 def build_app(stage, version, commit, identity):
-    flags = ["-c", "release", "--disable-automatic-resolution"]
+    flags = BUILD_FLAGS
     run("swift", "build", *flags, "--product", "NeonInk")
     binary_dir = Path(read("swift", "build", *flags, "--show-bin-path"))
     app = stage / "Neon Ink.app"
@@ -69,20 +92,28 @@ def build_app(stage, version, commit, identity):
     shutil.copy2(markdown / "THIRD_PARTY_NOTICES.md", licenses)
     # Includes the embedded Mermaid and MathJax notices as well as Swift dependencies.
     shutil.copytree(markdown / "ThirdParty/Licenses", licenses / "ThirdParty/Licenses")
-    for package in MCP_DEPENDENCIES:
+    for package in THIRD_PARTY_PACKAGES:
         checkout = ROOT / ".build/checkouts" / package
-        license_file = checkout / "LICENSE"
-        if not license_file.is_file():
-            license_file = checkout / "LICENSE.txt"
+        license_file = next(
+            (checkout / name for name in ("LICENSE", "LICENSE.txt", "LICENSE.md")
+             if (checkout / name).is_file()),
+            None,
+        )
+        if license_file is None:
+            raise FileNotFoundError(f"Missing license file for {package}")
         shutil.copy2(license_file, licenses / f"{package}-LICENSE")
-        if (checkout / "NOTICE.txt").is_file():
-            shutil.copy2(checkout / "NOTICE.txt", licenses / f"{package}-NOTICE")
+        for notice_name, suffix in (("NOTICE.txt", "NOTICE"),
+                                    ("THIRD_PARTY_NOTICES.md", "THIRD_PARTY_NOTICES.md")):
+            notice = checkout / notice_name
+            if notice.is_file():
+                shutil.copy2(notice, licenses / f"{package}-{suffix}")
     info = dict(CFBundleIdentifier=BUNDLE_ID, CFBundleExecutable="NeonInk",
                 CFBundleName="Neon Ink", CFBundleIconFile="Neon.icns", CFBundlePackageType="APPL",
                 CFBundleShortVersionString=version.split("-")[0],
                 CFBundleVersion=read("git", "rev-list", "--count", "HEAD"),
                 NeonInkVersion=version, NeonInkCommit=commit,
                 LSMinimumSystemVersion=appcast.MINIMUM_MACOS, NSHighResolutionCapable=True)
+    info.update(sentry_settings(identity))
     if identity != "-":
         info.update(appcast.settings(platform.machine()))
     shutil.copy2(appcast.TOOLS.parent / "LICENSE", licenses / "Sparkle-LICENSE")
@@ -124,6 +155,8 @@ def main():
         profile = os.getenv("NEONINK_NOTARY_PROFILE")
         if not identity.startswith("Developer ID Application: ") or not profile:
             parser.error("set NEONINK_SIGN_IDENTITY and NEONINK_NOTARY_PROFILE for drafts")
+        if not os.getenv("SENTRY_DSN", "").strip():
+            parser.error("set SENTRY_DSN for drafts so crash reports reach Sentry")
         check_source(commit, tag)
         appcast.check_key()
     suffix = "" if args.draft else "-local"
@@ -133,6 +166,7 @@ def main():
         stage = Path(tmp) / "image"
         dmg = Path(tmp) / f"NeonInk-{args.version}-{platform.machine()}{suffix}.dmg"
         build = build_app(stage, args.version, commit, identity)
+        dsym = write_dsym(output)
         run("hdiutil", "create", "-quiet", "-volname", "Neon Ink", "-fs", "HFS+",
             "-format", "UDZO", "-srcfolder", stage, dmg)
         if args.draft:
@@ -141,6 +175,8 @@ def main():
             run("xcrun", "notarytool", "submit", dmg, "--keychain-profile", profile, "--wait")
             run("xcrun", "stapler", "staple", dmg)
             run("xcrun", "stapler", "validate", dmg)
+            # SENTRY_DSN names the project; sign in with `sentry auth login` or SENTRY_AUTH_TOKEN.
+            run("sentry", "debug-files", "upload", dsym, "--type", "dsym", "--wait")
         run("hdiutil", "verify", "-quiet", dmg)
         checksum = dmg.with_suffix(".dmg.sha256")
         checksum.write_text(f"{hashlib.sha256(dmg.read_bytes()).hexdigest()}  {dmg.name}\n")

@@ -108,12 +108,13 @@ When there are no findings, use an empty comments array. Do not include credenti
 
 export const configure = `const fs = require("node:fs");
 const model = process.env.REVIEW_MODEL;
+const isDeepSeek = model === "deepseek/deepseek-v4.1-flash-1214";
 const effort = process.env.REVIEW_OUTPUT_LIMIT_RETRY === "true" ? "none" : "low";
 fs.mkdirSync(".pi/agent", { recursive: true });
 fs.writeFileSync(".pi/agent/models.json", JSON.stringify({ providers: { review: {
   api: "openai-completions", baseUrl: process.env.OPENROUTER_BASE_URL, apiKey: "$OPENROUTER_API_KEY",
-  models: [{id: model, contextWindow: 128000, maxTokens: 8192,
-    samplingParams: model === "deepseek/deepseek-v4.1-flash-1214" ? { reasoning: { effort } } : undefined,
+  models: [{id: model, contextWindow: 128000, maxTokens: isDeepSeek ? 16384 : 8192,
+    samplingParams: isDeepSeek ? { reasoning: { effort } } : undefined,
     compat: { maxTokensField: "max_tokens", supportsDeveloperRole: false, supportsStore: false } }]
 } } }));`;
 

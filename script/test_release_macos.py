@@ -20,6 +20,7 @@ class ReleaseTests(unittest.TestCase):
         stack.enter_context(patch.dict(os.environ, {
             "NEONINK_SIGN_IDENTITY": "Developer ID Application: Test",
             "NEONINK_NOTARY_PROFILE": "test",
+            "SENTRY_DSN": "https://key@example.invalid/1",
         }))
         stack.enter_context(patch.object(release, "build_app"))
         stack.enter_context(patch.object(release.appcast, "check_key"))
@@ -40,7 +41,7 @@ class ReleaseTests(unittest.TestCase):
 
     def test_local_never_uploads_even_with_signing_settings(self):
         self.build()
-        self.assertEqual([cmd[0] for cmd in self.commands], ["hdiutil", "hdiutil"])
+        self.assertEqual([cmd[0] for cmd in self.commands], ["dsymutil", "hdiutil", "hdiutil"])
 
     def test_draft_targets_commit_after_ticket_validation(self):
         self.build("--draft")
@@ -51,6 +52,22 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn(f"macOS {release.appcast.MINIMUM_MACOS} or later", upload[upload.index("--notes") + 1])
         self.assertEqual(upload[upload.index("--target") + 1], "a" * 40)
         self.assertIn(("xcrun", "stapler", "validate"), [cmd[:3] for cmd in self.commands[:-1]])
+        upload_dsym = ("sentry", "debug-files", "upload")
+        self.assertIn(upload_dsym, [cmd[:3] for cmd in self.commands[:-1]])
+
+    def test_draft_requires_sentry_dsn(self):
+        with patch.dict(os.environ, {"SENTRY_DSN": ""}):
+            with self.assertRaises(SystemExit):
+                self.build("--draft")
+        self.assertEqual(self.commands, [])
+
+    def test_sentry_settings_follow_signing_identity(self):
+        self.assertEqual(release.sentry_settings("-")["NeonInkSentryEnvironment"], "local")
+        production = release.sentry_settings("Developer ID Application: Test")
+        self.assertEqual(production, {"NeonInkSentryDSN": "https://key@example.invalid/1",
+                                      "NeonInkSentryEnvironment": "production"})
+        with patch.dict(os.environ, {"SENTRY_DSN": " "}):
+            self.assertEqual(release.sentry_settings("-"), {})
 
     def test_dirty_checkout_or_existing_tag_stops_before_packaging(self):
         for key in ("status", "ls-remote"):
@@ -63,6 +80,27 @@ class ReleaseTests(unittest.TestCase):
 
 
 class BuildAppPackagingTests(unittest.TestCase):
+    EXPECTED_BUNDLES = (
+        "MarkdownKit_MarkdownKit.bundle",
+        "MathJaxSwift_MathJaxSwift.bundle",
+        "Sentry_SentryObjCInternal.bundle",
+        "swift-crypto_Crypto.bundle",
+        "swift-nio_NIOPosix.bundle",
+    )
+    EXPECTED_LICENSES = {
+        "sentry-cocoa": "LICENSE.md",
+        "swift-sdk": "LICENSE",
+        "swift-nio": "LICENSE.txt",
+        "swift-system": "LICENSE.txt",
+        "swift-atomics": "LICENSE.txt",
+        "swift-collections": "LICENSE.txt",
+        "swift-crypto": "LICENSE.txt",
+        "swift-asn1": "LICENSE.txt",
+        "swift-log": "LICENSE.txt",
+        "Yams": "LICENSE",
+    }
+    EXPECTED_NOTICE_PACKAGES = ("swift-nio", "swift-crypto", "swift-asn1", "swift-log")
+
     def setUp(self):
         stack = ExitStack()
         self.addCleanup(stack.close)
@@ -74,7 +112,7 @@ class BuildAppPackagingTests(unittest.TestCase):
         # Synthetic release build outputs
         self.binary_dir.mkdir(parents=True)
         (self.binary_dir / "NeonInk").write_bytes(b"fake-app-binary")
-        for bundle in release.RESOURCE_BUNDLES:
+        for bundle in self.EXPECTED_BUNDLES:
             bundle_dir = self.binary_dir / bundle
             bundle_dir.mkdir()
             (bundle_dir / "placeholder").write_text("ok")
@@ -93,14 +131,16 @@ class BuildAppPackagingTests(unittest.TestCase):
 
         markdown = self.root / ".build/checkouts/MarkdownKit"
         (markdown / "ThirdParty/Licenses").mkdir(parents=True)
-        (markdown / "LICENSE").write_text("MIT")
-        (markdown / "THIRD_PARTY_NOTICES.md").write_text("notices")
+        (markdown / "LICENSE").write_text("MarkdownKit MIT")
+        (markdown / "THIRD_PARTY_NOTICES.md").write_text("MarkdownKit notices")
 
-        for package in release.MCP_DEPENDENCIES:
+        for package, license_name in self.EXPECTED_LICENSES.items():
             checkout = self.root / ".build/checkouts" / package
             checkout.mkdir()
-            (checkout / ("LICENSE" if package == "swift-sdk" else "LICENSE.txt")).write_text(package)
-        (self.root / ".build/checkouts/swift-nio/NOTICE.txt").write_text("NIO notices")
+            (checkout / license_name).write_text(f"{package} license")
+        (self.root / ".build/checkouts/sentry-cocoa/THIRD_PARTY_NOTICES.md").write_text("Sentry notices")
+        for package in self.EXPECTED_NOTICE_PACKAGES:
+            (self.root / ".build/checkouts" / package / "NOTICE.txt").write_text(f"{package} notices")
 
         sparkle_tools = self.root / ".build/artifacts/sparkle/Sparkle/bin"
         sparkle_tools.mkdir(parents=True)
@@ -110,6 +150,7 @@ class BuildAppPackagingTests(unittest.TestCase):
         os.chdir(self.root)
         stack.enter_context(patch.object(release, "ROOT", self.root))
         stack.enter_context(patch.object(release.appcast, "TOOLS", sparkle_tools))
+        stack.enter_context(patch.dict(os.environ, {"SENTRY_DSN": ""}))
         self.commands = []
         stack.enter_context(patch.object(release, "run", lambda *args: self.commands.append(args)))
         stack.enter_context(patch.object(release, "read", self.fake_read))
@@ -121,31 +162,58 @@ class BuildAppPackagingTests(unittest.TestCase):
             return "42"
         return ""
 
-    def test_build_app_embeds_mcp_in_main_executable(self):
-        number = release.build_app(self.stage, "0.1.0-beta.1", "a" * 40, "Developer ID Application: Test")
+    def test_build_app_embeds_mcp_and_sentry_in_signed_release(self):
+        with patch.dict(os.environ, {"SENTRY_DSN": "https://key@example.invalid/1"}):
+            number = release.build_app(self.stage, "0.1.0-beta.1", "a" * 40, "Developer ID Application: Test")
         self.assertEqual(number, "42")
         app = self.stage / "Neon Ink.app"
         info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
         self.assertEqual(info["LSMinimumSystemVersion"], release.appcast.MINIMUM_MACOS)
+        self.assertEqual(info["LSMinimumSystemVersion"], "27.0")
         self.assertIn("SUFeedURL", info)
+        self.assertEqual(info["NeonInkSentryDSN"], "https://key@example.invalid/1")
+        self.assertEqual(info["NeonInkSentryEnvironment"], "production")
         executables = app / "Contents/MacOS"
         self.assertEqual(list(executables.iterdir()), [executables / "NeonInk"])
         self.assertEqual([cmd[-1] for cmd in self.commands if cmd[:2] == ("swift", "build")], ["NeonInk"])
 
         resources = app / "Contents/Resources"
-        self.assertTrue((resources / "swift-nio_NIOPosix.bundle").is_dir())
-        self.assertTrue((resources / "swift-crypto_Crypto.bundle").is_dir())
-        self.assertEqual((resources / "Licenses/swift-sdk-LICENSE").read_text(), "swift-sdk")
-        self.assertEqual((resources / "Licenses/swift-nio-NOTICE").read_text(), "NIO notices")
+        for bundle in self.EXPECTED_BUNDLES:
+            self.assertTrue((resources / bundle).is_dir(), bundle)
+
+        licenses = resources / "Licenses"
+        self.assertEqual((licenses / "LICENSE").read_text(), "MIT")
+        self.assertEqual((licenses / "MarkdownKit-LICENSE").read_text(), "MarkdownKit MIT")
+        self.assertEqual((licenses / "THIRD_PARTY_NOTICES.md").read_text(), "MarkdownKit notices")
+        self.assertTrue((licenses / "ThirdParty/Licenses").is_dir())
+        self.assertEqual((licenses / "Sparkle-LICENSE").read_text(), "Sparkle MIT")
+        self.assertEqual((licenses / "sentry-cocoa-LICENSE").read_text(), "sentry-cocoa license")
+        self.assertEqual((licenses / "sentry-cocoa-THIRD_PARTY_NOTICES.md").read_text(), "Sentry notices")
+        for package in self.EXPECTED_LICENSES:
+            self.assertEqual((licenses / f"{package}-LICENSE").read_text(), f"{package} license")
+        for package in self.EXPECTED_NOTICE_PACKAGES:
+            self.assertEqual((licenses / f"{package}-NOTICE").read_text(), f"{package} notices")
+
         signs = [cmd for cmd in self.commands if cmd[:2] == ("codesign", "--force")]
         self.assertEqual(signs[-1][-1], app)
         self.assertIn("runtime", signs[-1])
         self.assertIn("--timestamp", signs[-1])
 
-    def test_build_app_adhoc_signs_without_runtime_flags(self):
+    def test_build_app_adhoc_signs_without_runtime_flags_or_sentry_when_dsn_unset(self):
         release.build_app(self.stage, "0.1.0-beta.1", "a" * 40, "-")
         info = plistlib.loads((self.stage / "Neon Ink.app/Contents/Info.plist").read_bytes())
         self.assertEqual(info["LSMinimumSystemVersion"], release.appcast.MINIMUM_MACOS)
         self.assertNotIn("SUFeedURL", info)
+        self.assertNotIn("NeonInkSentryDSN", info)
+        self.assertNotIn("NeonInkSentryEnvironment", info)
         signs = [cmd for cmd in self.commands if cmd[:2] == ("codesign", "--force")]
         self.assertEqual(signs[-1], ("codesign", "--force", "--sign", "-", self.stage / "Neon Ink.app"))
+
+    def test_build_app_adhoc_embeds_local_sentry_environment_when_dsn_set(self):
+        with patch.dict(os.environ, {"SENTRY_DSN": "https://key@example.invalid/1"}):
+            release.build_app(self.stage, "0.1.0-beta.1", "a" * 40, "-")
+        info = plistlib.loads((self.stage / "Neon Ink.app/Contents/Info.plist").read_bytes())
+        self.assertEqual(info["LSMinimumSystemVersion"], release.appcast.MINIMUM_MACOS)
+        self.assertNotIn("SUFeedURL", info)
+        self.assertEqual(info["NeonInkSentryDSN"], "https://key@example.invalid/1")
+        self.assertEqual(info["NeonInkSentryEnvironment"], "local")

@@ -30,6 +30,7 @@ CLI with release access to pandemicsyn/neonink.
 ```sh
 export NEONINK_SIGN_IDENTITY='Developer ID Application: Your Name (TEAMID)'
 export NEONINK_NOTARY_PROFILE='neonink-notary'
+export SENTRY_DSN='https://<key>@o<org>.ingest.us.sentry.io/<project>'
 ./script/release_macos.py 0.1.0-beta.1 --draft
 ```
 
@@ -41,6 +42,25 @@ targeting the current commit. Artifacts remain under
 Before publishing manually, verify the checksum, test a downloaded build on a
 second Mac, confirm the target commit and architecture, and write the release
 notes. Keep the prerelease flag enabled. Increment the beta number for each cut.
+
+## Crash reporting
+
+Neon Ink sends crashes, review-store failures, document render traces and slow-render
+logs to Sentry. Reporting is on by default and people can turn it off under
+**Settings… → Send Crash Reports**. Events carry no document text. Handled errors
+send only their domain and code, `NSError` user info is dropped, file I/O tracing is
+off, and the home directory is redacted from messages, breadcrumbs, logs, stack frames
+and image paths.
+
+Drafts require `SENTRY_DSN` and the [Sentry CLI](https://cli.sentry.dev) signed in
+with `sentry auth login` or `SENTRY_AUTH_TOKEN`. The release script writes the DSN
+into `Info.plist` with the `production` environment and a `neonink@<version>+<build>`
+release. Every build writes `NeonInk.dSYM` beside the DMG, and drafts upload it to
+the project the DSN names after notarization, so crash frames show function names
+and lines. Local builds
+report to the `local` environment only when `SENTRY_DSN` is set, and they never
+require it. For `swift run`, export `SENTRY_DSN` to report to `development` with
+every trace sampled. Production samples 10% of traces.
 
 ## Sparkle updates
 

@@ -289,6 +289,7 @@ public final class AppStore {
                 self.reviewStoreErrorMessage = nil
             } catch {
                 self.reviewInboxStore = nil
+                CrashReporting.record(error, operation: "review_store.open")
                 self.reviewStoreErrorMessage = "Could not open durable review store: \(error.localizedDescription)"
             }
         }
@@ -560,6 +561,7 @@ public final class AppStore {
                         reason: error.localizedDescription
                     )
                 } catch {
+                    CrashReporting.record(error, operation: "review_store.mark_disconnected")
                     reviewStoreErrorMessage = "Could not persist offline state: \(error.localizedDescription)"
                     showBanner(reviewStoreErrorMessage!, kind: .warning)
                 }
@@ -681,6 +683,7 @@ public final class AppStore {
                     reviewStoreErrorMessage = nil
                 }
             } catch {
+                CrashReporting.record(error, operation: "review_store.reconcile")
                 let message = "Could not update review inbox state: \(error.localizedDescription)"
                 reviewStoreErrorMessage = message
                 showBanner(message, kind: .warning)
@@ -710,6 +713,7 @@ public final class AppStore {
                                 sourceText: deferred.sourceText
                             )
                         } catch {
+                            CrashReporting.record(error, operation: "review_store.mark_read")
                             let message = "Could not record read state: \(error.localizedDescription)"
                             reviewStoreErrorMessage = message
                             showBanner(message, kind: .warning)
@@ -1657,6 +1661,7 @@ public final class AppStore {
                 do {
                     try await reviewInboxStore.removeLibrary(id)
                 } catch {
+                    CrashReporting.record(error, operation: "review_store.remove_library")
                     self.reviewStoreErrorMessage = "Could not clear review state for removed library: \(error.localizedDescription)"
                     self.showBanner(self.reviewStoreErrorMessage!, kind: .warning)
                 }
@@ -2232,6 +2237,7 @@ public final class AppStore {
                     await self.refreshReviewInboxFromStore()
                 }
             } catch {
+                CrashReporting.record(error, operation: "review_store.mark_read")
                 self.reviewStoreErrorMessage = "Could not record read state: \(error.localizedDescription)"
                 self.showBanner(self.reviewStoreErrorMessage!, kind: .warning)
             }
@@ -2319,6 +2325,7 @@ public final class AppStore {
         let renderToken = activeRenderToken
         isRenderingDocument = true
         let docID = currentDocumentID
+        let trace = CrashReporting.beginRender(byteCount: Int(loadedDocument?.fileSizeBytes ?? 0))
 
         renderTask = Task { [weak self] in
             let rendered = await Task.detached(priority: .userInitiated) {
@@ -2334,8 +2341,10 @@ public final class AppStore {
                   self.activeLoadToken == loadToken,
                   self.activeRenderToken == renderToken,
                   self.currentDocumentID == docID else {
+                trace?.finish(cancelled: true)
                 return
             }
+            trace?.finish(cancelled: false)
             self.renderedDocument = rendered
             self.isRenderingDocument = false
 

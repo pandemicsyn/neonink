@@ -23,6 +23,7 @@ final class NeonInkAppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDeleg
     var onReopen: ((Bool) -> Bool)?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        CrashReporting.startIfEnabled()
         if Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") != nil {
             updates = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: self, userDriverDelegate: nil)
         }

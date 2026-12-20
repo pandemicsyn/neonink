@@ -11,6 +11,7 @@ struct AppearanceSettingsView: View {
     @State private var importErrorMessage: String?
     @State private var exportErrorMessage: String?
     @State private var themePendingDeletion: ThemeDefinition?
+    @State private var sendsCrashReports = CrashReporting.isEnabled
 
     var body: some View {
         VStack(spacing: 0) {
@@ -34,6 +35,11 @@ struct AppearanceSettingsView: View {
                         .padding(.vertical, 2)
 
                     readingTypographySection
+
+                    Divider()
+                        .padding(.vertical, 2)
+
+                    privacySection
                 }
                 .padding(20)
             }
@@ -116,9 +122,9 @@ struct AppearanceSettingsView: View {
     private var topBar: some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Appearance")
+                Text("Settings")
                     .font(.title2.weight(.semibold))
-                Text("Choose light and dark palettes independently and tune reading typography.")
+                Text("Choose light and dark palettes independently, tune reading typography and manage crash reports.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -138,6 +144,39 @@ struct AppearanceSettingsView: View {
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 14)
+    }
+
+    // MARK: - Privacy
+
+    private var privacySection: some View {
+        HStack(alignment: .center, spacing: 16) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Send Crash Reports")
+                    .font(.headline)
+                Text("Share crashes, errors and render timings with the developer through Sentry. Reports leave out document text and error details, and hide your home folder in file paths.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Spacer(minLength: 12)
+
+            Toggle("Send Crash Reports", isOn: $sendsCrashReports)
+                .toggleStyle(.switch)
+                .labelsHidden()
+                .onChange(of: sendsCrashReports) { _, enabled in
+                    CrashReporting.setEnabled(enabled)
+                }
+        }
+        .padding(14)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.primary.opacity(0.035))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+        )
     }
 
     // MARK: - Appearance Mode
