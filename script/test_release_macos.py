@@ -1,5 +1,5 @@
 """Offline release checks. No signing credentials, uploads or real git changes."""
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 import os
 import plistlib
 from pathlib import Path
@@ -15,14 +15,24 @@ class ReleaseTests(unittest.TestCase):
         stack = ExitStack()
         self.addCleanup(stack.close)
         root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        self.root = root
         stack.callback(os.chdir, Path.cwd())
         stack.enter_context(patch.object(release, "ROOT", root))
+        self.sparkle_tools = root / release.appcast.TOOLS
+        self.sparkle_tools.mkdir(parents=True)
+        for tool in release.SPARKLE_TOOLS:
+            path = self.sparkle_tools / tool
+            path.write_text("#!/bin/sh\n")
+            path.chmod(0o755)
         stack.enter_context(patch.dict(os.environ, {
             "NEONINK_SIGN_IDENTITY": "Developer ID Application: Test",
             "NEONINK_NOTARY_PROFILE": "test",
             "SENTRY_DSN": "https://key@example.invalid/1",
         }))
-        stack.enter_context(patch.object(release, "build_app"))
+        stack.enter_context(patch.object(release.shutil, "which", return_value="/usr/local/bin/sentry"))
+        self.sentry_status = stack.enter_context(patch.object(release.subprocess, "run"))
+        stack.enter_context(patch.object(release, "build_app", return_value="42"))
+        self.verify_installer = stack.enter_context(patch.object(release, "verify_installer"))
         stack.enter_context(patch.object(release.appcast, "check_key"))
         stack.enter_context(patch.object(release.appcast, "create", return_value=root / "appcast.xml"))
         self.commands = []
@@ -32,7 +42,10 @@ class ReleaseTests(unittest.TestCase):
 
     def record(self, *args):
         self.commands.append(args)
-        if args[:2] == ("hdiutil", "create"):
+        if args[0] == "dsymutil":
+            (args[-1] / "Contents").mkdir(parents=True)
+            (args[-1] / "Contents/marker").write_text("new-dsym")
+        elif args[:2] == ("hdiutil", "create"):
             args[-1].write_bytes(b"fixture")
 
     def build(self, *args):
@@ -41,10 +54,22 @@ class ReleaseTests(unittest.TestCase):
 
     def test_local_never_uploads_even_with_signing_settings(self):
         self.build()
-        self.assertEqual([cmd[0] for cmd in self.commands], ["dsymutil", "hdiutil", "hdiutil"])
+        self.sentry_status.assert_not_called()
+        self.verify_installer.assert_called_once()
+        self.assertEqual([cmd[0] for cmd in self.commands], ["dsymutil", "hdiutil"])
+
+    def test_invalid_final_image_stops_before_uploads(self):
+        self.verify_installer.side_effect = SystemExit("invalid image")
+        with self.assertRaisesRegex(SystemExit, "invalid image"):
+            self.build("--draft")
+        self.assertIn(("xcrun", "stapler", "validate"), [cmd[:3] for cmd in self.commands])
+        self.assertFalse(any(cmd[0] == "sentry" or cmd[:2] == ("gh", "release") for cmd in self.commands))
 
     def test_draft_targets_commit_after_ticket_validation(self):
         self.build("--draft")
+        self.assertEqual(self.sentry_status.call_args.args[0], ["sentry", "auth", "status"])
+        self.assertEqual(self.sentry_status.call_args.kwargs["stdout"], release.subprocess.DEVNULL)
+        self.verify_installer.assert_called_once()
         upload = self.commands[-1]
         self.assertEqual(upload[:3], ("gh", "release", "create"))
         self.assertIn("--draft", upload)
@@ -77,6 +102,92 @@ class ReleaseTests(unittest.TestCase):
                     self.build("--draft")
                 del self.responses[key]
                 self.assertFalse(any(cmd[0] == "hdiutil" for cmd in self.commands))
+
+    def test_failed_verification_preserves_previous_release_artifacts(self):
+        arch = release.platform.machine()
+        for draft, suffix in ((False, "-local"), (True, "")):
+            with self.subTest(draft=draft):
+                output = self.root / ".build/releases" / f"v0.1.0-beta.1{suffix}"
+                output.mkdir(parents=True, exist_ok=True)
+                old_dmg = output / f"NeonInk-0.1.0-beta.1-{arch}{suffix}.dmg"
+                old_sha = old_dmg.with_suffix(".dmg.sha256")
+                old_dsym = output / "NeonInk.dSYM"
+                old_dmg.write_bytes(b"previous-dmg")
+                old_sha.write_text("previous-sha\n")
+                (old_dsym / "Contents").mkdir(parents=True, exist_ok=True)
+                (old_dsym / "Contents/marker").write_text("previous-dsym")
+
+                self.verify_installer.side_effect = SystemExit("invalid image")
+                with self.assertRaisesRegex(SystemExit, "invalid image"):
+                    self.build(*(["--draft"] if draft else []))
+
+                self.assertEqual(old_dmg.read_bytes(), b"previous-dmg")
+                self.assertEqual(old_sha.read_text(), "previous-sha\n")
+                self.assertEqual((old_dsym / "Contents/marker").read_text(), "previous-dsym")
+                self.assertEqual(sorted(p.name for p in output.iterdir()),
+                                 sorted([old_dmg.name, old_sha.name, old_dsym.name]))
+
+    def test_failed_last_move_restores_previous_installer_and_symbols(self):
+        staging = self.root / "staging"
+        staging.mkdir()
+        for base, label in ((self.root, "previous"), (staging, "new")):
+            (base / "NeonInk.dSYM").mkdir()
+            (base / "NeonInk.dSYM/marker").write_text(label)
+            (base / "test.dmg").write_text(label)
+            (base / "test.dmg.sha256").write_text(label)
+
+        rename = Path.rename
+
+        def fail_checksum(path, dest):
+            if path == staging / "test.dmg.sha256":
+                raise OSError("move failed")
+            return rename(path, dest)
+
+        with patch.object(Path, "rename", fail_checksum), self.assertRaisesRegex(OSError, "move failed"):
+            release.promote_artifacts(self.root, staging / "NeonInk.dSYM",
+                                      staging / "test.dmg", staging / "test.dmg.sha256")
+        for name in ("NeonInk.dSYM/marker", "test.dmg", "test.dmg.sha256"):
+            self.assertEqual((self.root / name).read_text(), "previous")
+
+    def test_successful_draft_promotes_staged_dsym_before_sentry_upload(self):
+        output = self.root / ".build/releases/v0.1.0-beta.1"
+        old_dsym = output / "NeonInk.dSYM"
+        (old_dsym / "Contents").mkdir(parents=True)
+        (old_dsym / "Contents/marker").write_text("previous-dsym")
+
+        self.build("--draft")
+
+        staged_dmg, staged_dsym, _, _, _, identity = self.verify_installer.call_args.args
+        self.assertEqual(staged_dmg.parent, staged_dsym.parent)
+        self.assertEqual(staged_dsym.parent.parent, output)
+        self.assertEqual(identity, "Developer ID Application: Test")
+        self.assertEqual((old_dsym / "Contents/marker").read_text(), "new-dsym")
+        sentry_cmd = next(cmd for cmd in self.commands if cmd[0] == "sentry")
+        self.assertEqual(sentry_cmd[3], old_dsym)
+        self.assertTrue(sentry_cmd[3].is_dir())
+
+    def test_draft_preflight_checks_sparkle_tools_and_sentry_cli(self):
+        self.sentry_status.side_effect = release.subprocess.CalledProcessError(1, "sentry")
+        with self.assertRaisesRegex(SystemExit, "auth status"):
+            self.build("--draft")
+        self.assertEqual(self.commands, [])
+        release.shutil.rmtree(self.sparkle_tools)
+        with self.assertRaisesRegex(SystemExit, r"generate_keys, sign_update.*swift build"):
+            self.build("--draft")
+        self.assertEqual(self.commands, [])
+
+        with patch.object(release.shutil, "which", return_value=None):
+            # Local builds do not require Sparkle tools or the Sentry CLI.
+            self.build()
+            self.commands.clear()
+            self.sparkle_tools.mkdir(parents=True)
+            for tool in release.SPARKLE_TOOLS:
+                path = self.sparkle_tools / tool
+                path.write_text("#!/bin/sh\n")
+                path.chmod(0o755)
+            with self.assertRaisesRegex(SystemExit, "sentry"):
+                self.build("--draft")
+            self.assertEqual(self.commands, [])
 
 
 class BuildAppPackagingTests(unittest.TestCase):
@@ -127,10 +238,12 @@ class BuildAppPackagingTests(unittest.TestCase):
         (self.root / "LICENSE").write_text("MIT")
         icons = self.root / "Sources/NeonInk/AppIcons"
         icons.mkdir(parents=True)
-        (icons / "Neon.icns").write_bytes(b"icns")
+        for name in ("Neon", "Aurora", "Ember", "Porcelain", "Silver"):
+            (icons / f"{name}.icns").write_bytes(b"icns")
 
         markdown = self.root / ".build/checkouts/MarkdownKit"
         (markdown / "ThirdParty/Licenses").mkdir(parents=True)
+        (markdown / "ThirdParty/Licenses/mermaid-LICENSE").write_text("Mermaid MIT")
         (markdown / "LICENSE").write_text("MarkdownKit MIT")
         (markdown / "THIRD_PARTY_NOTICES.md").write_text("MarkdownKit notices")
 
@@ -161,6 +274,150 @@ class BuildAppPackagingTests(unittest.TestCase):
         if args[:2] == ("git", "rev-list"):
             return "42"
         return ""
+
+    def test_installer_checks_the_mounted_copy_and_always_detaches(self):
+        version, commit = "0.1.0-beta.1", "a" * 40
+        build = release.build_app(self.stage, version, commit, "-")
+        contents = self.stage / "Neon Ink.app/Contents"
+        (contents / "Frameworks/Sparkle.framework/Sparkle").write_bytes(b"sparkle")
+        mermaid = contents / "Resources/MarkdownKit_MarkdownKit.bundle/Contents/Resources"
+        mermaid.mkdir(parents=True)
+        (mermaid / "mermaid-bootstrap.html").write_text("bootstrap")
+        (mermaid / "mermaid.min.js").write_text("script")
+        uuid = f"UUID: {'A' * 36} ({release.platform.machine()})"
+        image, symbols = self.root / "NeonInk.dmg", self.root / "NeonInk.dSYM"
+
+        def check(symbol_uuid=uuid, expected_commit=commit):
+            self.commands.clear()
+            with patch.object(release.tempfile, "TemporaryDirectory",
+                              return_value=nullcontext(str(self.stage))), \
+                    patch.object(release, "read", side_effect=[uuid, symbol_uuid]):
+                try:
+                    release.verify_installer(image, symbols, version, build, expected_commit)
+                finally:
+                    self.assertEqual(self.commands[0], ("hdiutil", "verify", "-quiet", image))
+                    self.assertIn("-readonly", self.commands[1])
+                    self.assertEqual(self.commands[2][-1], contents.parent)
+                    self.assertEqual(self.commands[-1], ("hdiutil", "detach", "-quiet", self.stage))
+
+        check()
+        with self.assertRaisesRegex(SystemExit, "debug symbols"):
+            check(symbol_uuid=uuid.replace("A", "B"))
+        with self.assertRaisesRegex(SystemExit, "NeonInkCommit"):
+            check(expected_commit="b" * 40)
+        (mermaid / "mermaid.min.js").write_bytes(b"")
+        with self.assertRaisesRegex(SystemExit, "mermaid.min.js"):
+            check()
+
+    def _prepare_mounted_stage(self, identity="-"):
+        version, commit = "0.1.0-beta.1", "a" * 40
+        build = release.build_app(self.stage, version, commit, identity)
+        contents = self.stage / "Neon Ink.app/Contents"
+        (contents / "Frameworks/Sparkle.framework/Sparkle").write_bytes(b"sparkle")
+        mermaid = contents / "Resources/MarkdownKit_MarkdownKit.bundle/Contents/Resources"
+        mermaid.mkdir(parents=True)
+        (mermaid / "mermaid-bootstrap.html").write_text("bootstrap")
+        (mermaid / "mermaid.min.js").write_text("script")
+        return version, build, commit, contents
+
+    def _verify_stage(self, version, build, commit, identity="-"):
+        uuid = f"UUID: {'A' * 36} ({release.platform.machine()})"
+        with patch.object(release.tempfile, "TemporaryDirectory",
+                          return_value=nullcontext(str(self.stage))), \
+                patch.object(release, "read", side_effect=[uuid, uuid]):
+            release.verify_installer(self.root / "NeonInk.dmg", self.root / "NeonInk.dSYM",
+                                     version, build, commit, identity)
+
+    def test_installer_validates_local_and_draft_metadata_without_leaking_secrets(self):
+        secret_dsn = "https://secret-token-987@example.invalid/42"
+        draft_id = "Developer ID Application: Test"
+
+        # Draft build validates Sparkle + production Sentry keys and hides DSN on failure.
+        with patch.dict(os.environ, {"SENTRY_DSN": secret_dsn}):
+            version, build, commit, contents = self._prepare_mounted_stage(draft_id)
+            self._verify_stage(version, build, commit, draft_id)
+
+            plist_path = contents / "Info.plist"
+            original = plistlib.loads(plist_path.read_bytes())
+
+            tampered = dict(original, SUFeedURL="https://evil.invalid/appcast.xml")
+            plist_path.write_bytes(plistlib.dumps(tampered))
+            with self.assertRaisesRegex(SystemExit, "SUFeedURL"):
+                self._verify_stage(version, build, commit, draft_id)
+
+            tampered = dict(original, NeonInkSentryDSN="https://other-secret@example.invalid/99")
+            plist_path.write_bytes(plistlib.dumps(tampered))
+            with self.assertRaises(SystemExit) as ctx:
+                self._verify_stage(version, build, commit, draft_id)
+            self.assertIn("NeonInkSentryDSN", str(ctx.exception))
+            self.assertNotIn("secret-token-987", str(ctx.exception))
+            self.assertNotIn("other-secret", str(ctx.exception))
+
+            tampered = dict(original, NeonInkSentryEnvironment="local")
+            plist_path.write_bytes(plistlib.dumps(tampered))
+            with self.assertRaisesRegex(SystemExit, "NeonInkSentryEnvironment"):
+                self._verify_stage(version, build, commit, draft_id)
+
+            # Local build rejects Sparkle keys even when Sentry matches local mode.
+            local_with_sparkle = dict(original, NeonInkSentryEnvironment="local")
+            plist_path.write_bytes(plistlib.dumps(local_with_sparkle))
+            with self.assertRaisesRegex(SystemExit, "SUFeedURL"):
+                self._verify_stage(version, build, commit, "-")
+
+        # Fresh local build with no SENTRY_DSN rejects stray Sentry keys without printing them.
+        for child in list(self.stage.iterdir()):
+            if child.is_symlink() or child.is_file():
+                child.unlink()
+            else:
+                release.shutil.rmtree(child)
+        version, build, commit, contents = self._prepare_mounted_stage("-")
+        plist_path = contents / "Info.plist"
+        local_info = plistlib.loads(plist_path.read_bytes())
+        local_info["NeonInkSentryDSN"] = secret_dsn
+        plist_path.write_bytes(plistlib.dumps(local_info))
+        with self.assertRaises(SystemExit) as ctx:
+            self._verify_stage(version, build, commit, "-")
+        self.assertIn("NeonInkSentryDSN", str(ctx.exception))
+        self.assertNotIn("secret-token-987", str(ctx.exception))
+
+        # Local build with SENTRY_DSN accepts local environment and rejects production.
+        with patch.dict(os.environ, {"SENTRY_DSN": secret_dsn}):
+            local_info["NeonInkSentryEnvironment"] = "local"
+            plist_path.write_bytes(plistlib.dumps(local_info))
+            self._verify_stage(version, build, commit, "-")
+
+            local_info["NeonInkSentryEnvironment"] = "production"
+            plist_path.write_bytes(plistlib.dumps(local_info))
+            with self.assertRaisesRegex(SystemExit, "NeonInkSentryEnvironment"):
+                self._verify_stage(version, build, commit, "-")
+
+    def test_installer_checks_resource_bundles_icons_and_licenses(self):
+        version, build, commit, contents = self._prepare_mounted_stage("-")
+        resources = contents / "Resources"
+        self._verify_stage(version, build, commit, "-")
+
+        cases = (
+            ("Sentry_SentryObjCInternal.bundle", resources / "Sentry_SentryObjCInternal.bundle", True),
+            ("Aurora.icns", resources / "Aurora.icns", False),
+            ("Sparkle-LICENSE", resources / "Licenses/Sparkle-LICENSE", False),
+            ("swift-nio-LICENSE", resources / "Licenses/swift-nio-LICENSE", False),
+            ("swift-nio-NOTICE", resources / "Licenses/swift-nio-NOTICE", False),
+            ("ThirdParty/Licenses", resources / "Licenses/ThirdParty/Licenses", True),
+        )
+        for label, target, is_dir in cases:
+            with self.subTest(missing=label):
+                backup = self.root / "backup-resource"
+                target.rename(backup)
+                try:
+                    with self.assertRaisesRegex(SystemExit, label):
+                        self._verify_stage(version, build, commit, "-")
+                    if is_dir:
+                        target.mkdir()
+                        with self.assertRaisesRegex(SystemExit, label):
+                            self._verify_stage(version, build, commit, "-")
+                        target.rmdir()
+                finally:
+                    backup.rename(target)
 
     def test_build_app_embeds_mcp_and_sentry_in_signed_release(self):
         with patch.dict(os.environ, {"SENTRY_DSN": "https://key@example.invalid/1"}):

@@ -6,8 +6,6 @@ Build on the architecture you want to distribute. Each DMG contains one architec
 ## Local build
 
 ```sh
-swift test
-python3 -B -m unittest discover -s script
 ./script/release_macos.py 0.1.0-beta.1
 cd .build/releases/v0.1.0-beta.1-local
 shasum -a 256 -c *.sha256
@@ -15,17 +13,51 @@ open *.dmg
 ```
 
 The default uses the current working tree and ad hoc signing. Repeating a version
-replaces its local artifacts. Use this for local testing only. Copy Neon Ink to
-Applications and check a Markdown document with math, a small HTML report and an
-oversized report. Check that switching libraries and relaunching work.
+replaces its local artifacts. Use this for local testing only. Drag **Neon Ink**
+to **Applications**, eject the image and open the installed app.
+
+Both builds verify the finished disk image and mount it read-only. The script checks
+the Applications shortcut, app signature, version, commit, update and crash
+reporting settings, resource bundles, icons, licenses and Sparkle framework.
+The installed executable’s architecture and UUID must match the build Mac and
+the debug symbols. If verification fails, the previous DMG, checksum and symbols
+stay together and the script stops before uploading them.
+
+## Check a downloaded beta on a second Mac
+
+1. Use a fresh account on macOS 27 or later. Download the DMG for the Mac’s
+   architecture and the matching `.dmg.sha256` file from the same release.
+   In their download directory, run `shasum -a 256 -c <checksum-file>`, substituting
+   the actual filename. Continue only if it reports `OK`. Open the image, install
+   as above and launch normally. Treat a Gatekeeper warning as a release blocker.
+2. Use a disposable copy of a Markdown project. Record its files and checksums
+   outside the library. Open a note with a Mermaid diagram, a small interactive
+   HTML report and an HTML report larger than 2 MiB. Check that the last one
+   shows a bounded source preview. Switch libraries, quit and reopen.
+3. Follow the [first review](README.md#install-and-try-neon-ink) and
+   [MCP setup](docs/mcp.md#set-up-access) with a test client. Check the server
+   and library start off. Grant access only to the test library. Leave a private
+   note alongside the shared question. Verify the client can read just the shared
+   thread, reply and revise the document while the reader window is closed.
+4. Reopen the reader. Compare, resolve and approve the revision. Make one more
+   change and confirm approval clears. Record the new checksums and account for
+   every change. Follow the [removal instructions](README.md#remove-neon-ink)
+   and verify the client disconnects and the library still matches the final
+   file list and checksums. Record the version, build, architecture and results.
 
 ## Stage a beta for testers
 
-Use a clean, pushed commit with passing tests and a fresh version number. Confirm
-that the signing certificate is in your keychain with
-`security find-identity -v -p codesigning`. Configure a Keychain profile once with
-`xcrun notarytool store-credentials neonink-notary` and authenticate the GitHub
-CLI with release access to pandemicsyn/neonink.
+1. Use a clean, full Git checkout of the pushed commit and a fresh beta number.
+   Run `script/verify` in that checkout. If you verified elsewhere, run
+   `swift build` here first to install the pinned Sparkle tools.
+2. Confirm the Developer ID Application certificate with
+   `security find-identity -v -p codesigning`. Keep the existing Sparkle signing
+   key for `app.neonink.NeonInk` in the login keychain. Configure the Apple
+   notary profile once with `xcrun notarytool store-credentials neonink-notary`.
+3. Authenticate the GitHub CLI with release access to `pandemicsyn/neonink`.
+   Install the [Sentry CLI](https://cli.sentry.dev/commands/auth/) and use
+   `sentry auth login` or `SENTRY_AUTH_TOKEN`. Check `sentry auth status` and
+   confirm the account can upload debug files to the project named by `SENTRY_DSN`.
 
 ```sh
 export NEONINK_SIGN_IDENTITY='Developer ID Application: Your Name (TEAMID)'
@@ -34,9 +66,11 @@ export SENTRY_DSN='https://<key>@o<org>.ingest.us.sentry.io/<project>'
 ./script/release_macos.py 0.1.0-beta.1 --draft
 ```
 
-This signs with hardened runtime, submits the DMG to Apple, staples and validates
-the ticket, then uploads the DMG and SHA-256 checksum to a **draft prerelease**
-targeting the current commit. Artifacts remain under
+The script signs the app with hardened runtime, submits the DMG to Apple, staples
+and validates the ticket, then verifies the mounted app. It signs the update feed
+and uploads matching debug symbols to Sentry. The GitHub **draft prerelease**
+contains the DMG, SHA-256 checksum and signed appcast XML for the current commit.
+Local artifacts remain under
 `.build/releases/v0.1.0-beta.1/`. The script never publishes a release.
 
 Before publishing manually, verify the checksum, test a downloaded build on a
