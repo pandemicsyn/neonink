@@ -34,38 +34,56 @@ public struct LibraryRootIdentity: Codable, Equatable, Hashable, Sendable {
         FilesystemIdentity(systemNumber: systemNumber, fileNumber: fileNumber)
     }
 
+    private enum CaptureOutcome {
+        case captured(LibraryRootIdentity)
+        case missing
+        case unverifiable
+    }
+
     /// Captures the stable directory identity for `url` after canonicalizing path symlinks.
     /// Returns `nil` when the canonical path does not exist, is unreadable, or is not a real directory.
     public static func capture(at url: URL) -> LibraryRootIdentity? {
-        let canonical = LibraryFileSystem.canonicalDirectoryURL(for: url)
-        let fd = Darwin.open(canonical.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-        guard fd >= 0 else {
+        switch captureOutcome(at: url) {
+        case .captured(let identity):
+            return identity
+        case .missing, .unverifiable:
             return nil
+        }
+    }
+
+    private static func captureOutcome(at url: URL) -> CaptureOutcome {
+        let standardized = url.standardizedFileURL
+        let canonical = LibraryFileSystem.canonicalDirectoryURL(for: standardized)
+        let fd = Darwin.open(canonical.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        if fd < 0 {
+            let openErrno = errno
+            // A leaf symlink at the registered path (e.g. a dangling symlink) is present and
+            // changed rather than an unmounted or missing drive.
+            if isLeafSymbolicLink(atPath: standardized.path) {
+                return .unverifiable
+            }
+            if openErrno == ENOENT {
+                return .missing
+            }
+            if openErrno == ENOTDIR {
+                // Distinguish a missing intermediate component (`lstat` fails with ENOENT/ENOTDIR)
+                // from a present non-directory entry (such as a regular file replacing the folder).
+                var st = stat()
+                if Darwin.lstat(canonical.path, &st) != 0 {
+                    let statErrno = errno
+                    if statErrno == ENOENT || statErrno == ENOTDIR {
+                        return .missing
+                    }
+                }
+            }
+            return .unverifiable
         }
         defer { _ = Darwin.close(fd) }
 
-        var st = stat()
-        guard Darwin.fstat(fd, &st) == 0,
-              (st.st_mode & S_IFMT) == S_IFDIR else {
-            return nil
+        guard let identity = PinnedRootIdentityGuard.captureIdentity(ofDirectoryFD: fd) else {
+            return .unverifiable
         }
-
-        let rawVolumeUUID = (try? canonical.resourceValues(forKeys: [.volumeUUIDStringKey]))?.volumeUUIDString
-        var postStat = stat()
-        let verifiedVolumeUUID: String?
-        if Darwin.lstat(canonical.path, &postStat) == 0,
-           postStat.st_dev == st.st_dev,
-           postStat.st_ino == st.st_ino {
-            verifiedVolumeUUID = rawVolumeUUID
-        } else {
-            verifiedVolumeUUID = nil
-        }
-
-        return LibraryRootIdentity(
-            systemNumber: UInt64(bitPattern: Int64(st.st_dev)),
-            fileNumber: UInt64(st.st_ino),
-            volumeUUID: verifiedVolumeUUID
-        )
+        return .captured(identity)
     }
 
     /// Returns `true` when both identities refer to the same real directory on disk.
@@ -111,8 +129,13 @@ public struct LibraryRootIdentity: Codable, Equatable, Hashable, Sendable {
         for library: LibraryRecord,
         candidateURL: URL
     ) -> (match: LibraryReconnectIdentityMatch, candidateIdentity: LibraryRootIdentity?) {
-        let canonicalCandidate = LibraryFileSystem.canonicalDirectoryURL(for: candidateURL)
-        guard let candidateIdentity = capture(at: canonicalCandidate) else {
+        let candidateIdentity: LibraryRootIdentity
+        switch captureOutcome(at: candidateURL) {
+        case .captured(let identity):
+            candidateIdentity = identity
+        case .missing:
+            return (.missing, nil)
+        case .unverifiable:
             return (.unverifiable, nil)
         }
 
@@ -162,8 +185,14 @@ public struct LibraryRootIdentity: Codable, Equatable, Hashable, Sendable {
     }
 
     private static func isLeafSymbolicLink(atPath path: String) -> Bool {
+        let trimmedPath: String
+        if path.count > 1 && path.hasSuffix("/") {
+            trimmedPath = String(path.dropLast())
+        } else {
+            trimmedPath = path
+        }
         var st = stat()
-        guard Darwin.lstat(path, &st) == 0 else {
+        guard Darwin.lstat(trimmedPath, &st) == 0 else {
             return false
         }
         return (st.st_mode & S_IFMT) == S_IFLNK
@@ -174,5 +203,6 @@ public struct LibraryRootIdentity: Codable, Equatable, Hashable, Sendable {
 public enum LibraryReconnectIdentityMatch: Equatable, Sendable {
     case matched(LibraryRootIdentity)
     case mismatched(expected: LibraryRootIdentity, actual: LibraryRootIdentity)
+    case missing
     case unverifiable
 }

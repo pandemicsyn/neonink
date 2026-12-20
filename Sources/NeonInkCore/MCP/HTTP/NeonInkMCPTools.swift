@@ -416,7 +416,7 @@ enum NeonInkMCPTools {
                     "max_messages_per_thread"
                 ]
             )
-            let defaultLimit = min(MCPFeedbackLimits.default.defaultThreadsLimit, limits.maxCommentsLimit)
+            let defaultLimit = limits.defaultCommentsPageLimit
             let request = MCPGetCommentsRequest(
                 libraryID: try MCPArgumentValidator.requiredUUID("library_id", in: arguments),
                 path: try MCPArgumentValidator.requiredDocumentPath(

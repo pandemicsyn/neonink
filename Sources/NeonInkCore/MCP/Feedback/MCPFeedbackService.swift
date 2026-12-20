@@ -10,6 +10,8 @@ struct MCPFeedbackHooks: Sendable {
     var beforeStoreReply: (@Sendable () throws -> Void)?
     var beforeCommitReauthorize: (@Sendable () throws -> Void)?
     var beforeReturnReply: (@Sendable () throws -> Void)?
+    var onInLockFullRehash: (@Sendable () -> Void)?
+    var forceUnavailableWriteGenerationCount: Bool
 
     init(
         fileAccess: MCPFileAccess.TestHooks = MCPFileAccess.TestHooks(),
@@ -17,7 +19,9 @@ struct MCPFeedbackHooks: Sendable {
         beforeReturnGetComments: (@Sendable () throws -> Void)? = nil,
         beforeStoreReply: (@Sendable () throws -> Void)? = nil,
         beforeCommitReauthorize: (@Sendable () throws -> Void)? = nil,
-        beforeReturnReply: (@Sendable () throws -> Void)? = nil
+        beforeReturnReply: (@Sendable () throws -> Void)? = nil,
+        onInLockFullRehash: (@Sendable () -> Void)? = nil,
+        forceUnavailableWriteGenerationCount: Bool = false
     ) {
         self.fileAccess = fileAccess
         self.beforeStoreRead = beforeStoreRead
@@ -25,6 +29,8 @@ struct MCPFeedbackHooks: Sendable {
         self.beforeStoreReply = beforeStoreReply
         self.beforeCommitReauthorize = beforeCommitReauthorize
         self.beforeReturnReply = beforeReturnReply
+        self.onInLockFullRehash = onInLockFullRehash
+        self.forceUnavailableWriteGenerationCount = forceUnavailableWriteGenerationCount
     }
 
     static let none = MCPFeedbackHooks()
@@ -58,19 +64,22 @@ public struct MCPFeedbackService: Sendable {
     public let limits: MCPFeedbackLimits
 
     private let lifetimeCheck: (@Sendable () throws -> Void)?
+    private let onReplyCommitted: (@Sendable (DocumentID) -> Void)?
     private let hooks: MCPFeedbackHooks
 
     public init(
         accessStore: MCPAccessStore,
         commentStore: SharedCommentStore,
         limits: MCPFeedbackLimits = .default,
-        lifetimeCheck: (@Sendable () throws -> Void)? = nil
+        lifetimeCheck: (@Sendable () throws -> Void)? = nil,
+        onReplyCommitted: (@Sendable (DocumentID) -> Void)? = nil
     ) {
         self.init(
             accessStore: accessStore,
             commentStore: commentStore,
             limits: limits,
             lifetimeCheck: lifetimeCheck,
+            onReplyCommitted: onReplyCommitted,
             hooks: .none
         )
     }
@@ -80,12 +89,14 @@ public struct MCPFeedbackService: Sendable {
         commentStore: SharedCommentStore,
         limits: MCPFeedbackLimits = .default,
         lifetimeCheck: (@Sendable () throws -> Void)? = nil,
+        onReplyCommitted: (@Sendable (DocumentID) -> Void)? = nil,
         hooks: MCPFeedbackHooks = .none
     ) {
         self.accessStore = accessStore
         self.commentStore = commentStore
         self.limits = limits
         self.lifetimeCheck = lifetimeCheck
+        self.onReplyCommitted = onReplyCommitted
         self.hooks = hooks
     }
 
@@ -147,20 +158,25 @@ public struct MCPFeedbackService: Sendable {
             canonicalPath: verifiedDocument.canonicalPath
         )
 
-        // 6. Defensively enforce exact DocumentID scope, apply resolution filter, sort, and page.
+        // 6. Defensively enforce exact DocumentID scope, apply resolution filter, precompute
+        //    sort keys once without allocating intermediate arrays, sort, and page.
         let scopedThreads = rawThreads
-            .filter { thread in
-                guard thread.documentID == documentID else { return false }
-                return request.includeResolved || !thread.isResolved
+            .compactMap { thread -> (thread: SharedCommentThread, earliestDate: Date, lowercasedID: String)? in
+                guard thread.documentID == documentID else { return nil }
+                guard request.includeResolved || !thread.isResolved else { return nil }
+                return (
+                    thread: thread,
+                    earliestDate: Self.earliestMessageDate(in: thread),
+                    lowercasedID: encodeCanonicalUUID(thread.id)
+                )
             }
             .sorted { lhs, rhs in
-                let lhsDate = lhs.messages.map(\.createdAt).min() ?? lhs.createdAt
-                let rhsDate = rhs.messages.map(\.createdAt).min() ?? rhs.createdAt
-                if lhsDate != rhsDate {
-                    return lhsDate < rhsDate
+                if lhs.earliestDate != rhs.earliestDate {
+                    return lhs.earliestDate < rhs.earliestDate
                 }
-                return lhs.id.uuidString.lowercased() < rhs.id.uuidString.lowercased()
+                return lhs.lowercasedID < rhs.lowercasedID
             }
+            .map(\.thread)
 
         let totalCount = scopedThreads.count
         let pageSlice: ArraySlice<SharedCommentThread>
@@ -256,11 +272,16 @@ public struct MCPFeedbackService: Sendable {
             initialDocument: initialDocument
         )
 
-        // 4. Post-commit authorization check before returning updated thread contents.
+        // 4. Post-commit read-scope check before returning prior thread contents.
+        //    The write itself was strictly authorized under `.readWrite` inside the store lock
+        //    and `onReplyCommitted` has already fired. Requiring read scope here prevents
+        //    disclosing prior reviewer feedback after revocation, exclusion, or root swap while
+        //    avoiding a duplicate-inducing false `write_access_required` error if the grant was
+        //    merely downgraded to `.readOnly` after commit.
         try hooks.beforeReturnReply?()
         try verifyActiveGrantAndScope(
             libraryID: request.libraryID,
-            write: true,
+            write: false,
             expectedLibrary: initialDocument.library,
             expectedRootIdentity: initialDocument.rootIdentity,
             canonicalPath: initialDocument.canonicalPath
@@ -295,45 +316,15 @@ public struct MCPFeedbackService: Sendable {
     }
 
     private func validateRequestPathSyntaxAndFormat(_ path: String) throws {
-        if path.utf8.count > limits.maxPathBytes {
-            throw MCPFeedbackError.payloadTooLarge(
-                reason: "Argument 'path' exceeds maximum size of \(limits.maxPathBytes) UTF-8 bytes."
+        do {
+            _ = try MCPArgumentValidator.validateDocumentPath(
+                path,
+                key: "path",
+                allowedFormats: .markdownOrHTML,
+                maxBytes: limits.maxPathBytes
             )
-        }
-        guard !path.isEmpty else {
-            throw MCPFeedbackError.invalidPath(reason: "Path must not be empty.")
-        }
-        if path.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) {
-            throw MCPFeedbackError.invalidPath(reason: "Path must not contain control characters.")
-        }
-        if path.hasPrefix("/") || path.hasPrefix("~") || path.contains("\\") {
-            throw MCPFeedbackError.invalidPath(
-                reason: "Path must be a relative forward-slash path within the library."
-            )
-        }
-        if path.hasSuffix("/") {
-            throw MCPFeedbackError.invalidPath(reason: "Path must refer to a file, not a directory.")
-        }
-
-        let components = path.split(separator: "/", omittingEmptySubsequences: false)
-        guard !components.isEmpty else {
-            throw MCPFeedbackError.invalidPath(reason: "Path must not be empty.")
-        }
-        for component in components {
-            if component.isEmpty {
-                throw MCPFeedbackError.invalidPath(reason: "Path contains an empty path segment.")
-            }
-            if component == "." || component == ".." {
-                throw MCPFeedbackError.invalidPath(
-                    reason: "Relative traversal segments ('.' or '..') are not allowed."
-                )
-            }
-        }
-
-        let fileName = String(components[components.count - 1])
-        let ext = (fileName as NSString).pathExtension
-        guard DocumentFormat.from(fileExtension: ext) != nil else {
-            throw MCPFeedbackError.unsupportedFormat(path: path)
+        } catch let error as MCPArgumentValidationError {
+            throw Self.mapValidationError(error, path: path)
         }
     }
 
@@ -372,20 +363,65 @@ public struct MCPFeedbackService: Sendable {
     }
 
     private func validateReplyBody(_ body: String) throws {
-        if body.utf8.contains(0) {
-            throw MCPFeedbackError.invalidArguments(reason: "Argument 'body' must not contain NUL bytes.")
-        }
-        if body.utf8.count > limits.maxReplyBodyBytes {
-            throw MCPFeedbackError.payloadTooLarge(
-                reason: "Argument 'body' exceeds maximum size of \(limits.maxReplyBodyBytes) UTF-8 bytes."
+        do {
+            _ = try MCPArgumentValidator.validateNonEmptyString(
+                body,
+                key: "body",
+                maxBytes: limits.maxReplyBodyBytes
             )
+        } catch let error as MCPArgumentValidationError {
+            throw Self.mapValidationError(error, path: nil)
         }
-        guard !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw MCPFeedbackError.invalidArguments(reason: "Argument 'body' must not be empty.")
+    }
+
+    private static func mapValidationError(
+        _ error: MCPArgumentValidationError,
+        path: String?
+    ) -> MCPFeedbackError {
+        switch error.code {
+        case .payloadTooLarge:
+            return .payloadTooLarge(reason: error.message)
+        case .invalidPath:
+            return .invalidPath(reason: error.message)
+        case .unsupportedFormat:
+            return .unsupportedFormat(path: path ?? "")
+        default:
+            return .invalidArguments(reason: error.message)
         }
     }
 
     // MARK: - Authorization & Guarded Disk Verification
+
+    /// Data-only file fingerprint requiring a non-zero kernel `ATTR_CMN_GEN_COUNT`.
+    /// When absent (unsupported filesystem or `mmap`'d file), callers fall back to full SHA-256.
+    private struct DocumentFastFingerprint: Equatable, Sendable {
+        let deviceID: Int64
+        let inode: UInt64
+        let inodeGeneration: UInt32
+        let fileSize: Int64
+        let writeGenerationCount: UInt32
+    }
+
+    private struct DocumentReadStabilitySnapshot: Equatable, Sendable {
+        let deviceID: Int64
+        let inode: UInt64
+        let inodeGeneration: UInt32
+        let fileSize: Int64
+        let mtimeSeconds: Int64
+        let mtimeNanoseconds: Int64
+        let writeGenerationCount: UInt32?
+
+        var fastFingerprint: DocumentFastFingerprint? {
+            guard let writeGenerationCount else { return nil }
+            return DocumentFastFingerprint(
+                deviceID: deviceID,
+                inode: inode,
+                inodeGeneration: inodeGeneration,
+                fileSize: fileSize,
+                writeGenerationCount: writeGenerationCount
+            )
+        }
+    }
 
     private struct VerifiedLiveDocument: Sendable {
         let library: LibraryRecord
@@ -393,6 +429,7 @@ public struct MCPFeedbackService: Sendable {
         let canonicalPath: String
         let format: DocumentFormat
         let revision: String
+        let fastFingerprint: DocumentFastFingerprint?
     }
 
     private func authorize(libraryID: UUID, write: Bool) throws -> LibraryRecord {
@@ -410,35 +447,48 @@ public struct MCPFeedbackService: Sendable {
         requestedPath: String,
         requireWrite: Bool
     ) throws -> VerifiedLiveDocument {
-        let pinnedRoot: MCPFileAccess.PinnedRoot
-        do {
-            pinnedRoot = try MCPFileAccess.openPinnedRoot(for: library, hooks: hooks.fileAccess)
-        } catch let readError as MCPReadError {
-            try checkActive()
-            _ = try authorize(libraryID: library.id, write: requireWrite)
-            throw Self.mapReadError(readError)
-        } catch {
-            try checkActive()
-            _ = try authorize(libraryID: library.id, write: requireWrite)
-            throw MCPFeedbackError.accessDenied
-        }
+        let pinnedRoot = try openAuthorizedPinnedRoot(for: library, requireWrite: requireWrite)
         defer { pinnedRoot.close() }
 
         guard let rootIdentity = Self.directoryIdentity(of: pinnedRoot.fd) else {
             throw MCPFeedbackError.accessDenied
         }
 
-        let liveRevision: String
-        let canonicalPath: String
+        let inspected: (revision: String, canonicalPath: String, format: DocumentFormat, fastFingerprint: DocumentFastFingerprint?)
         do {
-            let hashed = try MCPFileAccess.hashFileWithCanonicalPathUnderPinnedRoot(
+            let fileFD = try openRegularFileUnderPinnedRoot(
                 pinnedRoot: pinnedRoot,
                 library: library,
-                path: requestedPath,
-                hooks: hooks.fileAccess
+                requestedPath: requestedPath
             )
-            liveRevision = hashed.revision
-            canonicalPath = hashed.canonicalPath
+            defer { _ = Darwin.close(fileFD) }
+
+            hooks.fileAccess.afterOpenFile?(requestedPath)
+
+            _ = try verifyOpenedFileWithinRoot(
+                fd: fileFD,
+                requestedPath: requestedPath,
+                pinnedRoot: pinnedRoot,
+                exclusions: library.exclusions
+            )
+
+            let hashed = try hashOpenFileWithStability(fd: fileFD, path: requestedPath)
+            let canonicalPath = try verifyOpenedFileWithinRoot(
+                fd: fileFD,
+                requestedPath: requestedPath,
+                pinnedRoot: pinnedRoot,
+                exclusions: library.exclusions
+            )
+            let ext = (canonicalPath as NSString).pathExtension
+            guard let format = DocumentFormat.from(fileExtension: ext) else {
+                throw MCPReadError.unsupportedFileType(path: requestedPath)
+            }
+            inspected = (
+                revision: hashed.revision,
+                canonicalPath: canonicalPath,
+                format: format,
+                fastFingerprint: hashed.fastFingerprint
+            )
         } catch let readError as MCPReadError {
             try checkActive()
             _ = try authorize(libraryID: library.id, write: requireWrite)
@@ -451,18 +501,31 @@ public struct MCPFeedbackService: Sendable {
 
         try checkActive()
 
-        let ext = (canonicalPath as NSString).pathExtension
-        guard let format = DocumentFormat.from(fileExtension: ext) else {
-            throw MCPFeedbackError.unsupportedFormat(path: canonicalPath)
-        }
-
         return VerifiedLiveDocument(
             library: library,
             rootIdentity: rootIdentity,
-            canonicalPath: canonicalPath,
-            format: format,
-            revision: liveRevision
+            canonicalPath: inspected.canonicalPath,
+            format: inspected.format,
+            revision: inspected.revision,
+            fastFingerprint: inspected.fastFingerprint
         )
+    }
+
+    private func openAuthorizedPinnedRoot(
+        for library: LibraryRecord,
+        requireWrite: Bool
+    ) throws -> MCPFileAccess.PinnedRoot {
+        do {
+            return try MCPFileAccess.openPinnedRoot(for: library, hooks: hooks.fileAccess)
+        } catch let readError as MCPReadError {
+            try checkActive()
+            _ = try authorize(libraryID: library.id, write: requireWrite)
+            throw Self.mapReadError(readError)
+        } catch {
+            try checkActive()
+            _ = try authorize(libraryID: library.id, write: requireWrite)
+            throw MCPFeedbackError.accessDenied
+        }
     }
 
     private func verifyActiveGrantAndScope(
@@ -520,16 +583,57 @@ public struct MCPFeedbackService: Sendable {
             throw MCPFeedbackError.accessDenied
         }
 
-        let commitDocument = try verifyLiveDocument(
-            in: commitLibrary,
-            requestedPath: initialDocument.canonicalPath,
-            requireWrite: true
-        )
+        let pinnedRoot = try openAuthorizedPinnedRoot(for: commitLibrary, requireWrite: true)
+        defer { pinnedRoot.close() }
 
-        guard commitDocument.rootIdentity == initialDocument.rootIdentity else {
+        guard let liveRootIdentity = Self.directoryIdentity(of: pinnedRoot.fd),
+              liveRootIdentity == initialDocument.rootIdentity else {
             throw MCPFeedbackError.accessDenied
         }
-        guard commitDocument.canonicalPath == initialDocument.canonicalPath else {
+
+        let fileFD: Int32
+        let canonicalPathBeforeCheck: String
+        let liveStability: DocumentReadStabilitySnapshot
+        do {
+            fileFD = try openRegularFileUnderPinnedRoot(
+                pinnedRoot: pinnedRoot,
+                library: commitLibrary,
+                requestedPath: initialDocument.canonicalPath
+            )
+        } catch let readError as MCPReadError {
+            try checkActive()
+            _ = try authorize(libraryID: commitLibrary.id, write: true)
+            throw Self.mapReadError(readError)
+        } catch {
+            try checkActive()
+            _ = try authorize(libraryID: commitLibrary.id, write: true)
+            throw MCPFeedbackError.documentUnreadable
+        }
+        defer { _ = Darwin.close(fileFD) }
+
+        do {
+            hooks.fileAccess.afterOpenFile?(initialDocument.canonicalPath)
+            canonicalPathBeforeCheck = try verifyOpenedFileWithinRoot(
+                fd: fileFD,
+                requestedPath: initialDocument.canonicalPath,
+                pinnedRoot: pinnedRoot,
+                exclusions: commitLibrary.exclusions
+            )
+            liveStability = try readStabilitySnapshot(
+                forFD: fileFD,
+                path: initialDocument.canonicalPath
+            )
+        } catch let readError as MCPReadError {
+            try checkActive()
+            _ = try authorize(libraryID: commitLibrary.id, write: true)
+            throw Self.mapReadError(readError)
+        } catch {
+            try checkActive()
+            _ = try authorize(libraryID: commitLibrary.id, write: true)
+            throw MCPFeedbackError.documentUnreadable
+        }
+
+        guard canonicalPathBeforeCheck == initialDocument.canonicalPath else {
             try verifyActiveGrantAndScope(
                 libraryID: initialDocument.library.id,
                 write: true,
@@ -539,7 +643,56 @@ public struct MCPFeedbackService: Sendable {
             )
             throw MCPFeedbackError.documentNotFound(path: initialDocument.canonicalPath)
         }
-        if commitDocument.revision != expectedRevision {
+
+        // Fast path: when both pre-lock and in-lock inspections observe a non-zero kernel
+        // `ATTR_CMN_GEN_COUNT` and identical `(dev, ino, gen, size, writeGenCount)` on the
+        // verified descriptor, file bytes have not changed and we avoid re-reading/hashing
+        // megabytes inside `SharedCommentStore`'s exclusive lock.
+        if let expectedFP = initialDocument.fastFingerprint,
+           let liveFP = liveStability.fastFingerprint,
+           liveFP == expectedFP {
+            try checkActive()
+            return
+        }
+
+        // Slow path: fingerprint changed or kernel write generation count is unavailable
+        // (e.g., `mmap`'d file or unsupported volume). Re-hash the already-opened descriptor
+        // in place and confirm authorization before disclosing any conflict revision.
+        hooks.onInLockFullRehash?()
+        let liveRevision: String
+        let canonicalPathAfterRead: String
+        do {
+            liveRevision = try hashOpenFileWithStability(
+                fd: fileFD,
+                path: initialDocument.canonicalPath
+            ).revision
+            canonicalPathAfterRead = try verifyOpenedFileWithinRoot(
+                fd: fileFD,
+                requestedPath: initialDocument.canonicalPath,
+                pinnedRoot: pinnedRoot,
+                exclusions: commitLibrary.exclusions
+            )
+        } catch let readError as MCPReadError {
+            try checkActive()
+            _ = try authorize(libraryID: commitLibrary.id, write: true)
+            throw Self.mapReadError(readError)
+        } catch {
+            try checkActive()
+            _ = try authorize(libraryID: commitLibrary.id, write: true)
+            throw MCPFeedbackError.documentUnreadable
+        }
+
+        guard canonicalPathAfterRead == initialDocument.canonicalPath else {
+            try verifyActiveGrantAndScope(
+                libraryID: initialDocument.library.id,
+                write: true,
+                expectedLibrary: commitLibrary,
+                expectedRootIdentity: initialDocument.rootIdentity,
+                canonicalPath: initialDocument.canonicalPath
+            )
+            throw MCPFeedbackError.documentNotFound(path: initialDocument.canonicalPath)
+        }
+        if liveRevision != expectedRevision {
             try verifyActiveGrantAndScope(
                 libraryID: initialDocument.library.id,
                 write: true,
@@ -549,11 +702,223 @@ public struct MCPFeedbackService: Sendable {
             )
             throw MCPFeedbackError.staleRevision(
                 expectedRevision: expectedRevision,
-                currentRevision: commitDocument.revision
+                currentRevision: liveRevision
             )
         }
 
         try checkActive()
+    }
+
+    private func openRegularFileUnderPinnedRoot(
+        pinnedRoot: MCPFileAccess.PinnedRoot,
+        library: LibraryRecord,
+        requestedPath: String
+    ) throws -> Int32 {
+        let (components, _) = try MCPFileAccess.validateDocumentPath(
+            requestedPath,
+            exclusions: library.exclusions
+        )
+        if MCPFileAccess.isPathExcluded(
+            relativePath: requestedPath,
+            exclusions: library.exclusions,
+            isCaseSensitiveVolume: pinnedRoot.isCaseSensitiveVolume,
+            isDirectory: false
+        ) {
+            throw MCPReadError.excludedPath(path: requestedPath)
+        }
+
+        var currentDirFD = pinnedRoot.fd
+        var ownsCurrentDirFD = false
+
+        for dirComponent in components.dropLast() {
+            let nextDirFD = Darwin.openat(
+                currentDirFD,
+                dirComponent,
+                O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
+            )
+            let openErr = nextDirFD < 0 ? errno : 0
+            if nextDirFD < 0 {
+                var lst = stat()
+                let isSymlink = Darwin.fstatat(currentDirFD, dirComponent, &lst, AT_SYMLINK_NOFOLLOW) == 0
+                    && (lst.st_mode & S_IFMT) == S_IFLNK
+                if ownsCurrentDirFD {
+                    _ = Darwin.close(currentDirFD)
+                }
+                if isSymlink || openErr == ELOOP {
+                    throw MCPReadError.symlinkNotAllowed(path: requestedPath)
+                }
+                if openErr == ENOENT || openErr == ENOTDIR {
+                    throw MCPReadError.documentNotFound(path: requestedPath)
+                }
+                throw MCPReadError.unreadableDocument(path: requestedPath)
+            }
+            if let dirRealPath = MCPFileAccess.resolveRealPath(forFD: nextDirFD, hooks: hooks.fileAccess),
+               MCPFileAccess.isPackageDirectory(atRealPath: dirRealPath) {
+                _ = Darwin.close(nextDirFD)
+                if ownsCurrentDirFD {
+                    _ = Darwin.close(currentDirFD)
+                }
+                throw MCPReadError.excludedPath(path: requestedPath)
+            }
+            if ownsCurrentDirFD {
+                _ = Darwin.close(currentDirFD)
+            }
+            currentDirFD = nextDirFD
+            ownsCurrentDirFD = true
+        }
+
+        let fileName = components[components.count - 1]
+        let fileFD = Darwin.openat(
+            currentDirFD,
+            fileName,
+            O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC
+        )
+        let openErr = fileFD < 0 ? errno : 0
+        if fileFD < 0 {
+            var lst = stat()
+            let statOK = Darwin.fstatat(currentDirFD, fileName, &lst, AT_SYMLINK_NOFOLLOW) == 0
+            if ownsCurrentDirFD {
+                _ = Darwin.close(currentDirFD)
+            }
+            if openErr == ELOOP || (statOK && (lst.st_mode & S_IFMT) == S_IFLNK) {
+                throw MCPReadError.symlinkNotAllowed(path: requestedPath)
+            }
+            if openErr == ENOENT {
+                throw MCPReadError.documentNotFound(path: requestedPath)
+            }
+            if openErr == EISDIR || openErr == ENXIO || (statOK && (lst.st_mode & S_IFMT) != S_IFREG) {
+                throw MCPReadError.notRegularFile(path: requestedPath)
+            }
+            throw MCPReadError.unreadableDocument(path: requestedPath)
+        }
+        if ownsCurrentDirFD {
+            _ = Darwin.close(currentDirFD)
+        }
+
+        var st = stat()
+        if Darwin.fstat(fileFD, &st) != 0 {
+            let err = errno
+            _ = Darwin.close(fileFD)
+            if err == ENOENT {
+                throw MCPReadError.documentNotFound(path: requestedPath)
+            }
+            throw MCPReadError.unreadableDocument(path: requestedPath)
+        }
+
+        guard (st.st_mode & S_IFMT) == S_IFREG else {
+            _ = Darwin.close(fileFD)
+            throw MCPReadError.notRegularFile(path: requestedPath)
+        }
+
+        return fileFD
+    }
+
+    private func verifyOpenedFileWithinRoot(
+        fd: Int32,
+        requestedPath: String,
+        pinnedRoot: MCPFileAccess.PinnedRoot,
+        exclusions: [String]
+    ) throws -> String {
+        try MCPFileAccess.verifyPinnedRootUnchanged(pinnedRoot, hooks: hooks.fileAccess)
+
+        guard let realFilePath = MCPFileAccess.resolveRealPath(forFD: fd, hooks: hooks.fileAccess) else {
+            throw MCPReadError.unreadableDocument(path: requestedPath)
+        }
+
+        guard let realRelPath = MCPFileAccess.relativePath(
+            fromRootRealPath: pinnedRoot.realPath,
+            toFileRealPath: realFilePath,
+            isCaseSensitive: pinnedRoot.isCaseSensitiveVolume
+        ) else {
+            throw MCPReadError.unreadableDocument(path: requestedPath)
+        }
+
+        if MCPFileAccess.isPathExcluded(
+            relativePath: realRelPath,
+            exclusions: exclusions,
+            isCaseSensitiveVolume: pinnedRoot.isCaseSensitiveVolume,
+            isDirectory: false
+        ) || MCPFileAccess.hasPackageAncestorOnDisk(
+            realRelativePath: realRelPath,
+            pinnedRootRealPath: pinnedRoot.realPath,
+            includeLeaf: false
+        ) {
+            throw MCPReadError.excludedPath(path: requestedPath)
+        }
+
+        let realExt = (realRelPath as NSString).pathExtension
+        guard DocumentFormat.from(fileExtension: realExt) != nil else {
+            throw MCPReadError.unsupportedFileType(path: requestedPath)
+        }
+
+        guard Self.pathsMatch(
+            realRelPath,
+            requestedPath,
+            isCaseSensitive: pinnedRoot.isCaseSensitiveVolume
+        ) else {
+            throw MCPReadError.unreadableDocument(path: requestedPath)
+        }
+
+        return realRelPath
+    }
+
+    private func hashOpenFileWithStability(
+        fd: Int32,
+        path: String
+    ) throws -> (revision: String, fastFingerprint: DocumentFastFingerprint?) {
+        let maxAttempts = 2
+        var attempt = 0
+        while true {
+            attempt += 1
+            let before = try readStabilitySnapshot(forFD: fd, path: path)
+            let digest: String
+            do {
+                digest = try DocumentRevisionHasher.sha256Hex(fileDescriptor: fd)
+            } catch {
+                throw MCPReadError.unreadableDocument(path: path)
+            }
+            let after = try readStabilitySnapshot(forFD: fd, path: path)
+            if before == after {
+                return (revision: digest, fastFingerprint: after.fastFingerprint)
+            }
+            guard attempt < maxAttempts, Darwin.lseek(fd, 0, SEEK_SET) == 0 else {
+                throw MCPReadError.unreadableDocument(path: path)
+            }
+        }
+    }
+
+    private func readStabilitySnapshot(
+        forFD fd: Int32,
+        path: String
+    ) throws -> DocumentReadStabilitySnapshot {
+        var st = stat()
+        guard Darwin.fstat(fd, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG else {
+            throw MCPReadError.unreadableDocument(path: path)
+        }
+
+        let writeGenCount: UInt32? = hooks.forceUnavailableWriteGenerationCount
+            ? nil
+            : MCPFileAccess.dataWriteGenerationCount(forFD: fd)
+
+        return DocumentReadStabilitySnapshot(
+            deviceID: Int64(st.st_dev),
+            inode: UInt64(st.st_ino),
+            inodeGeneration: UInt32(st.st_gen),
+            fileSize: Int64(st.st_size),
+            mtimeSeconds: Int64(st.st_mtimespec.tv_sec),
+            mtimeNanoseconds: Int64(st.st_mtimespec.tv_nsec),
+            writeGenerationCount: writeGenCount
+        )
+    }
+
+    private static func pathsMatch(_ lhs: String, _ rhs: String, isCaseSensitive: Bool) -> Bool {
+        let normL = lhs.precomposedStringWithCanonicalMapping
+        let normR = rhs.precomposedStringWithCanonicalMapping
+        if isCaseSensitive {
+            return normL == normR
+        }
+        return normL.caseInsensitiveCompare(normR) == .orderedSame
     }
 
     // MARK: - Store Bridging (Non-Leaky Errors)
@@ -603,6 +968,9 @@ public struct MCPFeedbackService: Sendable {
                     )
                 }
             )
+            // The reply is now durably persisted in SharedCommentStore. Notify listeners
+            // immediately so local UI state refreshes even if a post-commit check fails.
+            onReplyCommitted?(documentID)
             guard updated.id == threadID, updated.documentID == documentID else {
                 throw MCPFeedbackError.storageUnavailable
             }
@@ -623,6 +991,8 @@ public struct MCPFeedbackService: Sendable {
             switch storeError {
             case .threadNotFound:
                 throw MCPFeedbackError.threadNotFound(threadID: threadID)
+            case .capacityExceeded(let limit):
+                throw MCPFeedbackError.threadCapacityExceeded(limit: limit)
             case .bodyTooLong(let maxCharacters):
                 throw MCPFeedbackError.payloadTooLarge(
                     reason: "Argument 'body' exceeds maximum length of \(maxCharacters) characters."
@@ -632,7 +1002,7 @@ public struct MCPFeedbackService: Sendable {
                     reason: storeError.localizedDescription
                 )
             case .invalidDocumentPath, .invalidDocumentRename, .invalidAnchor,
-                 .capacityExceeded, .noteNotFound, .corruptedStorage, .persistenceFailed:
+                 .noteNotFound, .corruptedStorage, .persistenceFailed:
                 throw MCPFeedbackError.storageUnavailable
             }
         } catch {
@@ -658,7 +1028,7 @@ public struct MCPFeedbackService: Sendable {
         _ stored: SharedCommentThread,
         maxMessages: Int
     ) -> (thread: MCPFeedbackThread, truncated: Bool) {
-        let boundedQuote = Self.truncateUTF8(stored.anchor.quote, maxBytes: limits.maxQuoteBytes)
+        let boundedQuote = truncateUTF8Scalars(stored.anchor.quote, maxBytes: limits.maxQuoteBytes)
         let totalMessageCount = stored.messages.count
         let messagesTruncated = totalMessageCount > maxMessages
         let visibleRawMessages: ArraySlice<SharedCommentMessage> = messagesTruncated
@@ -696,7 +1066,7 @@ public struct MCPFeedbackService: Sendable {
     private func projectMessage(
         _ stored: SharedCommentMessage
     ) -> (message: MCPFeedbackMessage, truncated: Bool) {
-        let boundedBody = Self.truncateUTF8(stored.body, maxBytes: limits.maxMessageBodyBytes)
+        let boundedBody = truncateUTF8Scalars(stored.body, maxBytes: limits.maxMessageBodyBytes)
         let message = MCPFeedbackMessage(
             messageID: stored.id,
             author: Self.feedbackAuthor(from: stored.author),
@@ -704,6 +1074,20 @@ public struct MCPFeedbackService: Sendable {
             createdAt: stored.createdAt
         )
         return (message: message, truncated: boundedBody.truncated)
+    }
+
+    private static func earliestMessageDate(in thread: SharedCommentThread) -> Date {
+        var earliest: Date?
+        for message in thread.messages {
+            if let current = earliest {
+                if message.createdAt < current {
+                    earliest = message.createdAt
+                }
+            } else {
+                earliest = message.createdAt
+            }
+        }
+        return earliest ?? thread.createdAt
     }
 
     private static func feedbackAuthor(from author: SharedCommentAuthor) -> MCPFeedbackAuthor {
@@ -727,28 +1111,6 @@ public struct MCPFeedbackService: Sendable {
             systemNumber: UInt64(bitPattern: Int64(st.st_dev)),
             fileNumber: UInt64(st.st_ino)
         )
-    }
-
-    private static func truncateUTF8(_ text: String, maxBytes: Int) -> (text: String, truncated: Bool) {
-        guard maxBytes > 0 else {
-            return ("", !text.isEmpty)
-        }
-        guard text.utf8.count > maxBytes else {
-            return (text, false)
-        }
-
-        var byteCount = 0
-        var endIndex = text.startIndex
-        for scalarIndex in text.unicodeScalars.indices {
-            let scalar = text.unicodeScalars[scalarIndex]
-            let scalarLen = scalar.utf8.count
-            if byteCount + scalarLen > maxBytes {
-                break
-            }
-            byteCount += scalarLen
-            endIndex = text.unicodeScalars.index(after: scalarIndex)
-        }
-        return (String(text[..<endIndex]), true)
     }
 
     private static func mapAccessError(_ error: MCPAccessError) -> MCPFeedbackError {

@@ -161,11 +161,11 @@ public struct MCPAccessStore: Sendable {
         }
 
         guard let verifiedRoot = verifyLiveDirectoryRoot(for: library.rootPath),
-              Self.matchesBoundRootIdentity(
+              PinnedRootIdentityGuard.matchesBoundRootIdentity(
                   library.rootIdentity,
                   liveRootIdentity: verifiedRoot.rootIdentity
               ),
-              Self.matchesBoundRootIdentity(
+              PinnedRootIdentityGuard.matchesBoundRootIdentity(
                   expectedLibrary?.rootIdentity,
                   liveRootIdentity: verifiedRoot.rootIdentity
               ) else {
@@ -476,7 +476,7 @@ public struct MCPAccessStore: Sendable {
               liveRoot.canonicalRootPath == grant.boundCanonicalRootPath,
               liveRoot.identity.systemNumber == grant.boundSystemNumber,
               liveRoot.identity.fileNumber == grant.boundFileNumber,
-              Self.matchesBoundRootIdentity(
+              PinnedRootIdentityGuard.matchesBoundRootIdentity(
                   library.rootIdentity,
                   liveRootIdentity: liveRoot.rootIdentity
               ) else {
@@ -527,16 +527,6 @@ public struct MCPAccessStore: Sendable {
             identity: canonicalIdentity,
             rootIdentity: rootIdentity
         )
-    }
-
-    private static func matchesBoundRootIdentity(
-        _ expectedIdentity: LibraryRootIdentity?,
-        liveRootIdentity: LibraryRootIdentity
-    ) -> Bool {
-        guard let expectedIdentity else {
-            return true
-        }
-        return expectedIdentity.matches(liveRootIdentity)
     }
 
     private static func sanitizedLibraryRecord(

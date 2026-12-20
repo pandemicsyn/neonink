@@ -1922,9 +1922,13 @@ final class MCPFeedbackServiceTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: commentStore.storageFileURL), beforeDirectAbortBytes)
 
         // 2. Post-commit revocation before returning response fails closed without leaking prior messages.
+        let committedDocs = OSAllocatedUnfairLock(initialState: [DocumentID]())
         let postCommitRevokeService = MCPFeedbackService(
             accessStore: accessStore,
             commentStore: commentStore,
+            onReplyCommitted: { doc in
+                committedDocs.withLock { $0.append(doc) }
+            },
             hooks: MCPFeedbackHooks(beforeReturnReply: {
                 try accessStore.revokeAccess(for: lib.id)
             })
@@ -1944,5 +1948,919 @@ final class MCPFeedbackServiceTests: XCTestCase {
             XCTAssertEqual(error, .accessDenied)
             assertNoLeak(error, forbiddenSubstrings: ["Confidential reviewer feedback.", workspace.path, libRoot.path])
         }
+        XCTAssertEqual(committedDocs.withLock { $0 }, [docID])
+    }
+
+    // MARK: - 8. Full-Thread Capacity Error & Revocation Privacy (F28)
+
+    func testFullThreadCapacityReturnsRecoverablePayloadTooLargeAndPreservesRevocationPrivacy() async throws {
+        // Verify canonical 200-message wire mapping.
+        let canonicalCapError = MCPFeedbackError.threadCapacityExceeded(limit: AnnotationLimits.maxMessagesPerThread)
+        XCTAssertEqual(canonicalCapError.code, .payloadTooLarge)
+        XCTAssertEqual(canonicalCapError.toolExecutionError.code, .payloadTooLarge)
+        XCTAssertTrue(
+            canonicalCapError.toolExecutionError.message.contains("\(AnnotationLimits.maxMessagesPerThread)")
+        )
+
+        let workspace = try makeTempDirectory(prefix: "MCPFeedbackFullThread")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let stateURL = workspace.appendingPathComponent("AppSupport/state.json", isDirectory: false)
+        let libRoot = workspace.appendingPathComponent("Project", isDirectory: true)
+        let rev = try writeUTF8("# Rollout\n\nPhase 1.\n", to: "rollout.md", in: libRoot)
+
+        let lib = makeLibrary(displayName: "Project", root: libRoot)
+        try saveLibraries([lib], to: stateURL)
+
+        let accessStore = MCPAccessStore(stateURL: stateURL)
+        try accessStore.setAccessLevel(.readWrite, for: lib.id)
+
+        let commentStore = SharedCommentStore(
+            stateURL: stateURL,
+            maxThreadsPerDocument: 10,
+            maxMessagesPerThread: 3,
+            maxTotalThreads: 50
+        )
+        let thread = try await seedThread(
+            in: commentStore,
+            libraryID: lib.id,
+            relativePath: "rollout.md",
+            anchoredRevision: rev,
+            initialBody: "Message 1",
+            extraReplies: [
+                (body: "Message 2", author: .agent, createdAt: Date(timeIntervalSince1970: 1_750_000_001)),
+                (body: "Message 3", author: .human, createdAt: Date(timeIntervalSince1970: 1_750_000_002))
+            ]
+        )
+        let fullStoreBytes = try Data(contentsOf: commentStore.storageFileURL)
+        let forbidden = [workspace.path, libRoot.path, lib.displayName]
+
+        // 1. Direct service call returns deterministic `.threadCapacityExceeded(limit: 3)` -> `payload_too_large`.
+        let serviceNotifications = OSAllocatedUnfairLock(initialState: [DocumentID]())
+        let service = MCPFeedbackService(
+            accessStore: accessStore,
+            commentStore: commentStore,
+            onReplyCommitted: { doc in serviceNotifications.withLock { $0.append(doc) } }
+        )
+        do {
+            _ = try await service.replyToComment(
+                MCPReplyToCommentRequest(
+                    libraryID: lib.id,
+                    path: "rollout.md",
+                    expectedRevision: rev,
+                    threadID: thread.id,
+                    body: "Message 4 over limit"
+                )
+            )
+            XCTFail("Expected threadCapacityExceeded on full thread")
+        } catch let error as MCPFeedbackError {
+            XCTAssertEqual(error, .threadCapacityExceeded(limit: 3))
+            XCTAssertEqual(error.code, .payloadTooLarge)
+            XCTAssertEqual(error.toolExecutionError.code, .payloadTooLarge)
+            XCTAssertTrue(error.toolExecutionError.message.contains("3"))
+            assertNoLeak(error, forbiddenSubstrings: forbidden)
+        }
+        XCTAssertTrue(serviceNotifications.withLock { $0 }.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: commentStore.storageFileURL), fullStoreBytes)
+
+        // 2. Through MCPLiveToolHandler, full thread surfaces as recoverable `payload_too_large`, NOT `internal_error`.
+        let handlerNotifications = OSAllocatedUnfairLock(initialState: [DocumentID]())
+        let handler = MCPLiveToolHandler(
+            accessStore: accessStore,
+            reviewQueue: MCPReviewQueue(stateURL: stateURL),
+            commentStore: commentStore,
+            onFeedbackChange: { doc in handlerNotifications.withLock { $0.append(doc) } }
+        )
+        do {
+            _ = try await handler.replyToComment(
+                MCPReplyToCommentRequest(
+                    libraryID: lib.id,
+                    path: "rollout.md",
+                    expectedRevision: rev,
+                    threadID: thread.id,
+                    body: "Message 4 via live handler"
+                )
+            )
+            XCTFail("Expected MCPToolExecutionError(.payloadTooLarge) via MCPLiveToolHandler")
+        } catch let error as MCPToolExecutionError {
+            XCTAssertEqual(error.code, .payloadTooLarge)
+            XCTAssertTrue(error.message.contains("3"))
+            XCTAssertFalse(error.message.contains(workspace.path))
+            XCTAssertFalse(error.message.contains(libRoot.path))
+        }
+        XCTAssertTrue(handlerNotifications.withLock { $0 }.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: commentStore.storageFileURL), fullStoreBytes)
+
+        // 3. Privacy + concurrency: revocation while waiting on write lock for a FULL thread
+        //    returns `.accessDenied` without disclosing thread existence or fullness.
+        let lockFD = try acquireExclusiveLock(at: commentStore.lockFileURL)
+        var lockClosed = false
+        defer {
+            if !lockClosed {
+                _ = Darwin.close(lockFD)
+            }
+        }
+
+        let (enteredWaitStream, enteredWaitContinuation) = AsyncStream.makeStream(of: Void.self)
+        let lockWaitService = MCPFeedbackService(
+            accessStore: accessStore,
+            commentStore: commentStore,
+            onReplyCommitted: { doc in serviceNotifications.withLock { $0.append(doc) } },
+            hooks: MCPFeedbackHooks(beforeStoreReply: {
+                enteredWaitContinuation.yield(())
+                enteredWaitContinuation.finish()
+            })
+        )
+        let replyTask = Task {
+            defer { enteredWaitContinuation.finish() }
+            return try await lockWaitService.replyToComment(
+                MCPReplyToCommentRequest(
+                    libraryID: lib.id,
+                    path: "rollout.md",
+                    expectedRevision: rev,
+                    threadID: thread.id,
+                    body: "Must not disclose fullness after revoke"
+                )
+            )
+        }
+
+        var reachedWait = false
+        for await _ in enteredWaitStream {
+            reachedWait = true
+            break
+        }
+        XCTAssertTrue(reachedWait)
+
+        try accessStore.revokeAccess(for: lib.id)
+        _ = Darwin.close(lockFD)
+        lockClosed = true
+
+        do {
+            _ = try await replyTask.value
+            XCTFail("Expected accessDenied when revoked while waiting for full thread")
+        } catch let error as MCPFeedbackError {
+            XCTAssertEqual(error, .accessDenied)
+            XCTAssertEqual(error.code, .accessDenied)
+            assertNoLeak(error, forbiddenSubstrings: forbidden)
+        }
+        XCTAssertTrue(serviceNotifications.withLock { $0 }.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: commentStore.storageFileURL), fullStoreBytes)
+    }
+
+    // MARK: - 9. Post-Commit Refresh & No False Errors on Downgrade (F29)
+
+    func testPostCommitRefreshOnRevocationExclusionStopAndNoFalseErrorOnDowngrade() async throws {
+        let workspace = try makeTempDirectory(prefix: "MCPFeedbackPostCommitRefresh")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let stateURL = workspace.appendingPathComponent("AppSupport/state.json", isDirectory: false)
+        let libRoot = workspace.appendingPathComponent("Workspace", isDirectory: true)
+        let rev = try writeUTF8("# Spec\n\nRollback details.\n", to: "spec.md", in: libRoot)
+
+        let lib = makeLibrary(displayName: "Workspace", root: libRoot)
+        try saveLibraries([lib], to: stateURL)
+
+        let accessStore = MCPAccessStore(stateURL: stateURL)
+        try accessStore.setAccessLevel(.readWrite, for: lib.id)
+
+        let commentStore = SharedCommentStore(stateURL: stateURL)
+        let docID = DocumentID(libraryID: lib.id, relativePath: "spec.md")
+        let secretHumanComment = "CONFIDENTIAL_HUMAN_FEEDBACK_NEVER_DISCLOSE_AFTER_REVOKE"
+        let thread = try await seedThread(
+            in: commentStore,
+            libraryID: lib.id,
+            relativePath: "spec.md",
+            anchoredRevision: rev,
+            initialBody: secretHumanComment
+        )
+
+        // 1. Post-commit revocation via MCPLiveToolHandler:
+        //    - Reply commits durably
+        //    - `onFeedbackChange` STILL fires once for the canonical DocumentID
+        //    - Caller gets `access_denied` with ZERO disclosure of prior reviewer feedback.
+        do {
+            let notified = OSAllocatedUnfairLock(initialState: [DocumentID]())
+            var handler = MCPLiveToolHandler(
+                accessStore: accessStore,
+                reviewQueue: MCPReviewQueue(stateURL: stateURL),
+                commentStore: commentStore,
+                onFeedbackChange: { id in notified.withLock { $0.append(id) } }
+            )
+            handler.feedbackHooksForTesting = MCPFeedbackHooks(beforeReturnReply: {
+                try accessStore.revokeAccess(for: lib.id)
+            })
+
+            do {
+                _ = try await handler.replyToComment(
+                    MCPReplyToCommentRequest(
+                        libraryID: lib.id,
+                        path: "spec.md",
+                        expectedRevision: rev,
+                        threadID: thread.id,
+                        body: "Committed before post-commit revoke."
+                    )
+                )
+                XCTFail("Expected access_denied after post-commit revocation")
+            } catch let error as MCPToolExecutionError {
+                XCTAssertEqual(error.code, .accessDenied)
+                XCTAssertFalse(error.message.contains(secretHumanComment))
+                XCTAssertFalse(error.message.contains(workspace.path))
+            }
+
+            XCTAssertEqual(notified.withLock { $0 }, [docID])
+            let reloaded = try await SharedCommentStore(stateURL: stateURL).thread(documentID: docID, threadID: thread.id)
+            XCTAssertEqual(reloaded?.messages.count, 2)
+            XCTAssertEqual(reloaded?.messages.last?.body, "Committed before post-commit revoke.")
+        }
+
+        // 2. Post-commit path exclusion via MCPLiveToolHandler:
+        //    - Reply commits durably and fires `onFeedbackChange` once
+        //    - Caller gets `invalid_path` with zero disclosure of prior feedback.
+        try accessStore.setAccessLevel(.readWrite, for: lib.id)
+        do {
+            let notified = OSAllocatedUnfairLock(initialState: [DocumentID]())
+            var handler = MCPLiveToolHandler(
+                accessStore: accessStore,
+                reviewQueue: MCPReviewQueue(stateURL: stateURL),
+                commentStore: commentStore,
+                onFeedbackChange: { id in notified.withLock { $0.append(id) } }
+            )
+            handler.feedbackHooksForTesting = MCPFeedbackHooks(beforeReturnReply: {
+                let excludedLib = LibraryRecord(
+                    id: lib.id,
+                    displayName: lib.displayName,
+                    rootPath: lib.rootPath,
+                    exclusions: lib.exclusions + ["spec.md"]
+                )
+                try PersistenceStore(fileURL: stateURL).save(AppStateSnapshot(libraries: [excludedLib]))
+            })
+
+            do {
+                _ = try await handler.replyToComment(
+                    MCPReplyToCommentRequest(
+                        libraryID: lib.id,
+                        path: "spec.md",
+                        expectedRevision: rev,
+                        threadID: thread.id,
+                        body: "Committed before post-commit exclusion."
+                    )
+                )
+                XCTFail("Expected invalid_path after post-commit exclusion")
+            } catch let error as MCPToolExecutionError {
+                XCTAssertEqual(error.code, .invalidPath)
+                XCTAssertFalse(error.message.contains(secretHumanComment))
+            }
+
+            XCTAssertEqual(notified.withLock { $0 }, [docID])
+            let reloaded = try await SharedCommentStore(stateURL: stateURL).thread(documentID: docID, threadID: thread.id)
+            XCTAssertEqual(reloaded?.messages.count, 3)
+            XCTAssertEqual(reloaded?.messages.last?.body, "Committed before post-commit exclusion.")
+        }
+
+        // Restore exclusions.
+        try saveLibraries([lib], to: stateURL)
+
+        // 3. Post-commit server stop (`lifetime.invalidate()`) via MCPLiveToolHandler:
+        //    - Reply commits durably and fires `onFeedbackChange` once
+        //    - Caller receives `CancellationError`.
+        do {
+            let notified = OSAllocatedUnfairLock(initialState: [DocumentID]())
+            let lifetime = MCPServiceLifetime()
+            var handler = MCPLiveToolHandler(
+                accessStore: accessStore,
+                reviewQueue: MCPReviewQueue(stateURL: stateURL),
+                commentStore: commentStore,
+                onFeedbackChange: { id in notified.withLock { $0.append(id) } }
+            )
+            handler.lifetime = lifetime
+            handler.feedbackHooksForTesting = MCPFeedbackHooks(beforeReturnReply: {
+                lifetime.invalidate()
+            })
+
+            do {
+                _ = try await handler.replyToComment(
+                    MCPReplyToCommentRequest(
+                        libraryID: lib.id,
+                        path: "spec.md",
+                        expectedRevision: rev,
+                        threadID: thread.id,
+                        body: "Committed before server stop."
+                    )
+                )
+                XCTFail("Expected CancellationError after post-commit server stop")
+            } catch is CancellationError {
+                // Expected.
+            }
+
+            XCTAssertEqual(notified.withLock { $0 }, [docID])
+            let reloaded = try await SharedCommentStore(stateURL: stateURL).thread(documentID: docID, threadID: thread.id)
+            XCTAssertEqual(reloaded?.messages.count, 4)
+            XCTAssertEqual(reloaded?.messages.last?.body, "Committed before server stop.")
+        }
+
+        // 4. Post-commit downgrade (`.readWrite` -> `.readOnly`) via MCPLiveToolHandler:
+        //    - Reply already committed under strictly verified `.readWrite` inside lock
+        //    - Caller still holds read scope, so response succeeds with ZERO duplicate-inducing
+        //      false `write_access_required` error, and `onFeedbackChange` fires once!
+        try accessStore.setAccessLevel(.readWrite, for: lib.id)
+        do {
+            let notified = OSAllocatedUnfairLock(initialState: [DocumentID]())
+            var handler = MCPLiveToolHandler(
+                accessStore: accessStore,
+                reviewQueue: MCPReviewQueue(stateURL: stateURL),
+                commentStore: commentStore,
+                onFeedbackChange: { id in notified.withLock { $0.append(id) } }
+            )
+            handler.feedbackHooksForTesting = MCPFeedbackHooks(beforeReturnReply: {
+                try accessStore.setAccessLevel(.readOnly, for: lib.id)
+            })
+
+            let response = try await handler.replyToComment(
+                MCPReplyToCommentRequest(
+                    libraryID: lib.id,
+                    path: "spec.md",
+                    expectedRevision: rev,
+                    threadID: thread.id,
+                    body: "Committed before read-only downgrade."
+                )
+            )
+            XCTAssertEqual(response.reply.author, .agent)
+            XCTAssertEqual(response.reply.body, "Committed before read-only downgrade.")
+            XCTAssertEqual(response.thread.messageCount, 5)
+            XCTAssertEqual(notified.withLock { $0 }, [docID])
+        }
+
+        // 5. In-lock pre-commit downgrade (`.readWrite` -> `.readOnly`) MUST abort without persisting
+        //    and MUST NOT fire `onFeedbackChange`.
+        try accessStore.setAccessLevel(.readWrite, for: lib.id)
+        let bytesBeforeInLockDowngrade = try Data(contentsOf: commentStore.storageFileURL)
+        do {
+            let notified = OSAllocatedUnfairLock(initialState: [DocumentID]())
+            var handler = MCPLiveToolHandler(
+                accessStore: accessStore,
+                reviewQueue: MCPReviewQueue(stateURL: stateURL),
+                commentStore: commentStore,
+                onFeedbackChange: { id in notified.withLock { $0.append(id) } }
+            )
+            handler.feedbackHooksForTesting = MCPFeedbackHooks(beforeCommitReauthorize: {
+                try accessStore.setAccessLevel(.readOnly, for: lib.id)
+            })
+
+            do {
+                _ = try await handler.replyToComment(
+                    MCPReplyToCommentRequest(
+                        libraryID: lib.id,
+                        path: "spec.md",
+                        expectedRevision: rev,
+                        threadID: thread.id,
+                        body: "Must abort in-lock on downgrade."
+                    )
+                )
+                XCTFail("Expected write_access_required on in-lock downgrade")
+            } catch let error as MCPToolExecutionError {
+                XCTAssertEqual(error.code, .writeAccessRequired)
+            }
+
+            XCTAssertTrue(notified.withLock { $0 }.isEmpty)
+            XCTAssertEqual(try Data(contentsOf: commentStore.storageFileURL), bytesBeforeInLockDowngrade)
+        }
+    }
+
+    // MARK: - 10. In-Lock Fast Fingerprint & Fallback Re-Hash Determinism (F56)
+
+    private func overwriteInPlaceSameInode(_ text: String, at url: URL) throws -> String {
+        let data = Data(text.utf8)
+        let fd = Darwin.open(url.path, O_WRONLY | O_CLOEXEC)
+        guard fd >= 0 else {
+            XCTFail("Failed to open \(url.path) for in-place write: errno=\(errno)")
+            throw POSIXError(.EIO)
+        }
+        defer { _ = Darwin.close(fd) }
+
+        let written = data.withUnsafeBytes { rawBuffer -> Int in
+            guard let base = rawBuffer.baseAddress else { return 0 }
+            return Darwin.pwrite(fd, base, rawBuffer.count, 0)
+        }
+        XCTAssertEqual(written, data.count)
+        XCTAssertEqual(Darwin.ftruncate(fd, off_t(data.count)), 0)
+        return DocumentRevisionHasher.sha256Hex(data: data)
+    }
+
+    func testInLockFastFingerprintSkipsRehashWhenUnchangedAndFallsBackSafely() async throws {
+        let workspace = try makeTempDirectory(prefix: "MCPFeedbackFastFingerprint")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let stateURL = workspace.appendingPathComponent("AppSupport/state.json", isDirectory: false)
+        let libRoot = workspace.appendingPathComponent("Docs", isDirectory: true)
+        let originalText = "# Plan\n\nStep AAAA.\n"
+        let docURL = libRoot.appendingPathComponent("plan.md", isDirectory: false)
+        let rev1 = try writeUTF8(originalText, to: "plan.md", in: libRoot)
+
+        let lib = makeLibrary(displayName: "Docs", root: libRoot)
+        try saveLibraries([lib], to: stateURL)
+
+        let accessStore = MCPAccessStore(stateURL: stateURL)
+        try accessStore.setAccessLevel(.readWrite, for: lib.id)
+
+        let commentStore = SharedCommentStore(stateURL: stateURL)
+        let thread = try await seedThread(
+            in: commentStore,
+            libraryID: lib.id,
+            relativePath: "plan.md",
+            anchoredRevision: rev1
+        )
+        let lockURL = commentStore.lockFileURL
+
+        // Detect whether this test volume supports kernel ATTR_CMN_GEN_COUNT (APFS/HFS+ on macOS does).
+        let supportsWriteGenCount: Bool = {
+            let fd = Darwin.open(docURL.path, O_RDONLY | O_CLOEXEC)
+            guard fd >= 0 else { return false }
+            defer { _ = Darwin.close(fd) }
+            return MCPFileAccess.dataWriteGenerationCount(forFD: fd) != nil
+        }()
+
+        // 1. Unchanged file while waiting on write lock skips full SHA-256 re-hash inside lock.
+        do {
+            let lockFD = try acquireExclusiveLock(at: lockURL)
+            var lockClosed = false
+            defer { if !lockClosed { _ = Darwin.close(lockFD) } }
+
+            let (enteredWaitStream, enteredWaitContinuation) = AsyncStream.makeStream(of: Void.self)
+            let rehashCount = OSAllocatedUnfairLock(initialState: 0)
+            let sawLockHeld = OSAllocatedUnfairLock(initialState: false)
+            let service = MCPFeedbackService(
+                accessStore: accessStore,
+                commentStore: commentStore,
+                hooks: MCPFeedbackHooks(
+                    beforeStoreReply: {
+                        enteredWaitContinuation.yield(())
+                        enteredWaitContinuation.finish()
+                    },
+                    beforeCommitReauthorize: {
+                        let held = Self.isExclusivelyLockedByAnotherDescriptor(lockURL)
+                        sawLockHeld.withLock { $0 = held }
+                    },
+                    onInLockFullRehash: {
+                        rehashCount.withLock { $0 += 1 }
+                    }
+                )
+            )
+
+            let task = Task {
+                defer { enteredWaitContinuation.finish() }
+                return try await service.replyToComment(
+                    MCPReplyToCommentRequest(
+                        libraryID: lib.id,
+                        path: "plan.md",
+                        expectedRevision: rev1,
+                        threadID: thread.id,
+                        body: "Fast path unchanged reply."
+                    )
+                )
+            }
+            for await _ in enteredWaitStream { break }
+            _ = Darwin.close(lockFD)
+            lockClosed = true
+
+            let response = try await task.value
+            XCTAssertEqual(response.reply.body, "Fast path unchanged reply.")
+            XCTAssertTrue(sawLockHeld.withLock { $0 })
+            if supportsWriteGenCount {
+                XCTAssertEqual(rehashCount.withLock { $0 }, 0)
+            }
+        }
+
+        // 2. Metadata-only mtime touch while waiting on lock still hits data-only fast path.
+        do {
+            let lockFD = try acquireExclusiveLock(at: lockURL)
+            var lockClosed = false
+            defer { if !lockClosed { _ = Darwin.close(lockFD) } }
+
+            let (enteredWaitStream, enteredWaitContinuation) = AsyncStream.makeStream(of: Void.self)
+            let rehashCount = OSAllocatedUnfairLock(initialState: 0)
+            let service = MCPFeedbackService(
+                accessStore: accessStore,
+                commentStore: commentStore,
+                hooks: MCPFeedbackHooks(
+                    beforeStoreReply: {
+                        enteredWaitContinuation.yield(())
+                        enteredWaitContinuation.finish()
+                    },
+                    onInLockFullRehash: {
+                        rehashCount.withLock { $0 += 1 }
+                    }
+                )
+            )
+
+            let task = Task {
+                defer { enteredWaitContinuation.finish() }
+                return try await service.replyToComment(
+                    MCPReplyToCommentRequest(
+                        libraryID: lib.id,
+                        path: "plan.md",
+                        expectedRevision: rev1,
+                        threadID: thread.id,
+                        body: "Fast path after metadata touch."
+                    )
+                )
+            }
+            for await _ in enteredWaitStream { break }
+            try FileManager.default.setAttributes(
+                [.modificationDate: Date(timeIntervalSince1970: 1_750_009_999)],
+                ofItemAtPath: docURL.path
+            )
+            _ = Darwin.close(lockFD)
+            lockClosed = true
+
+            let response = try await task.value
+            XCTAssertEqual(response.reply.body, "Fast path after metadata touch.")
+            if supportsWriteGenCount {
+                XCTAssertEqual(rehashCount.withLock { $0 }, 0)
+            }
+        }
+
+        // 3. Atomic rewrite with IDENTICAL bytes (new inode) triggers fallback re-hash and succeeds.
+        do {
+            let lockFD = try acquireExclusiveLock(at: lockURL)
+            var lockClosed = false
+            defer { if !lockClosed { _ = Darwin.close(lockFD) } }
+
+            let (enteredWaitStream, enteredWaitContinuation) = AsyncStream.makeStream(of: Void.self)
+            let rehashCount = OSAllocatedUnfairLock(initialState: 0)
+            let service = MCPFeedbackService(
+                accessStore: accessStore,
+                commentStore: commentStore,
+                hooks: MCPFeedbackHooks(
+                    beforeStoreReply: {
+                        enteredWaitContinuation.yield(())
+                        enteredWaitContinuation.finish()
+                    },
+                    onInLockFullRehash: {
+                        rehashCount.withLock { $0 += 1 }
+                    }
+                )
+            )
+
+            let task = Task {
+                defer { enteredWaitContinuation.finish() }
+                return try await service.replyToComment(
+                    MCPReplyToCommentRequest(
+                        libraryID: lib.id,
+                        path: "plan.md",
+                        expectedRevision: rev1,
+                        threadID: thread.id,
+                        body: "Atomic rewrite with identical bytes."
+                    )
+                )
+            }
+            for await _ in enteredWaitStream { break }
+            let rewrittenRev = try writeUTF8(originalText, to: "plan.md", in: libRoot)
+            XCTAssertEqual(rewrittenRev, rev1)
+            _ = Darwin.close(lockFD)
+            lockClosed = true
+
+            let response = try await task.value
+            XCTAssertEqual(response.reply.body, "Atomic rewrite with identical bytes.")
+            XCTAssertEqual(rehashCount.withLock { $0 }, 1)
+        }
+
+        // 4. Same-inode, same-byte-length in-place overwrite while waiting on lock MUST trigger
+        //    re-hash and reject with `.staleRevision` and zero persistence.
+        let bytesBeforeInPlace = try Data(contentsOf: commentStore.storageFileURL)
+        let editedSameLengthText = "# Plan\n\nStep BBBB.\n"
+        XCTAssertEqual(editedSameLengthText.utf8.count, originalText.utf8.count)
+        let rev2: String
+        do {
+            let lockFD = try acquireExclusiveLock(at: lockURL)
+            var lockClosed = false
+            defer { if !lockClosed { _ = Darwin.close(lockFD) } }
+
+            let (enteredWaitStream, enteredWaitContinuation) = AsyncStream.makeStream(of: Void.self)
+            let rehashCount = OSAllocatedUnfairLock(initialState: 0)
+            let service = MCPFeedbackService(
+                accessStore: accessStore,
+                commentStore: commentStore,
+                hooks: MCPFeedbackHooks(
+                    beforeStoreReply: {
+                        enteredWaitContinuation.yield(())
+                        enteredWaitContinuation.finish()
+                    },
+                    onInLockFullRehash: {
+                        rehashCount.withLock { $0 += 1 }
+                    }
+                )
+            )
+
+            let task = Task {
+                defer { enteredWaitContinuation.finish() }
+                return try await service.replyToComment(
+                    MCPReplyToCommentRequest(
+                        libraryID: lib.id,
+                        path: "plan.md",
+                        expectedRevision: rev1,
+                        threadID: thread.id,
+                        body: "Must reject same-inode same-size edit."
+                    )
+                )
+            }
+            for await _ in enteredWaitStream { break }
+            rev2 = try overwriteInPlaceSameInode(editedSameLengthText, at: docURL)
+            XCTAssertNotEqual(rev2, rev1)
+            _ = Darwin.close(lockFD)
+            lockClosed = true
+
+            do {
+                _ = try await task.value
+                XCTFail("Expected staleRevision after same-inode same-size in-place edit")
+            } catch let error as MCPFeedbackError {
+                XCTAssertEqual(error, .staleRevision(expectedRevision: rev1, currentRevision: rev2))
+                XCTAssertEqual(error.toolExecutionError.currentRevision, rev2)
+            }
+            XCTAssertEqual(rehashCount.withLock { $0 }, 1)
+            XCTAssertEqual(try Data(contentsOf: commentStore.storageFileURL), bytesBeforeInPlace)
+        }
+
+        // 5. When kernel write generation count is unavailable (`mmap`'d file or unsupported volume),
+        //    in-lock check fails closed to full SHA-256 re-hash for both unchanged and edited files.
+        do {
+            let rehashCount = OSAllocatedUnfairLock(initialState: 0)
+            let fallbackService = MCPFeedbackService(
+                accessStore: accessStore,
+                commentStore: commentStore,
+                hooks: MCPFeedbackHooks(
+                    onInLockFullRehash: { rehashCount.withLock { $0 += 1 } },
+                    forceUnavailableWriteGenerationCount: true
+                )
+            )
+
+            let okResp = try await fallbackService.replyToComment(
+                MCPReplyToCommentRequest(
+                    libraryID: lib.id,
+                    path: "plan.md",
+                    expectedRevision: rev2,
+                    threadID: thread.id,
+                    body: "Fallback rehash on unchanged doc."
+                )
+            )
+            XCTAssertEqual(okResp.reply.body, "Fallback rehash on unchanged doc.")
+            XCTAssertEqual(rehashCount.withLock { $0 }, 1)
+        }
+
+        let bytesBeforeFallbackEdit = try Data(contentsOf: commentStore.storageFileURL)
+        do {
+            let lockFD = try acquireExclusiveLock(at: lockURL)
+            var lockClosed = false
+            defer { if !lockClosed { _ = Darwin.close(lockFD) } }
+
+            let (enteredWaitStream, enteredWaitContinuation) = AsyncStream.makeStream(of: Void.self)
+            let rehashCount = OSAllocatedUnfairLock(initialState: 0)
+            let fallbackService = MCPFeedbackService(
+                accessStore: accessStore,
+                commentStore: commentStore,
+                hooks: MCPFeedbackHooks(
+                    beforeStoreReply: {
+                        enteredWaitContinuation.yield(())
+                        enteredWaitContinuation.finish()
+                    },
+                    onInLockFullRehash: { rehashCount.withLock { $0 += 1 } },
+                    forceUnavailableWriteGenerationCount: true
+                )
+            )
+
+            let task = Task {
+                defer { enteredWaitContinuation.finish() }
+                return try await fallbackService.replyToComment(
+                    MCPReplyToCommentRequest(
+                        libraryID: lib.id,
+                        path: "plan.md",
+                        expectedRevision: rev2,
+                        threadID: thread.id,
+                        body: "Fallback must catch same-size in-place edit."
+                    )
+                )
+            }
+            for await _ in enteredWaitStream { break }
+            let rev3 = try overwriteInPlaceSameInode("# Plan\n\nStep CCCC.\n", at: docURL)
+            _ = Darwin.close(lockFD)
+            lockClosed = true
+
+            do {
+                _ = try await task.value
+                XCTFail("Expected staleRevision in unavailable-gen-count fallback")
+            } catch let error as MCPFeedbackError {
+                XCTAssertEqual(error, .staleRevision(expectedRevision: rev2, currentRevision: rev3))
+            }
+            XCTAssertEqual(rehashCount.withLock { $0 }, 1)
+            XCTAssertEqual(try Data(contentsOf: commentStore.storageFileURL), bytesBeforeFallbackEdit)
+        }
+    }
+
+    // MARK: - 11. Limit Alignment, Canonical UUID Helpers & Precomputed Sorting (F90, F115, F116)
+
+    func testFeedbackLimitsCanonicalAlignmentAndCanonicalUUIDHelpers() async throws {
+        // 1. Default feedback limits match canonical MCPInputLimits defaults with zero drift.
+        let defaultInput = MCPInputLimits.default
+        let defaultFeedback = MCPFeedbackLimits.default
+        XCTAssertEqual(defaultFeedback.maxPathBytes, defaultInput.maxPathBytes)
+        XCTAssertEqual(defaultFeedback.maxReplyBodyBytes, MCPInputLimits.defaultMaxReplyBodyBytes)
+        XCTAssertEqual(defaultFeedback.defaultThreadsLimit, MCPInputLimits.defaultCommentsLimit)
+        XCTAssertEqual(defaultFeedback.maxThreadsLimit, MCPInputLimits.defaultMaxCommentsLimit)
+        XCTAssertEqual(defaultFeedback.maxOffset, defaultInput.maxListOffset)
+        XCTAssertEqual(defaultFeedback.defaultMessagesPerThread, MCPInputLimits.defaultMessagesPerThread)
+        XCTAssertEqual(defaultFeedback.maxMessagesPerThread, MCPInputLimits.defaultMaxMessagesPerThread)
+        XCTAssertEqual(MCPFeedbackLimits(inputLimits: defaultInput), defaultFeedback)
+
+        // 2. Custom smaller MCPInputLimits clamps default page and per-thread message limits.
+        let customInput = MCPInputLimits(
+            maxPathBytes: 128,
+            maxListOffset: 12,
+            maxCommentsLimit: 7,
+            maxMessagesPerThread: 4,
+            maxReplyBodyBytes: 32
+        )
+        XCTAssertEqual(customInput.defaultCommentsPageLimit, 7)
+        XCTAssertEqual(customInput.defaultMessagesPerThreadLimit, 4)
+
+        let derived = MCPFeedbackLimits(inputLimits: customInput)
+        XCTAssertEqual(derived.maxPathBytes, 128)
+        XCTAssertEqual(derived.maxReplyBodyBytes, 32)
+        XCTAssertEqual(derived.defaultThreadsLimit, 7)
+        XCTAssertEqual(derived.maxThreadsLimit, 7)
+        XCTAssertEqual(derived.maxOffset, 12)
+        XCTAssertEqual(derived.defaultMessagesPerThread, 4)
+        XCTAssertEqual(derived.maxMessagesPerThread, 4)
+
+        // 3. MCPLiveToolHandler enforces custom MCPInputLimits end-to-end on feedback tools.
+        let workspace = try makeTempDirectory(prefix: "MCPFeedbackCustomLimits")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let stateURL = workspace.appendingPathComponent("AppSupport/state.json", isDirectory: false)
+        let libRoot = workspace.appendingPathComponent("Shared", isDirectory: true)
+        let rev = try writeUTF8("# Doc\n", to: "doc.md", in: libRoot)
+        let lib = makeLibrary(displayName: "Shared", root: libRoot)
+        try saveLibraries([lib], to: stateURL)
+
+        let accessStore = MCPAccessStore(stateURL: stateURL)
+        try accessStore.setAccessLevel(.readWrite, for: lib.id)
+        let commentStore = SharedCommentStore(stateURL: stateURL)
+        let thread = try await seedThread(
+            in: commentStore,
+            libraryID: lib.id,
+            relativePath: "doc.md",
+            anchoredRevision: rev
+        )
+
+        let handler = MCPLiveToolHandler(
+            accessStore: accessStore,
+            reviewQueue: MCPReviewQueue(stateURL: stateURL),
+            commentStore: commentStore,
+            limits: customInput
+        )
+
+        do {
+            _ = try await handler.getComments(
+                MCPGetCommentsRequest(libraryID: lib.id, path: "doc.md", limit: 8, offset: 0)
+            )
+            XCTFail("Expected invalid_arguments when limit exceeds custom maxCommentsLimit")
+        } catch let error as MCPToolExecutionError {
+            XCTAssertEqual(error.code, .invalidArguments)
+        }
+
+        do {
+            _ = try await handler.getComments(
+                MCPGetCommentsRequest(libraryID: lib.id, path: "doc.md", limit: 5, offset: 13)
+            )
+            XCTFail("Expected invalid_arguments when offset exceeds custom maxListOffset")
+        } catch let error as MCPToolExecutionError {
+            XCTAssertEqual(error.code, .invalidArguments)
+        }
+
+        do {
+            _ = try await handler.getComments(
+                MCPGetCommentsRequest(libraryID: lib.id, path: "doc.md", limit: 5, offset: 0, maxMessagesPerThread: 5)
+            )
+            XCTFail("Expected invalid_arguments when maxMessagesPerThread exceeds custom limit")
+        } catch let error as MCPToolExecutionError {
+            XCTAssertEqual(error.code, .invalidArguments)
+        }
+
+        do {
+            _ = try await handler.replyToComment(
+                MCPReplyToCommentRequest(
+                    libraryID: lib.id,
+                    path: "doc.md",
+                    expectedRevision: rev,
+                    threadID: thread.id,
+                    body: String(repeating: "a", count: 33)
+                )
+            )
+            XCTFail("Expected payload_too_large when reply body exceeds custom maxReplyBodyBytes")
+        } catch let error as MCPToolExecutionError {
+            XCTAssertEqual(error.code, .payloadTooLarge)
+        }
+
+        // 4. Shared canonical UUID helpers encode lowercase and reject malformed UUIDs in both wire & feedback DTOs.
+        let uuid = UUID()
+        let encoder = JSONEncoder()
+        let decoder = JSONDecoder()
+
+        let summary = MCPSharedLibrarySummary(libraryID: uuid, displayName: "Shared", accessLevel: .readOnly)
+        let summaryData = try encoder.encode(summary)
+        let summaryObj = try XCTUnwrap(JSONSerialization.jsonObject(with: summaryData) as? [String: Any])
+        XCTAssertEqual(summaryObj["library_id"] as? String, uuid.uuidString.lowercased())
+
+        let upperSummaryJSON = Data("""
+        {"library_id":"\(uuid.uuidString.uppercased())","display_name":"Shared","access_level":"read_only"}
+        """.utf8)
+        XCTAssertEqual(try decoder.decode(MCPSharedLibrarySummary.self, from: upperSummaryJSON), summary)
+
+        let badSummaryJSON = Data("""
+        {"library_id":"not-a-uuid","display_name":"Shared","access_level":"read_only"}
+        """.utf8)
+        XCTAssertThrowsError(try decoder.decode(MCPSharedLibrarySummary.self, from: badSummaryJSON))
+
+        let badGetCommentsJSON = Data("""
+        {"library_id":"not-a-uuid","path":"doc.md"}
+        """.utf8)
+        XCTAssertThrowsError(try decoder.decode(MCPGetCommentsRequest.self, from: badGetCommentsJSON))
+    }
+
+    func testGetCommentsDeterministicSortingWithOutOfOrderMessagesAndTieBreaking() async throws {
+        let workspace = try makeTempDirectory(prefix: "MCPFeedbackSorting")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let stateURL = workspace.appendingPathComponent("AppSupport/state.json", isDirectory: false)
+        let libRoot = workspace.appendingPathComponent("Shared", isDirectory: true)
+        let rev = try writeUTF8("# Sorting\n\nBody.\n", to: "sort.md", in: libRoot)
+        let lib = makeLibrary(displayName: "Shared", root: libRoot)
+        try saveLibraries([lib], to: stateURL)
+
+        let accessStore = MCPAccessStore(stateURL: stateURL)
+        try accessStore.setAccessLevel(.readOnly, for: lib.id)
+        let commentStore = SharedCommentStore(stateURL: stateURL)
+
+        // Thread A starts at t=500, but has an earlier reply at t=100 -> earliest message date is 100.
+        let threadWithEarlierReply = try await seedThread(
+            in: commentStore,
+            libraryID: lib.id,
+            relativePath: "sort.md",
+            quote: "Early reply",
+            anchoredRevision: rev,
+            initialBody: "Started at 500",
+            createdAt: Date(timeIntervalSince1970: 500),
+            extraReplies: [
+                (body: "Clock-skewed reply at 100", author: .agent, createdAt: Date(timeIntervalSince1970: 100))
+            ]
+        )
+
+        // Two threads sharing identical earliest timestamp t=300 -> must tie-break by lowercase UUID ascending.
+        let tie1 = try await seedThread(
+            in: commentStore,
+            libraryID: lib.id,
+            relativePath: "sort.md",
+            quote: "Tie 1",
+            anchoredRevision: rev,
+            initialBody: "At 300 A",
+            createdAt: Date(timeIntervalSince1970: 300)
+        )
+        let tie2 = try await seedThread(
+            in: commentStore,
+            libraryID: lib.id,
+            relativePath: "sort.md",
+            quote: "Tie 2",
+            anchoredRevision: rev,
+            initialBody: "At 300 B",
+            createdAt: Date(timeIntervalSince1970: 300)
+        )
+
+        // Thread B at t=400.
+        let laterThread = try await seedThread(
+            in: commentStore,
+            libraryID: lib.id,
+            relativePath: "sort.md",
+            quote: "Later",
+            anchoredRevision: rev,
+            initialBody: "At 400",
+            createdAt: Date(timeIntervalSince1970: 400)
+        )
+
+        let expectedTieOrder = [tie1.id, tie2.id].sorted {
+            $0.uuidString.lowercased() < $1.uuidString.lowercased()
+        }
+        let expectedOrder = [threadWithEarlierReply.id] + expectedTieOrder + [laterThread.id]
+
+        let service = MCPFeedbackService(accessStore: accessStore, commentStore: commentStore)
+        let response = try await service.getComments(
+            MCPGetCommentsRequest(libraryID: lib.id, path: "sort.md", limit: 10, offset: 0)
+        )
+        XCTAssertEqual(response.totalCount, 4)
+        XCTAssertEqual(response.threads.map(\.threadID), expectedOrder)
+
+        // Paging yields identical slice of the deterministic order.
+        let page = try await service.getComments(
+            MCPGetCommentsRequest(libraryID: lib.id, path: "sort.md", limit: 2, offset: 1)
+        )
+        XCTAssertEqual(page.threads.map(\.threadID), expectedTieOrder)
+        XCTAssertTrue(page.hasMore)
     }
 }

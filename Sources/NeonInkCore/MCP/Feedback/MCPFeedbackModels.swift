@@ -27,12 +27,12 @@ public struct MCPFeedbackLimits: Equatable, Hashable, Sendable {
 
     public init(
         maxPathBytes: Int = MCPInputLimits.default.maxPathBytes,
-        maxReplyBodyBytes: Int = 16 * 1024,
-        defaultThreadsLimit: Int = 50,
-        maxThreadsLimit: Int = 100,
+        maxReplyBodyBytes: Int = MCPInputLimits.defaultMaxReplyBodyBytes,
+        defaultThreadsLimit: Int = MCPInputLimits.defaultCommentsLimit,
+        maxThreadsLimit: Int = MCPInputLimits.defaultMaxCommentsLimit,
         maxOffset: Int = MCPInputLimits.default.maxListOffset,
-        defaultMessagesPerThread: Int = 50,
-        maxMessagesPerThread: Int = 100,
+        defaultMessagesPerThread: Int = MCPInputLimits.defaultMessagesPerThread,
+        maxMessagesPerThread: Int = MCPInputLimits.defaultMaxMessagesPerThread,
         maxQuoteBytes: Int = 4 * 1024,
         maxMessageBodyBytes: Int = 32 * 1024
     ) {
@@ -49,27 +49,24 @@ public struct MCPFeedbackLimits: Equatable, Hashable, Sendable {
         self.maxQuoteBytes = max(64, maxQuoteBytes)
         self.maxMessageBodyBytes = max(64, maxMessageBodyBytes)
     }
-}
 
-// MARK: - Canonical UUID Helpers
-
-private func encodeCanonicalFeedbackUUID(_ uuid: UUID) -> String {
-    uuid.uuidString.lowercased()
-}
-
-private func decodeCanonicalFeedbackUUID<K: CodingKey>(
-    from container: KeyedDecodingContainer<K>,
-    forKey key: K
-) throws -> UUID {
-    let raw = try container.decode(String.self, forKey: key)
-    guard let uuid = UUID(uuidString: raw) else {
-        throw DecodingError.dataCorruptedError(
-            forKey: key,
-            in: container,
-            debugDescription: "Expected a valid UUID string."
+    public init(
+        inputLimits: MCPInputLimits,
+        maxQuoteBytes: Int = 4 * 1024,
+        maxMessageBodyBytes: Int = 32 * 1024
+    ) {
+        self.init(
+            maxPathBytes: inputLimits.maxPathBytes,
+            maxReplyBodyBytes: inputLimits.maxReplyBodyBytes,
+            defaultThreadsLimit: inputLimits.defaultCommentsPageLimit,
+            maxThreadsLimit: inputLimits.maxCommentsLimit,
+            maxOffset: inputLimits.maxListOffset,
+            defaultMessagesPerThread: inputLimits.defaultMessagesPerThreadLimit,
+            maxMessagesPerThread: inputLimits.maxMessagesPerThread,
+            maxQuoteBytes: maxQuoteBytes,
+            maxMessageBodyBytes: maxMessageBodyBytes
         )
     }
-    return uuid
 }
 
 // MARK: - Shared Feedback Wire DTOs
@@ -130,7 +127,7 @@ extension MCPFeedbackMessage: Codable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.messageID = try decodeCanonicalFeedbackUUID(from: container, forKey: .messageID)
+        self.messageID = try decodeCanonicalUUID(from: container, forKey: .messageID)
         self.author = try container.decode(MCPFeedbackAuthor.self, forKey: .author)
         self.body = try container.decode(String.self, forKey: .body)
         self.createdAt = try container.decode(Date.self, forKey: .createdAt)
@@ -138,7 +135,7 @@ extension MCPFeedbackMessage: Codable {
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(encodeCanonicalFeedbackUUID(messageID), forKey: .messageID)
+        try container.encode(encodeCanonicalUUID(messageID), forKey: .messageID)
         try container.encode(author, forKey: .author)
         try container.encode(body, forKey: .body)
         try container.encode(createdAt, forKey: .createdAt)
@@ -183,7 +180,7 @@ extension MCPFeedbackThread: Codable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.threadID = try decodeCanonicalFeedbackUUID(from: container, forKey: .threadID)
+        self.threadID = try decodeCanonicalUUID(from: container, forKey: .threadID)
         self.anchor = try container.decode(MCPFeedbackAnchor.self, forKey: .anchor)
         self.isResolved = try container.decode(Bool.self, forKey: .isResolved)
         self.messages = try container.decode([MCPFeedbackMessage].self, forKey: .messages)
@@ -193,7 +190,7 @@ extension MCPFeedbackThread: Codable {
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(encodeCanonicalFeedbackUUID(threadID), forKey: .threadID)
+        try container.encode(encodeCanonicalUUID(threadID), forKey: .threadID)
         try container.encode(anchor, forKey: .anchor)
         try container.encode(isResolved, forKey: .isResolved)
         try container.encode(messages, forKey: .messages)
@@ -241,7 +238,7 @@ extension MCPGetCommentsRequest: Codable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.libraryID = try decodeCanonicalFeedbackUUID(from: container, forKey: .libraryID)
+        self.libraryID = try decodeCanonicalUUID(from: container, forKey: .libraryID)
         self.path = try container.decode(String.self, forKey: .path)
         self.includeResolved = try container.decodeIfPresent(Bool.self, forKey: .includeResolved) ?? true
         self.limit = try container.decodeIfPresent(Int.self, forKey: .limit)
@@ -252,7 +249,7 @@ extension MCPGetCommentsRequest: Codable {
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(encodeCanonicalFeedbackUUID(libraryID), forKey: .libraryID)
+        try container.encode(encodeCanonicalUUID(libraryID), forKey: .libraryID)
         try container.encode(path, forKey: .path)
         try container.encode(includeResolved, forKey: .includeResolved)
         try container.encode(limit, forKey: .limit)
@@ -314,7 +311,7 @@ extension MCPGetCommentsResponse: Codable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.libraryID = try decodeCanonicalFeedbackUUID(from: container, forKey: .libraryID)
+        self.libraryID = try decodeCanonicalUUID(from: container, forKey: .libraryID)
         self.path = try container.decode(String.self, forKey: .path)
         self.format = try container.decode(DocumentFormat.self, forKey: .format)
         self.revision = try container.decode(String.self, forKey: .revision)
@@ -328,7 +325,7 @@ extension MCPGetCommentsResponse: Codable {
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(encodeCanonicalFeedbackUUID(libraryID), forKey: .libraryID)
+        try container.encode(encodeCanonicalUUID(libraryID), forKey: .libraryID)
         try container.encode(path, forKey: .path)
         try container.encode(format, forKey: .format)
         try container.encode(revision, forKey: .revision)
@@ -376,19 +373,19 @@ extension MCPReplyToCommentRequest: Codable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.libraryID = try decodeCanonicalFeedbackUUID(from: container, forKey: .libraryID)
+        self.libraryID = try decodeCanonicalUUID(from: container, forKey: .libraryID)
         self.path = try container.decode(String.self, forKey: .path)
         self.expectedRevision = try container.decode(String.self, forKey: .expectedRevision)
-        self.threadID = try decodeCanonicalFeedbackUUID(from: container, forKey: .threadID)
+        self.threadID = try decodeCanonicalUUID(from: container, forKey: .threadID)
         self.body = try container.decode(String.self, forKey: .body)
     }
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(encodeCanonicalFeedbackUUID(libraryID), forKey: .libraryID)
+        try container.encode(encodeCanonicalUUID(libraryID), forKey: .libraryID)
         try container.encode(path, forKey: .path)
         try container.encode(expectedRevision, forKey: .expectedRevision)
-        try container.encode(encodeCanonicalFeedbackUUID(threadID), forKey: .threadID)
+        try container.encode(encodeCanonicalUUID(threadID), forKey: .threadID)
         try container.encode(body, forKey: .body)
     }
 }
@@ -430,7 +427,7 @@ extension MCPReplyToCommentResponse: Codable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.libraryID = try decodeCanonicalFeedbackUUID(from: container, forKey: .libraryID)
+        self.libraryID = try decodeCanonicalUUID(from: container, forKey: .libraryID)
         self.path = try container.decode(String.self, forKey: .path)
         self.format = try container.decode(DocumentFormat.self, forKey: .format)
         self.revision = try container.decode(String.self, forKey: .revision)
@@ -440,7 +437,7 @@ extension MCPReplyToCommentResponse: Codable {
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(encodeCanonicalFeedbackUUID(libraryID), forKey: .libraryID)
+        try container.encode(encodeCanonicalUUID(libraryID), forKey: .libraryID)
         try container.encode(path, forKey: .path)
         try container.encode(format, forKey: .format)
         try container.encode(revision, forKey: .revision)
@@ -467,6 +464,7 @@ public enum MCPFeedbackError: Error, LocalizedError, Equatable, Sendable {
     case unsupportedFormat(path: String)
     case documentNotFound(path: String)
     case threadNotFound(threadID: UUID)
+    case threadCapacityExceeded(limit: Int)
     case staleRevision(expectedRevision: String, currentRevision: String)
     case payloadTooLarge(reason: String)
     case documentUnreadable
@@ -490,7 +488,7 @@ public enum MCPFeedbackError: Error, LocalizedError, Equatable, Sendable {
             return .notFound
         case .staleRevision:
             return .conflict
-        case .payloadTooLarge:
+        case .threadCapacityExceeded, .payloadTooLarge:
             return .payloadTooLarge
         }
     }
@@ -519,6 +517,8 @@ public enum MCPFeedbackError: Error, LocalizedError, Equatable, Sendable {
             return "Document not found: \(path)"
         case .threadNotFound(let threadID):
             return "Shared comment thread not found: \(threadID.uuidString.lowercased())"
+        case .threadCapacityExceeded(let limit):
+            return "Shared comment thread has reached the maximum of \(limit) messages."
         case .staleRevision:
             return "Document revision does not match expected_revision. Reread the current revision before replying."
         case .payloadTooLarge(let reason):

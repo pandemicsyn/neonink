@@ -96,6 +96,8 @@ public struct DocumentSnapshot: Hashable, Identifiable, Sendable {
 
 /// Point-in-time snapshot of all discovered documents in a library, keyed by `DocumentID`.
 public struct LibrarySnapshot: Equatable, Sendable {
+    /// Identity of the directory pinned during discovery. Synthetic snapshots may omit it.
+    public let scannedRootIdentity: FilesystemIdentity?
     public let libraryID: UUID
     public let rootPath: String
     public let capturedAt: Date
@@ -105,8 +107,10 @@ public struct LibrarySnapshot: Equatable, Sendable {
         libraryID: UUID,
         rootPath: String,
         capturedAt: Date = Date(),
-        documents: [DocumentID: DocumentSnapshot]
+        documents: [DocumentID: DocumentSnapshot],
+        scannedRootIdentity: FilesystemIdentity? = nil
     ) {
+        self.scannedRootIdentity = scannedRootIdentity
         self.libraryID = libraryID
         self.rootPath = rootPath
         self.capturedAt = capturedAt
@@ -189,10 +193,51 @@ public struct LibraryBaseline: Equatable, Codable, Sendable {
     }
 }
 
+/// Strict UTF-8 byte validation shared across editing and revision services.
+public enum UTF8Validation {
+    /// Returns `true` when `data` contains strictly valid UTF-8 bytes without allocating
+    /// a `String` copy or performing lossy `U+FFFD` replacement.
+    public static func isValid(_ data: Data) -> Bool {
+        data.withUnsafeBytes { raw in
+            guard let bytes = raw.bindMemory(to: UInt8.self).baseAddress else {
+                return true
+            }
+            var iterator = UnsafeBufferPointer(start: bytes, count: raw.count).makeIterator()
+            var decoder = UTF8()
+            while true {
+                switch decoder.decode(&iterator) {
+                case .scalarValue:
+                    continue
+                case .emptyInput:
+                    return true
+                case .error:
+                    return false
+                }
+            }
+        }
+    }
+}
+
 /// Bounded-memory streaming SHA-256 content revision hasher.
 public enum DocumentRevisionHasher {
     public static let defaultChunkSize: Int = 64 * 1024 // 64 KiB
     public static let emptyContentRevision: String = sha256Hex(data: Data())
+
+    /// Returns `true` when `revision` is a 64-character lowercase hexadecimal SHA-256 digest.
+    public static func isValidRevision(_ revision: String) -> Bool {
+        let utf8 = revision.utf8
+        guard utf8.count == 64 else {
+            return false
+        }
+        for byte in utf8 {
+            let isDigit = byte >= 0x30 && byte <= 0x39 // '0'...'9'
+            let isLowerHex = byte >= 0x61 && byte <= 0x66 // 'a'...'f'
+            guard isDigit || isLowerHex else {
+                return false
+            }
+        }
+        return true
+    }
 
     /// Computes a lowercase 64-character SHA-256 hex digest for in-memory bytes.
     public static func sha256Hex(data: Data) -> String {

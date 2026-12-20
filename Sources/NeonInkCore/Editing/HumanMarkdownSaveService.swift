@@ -2,9 +2,11 @@ import Foundation
 
 /// Safe, atomic, revision-checked save service for human Markdown edits in Neon Ink.
 ///
-/// Reuses `MCPWriteService`'s pinned-descriptor root/parent verification, atomic staging/fsync/rename,
-/// canonical on-disk filename preservation, and outside-library `MCPWriteFileLock` (derived from
-/// `stateURL`) so human saves and MCP agent writes strictly serialize on the exact same document lock.
+/// Uses the shared neutral `PinnedDocumentWriteTransaction` for pinned-descriptor root/parent
+/// verification, atomic staging/fsync/rename, canonical on-disk filename preservation, and the
+/// outside-library `MCPWriteFileLock` (derived from `stateURL`) so human saves and MCP agent
+/// writes strictly serialize on the exact same document lock without routing human saves through
+/// `MCPWriteService`.
 ///
 /// Save contract:
 /// - Existing Markdown files only (never creates new files, directories, or follows symlinks; rejects HTML and non-Markdown files).
@@ -16,6 +18,9 @@ import Foundation
 /// - Rechecks library registration/authorization, current root identity, and exclusions via `reauthorize`
 ///   before locking, under lock, and immediately before atomic commit.
 /// - Works for private libraries independent of MCP grants and never enqueues human saves into `MCPReviewQueue`.
+/// - Returns the committed file's exact `(st_dev, st_ino)` in `MCPWriteResult.filesystemIdentity`,
+///   captured directly from the open descriptor inside the lock so a subsequent competing save cannot
+///   substitute another file's identity.
 public enum HumanMarkdownSaveService {
     /// Atomically saves `data` to an existing Markdown document using `MCPWriteLimits.default`.
     public static func save(
@@ -74,7 +79,7 @@ public enum HumanMarkdownSaveService {
             throw MCPWriteError.inputTooLarge(actualBytes: data.count, limitBytes: limits.maxInputBytes)
         }
 
-        guard String(data: data, encoding: .utf8) != nil else {
+        guard UTF8Validation.isValid(data) else {
             throw MCPWriteError.invalidOperation(reason: "Markdown payload must be valid UTF-8.")
         }
 
@@ -83,20 +88,22 @@ public enum HumanMarkdownSaveService {
             throw MCPWriteError.invalidOperation(reason: "Human Markdown save only supports Markdown files.")
         }
 
-        guard isValidSHA256Hex(expectedRevision) else {
+        guard DocumentRevisionHasher.isValidRevision(expectedRevision) else {
             throw MCPWriteError.invalidOperation(
                 reason: "expectedRevision must be a 64-character lowercase SHA-256 hex digest."
             )
         }
 
-        // 2. Execute through the shared pinned-descriptor, lock-serialized atomic mutation transaction.
-        return try MCPWriteService.executeMutation(
+        // 2. Execute through the shared neutral pinned-descriptor, lock-serialized atomic transaction.
+        return try PinnedDocumentWriteTransaction.execute(
             library: library,
             target: target,
             plan: .replaceExisting(
                 expectedRevision: expectedRevision,
-                mutation: .replaceExactMarkdownBytes(data: data)
+                operation: .replaceDocument,
+                inputByteCount: data.count
             ),
+            transformExisting: { _ in data },
             preview: false,
             stateURL: stateURL,
             limits: limits,
@@ -111,20 +118,5 @@ public enum HumanMarkdownSaveService {
             },
             reauthorize: reauthorize
         )
-    }
-
-    private static func isValidSHA256Hex(_ revision: String) -> Bool {
-        let utf8 = revision.utf8
-        guard utf8.count == 64 else {
-            return false
-        }
-        for byte in utf8 {
-            let isDigit = byte >= 0x30 && byte <= 0x39 // '0'...'9'
-            let isLowerHex = byte >= 0x61 && byte <= 0x66 // 'a'...'f'
-            guard isDigit || isLowerHex else {
-                return false
-            }
-        }
-        return true
     }
 }

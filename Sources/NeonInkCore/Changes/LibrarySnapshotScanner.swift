@@ -293,7 +293,8 @@ public struct LibrarySnapshotScanner: Sendable {
             libraryID: library.id,
             rootPath: canonicalRoot.path,
             capturedAt: Date(),
-            documents: documents
+            documents: documents,
+            scannedRootIdentity: pinnedRoot.identity
         )
         return .success(
             ScanData(

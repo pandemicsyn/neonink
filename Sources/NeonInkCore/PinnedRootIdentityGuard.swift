@@ -22,18 +22,30 @@ enum PinnedRootIdentityGuard {
     }
 
     /// Returns `true` when `expectedIdentity` is `nil` (legacy record compatibility) or matches
+    /// `liveRootIdentity`.
+    static func matchesBoundRootIdentity(
+        _ expectedIdentity: LibraryRootIdentity?,
+        liveRootIdentity: LibraryRootIdentity
+    ) -> Bool {
+        guard let expectedIdentity else {
+            return true
+        }
+        return expectedIdentity.matches(liveRootIdentity)
+    }
+
+    /// Returns `true` when `expectedIdentity` is `nil` (legacy record compatibility) or matches
     /// the identity captured directly from `pinnedRootFD`.
     static func matchesBoundRootIdentity(
         _ expectedIdentity: LibraryRootIdentity?,
         pinnedRootFD: Int32
     ) -> Bool {
-        guard let expectedIdentity else {
+        guard expectedIdentity != nil else {
             return true
         }
         guard let actualIdentity = captureIdentity(ofDirectoryFD: pinnedRootFD) else {
             return false
         }
-        return expectedIdentity.matches(actualIdentity)
+        return matchesBoundRootIdentity(expectedIdentity, liveRootIdentity: actualIdentity)
     }
 
     /// Verifies that every available bound `LibraryRootIdentity` on `callerLibrary` and
@@ -50,13 +62,9 @@ enum PinnedRootIdentityGuard {
         guard callerIdentity != nil || authorizedIdentity != nil else {
             return
         }
-        guard let actualIdentity = captureIdentity(ofDirectoryFD: pinnedRootFD) else {
-            throw MCPWriteError.rootIdentityChanged(libraryID: expectedLibraryID)
-        }
-        if let callerIdentity, !callerIdentity.matches(actualIdentity) {
-            throw MCPWriteError.rootIdentityChanged(libraryID: expectedLibraryID)
-        }
-        if let authorizedIdentity, !authorizedIdentity.matches(actualIdentity) {
+        guard let actualIdentity = captureIdentity(ofDirectoryFD: pinnedRootFD),
+              matchesBoundRootIdentity(callerIdentity, liveRootIdentity: actualIdentity),
+              matchesBoundRootIdentity(authorizedIdentity, liveRootIdentity: actualIdentity) else {
             throw MCPWriteError.rootIdentityChanged(libraryID: expectedLibraryID)
         }
     }

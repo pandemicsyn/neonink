@@ -25,7 +25,9 @@ public struct MCPInputLimits: Equatable, Sendable {
     public static let defaultMaxMetaSessionProviderBytes = 64
     public static let defaultMaxMetaSessionIDBytes = 256
     public static let defaultMaxMetaSessionURLBytes = 512
+    public static let defaultCommentsLimit = 50
     public static let defaultMaxCommentsLimit = 100
+    public static let defaultMessagesPerThread = 50
     public static let defaultMaxMessagesPerThread = 100
     public static let defaultMaxReplyBodyBytes = 16 * 1024
 
@@ -89,6 +91,16 @@ public struct MCPInputLimits: Equatable, Sendable {
         self.maxCommentsLimit = max(1, maxCommentsLimit)
         self.maxMessagesPerThread = max(1, maxMessagesPerThread)
         self.maxReplyBodyBytes = max(1, maxReplyBodyBytes)
+    }
+
+    /// Default per-page thread count for `get_comments`, clamped to `maxCommentsLimit`.
+    public var defaultCommentsPageLimit: Int {
+        min(Self.defaultCommentsLimit, maxCommentsLimit)
+    }
+
+    /// Default per-thread message count for comment responses, clamped to `maxMessagesPerThread`.
+    public var defaultMessagesPerThreadLimit: Int {
+        min(Self.defaultMessagesPerThread, maxMessagesPerThread)
     }
 }
 
@@ -172,11 +184,11 @@ public struct MCPByteRange: Codable, Equatable, Hashable, Sendable {
     }
 }
 
-private func encodeCanonicalUUID(_ uuid: UUID) -> String {
+func encodeCanonicalUUID(_ uuid: UUID) -> String {
     uuid.uuidString.lowercased()
 }
 
-private func decodeCanonicalUUID<K: CodingKey>(
+func decodeCanonicalUUID<K: CodingKey>(
     from container: KeyedDecodingContainer<K>,
     forKey key: K
 ) throws -> UUID {
@@ -189,6 +201,28 @@ private func decodeCanonicalUUID<K: CodingKey>(
         )
     }
     return uuid
+}
+
+func truncateUTF8Scalars(_ text: String, maxBytes: Int) -> (text: String, truncated: Bool) {
+    guard maxBytes > 0 else {
+        return ("", !text.isEmpty)
+    }
+    guard text.utf8.count > maxBytes else {
+        return (text, false)
+    }
+
+    var byteCount = 0
+    var endIndex = text.startIndex
+    for scalarIndex in text.unicodeScalars.indices {
+        let scalar = text.unicodeScalars[scalarIndex]
+        let scalarLen = scalar.utf8.count
+        if byteCount + scalarLen > maxBytes {
+            break
+        }
+        byteCount += scalarLen
+        endIndex = text.unicodeScalars.index(after: scalarIndex)
+    }
+    return (String(text[..<endIndex]), true)
 }
 
 // MARK: - list_libraries
@@ -222,15 +256,7 @@ extension MCPSharedLibrarySummary: Codable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        let rawID = try container.decode(String.self, forKey: .libraryID)
-        guard let libraryID = UUID(uuidString: rawID) else {
-            throw DecodingError.dataCorruptedError(
-                forKey: .libraryID,
-                in: container,
-                debugDescription: "Invalid library_id UUID."
-            )
-        }
-        self.libraryID = libraryID
+        self.libraryID = try decodeCanonicalUUID(from: container, forKey: .libraryID)
         self.displayName = try container.decode(String.self, forKey: .displayName)
         self.accessLevel = try container.decode(MCPWireAccessLevel.self, forKey: .accessLevel)
     }
@@ -1157,15 +1183,7 @@ public enum MCPAllowedFormats: Sendable {
 public enum MCPArgumentValidator {
     /// Checks whether `value` is a lowercase 64-character hexadecimal SHA-256 digest.
     public static func isValidRevision(_ value: String) -> Bool {
-        guard value.utf8.count == 64 else { return false }
-        for byte in value.utf8 {
-            let isDigit = byte >= 0x30 && byte <= 0x39 // '0'...'9'
-            let isLowerHex = byte >= 0x61 && byte <= 0x66 // 'a'...'f'
-            if !isDigit && !isLowerHex {
-                return false
-            }
-        }
-        return true
+        DocumentRevisionHasher.isValidRevision(value)
     }
 
     public static func validateAllowedKeys(
@@ -1248,6 +1266,15 @@ public enum MCPArgumentValidator {
         guard case .string(let value) = raw else {
             throw MCPArgumentValidationError("Argument '\(key)' must be a string.")
         }
+        return try validateNonEmptyString(value, key: key, maxBytes: maxBytes, trimCheck: trimCheck)
+    }
+
+    static func validateNonEmptyString(
+        _ value: String,
+        key: String,
+        maxBytes: Int,
+        trimCheck: Bool = true
+    ) throws -> String {
         if value.utf8.contains(0) {
             throw MCPArgumentValidationError("Argument '\(key)' must not contain NUL bytes.")
         }
@@ -1299,6 +1326,20 @@ public enum MCPArgumentValidator {
         guard case .string(let value) = raw else {
             throw MCPArgumentValidationError("Argument '\(key)' must be a string.")
         }
+        return try validateDocumentPath(
+            value,
+            key: key,
+            allowedFormats: allowedFormats,
+            maxBytes: maxBytes
+        )
+    }
+
+    static func validateDocumentPath(
+        _ value: String,
+        key: String,
+        allowedFormats: MCPAllowedFormats,
+        maxBytes: Int
+    ) throws -> String {
         if value.utf8.count > maxBytes {
             throw MCPArgumentValidationError(
                 "Argument '\(key)' exceeds maximum size of \(maxBytes) UTF-8 bytes.",

@@ -18,6 +18,7 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
     private let onFeedbackChange: (@Sendable (DocumentID) -> Void)?
     var lifetime: MCPServiceLifetime?
     var beforeAutoReviewSubmitForTesting: (@Sendable () -> Void)?
+    var feedbackHooksForTesting: MCPFeedbackHooks = .none
 
     public init(
         accessStore: MCPAccessStore,
@@ -36,15 +37,7 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
             maxInputBytes: limits.maxContentBytes,
             maxFileBytes: max(4 * 1024 * 1024, limits.maxContentBytes)
         )
-        self.feedbackLimits = MCPFeedbackLimits(
-            maxPathBytes: limits.maxPathBytes,
-            maxReplyBodyBytes: limits.maxReplyBodyBytes,
-            defaultThreadsLimit: min(MCPFeedbackLimits.default.defaultThreadsLimit, limits.maxCommentsLimit),
-            maxThreadsLimit: limits.maxCommentsLimit,
-            maxOffset: limits.maxListOffset,
-            defaultMessagesPerThread: min(MCPFeedbackLimits.default.defaultMessagesPerThread, limits.maxMessagesPerThread),
-            maxMessagesPerThread: limits.maxMessagesPerThread
-        )
+        self.feedbackLimits = MCPFeedbackLimits(inputLimits: limits)
         self.onFeedbackChange = onFeedbackChange
     }
 
@@ -234,7 +227,7 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
             let finalContent: String
             let truncated: Bool
             if let requestedMax = request.maxBytes, result.content.utf8.count > requestedMax {
-                finalContent = Self.truncateUTF8(result.content, maxBytes: requestedMax)
+                finalContent = truncateUTF8Scalars(result.content, maxBytes: requestedMax).text
                 truncated = true
             } else {
                 finalContent = result.content
@@ -510,16 +503,16 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
 
     public func replyToComment(_ request: MCPReplyToCommentRequest) async throws -> MCPReplyToCommentResponse {
         try await executeAsync {
-            let service = makeFeedbackService()
-            let response = try await service.replyToComment(request)
-            onFeedbackChange?(DocumentID(libraryID: response.libraryID, relativePath: response.path))
-            return response
+            let service = makeFeedbackService(onReplyCommitted: onFeedbackChange)
+            return try await service.replyToComment(request)
         }
     }
 
     /// Builds `MCPFeedbackService` at call time so it captures the live scoped `lifetime`
     /// injected by `MCPHTTPService` after copying the handler.
-    private func makeFeedbackService() -> MCPFeedbackService {
+    private func makeFeedbackService(
+        onReplyCommitted: (@Sendable (DocumentID) -> Void)? = nil
+    ) -> MCPFeedbackService {
         let lifetimeCheck: (@Sendable () throws -> Void)?
         if let activeLifetime = lifetime {
             lifetimeCheck = { @Sendable [activeLifetime] in
@@ -532,7 +525,9 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
             accessStore: accessStore,
             commentStore: commentStore,
             limits: feedbackLimits,
-            lifetimeCheck: lifetimeCheck
+            lifetimeCheck: lifetimeCheck,
+            onReplyCommitted: onReplyCommitted,
+            hooks: feedbackHooksForTesting
         )
     }
 
@@ -768,24 +763,5 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
                 message: "Could not persist review request."
             )
         }
-    }
-
-    private static func truncateUTF8(_ text: String, maxBytes: Int) -> String {
-        guard maxBytes > 0 else { return "" }
-        let utf8 = text.utf8
-        guard utf8.count > maxBytes else { return text }
-
-        var byteCount = 0
-        var endIndex = text.startIndex
-        for scalarIndex in text.unicodeScalars.indices {
-            let scalar = text.unicodeScalars[scalarIndex]
-            let scalarLen = scalar.utf8.count
-            if byteCount + scalarLen > maxBytes {
-                break
-            }
-            byteCount += scalarLen
-            endIndex = text.unicodeScalars.index(after: scalarIndex)
-        }
-        return String(text[..<endIndex])
     }
 }
