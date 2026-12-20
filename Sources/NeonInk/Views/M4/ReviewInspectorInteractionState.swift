@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 
 // MARK: - Filter & Partitioning
 
@@ -429,8 +430,14 @@ public struct ReviewInspectorDraftStore: Equatable, Sendable {
             return
         }
         var current = bucket(for: documentID)
+        let preserveExistingPrivateDraft = current.composer.isExpanded
+            && current.composer.audience == .privateNote
+            && current.composer.hasUnsentText
+            && audience == .sharedComment
         current.composer.isExpanded = true
-        current.composer.audience = audience
+        if !preserveExistingPrivateDraft {
+            current.composer.audience = audience
+        }
         current.composer.capturedQuote = selection.quote
         current.composer.capturedLocationLabel = selection.sectionHeading ?? selection.locationLabel
         storeBucket(current, for: documentID)
@@ -1141,5 +1148,55 @@ public struct ReviewInspectorDraftStore: Equatable, Sendable {
             }
         }
         return false
+    }
+}
+
+// MARK: - Window-Scoped Observable Draft Session
+
+/// Window-scoped, in-memory owner for `ReviewInspectorDraftStore`.
+///
+/// Keeps unsent per-document private note, shared comment, reply, and edit drafts alive across
+/// inspector tab switches, inspector hiding, and distraction-free transitions within the same
+/// window without persisting draft text to disk.
+@MainActor
+@Observable
+public final class ReviewInspectorDraftSession {
+    public var draftStore: ReviewInspectorDraftStore
+    @ObservationIgnored private var lastObservedDocumentID: String?
+
+    public init(draftStore: ReviewInspectorDraftStore = ReviewInspectorDraftStore()) {
+        self.draftStore = draftStore
+    }
+
+    /// Synchronizes document transitions and operation completions even while `ReviewInspectorView`
+    /// is unmounted (for example on Outline/Backlinks tabs, hidden inspector, or distraction-free mode).
+    public func sync(with state: ReviewInspectorState) {
+        let currentDocumentID = state.document?.documentID
+        if let previous = lastObservedDocumentID, previous != currentDocumentID {
+            handleDocumentChange(from: previous, to: currentDocumentID)
+        }
+        if currentDocumentID != nil {
+            lastObservedDocumentID = currentDocumentID
+        }
+        reconcile(with: state)
+    }
+
+    public func handleDocumentChange(from oldDocumentID: String?, to newDocumentID: String?) {
+        var updated = draftStore
+        updated.handleDocumentChange(from: oldDocumentID, to: newDocumentID)
+        if updated != draftStore {
+            draftStore = updated
+        }
+        if newDocumentID != nil {
+            lastObservedDocumentID = newDocumentID
+        }
+    }
+
+    public func reconcile(with state: ReviewInspectorState) {
+        var updated = draftStore
+        updated.reconcile(with: state)
+        if updated != draftStore {
+            draftStore = updated
+        }
     }
 }

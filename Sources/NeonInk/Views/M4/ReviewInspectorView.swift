@@ -12,9 +12,10 @@ import SwiftUI
 public struct ReviewInspectorView: View {
     private let colors: ThemePaletteColors
     private let state: ReviewInspectorState
+    private let externalDraftSession: ReviewInspectorDraftSession?
     private let onAction: (ReviewInspectorAction) -> Void
 
-    @State private var draftStore = ReviewInspectorDraftStore()
+    @State private var localDraftSession: ReviewInspectorDraftSession
     @State private var filter: ReviewInspectorFilter = .all
     @State private var showResolvedThreads = false
     @State private var activeEditor: ReviewEditorFocus?
@@ -22,11 +23,23 @@ public struct ReviewInspectorView: View {
     public init(
         colors: ThemePaletteColors,
         state: ReviewInspectorState,
+        draftSession: ReviewInspectorDraftSession? = nil,
         onAction: @escaping (ReviewInspectorAction) -> Void
     ) {
         self.colors = colors
         self.state = state
+        self.externalDraftSession = draftSession
+        _localDraftSession = State(initialValue: draftSession ?? ReviewInspectorDraftSession())
         self.onAction = onAction
+    }
+
+    private var draftSession: ReviewInspectorDraftSession {
+        externalDraftSession ?? localDraftSession
+    }
+
+    private var draftStore: ReviewInspectorDraftStore {
+        get { draftSession.draftStore }
+        nonmutating set { draftSession.draftStore = newValue }
     }
 
     private var palette: ReviewInspectorPalette {
@@ -47,15 +60,15 @@ public struct ReviewInspectorView: View {
         }
         .background(colors.sidebarBackground.swiftUIColor)
         .onAppear {
-            draftStore.reconcile(with: state)
+            draftSession.sync(with: state)
         }
         .onChange(of: state.document?.documentID) { oldID, newID in
-            draftStore.handleDocumentChange(from: oldID, to: newID)
+            draftSession.handleDocumentChange(from: oldID, to: newID)
             activeEditor = nil
             filter = .all
         }
         .onChange(of: state.operations) { _, _ in
-            draftStore.reconcile(with: state)
+            draftSession.reconcile(with: state)
         }
         .onKeyPress(.escape) {
             handleEscapeKey()
