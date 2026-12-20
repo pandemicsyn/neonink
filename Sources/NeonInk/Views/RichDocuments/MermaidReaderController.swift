@@ -28,14 +28,15 @@ final class MermaidReaderController {
     static let headerBarHeight: CGFloat = 32
     static let sourceHeaderOverlayHeight: CGFloat = 28
 
-    /// Only open diagram readers own the renderer and its decoded image cache.
-    /// The next reader can still load snapshots from disk after all windows close.
-    private weak static var sharedDefaultService: MermaidSnapshotService?
+    /// Only open readers retain the renderer and decoded images. A separate state
+    /// directory (e.g. a demo launch) must also have its own disk and memory cache.
+    private static let services = NSMapTable<NSURL, MermaidSnapshotService>.strongToWeakObjects()
 
-    private static func defaultService() -> MermaidSnapshotService {
-        if let sharedDefaultService { return sharedDefaultService }
-        let service = MermaidSnapshotService()
-        sharedDefaultService = service
+    static func defaultService(for stateURL: URL = PersistenceStore().fileURL) -> MermaidSnapshotService {
+        let cache = stateURL.deletingLastPathComponent().appendingPathComponent("Caches/Mermaid", isDirectory: true)
+        if let service = services.object(forKey: cache as NSURL) { return service }
+        let service = MermaidSnapshotService(cacheDirectoryURL: cache)
+        services.setObject(service, forKey: cache as NSURL)
         return service
     }
 
