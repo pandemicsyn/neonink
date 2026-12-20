@@ -19,6 +19,7 @@ class ReleaseTests(unittest.TestCase):
         stack.enter_context(patch.dict(os.environ, {
             "NEONINK_SIGN_IDENTITY": "Developer ID Application: Test",
             "NEONINK_NOTARY_PROFILE": "test",
+            "SENTRY_DSN": "https://key@example.invalid/1",
         }))
         stack.enter_context(patch.object(release, "build_app"))
         stack.enter_context(patch.object(release.appcast, "check_key"))
@@ -39,7 +40,7 @@ class ReleaseTests(unittest.TestCase):
 
     def test_local_never_uploads_even_with_signing_settings(self):
         self.build()
-        self.assertEqual([cmd[0] for cmd in self.commands], ["hdiutil", "hdiutil"])
+        self.assertEqual([cmd[0] for cmd in self.commands], ["dsymutil", "hdiutil", "hdiutil"])
 
     def test_draft_targets_commit_after_ticket_validation(self):
         self.build("--draft")
@@ -49,6 +50,22 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn("--prerelease", upload)
         self.assertEqual(upload[upload.index("--target") + 1], "a" * 40)
         self.assertIn(("xcrun", "stapler", "validate"), [cmd[:3] for cmd in self.commands[:-1]])
+        upload_dsym = ("sentry", "debug-files", "upload")
+        self.assertIn(upload_dsym, [cmd[:3] for cmd in self.commands[:-1]])
+
+    def test_draft_requires_sentry_dsn(self):
+        with patch.dict(os.environ, {"SENTRY_DSN": ""}):
+            with self.assertRaises(SystemExit):
+                self.build("--draft")
+        self.assertEqual(self.commands, [])
+
+    def test_sentry_settings_follow_signing_identity(self):
+        self.assertEqual(release.sentry_settings("-")["NeonInkSentryEnvironment"], "local")
+        production = release.sentry_settings("Developer ID Application: Test")
+        self.assertEqual(production, {"NeonInkSentryDSN": "https://key@example.invalid/1",
+                                      "NeonInkSentryEnvironment": "production"})
+        with patch.dict(os.environ, {"SENTRY_DSN": " "}):
+            self.assertEqual(release.sentry_settings("-"), {})
 
     def test_dirty_checkout_or_existing_tag_stops_before_packaging(self):
         for key in ("status", "ls-remote"):

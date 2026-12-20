@@ -10,6 +10,7 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.11.0"),
+        .package(url: "https://github.com/getsentry/sentry-cocoa", exact: "9.37.1"),
         .package(
             url: "https://github.com/AnYuan/MarkdownKit",
             revision: "8f6d49f961d748b714085ccf014ef7955f88d040"
@@ -27,6 +28,7 @@ let package = Package(
             dependencies: [
                 "NeonInkCore",
                 .product(name: "Sparkle", package: "Sparkle"),
+                .product(name: "SentrySPM", package: "sentry-cocoa"),
                 .product(name: "MarkdownKit", package: "MarkdownKit")
             ],
             resources: [.copy("AppIcons")]
