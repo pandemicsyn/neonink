@@ -6,6 +6,7 @@ struct ReaderContainerView: View {
     @Bindable var store: AppStore
     let reviewDraftSession: ReviewInspectorDraftSession
     @FocusState private var isFindFieldFocused: Bool
+    @AppStorage(HTMLPreviewPreferences.javaScriptEnabledKey) private var runsPreviewScripts = HTMLPreviewPreferences.defaultJavaScriptEnabled
     @State private var isolatedHTMLState: IsolatedHTMLPreviewState = .idle
     @State private var readerContainerWidth: CGFloat = 720
     @State private var passageActionHandlerID: UUID?
@@ -67,6 +68,14 @@ struct ReaderContainerView: View {
             return false
         }
         return true
+    }
+
+    private var previewStatus: String {
+        runsPreviewScripts ? "JavaScript On" : "JavaScript Off"
+    }
+
+    private var previewHelp: String {
+        "Read-only HTML preview. \(previewStatus). Network access is blocked. Change JavaScript in Settings → Appearance."
     }
 
     private var sourceToggleHelpText: String {
@@ -530,13 +539,9 @@ struct ReaderContainerView: View {
                         HStack(spacing: 4) {
                             Image(systemName: "lock.shield.fill")
                                 .font(.system(size: 10, weight: .semibold))
-                            Text(
-                                isCompactToolbar
-                                    ? "Isolated HTML"
-                                    : "Isolated Preview · Scripts & Network Blocked"
-                            )
-                            .font(.system(size: 10, weight: .semibold))
-                            .lineLimit(1)
+                            Text(isCompactToolbar ? previewStatus : "Isolated HTML · \(previewStatus)")
+                                .font(.system(size: 10, weight: .semibold))
+                                .lineLimit(1)
                         }
                         .foregroundStyle(colors.accent.swiftUIColor)
                         .padding(.horizontal, 7)
@@ -550,13 +555,13 @@ struct ReaderContainerView: View {
                                 .stroke(colors.accent.swiftUIColor.opacity(0.35), lineWidth: 1)
                         )
                         .fixedSize()
-                        .help("Isolated HTML preview — scripts and network access are blocked; HTML reports are read-only")
-                        .accessibilityLabel("Isolated HTML Preview. Scripts and network access are blocked. Read-only.")
+                        .help(previewHelp)
                     }
                 }
             }
             .accessibilityElement(children: .combine)
             .accessibilityLabel("Document path: \(libraryName), \(docID.relativePath)")
+            .accessibilityValue(isViewingIsolatedHTML ? previewHelp : "")
         } else {
             Text("Reader")
                 .font(.system(size: 12, weight: .medium))

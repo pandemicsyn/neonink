@@ -36,7 +36,7 @@ Your **Inbox** (`⇧⌘I`) is dedicated to agent submissions for Markdown plans 
 
 ## Annotations and feedback
 
-Passage annotations and shared feedback work in both rendered Markdown documents and isolated, script-free HTML reports.
+Passage annotations and shared feedback work in rendered Markdown and isolated HTML previews.
 
 - **Annotate a selected passage.** Select text in a Markdown document or HTML report, then click **Annotate in Review** (`⌥⌘N`) or open the **Review** inspector (`⌥⌘R`) to attach a note or comment to that passage. Press ⇧⌘Return in the composer to submit. Selecting other text leaves the draft on its original passage until you click **Use current selection**. Unsent comments survive closing the window and are lost when you quit Neon Ink.
 - **Keep notes private by default.** The composer defaults to **Private**, saving a highlight or personal note on your Mac that agents can never read, even when a library has read-write access. Switch to **Shared** to start a comment thread. For feedback, authorized agents see only the explicitly shared quote, its anchored revision, thread resolution state and thread messages. Surrounding context, character ranges, private notes, drafts and approval state stay local.
@@ -47,14 +47,20 @@ Passage annotations and shared feedback work in both rendered Markdown documents
 - **Store annotations outside your folders.** Private notes and shared comment threads live in local app storage outside your library directories.
 - **Future ideas.** Portable Markdown sidecar files for shared comments and inline accept or reject suggestions.
 
+## Interactive HTML reports
+
+Open a standalone HTML report to use its charts and filters. JavaScript runs automatically, including when a report is updated. To read reports without running their scripts, turn off **Settings → Appearance → Run JavaScript in HTML Previews**. The change also applies to the open preview.
+
+Reports stay read-only and network access stays blocked. You can select text, add private notes and share comments with either setting. Text inside a web component’s shadow tree can’t be annotated. Choose **Approve** in Review to approve the current revision.
+
 ## Rich documents and embeds
 
 | Format | Proposed experience |
 | --- | --- |
 | Markdown | Native reading and source editing, including tables, tasks and code |
-| HTML | Standalone reports in isolated previews, script-free today. Planned previews run JavaScript automatically, including changed reports, with a Settings toggle on by default and no repeated trust prompts. Turning the setting off blocks it. Isolation stays intact and human approval stays separate. |
+| HTML | [Interactive, isolated previews](#interactive-html-reports) for standalone reports |
 | Mermaid | Deferred, cached diagrams with zoom, fullscreen and source fallback |
-| STL | Cached thumbnails and an interactive 3D viewer with orbit and zoom |
+| STL | [Local models with a thumbnail and a 3D viewer](#stl-models) |
 | SVG and images | Scalable illustrations, image galleries, zoom and metadata |
 | PDF | Native PDFKit viewer |
 | CSV and TSV | Sortable, filterable tables |
@@ -75,6 +81,14 @@ A design note could embed sibling assets using optional wiki-style syntax. Ordin
 ```
 
 Embedded HTML follows the same isolation and script settings as a standalone report. A library link cannot bypass access restrictions.
+
+## STL models
+
+Choose **File → Open STL Model…** or follow a local link such as `[Inspect the hook](models/hook.stl)` in a Markdown document. The sheet opens on a thumbnail. Switch to **3D View** and drag to orbit, scroll or pinch to zoom, and double-click to reset. With the model focused, the arrow keys rotate, `+` and `−` zoom, and `0` resets the view.
+
+STL files store numbers without units. Choose the units used at export to label the dimensions. The choice does not rescale the model or change the file.
+
+Neon Ink reads binary and ASCII STL files up to 64 MiB and two million triangles. Relative links respect library exclusions. Symbolic links in a model path are blocked. The preview watches the file and its parent folder while open. Remote filesystem edits and moves higher in the folder tree may require reopening the preview.
 
 ## Writing
 
@@ -117,6 +131,6 @@ neonink search "authentication migration"
 ## Priorities
 
 - **Core v1 workflow.** Reading, libraries, themes, full-text search, Quick Open, Markdown editing, HTML reports, Inbox, annotations, shared agent feedback over MCP, revision comparisons and human approval.
-- **Also in the v1 roadmap.** Backlinks, Mermaid diagrams and STL previews.
+- **Also in the v1 roadmap.** Backlinks and Mermaid diagrams.
 - **Follow-up candidates.** Tabs, CLI, deep links, tags, smart collections, PDF, structured data and additional embeds.
 - **Longer term.** Knowledge graph, semantic search and iPhone and iPad clients.

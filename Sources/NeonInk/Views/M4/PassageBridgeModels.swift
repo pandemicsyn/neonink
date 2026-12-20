@@ -372,6 +372,7 @@ public enum PassageBridgeFailure: Error, Equatable, Sendable {
     case noActiveSurface
     case surfaceNotReady(surface: PassageSurfaceKind, reason: String)
     case staleDocumentGeneration(expected: UInt64, current: UInt64)
+    case staleTextOffsets(requested: NSRange, documentUTF16Length: Int)
     case emptyDocument
     case rangeOutOfBounds(requested: NSRange, documentUTF16Length: Int)
     case webKitBridgeUnavailable(reason: String)
@@ -388,6 +389,8 @@ public enum PassageBridgeFailure: Error, Equatable, Sendable {
             return reason.isEmpty ? "The document is still preparing. Try again once it finishes loading." : reason
         case .staleDocumentGeneration:
             return "The document changed before the passage action completed."
+        case .staleTextOffsets:
+            return "This passage moved after the page updated. Refresh or reattach this annotation to navigate to it."
         case .emptyDocument:
             return "This document has no visible text to select or highlight."
         case .rangeOutOfBounds(let requested, let length):

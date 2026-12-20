@@ -13,7 +13,7 @@ Read the [product vision](PRODUCT.md) for the review workflow and the [feature c
 - [x] Ship [themes](docs/themes.md) with the first reader. Include separate light and dark picks, system switching, preview cards, an extended palette and live customization.
 - [x] Create, duplicate, import and export custom themes. Keep typography and reading width independent of color.
 - [x] Open an existing folder in place. Support headings, lists, code, tables, local images and relative links.
-- [x] List standalone HTML reports alongside Markdown and open them in an isolated, script-free preview.
+- [x] List standalone HTML reports alongside Markdown and open them in an isolated preview. Milestone 5 adds the JavaScript setting.
 - [x] Add an outline, Find, keyboard navigation and reading position restoration.
 - [x] Check input size before rendering and offer a source view when rich rendering cannot proceed.
 
@@ -60,8 +60,8 @@ An agent edit during an unsaved human edit leaves both versions recoverable. Ope
 ## 5. Read rich documents
 
 - [ ] Integrate the async Mermaid prototype with adaptive sizing, zoom, source fallback and a persistent cache.
-- [ ] Run JavaScript automatically in isolated HTML previews, including changed reports, using a Settings toggle on by default with no repeated trust prompts. Turning the setting off blocks it. Keep network, local asset, navigation and native bridge isolation intact and keep human approval separate.
-- [ ] Generate STL thumbnails in the background and open a live Metal viewer with orbit and zoom.
+- [x] Run JavaScript automatically in isolated HTML previews, including changed reports, using a Settings toggle on by default with no repeated trust prompts. Turning the setting off blocks it. Keep network, local asset, navigation and native bridge isolation intact and keep human approval separate.
+- [x] Generate STL thumbnails in the background and open a live Metal viewer with orbit and zoom.
 
 **Ready when** prose appears before uncached diagrams finish, failed diagrams remain readable as source, and a changed asset refreshes without moving the reader. Confirm isolated HTML previews run JavaScript automatically across revisions without repeated trust prompts when the default Settings toggle is on, block it when off, stay isolated and keep human approval separate. Exercise larger meshes in a live window.
 

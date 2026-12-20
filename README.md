@@ -19,10 +19,12 @@ Share that comment with the agent and keep separate notes or highlights private 
 Choose **Add Library** and pick a folder. Add a personal notebook, an entire Git repository or just one project’s docs. Edit Markdown in Neon Ink or keep using Finder, Git and your favorite editor. Removing a library leaves your source files intact and deletes its local review data and drafts.
 
 - **Find the right document.** Search the text of one library or all of them, use Quick Open for filenames or follow backlinks to related notes.
-- **Edit Markdown safely.** Use the native source editor with undo, Markdown shortcuts and a jump back to the rendered paragraph. Untouched source and line endings stay intact, unsaved edits remain recoverable and external changes open side by side so you can compare and merge them. HTML reports open in a read-only preview with scripts disabled.
+- **Edit Markdown safely.** Use the native source editor with undo, Markdown shortcuts and a jump back to the rendered paragraph. Untouched source and line endings stay intact, unsaved edits remain recoverable and external changes open side by side so you can compare and merge them. HTML reports stay read-only.
+- **Explore interactive reports.** Use self-contained charts and filters in isolated HTML previews. JavaScript runs by default, including when a report changes. Turn it off in **Settings → Appearance → Run JavaScript in HTML Previews**.
 - **Annotate in context.** Keep private notes and highlights on Markdown passages and HTML report selections, stored outside your library folders.
 - **Catch up on changes.** Use **Recently Changed** to browse edits from any source across your libraries and compare changes since your last read. Your own edits stay out of your **Inbox**.
 - **Settle in for a long read.** Jump between headings, follow relative links, select text across paragraphs and return to your place in each library.
+- **Inspect a 3D model.** Open a relative STL link in Markdown or choose **File → Open STL Model…**. Orbit and zoom, then close the preview to return to your place.
 - **Make it yours.** Pair light and dark themes, customize a palette and keep your preferred type and reading width.
 
 No agent setup is required.

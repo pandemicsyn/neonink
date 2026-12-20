@@ -16,7 +16,7 @@ MANIFESTS = frozenset({"Package.swift", "Package.resolved"})
 
 AREAS = {
     "reader": (
-        "ReaderAndHTMLTests|ReaderRenderFreshnessTests|ReaderSidebarAndPassageActionTests|HTMLPassageLifecycleTests",
+        "ReaderAndHTMLTests|ReaderRenderFreshnessTests|ReaderSidebarAndPassageActionTests|HTMLPassageLifecycleTests|HTMLPassageActiveScriptBridgeTests|HTMLPassageNativeOverlayTests|HTMLInteractionPolicyTests|HTMLPreview",
         "Markdown reader and isolated HTML preview",
     ),
     "editor": (
@@ -31,6 +31,7 @@ AREAS = {
         "MCP|AgentServerModelTests|AgentUILogicTests|ReviewMetadataMergeAndReceiptConsistencyTests|ReviewSubmissionMetadataTests|HumanIOAndWriteTransactionTests",
         "Embedded MCP server, HTTP transport, tools, and agent UI",
     ),
+    "stl": ("STL", "STL decoding, file watching, Metal rendering and preview"),
     "search": ("Search", "SQLite FTS search index, sync, and backlinks"),
     "library": (
         "Library|RecentlyChangedTests|M2|M4ReconnectTests|M4ReplacedRootTests|AppStoreM4LifecycleTests",
@@ -60,11 +61,15 @@ SOURCE_AREAS = {
         "Sources/NeonInk/Views/M4/SharedCommentRecovery",
         "Sources/NeonInk/Views/M4/Passage",
     ),
+    "stl": ("Sources/NeonInkCore/RichDocuments/STL", "Sources/NeonInk/Views/RichDocuments/STL"),
     "library": ("Sources/NeonInk/AppStore+M4Reconnect.swift",),
     "search": ("Sources/NeonInkCore/Search/",),
     "reader": (
         "Sources/NeonInkCore/MarkdownDocumentRenderer.swift",
         "Sources/NeonInkCore/HTMLIsolation.swift",
+        "Sources/NeonInkCore/HTMLPreviewPolicy.swift",
+        "Sources/NeonInkCore/IsolatedHTMLWebView.swift",
+        "Sources/NeonInkCore/RichDocuments/HTML",
         "Sources/NeonInk/Views/SelectableReaderView.swift",
         "Sources/NeonInk/Views/ReaderContainerView.swift",
         "Sources/NeonInk/Views/IsolatedHTMLPreviewView.swift",
