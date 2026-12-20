@@ -1,5 +1,4 @@
 import AppKit
-import Darwin
 import Foundation
 import NeonInkCore
 import Observation
@@ -58,7 +57,7 @@ enum STLDisplayUnit: String, CaseIterable, Identifiable, Sendable {
         if v != 0, abs(v) < 0.01 || abs(v) >= 1_000_000 {
             return String(format: "%.4g", locale: Locale(identifier: "en_US_POSIX"), v)
         }
-        return v.formatted(.number.locale(Locale(identifier: "en_US_POSIX")).grouping(.never).precision(.fractionLength(0 ... 2)))
+        return v.formatted(.number.locale(Locale(identifier: "en_US_POSIX")).grouping(.never).precision(.fractionLength(0...2)))
     }
 }
 
@@ -89,11 +88,11 @@ final class STLPreviewController {
     @ObservationIgnored private var isContextValid: (@MainActor () -> Bool)?
     @ObservationIgnored private var loadGen: UInt64 = 0
     @ObservationIgnored private var thumbGen: UInt64 = 0
-    @ObservationIgnored private var watchSources: [any DispatchSourceFileSystemObject] = []
-    @ObservationIgnored private var watchDebounceTask: Task<Void, Never>?
-    @ObservationIgnored var loadTask: Task<Void, Never>?
-    @ObservationIgnored var thumbnailTask: Task<Void, Never>?
-    var isWatchingFile: Bool { !watchSources.isEmpty }
+    @ObservationIgnored private var watcher: STLAssetWatcher?
+    @ObservationIgnored private var loadedLibrary: LibraryRecord?
+    @ObservationIgnored private(set) var loadTask: Task<Void, Never>?
+    @ObservationIgnored private(set) var thumbnailTask: Task<Void, Never>?
+    private(set) var isWatchingFile = false
 
     init(
         meshLoader: @escaping MeshLoader = { req, lib in
@@ -105,7 +104,10 @@ final class STLPreviewController {
             }
         },
         thumbnailRenderer: @escaping ThumbnailRenderer = { try await STLMetalThumbnail.render(mesh: $0, pixelSize: CGSize(width: 1600, height: 1000), appearance: $1, camera: STLMetalCamera(zoom: 1.18)) }
-    ) { self.meshLoader = meshLoader; self.thumbnailRenderer = thumbnailRenderer }
+    ) {
+        self.meshLoader = meshLoader
+        self.thumbnailRenderer = thumbnailRenderer
+    }
 
     isolated deinit { release() }
 
@@ -115,38 +117,72 @@ final class STLPreviewController {
         appearance: STLMetalAppearance,
         isContextValid: @escaping @MainActor () -> Bool = { true }
     ) {
-        let isNew = currentRequest != request
-        currentRequest = request; self.libraryLookup = libraryLookup; self.appearance = appearance; self.isContextValid = isContextValid
-        if isNew {
-            viewMode = .thumbnail; camera = .default; state = .loading; resetThumbnail()
-            if case .standalone(let url) = request { armWatcher(for: url) } else { stopWatcher() }
+        if request != currentRequest {
+            release()
+            camera = .default
+            selectedUnit = .unspecified
         }
+        currentRequest = request
+        self.libraryLookup = libraryLookup
+        self.appearance = appearance
+        self.isContextValid = isContextValid
         reload()
     }
 
     func reload() {
-        guard let request = currentRequest, isContextValid?() ?? true else { return }
-        loadGen &+= 1; let gen = loadGen, library = request.libraryID.flatMap { libraryLookup?($0) }, loader = meshLoader
+        guard let request = currentRequest, isContextValid?() == true else { return }
+        let library = request.libraryID.flatMap { libraryLookup?($0) }
+        if let loadedLibrary, Self.scopeChanged(loadedLibrary, library) { clearAsset() }
         loadTask?.cancel()
-        loadTask = Task { @MainActor [weak self] in
+        stopWatching()
+        loadGen &+= 1
+        let generation = loadGen
+        let loader = meshLoader
+        loadTask = Task { [weak self] in
             do {
-                let loaded = try await loader(request, library)
-                guard let self, self.isCurrent(request), self.loadGen == gen else { return }
-                if let libID = request.libraryID {
-                    guard let live = self.libraryLookup?(libID) else { return }
-                    if live.rootPath != library?.rootPath || live.rootIdentity != library?.rootIdentity || live.exclusions != library?.exclusions {
-                        self.reload(); return
+                // The new watcher checks for changes between opening and watching.
+                // Retry a bounded number of times before offering a manual reload.
+                for _ in 0..<3 {
+                    try Task.checkCancellation()
+                    let loaded = try await loader(request, library)
+                    guard let self, self.loadGen == generation, self.validate(request, expected: library) else { return }
+                    let next = STLAssetWatcher()
+                    let target: STLAssetWatcher.Target
+                    switch request {
+                    case .standalone:
+                        target = .standalone(canonicalURL: loaded.fileURL)
+                    case .libraryAsset(let id, let path, _):
+                        guard let library else { throw STLMeshError.libraryUnavailable(libraryID: id) }
+                        target = .library(library: library, relativePath: loaded.canonicalRelativePath ?? path)
                     }
+                    let outcome = await next.arm(target: target, loaded: loaded) { [weak self] in
+                        Task { @MainActor in
+                            guard let self, self.loadGen == generation else { return }
+                            self.reload()
+                        }
+                    }
+                    guard self.loadGen == generation, self.validate(request, expected: library) else {
+                        await next.stop()
+                        return
+                    }
+                    if outcome == .needsReload { continue }
+                    self.isWatchingFile = outcome == .watching
+                    self.watcher = self.isWatchingFile ? next : nil
+                    self.loadedLibrary = library
+                    if case .loaded(let previous) = self.state,
+                       previous.contentRevision == loaded.contentRevision,
+                       previous.fileURL == loaded.fileURL { return }
+                    self.state = .loaded(loaded)
+                    self.renderThumbnail(loaded, request: request, library: library)
+                    return
                 }
-                let unchanged = if case .loaded(let cur) = self.state { cur.contentRevision == loaded.contentRevision && cur.fileURL == loaded.fileURL } else { false }
-                self.armWatcher(for: loaded.fileURL)
-                guard !unchanged else { return }
-                self.state = .loaded(loaded)
-                self.renderThumbnail(for: loaded.mesh, request: request)
-            } catch is CancellationError { return } catch {
-                guard let self, self.isCurrent(request), self.loadGen == gen else { return }
-                if let libID = request.libraryID, library != nil, self.libraryLookup?(libID) == nil { return }
-                self.resetThumbnail(); self.state = .failed(error.localizedDescription)
+                throw STLMeshError.ioFailure("The model changed while opening. Try reloading it.")
+            } catch is CancellationError {
+                return
+            } catch {
+                guard let self, self.loadGen == generation, self.validate(request, expected: library) else { return }
+                self.clearAsset()
+                self.state = .failed(error.localizedDescription)
             }
         }
     }
@@ -154,55 +190,76 @@ final class STLPreviewController {
     func updateAppearance(_ next: STLMetalAppearance) {
         guard next != appearance else { return }
         appearance = next
-        if case .loaded(let loaded) = state, let request = currentRequest { renderThumbnail(for: loaded.mesh, request: request) }
+        guard case .loaded(let loaded) = state, let request = currentRequest,
+              validate(request, expected: loadedLibrary) else { return }
+        renderThumbnail(loaded, request: request, library: loadedLibrary)
     }
 
     func release() {
-        loadGen &+= 1; loadTask?.cancel(); loadTask = nil
-        resetThumbnail(); stopWatcher()
-        currentRequest = nil; libraryLookup = nil; isContextValid = nil
-        state = .loading; viewMode = .thumbnail
+        loadGen &+= 1
+        loadTask?.cancel()
+        loadTask = nil
+        clearAsset()
+        currentRequest = nil
+        libraryLookup = nil
+        isContextValid = nil
+        viewMode = .thumbnail
     }
 
-    private func isCurrent(_ request: STLPreviewRequest) -> Bool { currentRequest == request && !Task.isCancelled && (isContextValid?() ?? true) }
-    private func resetThumbnail() { thumbGen &+= 1; thumbnailTask?.cancel(); thumbnailTask = nil; thumbnailState = .idle }
-    private func stopWatcher() { watchDebounceTask?.cancel(); watchDebounceTask = nil; watchSources.forEach { $0.cancel() }; watchSources.removeAll() }
-
-    private func armWatcher(for url: URL) {
-        stopWatcher()
-        let specs: [(String, Int32, DispatchSource.FileSystemEvent)] = [
-            (url.deletingLastPathComponent().path, O_EVTONLY | O_CLOEXEC, [.write, .rename, .delete, .attrib]),
-            (url.path, O_EVTONLY | O_NOFOLLOW | O_CLOEXEC, [.write, .extend, .delete, .rename, .attrib])
-        ]
-        watchSources = specs.compactMap { path, flags, mask in
-            let fd = Darwin.open(path, flags); guard fd >= 0 else { return nil }
-            let src = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: mask, queue: .main)
-            src.setEventHandler { [weak self] in
-                MainActor.assumeIsolated {
-                    self?.watchDebounceTask?.cancel()
-                    self?.watchDebounceTask = Task { @MainActor [weak self] in
-                        try? await Task.sleep(for: .milliseconds(75))
-                        guard let self, !Task.isCancelled else { return }
-                        self.reload()
-                    }
-                }
-            }
-            src.setCancelHandler { _ = Darwin.close(fd) }; src.resume(); return src
-        }
-    }
-
-    private func renderThumbnail(for mesh: STLMesh, request: STLPreviewRequest) {
-        thumbGen &+= 1; let gen = thumbGen, targetAppearance = appearance, renderer = thumbnailRenderer
-        thumbnailTask?.cancel(); thumbnailState = .rendering
-        thumbnailTask = Task { @MainActor [weak self] in
+    private func renderThumbnail(_ loaded: LoadedSTLMesh, request: STLPreviewRequest, library: LibraryRecord?) {
+        thumbGen &+= 1
+        let generation = thumbGen
+        let renderer = thumbnailRenderer
+        let targetAppearance = appearance
+        thumbnailTask?.cancel()
+        thumbnailState = .rendering
+        thumbnailTask = Task { [weak self] in
+            let result: ThumbnailState
             do {
-                let data = try await renderer(mesh, targetAppearance)
-                guard let self, self.isCurrent(request), self.thumbGen == gen else { return }
-                self.thumbnailState = .ready(data)
-            } catch is CancellationError { return } catch {
-                guard let self, self.isCurrent(request), self.thumbGen == gen else { return }
-                self.thumbnailState = .failed(error.localizedDescription)
+                result = try await .ready(renderer(loaded.mesh, targetAppearance))
+            } catch is CancellationError {
+                return
+            } catch {
+                result = .failed(error.localizedDescription)
             }
+            guard let self, self.thumbGen == generation, self.validate(request, expected: library) else { return }
+            self.thumbnailState = result
         }
+    }
+
+    static func scopeChanged(_ old: LibraryRecord?, _ new: LibraryRecord?) -> Bool {
+        old?.id != new?.id || old?.rootPath != new?.rootPath || old?.rootIdentity != new?.rootIdentity || old?.exclusions != new?.exclusions
+    }
+
+    private func validate(_ request: STLPreviewRequest, expected: LibraryRecord?) -> Bool {
+        guard currentRequest == request, !Task.isCancelled else { return false }
+        guard isContextValid?() == true else {
+            if case .loaded = state { clearAsset() }
+            return false
+        }
+        guard let id = request.libraryID else { return true }
+        let live = libraryLookup?(id)
+        guard Self.scopeChanged(expected, live) else { return true }
+        clearAsset()
+        if live != nil { reload() }
+        return false
+    }
+
+    private func stopWatching() {
+        isWatchingFile = false
+        if let watcher {
+            self.watcher = nil
+            Task { await watcher.stop() }
+        }
+    }
+
+    private func clearAsset() {
+        stopWatching()
+        thumbGen &+= 1
+        thumbnailTask?.cancel()
+        thumbnailTask = nil
+        thumbnailState = .idle
+        loadedLibrary = nil
+        state = .loading
     }
 }

@@ -25,6 +25,11 @@ struct STLPreviewSheetView: View {
                 }
                 Spacer(minLength: 8)
                 if case .loaded = controller.state {
+                    if !controller.isWatchingFile {
+                        Button("Reload", systemImage: "arrow.clockwise", action: controller.reload)
+                            .labelStyle(.iconOnly)
+                            .help("Automatic refresh is unavailable. Reload the model from disk.")
+                    }
                     Picker("View Mode", selection: $controller.viewMode) {
                         Text("Thumbnail").tag(STLPreviewController.ViewMode.thumbnail)
                         Text("3D View").tag(STLPreviewController.ViewMode.interactive)
@@ -41,7 +46,8 @@ struct STLPreviewSheetView: View {
         .frame(minWidth: 620, idealWidth: 740, minHeight: 480, idealHeight: 580)
         .task(id: request) { controller.start(request: request, libraryLookup: libraryLookup, appearance: metalAppearance, isContextValid: isContextValid) }
         .onChange(of: request.libraryID.flatMap(libraryLookup)) { old, new in
-            if old?.rootPath != new?.rootPath || old?.rootIdentity != new?.rootIdentity || old?.exclusions != new?.exclusions {
+            if STLPreviewController.scopeChanged(old, new) {
+                controller.release()
                 onClose()
             }
         }

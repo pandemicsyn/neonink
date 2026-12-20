@@ -213,15 +213,11 @@ final class STLPreviewTests: XCTestCase {
         let libID = UUID()
         var currentLibrary: LibraryRecord? = LibraryRecord(id: libID, displayName: "Lab", rootPath: "/tmp/lab", exclusions: [".git"])
         let gate = Gate<LoadedSTLMesh>()
-        let calls = Counter()
         let url = URL(fileURLWithPath: "/tmp/lab/part.stl")
         let req = STLPreviewRequest.libraryAsset(libraryID: libID, relativePath: "part.stl", sourceDocumentID: DocumentID(libraryID: libID, relativePath: "doc.md"))
 
         let controller = STLPreviewController(
-            meshLoader: { _, _ in
-                _ = await calls.increment()
-                return try await gate.wait()
-            },
+            meshLoader: { _, _ in try await gate.wait() },
             thumbnailRenderer: { _, _ in Data("ok".utf8) }
         )
 
@@ -257,6 +253,32 @@ final class STLPreviewTests: XCTestCase {
         XCTAssertFalse(controller.isWatchingFile)
     }
 
+    func testScopeChangeDiscardsPendingThumbnailAndStopsWatching() async throws {
+        let directory = try makeTempDir()
+        let file = directory.appendingPathComponent("part.stl")
+        try asciiSTL(scale: 2).write(to: file)
+        var library = LibraryRecord(id: UUID(), displayName: "Lab", rootPath: directory.path, exclusions: [])
+        let source = DocumentID(libraryID: library.id, relativePath: "doc.md")
+        let image = Gate<Data>()
+        let controller = STLPreviewController(thumbnailRenderer: { _, _ in try await image.wait() })
+        defer { controller.release() }
+        controller.start(
+            request: .libraryAsset(libraryID: library.id, relativePath: "part.stl", sourceDocumentID: source),
+            libraryLookup: { _ in library }, appearance: .light
+        )
+        await controller.loadTask?.value
+        guard controller.isWatchingFile else { return XCTFail("Expected a verified watch") }
+        await image.waitUntilStarted(1)
+        library.exclusions = ["part.stl"]
+        let pending = controller.thumbnailTask
+        await image.resolve(at: 0, with: .success(Data("stale".utf8)))
+        await pending?.value
+        await controller.loadTask?.value
+        XCTAssertEqual(controller.state, .failed(STLMeshError.excludedPath("part.stl").localizedDescription))
+        XCTAssertEqual(controller.thumbnailState, .idle)
+        XCTAssertFalse(controller.isWatchingFile)
+    }
+
     func testChangedAssetRefreshesOnAtomicReplaceAndStopsWatchingOnRelease() async throws {
         let dir = try makeTempDir()
         let stlURL = dir.appendingPathComponent("box.stl")
@@ -282,12 +304,8 @@ final class STLPreviewTests: XCTestCase {
 
         try asciiSTL(scale: 4).write(to: stlURL, options: .atomic)
 
-        let deadline = ContinuousClock.now + .seconds(2)
-        while ContinuousClock.now < deadline {
-            if case .loaded(let updated) = controller.state, updated.contentRevision != first.contentRevision {
-                break
-            }
-            try await Task.sleep(for: .milliseconds(40))
+        try await waitUntil {
+            if case .loaded(let updated) = controller.state { updated.contentRevision != first.contentRevision } else { false }
         }
         await controller.thumbnailTask?.value
 
@@ -304,5 +322,114 @@ final class STLPreviewTests: XCTestCase {
         XCTAssertEqual(controller.state, .loading)
         XCTAssertEqual(controller.thumbnailState, .idle)
         XCTAssertNil(controller.thumbnailImage)
+    }
+
+    private func waitUntil(_ condition: @MainActor () -> Bool, line: UInt = #line) async throws {
+        let deadline = ContinuousClock.now + .seconds(4)
+        while !condition() {
+            guard ContinuousClock.now < deadline else {
+                XCTFail("The model did not reach its expected state", line: line)
+                return
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    func testSiblingSavesDoNotReloadWhileInPlaceAtomicAndSymlinkChangesDo() async throws {
+        let dir = try makeTempDir()
+        let libRoot = dir.appendingPathComponent("Lib", isDirectory: true)
+        let models = libRoot.appendingPathComponent("models", isDirectory: true)
+        try FileManager.default.createDirectory(at: models, withIntermediateDirectories: true)
+        let stlURL = models.appendingPathComponent("part.stl")
+        try asciiSTL(scale: 1).write(to: stlURL, options: .atomic)
+        let lib = LibraryRecord(displayName: "CAD", rootPath: libRoot.path, rootIdentity: LibraryRootIdentity.capture(at: libRoot))
+        let req = STLPreviewRequest.libraryAsset(libraryID: lib.id, relativePath: "models/part.stl")
+        let loads = Counter(), thumbs = Counter()
+        let controller = STLPreviewController(
+            meshLoader: { r, rec in
+                _ = await loads.increment()
+                guard case .libraryAsset(_, let rel, _) = r, let rec else { throw STLMeshError.libraryUnavailable(libraryID: lib.id) }
+                return try await STLMeshLoader.load(relativePath: rel, in: rec)
+            },
+            thumbnailRenderer: { m, _ in
+                let n = await thumbs.increment()
+                return Data("t-\(n)-\(m.bounds.maxExtent)".utf8)
+            }
+        )
+
+        controller.start(request: req, libraryLookup: { _ in lib }, appearance: .light)
+        await controller.loadTask?.value
+        await controller.thumbnailTask?.value
+        XCTAssertTrue(controller.isWatchingFile)
+
+        // Unrelated sibling create + atomic save in the same directory must not reload the mesh
+        let sibling = models.appendingPathComponent("notes.md")
+        try Data("# hi".utf8).write(to: sibling)
+        try Data("# updated".utf8).write(to: sibling, options: .atomic)
+        try await Task.sleep(for: .milliseconds(200))
+        let sLoads = await loads.value, sThumbs = await thumbs.value
+        XCTAssertEqual(sLoads, 1)
+        XCTAssertEqual(sThumbs, 1)
+
+        // In-place edit (same inode) and atomic replace (new inode) both refresh
+        try asciiSTL(scale: 2).write(to: stlURL)
+        try await waitUntil { if case .loaded(let m) = controller.state { m.mesh.bounds.maxExtent == 2 } else { false } }
+        await controller.thumbnailTask?.value
+        let inPlaceLoads = await loads.value
+        XCTAssertEqual(inPlaceLoads, 2)
+
+        try asciiSTL(scale: 4).write(to: stlURL, options: .atomic)
+        try await waitUntil { if case .loaded(let m) = controller.state { m.mesh.bounds.maxExtent == 4 } else { false } }
+        await controller.thumbnailTask?.value
+        let atomicLoads = await loads.value
+        XCTAssertEqual(atomicLoads, 3)
+
+        // Replacing target with a symlink fails and releases the watch
+        let outside = dir.appendingPathComponent("outside.stl")
+        try asciiSTL(scale: 9).write(to: outside)
+        try FileManager.default.removeItem(at: stlURL)
+        try FileManager.default.createSymbolicLink(at: stlURL, withDestinationURL: outside)
+        try await waitUntil { if case .failed = controller.state { true } else { false } }
+        XCTAssertEqual(controller.state, .failed(STLMeshError.symlinkNotAllowed("models/part.stl").localizedDescription))
+        XCTAssertFalse(controller.isWatchingFile)
+        controller.release()
+    }
+
+    func testMidLoadReplacementIsCaughtAndUnvalidatedSymlinksAreNeverWatched() async throws {
+        let dir = try makeTempDir()
+        let realDir = dir.appendingPathComponent("real", isDirectory: true)
+        try FileManager.default.createDirectory(at: realDir, withIntermediateDirectories: true)
+        let stlURL = realDir.appendingPathComponent("box.stl")
+        try asciiSTL(scale: 1).write(to: stlURL, options: .atomic)
+        let pauseGate = Gate<Void>(), loads = Counter()
+        let controller = STLPreviewController(
+            meshLoader: { req, _ in
+                let call = await loads.increment()
+                guard case .standalone(let url) = req else { throw STLMeshError.invalidPath("bad") }
+                let loaded = try await STLMeshLoader.load(standaloneURL: url)
+                if call == 1 { try await pauseGate.wait() }
+                return loaded
+            },
+            thumbnailRenderer: { m, _ in Data("t-\(m.bounds.maxExtent)".utf8) }
+        )
+
+        controller.start(request: .standalone(url: stlURL), libraryLookup: { _ in nil }, appearance: .light)
+        await pauseGate.waitUntilStarted(1)
+        XCTAssertFalse(controller.isWatchingFile)
+        try asciiSTL(scale: 5).write(to: stlURL, options: .atomic)
+        await pauseGate.resolve(at: 0, with: .success(()))
+
+        try await waitUntil { if case .loaded(let m) = controller.state { m.mesh.bounds.maxExtent == 5 } else { false } }
+        let loadCount = await loads.value
+        XCTAssertEqual(loadCount, 2)
+        XCTAssertTrue(controller.isWatchingFile)
+
+        let linkDir = dir.appendingPathComponent("alias")
+        try FileManager.default.createSymbolicLink(at: linkDir, withDestinationURL: realDir)
+        controller.start(request: .standalone(url: linkDir.appendingPathComponent("box.stl")), libraryLookup: { _ in nil }, appearance: .light)
+        await controller.loadTask?.value
+        XCTAssertEqual(controller.state, .failed(STLMeshError.symlinkNotAllowed("box.stl").localizedDescription))
+        XCTAssertFalse(controller.isWatchingFile)
+        controller.release()
     }
 }
