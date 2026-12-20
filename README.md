@@ -26,7 +26,7 @@ swift run NeonInk
 
 To install a local app instead, use the [local build instructions](RELEASING.md#local-build) from the same checkout. Open the disk image, drag **Neon Ink** to **Applications**, eject the image and open **Neon Ink** from Applications. The app includes its own MCP server.
 
-For a first review, duplicate the [sample library](demo/README.md) at `demo/Field Notes` in Finder and choose **Add Library** on that copy. Open **Iceland → Shoot-Plan.md** and select a sentence under **Scout the shore**. In **Review**, choose **Share…**, ask a question and choose **Share Comment**. You can do this with agent access off.
+For a first review, duplicate the [sample library](demo/README.md) at `demo/Field Notes` in Finder and choose **Add Library** on that copy. If you have the [beta test samples](RELEASING.md#check-a-downloaded-beta-on-a-second-mac), use **Field Notes** from the unzipped folder. Open **Iceland → Shoot-Plan.md** and select a sentence under **Scout the shore**. In **Review** (⌥⌘R), choose **Share…**, ask “Where should I stand for the midnight shot?” and choose **Share Comment**. You can do this with agent access off.
 
 To try an agent revision, follow [Set up access](docs/mcp.md#set-up-access) and grant **Read & Write** only to the copy. Ask your agent to read the shared question, reply and revise the relevant section through Neon Ink. Open the submission in **Inbox**, compare the change in **Review**, resolve the thread and approve the revision if it looks right.
 
@@ -61,7 +61,7 @@ All clients using the same token share these permissions. They govern access thr
 ## Remove Neon Ink
 
 1. Save any drafts you want to keep. In **Settings → Agents**, turn off **Launch at Login** if it’s on.
-2. If you ever turned on **MCP Server**, choose **Revoke… → Revoke & Turn Off** if available. Turning on the server creates a Keychain token even if no agent connects. Check that the server is off and remove the connection and any copied token from your agent’s configuration.
+2. If you ever turned on **MCP Server**, choose **Revoke… → Revoke & Turn Off** if available. Turning on the server creates a Keychain token even if no agent connects. Wait for **Copy Token** and **Revoke…** to disappear. If you see a Keychain error, restore Keychain access and retry revocation even if the server says **Off**. Remove the connection and any copied token from your agent’s configuration.
 3. Choose **Neon Ink → Quit Neon Ink**. Closing the reader alone can leave the server running.
 4. Move **Neon Ink.app** from **Applications** to the Trash. If you used only `swift run`, there’s no installed app to remove. Keep your library folders, including any notes you saved inside the source checkout.
 

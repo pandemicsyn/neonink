@@ -1,6 +1,6 @@
 # Neon Ink macOS betas
 
-Use a Mac with macOS 27 or later, Xcode 27 or later and Python 3.9 or later.
+To build a beta, use macOS 27 or later, Xcode 27 or later and Python 3.9 or later.
 Build on the architecture you want to distribute. Each DMG contains one architecture.
 
 ## Local build
@@ -25,25 +25,66 @@ stay together and the script stops before uploading them.
 
 ## Check a downloaded beta on a second Mac
 
-1. Use a fresh account on macOS 27 or later. Download the DMG for the Mac’s
-   architecture and the matching `.dmg.sha256` file from the same release.
-   In their download directory, run `shasum -a 256 -c <checksum-file>`, substituting
-   the actual filename. Continue only if it reports `OK`. Open the image, install
-   as above and launch normally. Treat a Gatekeeper warning as a release blocker.
-2. Use a disposable copy of a Markdown project. Record its files and checksums
-   outside the library. Open a note with a Mermaid diagram, a small interactive
-   HTML report and an HTML report larger than 2 MiB. Check that the last one
-   shows a bounded source preview. Switch libraries, quit and reopen.
-3. Follow the [first review](README.md#install-and-try-neon-ink) and
-   [MCP setup](docs/mcp.md#set-up-access) with a test client. Check the server
-   and library start off. Grant access only to the test library. Leave a private
-   note alongside the shared question. Verify the client can read just the shared
-   thread, reply and revise the document while the reader window is closed.
-4. Reopen the reader. Compare, resolve and approve the revision. Make one more
-   change and confirm approval clears. Record the new checksums and account for
-   every change. Follow the [removal instructions](README.md#remove-neon-ink)
-   and verify the client disconnects and the library still matches the final
-   file list and checksums. Record the version, build, architecture and results.
+On the **build Mac**, run `./demo/prepare-review` at the commit being tested.
+Give the tester the resulting `NeonInk-Review.zip` alongside the beta. It contains
+two disposable libraries, an oversized report and the original checksums.
+The **test Mac** needs macOS 27 or later, a fresh account and an MCP client.
+
+1. Download the DMG for the Mac’s architecture and the matching `.dmg.sha256`
+   from the same release. In their download directory, run
+   `shasum -a 256 -c <checksum-file>` using the actual filename. Continue only
+   if it reports `OK`. Drag **Neon Ink** to **Applications**, eject the image
+   and open the installed app normally. Stop if Gatekeeper blocks it.
+2. Unzip the samples. In Terminal, change to the **Neon Ink Review** folder,
+   check that `commit.txt` matches the release commit and run
+   `shasum -a 256 -c original.sha256`. Add **Field Notes** and **Journal** as
+   separate libraries. Check that **Inbox** is empty and both grants and the
+   server are off.
+3. Open **Iceland → Shoot-Plan.md**. Check the diagram and follow the link to
+   **Night-Watch.html**. Try a different time. **Large.html** should show the
+   start of the source and a size warning, with no end marker. Switch to
+   **Journal**, quit and reopen. Check both libraries and run the
+   [keyboard and VoiceOver checks](docs/accessibility.md#check-a-release-build).
+4. In the shooting plan, select a sentence under **Scout the shore**. In
+   **Review**, choose **Share…**, ask “Where should I stand for the midnight
+   shot?” and choose **Share Comment**. Select another sentence, choose
+   **Private Note**, type a unique reminder and choose **Save Private Note**.
+5. [Connect a test client](docs/mcp.md#set-up-access). Grant **Read & Write**
+   only to **Field Notes**. Close the reader window and give the client this task.
+
+   > Use only Neon Ink MCP. Check that Field Notes is the only shared library.
+   > Read the comments on Iceland/Shoot-Plan.md and reply to my question.
+   > Read the outline and the “Scout the shore” section. Preview a section
+   > update that keeps the heading and adds one sentence about where to stand.
+   > Show me the diff and wait before saving.
+
+6. Check that the client saw only the shared question. The reply and preview
+   should leave **Inbox** empty. Ask the client to save the preview with
+   `update_section` and `preview: false`. Open **Inbox** from the menu bar.
+   Expect one submission. In **Review**, choose **Compare**, check the added
+   sentence and **Resolve** the thread. Confirm approval is still separate.
+   Choose **Approve**, then edit and save the plan again. Check that approval
+   clears and the thread stays resolved.
+
+### Check removal
+
+In the same **Neon Ink Review** folder, save the final file list and checksums.
+Only `Field Notes/Iceland/Shoot-Plan.md` should differ from the original.
+
+```sh
+find 'Field Notes' Journal -type f ! -name .DS_Store -exec shasum -a 256 {} + | LC_ALL=C sort -k 2 > final.sha256
+diff -u original.sha256 final.sha256
+```
+
+Follow the [removal instructions](README.md#remove-neon-ink), including token
+revocation, and confirm that the client disconnects. Run the following check.
+An empty diff means the library files and their contents survived removal.
+Record the version, build, commit, architecture and results.
+
+```sh
+find 'Field Notes' Journal -type f ! -name .DS_Store -exec shasum -a 256 {} + | LC_ALL=C sort -k 2 > removed.sha256
+diff -u final.sha256 removed.sha256
+```
 
 ## Stage a beta for testers
 
