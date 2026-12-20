@@ -1,0 +1,850 @@
+import AppKit
+import Foundation
+import NeonInkCore
+import SwiftUI
+
+// MARK: - Imperative Formatting Request
+
+/// Monotonic command token passed from toolbar actions into `EditorTextViewBridge`
+/// so button taps execute the exact same real-undo-group path as keyboard shortcuts.
+public struct EditorCommandRequest: Equatable, Sendable {
+    public let id: Int
+    public let command: EditorMarkdownCommand
+
+    public init(id: Int, command: EditorMarkdownCommand) {
+        self.id = id
+        self.command = command
+    }
+}
+
+// MARK: - TextKit 2 Markdown Source NSTextView
+
+/// Native macOS 27 TextKit 2 plain-text Markdown source `NSTextView`.
+/// Always instantiate with `MarkdownSourceTextView(usingTextLayoutManager: true)` or
+/// `MarkdownSourceTextView.makeTextKit2Editor()` and never access `.layoutManager`
+/// (which would force AppKit to fall back to TextKit 1).
+@MainActor
+public final class MarkdownSourceTextView: NSTextView {
+    /// Dedicated fallback undo manager when not attached to a window or delegate.
+    public var fallbackUndoManager: UndoManager?
+
+    /// Invoked on `Cmd+S` when this text view is first responder and not in IME composition.
+    public var onSaveShortcut: (() -> Void)?
+
+    /// Invoked on `Cmd+Return` when this text view is first responder and not in IME composition.
+    public var onReturnToReaderShortcut: (() -> Void)?
+
+    /// Active plain-text attributes matching the current `ResolvedThemeSnapshot`.
+    public private(set) var editorTypingAttributes: [NSAttributedString.Key: Any] = [:]
+
+    /// True while normalizing a non-LF paste or delegate insertion to avoid re-entrancy.
+    var isNormalizingIncomingEdit = false
+
+    override public var undoManager: UndoManager? {
+        super.undoManager ?? fallbackUndoManager
+    }
+
+    /// Creates a TextKit 2 `MarkdownSourceTextView` configured for exact plain LF-normalized Markdown source.
+    public static func makeTextKit2Editor(
+        accessibilityLabel: String = "Markdown source editor"
+    ) -> MarkdownSourceTextView {
+        let textView = MarkdownSourceTextView(usingTextLayoutManager: true)
+        textView.configureForPlainMarkdownSource(accessibilityLabel: accessibilityLabel)
+        return textView
+    }
+
+    /// Applies plain-text, non-substituting, accessible editor defaults without touching `.layoutManager`.
+    public func configureForPlainMarkdownSource(
+        accessibilityLabel: String = "Markdown source editor"
+    ) {
+        isEditable = true
+        isSelectable = true
+        isRichText = false
+        importsGraphics = false
+        allowsImageEditing = false
+        allowsUndo = true
+        usesFontPanel = false
+        usesRuler = false
+        usesInspectorBar = false
+        usesFindBar = false
+
+        // Disable all smart substitutions and automatic text mutations.
+        isAutomaticQuoteSubstitutionEnabled = false
+        isAutomaticDashSubstitutionEnabled = false
+        isAutomaticTextReplacementEnabled = false
+        isAutomaticSpellingCorrectionEnabled = false
+        isAutomaticLinkDetectionEnabled = false
+        isAutomaticDataDetectionEnabled = false
+        isContinuousSpellCheckingEnabled = false
+        isGrammarCheckingEnabled = false
+        smartInsertDeleteEnabled = false
+        isAutomaticTextCompletionEnabled = false
+
+        isHorizontallyResizable = false
+        isVerticallyResizable = true
+        autoresizingMask = [.width]
+        minSize = .zero
+        maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        drawsBackground = true
+        textContainerInset = NSSize(width: 40, height: 28)
+
+        textContainer?.widthTracksTextView = true
+        textContainer?.heightTracksTextView = false
+        textContainer?.lineFragmentPadding = 0
+        textContainer?.containerSize = NSSize(width: 720, height: CGFloat.greatestFiniteMagnitude)
+
+        setAccessibilityRole(.textArea)
+        setAccessibilityLabel(accessibilityLabel)
+        setAccessibilityHelp(
+            "Edit Markdown source. Press Command-S to save or Command-Return to return to the rendered paragraph."
+        )
+    }
+
+    /// Computes source-editor attributes matching `MarkdownDocumentRenderer.makeSourceAttributedString`.
+    public static func makeSourceAttributes(
+        for snapshot: ResolvedThemeSnapshot
+    ) -> [NSAttributedString.Key: Any] {
+        let baseSize = CGFloat(snapshot.typography.fontSize)
+        let lineMultiple = CGFloat(snapshot.typography.lineSpacingMultiple)
+        let monoFont = NSFont.monospacedSystemFont(ofSize: max(11, baseSize * 0.9), weight: .regular)
+
+        let paragraphStyle = NSMutableParagraphStyle()
+        paragraphStyle.lineHeightMultiple = max(1.25, lineMultiple * 0.92)
+        paragraphStyle.lineBreakMode = .byWordWrapping
+
+        return [
+            .font: monoFont,
+            .foregroundColor: snapshot.colors.text.nsColor,
+            .paragraphStyle: paragraphStyle
+        ]
+    }
+
+    /// Applies theme colors and source typography without registering an undo action or losing selection.
+    public func applyThemeSnapshot(_ snapshot: ResolvedThemeSnapshot, restyleStorage: Bool = true) {
+        let colors = snapshot.colors
+        backgroundColor = colors.readerBackground.nsColor
+        insertionPointColor = colors.accent.nsColor
+        selectedTextAttributes = [
+            .backgroundColor: colors.selection.nsColor
+        ]
+
+        let attributes = Self.makeSourceAttributes(for: snapshot)
+        editorTypingAttributes = attributes
+        typingAttributes = attributes
+
+        guard restyleStorage, let storage = textStorage, storage.length > 0 else {
+            return
+        }
+
+        let savedSelection = selectedRange()
+        let fullRange = NSRange(location: 0, length: storage.length)
+        if let contentStorage = textContentStorage {
+            contentStorage.performEditingTransaction {
+                storage.setAttributes(attributes, range: fullRange)
+            }
+        } else {
+            storage.beginEditing()
+            storage.setAttributes(attributes, range: fullRange)
+            storage.endEditing()
+        }
+
+        if !hasMarkedText() {
+            let safeSelection = EditorSelection.safeRange(savedSelection, in: string as NSString)
+            if selectedRange() != safeSelection {
+                setSelectedRange(safeSelection)
+            }
+        }
+        typingAttributes = attributes
+    }
+
+    /// Replaces the entire document without touching undo history (used on document load or explicit reset).
+    public func replaceDocumentTextWithoutUndo(
+        _ rawText: String,
+        selection: EditorSelection,
+        clearUndoStack: Bool = true
+    ) {
+        let normalized = EditorSourceNormalizer.normalizeToLF(rawText)
+        let attributed = NSAttributedString(string: normalized, attributes: editorTypingAttributes)
+
+        if let storage = textStorage {
+            if let contentStorage = textContentStorage {
+                contentStorage.performEditingTransaction {
+                    storage.setAttributedString(attributed)
+                }
+            } else {
+                storage.beginEditing()
+                storage.setAttributedString(attributed)
+                storage.endEditing()
+            }
+        } else {
+            string = normalized
+        }
+
+        if clearUndoStack {
+            undoManager?.removeAllActions()
+        }
+
+        let safeSelection = selection.clamped(to: normalized).nsRange
+        setSelectedRange(safeSelection)
+        if !editorTypingAttributes.isEmpty {
+            typingAttributes = editorTypingAttributes
+        }
+    }
+
+    /// Applies an external same-document text change (such as merging a conflict hunk) as a single undoable edit.
+    @discardableResult
+    public func applyExternalTextChangeUndoably(
+        to rawText: String,
+        selection: EditorSelection,
+        actionName: String = "Merge External Text"
+    ) -> Bool {
+        let normalized = EditorSourceNormalizer.normalizeToLF(rawText)
+        let current = string
+        guard normalized != current else {
+            let safeSel = selection.clamped(to: current).nsRange
+            if !hasMarkedText(), selectedRange() != safeSel {
+                setSelectedRange(safeSel)
+            }
+            return false
+        }
+
+        guard isEditable else {
+            replaceDocumentTextWithoutUndo(normalized, selection: selection, clearUndoStack: false)
+            return true
+        }
+
+        let (diffRange, replacement) = Self.minimalUTF16Replacement(from: current, to: normalized)
+        let resultingRange = selection.clamped(to: normalized).nsRange
+        let edit = EditorTextEdit(
+            replacementRange: diffRange,
+            replacementText: replacement,
+            resultingSelection: resultingRange,
+            actionName: actionName
+        )
+        return applyUndoableEdit(edit)
+    }
+
+    /// Executes a Markdown formatting command inside a real `UndoManager` undo group.
+    @discardableResult
+    public func applyMarkdownCommand(_ command: EditorMarkdownCommand) -> Bool {
+        guard isEditable else { return false }
+        if hasMarkedText() {
+            unmarkText()
+        }
+        guard let edit = EditorMarkdownFormatter.makeEdit(
+            command: command,
+            in: string,
+            selection: selectedRange()
+        ) else {
+            return false
+        }
+        return applyUndoableEdit(edit)
+    }
+
+    /// Inserts plain LF-normalized text at the current selection as a single undoable group.
+    @discardableResult
+    public func insertPlainLFText(_ rawText: String, actionName: String = "Paste") -> Bool {
+        guard isEditable else { return false }
+        if hasMarkedText() {
+            unmarkText()
+        }
+        let normalized = EditorSourceNormalizer.normalizeToLF(rawText)
+        let safeRange = EditorSelection.safeRange(selectedRange(), in: string as NSString)
+        let endLocation = safeRange.location + (normalized as NSString).length
+        let edit = EditorTextEdit(
+            replacementRange: safeRange,
+            replacementText: normalized,
+            resultingSelection: NSRange(location: endLocation, length: 0),
+            actionName: actionName
+        )
+        return applyUndoableEdit(edit)
+    }
+
+    /// Applies an `EditorTextEdit` through AppKit's native undoable text-change pipeline.
+    @discardableResult
+    public func applyUndoableEdit(_ edit: EditorTextEdit) -> Bool {
+        guard isEditable else { return false }
+
+        let safeRange = EditorSelection.safeRange(edit.replacementRange, in: string as NSString)
+        let normalizedReplacement = EditorSourceNormalizer.normalizeToLF(edit.replacementText)
+
+        breakUndoCoalescing()
+
+        let activeUndo: UndoManager? = {
+            guard let undo = undoManager,
+                  undo.isUndoRegistrationEnabled,
+                  !undo.isUndoing,
+                  !undo.isRedoing else {
+                return nil
+            }
+            return undo
+        }()
+
+        // Always pair only our own undo group. Never manually close an implicit `groupsByEvent`
+        // level-1 group or toggle `groupsByEvent`: `NSUndoManager` schedules a run-loop callback
+        // (`_endUndoGroupRemovingIfEmpty:`) for each implicit event group, so closing it manually
+        // leaves subsequent `_registerUndoObject:` calls without an open group and throws an
+        // uncaught `NSInternalInconsistencyException` when the run loop drains.
+        activeUndo?.beginUndoGrouping()
+        defer {
+            activeUndo?.endUndoGrouping()
+        }
+
+        let previousNormalizing = isNormalizingIncomingEdit
+        isNormalizingIncomingEdit = true
+        let allowed = shouldChangeText(in: safeRange, replacementString: normalizedReplacement)
+        isNormalizingIncomingEdit = previousNormalizing
+
+        guard allowed else {
+            return false
+        }
+
+        if let storage = textStorage {
+            storage.beginEditing()
+            storage.replaceCharacters(in: safeRange, with: normalizedReplacement)
+            let insertedLength = (normalizedReplacement as NSString).length
+            if insertedLength > 0, !editorTypingAttributes.isEmpty {
+                let insertedRange = NSRange(location: safeRange.location, length: insertedLength)
+                storage.setAttributes(editorTypingAttributes, range: insertedRange)
+            }
+            storage.endEditing()
+        }
+
+        didChangeText()
+        breakUndoCoalescing()
+        activeUndo?.setActionName(edit.actionName)
+
+        let safeFinalSelection = EditorSelection.safeRange(edit.resultingSelection, in: string as NSString)
+        setSelectedRange(safeFinalSelection)
+        if !editorTypingAttributes.isEmpty {
+            typingAttributes = editorTypingAttributes
+        }
+        scrollRangeToVisible(safeFinalSelection)
+        return true
+    }
+
+    // MARK: - Plain LF-Normalized Paste
+
+    override public func paste(_ sender: Any?) {
+        guard isEditable else {
+            NSSound.beep()
+            return
+        }
+        guard let rawString = NSPasteboard.general.string(forType: .string) else {
+            return
+        }
+        _ = insertPlainLFText(rawString, actionName: "Paste")
+    }
+
+    override public func pasteAsPlainText(_ sender: Any?) {
+        paste(sender)
+    }
+
+    // MARK: - Keyboard Shortcuts
+
+    override public func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard window?.firstResponder === self else {
+            return super.performKeyEquivalent(with: event)
+        }
+        // Never steal key events while an IME composition (marked text) is active.
+        guard !hasMarkedText() else {
+            return super.performKeyEquivalent(with: event)
+        }
+
+        guard let action = EditorShortcutMatcher.match(
+            charactersIgnoringModifiers: event.charactersIgnoringModifiers,
+            keyCode: event.keyCode,
+            modifiers: event.modifierFlags
+        ) else {
+            return super.performKeyEquivalent(with: event)
+        }
+
+        switch action {
+        case .save:
+            onSaveShortcut?()
+            return true
+        case .returnToReader:
+            onReturnToReaderShortcut?()
+            return true
+        case .format(let command):
+            guard isEditable else { return false }
+            _ = applyMarkdownCommand(command)
+            return true
+        }
+    }
+
+    // MARK: - Minimal UTF-16 Replacement Helper
+
+    static func minimalUTF16Replacement(
+        from old: String,
+        to new: String
+    ) -> (range: NSRange, replacement: String) {
+        let oldNS = old as NSString
+        let newNS = new as NSString
+        let oldLen = oldNS.length
+        let newLen = newNS.length
+
+        var prefix = 0
+        let minLen = min(oldLen, newLen)
+        while prefix < minLen, oldNS.character(at: prefix) == newNS.character(at: prefix) {
+            prefix += 1
+        }
+        // Avoid splitting surrogate pairs at prefix boundary.
+        if prefix > 0, prefix < oldLen {
+            let composed = oldNS.rangeOfComposedCharacterSequence(at: prefix)
+            if composed.location < prefix {
+                prefix = composed.location
+            }
+        }
+
+        var oldSuffixEnd = oldLen
+        var newSuffixEnd = newLen
+        while oldSuffixEnd > prefix,
+              newSuffixEnd > prefix,
+              oldNS.character(at: oldSuffixEnd - 1) == newNS.character(at: newSuffixEnd - 1) {
+            oldSuffixEnd -= 1
+            newSuffixEnd -= 1
+        }
+        if oldSuffixEnd < oldLen {
+            let composed = oldNS.rangeOfComposedCharacterSequence(at: oldSuffixEnd)
+            if composed.location < oldSuffixEnd {
+                let delta = NSMaxRange(composed) - oldSuffixEnd
+                oldSuffixEnd = min(oldLen, oldSuffixEnd + delta)
+                newSuffixEnd = min(newLen, newSuffixEnd + delta)
+            }
+        }
+
+        let replaceRange = NSRange(location: prefix, length: max(0, oldSuffixEnd - prefix))
+        let replacement = newNS.substring(with: NSRange(location: prefix, length: max(0, newSuffixEnd - prefix)))
+        return (replaceRange, replacement)
+    }
+}
+
+// MARK: - SwiftUI Bridge (Editable TextKit 2 Source Editor)
+
+/// SwiftUI `NSViewRepresentable` bridging `MarkdownSourceTextView(usingTextLayoutManager: true)`.
+public struct EditorTextViewBridge: NSViewRepresentable {
+    @Binding public var text: String
+    @Binding public var selection: EditorSelection
+    public let documentID: String
+    public let undoResetRevision: Int
+    public let isEditable: Bool
+    public let themeSnapshot: ResolvedThemeSnapshot
+    public let centerColumnWidth: Bool
+    public let accessibilityLabel: String
+    public let pendingCommand: EditorCommandRequest?
+    public let onSaveShortcut: () -> Void
+    public let onReturnToReaderShortcut: () -> Void
+
+    public init(
+        text: Binding<String>,
+        selection: Binding<EditorSelection>,
+        documentID: String,
+        undoResetRevision: Int = 0,
+        isEditable: Bool = true,
+        themeSnapshot: ResolvedThemeSnapshot,
+        centerColumnWidth: Bool = true,
+        accessibilityLabel: String = "Markdown source editor",
+        pendingCommand: EditorCommandRequest? = nil,
+        onSaveShortcut: @escaping () -> Void = {},
+        onReturnToReaderShortcut: @escaping () -> Void = {}
+    ) {
+        self._text = text
+        self._selection = selection
+        self.documentID = documentID
+        self.undoResetRevision = undoResetRevision
+        self.isEditable = isEditable
+        self.themeSnapshot = themeSnapshot
+        self.centerColumnWidth = centerColumnWidth
+        self.accessibilityLabel = accessibilityLabel
+        self.pendingCommand = pendingCommand
+        self.onSaveShortcut = onSaveShortcut
+        self.onReturnToReaderShortcut = onReturnToReaderShortcut
+    }
+
+    public func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    public func makeNSView(context: Context) -> NSScrollView {
+        let scrollView = NSScrollView()
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = false
+        scrollView.autohidesScrollers = true
+        scrollView.borderType = .noBorder
+        scrollView.drawsBackground = true
+        scrollView.backgroundColor = themeSnapshot.colors.readerBackground.nsColor
+
+        let textView = MarkdownSourceTextView.makeTextKit2Editor(accessibilityLabel: accessibilityLabel)
+        textView.delegate = context.coordinator
+        textView.fallbackUndoManager = context.coordinator.editorUndoManager
+        textView.isEditable = isEditable
+        textView.applyThemeSnapshot(themeSnapshot, restyleStorage: false)
+
+        let coordinator = context.coordinator
+        textView.onSaveShortcut = { [weak coordinator] in
+            coordinator?.parent.onSaveShortcut()
+        }
+        textView.onReturnToReaderShortcut = { [weak coordinator] in
+            coordinator?.parent.onReturnToReaderShortcut()
+        }
+
+        scrollView.documentView = textView
+
+        coordinator.scrollView = scrollView
+        coordinator.textView = textView
+        coordinator.installObservers()
+
+        coordinator.syncInitialContent(
+            text: text,
+            selection: selection,
+            documentID: documentID,
+            undoResetRevision: undoResetRevision,
+            themeSnapshot: themeSnapshot
+        )
+        coordinator.updateColumnInsets()
+
+        return scrollView
+    }
+
+    public func updateNSView(_ scrollView: NSScrollView, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.parent = self
+
+        guard let textView = coordinator.textView else {
+            return
+        }
+
+        scrollView.backgroundColor = themeSnapshot.colors.readerBackground.nsColor
+
+        if textView.isEditable != isEditable {
+            textView.isEditable = isEditable
+        }
+        if textView.accessibilityLabel() != accessibilityLabel {
+            textView.setAccessibilityLabel(accessibilityLabel)
+        }
+
+        let styleSignature = StyleSignature(
+            colors: themeSnapshot.colors,
+            fontSize: themeSnapshot.typography.fontSize,
+            lineSpacingMultiple: themeSnapshot.typography.lineSpacingMultiple
+        )
+        if coordinator.lastStyleSignature != styleSignature {
+            coordinator.lastStyleSignature = styleSignature
+            textView.applyThemeSnapshot(themeSnapshot, restyleStorage: true)
+        }
+
+        coordinator.updateColumnInsets()
+        coordinator.syncExternalStateIfNeeded(
+            incomingText: text,
+            incomingSelection: selection,
+            documentID: documentID,
+            undoResetRevision: undoResetRevision
+        )
+
+        if let request = pendingCommand, request.id != coordinator.lastHandledCommandID {
+            coordinator.lastHandledCommandID = request.id
+            DispatchQueue.main.async { [weak coordinator] in
+                MainActor.assumeIsolated {
+                    guard let coordinator, let textView = coordinator.textView else { return }
+                    if let window = textView.window, window.firstResponder !== textView {
+                        window.makeFirstResponder(textView)
+                    }
+                    _ = textView.applyMarkdownCommand(request.command)
+                }
+            }
+        }
+    }
+
+    struct StyleSignature: Equatable {
+        let colors: ThemePaletteColors
+        let fontSize: Double
+        let lineSpacingMultiple: Double
+    }
+
+    @MainActor
+    public final class Coordinator: NSObject, NSTextViewDelegate {
+        public var parent: EditorTextViewBridge
+        public weak var scrollView: NSScrollView?
+        public weak var textView: MarkdownSourceTextView?
+
+        /// Per-editor `UndoManager` isolated from unrelated controls in the window.
+        public let editorUndoManager = UndoManager()
+
+        var lastDocumentID: String?
+        var lastUndoResetRevision: Int = -1
+        var lastStyleSignature: StyleSignature?
+        var lastHandledCommandID: Int = -1
+        var isApplyingProgrammaticUpdate = false
+
+        private var frameObserver: NSObjectProtocol?
+
+        public init(_ parent: EditorTextViewBridge) {
+            self.parent = parent
+        }
+
+        isolated deinit {
+            if let frameObserver {
+                NotificationCenter.default.removeObserver(frameObserver)
+            }
+        }
+
+        func installObservers() {
+            guard let scrollView else { return }
+            scrollView.postsFrameChangedNotifications = true
+            frameObserver = NotificationCenter.default.addObserver(
+                forName: NSView.frameDidChangeNotification,
+                object: scrollView,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.updateColumnInsets()
+                }
+            }
+        }
+
+        func syncInitialContent(
+            text: String,
+            selection: EditorSelection,
+            documentID: String,
+            undoResetRevision: Int,
+            themeSnapshot: ResolvedThemeSnapshot
+        ) {
+            guard let textView else { return }
+            isApplyingProgrammaticUpdate = true
+            defer { isApplyingProgrammaticUpdate = false }
+
+            lastDocumentID = documentID
+            lastUndoResetRevision = undoResetRevision
+            lastStyleSignature = StyleSignature(
+                colors: themeSnapshot.colors,
+                fontSize: themeSnapshot.typography.fontSize,
+                lineSpacingMultiple: themeSnapshot.typography.lineSpacingMultiple
+            )
+            textView.replaceDocumentTextWithoutUndo(text, selection: selection, clearUndoStack: true)
+        }
+
+        func syncExternalStateIfNeeded(
+            incomingText: String,
+            incomingSelection: EditorSelection,
+            documentID: String,
+            undoResetRevision: Int
+        ) {
+            guard let textView else { return }
+
+            let isDocumentSwitch = lastDocumentID != documentID
+            let isExplicitUndoReset = lastUndoResetRevision != undoResetRevision
+
+            // Never clobber an active IME composition unless switching documents or resetting explicitly.
+            if textView.hasMarkedText() && !isDocumentSwitch && !isExplicitUndoReset {
+                return
+            }
+
+            let normalizedIncoming = EditorSourceNormalizer.normalizeToLF(incomingText)
+
+            if isDocumentSwitch || isExplicitUndoReset {
+                isApplyingProgrammaticUpdate = true
+                defer { isApplyingProgrammaticUpdate = false }
+
+                lastDocumentID = documentID
+                lastUndoResetRevision = undoResetRevision
+                if textView.hasMarkedText() {
+                    textView.unmarkText()
+                }
+                textView.replaceDocumentTextWithoutUndo(
+                    normalizedIncoming,
+                    selection: incomingSelection,
+                    clearUndoStack: true
+                )
+                return
+            }
+
+            if textView.string != normalizedIncoming {
+                isApplyingProgrammaticUpdate = true
+                defer { isApplyingProgrammaticUpdate = false }
+
+                _ = textView.applyExternalTextChangeUndoably(
+                    to: normalizedIncoming,
+                    selection: incomingSelection,
+                    actionName: "Update Draft"
+                )
+                return
+            }
+
+            let safeSelection = incomingSelection.clamped(to: textView.string).nsRange
+            if textView.selectedRange() != safeSelection {
+                isApplyingProgrammaticUpdate = true
+                defer { isApplyingProgrammaticUpdate = false }
+
+                textView.setSelectedRange(safeSelection)
+                textView.scrollRangeToVisible(safeSelection)
+            }
+        }
+
+        func updateColumnInsets() {
+            guard let scrollView, let textView else { return }
+            let viewportWidth = scrollView.contentSize.width
+            let viewportHeight = scrollView.contentSize.height
+            guard viewportWidth > 80 else { return }
+
+            let horizontalPadding: CGFloat
+            if parent.centerColumnWidth {
+                let desiredColumnWidth = CGFloat(parent.themeSnapshot.typography.columnWidth)
+                horizontalPadding = max(28, floor((viewportWidth - desiredColumnWidth) / 2))
+            } else {
+                horizontalPadding = 16
+            }
+
+            let newInset = NSSize(width: horizontalPadding, height: parent.centerColumnWidth ? 28 : 16)
+            if abs(textView.textContainerInset.width - newInset.width) > 0.5
+                || abs(textView.textContainerInset.height - newInset.height) > 0.5 {
+                textView.textContainerInset = newInset
+            }
+
+            if abs(textView.minSize.height - viewportHeight) > 1 {
+                textView.minSize = NSSize(width: 0, height: max(0, viewportHeight))
+            }
+        }
+
+        // MARK: NSTextViewDelegate
+
+        public func undoManager(for view: NSTextView) -> UndoManager? {
+            editorUndoManager
+        }
+
+        public func textView(
+            _ textView: NSTextView,
+            shouldChangeTextIn affectedCharRange: NSRange,
+            replacementString: String?
+        ) -> Bool {
+            guard !textView.hasMarkedText() else {
+                return true
+            }
+            guard let sourceView = textView as? MarkdownSourceTextView,
+                  !sourceView.isNormalizingIncomingEdit,
+                  let replacement = replacementString,
+                  EditorSourceNormalizer.containsNonLFLineEndings(replacement) else {
+                return true
+            }
+
+            let safeRange = EditorSelection.safeRange(affectedCharRange, in: sourceView.string as NSString)
+            let normalized = EditorSourceNormalizer.normalizeToLF(replacement)
+            let endLocation = safeRange.location + (normalized as NSString).length
+            let edit = EditorTextEdit(
+                replacementRange: safeRange,
+                replacementText: normalized,
+                resultingSelection: NSRange(location: endLocation, length: 0),
+                actionName: "Insert Text"
+            )
+            _ = sourceView.applyUndoableEdit(edit)
+            return false
+        }
+
+        public func textDidChange(_ notification: Notification) {
+            guard !isApplyingProgrammaticUpdate,
+                  let textView,
+                  !textView.hasMarkedText() else {
+                return
+            }
+            let updatedText = textView.string
+            let updatedSelection = EditorSelection(textView.selectedRange())
+
+            if parent.text != updatedText {
+                parent.text = updatedText
+            }
+            if parent.selection != updatedSelection {
+                parent.selection = updatedSelection
+            }
+        }
+
+        public func textViewDidChangeSelection(_ notification: Notification) {
+            guard !isApplyingProgrammaticUpdate,
+                  let textView,
+                  !textView.hasMarkedText() else {
+                return
+            }
+            let updatedSelection = EditorSelection(textView.selectedRange())
+            if parent.selection != updatedSelection {
+                parent.selection = updatedSelection
+            }
+        }
+    }
+}
+
+// MARK: - Read-Only TextKit 2 Source View (For Side-by-Side Conflict "On Disk" Pane)
+
+/// Read-only, selectable TextKit 2 source view matching `EditorTextViewBridge` typography and theme.
+struct EditorReadOnlySourceView: NSViewRepresentable {
+    let text: String
+    let themeSnapshot: ResolvedThemeSnapshot
+    let accessibilityLabel: String
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scrollView = NSScrollView()
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = false
+        scrollView.autohidesScrollers = true
+        scrollView.borderType = .noBorder
+        scrollView.drawsBackground = true
+        scrollView.backgroundColor = themeSnapshot.colors.readerBackground.nsColor
+
+        let textView = MarkdownSourceTextView.makeTextKit2Editor(accessibilityLabel: accessibilityLabel)
+        textView.isEditable = false
+        textView.allowsUndo = false
+        textView.textContainerInset = NSSize(width: 16, height: 16)
+        textView.setAccessibilityHelp("Read-only source on disk. Select text to copy into your draft.")
+        textView.applyThemeSnapshot(themeSnapshot, restyleStorage: false)
+
+        scrollView.documentView = textView
+        context.coordinator.textView = textView
+        context.coordinator.scrollView = scrollView
+        return scrollView
+    }
+
+    func updateNSView(_ scrollView: NSScrollView, context: Context) {
+        let coordinator = context.coordinator
+        guard let textView = coordinator.textView else { return }
+
+        scrollView.backgroundColor = themeSnapshot.colors.readerBackground.nsColor
+        if textView.accessibilityLabel() != accessibilityLabel {
+            textView.setAccessibilityLabel(accessibilityLabel)
+        }
+
+        let styleSignature = EditorTextViewBridge.StyleSignature(
+            colors: themeSnapshot.colors,
+            fontSize: themeSnapshot.typography.fontSize,
+            lineSpacingMultiple: themeSnapshot.typography.lineSpacingMultiple
+        )
+        let normalized = EditorSourceNormalizer.normalizeToLF(text)
+
+        let styleChanged = coordinator.lastStyleSignature != styleSignature
+        let textChanged = coordinator.lastText != normalized
+
+        if styleChanged {
+            coordinator.lastStyleSignature = styleSignature
+            textView.applyThemeSnapshot(themeSnapshot, restyleStorage: !textChanged)
+        }
+
+        if textChanged {
+            coordinator.lastText = normalized
+            let savedSelection = textView.selectedRange()
+            textView.replaceDocumentTextWithoutUndo(
+                normalized,
+                selection: EditorSelection(savedSelection),
+                clearUndoStack: true
+            )
+        }
+    }
+
+    @MainActor
+    final class Coordinator {
+        weak var scrollView: NSScrollView?
+        weak var textView: MarkdownSourceTextView?
+        var lastStyleSignature: EditorTextViewBridge.StyleSignature?
+        var lastText: String?
+    }
+}
