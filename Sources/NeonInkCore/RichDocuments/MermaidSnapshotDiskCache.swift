@@ -4,7 +4,7 @@ import Darwin
 import Foundation
 
 /// Private, bounded, descriptor-pinned disk cache for Mermaid PNG snapshots stored outside user libraries.
-/// Each entry is an atomic `0o600` file (`<sha256>.mermaid`) under a `0o700` directory with an authenticated 64-byte header.
+/// Each entry is an atomic `0o600` file (`<sha256>.mermaid`) under a `0o700` directory with a checksummed 64-byte header.
 public actor MermaidSnapshotDiskCache {
     public let cacheDirectoryURL: URL
     private let maxEntries: Int
@@ -27,7 +27,7 @@ public actor MermaidSnapshotDiskCache {
     }
 
     public func load(for key: MermaidCacheKey) -> MermaidSnapshot? {
-        guard maxEntries > 0, maxTotalBytes > 0, Self.isHex64(key.digest),
+        guard maxEntries > 0, maxTotalBytes > 0, DocumentRevisionHasher.isValidRevision(key.digest),
               case .opened(let dirFD) = AppStateFileStorage.openExistingDirectoryChain(baseURL: cacheDirectoryURL, childNames: [])
         else { return nil }
         defer { _ = Darwin.close(dirFD) }
@@ -46,7 +46,7 @@ public actor MermaidSnapshotDiskCache {
             return nil
         }
 
-        guard let snap = Self.decode(data) else {
+        guard let snap = Self.decode(data, for: key) else {
             AppStateFileStorage.unlinkRegularFile(named: name, inDirectoryFD: dirFD)
             return nil
         }
@@ -55,8 +55,8 @@ public actor MermaidSnapshotDiskCache {
     }
 
     public func store(_ snapshot: MermaidSnapshot, for key: MermaidCacheKey) {
-        guard maxEntries > 0, maxTotalBytes > 0, Self.isHex64(key.digest),
-              let record = Self.encode(snapshot), record.count <= maxFileBytes,
+        guard maxEntries > 0, maxTotalBytes > 0, DocumentRevisionHasher.isValidRevision(key.digest),
+              let record = Self.encode(snapshot, for: key), record.count <= maxFileBytes,
               let dirFD = try? AppStateFileStorage.openBaseDirectory(at: cacheDirectoryURL, createIfMissing: true)
         else { return }
         defer { _ = Darwin.close(dirFD) }
@@ -69,11 +69,11 @@ public actor MermaidSnapshotDiskCache {
 
         var items: [(name: String, bytes: Int, sec: Int, nsec: Int)] = []
         var total = 0
-        for file in AppStateFileStorage.listRegularFileCandidates(inDirectoryFD: dirFD, matching: { $0.hasSuffix(Self.ext) }) {
+        for file in AppStateFileStorage.listRegularFileCandidates(inDirectoryFD: dirFD, matching: Self.isCacheEntry) {
             var st = stat()
             guard Darwin.fstatat(dirFD, file, &st, AT_SYMLINK_NOFOLLOW) == 0, (st.st_mode & S_IFMT) == S_IFREG else { continue }
             let sz = max(0, Int(st.st_size))
-            total += sz
+            total += min(sz, Int.max - total)
             items.append((file, sz, st.st_mtimespec.tv_sec, st.st_mtimespec.tv_nsec))
         }
         var count = items.count
@@ -89,12 +89,16 @@ public actor MermaidSnapshotDiskCache {
     public func clear() {
         guard case .opened(let dirFD) = AppStateFileStorage.openExistingDirectoryChain(baseURL: cacheDirectoryURL, childNames: []) else { return }
         defer { _ = Darwin.close(dirFD) }
-        for file in AppStateFileStorage.listRegularFileCandidates(inDirectoryFD: dirFD, matching: { $0.hasSuffix(Self.ext) || $0.hasSuffix(".tmp") }) {
+        for file in AppStateFileStorage.listRegularFileCandidates(inDirectoryFD: dirFD, matching: Self.isCacheEntry) {
             AppStateFileStorage.unlinkRegularFile(named: file, inDirectoryFD: dirFD)
         }
     }
 
-    private static func encode(_ snap: MermaidSnapshot) -> Data? {
+    private static func isCacheEntry(_ name: String) -> Bool {
+        name.hasSuffix(ext) && DocumentRevisionHasher.isValidRevision(name.dropLast(ext.count))
+    }
+
+    private static func encode(_ snap: MermaidSnapshot, for key: MermaidCacheKey) -> Data? {
         guard !snap.pngData.isEmpty else { return nil }
         var out = Data(capacity: headerBytes + snap.pngData.count)
         out.append(contentsOf: magic)
@@ -104,21 +108,26 @@ public actor MermaidSnapshotDiskCache {
             var bits = val.bitPattern.bigEndian
             withUnsafeBytes(of: &bits) { out.append(contentsOf: $0) }
         }
-        out.append(contentsOf: SHA256.hash(data: snap.pngData))
+        let checksum = checksum(key, header: out, png: snap.pngData)
+        out.append(contentsOf: checksum)
         out.append(snap.pngData)
         return out
     }
 
-    private static func isHex64(_ s: String) -> Bool {
-        s.count == 64 && s.unicodeScalars.allSatisfy { ($0.value >= 48 && $0.value <= 57) || ($0.value >= 97 && $0.value <= 102) }
+    private static func checksum(_ key: MermaidCacheKey, header: Data, png: Data) -> SHA256.Digest {
+        var hash = SHA256()
+        hash.update(data: Data(key.digest.utf8))
+        hash.update(data: header)
+        hash.update(data: png)
+        return hash.finalize()
     }
 
-    private static func decode(_ data: Data) -> MermaidSnapshot? {
+    private static func decode(_ data: Data, for key: MermaidCacheKey) -> MermaidSnapshot? {
         guard data.count > headerBytes, Array(data[0..<4]) == magic,
               data[4..<8].reduce(UInt32(0), { ($0 << 8) | UInt32($1) }) == version else { return nil }
         let dbl: (Int) -> Double = { o in Double(bitPattern: data[o..<(o + 8)].reduce(0) { ($0 << 8) | UInt64($1) }) }
         let png = Data(data[headerBytes...])
-        guard Data(SHA256.hash(data: png)) == Data(data[32..<64]) else { return nil }
+        guard checksum(key, header: data.prefix(32), png: png).elementsEqual(data[32..<64]) else { return nil }
         return MermaidSnapshot(pngData: png, intrinsicSize: CGSize(width: dbl(8), height: dbl(16)), scale: CGFloat(dbl(24)))
     }
 }

@@ -60,7 +60,8 @@ public final class MermaidSnapshotService {
     }
 
     public func cachedSnapshot(for request: MermaidSnapshotRequest) -> MermaidSnapshot? {
-        guard !isInvalidated, validate(request) == nil else { return nil }
+        guard !isInvalidated, !Task.isCancelled, validate(request) == nil else { return nil }
+        if let scope = request.scopeID, request.generation < (scopeGenerations[scope] ?? 0) { return nil }
         return lookupMemory(for: cacheKey(for: request))
     }
 
@@ -110,6 +111,15 @@ public final class MermaidSnapshotService {
         return next
     }
 
+    /// Call after cancelling the reader's outstanding requests. Scope IDs are
+    /// unique to that reader and must not be reused after it detaches.
+    public func endScope(_ scopeID: UUID) {
+        for id in waiterJobs.keys.filter({ waiterJobs[$0]?.waiters[$0]?.scopeID == scopeID }) {
+            retireWaiter(id: id, outcome: .cancelled)
+        }
+        scopeGenerations.removeValue(forKey: scopeID)
+    }
+
     public func updatePriority(_ priority: MermaidRenderPriority, for key: MermaidCacheKey) {
         if let job = jobsByKey[key], !job.isRendering { job.priority = priority }
     }
@@ -129,6 +139,7 @@ public final class MermaidSnapshotService {
             job.task = nil
         }
         jobsByKey.removeAll()
+        scopeGenerations.removeAll()
         queuedJobs.removeAll()
         activeJob = nil
         await clearCaches(includeDisk: false)
@@ -212,9 +223,9 @@ public final class MermaidSnapshotService {
     }
 
     private func validate(_ r: MermaidSnapshotRequest) -> MermaidFailureReason? {
-        guard !r.source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return .emptySource }
         let bytes = r.source.utf8.count
         if bytes > configuration.maxSourceBytes { return .sourceTooLarge(actualBytes: bytes, maxBytes: configuration.maxSourceBytes) }
+        guard !r.source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return .emptySource }
         guard r.targetWidth.isFinite, r.targetWidth >= 120, r.targetWidth <= 4_096,
               r.scale.isFinite, r.scale >= 1.0, r.scale <= 3.0 else { return .invalidDimensions }
         return nil

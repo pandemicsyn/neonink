@@ -41,9 +41,7 @@ public struct MermaidThemeStyle: Equatable, Hashable, Sendable {
 
     func themeVariables() -> [String: String] {
         let p = resolvedPalette()
-        let hex: (HexColor) -> String = { c in
-            String(format: "#%02X%02X%02X", Int((min(max(c.red, 0), 1) * 255).rounded()), Int((min(max(c.green, 0), 1) * 255).rounded()), Int((min(max(c.blue, 0), 1) * 255).rounded()))
-        }
+        func hex(_ color: HexColor) -> String { String(color.hex.prefix(7)) }
         let bg = hex(colors.readerBackground)
         let surf = hex(colors.codeBackground)
         let stroke = hex(colors.border.contrastRatio(with: colors.readerBackground) >= 1.8 ? colors.border : p.line)
@@ -73,11 +71,11 @@ public struct MermaidCacheKey: Codable, Equatable, Hashable, Sendable {
     public let digest: String
 
     public init(source: String, rendererVersion: String, theme: MermaidThemeStyle, scale: CGFloat, width: CGFloat) {
-        let srcHash = SHA256.hash(data: Data(source.utf8)).map { String(format: "%02x", $0) }.joined()
+        let srcHash = DocumentRevisionHasher.sha256Hex(data: Data(source.utf8))
         self.digest = Self.sha256Hex(parts: [
             "mermaid-cache-v1", srcHash, rendererVersion, theme.cacheFingerprint,
-            String(scale.isFinite ? Int((Double(scale) * 100).rounded()) : 0),
-            String(width.isFinite ? Int(Double(width).rounded()) : 0)
+            String(Double(scale).bitPattern),
+            String(Double(width).bitPattern)
         ])
     }
 
@@ -120,23 +118,37 @@ public struct MermaidSnapshot: Sendable {
     public let scale: CGFloat
 
     public init?(pngData: Data, intrinsicSize: CGSize, scale: CGFloat) {
-        guard !pngData.isEmpty, intrinsicSize.width > 0, intrinsicSize.height > 0, intrinsicSize.width.isFinite, intrinsicSize.height.isFinite, scale.isFinite, scale > 0,
+        let limit = MermaidSnapshotConfiguration.maxPixelDimension
+        guard !pngData.isEmpty, pngData.count <= MermaidSnapshotConfiguration.maxSingleImageBytes,
+              Self.isValid(intrinsicSize, scale: scale),
               let src = CGImageSourceCreateWithData(pngData as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
-              let cg = CGImageSourceCreateImageAtIndex(src, 0, nil), cg.width > 0, cg.height > 0 else { return nil }
+              CGImageSourceGetType(src) as String? == UTType.png.identifier,
+              CGImageSourceGetCount(src) == 1,
+              let properties = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int, (1...limit).contains(width),
+              let height = properties[kCGImagePropertyPixelHeight] as? Int, (1...limit).contains(height),
+              let cg = CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary),
+              cg.width == width, cg.height == height else { return nil }
         self.cgImage = cg; self.pngData = pngData; self.intrinsicSize = intrinsicSize; self.scale = scale
     }
 
     public init?(cgImage: CGImage, intrinsicSize: CGSize, scale: CGFloat) {
         let out = NSMutableData()
-        guard intrinsicSize.width > 0, intrinsicSize.height > 0, intrinsicSize.width.isFinite, intrinsicSize.height.isFinite, scale.isFinite, scale > 0, cgImage.width > 0, cgImage.height > 0,
+        let limit = MermaidSnapshotConfiguration.maxPixelDimension
+        guard Self.isValid(intrinsicSize, scale: scale), (1...limit).contains(cgImage.width), (1...limit).contains(cgImage.height),
               let dst = CGImageDestinationCreateWithData(out, UTType.png.identifier as CFString, 1, nil) else { return nil }
         CGImageDestinationAddImage(dst, cgImage, nil)
         guard CGImageDestinationFinalize(dst), out.length > 0 else { return nil }
         self.cgImage = cgImage; self.pngData = out as Data; self.intrinsicSize = intrinsicSize; self.scale = scale
     }
 
+    private static func isValid(_ size: CGSize, scale: CGFloat) -> Bool {
+        let limit = CGFloat(MermaidSnapshotConfiguration.maxPixelDimension)
+        return (1...limit).contains(size.width) && (1...limit).contains(size.height) && (1...3).contains(scale)
+    }
+
     @MainActor public func makeNSImage() -> NSImage { NSImage(cgImage: cgImage, size: intrinsicSize) }
-    var memoryBytes: Int { cgImage.width * cgImage.height * 4 + pngData.count }
+    var memoryBytes: Int { cgImage.bytesPerRow * cgImage.height + pngData.count }
 }
 
 public enum MermaidFailureReason: Error, Equatable, Sendable {

@@ -235,11 +235,12 @@ final class MermaidWebViewRendererTests: XCTestCase {
         let hostileSource = """
         %%{init: {"securityLevel": "loose", "secure": []}}%%
         flowchart LR
-            A["Label <img src=x onerror=\\"document.body.style.background='#FF0000';document.getElementById('mermaid-root').style.background='#FF0000'\\">"] --> B[Safe]
+            A["Label <img src=x alt=red onerror='document.body.style.background=this.alt'>"] --> B[Safe]
             click A "javascript:document.body.style.background='#FF0000'"
         """
-        guard case .snapshot(let hostileSnap, false) = await service.snapshot(for: .init(source: hostileSource, theme: .lightDefault, targetWidth: 640, scale: 2)) else {
-            await service.invalidate(); return XCTFail("Expected strict-sanitized Mermaid snapshot")
+        let strictResult = await service.snapshot(for: .init(source: hostileSource, theme: .lightDefault, targetWidth: 640, scale: 2))
+        guard case .snapshot(let hostileSnap, false) = strictResult else {
+            await service.invalidate(); return XCTFail("Expected strict-sanitized Mermaid snapshot, got \(strictResult)")
         }
         XCTAssertGreaterThan(hostileSnap.intrinsicSize.width, 20)
         XCTAssertFalse(containsStrongRedPixel(hostileSnap.cgImage), "Strict mode must block inline XSS handlers.")

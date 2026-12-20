@@ -160,10 +160,10 @@ public final class MermaidWebViewSnapshotRenderer: NSObject, MermaidSnapshotRend
     }
 
     public func render(source: String, theme: MermaidThemeStyle, targetWidth: CGFloat, scale: CGFloat) async -> Result<MermaidSnapshot, MermaidFailureReason> {
-        guard !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return .failure(.emptySource) }
         let sourceBytes = source.utf8.count
         if sourceBytes > configuration.maxSourceBytes { return .failure(.sourceTooLarge(actualBytes: sourceBytes, maxBytes: configuration.maxSourceBytes)) }
-        guard targetWidth.isFinite, targetWidth > 0, scale.isFinite, scale > 0 else { return .failure(.invalidDimensions) }
+        guard !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return .failure(.emptySource) }
+        guard (1...CGFloat(MermaidSnapshotConfiguration.maxPixelDimension)).contains(targetWidth), (1...3).contains(scale) else { return .failure(.invalidDimensions) }
         guard await acquireSlot() else { return .failure(.renderFailed(isInvalidated ? "Renderer invalidated" : "Cancelled")) }
         defer { releaseSlot() }
         guard !isInvalidated, !Task.isCancelled else { return .failure(.renderFailed(isInvalidated ? "Renderer invalidated" : "Cancelled")) }
@@ -212,15 +212,10 @@ public final class MermaidWebViewSnapshotRenderer: NSObject, MermaidSnapshotRend
     }
 
     private func makeWebView() -> WKWebView {
-        let cfg = WKWebViewConfiguration()
-        cfg.websiteDataStore = .nonPersistent()
-        cfg.allowsAirPlayForMediaPlayback = false
-        cfg.mediaTypesRequiringUserActionForPlayback = .all
-        cfg.allowsInlinePredictions = false
-        cfg.defaultWebpagePreferences.allowsContentJavaScript = true
-        cfg.preferences.javaScriptCanOpenWindowsAutomatically = false
-        cfg.preferences.isElementFullscreenEnabled = false
-        cfg.userContentController = WKUserContentController()
+        let cfg = HTMLIsolation.makeIsolatedWebViewConfiguration(javaScriptPolicy: .enabled)
+        // This renderer stays offscreen for its entire lifetime. Its isolated bundle
+        // must be schedulable while producing a requested snapshot.
+        cfg.preferences.inactiveSchedulingPolicy = .none
         let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 720, height: 720), configuration: cfg)
         view.navigationDelegate = self
         view.underPageBackgroundColor = .clear
@@ -292,6 +287,13 @@ public final class MermaidWebViewSnapshotRenderer: NSObject, MermaidSnapshotRend
         return .success(view)
     }
 
+    @concurrent
+    private static func prepareSnapshot(_ raw: CGImage, size: CGSize, scale: CGFloat) async -> MermaidSnapshot? {
+        guard !Task.isCancelled,
+              let image = pixelBoundedImage(raw, maxPixelDimension: MermaidSnapshotConfiguration.maxPixelDimension) else { return nil }
+        return MermaidSnapshot(cgImage: image, intrinsicSize: size, scale: scale)
+    }
+
     private func runRender(
         in webView: WKWebView,
         source: String,
@@ -354,10 +356,14 @@ public final class MermaidWebViewSnapshotRenderer: NSObject, MermaidSnapshotRend
 
                     let image = try await webView.takeSnapshot(configuration: snapCfg)
                     guard self.webView === webView, self.activeStep?.id == stepID else { return }
-                    guard let rawCG = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
-                          let safeCG = Self.pixelBoundedImage(rawCG, maxPixelDimension: MermaidSnapshotConfiguration.maxPixelDimension),
-                          let snap = MermaidSnapshot(cgImage: safeCG, intrinsicSize: plan.contentSize, scale: scale) else {
+                    guard let rawCG = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
                         finish(.failure(.renderFailed("Invalid snapshot image.")))
+                        return
+                    }
+                    let snapshot = await Self.prepareSnapshot(rawCG, size: plan.contentSize, scale: scale)
+                    guard self.webView === webView, self.activeStep?.id == stepID else { return }
+                    guard let snap = snapshot else {
+                        finish(.failure(.renderFailed("Could not prepare the diagram image.")))
                         return
                     }
                     finish(.success(.snapshot(snap)))

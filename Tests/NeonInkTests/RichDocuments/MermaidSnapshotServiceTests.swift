@@ -231,6 +231,9 @@ final class MermaidSnapshotServiceTests: XCTestCase {
         if case .snapshot = await service.snapshot(for: freshReq) {} else { XCTFail("Expected fresh generation render") }
         let starts = await renderer.recordedStarts()
         XCTAssertEqual(starts, [activeReq.source, freshReq.source])
+        XCTAssertNotNil(service.cachedSnapshot(for: freshReq))
+        service.advanceGeneration(for: scopeID)
+        XCTAssertNil(service.cachedSnapshot(for: freshReq))
     }
 
     func testDiskCacheBoundsPermissionsSymlinkRefusalAndCorruptionRecovery() async throws {
@@ -278,6 +281,35 @@ final class MermaidSnapshotServiceTests: XCTestCase {
         let linkCache = MermaidSnapshotDiskCache(cacheDirectoryURL: linkDir, configuration: cfg)
         let loadedViaLink = await linkCache.load(for: k2)
         XCTAssertNil(loadedViaLink)
+    }
+
+    func testCacheValidatesDimensionsAndEntryOwnership() async throws {
+        let root = try makeTempDir()
+        let cache = MermaidSnapshotDiskCache(cacheDirectoryURL: root, configuration: .init(maxDiskEntries: 1))
+        let snapshot = try XCTUnwrap(ControllableMermaidRenderer.makeSnapshot(width: 100, height: 60, scale: 1, rgb: (40, 80, 120)))
+        func key(_ width: CGFloat) -> MermaidCacheKey {
+            MermaidCacheKey(source: "A", rendererVersion: "1", theme: .lightDefault, scale: 1, width: width)
+        }
+        XCTAssertNotEqual(key(.greatestFiniteMagnitude), key(400))
+        XCTAssertNotEqual(key(400.1), key(400.2))
+        XCTAssertNil(MermaidSnapshot(pngData: snapshot.pngData, intrinsicSize: CGSize(width: 9_999, height: 60), scale: 1))
+        let keep = ["keep.tmp", "keep.mermaid"].map { root.appendingPathComponent($0) }
+        for file in keep { try Data([1]).write(to: file) }
+        await cache.store(snapshot, for: key(400))
+        let file = root.appendingPathComponent(key(400).digest + ".mermaid")
+        let renamed = root.appendingPathComponent(key(500).digest + ".mermaid")
+        var data = try Data(contentsOf: file)
+        try data.write(to: renamed)
+        let wrongKey = await cache.load(for: key(500))
+        XCTAssertNil(wrongKey)
+        data[14] ^= 1
+        try data.write(to: file)
+        let wrongWidth = await cache.load(for: key(400))
+        XCTAssertNil(wrongWidth)
+        await cache.store(snapshot, for: key(400))
+        await cache.clear()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        for file in keep { XCTAssertEqual(try Data(contentsOf: file), Data([1])) }
     }
 
     func testThemeStyleLightAndDarkReadability() {
