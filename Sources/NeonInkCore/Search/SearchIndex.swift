@@ -709,11 +709,14 @@ public actor SearchIndex {
     // MARK: - Open & Recovery
 
     private static func openAndInitializeDatabase(at databaseURL: URL) throws -> (SearchDatabase, Bool) {
-        let existedBeforeOpen = SearchDatabase.isRegularFile(at: databaseURL)
+        let original = LibraryFileSystem.fileIdentity(of: databaseURL)
         do {
-            let db = try openAndPrepareSchema(at: databaseURL, verifyExisting: existedBeforeOpen)
+            let db = try openAndPrepareSchema(at: databaseURL, verifyExisting: original != nil)
             return (db, false)
-        } catch let error as SearchDatabaseError where error.isCorruption && SearchDatabase.isRegularFile(at: databaseURL) {
+        } catch let error as SearchDatabaseError where error.isCorruption {
+            // Only discard the corrupt cache we tried to open. A concurrently replaced file
+            // or a non-regular entry is never a safe recovery target.
+            guard let original, original == LibraryFileSystem.fileIdentity(of: databaseURL) else { throw error }
             try SearchDatabase.removeDatabaseFiles(at: databaseURL)
             let fresh = try openAndPrepareSchema(at: databaseURL, verifyExisting: false)
             return (fresh, true)
@@ -737,60 +740,59 @@ public actor SearchIndex {
                     message: "SQLite quick_check failed: \(checkResult)"
                 )
             }
-        }
 
-        do {
-            try db.transaction {
-                try db.run(
-                    """
-                    CREATE TABLE IF NOT EXISTS documents (
-                        id INTEGER PRIMARY KEY, library TEXT NOT NULL, path TEXT NOT NULL,
-                        revision TEXT NOT NULL, title TEXT NOT NULL, UNIQUE(library, path)
-                    )
-                    """
-                )
-                try db.run("CREATE VIRTUAL TABLE IF NOT EXISTS content_fts USING fts5(title, headings, body)")
-                try db.run(
-                    """
-                    CREATE TRIGGER IF NOT EXISTS remove_content AFTER DELETE ON documents BEGIN
-                        DELETE FROM content_fts WHERE rowid = old.id;
-                    END
-                    """
-                )
-                try db.run(
-                    """
-                    CREATE TABLE IF NOT EXISTS links (
-                        source INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-                        target TEXT NOT NULL, PRIMARY KEY(source, target)
-                    ) WITHOUT ROWID
-                    """
-                )
-                try db.run("CREATE INDEX IF NOT EXISTS links_by_target ON links(target)")
-                try db.run(
-                    """
-                    CREATE TABLE IF NOT EXISTS link_candidates (
-                        source INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-                        candidate_target TEXT NOT NULL,
-                        raw_href TEXT NOT NULL,
-                        PRIMARY KEY(source, candidate_target, raw_href)
-                    ) WITHOUT ROWID
-                    """
-                )
-                try db.run("CREATE INDEX IF NOT EXISTS link_candidates_by_target ON link_candidates(candidate_target)")
-            }
-
-            if verifyExisting {
+            // Validate before CREATE IF NOT EXISTS can silently replace a missing table
+            // with an empty one and leave searches or backlinks incomplete.
+            do {
                 try db.run("SELECT id, library, path, revision, title FROM documents LIMIT 0")
+                try db.run("SELECT title, headings, body FROM content_fts LIMIT 0")
                 try db.run("SELECT source, target FROM links LIMIT 0")
                 try db.run("SELECT source, candidate_target, raw_href FROM link_candidates LIMIT 0")
                 try db.run("INSERT INTO content_fts(content_fts) VALUES('integrity-check')")
+            } catch let error as SearchDatabaseError where (error.code & 0xFF) == SQLITE_ERROR {
+                throw SearchDatabaseError(code: SQLITE_CORRUPT, message: "Incompatible search index schema: \(error.message)")
             }
-        } catch let error as SearchDatabaseError where verifyExisting && (error.code & 0xFF) == SQLITE_ERROR {
-            throw SearchDatabaseError(
-                code: SQLITE_CORRUPT,
-                message: "Damaged or incompatible search index schema: \(error.message)"
-            )
         }
+
+        try db.transaction {
+            try db.run(
+                """
+                CREATE TABLE IF NOT EXISTS documents (
+                    id INTEGER PRIMARY KEY, library TEXT NOT NULL, path TEXT NOT NULL,
+                    revision TEXT NOT NULL, title TEXT NOT NULL, UNIQUE(library, path)
+                )
+                """
+            )
+            try db.run("CREATE VIRTUAL TABLE IF NOT EXISTS content_fts USING fts5(title, headings, body)")
+            try db.run(
+                """
+                CREATE TRIGGER IF NOT EXISTS remove_content AFTER DELETE ON documents BEGIN
+                    DELETE FROM content_fts WHERE rowid = old.id;
+                END
+                """
+            )
+            try db.run(
+                """
+                CREATE TABLE IF NOT EXISTS links (
+                    source INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+                    target TEXT NOT NULL, PRIMARY KEY(source, target)
+                ) WITHOUT ROWID
+                """
+            )
+            try db.run("CREATE INDEX IF NOT EXISTS links_by_target ON links(target)")
+            try db.run(
+                """
+                CREATE TABLE IF NOT EXISTS link_candidates (
+                    source INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+                    candidate_target TEXT NOT NULL,
+                    raw_href TEXT NOT NULL,
+                    PRIMARY KEY(source, candidate_target, raw_href)
+                ) WITHOUT ROWID
+                """
+            )
+            try db.run("CREATE INDEX IF NOT EXISTS link_candidates_by_target ON link_candidates(candidate_target)")
+        }
+
         return db
     }
 }

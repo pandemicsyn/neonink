@@ -428,7 +428,7 @@ actor MarkdownEditorDiskIO {
         case .symlinkNotAllowed:
             return "Could not save because symbolic links are not allowed along the document path."
         case .fileNotFound:
-            return "Could not save because this file was removed on disk. Your draft was kept safely."
+            return "This file was removed on disk. Your edits are still in the editor."
         case .inputTooLarge(let actualBytes, let limitBytes):
             let actualMB = MarkdownEditorFormatting.mib(actualBytes)
             let limitMB = MarkdownEditorFormatting.mib(limitBytes, decimals: 0)
@@ -437,10 +437,12 @@ actor MarkdownEditorDiskIO {
             return "Timed out waiting for another write to finish. Try saving again."
         case .conflict(let conflict):
             return "The file changed on disk (revision \(String(conflict.currentRevision.prefix(8)))). Review both versions before saving."
+        case .ioFailure("permissions_changed", _):
+            return "Permissions changed while saving. Your edits are still in the editor. Check the file’s permissions and try again."
         case .ioFailure(_, let code) where code == EACCES || code == EPERM:
-            return "Could not save because permission to modify this file or folder was denied. Your draft was kept safely."
+            return "Your edits are still in the editor. Check write permissions for this file and its folder, then try saving again."
         case .ioFailure(_, let code) where code == EROFS:
-            return "Could not save because this volume is read-only. Your draft was kept safely."
+            return "This volume is read-only. Your edits are still in the editor. Copy them to a writable location."
         case .invalidPath, .unsupportedFileType, .invalidOperation, .invalidFileType, .invalidSectionRange, .ioFailure:
             return error.localizedDescription
         }

@@ -625,6 +625,8 @@ public struct EditorPane: View {
         }
     }
 
+    /// The split view measures its minimum size at zero width. A vertically fixed
+    /// message would reserve one line per character and push the toolbar offscreen.
     private func errorBanner(message: String) -> some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: "exclamationmark.octagon.fill")
@@ -636,7 +638,6 @@ public struct EditorPane: View {
             Text(message)
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(colors.text.swiftUIColor)
-                .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, EditorPaneLayout.bannerHorizontalPadding)
@@ -655,7 +656,6 @@ public struct EditorPane: View {
             Text(message)
                 .font(.system(size: 11.5))
                 .foregroundStyle(colors.text.swiftUIColor)
-                .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
             if let onDismiss = actions.onDismissStatusMessage {

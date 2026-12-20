@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import SQLite3
 
@@ -46,8 +47,15 @@ final class SearchDatabase {
         }
 
         var connection: OpaquePointer?
-        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
-        let code = sqlite3_open_v2(url.path(percentEncoded: false), &connection, flags, nil)
+        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_NOFOLLOW
+        // Foundation strips /private from /private/var. SQLite's NOFOLLOW rejects
+        // aliases in any path component, so resolve only the parent with realpath.
+        guard let parent = Darwin.realpath(parentDirectory.path, nil) else {
+            throw SearchDatabaseError(code: SQLITE_CANTOPEN, message: "Cannot resolve the search cache directory.")
+        }
+        defer { free(parent) }
+        let path = (String(cString: parent) as NSString).appendingPathComponent(url.lastPathComponent)
+        let code = sqlite3_open_v2(path, &connection, flags, nil)
         guard code == SQLITE_OK, let connection else {
             let message: String
             if let connection, let cMessage = sqlite3_errmsg(connection) {
@@ -146,12 +154,6 @@ final class SearchDatabase {
         sqlite3_column_int64(statement, column)
     }
 
-    static func isRegularFile(at url: URL) -> Bool {
-        var isDirectory: ObjCBool = false
-        let path = url.path(percentEncoded: false)
-        return FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) && !isDirectory.boolValue
-    }
-
     static func removeDatabaseFiles(at url: URL) throws {
         let basePath = url.path(percentEncoded: false)
         let candidates = [
@@ -161,12 +163,12 @@ final class SearchDatabase {
             basePath + "-journal"
         ]
         for path in candidates {
-            var isDirectory: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory),
-                  !isDirectory.boolValue else {
-                continue
+            let file = URL(fileURLWithPath: path)
+            guard LibraryFileSystem.fileIdentity(of: file) != nil else { continue }
+            // unlink never recurses into a directory if the entry changes during cleanup.
+            if Darwin.unlink(path) != 0, errno != ENOENT {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
             }
-            try FileManager.default.removeItem(atPath: path)
         }
     }
 

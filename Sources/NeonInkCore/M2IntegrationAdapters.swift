@@ -960,8 +960,8 @@ public actor SearchIndexCoordinator {
         limit: Int = 100
     ) async throws -> [SearchSnippetResult] {
         do {
-            let (activeIndex, didRecover) = try openIndex()
-            if didRecover || requiresRebuildAfterRecovery {
+            let activeIndex = try openIndex().index
+            if requiresRebuildAfterRecovery {
                 throw SearchDatabaseError.recoveryRequired
             }
             return try await activeIndex.searchWithSnippets(
@@ -985,8 +985,8 @@ public actor SearchIndexCoordinator {
         allowedLibraryIDs: Set<UUID>? = nil
     ) async throws -> [SearchResult] {
         do {
-            let (activeIndex, didRecover) = try openIndex()
-            if didRecover || requiresRebuildAfterRecovery {
+            let activeIndex = try openIndex().index
+            if requiresRebuildAfterRecovery {
                 throw SearchDatabaseError.recoveryRequired
             }
             return try await activeIndex.backlinks(
@@ -1082,11 +1082,7 @@ public actor SearchIndexCoordinator {
         }
         // Database file was deleted/replaced externally or not yet opened: release any stale handle first, then open fresh.
         invalidateOpenIndex()
-        let fresh = try SearchIndex(databaseURL: databaseURL)
-        self.index = fresh
-        self.openedDatabaseIdentity = LibraryFileSystem.fileIdentity(of: databaseURL)
-        self.didReportInitialRecovery = true
-        return fresh
+        return try openIndex().index
     }
 
     private func drainLibrary(_ libraryID: UUID, allowDuringRebuildDrain: Bool) async throws {
@@ -1112,8 +1108,8 @@ public actor SearchIndexCoordinator {
                     pendingWorkByLibrary.removeValue(forKey: libraryID)
                     break
                 }
-                let (activeIndex, didRecover) = try openIndex()
-                if !allowDuringRebuildDrain && (didRecover || requiresRebuildAfterRecovery) {
+                let activeIndex = try openIndex().index
+                if !allowDuringRebuildDrain && requiresRebuildAfterRecovery {
                     throw SearchDatabaseError.recoveryRequired
                 }
 

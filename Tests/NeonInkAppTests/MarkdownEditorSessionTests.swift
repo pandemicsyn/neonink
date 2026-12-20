@@ -1537,9 +1537,7 @@ final class MarkdownEditorSessionTests: XCTestCase {
     // MARK: - 17. Permission Changes & Interrupted Atomic Save Recovery
 
     func testPermissionChangeDuringSavePreservesDraftAndAllowsRetryAfterRestore() async throws {
-        guard Darwin.geteuid() != 0 else {
-            return
-        }
+        try XCTSkipIf(Darwin.geteuid() == 0, "Root bypasses POSIX permission checks.")
 
         let workspace = try makeScratchWorkspace(prefix: "EditorSavePermissionChange")
         let initialText = "# Permissions\n\nOriginal paragraph.\n"
@@ -1573,7 +1571,7 @@ final class MarkdownEditorSessionTests: XCTestCase {
             return XCTFail("Expected save to fail on 0o444 file, got \(deniedFileOutcome)")
         }
         XCTAssertTrue(fileMessage.lowercased().contains("permission"))
-        XCTAssertTrue(fileMessage.contains("draft was kept safely"))
+        XCTAssertTrue(fileMessage.contains("edits are still in the editor"))
         XCTAssertTrue(session.hasUnsavedChanges)
         XCTAssertEqual(session.text, editedText)
         XCTAssertEqual(try String(contentsOf: fileURL, encoding: .utf8), initialText)

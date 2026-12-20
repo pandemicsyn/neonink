@@ -45,30 +45,21 @@ Open your **Inbox** (`⇧⌘I`) from the sidebar or menu bar. Standalone HTML re
 
 ## What agents can access
 
-When the MCP server is **Off**, **Paused** or Neon Ink is quit, the loopback listener stops and no MCP requests are accepted. While the server is running, every authorized client with the bearer token receives the same per-library grants below, and every request rechecks server lifetime, library registration, verified root folder identity, exclusions and symlink containment fail-closed.
+Each library starts **Off**. While the server is running, every client with the current bearer token gets the same library grants. Pausing the server, turning it off or quitting Neon Ink stops new connections.
 
-### Per-library access matrix
+| Library setting | What an agent can do through Neon Ink |
+| --- | --- |
+| **Off** | The library is hidden from the catalog and search. Knowing its ID or a file’s path gives no access. |
+| **Read Only** | List and search Markdown and HTML documents, read saved source, see revisions and backlinks, read Markdown sections and read shared comments, including resolved threads. |
+| **Read & Write** | All of the above, plus preview or save new documents, update a Markdown section, replace an HTML report, reply to a shared thread and request review of a saved revision. |
 
-| Surface | Off (default) | Read Only (`read_only`) | Read & Write (`read_write`) |
-| --- | --- | --- | --- |
-| Library catalog (`list_libraries`, `neonink://libraries`) | Hidden | Listed as `read_only` | Listed as `read_write` |
-| Discovery & reads (`list_documents`, `search`, `get_outline`, `read_document`, `read_section`, `get_backlinks`) | Blocked (`access_denied`); omitted from all-library search | Allowed on non-excluded Markdown & HTML files in the verified root | Allowed on non-excluded Markdown & HTML files in the verified root |
-| Shared comment reads (`get_comments`) | Blocked (`access_denied`) | Allowed on active (non-archived) explicitly shared threads only | Allowed on active (non-archived) explicitly shared threads only |
-| Comment replies (`reply_to_comment`) | Blocked (`access_denied`) | Blocked (`write_access_required`) | Allowed on active shared threads with matching `expected_revision`; leaves files and **Inbox** unchanged |
-| File writes (`create_document`, `update_section`, `replace_report`) | Blocked (`access_denied`) | Blocked (`write_access_required`), including `preview: true` | Allowed with revision checks and atomic replacement (`preview` defaults to `true`) |
-| Review queue & **Inbox** (`MCP/ReviewQueue/`, `request_review`) | Blocked (`access_denied`) | Blocked (`write_access_required`) | Committed byte-changing writes auto-enqueue; `request_review` submits or adds `meta` for verified disk revisions. Previews, unchanged/failed writes, comment replies and human edits do not enqueue |
-| Excluded, hidden, package & symlink paths | Blocked (`access_denied`) | Blocked (`invalid_path`) | Blocked (`invalid_path`) |
-| Private local data & human-only decisions | Never exposed | Never exposed | Never exposed |
+**What you share.** The catalog includes the library name, ID and grant. Document results can include relative paths, titles, sizes, modification dates, revisions and excerpts. A [shared thread](#shared-comments) includes the quoted text, messages and resolution status. Its quote may still contain text removed from the current file. Archived threads stay hidden until you restore them.
 
-### Shared data versus private local data
+**What stays private.** MCP skips hidden files, excluded paths, packages and symbolic links. It does not expose library root paths, private notes, draft edits, reading history, saved comparisons, approval records, Inbox status, caches or credentials. Anything you put into a shared document or comment can be read by clients with access to that library.
 
-- **Exposed over MCP (shared libraries only):** Library UUID, display name, access level, canonical relative paths, document titles, formats, byte sizes, modification timestamps, SHA-256 revisions, Markdown outlines and sections, Markdown/HTML text, intra-library backlinks and active explicitly shared comment threads (bounded quote, anchored revision, resolution flag, message IDs, author, bounded message bodies and timestamps).
-- **Always private on your Mac (even with `read_write`):** Unshared (**Off**) libraries, excluded/hidden/package/symlink paths, host filesystem paths, device/inode or volume identities and bookmarks, private notes and unshared highlights (`Annotations/Private/notes.json`), archived shared threads until human restoration, anchor prefix/suffix context and UTF-16 ranges, thread resolution timestamps, local editor drafts (`Drafts/`), reading history (`state.json`), pinned review baselines and human approval records (`RevisionReview/`), **Inbox** read/reviewed state (`Review/`), the local search index (`search.sqlite`), the Mermaid cache (`Caches/Mermaid/`), the in-memory activity log and the Keychain bearer token.
-- **Human-only actions (no MCP tool):** Starting, resolving or reopening threads, reattaching anchors, restoring archived threads, marking **Inbox** submissions reviewed, approving or revoking revisions, changing the HTML JavaScript setting and changing library grants or exclusions.
+**What you decide.** Only a person can start, reattach, resolve, reopen or restore a thread, mark a submission reviewed, approve a revision or change a library’s grant. Saving changed bytes through MCP sends the document to your **Inbox**. A preview, an unchanged save or a reply leaves the Inbox alone. Even a preview requires **Read & Write**.
 
-### Independent filesystem tools
-
-Neon Ink’s MCP grants apply **only** to calls through Neon Ink’s local MCP endpoint. Setting a library to **Off** or **Read Only**, or pausing/stopping the MCP server, does not restrict agents or external tools that have direct macOS filesystem access to those folders. Direct disk writes bypass MCP grants and never enter your **Inbox** automatically (a `read_write` agent can call `request_review` with the current `expected_revision` to submit a direct write). When Neon Ink observes a direct disk change, it preserves any unsaved local Markdown draft side by side on conflict and clears prior exact-revision human approval.
+These settings govern Neon Ink’s MCP server. A client with separate filesystem access can still read or change files directly, even with MCP off. Direct edits stay out of your Inbox unless a client with **Read & Write** submits the saved revision with `request_review`.
 
 ## HTTP and notifications
 
@@ -123,7 +114,7 @@ All wire names and fields use `snake_case`, and every tool schema rejects unknow
 | `list_libraries` | None | None | Lists explicitly shared libraries (`library_id`, `display_name` and `access_level` set to `read_only` or `read_write`). |
 | `list_documents` | `library_id` | `path_prefix`, `format`, `limit`, `offset` | Lists Markdown and HTML documents in one shared library. |
 | `search` | `query` | `library_id`, `format`, `limit` | Searches across one shared library or all shared libraries. |
-| `get_outline` | `library_id`, `path` | None | Returns headings, disambiguating occurrence counts, byte ranges, opaque revision-bound `section_id` values and current `revision`. |
+| `get_outline` | `library_id`, `path` | None | Returns the title and current `revision`. Markdown outlines include headings, occurrence counts, byte ranges and revision-bound `section_id` values. HTML has an empty section list. |
 | `read_document` | `library_id`, `path` | `max_bytes` | Reads document text and returns its current `revision`, `byte_count` and `truncated` flag. |
 | `read_section` | `library_id`, `path`, `section_id` | `expected_revision` | Reads one Markdown section (heading through nested content up to the next same-or-higher heading). |
 | `get_backlinks` | `library_id`, `path` | `limit` | Lists documents in the shared library that link to the target document. |

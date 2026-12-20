@@ -87,6 +87,35 @@ final class M6RecoveryRegressionTests: XCTestCase {
 
     // MARK: - 1. Search Index Schema & FTS5 Shadow Corruption Preserves Source & Unrelated Stores
 
+    func testOpeningPartialOrEmptyCacheSignalsThatARebuildIsRequired() throws {
+        let workspace = try makeWorkspace()
+        for table in ["content_fts", "links", "documents", "link_candidates"] {
+            let url = workspace.appendingPathComponent(table + ".sqlite")
+            _ = try SearchIndex(databaseURL: url)
+            var handle: OpaquePointer?
+            XCTAssertEqual(sqlite3_open(url.path, &handle), SQLITE_OK)
+            let dropped = sqlite3_exec(handle, "DROP TABLE \(table)", nil, nil, nil)
+            sqlite3_close(handle)
+            XCTAssertEqual(dropped, SQLITE_OK)
+            let reopened = try SearchIndex(databaseURL: url)
+            XCTAssertTrue(reopened.didRecoverFromCorruption, table)
+        }
+        let empty = workspace.appendingPathComponent("truncated.sqlite")
+        try Data().write(to: empty)
+        XCTAssertTrue(try SearchIndex(databaseURL: empty).didRecoverFromCorruption)
+    }
+
+    func testSearchCacheRecoveryRefusesSymlinkAndLeavesTargetUntouched() throws {
+        let workspace = try makeWorkspace()
+        let target = try writeUTF8("", to: "Notes.md", in: workspace)
+        let cache = workspace.appendingPathComponent("search.sqlite")
+        try FileManager.default.createSymbolicLink(at: cache, withDestinationURL: target)
+        XCTAssertThrowsError(try SearchIndex(databaseURL: cache))
+        try SearchIndex.deleteDatabase(at: cache)
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: cache.path), target.path)
+        XCTAssertEqual(try Data(contentsOf: target), Data())
+    }
+
     func testSearchIndexRecoversFromDamagedSchemaAndMissingFTS5ShadowTableWithoutTouchingLibrariesOrLocalState() async throws {
         let workspace = try makeWorkspace(prefix: "SearchSchemaCorruption")
         let libRoot = workspace.appendingPathComponent("Library", isDirectory: true)
@@ -366,11 +395,38 @@ final class M6RecoveryRegressionTests: XCTestCase {
 
     // MARK: - 4. Permission Changes Before & During Markdown Saves (Human & MCP)
 
-    func testPermissionChangesBeforeAndDuringMarkdownSaveFailClosedCleanTempAndAllowRetry() throws {
-        guard Darwin.geteuid() != 0 else {
-            // Root bypasses POSIX 0o444/0o555/0o000 mode checks.
-            return
+    func testSaveCannotUndoOwnerOnlyPermissionsAppliedDuringStaging() throws {
+        let workspace = try makeWorkspace()
+        let root = workspace.appendingPathComponent("Library")
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let original = Data("# Rollout".utf8)
+        let file = try writeUTF8("# Rollout", to: "plan.md", in: root)
+        let stateURL = workspace.appendingPathComponent("state.json")
+        let revision = DocumentRevisionHasher.sha256Hex(data: original)
+        let updated = Data("# Private rollout".utf8)
+        XCTAssertEqual(Darwin.chmod(file.path, 0o644), 0)
+        XCTAssertThrowsError(try HumanMarkdownSaveService.saveInternal(
+            library: library, path: "plan.md", expectedRevision: revision, data: updated,
+            stateURL: stateURL, limits: .default,
+            hooks: MCPWriteHooks(afterTempFileWriteBeforeSync: {
+                guard Darwin.chmod(file.path, 0o600) == 0 else { throw POSIXError(.EACCES) }
+            }), reauthorize: { library }
+        )) { error in
+            XCTAssertEqual(error as? MCPWriteError, .ioFailure(operation: "permissions_changed", errno: ESTALE))
         }
+        XCTAssertEqual(try Data(contentsOf: file), original)
+        XCTAssertEqual(try fileMode(of: file), 0o600)
+        XCTAssertEqual(try allEntries(in: root), ["plan.md"])
+        _ = try HumanMarkdownSaveService.save(
+            library: library, path: "plan.md", expectedRevision: revision, data: updated,
+            stateURL: stateURL, reauthorize: { library }
+        )
+        XCTAssertEqual(try Data(contentsOf: file), updated)
+        XCTAssertEqual(try fileMode(of: file), 0o600)
+    }
+
+    func testPermissionChangesBeforeAndDuringMarkdownSaveFailClosedCleanTempAndAllowRetry() throws {
+        try XCTSkipIf(Darwin.geteuid() == 0, "Root bypasses POSIX permission checks.")
 
         let workspace = try makeWorkspace(prefix: "MarkdownSavePermissions")
         let libRoot = workspace.appendingPathComponent("Library", isDirectory: true)
