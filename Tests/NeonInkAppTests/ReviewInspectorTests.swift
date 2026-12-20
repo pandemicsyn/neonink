@@ -767,6 +767,39 @@ final class ReviewInspectorTests: XCTestCase {
         XCTAssertEqual(ReviewInspectorPresentation.boundedQuote("  \r\n\t "), "")
     }
 
+    func testPrivateNoteShortcutFocusesNewEditorAndAcceptsTyping() async throws {
+        let document = makeDocument()
+        let selection = makeSelection()
+        let session = ReviewInspectorDraftSession()
+        let host = NSHostingView(rootView: ReviewInspectorView(
+            colors: AppearancePreferences.default.resolvedColors(for: .light),
+            state: ReviewInspectorState(document: document, currentSelection: selection),
+            draftSession: session
+        ) { _ in })
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 640),
+            styleMask: [.titled], backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+        XCTAssertTrue(window.makeFirstResponder(host))
+
+        session.draftStore.openComposer(for: document.documentID, selection: selection)
+        session.requestedPrivateNoteFocus = document.documentID
+        let deadline = ContinuousClock.now + .seconds(2)
+        while !(window.firstResponder is NSTextView), ContinuousClock.now < deadline {
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+        XCTAssertTrue(editor.isEditable)
+        XCTAssertNil(session.requestedPrivateNoteFocus)
+        try window.sendPaneKey("x", 7)
+        XCTAssertEqual(session.draftStore.bucket(for: document.documentID).composer.body, "x")
+    }
+
     func testReviewInspectorViewHostsHTMLReportWithBoundedRailLayout() {
         let colors = AppearancePreferences.default.resolvedColors(for: .light)
         let state = ReviewInspectorState(

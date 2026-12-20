@@ -326,6 +326,7 @@ struct ReviewInlineTextEditor: View {
     @Binding var isFocused: Bool
 
     @FocusState private var fieldFocused: Bool
+    @AccessibilityFocusState(for: .voiceOver) private var voiceOverFocused: Bool
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -349,6 +350,7 @@ struct ReviewInlineTextEditor: View {
                 .disabled(isDisabled)
                 .focused($fieldFocused)
                 .accessibilityLabel(accessibilityLabel)
+                .accessibilityFocused($voiceOverFocused)
         }
         .background(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -363,15 +365,17 @@ struct ReviewInlineTextEditor: View {
                     lineWidth: fieldFocused ? 1.5 : 1
                 )
         )
-        .onAppear {
-            if isFocused {
-                fieldFocused = true
+        .task(id: isFocused) {
+            guard isFocused else {
+                fieldFocused = false
+                return
             }
-        }
-        .onChange(of: isFocused) { _, desired in
-            if fieldFocused != desired {
-                fieldFocused = desired
-            }
+            // Let AppKit finish removing the button that opened this editor before
+            // assigning its replacement as the keyboard and VoiceOver target.
+            await Task.yield()
+            guard !Task.isCancelled, isFocused, !isDisabled else { return }
+            fieldFocused = true
+            voiceOverFocused = true
         }
         .onChange(of: fieldFocused) { _, current in
             if isFocused != current {
