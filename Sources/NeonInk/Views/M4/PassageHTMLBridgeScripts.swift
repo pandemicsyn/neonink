@@ -48,10 +48,15 @@ enum PassageHTMLBridgeScripts {
       const getParentNode = protoGetter(Node.prototype, "parentNode");
       const getParentElement = protoGetter(Node.prototype, "parentElement");
       const isNodeConnected = protoGetter(Node.prototype, "isConnected");
+      const nodeGetRootNode = Node.prototype.getRootNode;
       const getTagName = protoGetter(Element.prototype, "tagName");
       const elemHasAttribute = Element.prototype.hasAttribute;
       const elemSetAttribute = Element.prototype.setAttribute;
       const getElemChildren = protoGetter(Element.prototype, "children");
+      const getShadowRoot = protoGetter(Element.prototype, "shadowRoot");
+      const TRUSTED_GESTURE_WINDOW_MS = 350;
+      const MUTATION_RECONCILE_DEBOUNCE_MS = 80;
+      const OBSERVED_ATTRIBUTES = ["style", "class", "hidden", "open"];
       function getDocRoot() { return getDocBody(document) || getDocElement(document); }
 
       function makeOpaqueHighlightPrefix() {
@@ -83,10 +88,13 @@ enum PassageHTMLBridgeScripts {
         mutationReconcileTimer: null,
         domMutationVersion: 0,
         reconciledDomMutationVersion: 0,
-        lastCapturedVisibleText: null,
+        dirtyTargets: [],
+        dirtyGlobalMutation: false,
+        dirtyLayout: false,
         ownedHighlightKeys: [],
         activeHighlightSpecs: [],
         highlightMode: "none",
+        appliedPalette: {},
         overlaySpecs: [],
         overlayPalette: {},
         ownedNodes: new WeakSet(),
@@ -95,7 +103,11 @@ enum PassageHTMLBridgeScripts {
         appliedStyleSignature: "",
         walkCache: null,
         pageScriptsEnabled: false,
+        trustedPointerDown: false,
+        lastTrustedGestureAt: 0,
+        hasShadowDOM: false,
         walkCount: 0,
+        reconcileCount: 0,
         styleRewriteCount: 0,
         listenersAttached: false,
         mutationObserver: null
@@ -127,6 +139,97 @@ enum PassageHTMLBridgeScripts {
         } catch (_) {
           return false;
         }
+      }
+
+      function safeRangeText(range) {
+        if (!range) return "";
+        try {
+          return range.toString() || "";
+        } catch (_) {
+          return "";
+        }
+      }
+
+      function isNodeInShadowDOM(node) {
+        if (!node) return false;
+        try {
+          if (typeof nodeGetRootNode === "function") {
+            const root = nodeGetRootNode.call(node);
+            if (root && root !== document) {
+              return true;
+            }
+          }
+        } catch (_) {}
+        return false;
+      }
+
+      function isRangeInShadowDOM(range) {
+        if (!range) return false;
+        try {
+          if (
+            isNodeInShadowDOM(range.startContainer) ||
+            isNodeInShadowDOM(range.endContainer) ||
+            isNodeInShadowDOM(range.commonAncestorContainer)
+          ) {
+            return true;
+          }
+          const rangeText = safeRangeText(range);
+          if (rangeText.length === 0) {
+            if (getNodeType(range.startContainer) === Node.ELEMENT_NODE && getShadowRoot(range.startContainer)) {
+              return true;
+            }
+            if (getNodeType(range.endContainer) === Node.ELEMENT_NODE && getShadowRoot(range.endContainer)) {
+              return true;
+            }
+            if (
+              getNodeType(range.startContainer) === Node.ELEMENT_NODE &&
+              range.startContainer === range.endContainer &&
+              range.endOffset === range.startOffset + 1
+            ) {
+              const kids = getChildNodes(range.startContainer);
+              const child = kids && kids[range.startOffset];
+              if (child && getNodeType(child) === Node.ELEMENT_NODE && getShadowRoot(child)) {
+                return true;
+              }
+            }
+          }
+          return false;
+        } catch (_) {
+          return true;
+        }
+      }
+
+      function rangesEqual(a, b) {
+        if (!a || !b) return false;
+        try {
+          return (
+            a.startContainer === b.startContainer &&
+            a.startOffset === b.startOffset &&
+            a.endContainer === b.endContainer &&
+            a.endOffset === b.endOffset
+          );
+        } catch (_) {
+          return false;
+        }
+      }
+
+      function hasRecentTrustedGesture() {
+        if (!state.pageScriptsEnabled) return true;
+        if (state.trustedPointerDown) return true;
+        return state.lastTrustedGestureAt > 0 && (Date.now() - state.lastTrustedGestureAt) <= TRUSTED_GESTURE_WINDOW_MS;
+      }
+
+      function isSelectionTrusted(liveRange) {
+        if (!state.pageScriptsEnabled) return true;
+        if (hasRecentTrustedGesture()) return true;
+        if (
+          state.lastNonEmptyRange &&
+          rangesEqual(liveRange, state.lastNonEmptyRange) &&
+          isPreservedRangeValid(state.lastNonEmptyRange, state.lastSelectedText)
+        ) {
+          return true;
+        }
+        return false;
       }
 
       function isNodeOrAncestorHidden(node) {
@@ -180,11 +283,14 @@ enum PassageHTMLBridgeScripts {
           const r = spec.range;
           if (r.collapsed) return false;
           if (!isRangeConnected(r)) return false;
-          if (
-            isNodeOrAncestorHidden(r.commonAncestorContainer) ||
-            isNodeOrAncestorHidden(r.startContainer) ||
-            isNodeOrAncestorHidden(r.endContainer)
-          ) {
+          const common = r.commonAncestorContainer;
+          if (isNodeOrAncestorHidden(common)) {
+            return false;
+          }
+          if (r.startContainer !== common && isNodeOrAncestorHidden(r.startContainer)) {
+            return false;
+          }
+          if (r.endContainer !== common && r.endContainer !== r.startContainer && isNodeOrAncestorHidden(r.endContainer)) {
             return false;
           }
           if (typeof spec.expectedRangeText === "string" && r.toString() !== spec.expectedRangeText) {
@@ -209,26 +315,45 @@ enum PassageHTMLBridgeScripts {
         const sel = window.getSelection();
         if (sel && !sel.isCollapsed && sel.rangeCount > 0) {
           const range = sel.getRangeAt(0);
+          const rangeText = safeRangeText(range);
           const raw = sel.toString();
-          if (raw && raw.length > 0 && isRangeConnected(range) && !isNodeOrAncestorHidden(range.commonAncestorContainer)) {
-            try {
-              state.lastNonEmptyRange = range.cloneRange();
-              state.lastSelectedText = state.lastNonEmptyRange.toString();
-            } catch (_) {
-              state.lastNonEmptyRange = null;
-              state.lastSelectedText = "";
+          if (
+            raw && raw.length > 0 &&
+            rangeText.length > 0 &&
+            isRangeConnected(range) &&
+            !isRangeInShadowDOM(range) &&
+            !isNodeOrAncestorHidden(range.commonAncestorContainer)
+          ) {
+            if (isSelectionTrusted(range)) {
+              try {
+                state.lastNonEmptyRange = range.cloneRange();
+                state.lastSelectedText = state.lastNonEmptyRange.toString();
+              } catch (_) {
+                state.lastNonEmptyRange = null;
+                state.lastSelectedText = "";
+              }
+              const limit = Math.max(16, state.maxPreviewLength || 240);
+              const preview = raw.length > limit ? raw.slice(0, limit) : raw;
+              state.lastPreview = preview;
+              postSelectionMessage("selected", preview);
+              return;
             }
-            const limit = Math.max(16, state.maxPreviewLength || 240);
-            const preview = raw.length > limit ? raw.slice(0, limit) : raw;
-            state.lastPreview = preview;
-            postSelectionMessage("selected", preview);
+            // Untrusted script-driven selection change while page scripts are enabled:
+            // never adopt the substituted range; preserve any still-valid trusted range.
+            if (isPreservedRangeValid(state.lastNonEmptyRange, state.lastSelectedText)) {
+              postSelectionMessage("preserved", state.lastPreview);
+              return;
+            }
+            clearPreservedSelectionState();
+            postSelectionMessage("cleared", "");
             return;
           }
         }
 
-        // Selection is collapsed, empty, or hidden. If focus moved outside the webView (e.g. to a SwiftUI
-        // toolbar button or inspector control), preserve the last non-empty DOM Range only if still valid.
-        if (!docHasFocus.call(document) && isPreservedRangeValid(state.lastNonEmptyRange, state.lastSelectedText)) {
+        // Selection is collapsed, empty, shadow-DOM, or hidden. Preserve the last trusted
+        // non-empty DOM Range across focus loss (or untrusted script collapse) only if still valid.
+        const allowPreserve = !docHasFocus.call(document) || (state.pageScriptsEnabled && !hasRecentTrustedGesture());
+        if (allowPreserve && isPreservedRangeValid(state.lastNonEmptyRange, state.lastSelectedText)) {
           postSelectionMessage("preserved", state.lastPreview);
           return;
         }
@@ -256,23 +381,111 @@ enum PassageHTMLBridgeScripts {
         state.walkCache = null;
       }
 
-      function reconcileHighlightsAfterMutation() {
+      function isNodeRelatedToRange(target, range) {
+        if (!target || !range) return true;
+        try {
+          const ancestor = range.commonAncestorContainer;
+          if (!ancestor) return true;
+          if (target === ancestor) return true;
+          if (nodeContains.call(target, ancestor)) return true;
+          if (nodeContains.call(ancestor, target)) return true;
+          return false;
+        } catch (_) {
+          return true;
+        }
+      }
+
+      function isRangeAffectedByMutation(range, dirtyTargets, dirtyGlobal) {
+        if (dirtyGlobal) return true;
+        if (!range) return true;
+        try {
+          if (range.collapsed || !isRangeConnected(range)) {
+            return true;
+          }
+          if (!dirtyTargets || dirtyTargets.length === 0) {
+            return false;
+          }
+          for (let i = 0; i < dirtyTargets.length; i += 1) {
+            if (isNodeRelatedToRange(dirtyTargets[i], range)) {
+              return true;
+            }
+          }
+          return false;
+        } catch (_) {
+          return true;
+        }
+      }
+
+      function reconcileHighlightsAfterMutation(dirtyTargets, dirtyGlobal, dirtyLayout) {
         if (state.activeHighlightSpecs.length === 0) {
           return;
         }
-        const validSpecs = [];
+
+        const specsNeedingRemap = [];
         for (let i = 0; i < state.activeHighlightSpecs.length; i += 1) {
           const spec = state.activeHighlightSpecs[i];
-          if (isHighlightSpecValid(spec)) {
-            validSpecs.push(spec);
+          if (spec.range === null) {
+            specsNeedingRemap.push(spec);
+            continue;
+          }
+          if (!isRangeAffectedByMutation(spec.range, dirtyTargets, dirtyGlobal)) {
+            continue;
+          }
+          if (!isHighlightSpecValid(spec)) {
+            specsNeedingRemap.push(spec);
           }
         }
 
-        const changed = (validSpecs.length !== state.activeHighlightSpecs.length);
-        state.activeHighlightSpecs = validSpecs;
+        let anyChanged = false;
+        if (specsNeedingRemap.length > 0) {
+          const walked = getCachedWalk();
+          const totalLen = walked.utf16Length;
+          for (let i = 0; i < specsNeedingRemap.length; i += 1) {
+            const spec = specsNeedingRemap[i];
+            const hadRange = spec.range !== null;
+            let remappedRange = null;
+            let remappedRangeText = "";
+            if (
+              typeof spec.expectedText === "string" &&
+              spec.expectedText.length > 0 &&
+              spec.start >= 0 &&
+              spec.length > 0 &&
+              spec.start + spec.length <= totalLen &&
+              walked.visibleText.slice(spec.start, spec.start + spec.length) === spec.expectedText
+            ) {
+              const mapped = domRangeForUTF16(walked.segments, totalLen, spec.start, spec.length);
+              if (mapped && mapped.range) {
+                const candidateText = safeRangeText(mapped.range);
+                if (
+                  !mapped.range.collapsed &&
+                  candidateText.length > 0 &&
+                  isHighlightSpecValid({ range: mapped.range, expectedRangeText: candidateText })
+                ) {
+                  remappedRange = mapped.range;
+                  remappedRangeText = candidateText;
+                }
+              }
+            }
+            if (remappedRange !== null) {
+              spec.range = remappedRange;
+              spec.expectedRangeText = remappedRangeText;
+              anyChanged = true;
+            } else if (hadRange) {
+              spec.range = null;
+              anyChanged = true;
+            }
+          }
+        }
+
+        const activeSpecs = [];
+        for (let i = 0; i < state.activeHighlightSpecs.length; i += 1) {
+          if (state.activeHighlightSpecs[i].range !== null) {
+            activeSpecs.push(state.activeHighlightSpecs[i]);
+          }
+        }
 
         if (state.highlightMode === "css") {
-          if (!changed) {
+          if (!anyChanged) {
             return;
           }
           if (typeof CSS !== "undefined" && CSS.highlights) {
@@ -283,13 +496,13 @@ enum PassageHTMLBridgeScripts {
             }
           }
           state.ownedHighlightKeys = [];
-          if (validSpecs.length === 0) {
-            state.highlightMode = "none";
+          if (activeSpecs.length === 0) {
             return;
           }
+          ensureHighlightStyleSheet(state.appliedPalette);
           const byBucket = {};
-          for (let i = 0; i < validSpecs.length; i += 1) {
-            const spec = validSpecs[i];
+          for (let i = 0; i < activeSpecs.length; i += 1) {
+            const spec = activeSpecs[i];
             if (!byBucket[spec.bucket]) {
               byBucket[spec.bucket] = [];
             }
@@ -307,13 +520,15 @@ enum PassageHTMLBridgeScripts {
             }
           }
         } else if (state.highlightMode === "overlay") {
-          state.overlaySpecs = validSpecs;
-          if (validSpecs.length === 0) {
-            removeOwnedOverlay();
-            state.highlightMode = "none";
+          if (!anyChanged && !dirtyLayout) {
             return;
           }
-          const outcome = renderOverlayRects(validSpecs, state.overlayPalette);
+          state.overlaySpecs = activeSpecs;
+          if (activeSpecs.length === 0) {
+            removeOwnedOverlay();
+            return;
+          }
+          const outcome = renderOverlayRects(activeSpecs, state.overlayPalette);
           if (!outcome.ok) {
             state.overlaySpecs = [];
             state.activeHighlightSpecs = [];
@@ -322,7 +537,7 @@ enum PassageHTMLBridgeScripts {
         }
       }
 
-      function reconcileSelectionAfterMutation() {
+      function reconcileSelectionAfterMutation(dirtyTargets, dirtyGlobal) {
         if (!state.token) return;
         const hadSelectionState = !!(
           state.lastNonEmptyRange ||
@@ -330,6 +545,12 @@ enum PassageHTMLBridgeScripts {
           state.lastPostedKind === "preserved"
         );
         if (!hadSelectionState) return;
+        if (state.lastNonEmptyRange && !isRangeAffectedByMutation(state.lastNonEmptyRange, dirtyTargets, dirtyGlobal)) {
+          const sel = window.getSelection();
+          if (!sel || sel.isCollapsed || sel.rangeCount === 0 || !isRangeAffectedByMutation(sel.getRangeAt(0), dirtyTargets, dirtyGlobal)) {
+            return;
+          }
+        }
         flushSelectionChange();
       }
 
@@ -338,18 +559,25 @@ enum PassageHTMLBridgeScripts {
           clearTimeout(state.mutationReconcileTimer);
           state.mutationReconcileTimer = null;
         }
+        const dirtyTargets = state.dirtyTargets;
+        const dirtyGlobal = state.dirtyGlobalMutation;
+        const dirtyLayout = state.dirtyLayout;
+        state.dirtyTargets = [];
+        state.dirtyGlobalMutation = false;
+        state.dirtyLayout = false;
         state.reconciledDomMutationVersion = state.domMutationVersion;
         if (!state.token) return;
-        reconcileSelectionAfterMutation();
-        reconcileHighlightsAfterMutation();
+        state.reconcileCount += 1;
+        reconcileSelectionAfterMutation(dirtyTargets, dirtyGlobal);
+        reconcileHighlightsAfterMutation(dirtyTargets, dirtyGlobal, dirtyLayout);
       }
 
       function scheduleMutationReconciliation() {
         if (!state.token) return;
         if (state.mutationReconcileTimer !== null) {
-          return;
+          clearTimeout(state.mutationReconcileTimer);
         }
-        state.mutationReconcileTimer = setTimeout(reconcileAfterDOMMutation, 24);
+        state.mutationReconcileTimer = setTimeout(reconcileAfterDOMMutation, MUTATION_RECONCILE_DEBOUNCE_MS);
       }
 
       function isOwnedNodeList(nodeList) {
@@ -362,8 +590,39 @@ enum PassageHTMLBridgeScripts {
         return true;
       }
 
+      function isStyleElementMutation(rec) {
+        if (!rec) return false;
+        const target = rec.target;
+        if (target) {
+          if (getNodeType(target) === Node.ELEMENT_NODE) {
+            const tag = getTagName(target);
+            if (tag === "STYLE" || tag === "LINK") return true;
+          }
+          const parentEl = getParentElement(target);
+          if (parentEl && getTagName(parentEl) === "STYLE") {
+            return true;
+          }
+        }
+        if (rec.type === "childList") {
+          const lists = [rec.addedNodes, rec.removedNodes];
+          for (let l = 0; l < lists.length; l += 1) {
+            const list = lists[l];
+            if (!list) continue;
+            for (let i = 0; i < list.length; i += 1) {
+              const node = list[i];
+              if (getNodeType(node) === Node.ELEMENT_NODE) {
+                const tag = getTagName(node);
+                if (tag === "STYLE" || tag === "LINK") return true;
+              }
+            }
+          }
+        }
+        return false;
+      }
+
       function processMutationRecords(records) {
         if (!records || records.length === 0) return;
+        let sawRelevantMutation = false;
         for (let i = 0; i < records.length; i += 1) {
           const rec = records[i];
           if (state.ownedNodes.has(rec.target)) {
@@ -372,10 +631,24 @@ enum PassageHTMLBridgeScripts {
           if (rec.type === "childList" && isOwnedNodeList(rec.addedNodes) && isOwnedNodeList(rec.removedNodes)) {
             continue;
           }
+          sawRelevantMutation = true;
+          state.dirtyLayout = true;
+          if ((rec.type === "attributes" && rec.attributeName === "class") || isStyleElementMutation(rec)) {
+            state.dirtyGlobalMutation = true;
+          } else if (!state.dirtyGlobalMutation) {
+            if (state.dirtyTargets.length < 64) {
+              if (state.dirtyTargets.indexOf(rec.target) === -1) {
+                state.dirtyTargets.push(rec.target);
+              }
+            } else {
+              state.dirtyGlobalMutation = true;
+            }
+          }
+        }
+        if (sawRelevantMutation) {
           invalidateWalkCache();
           state.domMutationVersion += 1;
           scheduleMutationReconciliation();
-          return;
         }
       }
 
@@ -385,6 +658,8 @@ enum PassageHTMLBridgeScripts {
             processMutationRecords(state.mutationObserver.takeRecords());
           } catch (_) {
             invalidateWalkCache();
+            state.dirtyGlobalMutation = true;
+            state.dirtyLayout = true;
             state.domMutationVersion += 1;
           }
         }
@@ -417,7 +692,8 @@ enum PassageHTMLBridgeScripts {
             childList: true,
             subtree: true,
             characterData: true,
-            attributes: true
+            attributes: true,
+            attributeFilter: OBSERVED_ATTRIBUTES
           });
           state.mutationObserver = observer;
         } catch (_) {
@@ -467,12 +743,14 @@ enum PassageHTMLBridgeScripts {
         const targetRange = (options && options.targetRange) || null;
         const root = getDocRoot();
         if (!root) {
-          return { visibleText: "", utf16Length: 0, segments: [], rangeStart: null, rangeEnd: null };
+          state.hasShadowDOM = false;
+          return { visibleText: "", utf16Length: 0, segments: [], rangeStart: null, rangeEnd: null, hasShadowDOM: false };
         }
 
         const chunks = [];
         const segments = collectSegments ? [] : null;
         let visLen = 0;
+        let hasShadowDOM = false;
         let atBlockStart = true;
         let needsBlockBreak = false;
         let needsCellTab = false;
@@ -642,6 +920,9 @@ enum PassageHTMLBridgeScripts {
           if (elementInfo.hidden) {
             return;
           }
+          if (!hasShadowDOM && getShadowRoot(node)) {
+            hasShadowDOM = true;
+          }
 
           const tag = getTagName(node);
           if (tag === "BR") {
@@ -752,13 +1033,15 @@ enum PassageHTMLBridgeScripts {
           selStart = Math.min(Math.max(0, selStart), visLen);
           selEnd = Math.min(Math.max(selStart, selEnd), visLen);
         }
+        state.hasShadowDOM = hasShadowDOM;
 
         return {
           visibleText: visibleText,
           utf16Length: visLen,
           segments: segments || [],
           rangeStart: selStart,
-          rangeEnd: selEnd
+          rangeEnd: selEnd,
+          hasShadowDOM: hasShadowDOM
         };
       }
 
@@ -801,35 +1084,6 @@ enum PassageHTMLBridgeScripts {
         state.walkCount += 1;
         storeWalkCache(walked);
         return state.walkCache || walked;
-      }
-
-      function isRangeStaleAgainstLastCapture(curText, start, length) {
-        const prevText = state.lastCapturedVisibleText;
-        if (prevText === null || prevText === curText) {
-          return false;
-        }
-        if (length > 0) {
-          if (start < 0 || start + length > prevText.length || start + length > curText.length) {
-            return true;
-          }
-          if (curText.slice(start, start + length) !== prevText.slice(start, start + length)) {
-            return true;
-          }
-          if (start > 0) {
-            const ctxStart = Math.max(0, start - 16);
-            if (curText.slice(ctxStart, start) !== prevText.slice(ctxStart, start)) {
-              return true;
-            }
-          }
-          return false;
-        }
-        if (start < 0 || start > prevText.length || start > curText.length) {
-          return true;
-        }
-        const winStart = Math.max(0, start - 16);
-        const prevEnd = Math.min(prevText.length, start + 16);
-        const curEnd = Math.min(curText.length, start + 16);
-        return prevText.slice(winStart, prevEnd) !== curText.slice(winStart, curEnd);
       }
 
       function domRangeForUTF16(segments, totalLength, rawStart, rawLength) {
@@ -944,6 +1198,7 @@ enum PassageHTMLBridgeScripts {
         state.ownedHighlightKeys = [];
         state.activeHighlightSpecs = [];
         state.highlightMode = "none";
+        state.appliedPalette = {};
         state.overlaySpecs = [];
         state.overlayPalette = {};
 
@@ -1071,22 +1326,79 @@ enum PassageHTMLBridgeScripts {
         return false;
       }
 
+      function handleTrustedPointerDown(event) {
+        if (event && event.isTrusted) {
+          state.trustedPointerDown = true;
+          state.lastTrustedGestureAt = Date.now();
+        }
+      }
+
+      function handleTrustedPointerUp(event) {
+        if (event && event.isTrusted) {
+          state.trustedPointerDown = false;
+          state.lastTrustedGestureAt = Date.now();
+          flushImmediatelyIfPending();
+          state.lastTrustedGestureAt = 0;
+        } else if (!state.pageScriptsEnabled) {
+          flushImmediatelyIfPending();
+        }
+      }
+
+      function handleTrustedKeyDown(event) {
+        if (event && event.isTrusted) {
+          state.lastTrustedGestureAt = Date.now();
+        }
+      }
+
+      function handleTrustedKeyUp(event) {
+        if (event && event.isTrusted) {
+          state.lastTrustedGestureAt = Date.now();
+          flushImmediatelyIfPending();
+          state.lastTrustedGestureAt = 0;
+        } else if (!state.pageScriptsEnabled) {
+          flushImmediatelyIfPending();
+        }
+      }
+
+      function handleTrustedSelectionGesture(event) {
+        if (event && event.isTrusted) {
+          state.lastTrustedGestureAt = Date.now();
+          flushImmediatelyIfPending();
+          state.lastTrustedGestureAt = 0;
+        }
+      }
+
+      function handleTrustedSelectStart(event) {
+        if (event && event.isTrusted) {
+          state.lastTrustedGestureAt = Date.now();
+        }
+      }
+
       function handleBlur() {
+        state.trustedPointerDown = false;
+        state.lastTrustedGestureAt = 0;
         flushImmediatelyIfPending();
       }
 
       function handleResize() {
         invalidateWalkCache();
-        if (state.highlightMode === "overlay" && state.overlaySpecs.length > 0) {
-          reconcileHighlightsAfterMutation();
+        if (state.highlightMode === "overlay" && state.activeHighlightSpecs.length > 0) {
+          reconcileHighlightsAfterMutation([], false, true);
         }
       }
 
       function attachDocumentListeners() {
         if (state.listenersAttached) return;
         eventAddListener.call(document, "selectionchange", scheduleSelectionFlush, false);
-        eventAddListener.call(document, "mouseup", flushImmediatelyIfPending, true);
-        eventAddListener.call(document, "keyup", flushImmediatelyIfPending, true);
+        eventAddListener.call(document, "pointerdown", handleTrustedPointerDown, true);
+        eventAddListener.call(document, "mousedown", handleTrustedPointerDown, true);
+        eventAddListener.call(document, "pointerup", handleTrustedPointerUp, true);
+        eventAddListener.call(document, "mouseup", handleTrustedPointerUp, true);
+        eventAddListener.call(document, "dblclick", handleTrustedSelectionGesture, true);
+        eventAddListener.call(document, "contextmenu", handleTrustedSelectionGesture, true);
+        eventAddListener.call(document, "keydown", handleTrustedKeyDown, true);
+        eventAddListener.call(document, "keyup", handleTrustedKeyUp, true);
+        eventAddListener.call(document, "selectstart", handleTrustedSelectStart, true);
         eventAddListener.call(document, "change", invalidateWalkCache, true);
         eventAddListener.call(document, "toggle", invalidateWalkCache, true);
         eventAddListener.call(window, "blur", handleBlur, false);
@@ -1098,8 +1410,15 @@ enum PassageHTMLBridgeScripts {
       function detachDocumentListeners() {
         if (!state.listenersAttached) return;
         eventRemoveListener.call(document, "selectionchange", scheduleSelectionFlush, false);
-        eventRemoveListener.call(document, "mouseup", flushImmediatelyIfPending, true);
-        eventRemoveListener.call(document, "keyup", flushImmediatelyIfPending, true);
+        eventRemoveListener.call(document, "pointerdown", handleTrustedPointerDown, true);
+        eventRemoveListener.call(document, "mousedown", handleTrustedPointerDown, true);
+        eventRemoveListener.call(document, "pointerup", handleTrustedPointerUp, true);
+        eventRemoveListener.call(document, "mouseup", handleTrustedPointerUp, true);
+        eventRemoveListener.call(document, "dblclick", handleTrustedSelectionGesture, true);
+        eventRemoveListener.call(document, "contextmenu", handleTrustedSelectionGesture, true);
+        eventRemoveListener.call(document, "keydown", handleTrustedKeyDown, true);
+        eventRemoveListener.call(document, "keyup", handleTrustedKeyUp, true);
+        eventRemoveListener.call(document, "selectstart", handleTrustedSelectStart, true);
         eventRemoveListener.call(document, "change", invalidateWalkCache, true);
         eventRemoveListener.call(document, "toggle", invalidateWalkCache, true);
         eventRemoveListener.call(window, "blur", handleBlur, false);
@@ -1122,14 +1441,20 @@ enum PassageHTMLBridgeScripts {
           clearHighlightsInternal(true);
           invalidateWalkCache();
           state.walkCount = 0;
+          state.reconcileCount = 0;
           state.styleRewriteCount = 0;
           state.domMutationVersion = 0;
           state.reconciledDomMutationVersion = 0;
-          state.lastCapturedVisibleText = null;
+          state.dirtyTargets = [];
+          state.dirtyGlobalMutation = false;
+          state.dirtyLayout = false;
+          state.trustedPointerDown = false;
+          state.lastTrustedGestureAt = 0;
+          state.hasShadowDOM = false;
           state.token = token || "";
           state.highlightPrefix = makeOpaqueHighlightPrefix();
           state.maxPreviewLength = maxPreviewLength || 240;
-          state.pageScriptsEnabled = pageScriptsEnabled;
+          state.pageScriptsEnabled = !!pageScriptsEnabled;
           clearPreservedSelectionState();
           state.lastPostedKind = "";
           state.lastPostedPreview = "";
@@ -1155,7 +1480,12 @@ enum PassageHTMLBridgeScripts {
           detachDocumentListeners();
           stopMutationObserver();
           state.token = "";
-          state.lastCapturedVisibleText = null;
+          state.dirtyTargets = [];
+          state.dirtyGlobalMutation = false;
+          state.dirtyLayout = false;
+          state.trustedPointerDown = false;
+          state.lastTrustedGestureAt = 0;
+          state.hasShadowDOM = false;
           clearPreservedSelectionState();
           state.lastPostedKind = "";
           state.lastPostedPreview = "";
@@ -1174,10 +1504,14 @@ enum PassageHTMLBridgeScripts {
             const sel = window.getSelection();
             if (sel && !sel.isCollapsed && sel.rangeCount > 0) {
               const liveRange = sel.getRangeAt(0);
+              const liveRangeText = safeRangeText(liveRange);
               if (
                 sel.toString().length > 0 &&
+                liveRangeText.length > 0 &&
                 isRangeConnected(liveRange) &&
-                !isNodeOrAncestorHidden(liveRange.commonAncestorContainer)
+                !isRangeInShadowDOM(liveRange) &&
+                !isNodeOrAncestorHidden(liveRange.commonAncestorContainer) &&
+                isSelectionTrusted(liveRange)
               ) {
                 targetRange = liveRange;
                 selectionSource = "live";
@@ -1210,8 +1544,6 @@ enum PassageHTMLBridgeScripts {
           } else {
             walked = getCachedWalk();
           }
-
-          state.lastCapturedVisibleText = walked.visibleText;
 
           if (!targetRange || walked.rangeStart === null || walked.rangeEnd === null || walked.rangeEnd <= walked.rangeStart) {
             if (includeSelection && targetRange) {
@@ -1261,13 +1593,16 @@ enum PassageHTMLBridgeScripts {
             const start = typeof item.start === "number" ? item.start : -1;
             const length = typeof item.length === "number" ? item.length : 0;
             const bucket = typeof item.bucket === "string" ? item.bucket : "b0";
+            const expectedText = typeof item.expectedText === "string" ? item.expectedText : null;
             if (start < 0 || length <= 0 || start >= totalLen) {
               skippedCount += 1;
               continue;
             }
-            if (isRangeStaleAgainstLastCapture(walked.visibleText, start, length)) {
-              skippedCount += 1;
-              continue;
+            if (expectedText !== null) {
+              if (start + length > totalLen || walked.visibleText.slice(start, start + length) !== expectedText) {
+                skippedCount += 1;
+                continue;
+              }
             }
             const clampedLen = Math.min(length, totalLen - start);
             const mapped = domRangeForUTF16(walked.segments, totalLen, start, clampedLen);
@@ -1282,6 +1617,9 @@ enum PassageHTMLBridgeScripts {
               skippedCount += 1;
               continue;
             }
+            const expectedVisibleText = expectedText !== null
+              ? expectedText
+              : walked.visibleText.slice(start, start + clampedLen);
             appliedCount += 1;
             if (!byBucket[bucket]) {
               byBucket[bucket] = [];
@@ -1290,6 +1628,9 @@ enum PassageHTMLBridgeScripts {
             resolvedSpecs.push({
               bucket: bucket,
               range: mapped.range,
+              start: start,
+              length: clampedLen,
+              expectedText: expectedVisibleText,
               expectedRangeText: expectedRangeText
             });
           }
@@ -1320,6 +1661,7 @@ enum PassageHTMLBridgeScripts {
             }
             state.activeHighlightSpecs = resolvedSpecs;
             state.highlightMode = "css";
+            state.appliedPalette = palette || {};
             return {
               mode: "css",
               appliedCount: appliedCount,
@@ -1331,6 +1673,7 @@ enum PassageHTMLBridgeScripts {
           if (overlayOutcome.ok) {
             state.activeHighlightSpecs = resolvedSpecs;
             state.highlightMode = "overlay";
+            state.appliedPalette = palette || {};
             state.overlaySpecs = resolvedSpecs;
             state.overlayPalette = palette || {};
             return {
@@ -1347,7 +1690,7 @@ enum PassageHTMLBridgeScripts {
             skippedOutOfBoundsCount: skippedCount
           };
         },
-        jumpToRange: function(token, start, length) {
+        jumpToRange: function(token, start, length, expectedText, expectedContext, expectedContextOffset) {
           if (!token || token !== state.token) {
             return { stale: true };
           }
@@ -1355,13 +1698,36 @@ enum PassageHTMLBridgeScripts {
           const walked = getCachedWalk();
           const totalLen = walked.utf16Length;
           if (totalLen <= 0) {
+            if (typeof expectedText === "string" && expectedText.length > 0) {
+              return { error: "staleText", documentUTF16Length: 0 };
+            }
             return { error: "empty", documentUTF16Length: 0 };
+          }
+          if (typeof expectedText === "string" && expectedText.length > 0) {
+            if (
+              start < 0 ||
+              length <= 0 ||
+              start + length > totalLen ||
+              walked.visibleText.slice(start, start + length) !== expectedText
+            ) {
+              return { error: "staleText", documentUTF16Length: totalLen };
+            }
+          } else if (
+            length === 0 &&
+            typeof expectedContext === "string" &&
+            typeof expectedContextOffset === "number"
+          ) {
+            if (start < 0 || start > totalLen) {
+              return { error: "staleText", documentUTF16Length: totalLen };
+            }
+            const winStart = Math.max(0, start - expectedContextOffset);
+            const winEnd = Math.min(totalLen, winStart + expectedContext.length);
+            if (walked.visibleText.slice(winStart, winEnd) !== expectedContext) {
+              return { error: "staleText", documentUTF16Length: totalLen };
+            }
           }
           if (start < 0 || start > totalLen || (length > 0 && start >= totalLen)) {
             return { error: "outOfBounds", documentUTF16Length: totalLen };
-          }
-          if (isRangeStaleAgainstLastCapture(walked.visibleText, start, length)) {
-            return { stale: true };
           }
 
           const effectiveLen = length > 0 ? Math.min(length, totalLen - start) : 0;
@@ -1426,8 +1792,10 @@ enum PassageHTMLBridgeScripts {
             overlayCount: overlayConnected ? (1 + overlayBoxCount) : 0,
             styleCount: styleConnected ? 1 : 0,
             walkCount: state.walkCount,
+            reconcileCount: state.reconcileCount,
             styleRewriteCount: state.styleRewriteCount,
             hasWalkCache: state.walkCache !== null,
+            hasShadowDOM: state.hasShadowDOM,
             listenersAttached: state.listenersAttached
           };
         }
@@ -1456,7 +1824,7 @@ enum PassageHTMLBridgeScripts {
     if (!globalThis.__neonInkPassageBridge) {
       return { stale: true };
     }
-    return globalThis.__neonInkPassageBridge.jumpToRange(token, start, length);
+    return globalThis.__neonInkPassageBridge.jumpToRange(token, start, length, expectedText, expectedContext, expectedContextOffset);
     """
 
     static let clearSelectionScript: String = """
