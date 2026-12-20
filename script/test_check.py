@@ -112,9 +112,16 @@ class CheckTests(unittest.TestCase):
                 "Tests/NeonInkTests/CorpusWalkthroughTests.swift",
             ],
         )[3]
-        self.assertEqual(
-            calls[0][0][-1], "ReaderAndHTMLTests|ReaderRenderFreshnessTests|CorpusWalkthroughTests"
-        )
+        self.assertEqual(calls[0][0][-1], check.AREAS["reader"][0] + "|CorpusWalkthroughTests")
+        self.assertIn("HTMLPassageLifecycleTests", calls[0][0][-1])
+        for path, expected in (
+            ("NeonInk/Views/M4/SharedCommentRecovery.swift", "SharedCommentRecoveryTests"),
+            ("NeonInk/AppStore+M4Reconnect.swift", "M4ReplacedRootTests"),
+            ("NeonInkCore/MCP/Writes/PinnedDocumentWriteTransaction.swift", "HumanIOAndWriteTransactionTests"),
+            ("NeonInkCore/Editing/HumanMarkdownSaveService.swift", "HumanIOAndWriteTransactionTests"),
+        ):
+            selected = self._run([], git_paths=["Sources/" + path])[3][0][0]
+            self.assertRegex(expected, selected[-1])
         self.assertEqual(
             self._run([], git_paths=["Tests/NeonInkTests/Search/SearchIndexTests.swift"])[3][0][0][-1],
             "SearchIndexTests",

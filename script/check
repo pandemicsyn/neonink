@@ -15,9 +15,12 @@ SCRIPT_TEST = ("python3", "-B", "-m", "unittest", "discover", "-s", "script")
 MANIFESTS = frozenset({"Package.swift", "Package.resolved"})
 
 AREAS = {
-    "reader": ("ReaderAndHTMLTests|ReaderRenderFreshnessTests", "Markdown reader and isolated HTML preview"),
+    "reader": (
+        "ReaderAndHTMLTests|ReaderRenderFreshnessTests|ReaderSidebarAndPassageActionTests|HTMLPassageLifecycleTests",
+        "Markdown reader and isolated HTML preview",
+    ),
     "editor": (
-        "Editor|SourceTextCodecTests|HumanMarkdownSaveServiceTests|HumanRootIdentityTests|HumanSaveRescanTests",
+        "Editor|SourceTextCodecTests|HumanMarkdownSaveServiceTests|HumanRootIdentityTests|HumanSaveRescanTests|HumanIOAndWriteTransactionTests",
         "TextKit 2 editor, drafts, conflicts, and source codec",
     ),
     "review": (
@@ -25,11 +28,14 @@ AREAS = {
         "Annotations, review inbox, diffing, and M4 review lifecycle",
     ),
     "mcp": (
-        "MCP|AgentServerModelTests|AgentUILogicTests|ReviewMetadataMergeAndReceiptConsistencyTests|ReviewSubmissionMetadataTests",
+        "MCP|AgentServerModelTests|AgentUILogicTests|ReviewMetadataMergeAndReceiptConsistencyTests|ReviewSubmissionMetadataTests|HumanIOAndWriteTransactionTests",
         "Embedded MCP server, HTTP transport, tools, and agent UI",
     ),
     "search": ("Search", "SQLite FTS search index, sync, and backlinks"),
-    "library": ("Library|RecentlyChangedTests|M2", "Library scanning, change monitoring, navigation, and M2"),
+    "library": (
+        "Library|RecentlyChangedTests|M2|M4ReconnectTests|M4ReplacedRootTests|AppStoreM4LifecycleTests",
+        "Library scanning, change monitoring, navigation, and folder recovery",
+    ),
 }
 
 SOURCE_AREAS = {
@@ -50,9 +56,11 @@ SOURCE_AREAS = {
         "Sources/NeonInkCore/Review/",
         "Sources/NeonInkCore/RevisionReview/",
         "Sources/NeonInk/M4/DocumentReview",
-        "Sources/NeonInk/Views/M4/ReviewInspector",
+        "Sources/NeonInk/Views/M4/Review",
+        "Sources/NeonInk/Views/M4/SharedCommentRecovery",
         "Sources/NeonInk/Views/M4/Passage",
     ),
+    "library": ("Sources/NeonInk/AppStore+M4Reconnect.swift",),
     "search": ("Sources/NeonInkCore/Search/",),
     "reader": (
         "Sources/NeonInkCore/MarkdownDocumentRenderer.swift",
