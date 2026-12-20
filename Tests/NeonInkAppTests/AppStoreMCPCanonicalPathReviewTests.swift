@@ -341,6 +341,8 @@ final class AppStoreMCPCanonicalPathReviewTests: XCTestCase {
 
         // 3. First launch: baseline indexes `Plans/Migration.md`, drain marks old path stale, clears `pending/`,
         //    leaves `acknowledged/` unpoisoned, and triggers zero catch-up rescans.
+        // Count only launch and queue-driven scans. A delayed filesystem event
+        // from the pre-launch rename can otherwise add an unrelated rescan.
         let firstLaunchScans = CanonicalPathScanCounter()
         let firstScanner = LibrarySnapshotScanner(
             beforeOpenRootForTesting: {
@@ -350,7 +352,7 @@ final class AppStoreMCPCanonicalPathReviewTests: XCTestCase {
         let firstReviewStore = try ReviewInboxStore(storageDirectoryURL: persistence.reviewStorageDirectoryURL)
         let firstStore = AppStore(
             persistence: persistence,
-            changeMonitor: LibraryChangeMonitor(scanner: firstScanner),
+            changeMonitor: LibraryChangeMonitor(scanner: firstScanner, deliverLiveEvents: false),
             reviewInboxStore: firstReviewStore,
             autoLaunchRestore: false
         )
@@ -398,7 +400,7 @@ final class AppStoreMCPCanonicalPathReviewTests: XCTestCase {
         let secondReviewStore = try ReviewInboxStore(storageDirectoryURL: persistence.reviewStorageDirectoryURL)
         let secondStore = AppStore(
             persistence: persistence,
-            changeMonitor: LibraryChangeMonitor(scanner: secondScanner),
+            changeMonitor: LibraryChangeMonitor(scanner: secondScanner, deliverLiveEvents: false),
             reviewInboxStore: secondReviewStore,
             autoLaunchRestore: false
         )

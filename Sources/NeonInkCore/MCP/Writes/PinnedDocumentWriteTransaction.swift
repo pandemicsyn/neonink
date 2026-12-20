@@ -239,6 +239,14 @@ enum PinnedDocumentWriteTransaction {
             }
         }
 
+        if !isCreate {
+            try MCPWritePathGuard.verifyRegularFileWritable(
+                in: stagingParentDir.fd,
+                fileName: prepared.onDiskFileName,
+                relativePath: prepared.canonicalRelativePath
+            )
+        }
+
         if !isNoOpEdit {
             stagedTemp = try stageTempFile(
                 parentFD: stagingParentDir.fd,
@@ -362,6 +370,18 @@ enum PinnedDocumentWriteTransaction {
                         currentRevision: revalidatedRevision
                     )
                 )
+            }
+
+            try MCPWritePathGuard.verifyRegularFileWritable(
+                in: verifiedParentDir.fd,
+                fileName: revalidated.onDiskFileName,
+                relativePath: revalidated.canonicalRelativePath
+            )
+
+            // An owner can still write after a change from 0644 to 0600. Never replace
+            // the tightened permissions with the mode copied to the staged file.
+            guard isNoOpEdit || revalidated.mode == prepared.existingMode else {
+                throw MCPWriteError.ioFailure(operation: "permissions_changed", errno: ESTALE)
             }
 
             if isNoOpEdit {
@@ -654,7 +674,9 @@ enum PinnedDocumentWriteTransaction {
 
         if let preserveMode {
             // Preserve the original file's POSIX permissions regardless of process umask.
-            _ = Darwin.fchmod(tempFD, preserveMode)
+            guard Darwin.fchmod(tempFD, preserveMode) == 0 else {
+                throw MCPWriteError.ioFailure(operation: "temp_chmod", errno: errno)
+            }
         }
 
         try writeAll(bytes, to: tempFD)

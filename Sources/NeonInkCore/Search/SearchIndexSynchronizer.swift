@@ -374,9 +374,7 @@ public extension SearchIndex {
         var unavailable = Set<UUID>()
         var totalIndexedDocuments = 0
 
-        try performTransaction {
-            try clearAllDocumentsInTransaction()
-
+        try performRebuild {
             for library in libraries {
                 if Task.isCancelled {
                     throw LibraryScanError.cancelled

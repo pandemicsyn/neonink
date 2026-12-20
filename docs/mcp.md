@@ -43,6 +43,24 @@ Open your **Inbox** (`⇧⌘I`) from the sidebar or menu bar. Standalone HTML re
 - **Launch at Login** is optional in the installed app. Check System Settings if macOS requires approval.
 - **Activity** shows recent requests and active subscriptions in this app session. Entries distinguish previews from saved edits, new review requests from duplicates and tool errors from successful HTTP exchanges. Client names are self-reported. The log keeps up to 100 entries in memory and omits arguments, file contents, comment bodies and tokens.
 
+## What agents can access
+
+Each library starts **Off**. While the server is running, every client with the current bearer token gets the same library grants. Pausing the server, turning it off or quitting Neon Ink stops new connections.
+
+| Library setting | What an agent can do through Neon Ink |
+| --- | --- |
+| **Off** | The library is hidden from the catalog and search. Knowing its ID or a file’s path gives no access. |
+| **Read Only** | List and search Markdown and HTML documents, read saved source, see revisions and backlinks, read Markdown sections and read shared comments, including resolved threads. |
+| **Read & Write** | All of the above, plus preview or save new documents, update a Markdown section, replace an HTML report, reply to a shared thread and request review of a saved revision. |
+
+**What you share.** The catalog includes the library name, ID and grant. Document results can include relative paths, titles, sizes, modification dates, revisions and excerpts. A [shared thread](#shared-comments) includes the quoted text, messages and resolution status. Its quote may still contain text removed from the current file. Archived threads stay hidden until you restore them.
+
+**What stays private.** MCP skips hidden files, excluded paths, packages and symbolic links. It does not expose library root paths, private notes, draft edits, reading history, saved comparisons, approval records, Inbox status, caches or credentials. Anything you put into a shared document or comment can be read by clients with access to that library.
+
+**What you decide.** Only a person can start, reattach, resolve, reopen or restore a thread, mark a submission reviewed, approve a revision or change a library’s grant. Saving changed bytes through MCP sends the document to your **Inbox**. A preview, an unchanged save or a reply leaves the Inbox alone. Even a preview requires **Read & Write**.
+
+These settings govern Neon Ink’s MCP server. A client with separate filesystem access can still read or change files directly, even with MCP off. Direct edits stay out of your Inbox unless a client with **Read & Write** submits the saved revision with `request_review`.
+
 ## HTTP and notifications
 
 Neon Ink serves one endpoint on IPv4 loopback. It checks the host, origin and bearer token. Each POST contains one JSON-RPC request with protocol metadata and returns either a JSON response or a request-scoped server-sent event stream. No session bootstrap or separate executable is needed.
@@ -96,7 +114,7 @@ All wire names and fields use `snake_case`, and every tool schema rejects unknow
 | `list_libraries` | None | None | Lists explicitly shared libraries (`library_id`, `display_name` and `access_level` set to `read_only` or `read_write`). |
 | `list_documents` | `library_id` | `path_prefix`, `format`, `limit`, `offset` | Lists Markdown and HTML documents in one shared library. |
 | `search` | `query` | `library_id`, `format`, `limit` | Searches across one shared library or all shared libraries. |
-| `get_outline` | `library_id`, `path` | None | Returns headings, disambiguating occurrence counts, byte ranges, opaque revision-bound `section_id` values and current `revision`. |
+| `get_outline` | `library_id`, `path` | None | Returns the document format and current `revision`. Markdown outlines include headings, occurrence counts, byte ranges and revision-bound `section_id` values. HTML has an empty section list. |
 | `read_document` | `library_id`, `path` | `max_bytes` | Reads document text and returns its current `revision`, `byte_count` and `truncated` flag. |
 | `read_section` | `library_id`, `path`, `section_id` | `expected_revision` | Reads one Markdown section (heading through nested content up to the next same-or-higher heading). |
 | `get_backlinks` | `library_id`, `path` | `limit` | Lists documents in the shared library that link to the target document. |

@@ -69,7 +69,7 @@ An agent edit during an unsaved human edit leaves both versions recoverable. Ope
 
 - [ ] Create a redistributable benchmark corpus with prose, tables, code, diagrams and large files. Track first readable frame, scroll hitches, memory and cache behavior across releases.
 - [ ] Test VoiceOver, keyboard-only use, light and dark appearance, window resizing and high refresh rate displays.
-- [ ] Verify recovery from cache corruption, permission changes and interrupted saves. Document exactly what agents can access.
+- [x] [Verify recovery](Tests/NeonInkTests/Recovery/M6RecoveryRegressionTests.swift) from cache corruption, permission changes and [interrupted saves](Tests/NeonInkAppTests/MarkdownEditorSessionTests.swift). Document [what agents can access](docs/mcp.md#what-agents-can-access).
 - [ ] Package, sign and notarize the app with its embedded server. Publish installation, MCP setup and removal instructions.
 
 **Ready when** a fresh Mac can complete the read, comment, agent revision and approval workflow from the published instructions, then uninstall with the library intact.

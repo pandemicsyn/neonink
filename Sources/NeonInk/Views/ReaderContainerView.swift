@@ -1348,6 +1348,8 @@ struct ReaderContainerView: View {
                 scrollTarget: store.pendingScrollTarget,
                 scrollRequestRevision: store.scrollRequestRevision,
                 passageSelectionController: store.passageSelection,
+                mermaidSnapshotService: freshRenderedDocument?.mermaidDiagrams.isEmpty == false
+                    ? MermaidReaderController.defaultService(for: store.persistence.fileURL) : nil,
                 onContentWidthChange: { width in
                     store.reRenderPreservingAnchor(contentWidth: width)
                 },

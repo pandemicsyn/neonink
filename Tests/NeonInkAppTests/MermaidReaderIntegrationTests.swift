@@ -185,6 +185,24 @@ final class MermaidReaderIntegrationTests: XCTestCase {
         return await condition()
     }
 
+    func testReaderSnapshotsStayWithTheSelectedStateDirectory() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let state = root.appendingPathComponent("Demo/state.json")
+        let demo = MermaidReaderController.defaultService(for: state)
+        let other = MermaidReaderController.defaultService(for: root.appendingPathComponent("Other/state.json"))
+        XCTAssertTrue(demo === MermaidReaderController.defaultService(for: state))
+        XCTAssertFalse(demo === other)
+
+        let request = MermaidSnapshotRequest(source: "graph LR; A-->B", theme: .lightDefault, targetWidth: 400)
+        let disk = MermaidSnapshotDiskCache(cacheDirectoryURL: root.appendingPathComponent("Demo/Caches/Mermaid"))
+        try await disk.store(makeSnapshot(width: 400, height: 210), for: demo.cacheKey(for: request))
+        guard case .snapshot(_, fromCache: true) = await demo.snapshot(for: request) else {
+            return XCTFail("Expected the isolated reader to use the snapshot beside its own state file.")
+        }
+        XCTAssertNil(other.cachedSnapshot(for: request))
+    }
+
     func testOrdinaryDocumentHasZeroMermaidOverhead() async throws {
         let renderer = FakeRenderer()
         let service = makeService(renderer: renderer)

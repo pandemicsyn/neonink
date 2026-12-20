@@ -206,6 +206,7 @@ struct SearchIndexTests {
         #expect(try await recovered.integrityCheck() == true)
 
         try await recovered.rebuild([record(a)])
+        #expect(try !SearchIndex(databaseURL: nestedDBURL).didRecoverFromCorruption)
         #expect(try await recovered.search("setup", allowedLibraryIDs: [a]).count == 1)
         #expect(try await recovered.backlinks(libraryID: a, relativePath: target, allowedLibraryIDs: [a]).count == 1)
 
@@ -221,5 +222,40 @@ struct SearchIndexTests {
         }
         var isDir: ObjCBool = false
         #expect(FileManager.default.fileExists(atPath: dirPath.path, isDirectory: &isDir) && isDir.boolValue)
+    }
+
+    @Test func `recovery does not overwrite a symlink or unrelated marker`() async throws {
+        try await withIndex { _, url in
+            let marker = url.appendingPathExtension("rebuilding")
+            let target = url.deletingLastPathComponent().appendingPathComponent("notes.md")
+            let notes = Data("Unrelated notes".utf8)
+            try notes.write(to: target)
+            let damage = Data(repeating: 0x3C, count: 4096)
+            try damage.write(to: url, options: .atomic)
+            try FileManager.default.createSymbolicLink(at: marker, withDestinationURL: target)
+            #expect(throws: (any Error).self) { _ = try SearchIndex(databaseURL: url) }
+            #expect(try FileManager.default.destinationOfSymbolicLink(atPath: marker.path) == target.path)
+            #expect(try Data(contentsOf: target) == notes)
+            try FileManager.default.removeItem(at: marker)
+            try notes.write(to: marker)
+            #expect(throws: (any Error).self) { _ = try SearchIndex(databaseURL: url) }
+            #expect(try Data(contentsOf: marker) == notes)
+            #expect(try Data(contentsOf: url) == damage)
+        }
+    }
+
+    @Test func `an older rebuild cannot clear a later recovery request`() async throws {
+        try await withIndex { _, url in
+            let older = try SearchIndex.recreate(databaseURL: url)
+            let marker = url.appendingPathExtension("rebuilding")
+            let replacement = Data(UUID().uuidString.utf8)
+            try replacement.write(to: marker, options: .atomic)
+            await #expect(throws: POSIXError.self) { try await older.rebuild([]) }
+            #expect(try Data(contentsOf: marker) == replacement)
+            let current = try SearchIndex(databaseURL: url)
+            #expect(current.didRecoverFromCorruption)
+            try await current.rebuild([])
+            #expect(try !SearchIndex(databaseURL: url).didRecoverFromCorruption)
+        }
     }
 }
