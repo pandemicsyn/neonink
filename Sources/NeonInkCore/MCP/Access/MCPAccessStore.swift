@@ -32,6 +32,7 @@ private struct VerifiedDirectoryRoot: Equatable, Sendable {
     let normalizedRootPath: String
     let canonicalRootPath: String
     let identity: FilesystemIdentity
+    let rootIdentity: LibraryRootIdentity
 }
 
 // MARK: - MCPAccessStore
@@ -58,7 +59,7 @@ public struct MCPAccessStore: Sendable {
     // MARK: - MCP Server Authorization APIs
 
     /// Returns all currently authorized shared libraries in persisted library order,
-    /// with app-only state stripped (`bookmarkData`, `lastDocumentPath`, `readingPositions`).
+    /// with app-only state stripped (`bookmarkData`, `rootIdentity`, `lastDocumentPath`, `readingPositions`).
     public func sharedLibraries() throws -> [LibraryRecord] {
         try sharedLibraryGrants().map(\.library)
     }
@@ -135,7 +136,9 @@ public struct MCPAccessStore: Sendable {
     /// Setting `.readOnly` or `.readWrite` binds the grant to the real persisted registered
     /// library in `stateURL` and its verified on-disk directory identity. When `expectedLibrary`
     /// is provided, the persisted registration in `stateURL` must match its `id`, `displayName`,
-    /// normalized `rootPath`, and normalized `exclusions` or the grant fails closed.
+    /// normalized `rootPath`, and normalized `exclusions` or the grant fails closed. When the
+    /// persisted or expected `LibraryRecord` carries a bound `rootIdentity`, the live directory
+    /// must also match it or grant creation fails closed.
     public func setAccessLevel(
         _ level: MCPAccessLevel,
         for libraryID: UUID,
@@ -157,7 +160,15 @@ public struct MCPAccessStore: Sendable {
             }
         }
 
-        guard let verifiedRoot = verifyLiveDirectoryRoot(for: library.rootPath) else {
+        guard let verifiedRoot = verifyLiveDirectoryRoot(for: library.rootPath),
+              Self.matchesBoundRootIdentity(
+                  library.rootIdentity,
+                  liveRootIdentity: verifiedRoot.rootIdentity
+              ),
+              Self.matchesBoundRootIdentity(
+                  expectedLibrary?.rootIdentity,
+                  liveRootIdentity: verifiedRoot.rootIdentity
+              ) else {
             throw MCPAccessError.accessDenied
         }
 
@@ -464,7 +475,11 @@ public struct MCPAccessStore: Sendable {
         guard liveRoot.normalizedRootPath == grant.boundRootPath,
               liveRoot.canonicalRootPath == grant.boundCanonicalRootPath,
               liveRoot.identity.systemNumber == grant.boundSystemNumber,
-              liveRoot.identity.fileNumber == grant.boundFileNumber else {
+              liveRoot.identity.fileNumber == grant.boundFileNumber,
+              Self.matchesBoundRootIdentity(
+                  library.rootIdentity,
+                  liveRootIdentity: liveRoot.rootIdentity
+              ) else {
             return nil
         }
 
@@ -472,7 +487,8 @@ public struct MCPAccessStore: Sendable {
     }
 
     /// Validates that `rawRootPath` is an absolute path pointing directly to a readable non-symlink
-    /// directory and returns both its normalized and canonical paths along with its `lstat` identity.
+    /// directory and returns both its normalized and canonical paths along with its pinned
+    /// filesystem and `LibraryRootIdentity`.
     private func verifyLiveDirectoryRoot(for rawRootPath: String) -> VerifiedDirectoryRoot? {
         guard let normalizedRootPath = Self.normalizedAbsolutePath(rawRootPath) else {
             return nil
@@ -494,11 +510,33 @@ public struct MCPAccessStore: Sendable {
             return nil
         }
 
+        let dirFD = Darwin.open(canonicalRootPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard dirFD >= 0 else {
+            return nil
+        }
+        defer { _ = Darwin.close(dirFD) }
+
+        guard let rootIdentity = PinnedRootIdentityGuard.captureIdentity(ofDirectoryFD: dirFD),
+              rootIdentity.filesystemIdentity == canonicalIdentity else {
+            return nil
+        }
+
         return VerifiedDirectoryRoot(
             normalizedRootPath: normalizedRootPath,
             canonicalRootPath: canonicalRootPath,
-            identity: canonicalIdentity
+            identity: canonicalIdentity,
+            rootIdentity: rootIdentity
         )
+    }
+
+    private static func matchesBoundRootIdentity(
+        _ expectedIdentity: LibraryRootIdentity?,
+        liveRootIdentity: LibraryRootIdentity
+    ) -> Bool {
+        guard let expectedIdentity else {
+            return true
+        }
+        return expectedIdentity.matches(liveRootIdentity)
     }
 
     private static func sanitizedLibraryRecord(
@@ -512,7 +550,8 @@ public struct MCPAccessStore: Sendable {
             bookmarkData: nil,
             exclusions: LibraryFileSystem.normalizedExclusions(persisted.exclusions),
             lastDocumentPath: nil,
-            readingPositions: [:]
+            readingPositions: [:],
+            rootIdentity: nil
         )
     }
 
