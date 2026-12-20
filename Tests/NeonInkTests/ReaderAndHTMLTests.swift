@@ -2,7 +2,7 @@ import AppKit
 import CryptoKit
 import Foundation
 import MarkdownKit
-import NeonInkCore
+@testable import NeonInkCore
 import WebKit
 import XCTest
 
@@ -713,12 +713,12 @@ final class ReaderAndHTMLTests: XCTestCase {
         XCTAssertFalse(config.defaultWebpagePreferences.allowsContentJavaScript)
         XCTAssertFalse(config.preferences.javaScriptCanOpenWindowsAutomatically)
 
-        // Verify content rule list JSON is valid and compiles with WKContentRuleListStore
+        // Verify default-deny content rule list JSON is valid and compiles with WKContentRuleListStore
         let ruleJSONObject = try JSONSerialization.jsonObject(
             with: Data(HTMLIsolation.blockAllRemoteContentRuleListJSON.utf8),
             options: []
         ) as? [[String: Any]]
-        XCTAssertEqual(ruleJSONObject?.count, 4)
+        XCTAssertEqual(ruleJSONObject?.count, 5)
 
         if let ruleStore = WKContentRuleListStore(url: ruleStoreDir) {
             let compiled = try await ruleStore.compileContentRuleList(
@@ -1186,7 +1186,11 @@ final class ReaderAndHTMLTests: XCTestCase {
         XCTAssertFalse(remotePolicy.allowsJavaScript)
 
         await fulfillment(of: [blockedExpectation], timeout: 2.0)
-        XCTAssertTrue(blockedMessage?.contains("https://example.com/exfil") == true)
+        XCTAssertTrue(blockedMessage?.contains("Blocked navigation") == true)
+        XCTAssertFalse(
+            blockedMessage?.contains("https://example.com/exfil") == true,
+            "Blocked navigation banner must not expose raw URL text."
+        )
 
         let allowedPolicy = evaluateDecisionPolicy(on: controller, webView: webView, url: report2URL)
         XCTAssertEqual(allowedPolicy.policy, .allow)
@@ -1410,30 +1414,7 @@ final class ReaderAndHTMLTests: XCTestCase {
         webView: WKWebView,
         url: URL
     ) -> (policy: WKNavigationActionPolicy, allowsJavaScript: Bool) {
-        let action = FakeNavigationAction(url: url)
-        let prefs = WKWebpagePreferences()
-        prefs.allowsContentJavaScript = true
-
-        var capturedPolicy: WKNavigationActionPolicy = .cancel
-        var capturedAllowsJS = true
-        controller.webView(webView, decidePolicyFor: action, preferences: prefs) { policy, updatedPrefs in
-            capturedPolicy = policy
-            capturedAllowsJS = updatedPrefs.allowsContentJavaScript
-        }
-        return (capturedPolicy, capturedAllowsJS)
-    }
-}
-
-private final class FakeNavigationAction: WKNavigationAction {
-    private let _request: URLRequest
-
-    init(url: URL) {
-        self._request = URLRequest(url: url)
-        super.init()
-    }
-
-    override var request: URLRequest {
-        _request
+        controller.navigationDecision(in: webView, url: url, isMainFrame: true, download: false, type: .other)
     }
 }
 
