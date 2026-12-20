@@ -667,7 +667,7 @@ extension EditorDraftStore {
             return .invalidVersion
         }
 
-        guard Self.isValidLowercaseSHA256Hex(draft.baseRevision) else {
+        guard DocumentRevisionHasher.isValidRevision(draft.baseRevision) else {
             return .baseRevisionMismatch
         }
 
@@ -691,7 +691,7 @@ extension EditorDraftStore {
         if recordMetrics {
             storageMetrics.baseUTF8Validations += 1
         }
-        guard Self.isValidUTF8(draft.baseRawData) else {
+        guard UTF8Validation.isValid(draft.baseRawData) else {
             return .invalidBaseUTF8
         }
 
@@ -824,26 +824,6 @@ extension EditorDraftStore {
         return .externallyModified(currentDiskRevision: currentDiskRevision)
     }
 
-    nonisolated static func isValidUTF8(_ data: Data) -> Bool {
-        data.withUnsafeBytes { raw in
-            guard let bytes = raw.bindMemory(to: UInt8.self).baseAddress else {
-                return true
-            }
-            var iterator = UnsafeBufferPointer(start: bytes, count: raw.count).makeIterator()
-            var decoder = UTF8()
-            while true {
-                switch decoder.decode(&iterator) {
-                case .scalarValue:
-                    continue
-                case .emptyInput:
-                    return true
-                case .error:
-                    return false
-                }
-            }
-        }
-    }
-
     nonisolated static func isValidRelativePath(_ path: String) -> Bool {
         guard !path.isEmpty,
               !path.contains("\0"),
@@ -854,16 +834,6 @@ extension EditorDraftStore {
         }
         for component in path.split(separator: "/", omittingEmptySubsequences: false) {
             if component.isEmpty || component == "." || component == ".." {
-                return false
-            }
-        }
-        return true
-    }
-
-    nonisolated static func isValidLowercaseSHA256Hex(_ value: String) -> Bool {
-        guard value.utf8.count == 64 else { return false }
-        for byte in value.utf8 {
-            if !isLowercaseHexByte(byte) {
                 return false
             }
         }

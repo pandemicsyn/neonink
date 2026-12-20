@@ -224,7 +224,7 @@ public enum DocumentRevisionHasher {
     public static let emptyContentRevision: String = sha256Hex(data: Data())
 
     /// Returns `true` when `revision` is a 64-character lowercase hexadecimal SHA-256 digest.
-    public static func isValidRevision(_ revision: String) -> Bool {
+    public static func isValidRevision(_ revision: some StringProtocol) -> Bool {
         let utf8 = revision.utf8
         guard utf8.count == 64 else {
             return false

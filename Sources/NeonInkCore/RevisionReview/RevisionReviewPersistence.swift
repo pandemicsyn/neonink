@@ -488,21 +488,6 @@ struct RevisionReviewStorageEngine: Sendable {
             && AppStateFileStorage.isCanonicalUUIDString(tempUUID)
     }
 
-    static func isValidLowercaseSHA256Hex(_ value: String) -> Bool {
-        let utf8 = value.utf8
-        guard utf8.count == 64 else {
-            return false
-        }
-        for byte in utf8 {
-            let isDigit = byte >= 48 && byte <= 57
-            let isLowerHex = byte >= 97 && byte <= 102
-            if !isDigit && !isLowerHex {
-                return false
-            }
-        }
-        return true
-    }
-
     func hasRecords(forLibraryID libraryID: UUID) throws -> Bool {
         let state = try loadState(reconcileSnapshots: false)
         return state.libraries[state.libraryKey(for: libraryID)]?.documents.isEmpty == false
@@ -625,7 +610,7 @@ struct RevisionReviewStorageEngine: Sendable {
                     let failure: PersistedSnapshotUnavailableReason
                     if !Self.isCanonicalSnapshotFileName(snapshot.fileName)
                         || !(0...Self.maxSnapshotFileBytes).contains(snapshot.byteCount)
-                        || !Self.isValidLowercaseSHA256Hex(snapshot.contentSHA256) {
+                        || !DocumentRevisionHasher.isValidRevision(snapshot.contentSHA256) {
                         failure = .corruptedSnapshot
                     } else if let snapshotsDirFD {
                         switch AppStateFileStorage.inspectRegularFile(inDirectoryFD: snapshotsDirFD, name: snapshot.fileName) {

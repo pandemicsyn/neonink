@@ -186,7 +186,7 @@ enum MCPMarkdownSectionParser {
         let parts = payload.split(separator: ":", omittingEmptySubsequences: false)
         guard parts.count == 5,
               parts[0] == "v1",
-              isValidLowercaseSHA256(parts[1]),
+              DocumentRevisionHasher.isValidRevision(parts[1]),
               let index = Int(parts[2]), index >= 0,
               let byteStart = Int(parts[3]), byteStart >= 0,
               let byteEnd = Int(parts[4]), byteEnd > byteStart else {
@@ -199,18 +199,6 @@ enum MCPMarkdownSectionParser {
             byteStart: byteStart,
             byteEnd: byteEnd
         )
-    }
-
-    private static func isValidLowercaseSHA256(_ value: Substring) -> Bool {
-        guard value.count == 64 else { return false }
-        for byte in value.utf8 {
-            let isDigit = byte >= 0x30 && byte <= 0x39
-            let isLowerHex = byte >= 0x61 && byte <= 0x66
-            if !isDigit && !isLowerHex {
-                return false
-            }
-        }
-        return true
     }
 
     // MARK: - UTF-8 Byte Line Splitting

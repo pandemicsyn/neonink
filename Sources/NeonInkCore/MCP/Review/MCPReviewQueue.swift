@@ -706,16 +706,8 @@ public struct MCPReviewQueue: Sendable {
     }
 
     static func validateRevision(_ revision: String) throws -> String {
-        let utf8 = revision.utf8
-        guard utf8.count == 64 else {
+        guard DocumentRevisionHasher.isValidRevision(revision) else {
             throw MCPReviewQueueError.invalidRevisionFormat
-        }
-        for byte in utf8 {
-            let isDigit = byte >= 48 && byte <= 57 // '0'...'9'
-            let isLowerHex = byte >= 97 && byte <= 102 // 'a'...'f'
-            guard isDigit || isLowerHex else {
-                throw MCPReviewQueueError.invalidRevisionFormat
-            }
         }
         return revision
     }

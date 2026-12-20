@@ -438,6 +438,9 @@ final class HumanIOAndWriteTransactionTests: XCTestCase {
     func testSharedRevisionAndUTF8ValidationHelpers() {
         let validRevision = DocumentRevisionHasher.sha256Hex(data: Data("hello".utf8))
         XCTAssertTrue(DocumentRevisionHasher.isValidRevision(validRevision))
+        let sectionRevision = ("v1:" + validRevision + ":0").dropFirst(3).dropLast(2)
+        XCTAssertTrue(DocumentRevisionHasher.isValidRevision(sectionRevision))
+        XCTAssertFalse(DocumentRevisionHasher.isValidRevision(sectionRevision.dropLast()))
         XCTAssertTrue(DocumentRevisionHasher.isValidRevision(DocumentRevisionHasher.emptyContentRevision))
 
         XCTAssertFalse(DocumentRevisionHasher.isValidRevision(""))
