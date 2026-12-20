@@ -24,6 +24,7 @@ Choose **Add Library** and pick a folder. Add a personal notebook, an entire Git
 - **Annotate in context.** Keep private notes and highlights on Markdown passages and HTML report selections, stored outside your library folders.
 - **Catch up on changes.** Use **Recently Changed** to browse edits from any source across your libraries and compare changes since your last read. Your own edits stay out of your **Inbox**.
 - **Settle in for a long read.** Jump between headings, follow relative links, select text across paragraphs and return to your place in each library.
+- **Inspect a 3D model.** Open a relative STL link in Markdown or choose **File → Open STL Model…**. Orbit and zoom, then close the preview to return to your place.
 - **Make it yours.** Pair light and dark themes, customize a palette and keep your preferred type and reading width.
 
 No agent setup is required.

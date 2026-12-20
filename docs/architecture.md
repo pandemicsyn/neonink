@@ -12,7 +12,11 @@ Neon Ink targets macOS 27.0 and opens multiple directories in place. Each direct
 | Local SQLite index | Disposable, rebuildable FTS5 index for titles, headings, text search, outgoing links and backlinks |
 | Isolated HTML preview | Non-persistent `WKWebView` with an app-wide JavaScript setting, fail-closed remote blocking and a private `WKContentWorld` bridge for passage selection and highlights |
 
-Async Mermaid snapshots and Metal STL rendering belong to planned later milestones in the [roadmap](../ROADMAP.md).
+## STL previews
+
+The reader opens one local model at a time in a sheet. A standalone file or a library-relative link goes through `STLMeshLoader` and a bounded binary or ASCII decoder off the main actor. Metal renders the thumbnail in memory and draws the interactive view on demand. No model, cache or thumbnail is written into a library.
+
+The active sheet watches the verified file and its parent directory. Its two vnode subscriptions cover individual models outside the Markdown and HTML index, including standalone files with no library monitor. Replacements are checked against the current library before display. Moves above the watched parent and changes made from another machine on a network volume may not deliver events.
 
 ## Local data and permissions
 
@@ -122,6 +126,5 @@ On interactive pages, the bridge accepts new selections during trusted input and
 Later milestones in the [roadmap](../ROADMAP.md) track planned rich-content work outside current source.
 
 - **Mermaid (planned)** — Async snapshots from bundled Mermaid.js in a dedicated reusable `WKWebView`, prioritizing visible misses, caching by source, renderer version, theme, scale and width, preserving the reading anchor and falling back to source on failure.
-- **STL (planned)** — Background thumbnail generation and an on-demand live Metal viewer for standalone files and relative Markdown links, asking for scale before presenting physical dimensions.
 
 Generated previews will live outside user libraries with bounded memory and disk usage. No renderer or MCP server runs after Quit.

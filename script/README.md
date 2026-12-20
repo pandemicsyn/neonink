@@ -7,7 +7,7 @@ Run the commands below from the repository root. They also work from other direc
 Fast incremental checks with `-warnings-as-errors` during active work.
 
 - `script/check` inspects uncommitted changes (modified, staged and untracked) and runs matching Swift suites, Python script tests for `script/` edits, or `script/test` when shared Swift code, test helpers or package manifests change. On a clean tree it runs the `reader` smoke check. For edits limited to root Markdown, `docs/`, `demo/` or `.agents/skills/`, it runs `git diff --check HEAD` without starting Swift. Stage new files to include them in that whitespace check. Verify changed links, samples and helpers separately.
-- `script/check <area>` targets one area (`reader`, `editor`, `review`, `mcp`, `search` or `library`).
+- `script/check <area>` targets one area (`reader`, `editor`, `review`, `mcp`, `stl`, `search` or `library`).
 - `script/check --filter REGEX` runs an incremental `swift test` with a custom filter regex.
 
 ## `script/test`
