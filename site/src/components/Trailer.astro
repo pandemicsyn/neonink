@@ -30,14 +30,17 @@
 		gap: 0.6rem;
 		min-height: 3rem;
 		padding-inline: clamp(0.75rem, 3vw, 1.375rem);
-		background: var(--ni-accent);
-		color: var(--ni-on-accent);
-		font-weight: 600;
+		border: 1px solid var(--ni-border);
+		color: var(--ni-text);
+		font-weight: 500;
 		text-decoration: none;
 		border-radius: 0.625rem;
 	}
-	.watch:hover { box-shadow: 0 0 2rem color-mix(in srgb, var(--ni-accent) 35%, transparent); }
-	.watch span { font: 0.8rem var(--ni-font-mono); }
+	.watch:hover { border-color: var(--ni-accent); }
+	.watch span { font: 0.8rem var(--ni-font-mono); color: var(--ni-muted-text); }
+	@media (max-width: 28rem) {
+		.watch span { display: none; }
+	}
 	dialog {
 		background: #080712;
 		color: white;

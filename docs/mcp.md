@@ -1,6 +1,6 @@
 # Connect an agent to Neon Ink
 
-You can close the reader window while an agent updates a plan or sends a report for review. Neon Ink stays in the menu bar while the MCP server is enabled. **Quit Neon Ink** closes the local endpoint and disconnects agents. Check the [roadmap](../ROADMAP.md) for delivery and verification status.
+You can close the reader window while an agent updates a plan or sends a report for review. Neon Ink stays in the menu bar while the MCP server is enabled. **Quit Neon Ink** closes the local endpoint and disconnects agents. If you’re new to Neon Ink, [install the app and open the sample libraries](install.md) first.
 
 ## Set up access
 
@@ -22,13 +22,13 @@ The **Code** tab in Claude Desktop uses the **Claude Code** snippet instead and 
 
 ## Try a review
 
-Start with a scratch library containing a Markdown plan. Ask your agent to find the rollout heading, read its section and preview a change. Review the diff before asking the agent to save with `preview` set to `false`. A section replacement includes the heading. If the file changes in the meantime, read the new revision and prepare a fresh preview.
+Use [Field Notes for your first review](install.md#try-your-first-review) or start with a scratch library containing a Markdown plan. Ask your agent to find the rollout heading, read its section and preview a change. Review the diff before asking the agent to save with `preview` set to `false`. A section replacement includes the heading. If the file changes in the meantime, read the new revision and prepare a fresh preview.
 
 Committed writes saved through Neon Ink appear in your **Inbox** automatically. Previews, unchanged or failed writes and your own edits stay out of your **Inbox**. Use **Recently Changed** to browse edits from any source across your libraries by modification time.
 
 If an agent writes a Markdown file or standalone HTML report directly to disk inside a `read_write` library, it can call `request_review` with the current `expected_revision` to submit that revision. Neon Ink keeps one pending entry per document in your **Inbox**. Calling `request_review` after saving can add optional `meta` details without creating a duplicate item. If you later edit a pending submission yourself, the entry stays in your **Inbox** labeled **Modified since submission**.
 
-Open your **Inbox** (`⇧⌘I`) from the sidebar or menu bar. Standalone HTML reports saved with `create_document` or `replace_report` follow the same loop. Keep reports self-contained. The preview blocks network access. JavaScript runs by default when a person opens the report or its revision. Only the person using Neon Ink can change the setting or approve a revision.
+Open your **Inbox** with the [keyboard shortcut](accessibility.md#reader-shortcuts) `⇧⌘I` or from the sidebar or menu bar. Standalone HTML reports saved with `create_document` or `replace_report` follow the same loop. Keep reports self-contained. The preview blocks network access. JavaScript runs by default when a person opens the report or its revision. Only the person using Neon Ink can change the setting or approve a revision.
 
 1. **Annotate a passage.** Select text in `plans/migration.md` or an isolated report such as `reports/benchmark.html`. In **Review** (`⌥⌘R`), choose **Private Note** to keep a note on this Mac or **Share…** to ask for rollback steps or a latency breakdown. The shortcut `⌥⌘N` starts a private note. Check the quote and audience before you choose **Share Comment**. Agents see the shared quote and thread messages through `get_comments`.
 2. **Let the agent reply.** The agent calls `get_comments` to read shared threads on the document and answers with `reply_to_comment` using the current `expected_revision`.
