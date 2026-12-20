@@ -165,6 +165,31 @@ final class HTMLInteractionPolicyTests: XCTestCase {
         XCTAssertEqual(controller.state, .failed(.documentOutsideAllowedRoot))
     }
 
+    func testReattachingRetiredWebViewReplacesItsPreviousLibraryRules() async throws {
+        let (workspace, rules) = try makeWorkspace("HTMLReattach")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let (webView, controller) = makePreview(ruleStore: rules)
+        defer { controller.invalidate() }
+        for (folder, previous) in [("A", "B"), ("B", "A"), ("A", "B")] {
+            let root = workspace.appendingPathComponent(folder, isDirectory: true)
+            try write("window.loaded.push('\(folder)');", to: "asset.js", in: root)
+            let report = try write(
+                """
+                <!doctype html><p id="out"></p><script>window.loaded = [];</script>
+                <script src="asset.js"></script><script src="../\(previous)/asset.js"></script>
+                <script>document.getElementById("out").textContent = window.loaded.join(",");</script>
+                """,
+                to: "report.html", in: root
+            )
+            controller.attach(webView: webView)
+            controller.load(documentURL: report, libraryRootURL: root)
+            await waitForOut(folder, in: webView, "Only the current library's asset may run.")
+            controller.invalidate()
+            let unloaded = await waitUntil { webView.url?.absoluteString == "about:blank" }
+            XCTAssertTrue(unloaded)
+        }
+    }
+
     func testSubframesPopupsDownloadsDialogsNavigationPolicyAndProcessTermination() async throws {
         let (workspace, ruleStore) = try makeWorkspace("HTMLPolicyRestrictions")
         defer { try? FileManager.default.removeItem(at: workspace) }
