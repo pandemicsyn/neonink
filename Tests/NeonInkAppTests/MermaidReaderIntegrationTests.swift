@@ -265,6 +265,11 @@ final class MermaidReaderIntegrationTests: XCTestCase {
         XCTAssertEqual(rendered.mermaidDiagrams.count, 1)
         let diagram = try XCTUnwrap(rendered.mermaidDiagrams.first)
         XCTAssertTrue(diagram.source.contains("A -- broken -->"))
+        let original = try XCTUnwrap(rendered.attributedString.attribute(
+            .attachment, at: diagram.attachmentRange.location, effectiveRange: nil
+        ) as? MermaidPlaceholderAttachment)
+        let reservedBounds = original.bounds
+        XCTAssertGreaterThan(reservedBounds.height, 0)
 
         let controller = try XCTUnwrap(coordinator.mermaidController)
         let didFail = await waitUntil { controller.slot(for: "mermaid-0")?.state.isFailed == true }
@@ -277,12 +282,70 @@ final class MermaidReaderIntegrationTests: XCTestCase {
             .attachment, at: diagram.attachmentRange.location, effectiveRange: nil
         ) as? MermaidPlaceholderAttachment
         XCTAssertEqual(attachment?.bounds, .zero)
+        XCTAssertFalse(original === attachment)
+        XCTAssertEqual(original.bounds, reservedBounds)
 
         await renderer.setImmediate(.success(try makeSnapshot(width: 320, height: 180)))
         controller.retryDiagram(for: "mermaid-0")
         let recovered = await waitUntil { controller.slot(for: "mermaid-0")?.isShowingDiagram == true }
         XCTAssertTrue(recovered)
-        XCTAssertGreaterThan(attachment?.bounds.height ?? 0, 0)
+        let updated = textView.textStorage?.attribute(
+            .attachment, at: diagram.attachmentRange.location, effectiveRange: nil
+        ) as? MermaidPlaceholderAttachment
+        XCTAssertGreaterThan(updated?.bounds.height ?? 0, 0)
+        XCTAssertEqual(original.bounds, reservedBounds)
+    }
+
+    func testOffscreenFailureStaysCollapsedAfterSameDocumentReflow() async throws {
+        let source = "```mermaid\ngraph LR\n A -- broken -->\n```\n\n" + String(repeating: "Surrounding prose.\n\n", count: 140)
+        let renderer = FakeRenderer(immediate: .failure(.renderFailed("Syntax error")))
+        let service = makeService(renderer: renderer)
+        let theme = AppearancePreferences.default.snapshot(for: .light)
+        let (root, loaded, _, coordinator, scrollView) = try await openReader(markdown: source, service: service)
+        defer { SelectableReaderView.dismantleNSView(scrollView, coordinator: coordinator) }
+        let controller = try XCTUnwrap(coordinator.mermaidController)
+        let textView = try XCTUnwrap(coordinator.textView)
+        let failed = await waitUntil { controller.slots.first?.state.isFailed == true }
+        XCTAssertTrue(failed)
+        let container = try XCTUnwrap(textView.textContainer)
+        coordinator.layoutManager?.ensureLayout(for: container)
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: textView.bounds.height / 2))
+        controller.handleViewportChanged()
+        XCTAssertNil(controller.slots.first?.overlayView)
+
+        let (_, fresh) = try await renderMarkdown(source, in: root, theme: theme)
+        coordinator.applyViewUpdate(makeView(loaded: loaded, rendered: fresh, service: service))
+        XCTAssertNil(controller.slots.first?.overlayView)
+        scrollView.contentView.scroll(to: .zero)
+        controller.handleViewportChanged()
+        XCTAssertNotNil(controller.slots.first?.overlayView)
+        let index = try XCTUnwrap(fresh.mermaidDiagrams.first).attachmentRange.location
+        let attachment = textView.textStorage?.attribute(.attachment, at: index, effectiveRange: nil) as? MermaidPlaceholderAttachment
+        XCTAssertEqual(attachment?.bounds, .zero)
+        let calls = await renderer.requests
+        XCTAssertEqual(calls.count, 1)
+    }
+
+    func testLargeDocumentJumpIntoLowerHalfOfLongDiagramMountsIt() async throws {
+        let prose = String(repeating: "An ordinary paragraph of introductory text. ", count: 3_100)
+        let lines = String(repeating: "    %% Description of a node in the graph.\n", count: 220)
+        let source = prose + "\n\n```mermaid\ngraph TD\n" + lines + "    A --> B\n```\n\n" + prose
+        let renderer = FakeRenderer()
+        let service = makeService(renderer: renderer)
+        let (_, _, rendered, coordinator, scrollView) = try await openReader(markdown: source, service: service)
+        defer { SelectableReaderView.dismantleNSView(scrollView, coordinator: coordinator) }
+        let controller = try XCTUnwrap(coordinator.mermaidController)
+        let textView = try XCTUnwrap(coordinator.textView)
+        let manager = try XCTUnwrap(coordinator.layoutManager)
+        XCTAssertTrue(manager.allowsNonContiguousLayout)
+        let diagram = try XCTUnwrap(rendered.mermaidDiagrams.first)
+        XCTAssertGreaterThan(diagram.range.location, 131_072)
+        let target = NSRange(location: NSMaxRange(diagram.sourceRange) - 100, length: 10)
+        textView.scrollRangeToVisible(target)
+        controller.handleViewportChanged()
+        XCTAssertNotNil(controller.slots.first?.overlayView)
+        let started = await waitUntil { await renderer.requests.count == 1 }
+        XCTAssertTrue(started)
     }
 
     func testVisibleFirstPrioritizationBoundedResourcesAndMemoryCacheHit() async throws {
@@ -393,8 +456,16 @@ final class MermaidReaderIntegrationTests: XCTestCase {
         XCTAssertTrue(darkOK)
 
         let genBefore = controller.generation
+        let container = try XCTUnwrap(coordinator.textView?.textContainer)
+        container.widthTracksTextView = false
+        container.size.width += 4
+        controller.handleViewportChanged()
+        coordinator.applyViewUpdate(makeView(loaded: loaded, rendered: renderedDark, theme: dark, findRevision: 1, service: service))
+        XCTAssertEqual(controller.generation, genBefore, "A four-point resize followed by Find should reuse the diagram")
+        XCTAssertTrue(controller.slots.first?.isShowingDiagram == true)
         coordinator.applyViewUpdate(makeView(loaded: loaded, rendered: nil, isSourceMode: true, theme: dark, service: service))
         XCTAssertTrue(controller.slots.isEmpty)
+        XCTAssertNil(coordinator.mermaidController)
         XCTAssertGreaterThan(controller.generation, genBefore)
     }
 

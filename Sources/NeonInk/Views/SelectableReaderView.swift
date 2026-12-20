@@ -419,7 +419,7 @@ struct SelectableReaderView: NSViewRepresentable {
             effectiveRenderedDocument: RenderedMarkdownDocument?
         ) {
             guard !view.isSourceMode, let rendered = effectiveRenderedDocument, !rendered.mermaidDiagrams.isEmpty else {
-                mermaidController?.clear()
+                detachMermaidController()
                 return
             }
             guard let scrollView, let textView, let layoutManager else { return }

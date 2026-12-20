@@ -20,6 +20,7 @@ final class MermaidReaderController {
     static let maxConcurrentRenders = 2
     static let maxNearbyPrefetchSlots = 2
     static let maxMountedOverlays = 12
+    private static let widthChangeThreshold = 8
     static let minRequestWidth: CGFloat = 120
     static let maxRequestWidth: CGFloat = 4_096
     static let minRequestScale: CGFloat = 1.0
@@ -27,8 +28,16 @@ final class MermaidReaderController {
     static let headerBarHeight: CGFloat = 32
     static let sourceHeaderOverlayHeight: CGFloat = 28
 
-    /// Swift initializes this lazily, on the first document containing a diagram.
-    private static let sharedDefaultService = MermaidSnapshotService()
+    /// Only open diagram readers own the renderer and its decoded image cache.
+    /// The next reader can still load snapshots from disk after all windows close.
+    private weak static var sharedDefaultService: MermaidSnapshotService?
+
+    private static func defaultService() -> MermaidSnapshotService {
+        if let sharedDefaultService { return sharedDefaultService }
+        let service = MermaidSnapshotService()
+        sharedDefaultService = service
+        return service
+    }
 
     struct Slot {
         var descriptor: RenderedMermaidDiagram
@@ -36,6 +45,7 @@ final class MermaidReaderController {
         var state: MermaidDiagramRenderState = .pending
         var showsSourceOverride = false
         var lastRenderedSize: CGSize?
+        var needsLayoutSync = false
         var isShowingDiagram: Bool { state.renderedImage != nil && !showsSourceOverride }
     }
 
@@ -100,14 +110,14 @@ final class MermaidReaderController {
             return
         }
 
-        let resolvedService = snapshotService ?? Self.sharedDefaultService
+        let resolvedService = snapshotService ?? Self.defaultService()
         if let previousService = self.snapshotService, previousService !== resolvedService {
             previousService.endScope(scopeID)
         }
         self.snapshotService = resolvedService
 
         let (requestWidth, scalePercent) = viewportMetrics(fallbackWidth: contentWidth)
-        let newKey = SyncKey(
+        var newKey = SyncKey(
             docID: documentID,
             docURL: documentURL?.standardizedFileURL,
             revision: sourceRevision,
@@ -117,6 +127,10 @@ final class MermaidReaderController {
             scalePercent: scalePercent,
             theme: themeSnapshot
         )
+        if let previous = syncKey, previous.docID == newKey.docID, previous.docURL == newKey.docURL,
+           previous.scalePercent == scalePercent, abs(requestWidth - previous.requestWidth) < Self.widthChangeThreshold {
+            newKey.requestWidth = previous.requestWidth
+        }
         if syncKey == newKey {
             syncOverlayFrames()
             return
@@ -135,7 +149,12 @@ final class MermaidReaderController {
         if isReflow {
             let previousKey = syncKey
             syncKey = newKey
-            for i in diagrams.indices { slots[i].descriptor = diagrams[i] }
+            for i in diagrams.indices {
+                slots[i].descriptor = diagrams[i]
+                if previousKey?.renderedIdentity != newKey.renderedIdentity {
+                    slots[i].needsLayoutSync = true
+                }
+            }
             if zoomWindowController?.window?.isVisible == true {
                 zoomWindowController?.applyTheme(themeSnapshot)
             }
@@ -147,9 +166,6 @@ final class MermaidReaderController {
             } else {
                 for i in slots.indices where slots[i].overlayView != nil {
                     refreshCard(at: i)
-                    if previousKey?.renderedIdentity != newKey.renderedIdentity {
-                        applySlotLayout(at: i, compensateScroll: false)
-                    }
                 }
                 syncOverlayFrames()
                 scheduleVisibleAndNearbyWork()
@@ -169,7 +185,7 @@ final class MermaidReaderController {
         guard !isAdjustingLayout, !slots.isEmpty else { return }
         if var key = syncKey {
             let (requestWidth, scalePercent) = viewportMetrics(fallbackWidth: CGFloat(key.requestWidth) + 28)
-            if abs(requestWidth - key.requestWidth) >= 8 || scalePercent != key.scalePercent {
+            if abs(requestWidth - key.requestWidth) >= Self.widthChangeThreshold || scalePercent != key.scalePercent {
                 (key.requestWidth, key.scalePercent) = (requestWidth, scalePercent)
                 syncKey = key
                 resetSlotsForRerender()
@@ -205,7 +221,7 @@ final class MermaidReaderController {
         guard let i = slots.firstIndex(where: { $0.descriptor.id == diagramID }) else { return }
         slots[i].showsSourceOverride.toggle()
         refreshCard(at: i)
-        applySlotLayout(at: i, compensateScroll: true)
+        applySlotLayout(at: i)
     }
 
     func retryDiagram(for diagramID: String) {
@@ -215,7 +231,7 @@ final class MermaidReaderController {
         slots[i].state = .pending
         slots[i].showsSourceOverride = false
         refreshCard(at: i)
-        applySlotLayout(at: i, compensateScroll: true)
+        applySlotLayout(at: i)
         scheduleVisibleAndNearbyWork()
     }
 
@@ -256,10 +272,8 @@ final class MermaidReaderController {
         invalidateWork()
         for i in slots.indices {
             slots[i].state = .pending
-            if slots[i].overlayView != nil {
-                refreshCard(at: i)
-                applySlotLayout(at: i, compensateScroll: true)
-            }
+            slots[i].needsLayoutSync = true
+            refreshCard(at: i)
         }
         syncOverlayFrames()
         enqueueSchedule()
@@ -338,18 +352,10 @@ final class MermaidReaderController {
                 continue
             }
 
-            if activeTasks.count >= Self.maxConcurrentRenders {
-                if priority == .visible, let preemptedID = activeTasks.first(where: { $0.value.priority < .visible })?.key {
-                    activeTasks.removeValue(forKey: preemptedID)?.task.cancel()
-                    if let pi = slots.firstIndex(where: { $0.descriptor.id == preemptedID }), case .loading = slots[pi].state {
-                        slots[pi].state = .pending
-                        refreshCard(at: pi)
-                    }
-                } else {
-                    continue
-                }
-            }
-
+            // One serial WebKit renderer serves all slots. Start prefetch only
+            // when idle, leaving room to prioritize a newly visible diagram.
+            guard activeTasks.count < Self.maxConcurrentRenders,
+                  priority == .visible || activeTasks.isEmpty else { continue }
             startRenderTask(at: idx, request: request, service: service)
         }
     }
@@ -391,7 +397,7 @@ final class MermaidReaderController {
         slots[index].state = .rendered(snapshot.makeNSImage())
         slots[index].lastRenderedSize = snapshot.intrinsicSize
         refreshCard(at: index)
-        applySlotLayout(at: index, compensateScroll: true)
+        applySlotLayout(at: index)
         updateZoomWindowIfActive(for: slots[index])
     }
 
@@ -399,13 +405,13 @@ final class MermaidReaderController {
         slots[index].state = .failed(reason)
         slots[index].lastRenderedSize = nil
         refreshCard(at: index)
-        applySlotLayout(at: index, compensateScroll: true)
+        applySlotLayout(at: index)
         updateZoomWindowIfActive(for: slots[index])
     }
 
     // MARK: - Adaptive Height & Scroll-Jump Compensation
 
-    private func applySlotLayout(at index: Int, compensateScroll: Bool) {
+    private func applySlotLayout(at index: Int, refreshFrames: Bool = true) {
         guard !isAdjustingLayout, slots.indices.contains(index),
               let scrollView, let textView, let layoutManager,
               let container = textView.textContainer, let storage = textView.textStorage else { return }
@@ -413,8 +419,12 @@ final class MermaidReaderController {
         let descriptor = slot.descriptor
         guard NSMaxRange(descriptor.range) <= storage.length else { return }
 
+        slots[index].needsLayoutSync = false
         isAdjustingLayout = true
-        defer { isAdjustingLayout = false }
+        defer {
+            isAdjustingLayout = false
+            if refreshFrames { syncOverlayFrames() }
+        }
 
         let oldRect = blockRect(for: descriptor, allowLayout: true)
         let oldScrollY = scrollView.contentView.bounds.minY
@@ -439,10 +449,14 @@ final class MermaidReaderController {
         let style = storage.attribute(.paragraphStyle, at: descriptor.attachmentRange.location, effectiveRange: nil) as? NSParagraphStyle
         if attachment?.bounds != newBounds || style?.minimumLineHeight != spacerH {
             mutate {
-                attachment?.bounds = newBounds
+                // NSTextStorage shares attributes with the immutable rendered
+                // document. Only replace attributes in this reader's storage.
                 let updated = style?.mutableCopy() as? NSMutableParagraphStyle ?? NSMutableParagraphStyle()
                 updated.minimumLineHeight = spacerH
-                storage.addAttribute(.paragraphStyle, value: updated, range: descriptor.attachmentRange)
+                storage.addAttributes([
+                    .attachment: MermaidPlaceholderAttachment(reservedSize: newBounds.size),
+                    .paragraphStyle: updated
+                ], range: descriptor.attachmentRange)
                 layoutManager.invalidateLayout(forCharacterRange: descriptor.range, actualCharacterRange: nil)
                 layoutManager.invalidateDisplay(forCharacterRange: descriptor.range)
                 layoutManager.ensureLayout(forCharacterRange: descriptor.range)
@@ -451,13 +465,12 @@ final class MermaidReaderController {
         }
 
         let deltaY = blockRect(for: descriptor, allowLayout: true).height - oldRect.height
-        if compensateScroll && oldRect.height > 0 && oldRect.minY < oldScrollY && abs(deltaY) > 0.5 {
+        if oldRect.height > 0 && oldRect.minY < oldScrollY && abs(deltaY) > 0.5 {
             mutate {
                 scrollView.contentView.scroll(to: NSPoint(x: scrollView.contentView.bounds.minX, y: max(0, oldScrollY + deltaY)))
                 scrollView.reflectScrolledClipView(scrollView.contentView)
             }
         }
-        syncOverlayFrames()
     }
 
     func syncOverlayFrames() {
@@ -474,8 +487,14 @@ final class MermaidReaderController {
             if let charWindow, !charWindow.overlaps(descriptor.range.location..<NSMaxRange(descriptor.range)) {
                 continue
             }
-            let rect = blockRect(for: descriptor, allowLayout: !layoutManager.allowsNonContiguousLayout)
+            var rect = blockRect(for: descriptor, allowLayout: !layoutManager.allowsNonContiguousLayout)
             guard rect.height > 0, rect.width > 0, rect.intersects(mountRect) else { continue }
+            // Reflow replaces even unmounted attachments. Reapply each slot's
+            // measured size or collapsed source when it comes back into range.
+            if slots[i].needsLayoutSync {
+                applySlotLayout(at: i, refreshFrames: false)
+                rect = blockRect(for: descriptor, allowLayout: true)
+            }
             candidates.append((i, rect, abs(rect.midY - visibleRect.midY)))
         }
 
@@ -604,8 +623,13 @@ final class MermaidReaderController {
             width: max(1, rect.width),
             height: max(1, rect.height)
         )
-        let glyphs = layoutManager.glyphRange(forBoundingRectWithoutAdditionalLayout: local, in: container)
-        guard glyphs.location != NSNotFound else { return nil }
+        var glyphs = layoutManager.glyphRange(forBoundingRectWithoutAdditionalLayout: local, in: container)
+        if glyphs.length == 0 || glyphs.location == NSNotFound, let visible = currentVisibleRect() {
+            // A jump can arrive before AppKit draws the destination viewport.
+            layoutManager.ensureLayout(forBoundingRect: visible.offsetBy(dx: -o.x, dy: -o.y), in: container)
+            glyphs = layoutManager.glyphRange(forBoundingRectWithoutAdditionalLayout: local, in: container)
+        }
+        guard glyphs.location != NSNotFound, glyphs.length > 0 else { return 0..<0 }
         let chars = layoutManager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
         guard chars.location != NSNotFound else { return nil }
         let lower = max(0, chars.location - 4_096)
