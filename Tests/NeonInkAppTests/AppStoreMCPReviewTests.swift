@@ -302,7 +302,7 @@ final class AppStoreMCPReviewTests: XCTestCase {
         )
 
         // Also test a freshly reviewed file where no prior MCP request was submitted yet:
-        // submitting for that already-reviewed revision keeps it `.reviewed`!
+        // submitting for that already-reviewed revision must NOT open it in the pending inbox!
         let reviewedDocText = "# Reviewed Manually\n"
         _ = try writeUTF8(reviewedDocText, to: "manual.md", in: libRoot)
         let manualID = DocumentID(libraryID: library.id, relativePath: "manual.md")
@@ -317,9 +317,29 @@ final class AppStoreMCPReviewTests: XCTestCase {
         XCTAssertTrue(try queueAfterRestart.submit(library: library, path: "manual.md", revision: sha256(reviewedDocText)))
         await restartedStore.drainMCPReviewQueue()
         let manualAfterReq = await restartedReviewStore.documentState(for: manualID)
-        XCTAssertEqual(manualAfterReq?.status, .reviewed, "Review request for an already-reviewed revision must leave it reviewed.")
+        XCTAssertEqual(manualAfterReq?.isCurrentRevisionReviewed, true)
+        XCTAssertEqual(manualAfterReq?.isPendingInInbox, false, "Review request for an already-reviewed revision must not reopen it.")
+        XCTAssertEqual(manualAfterReq?.status, .baseline)
         XCTAssertTrue(try queueAfterRestart.pendingRequests().isEmpty)
         XCTAssertFalse(try queueAfterRestart.submit(library: library, path: "manual.md", revision: sha256(reviewedDocText)))
+
+        // And a repeated explicit request with richer metadata for already-reviewed `bench.html` v2
+        // must also leave it `.reviewed` without reopening.
+        XCTAssertTrue(
+            try queueAfterRestart.submit(
+                library: library,
+                path: "reports/bench.html",
+                revision: sha256(v2),
+                requestedAt: Date(),
+                metadata: ReviewSubmissionMetadata(title: "Late Title", message: "Should not reopen"),
+                isAutomatic: false
+            )
+        )
+        await restartedStore.drainMCPReviewQueue()
+        let v2StillReviewed = await restartedReviewStore.documentState(for: reportID)
+        XCTAssertEqual(v2StillReviewed?.status, .reviewed)
+        XCTAssertEqual(v2StillReviewed?.isPendingInInbox, false)
+        XCTAssertTrue(try queueAfterRestart.pendingRequests().isEmpty)
 
         // Part C: Re-review on change — updating `bench.html` to v3 and requesting review makes it pending again!
         _ = try writeUTF8(v3, to: "reports/bench.html", in: libRoot)
@@ -1430,6 +1450,333 @@ final class AppStoreMCPReviewTests: XCTestCase {
         }
         XCTAssertTrue(surfacedC, "Restarting monitoring must drain durable requests submitted while stopped.")
         XCTAssertTrue(try store.mcpReviewQueue.pendingRequests().isEmpty)
+    }
+
+    // MARK: - 8. Metadata & Automatic Submission Pass-Through, Same-Revision Enrichment & Modified Clearing
+
+    func testDrainPassesMetadataAndAutomaticFlagNotifiesUIOnEnrichmentAndClearsModifiedWithoutReviewingNewBytes() async throws {
+        let workspace = try makeTempDirectory(prefix: "MCPMetadataEnrichmentDrain")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
+        let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
+        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
+
+        let planV1 = "# Migration Plan\n\nInitial agent draft.\n"
+        _ = try writeUTF8(planV1, to: "plan.md", in: libRoot)
+        let planV1Rev = sha256(planV1)
+
+        let library = LibraryRecord(displayName: "Project", rootPath: libRoot.path)
+        let planID = DocumentID(libraryID: library.id, relativePath: "plan.md")
+
+        let (store, persistence, reviewStore) = try makeStore(appSupportDir: appSupport, libraries: [library])
+        defer { store.shutdownMonitoring() }
+
+        let baselineSnap = try await scanSnapshot(for: library)
+        await store.applySuccessfulSnapshot(baselineSnap, reconciliation: nil, isInitialBaseline: true)
+        XCTAssertTrue(store.reviewInboxEntries.isEmpty)
+
+        let queue = MCPReviewQueue(stateURL: persistence.fileURL)
+        let session = ReviewSessionReference(
+            provider: "codex",
+            id: "11111111-2222-3333-4444-555555555555"
+        )
+        let autoMeta = ReviewSubmissionMetadata(agent: "Codex", session: session)
+
+        // 1. Automatic submission on MCP write drains with `isAutomatic: true` and `metadata`.
+        XCTAssertTrue(
+            try queue.submit(
+                library: library,
+                path: "plan.md",
+                revision: planV1Rev,
+                requestedAt: Date(timeIntervalSince1970: 1_760_010_000),
+                metadata: autoMeta,
+                isAutomatic: true
+            )
+        )
+        await store.drainMCPReviewQueue()
+
+        let rawAutoState = await reviewStore.documentState(for: planID)
+        let autoState = try XCTUnwrap(rawAutoState)
+        XCTAssertTrue(autoState.isAutomaticSubmission)
+        XCTAssertFalse(autoState.isCurrentRevisionReviewRequested)
+        XCTAssertEqual(autoState.submissionMetadata, autoMeta)
+
+        let autoRow = try XCTUnwrap(store.reviewInboxEntries.first { $0.documentID == planID })
+        XCTAssertTrue(autoRow.isAutomaticSubmission)
+        XCTAssertFalse(autoRow.isReviewRequested)
+        XCTAssertEqual(autoRow.agentName, "Codex")
+        XCTAssertNotNil(autoRow.conversationAction)
+
+        // 2. Same-revision explicit `request_review` enriches title/message and notifies UI!
+        let explicitMeta = ReviewSubmissionMetadata(
+            title: "Migration Plan",
+            message: "Please verify rollback steps."
+        )
+        XCTAssertTrue(
+            try queue.submit(
+                library: library,
+                path: "plan.md",
+                revision: planV1Rev,
+                requestedAt: Date(timeIntervalSince1970: 1_760_010_010),
+                metadata: explicitMeta,
+                isAutomatic: false
+            )
+        )
+        await store.drainMCPReviewQueue()
+
+        let rawEnrichedState = await reviewStore.documentState(for: planID)
+        let enrichedState = try XCTUnwrap(rawEnrichedState)
+        XCTAssertFalse(enrichedState.isAutomaticSubmission)
+        XCTAssertTrue(enrichedState.isCurrentRevisionReviewRequested)
+        XCTAssertEqual(enrichedState.submissionMetadata?.title, "Migration Plan")
+        XCTAssertEqual(enrichedState.submissionMetadata?.message, "Please verify rollback steps.")
+        XCTAssertEqual(enrichedState.submissionMetadata?.agent, "Codex")
+        XCTAssertEqual(enrichedState.submissionMetadata?.session, session)
+
+        XCTAssertEqual(store.reviewInboxEntries.filter { $0.documentID == planID }.count, 1)
+        let enrichedRow = try XCTUnwrap(store.reviewInboxEntries.first { $0.documentID == planID })
+        XCTAssertFalse(enrichedRow.isAutomaticSubmission)
+        XCTAssertTrue(enrichedRow.isReviewRequested)
+        XCTAssertEqual(enrichedRow.submittedTitle, "Migration Plan")
+        XCTAssertEqual(enrichedRow.submissionMessage, "Please verify rollback steps.")
+        XCTAssertEqual(enrichedRow.agentName, "Codex")
+        XCTAssertNotNil(enrichedRow.conversationAction)
+
+        // 3. Non-agent edit on disk marks the pending submission modified without losing metadata,
+        //    and clearing it via AppStore moves it out of Needs Review without marking v2 reviewed.
+        let planV2 = "# Migration Plan\n\nHuman local edit after agent submission.\n"
+        _ = try writeUTF8(planV2, to: "plan.md", in: libRoot)
+        let snapV2 = try await scanSnapshot(for: library)
+        let recV12 = LibraryReconciler.reconcile(previous: baselineSnap, current: snapV2)
+        await store.applySuccessfulSnapshot(snapV2, reconciliation: recV12, isInitialBaseline: false)
+
+        let modifiedRow = try XCTUnwrap(store.reviewInboxEntries.first { $0.documentID == planID })
+        XCTAssertTrue(modifiedRow.isModifiedSinceSubmission)
+        XCTAssertTrue(modifiedRow.needsReview)
+        XCTAssertEqual(modifiedRow.submittedTitle, "Migration Plan")
+        XCTAssertEqual(modifiedRow.agentName, "Codex")
+
+        store.markInboxEntryReviewed(modifiedRow)
+        let clearedInUI = await waitUntil {
+            guard let row = store.reviewInboxEntries.first(where: { $0.documentID == planID }) else { return false }
+            return !row.needsReview && row.isReviewed
+        }
+        XCTAssertTrue(clearedInUI, "Clearing modified-since-submission row must move it to Reviewed in UI.")
+
+        let rawClearedState = await reviewStore.documentState(for: planID)
+        let clearedState = try XCTUnwrap(rawClearedState)
+        XCTAssertEqual(clearedState.status, .reviewed)
+        XCTAssertFalse(clearedState.isPendingInInbox)
+        XCTAssertTrue(clearedState.isModifiedSinceSubmission)
+        XCTAssertFalse(clearedState.isCurrentRevisionReviewed)
+        XCTAssertEqual(clearedState.lastReviewedRevision, planV1Rev)
+    }
+
+    // MARK: - 9. Same-Bytes Reversion & Delete/Recreate Explicit Re-Request Regressions
+
+    func testReviewedDirectDiskRequestRevertedToSameBytesAllowsExplicitReRequestAtNewGeneration() async throws {
+        let workspace = try makeTempDirectory(prefix: "MCPRevertSameBytesReRequest")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
+        let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
+        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
+
+        let contentA = "# Rollout Plan\n\nRevision A bytes.\n"
+        let contentB = "# Rollout Plan\n\nIntermediate disk edit B.\n"
+        let revA = sha256(contentA)
+        let revB = sha256(contentB)
+
+        _ = try writeUTF8(contentA, to: "plan.md", in: libRoot)
+        let library = LibraryRecord(displayName: "Project", rootPath: libRoot.path)
+        let planID = DocumentID(libraryID: library.id, relativePath: "plan.md")
+
+        let (store, _, reviewStore) = try makeStore(appSupportDir: appSupport, libraries: [library])
+        defer { store.shutdownMonitoring() }
+
+        let snapA0 = try await scanSnapshot(for: library)
+        await store.applySuccessfulSnapshot(snapA0, reconciliation: nil, isInitialBaseline: true)
+        XCTAssertTrue(store.setMCPAccessLevel(.readWrite, for: library.id))
+
+        let handler = store.makeMCPToolHandler()
+
+        // 1. Explicit direct-disk request_review at A (gen 0) with no metadata.
+        let firstResponse = try await handler.requestReview(
+            MCPRequestReviewRequest(libraryID: library.id, path: "plan.md", expectedRevision: revA, meta: nil)
+        )
+        XCTAssertTrue(firstResponse.created)
+        XCTAssertEqual(firstResponse.revision, revA)
+        await store.drainMCPReviewQueue()
+
+        let rawInitialState = await reviewStore.documentState(for: planID)
+        let initialState = try XCTUnwrap(rawInitialState)
+        XCTAssertEqual(initialState.currentRevision, revA)
+        XCTAssertEqual(initialState.revisionGeneration, 0)
+        XCTAssertEqual(initialState.status, .unread)
+        XCTAssertTrue(initialState.isCurrentRevisionReviewRequested)
+
+        // 2. Reviewer marks gen 0 reviewed via AppStore.
+        let initialRow = try XCTUnwrap(store.reviewInboxEntries.first { $0.documentID == planID })
+        store.markInboxEntryReviewed(initialRow)
+        let markedReviewed = await waitUntil {
+            guard let row = store.reviewInboxEntries.first(where: { $0.documentID == planID }) else { return false }
+            return !row.needsReview && row.isReviewed
+        }
+        XCTAssertTrue(markedReviewed)
+        let rawReviewedState = await reviewStore.documentState(for: planID)
+        let reviewedState = try XCTUnwrap(rawReviewedState)
+        XCTAssertEqual(reviewedState.status, .reviewed)
+        XCTAssertTrue(reviewedState.isCurrentRevisionReviewed)
+        XCTAssertEqual(reviewedState.lastReviewedRevision, revA)
+
+        // 3. Disk edit to B -> reconcile advances to gen 1 without reopening the reviewed submission.
+        _ = try writeUTF8(contentB, to: "plan.md", in: libRoot)
+        let snapB1 = try await scanSnapshot(for: library)
+        let recAB = LibraryReconciler.reconcile(previous: snapA0, current: snapB1)
+        await store.applySuccessfulSnapshot(snapB1, reconciliation: recAB, isInitialBaseline: false)
+
+        let rawStateB = await reviewStore.documentState(for: planID)
+        let stateB = try XCTUnwrap(rawStateB)
+        XCTAssertEqual(stateB.currentRevision, revB)
+        XCTAssertEqual(stateB.revisionGeneration, 1)
+        XCTAssertEqual(stateB.status, .reviewed)
+        XCTAssertFalse(stateB.isCurrentRevisionReviewed)
+        XCTAssertTrue(stateB.isModifiedSinceSubmission)
+
+        // 4. Disk reversion back to A -> reconcile advances to gen 2 with identical bytes A.
+        _ = try writeUTF8(contentA, to: "plan.md", in: libRoot)
+        let snapA2 = try await scanSnapshot(for: library)
+        let recBA = LibraryReconciler.reconcile(previous: snapB1, current: snapA2)
+        await store.applySuccessfulSnapshot(snapA2, reconciliation: recBA, isInitialBaseline: false)
+
+        let rawStateA2BeforeRequest = await reviewStore.documentState(for: planID)
+        let stateA2BeforeRequest = try XCTUnwrap(rawStateA2BeforeRequest)
+        XCTAssertEqual(stateA2BeforeRequest.currentRevision, revA)
+        XCTAssertEqual(stateA2BeforeRequest.revisionGeneration, 2)
+        XCTAssertEqual(stateA2BeforeRequest.status, .reviewed)
+        XCTAssertFalse(stateA2BeforeRequest.isCurrentRevisionReviewed)
+        XCTAssertTrue(stateA2BeforeRequest.isModifiedSinceSubmission)
+
+        // 5. Explicit request_review of A again with no metadata must enqueue and surface gen 2 in Inbox.
+        let secondResponse = try await handler.requestReview(
+            MCPRequestReviewRequest(libraryID: library.id, path: "plan.md", expectedRevision: revA, meta: nil)
+        )
+        XCTAssertTrue(secondResponse.created)
+        XCTAssertEqual(secondResponse.revision, revA)
+        await store.drainMCPReviewQueue()
+
+        let rawStateA2AfterRequest = await reviewStore.documentState(for: planID)
+        let stateA2AfterRequest = try XCTUnwrap(rawStateA2AfterRequest)
+        XCTAssertEqual(stateA2AfterRequest.currentRevision, revA)
+        XCTAssertEqual(stateA2AfterRequest.revisionGeneration, 2)
+        XCTAssertEqual(stateA2AfterRequest.status, .unread)
+        XCTAssertTrue(stateA2AfterRequest.isPendingInInbox)
+        XCTAssertTrue(stateA2AfterRequest.isCurrentRevisionReviewRequested)
+        XCTAssertFalse(stateA2AfterRequest.isCurrentRevisionReviewed)
+        XCTAssertFalse(stateA2AfterRequest.isModifiedSinceSubmission)
+        XCTAssertNil(stateA2AfterRequest.submissionMetadata)
+        XCTAssertTrue(try store.mcpReviewQueue.pendingRequests().isEmpty)
+
+        XCTAssertEqual(store.reviewInboxEntries.filter { $0.documentID == planID }.count, 1)
+        let resurfacedRow = try XCTUnwrap(store.reviewInboxEntries.first { $0.documentID == planID })
+        XCTAssertTrue(resurfacedRow.needsReview)
+        XCTAssertTrue(resurfacedRow.isUnread)
+        XCTAssertTrue(resurfacedRow.isReviewRequested)
+        XCTAssertFalse(resurfacedRow.isModifiedSinceSubmission)
+    }
+
+    func testReviewedDirectDiskRequestDeletedAndRecreatedWithSameBytesAllowsExplicitReRequestAtNewGeneration() async throws {
+        let workspace = try makeTempDirectory(prefix: "MCPDeleteRecreateSameBytesReRequest")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
+        let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
+        try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
+
+        let contentA = "# Rollout Plan\n\nSame bytes across delete and recreate.\n"
+        let revA = sha256(contentA)
+
+        let planURL = try writeUTF8(contentA, to: "plan.md", in: libRoot)
+        let library = LibraryRecord(displayName: "Project", rootPath: libRoot.path)
+        let planID = DocumentID(libraryID: library.id, relativePath: "plan.md")
+
+        let (store, _, reviewStore) = try makeStore(appSupportDir: appSupport, libraries: [library])
+        defer { store.shutdownMonitoring() }
+
+        let snapA0 = try await scanSnapshot(for: library)
+        await store.applySuccessfulSnapshot(snapA0, reconciliation: nil, isInitialBaseline: true)
+        XCTAssertTrue(store.setMCPAccessLevel(.readWrite, for: library.id))
+
+        let handler = store.makeMCPToolHandler()
+
+        // 1. Explicit direct-disk request_review at A (gen 0) with no metadata, then mark reviewed.
+        let firstResponse = try await handler.requestReview(
+            MCPRequestReviewRequest(libraryID: library.id, path: "plan.md", expectedRevision: revA, meta: nil)
+        )
+        XCTAssertTrue(firstResponse.created)
+        await store.drainMCPReviewQueue()
+
+        let initialRow = try XCTUnwrap(store.reviewInboxEntries.first { $0.documentID == planID })
+        store.markInboxEntryReviewed(initialRow)
+        let markedReviewed = await waitUntil {
+            guard let row = store.reviewInboxEntries.first(where: { $0.documentID == planID }) else { return false }
+            return !row.needsReview && row.isReviewed
+        }
+        XCTAssertTrue(markedReviewed)
+
+        // 2. Delete file from disk -> reconcile marks deleted and clears prior submission.
+        try FileManager.default.removeItem(at: planURL)
+        let snapDeleted = try await scanSnapshot(for: library)
+        let recDeleted = LibraryReconciler.reconcile(previous: snapA0, current: snapDeleted)
+        await store.applySuccessfulSnapshot(snapDeleted, reconciliation: recDeleted, isInitialBaseline: false)
+
+        let rawDeletedState = await reviewStore.documentState(for: planID)
+        let deletedState = try XCTUnwrap(rawDeletedState)
+        XCTAssertEqual(deletedState.presence, .deleted)
+        XCTAssertTrue(store.reviewInboxEntries.isEmpty)
+
+        // 3. Recreate same path with exact same bytes A -> reconcile advances to gen 1 (.baseline).
+        _ = try writeUTF8(contentA, to: "plan.md", in: libRoot)
+        let snapRecreated = try await scanSnapshot(for: library)
+        let recRecreated = LibraryReconciler.reconcile(previous: snapDeleted, current: snapRecreated)
+        await store.applySuccessfulSnapshot(snapRecreated, reconciliation: recRecreated, isInitialBaseline: false)
+
+        let rawRecreatedState = await reviewStore.documentState(for: planID)
+        let recreatedState = try XCTUnwrap(rawRecreatedState)
+        XCTAssertEqual(recreatedState.presence, .present)
+        XCTAssertEqual(recreatedState.currentRevision, revA)
+        XCTAssertEqual(recreatedState.revisionGeneration, 1)
+        XCTAssertEqual(recreatedState.status, .baseline)
+        XCTAssertFalse(recreatedState.isCurrentRevisionReviewed)
+        XCTAssertTrue(store.reviewInboxEntries.isEmpty)
+
+        // 4. Explicit request_review of A again with no metadata must enqueue and surface gen 1 in Inbox.
+        let secondResponse = try await handler.requestReview(
+            MCPRequestReviewRequest(libraryID: library.id, path: "plan.md", expectedRevision: revA, meta: nil)
+        )
+        XCTAssertTrue(secondResponse.created)
+        XCTAssertEqual(secondResponse.revision, revA)
+        await store.drainMCPReviewQueue()
+
+        let rawResurfacedState = await reviewStore.documentState(for: planID)
+        let resurfacedState = try XCTUnwrap(rawResurfacedState)
+        XCTAssertEqual(resurfacedState.currentRevision, revA)
+        XCTAssertEqual(resurfacedState.revisionGeneration, 1)
+        XCTAssertEqual(resurfacedState.status, .unread)
+        XCTAssertTrue(resurfacedState.isPendingInInbox)
+        XCTAssertTrue(resurfacedState.isCurrentRevisionReviewRequested)
+        XCTAssertFalse(resurfacedState.isCurrentRevisionReviewed)
+        XCTAssertFalse(resurfacedState.isModifiedSinceSubmission)
+        XCTAssertNil(resurfacedState.submissionMetadata)
+        XCTAssertTrue(try store.mcpReviewQueue.pendingRequests().isEmpty)
+
+        XCTAssertEqual(store.reviewInboxEntries.filter { $0.documentID == planID }.count, 1)
+        let resurfacedRow = try XCTUnwrap(store.reviewInboxEntries.first { $0.documentID == planID })
+        XCTAssertTrue(resurfacedRow.needsReview)
+        XCTAssertTrue(resurfacedRow.isUnread)
+        XCTAssertTrue(resurfacedRow.isReviewRequested)
+        XCTAssertFalse(resurfacedRow.isModifiedSinceSubmission)
     }
 }
 

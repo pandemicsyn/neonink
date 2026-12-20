@@ -128,7 +128,9 @@ public extension AppStore {
                     let outcome = try await reviewInboxStore.applyReviewRequest(
                         documentID: request.documentID,
                         expectedRevision: request.revision,
-                        at: request.requestedAt
+                        at: request.requestedAt,
+                        metadata: request.metadata,
+                        isAutomatic: request.isAutomatic
                     )
                     guard !Task.isCancelled,
                           monitoringGeneration == generation,

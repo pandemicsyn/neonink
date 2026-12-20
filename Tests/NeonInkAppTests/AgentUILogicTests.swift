@@ -146,9 +146,9 @@ final class AgentUILogicTests: XCTestCase {
             "MCP Server · 2 active subscriptions"
         )
 
-        XCTAssertEqual(AgentServicePresentation.reviewInboxMenuTitle(pendingCount: 0), "Review Inbox")
-        XCTAssertEqual(AgentServicePresentation.reviewInboxMenuTitle(pendingCount: 4), "Review Inbox (4)")
-        XCTAssertEqual(AgentServicePresentation.reviewInboxMenuTitle(pendingCount: -1), "Review Inbox")
+        XCTAssertEqual(AgentServicePresentation.reviewInboxMenuTitle(pendingCount: 0), "Inbox")
+        XCTAssertEqual(AgentServicePresentation.reviewInboxMenuTitle(pendingCount: 4), "Inbox (4)")
+        XCTAssertEqual(AgentServicePresentation.reviewInboxMenuTitle(pendingCount: -1), "Inbox")
     }
 
     func testSharedLibrariesSummaryAndLibraryStatusBadges() {
@@ -321,6 +321,26 @@ final class AgentUILogicTests: XCTestCase {
         XCTAssertEqual(
             AppLifecyclePolicy.parseInitialSettingsTab(arguments: ["NeonInk", "--open-settings", "Appearance"]),
             .appearance
+        )
+
+        XCTAssertNil(AppLifecyclePolicy.parseInitialMiddlePane(arguments: ["NeonInk"]))
+        XCTAssertNil(AppLifecyclePolicy.parseInitialMiddlePane(arguments: ["NeonInk", "--open-pane"]))
+        XCTAssertNil(AppLifecyclePolicy.parseInitialMiddlePane(arguments: ["NeonInk", "--open-pane", "unknown"]))
+        XCTAssertEqual(
+            AppLifecyclePolicy.parseInitialMiddlePane(arguments: ["NeonInk", "--open-pane", "inbox"]),
+            .reviewInbox
+        )
+        XCTAssertEqual(
+            AppLifecyclePolicy.parseInitialMiddlePane(arguments: ["NeonInk", "--open-pane", "recently-changed"]),
+            .recentlyChanged
+        )
+        XCTAssertEqual(
+            AppLifecyclePolicy.parseInitialMiddlePane(arguments: ["NeonInk", "--open-pane", "search"]),
+            .search
+        )
+        XCTAssertEqual(
+            AppLifecyclePolicy.parseInitialMiddlePane(arguments: ["NeonInk", "--open-pane", "documents"]),
+            .documents
         )
     }
 

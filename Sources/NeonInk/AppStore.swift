@@ -26,10 +26,11 @@ public struct NavigationEntry: Equatable {
     public let anchor: ReadingAnchor?
 }
 
-public enum WorkspaceMiddlePane: Equatable {
+public enum WorkspaceMiddlePane: Equatable, Sendable {
     case documents
     case search
     case reviewInbox
+    case recentlyChanged
 }
 
 public enum ReaderInspectorTab: String, CaseIterable, Identifiable, Equatable {
@@ -65,7 +66,17 @@ public final class AppStore {
     public var scanningLibraryIDs: Set<UUID> = []
 
     public var selectedSidebar: SidebarSelection = .allLibraries
-    public var middlePane: WorkspaceMiddlePane = .documents
+    public var middlePane: WorkspaceMiddlePane = .documents {
+        didSet {
+            guard middlePane != oldValue else { return }
+            if middlePane == .recentlyChanged {
+                ensureRecentlyChangedFreshIfNeeded()
+            } else if oldValue == .recentlyChanged {
+                cancelPendingRecentlyChangedRefresh()
+            }
+        }
+    }
+
     public var listFilterQuery: String = ""
 
     public var isReviewInboxSelected: Bool {
@@ -74,6 +85,10 @@ public final class AppStore {
 
     public var isSearchSelected: Bool {
         middlePane == .search
+    }
+
+    public var isRecentlyChangedSelected: Bool {
+        middlePane == .recentlyChanged
     }
 
     // MARK: - M2 Full-Text Search & Backlinks UI State
@@ -97,6 +112,30 @@ public final class AppStore {
     public var reviewBaselineEstablished: Bool = false
     public var isRefreshingReviewInbox: Bool = false
     public var exclusionsEditorLibrary: LibraryRecord?
+
+    // MARK: - Recently Changed UI State
+
+    public var recentlyChangedScope: FullTextSearchScope = .allLibraries {
+        didSet {
+            if recentlyChangedScope != oldValue {
+                applyRecentlyChangedScopeFilter()
+            }
+        }
+    }
+
+    public private(set) var recentlyChangedItems: [RecentlyChangedRowItem] = []
+    public private(set) var visibleRecentlyChangedItems: [RecentlyChangedRowItem] = []
+    public private(set) var recentlyChangedDuplicateFileNames: Set<String> = []
+    public private(set) var isLoadingRecentlyChanged: Bool = false
+    private(set) var recentlyChangedRebuildCount: Int = 0
+    @ObservationIgnored private var recentlyChangedSnapshot: RecentlyChangedSnapshot = .empty
+    @ObservationIgnored private var recentlyChangedDataVersion: UInt64 = 0
+    @ObservationIgnored private var recentlyChangedRefreshToken: UInt64 = 0
+    @ObservationIgnored private var recentlyChangedNeedsRebuild: Bool = false
+    @ObservationIgnored var recentlyChangedRefreshTask: Task<Void, Never>?
+    @ObservationIgnored var recentlyChangedSyncBuildThreshold: Int = 2_000
+    @ObservationIgnored var recentlyChangedBurstCoalesceDuration: Duration = .milliseconds(50)
+    @ObservationIgnored var recentlyChangedAsyncBuilder: (@Sendable ([RecentlyChangedLibraryInput]) async -> RecentlyChangedSnapshot?)?
 
     // MARK: - M3 MCP Access & Library Sharing UI State
 
@@ -478,6 +517,7 @@ public final class AppStore {
         searchDebounceTask = nil
         backlinksTask?.cancel()
         backlinksTask = nil
+        cancelPendingRecentlyChangedRefresh()
         let monitor = changeMonitor
         Task {
             await monitor.shutdown()
@@ -552,6 +592,12 @@ public final class AppStore {
             guard library(for: libraryID) != nil else { return }
             scanningLibraryIDs.remove(libraryID)
             offlineLibraryIDs.insert(libraryID)
+            invalidateRecentlyChangedItems(purgeStaleCache: true)
+            reviewInboxRefreshToken &+= 1
+            reviewInboxEntries.removeAll { $0.documentID.libraryID == libraryID }
+            if libraries.allSatisfy({ offlineLibraryIDs.contains($0.id) }) {
+                reviewBaselineEstablished = false
+            }
             // Never treat an unavailable library as empty: keep persisted `libraryBaselines[libraryID]`
             // intact and record disconnection in `ReviewInboxStore`.
             if let reviewInboxStore {
@@ -598,6 +644,7 @@ public final class AppStore {
         let items = snapshot.sortedItems
         documentsByLibrary[libraryID] = items
         folderTreesByLibrary[libraryID] = LibraryFileSystem.buildFolderTree(for: libraryID, from: items)
+        invalidateRecentlyChangedItems(purgeStaleCache: false)
 
         // Persist updated LibraryBaseline outside user libraries for cold-start reconciliation.
         libraryBaselines[libraryID] = snapshot.baseline
@@ -684,7 +731,7 @@ public final class AppStore {
                 }
             } catch {
                 CrashReporting.record(error, operation: "review_store.reconcile")
-                let message = "Could not update review inbox state: \(error.localizedDescription)"
+                let message = "Could not update Inbox state: \(error.localizedDescription)"
                 reviewStoreErrorMessage = message
                 showBanner(message, kind: .warning)
             }
@@ -1000,6 +1047,187 @@ public final class AppStore {
         )
     }
 
+    // MARK: - Recently Changed Queries & Selection
+
+    public func selectRecentlyChanged(scope: FullTextSearchScope? = nil) {
+        if let scope {
+            recentlyChangedScope = scope
+        }
+        if middlePane == .recentlyChanged {
+            ensureRecentlyChangedFreshIfNeeded()
+        } else {
+            middlePane = .recentlyChanged
+        }
+    }
+
+    public func updateRecentlyChangedScope(_ newScope: FullTextSearchScope) {
+        recentlyChangedScope = newScope
+    }
+
+    public func openRecentlyChangedItem(_ item: RecentlyChangedRowItem) {
+        openDocument(
+            item.documentID,
+            recordHistory: true,
+            keepMiddlePane: true
+        )
+    }
+
+    public func rebuildRecentlyChangedItems() {
+        invalidateRecentlyChangedItems(purgeStaleCache: true)
+    }
+
+    private var connectedRecentlyChangedDocumentCount: Int {
+        var total = 0
+        for library in libraries where !offlineLibraryIDs.contains(library.id) {
+            total += documentsByLibrary[library.id]?.count ?? 0
+        }
+        return total
+    }
+
+    private func clearRecentlyChangedCache() {
+        recentlyChangedSnapshot = .empty
+        recentlyChangedItems = []
+        visibleRecentlyChangedItems = []
+        recentlyChangedDuplicateFileNames = []
+    }
+
+    private func cancelPendingRecentlyChangedRefresh() {
+        recentlyChangedRefreshToken &+= 1
+        recentlyChangedRefreshTask?.cancel()
+        recentlyChangedRefreshTask = nil
+        isLoadingRecentlyChanged = false
+    }
+
+    private func invalidateRecentlyChangedItems(purgeStaleCache: Bool) {
+        recentlyChangedDataVersion &+= 1
+        recentlyChangedNeedsRebuild = true
+
+        if purgeStaleCache {
+            clearRecentlyChangedCache()
+        }
+
+        guard middlePane == .recentlyChanged else {
+            cancelPendingRecentlyChangedRefresh()
+            return
+        }
+
+        refreshRecentlyChangedItems(coalesceIfBusy: true)
+    }
+
+    private func ensureRecentlyChangedFreshIfNeeded() {
+        guard middlePane == .recentlyChanged else { return }
+        if recentlyChangedNeedsRebuild {
+            refreshRecentlyChangedItems(coalesceIfBusy: false)
+        } else {
+            applyRecentlyChangedScopeFilter()
+        }
+    }
+
+    private func refreshRecentlyChangedItems(coalesceIfBusy: Bool) {
+        guard middlePane == .recentlyChanged else { return }
+
+        let totalCount = connectedRecentlyChangedDocumentCount
+        if totalCount == 0 || totalCount <= recentlyChangedSyncBuildThreshold {
+            cancelPendingRecentlyChangedRefresh()
+            let snapshot = RecentlyChangedPresentation.buildSnapshot(
+                libraries: libraries,
+                documentsByLibrary: documentsByLibrary,
+                offlineLibraryIDs: offlineLibraryIDs
+            )
+            commitRecentlyChangedSnapshot(snapshot)
+            return
+        }
+
+        let wasBusy = (recentlyChangedRefreshTask != nil)
+        recentlyChangedRefreshToken &+= 1
+        let token = recentlyChangedRefreshToken
+        recentlyChangedRefreshTask?.cancel()
+        isLoadingRecentlyChanged = true
+
+        let coalesceDelay: Duration = (coalesceIfBusy && wasBusy) ? recentlyChangedBurstCoalesceDuration : .zero
+        let customBuilder = recentlyChangedAsyncBuilder
+
+        recentlyChangedRefreshTask = Task { [weak self] in
+            if coalesceDelay > .zero {
+                try? await Task.sleep(for: coalesceDelay)
+            }
+            guard !Task.isCancelled else { return }
+
+            let prepared: (targetVersion: UInt64, inputs: [RecentlyChangedLibraryInput])? = {
+                guard let self,
+                      self.middlePane == .recentlyChanged,
+                      self.recentlyChangedRefreshToken == token else {
+                    return nil
+                }
+                let targetVersion = self.recentlyChangedDataVersion
+                let inputs = RecentlyChangedPresentation.connectedLibraryInputs(
+                    libraries: self.libraries,
+                    documentsByLibrary: self.documentsByLibrary,
+                    offlineLibraryIDs: self.offlineLibraryIDs
+                )
+                let currentTotal = inputs.reduce(0) { $0 + $1.items.count }
+                if currentTotal == 0 || currentTotal <= self.recentlyChangedSyncBuildThreshold {
+                    let snapshot = RecentlyChangedPresentation.buildSnapshot(from: inputs)
+                    self.recentlyChangedRefreshTask = nil
+                    self.isLoadingRecentlyChanged = false
+                    self.commitRecentlyChangedSnapshot(snapshot)
+                    return nil
+                }
+                return (targetVersion, inputs)
+            }()
+
+            guard let prepared else { return }
+            let targetVersion = prepared.targetVersion
+            let inputs = prepared.inputs
+
+            let builtSnapshot: RecentlyChangedSnapshot?
+            if let customBuilder {
+                builtSnapshot = await customBuilder(inputs)
+            } else {
+                builtSnapshot = await Task.detached(priority: .userInitiated) {
+                    guard !Task.isCancelled else { return nil }
+                    let snapshot = RecentlyChangedPresentation.buildSnapshot(from: inputs)
+                    guard !Task.isCancelled else { return nil }
+                    return snapshot
+                }.value
+            }
+
+            guard !Task.isCancelled,
+                  let self,
+                  self.middlePane == .recentlyChanged,
+                  self.recentlyChangedRefreshToken == token,
+                  self.recentlyChangedDataVersion == targetVersion else {
+                return
+            }
+
+            self.recentlyChangedRefreshTask = nil
+            self.isLoadingRecentlyChanged = false
+            if let builtSnapshot {
+                self.commitRecentlyChangedSnapshot(builtSnapshot)
+            }
+        }
+    }
+
+    private func commitRecentlyChangedSnapshot(_ snapshot: RecentlyChangedSnapshot) {
+        recentlyChangedSnapshot = snapshot
+        recentlyChangedItems = snapshot.allItems
+        recentlyChangedNeedsRebuild = false
+        recentlyChangedRebuildCount += 1
+        applyRecentlyChangedScopeFilter()
+    }
+
+    private func applyRecentlyChangedScopeFilter() {
+        let availableLibraries = searchLibraryOptions
+        visibleRecentlyChangedItems = recentlyChangedSnapshot.items(
+            for: recentlyChangedScope,
+            availableLibraries: availableLibraries
+        )
+        recentlyChangedDuplicateFileNames = recentlyChangedSnapshot.duplicateFileNames(
+            for: recentlyChangedScope,
+            availableLibraries: availableLibraries
+        )
+    }
+
     // MARK: - Review Inbox Queries & Explicit Actions
 
     public func selectReviewInbox() {
@@ -1065,19 +1293,19 @@ public final class AppStore {
         let states = libraries.isEmpty ? [] : await reviewInboxStore.allLibraryStates()
         guard reviewInboxRefreshToken == refreshToken else { return }
 
-        let registeredIDs = Set(libraries.map(\.id))
-        let registeredDocs = presentDocs.filter { registeredIDs.contains($0.id.libraryID) }
+        let connectedIDs = Set(libraries.map(\.id)).subtracting(offlineLibraryIDs)
+        let connectedDocs = presentDocs.filter { connectedIDs.contains($0.id.libraryID) }
         let libraryNamesByID = Dictionary(uniqueKeysWithValues: libraries.map { ($0.id, $0.displayName) })
         reviewInboxEntries = ReviewInboxPresentationAdapter.makeRowItems(
-            from: registeredDocs,
+            from: connectedDocs,
             libraryNamesByID: libraryNamesByID
         )
 
-        if libraries.isEmpty {
+        if connectedIDs.isEmpty {
             reviewBaselineEstablished = false
         } else {
             let baselinedIDs = Set(states.filter(\.isBaselined).map(\.libraryID))
-            reviewBaselineEstablished = libraries.contains { baselinedIDs.contains($0.id) }
+            reviewBaselineEstablished = connectedIDs.contains { baselinedIDs.contains($0) }
         }
 
         if let currentDocumentID {
@@ -1547,7 +1775,11 @@ public final class AppStore {
     public func renameLibrary(id: UUID, to newName: String) {
         let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let index = libraries.firstIndex(where: { $0.id == id }) else { return }
+        let nameChanged = libraries[index].displayName != trimmed
         libraries[index].displayName = trimmed
+        if nameChanged {
+            invalidateRecentlyChangedItems(purgeStaleCache: false)
+        }
         saveImmediately()
         Task { [weak self] in
             await self?.refreshReviewInboxFromStore()
@@ -1638,6 +1870,11 @@ public final class AppStore {
         if reviewInboxScope == .library(id) {
             reviewInboxScope = .allLibraries
         }
+        clearRecentlyChangedCache()
+        if recentlyChangedScope == .library(id) {
+            recentlyChangedScope = .allLibraries
+        }
+        invalidateRecentlyChangedItems(purgeStaleCache: true)
         reviewInboxRefreshToken &+= 1
         reviewInboxEntries.removeAll { $0.documentID.libraryID == id }
         if libraries.isEmpty {
@@ -2505,6 +2742,22 @@ public final class AppStore {
     }
 
     public func selectAdjacentDocument(offset: Int) {
+        if middlePane == .recentlyChanged {
+            let items = visibleRecentlyChangedItems
+            guard !items.isEmpty else { return }
+            guard let currentDocumentID,
+                  let idx = items.firstIndex(where: { $0.documentID == currentDocumentID }) else {
+                if let first = items.first {
+                    openDocument(first.documentID, keepMiddlePane: true)
+                }
+                return
+            }
+            let nextIdx = idx + offset
+            guard items.indices.contains(nextIdx) else { return }
+            openDocument(items[nextIdx].documentID, keepMiddlePane: true)
+            return
+        }
+
         let docs = visibleDocuments
         guard !docs.isEmpty else { return }
         guard let currentDocumentID,

@@ -487,8 +487,10 @@ final class MCPHTTPEndToEndTests: XCTestCase {
             XCTAssertEqual(previewUpdate.payload["previous_revision"]?.stringValue, initialDiskRevision)
             XCTAssertTrue((previewUpdate.payload["diff"]?.stringValue ?? "").contains("+Second rollout updated"))
             XCTAssertEqual(try Data(contentsOf: migrationURL), initialDiskBytes, "Default preview must not mutate disk.")
+            XCTAssertEqual(try workspace.reviewQueue.pendingRequests().count, 0, "Preview must not enqueue review.")
 
-            // 5. Explicit preview: false commits atomically and preserves untouched sections verbatim
+            // 5. Explicit preview: false commits atomically, preserves untouched sections verbatim,
+            // and automatically enqueues exactly one pending review request for the committed revision.
             let commitUpdate = try await client.callTool("update_section", arguments: [
                 "library_id": .string(rwID),
                 "path": .string("plans/migration.md"),
@@ -510,11 +512,20 @@ final class MCPHTTPEndToEndTests: XCTestCase {
             XCTAssertTrue(updatedDiskText.contains("Preserve these exact bytes verbatim!"))
             XCTAssertFalse(updatedDiskText.contains("Second rollout instructions for phase two."))
 
+            let pendingAfterCommit = try workspace.reviewQueue.pendingRequests()
+            XCTAssertEqual(pendingAfterCommit.count, 1)
+            let committedAutoRequest = try XCTUnwrap(pendingAfterCommit.first)
+            XCTAssertEqual(committedAutoRequest.libraryID, workspace.readWriteLibrary.id)
+            XCTAssertEqual(committedAutoRequest.path, "plans/migration.md")
+            XCTAssertEqual(committedAutoRequest.revision, committedRevision)
+            XCTAssertTrue(committedAutoRequest.isAutomatic)
+
             // 6. External edit while service is running -> stale update returns conflict and preserves newer file
             let externalText = updatedDiskText + "\nHuman edited note.\n"
             try writeFile(at: migrationURL, contents: externalText)
             let externalDiskBytes = try Data(contentsOf: migrationURL)
             let externalRevision = DocumentRevisionHasher.sha256Hex(data: externalDiskBytes)
+            XCTAssertNotEqual(externalRevision, committedRevision)
 
             let staleUpdate = try await client.callTool("update_section", arguments: [
                 "library_id": .string(rwID),
@@ -529,7 +540,7 @@ final class MCPHTTPEndToEndTests: XCTestCase {
             XCTAssertEqual(staleUpdate.payload["error"]?.objectValue?["current_revision"]?.stringValue, externalRevision)
             XCTAssertEqual(try Data(contentsOf: migrationURL), externalDiskBytes)
 
-            // Stale request_review also fails with conflict and does not enqueue
+            // Stale request_review also fails with conflict and neither adds nor advances the automatic request
             let staleReview = try await client.callTool("request_review", arguments: [
                 "library_id": .string(rwID),
                 "path": .string("plans/migration.md"),
@@ -544,7 +555,12 @@ final class MCPHTTPEndToEndTests: XCTestCase {
             }
             XCTAssertEqual(outcomes, [.previewed, .saved, .failed, .failed])
             XCTAssertEqual(staleReview.payload["error"]?.objectValue?["current_revision"]?.stringValue, externalRevision)
-            XCTAssertEqual(try workspace.reviewQueue.pendingRequests().count, 0)
+            let pendingAfterConflicts = try workspace.reviewQueue.pendingRequests()
+            XCTAssertEqual(pendingAfterConflicts, pendingAfterCommit)
+            XCTAssertEqual(pendingAfterConflicts.count, 1)
+            XCTAssertEqual(pendingAfterConflicts[0].revision, committedRevision)
+            XCTAssertNotEqual(pendingAfterConflicts[0].revision, externalRevision)
+            XCTAssertTrue(pendingAfterConflicts[0].isAutomatic)
         }
     }
 

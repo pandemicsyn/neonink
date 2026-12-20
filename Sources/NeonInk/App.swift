@@ -89,6 +89,19 @@ struct NeonInkApp: App {
             }
         }
 
+        if let initialMiddlePane = AppLifecyclePolicy.parseInitialMiddlePane(arguments: args) {
+            switch initialMiddlePane {
+            case .documents:
+                createdStore.middlePane = .documents
+            case .search:
+                createdStore.selectSearch()
+            case .reviewInbox:
+                createdStore.selectReviewInbox()
+            case .recentlyChanged:
+                createdStore.selectRecentlyChanged()
+            }
+        }
+
         let parsedInitialSettingsTab = AppLifecyclePolicy.parseInitialSettingsTab(arguments: args)
         let createdCoordinator = AppSceneCoordinator(
             selectedSettingsTab: parsedInitialSettingsTab ?? .appearance
@@ -316,11 +329,16 @@ struct NeonInkCommands: Commands {
 
             Divider()
 
-            Button("Review Inbox") {
+            Button("Inbox") {
                 store.selectReviewInbox()
                 openMainReaderWindow()
             }
             .keyboardShortcut("i", modifiers: [.command, .shift])
+
+            Button("Recently Changed") {
+                store.selectRecentlyChanged()
+                openMainReaderWindow()
+            }
 
             Button("Compare Changes Since Last Read") {
                 openMainReaderWindow()
@@ -451,9 +469,40 @@ struct MainContentView: View {
                             },
                             onRefresh: {
                                 store.refreshReviewInbox()
+                            },
+                            onReconnectLibrary: { libraryID in
+                                store.presentReconnectPanel(for: libraryID)
                             }
                         )
                         .navigationSplitViewColumnWidth(min: 260, ideal: 310, max: 420)
+
+                    case .recentlyChanged:
+                        RecentlyChangedView(
+                            items: store.visibleRecentlyChangedItems,
+                            duplicateFileNames: store.recentlyChangedDuplicateFileNames,
+                            libraries: store.searchLibraryOptions,
+                            scope: Binding(
+                                get: { store.recentlyChangedScope },
+                                set: { store.updateRecentlyChangedScope($0) }
+                            ),
+                            selectedDocumentID: store.currentDocumentID,
+                            scanningLibraryIDs: store.scanningLibraryIDs,
+                            isLoading: store.isLoadingRecentlyChanged,
+                            colors: colors,
+                            onOpenDocument: { item in
+                                store.openRecentlyChangedItem(item)
+                            },
+                            onAddLibrary: {
+                                store.presentAddLibraryPanel()
+                            },
+                            onReconnectLibrary: { libraryID in
+                                store.presentReconnectPanel(for: libraryID)
+                            },
+                            onRefresh: {
+                                store.refreshAllLibraries()
+                            }
+                        )
+                        .navigationSplitViewColumnWidth(min: 250, ideal: 300, max: 400)
 
                     case .documents:
                         DocumentListView(store: store)

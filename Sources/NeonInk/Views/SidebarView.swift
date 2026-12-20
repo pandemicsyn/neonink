@@ -36,6 +36,8 @@ struct SidebarView: View {
 
                     reviewInboxRow(colors: colors)
 
+                    recentlyChangedRow(colors: colors)
+
                     sectionHeader("LIBRARIES", colors: colors)
                         .padding(.top, 12)
                         .padding(.bottom, 2)
@@ -290,7 +292,7 @@ struct SidebarView: View {
                     .frame(width: 16)
                     .accessibilityHidden(true)
 
-                Text("Review Inbox")
+                Text("Inbox")
                     .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
                     .foregroundStyle(colors.text.swiftUIColor)
                     .lineLimit(1)
@@ -303,9 +305,40 @@ struct SidebarView: View {
             .padding(.vertical, 6)
         }
         .accessibilityLabel(
-            "Review Inbox, \(pendingCount) pending review, \(counts.unreadNeedsReview) unread, \(counts.readNeedsReview) read pending"
+            "Inbox, \(pendingCount) pending review, \(counts.unreadNeedsReview) unread, \(counts.readNeedsReview) read pending"
         )
-        .accessibilityHint("Open the review inbox for new and changed documents")
+        .accessibilityHint("Open Inbox for agent submissions awaiting review")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    private func recentlyChangedRow(colors: ThemePaletteColors) -> some View {
+        let isSelected = store.isRecentlyChangedSelected
+
+        return SidebarSelectableRow(
+            isSelected: isSelected,
+            colors: colors,
+            action: { store.selectRecentlyChanged() }
+        ) {
+            HStack(spacing: 7) {
+                Image(systemName: "clock")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(isSelected ? colors.accent.swiftUIColor : colors.mutedText.swiftUIColor)
+                    .frame(width: 16)
+                    .accessibilityHidden(true)
+
+                Text("Recently Changed")
+                    .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(colors.text.swiftUIColor)
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+        }
+        .accessibilityLabel("Recently Changed")
+        .accessibilityHint("Browse Markdown and HTML documents sorted by modification date")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private func sectionHeader(_ title: String, colors: ThemePaletteColors) -> some View {

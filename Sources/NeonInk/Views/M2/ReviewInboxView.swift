@@ -1,9 +1,18 @@
+import AppKit
 import NeonInkCore
 import SwiftUI
 
-/// Themed review inbox presentation component tracking per-revision reading and inbox review independently.
+enum ReviewInboxOfflineState: Equatable, Sendable {
+    case scopedLibraryOffline(libraryID: UUID, libraryName: String, hasOtherConnectedLibraries: Bool)
+    case allLibrariesOffline(singleLibraryID: UUID?, singleLibraryName: String?)
+}
+
+/// Themed Inbox presentation component tracking per-revision reading and Inbox review independently.
 ///
-/// Defaults to `ReviewInboxPresentationFilter.needsReview` (all pending revisions, including opened ones).
+/// Only submissions enter Inbox: successful changed MCP writes automatically submit, and explicit
+/// `request_review` calls submit or enrich a precise revision. Filesystem-only edits do not enter Inbox.
+///
+/// Defaults to `ReviewInboxPresentationFilter.needsReview` (all pending submissions, including opened ones).
 /// Opening a document marks the current revision read without marking it reviewed.
 /// Marking reviewed clears an entry from Needs Review without implying formal human approval
 /// and without changing reading history. Reopening review preserves reading history.
@@ -23,8 +32,14 @@ public struct ReviewInboxView: View {
     private let onReopenReview: (ReviewInboxRowItem) -> Void
     private let onMarkEntriesReviewed: (([ReviewInboxRowItem]) -> Void)?
     private let onRefresh: (() -> Void)?
+    private let onReconnectLibrary: ((UUID) -> Void)?
+    private let canOpenExternalURL: (URL) -> Bool
+    private let onOpenExternalURL: (URL) -> Bool
+    private let onCopyToPasteboard: (String) -> Void
+    private let referenceDate: Date?
 
     @State private var keyboardSelectedIndex: Int = 0
+    @State private var isRefreshHovered: Bool = false
 
     public init(
         entries: [ReviewInboxRowItem],
@@ -41,7 +56,12 @@ public struct ReviewInboxView: View {
         onMarkReviewed: @escaping (ReviewInboxRowItem) -> Void,
         onReopenReview: @escaping (ReviewInboxRowItem) -> Void,
         onMarkEntriesReviewed: (([ReviewInboxRowItem]) -> Void)? = nil,
-        onRefresh: (() -> Void)? = nil
+        onRefresh: (() -> Void)? = nil,
+        onReconnectLibrary: ((UUID) -> Void)? = nil,
+        canOpenExternalURL: ((URL) -> Bool)? = nil,
+        onOpenExternalURL: ((URL) -> Bool)? = nil,
+        onCopyToPasteboard: ((String) -> Void)? = nil,
+        referenceDate: Date? = nil
     ) {
         self.entries = entries
         self._filter = filter
@@ -58,6 +78,18 @@ public struct ReviewInboxView: View {
         self.onReopenReview = onReopenReview
         self.onMarkEntriesReviewed = onMarkEntriesReviewed
         self.onRefresh = onRefresh
+        self.onReconnectLibrary = onReconnectLibrary
+        self.canOpenExternalURL = canOpenExternalURL ?? { url in
+            NSWorkspace.shared.urlForApplication(toOpen: url) != nil
+        }
+        self.onOpenExternalURL = onOpenExternalURL ?? { url in
+            NSWorkspace.shared.open(url)
+        }
+        self.onCopyToPasteboard = onCopyToPasteboard ?? { value in
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(value, forType: .string)
+        }
+        self.referenceDate = referenceDate
     }
 
     private var effectiveScope: FullTextSearchScope {
@@ -74,31 +106,100 @@ public struct ReviewInboxView: View {
         return libraries.first { $0.id == scopeLibraryID }?.displayName
     }
 
+    private var availableEntries: [ReviewInboxRowItem] {
+        let offlineIDs = Set(libraries.lazy.filter(\.isOffline).map(\.id))
+        guard !offlineIDs.isEmpty else { return entries }
+        return entries.filter { !offlineIDs.contains($0.documentID.libraryID) }
+    }
+
+    private var offlineState: ReviewInboxOfflineState? {
+        Self.offlineState(libraries: libraries, scope: effectiveScope)
+    }
+
+    private var offlineNoticeMessage: String? {
+        Self.offlineNoticeMessage(libraries: libraries, scope: effectiveScope)
+    }
+
     private var counts: ReviewInboxPresentationCounts {
-        ReviewInboxPresentation.counts(for: entries, scopeLibraryID: scopeLibraryID)
+        ReviewInboxPresentation.counts(for: availableEntries, scopeLibraryID: scopeLibraryID)
     }
 
     private var visibleEntries: [ReviewInboxRowItem] {
-        ReviewInboxPresentation.filteredEntries(entries, filter: filter, scopeLibraryID: scopeLibraryID)
+        ReviewInboxPresentation.filteredEntries(availableEntries, filter: filter, scopeLibraryID: scopeLibraryID)
     }
 
     private var scopedBulkReviewAction: ReviewInboxBulkReviewAction? {
         ReviewInboxPresentation.bulkReviewAction(
-            entries: entries,
+            entries: availableEntries,
             filter: filter,
             scopeLibraryID: scopeLibraryID,
             scopeLibraryName: scopedLibraryName
         )
     }
 
+    nonisolated static func scopeOptionLabel(for library: SearchLibraryOption) -> String {
+        library.isOffline ? "\(library.displayName) (Offline)" : library.displayName
+    }
+
+    nonisolated static func offlineState(
+        libraries: [SearchLibraryOption],
+        scope: FullTextSearchScope
+    ) -> ReviewInboxOfflineState? {
+        guard !libraries.isEmpty else { return nil }
+        let resolved = FullTextSearchPresentation.resolvedScope(scope, availableLibraries: libraries)
+
+        if case .library(let libraryID) = resolved,
+           let scopedLibrary = libraries.first(where: { $0.id == libraryID }) {
+            guard scopedLibrary.isOffline else { return nil }
+            let hasOtherConnected = libraries.contains { $0.id != libraryID && !$0.isOffline }
+            return .scopedLibraryOffline(
+                libraryID: libraryID,
+                libraryName: scopedLibrary.displayName,
+                hasOtherConnectedLibraries: hasOtherConnected
+            )
+        }
+
+        if libraries.allSatisfy(\.isOffline) {
+            if libraries.count == 1, let onlyLibrary = libraries.first {
+                return .allLibrariesOffline(
+                    singleLibraryID: onlyLibrary.id,
+                    singleLibraryName: onlyLibrary.displayName
+                )
+            }
+            return .allLibrariesOffline(singleLibraryID: nil, singleLibraryName: nil)
+        }
+
+        return nil
+    }
+
+    nonisolated static func offlineNoticeMessage(
+        libraries: [SearchLibraryOption],
+        scope: FullTextSearchScope
+    ) -> String? {
+        guard !libraries.isEmpty else { return nil }
+        guard offlineState(libraries: libraries, scope: scope) == nil else { return nil }
+        let resolved = FullTextSearchPresentation.resolvedScope(scope, availableLibraries: libraries)
+        guard resolved == .allLibraries else { return nil }
+
+        let offlineLibraries = libraries.filter(\.isOffline)
+        guard !offlineLibraries.isEmpty else { return nil }
+        if offlineLibraries.count == 1, let offline = offlineLibraries.first {
+            return "“\(offline.displayName)” is offline. Its submissions are hidden until it is reconnected."
+        }
+        return "\(offlineLibraries.count) libraries are offline. Their submissions are hidden until they are reconnected."
+    }
+
     public var body: some View {
+        let currentAvailable = availableEntries
         let currentVisible = visibleEntries
         let duplicates = ReviewInboxPresentation.duplicateFileNames(in: currentVisible)
         let currentCounts = counts
+        let currentOfflineState = offlineState
+        let currentOfflineNotice = offlineNoticeMessage
         let emptyKind = ReviewInboxPresentation.emptyState(
             hasConnectedLibraries: hasConnectedLibraries,
             baselineEstablished: baselineEstablished,
-            allEntries: entries,
+            allEntries: currentAvailable,
             visibleEntries: currentVisible,
             filter: filter,
             scopeLibraryID: scopeLibraryID
@@ -132,9 +233,18 @@ public struct ReviewInboxView: View {
                     .frame(height: 1)
             }
 
+            if let currentOfflineNotice {
+                offlineNoticeBanner(message: currentOfflineNotice)
+                Rectangle()
+                    .fill(colors.border.swiftUIColor)
+                    .frame(height: 1)
+            }
+
             contentArea(
                 visible: currentVisible,
                 duplicates: duplicates,
+                offlineState: currentOfflineState,
+                hasOfflineLibrariesInAllScope: currentOfflineNotice != nil,
                 emptyKind: emptyKind
             )
 
@@ -155,7 +265,7 @@ public struct ReviewInboxView: View {
             keyboardSelectedIndex = M2KeyboardNavigation.clampedIndex(keyboardSelectedIndex, count: newCount) ?? 0
         }
         .onKeyPress(.upArrow) {
-            guard !currentVisible.isEmpty else { return .ignored }
+            guard currentOfflineState == nil, !currentVisible.isEmpty else { return .ignored }
             keyboardSelectedIndex = M2KeyboardNavigation.movedIndex(
                 current: keyboardSelectedIndex,
                 delta: -1,
@@ -164,7 +274,7 @@ public struct ReviewInboxView: View {
             return .handled
         }
         .onKeyPress(.downArrow) {
-            guard !currentVisible.isEmpty else { return .ignored }
+            guard currentOfflineState == nil, !currentVisible.isEmpty else { return .ignored }
             keyboardSelectedIndex = M2KeyboardNavigation.movedIndex(
                 current: keyboardSelectedIndex,
                 delta: 1,
@@ -173,7 +283,8 @@ public struct ReviewInboxView: View {
             return .handled
         }
         .onKeyPress(.return) {
-            guard let idx = M2KeyboardNavigation.clampedIndex(keyboardSelectedIndex, count: currentVisible.count) else {
+            guard currentOfflineState == nil,
+                  let idx = M2KeyboardNavigation.clampedIndex(keyboardSelectedIndex, count: currentVisible.count) else {
                 return .ignored
             }
             let entry = currentVisible[idx]
@@ -186,7 +297,7 @@ public struct ReviewInboxView: View {
     // MARK: - Header & Filter Bars
 
     private func header(counts: ReviewInboxPresentationCounts) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .center, spacing: 8) {
                 HStack(spacing: 6) {
                     Image(systemName: "tray.full")
@@ -194,7 +305,8 @@ public struct ReviewInboxView: View {
                         .foregroundStyle(colors.accent.swiftUIColor)
                         .accessibilityHidden(true)
 
-                    Text("Review Inbox").lineLimit(1)
+                    Text("Inbox")
+                        .lineLimit(1)
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(colors.text.swiftUIColor)
                         .accessibilityAddTraits(.isHeader)
@@ -205,7 +317,7 @@ public struct ReviewInboxView: View {
                 if isRefreshing {
                     ProgressView()
                         .controlSize(.mini)
-                        .accessibilityLabel("Checking for document changes")
+                        .accessibilityLabel("Refreshing Inbox")
                 }
 
                 if let onMarkEntriesReviewed, let bulkAction = scopedBulkReviewAction {
@@ -214,6 +326,8 @@ public struct ReviewInboxView: View {
                             .accessibilityLabel(bulkAction.accessibilityLabel)
                     } label: {
                         Image(systemName: "ellipsis.circle")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(colors.mutedText.swiftUIColor)
                     }
                     .menuStyle(.borderlessButton)
                     .menuIndicator(.hidden)
@@ -228,11 +342,19 @@ public struct ReviewInboxView: View {
                     } label: {
                         Image(systemName: "arrow.clockwise")
                             .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(colors.mutedText.swiftUIColor)
+                            .foregroundStyle(
+                                isRefreshHovered
+                                    ? colors.text.swiftUIColor
+                                    : colors.mutedText.swiftUIColor
+                            )
                             .frame(width: 24, height: 24)
                             .background(
                                 RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .fill(colors.listBackground.swiftUIColor)
+                                    .fill(
+                                        isRefreshHovered
+                                            ? colors.selection.swiftUIColor.opacity(0.6)
+                                            : colors.listBackground.swiftUIColor
+                                    )
                             )
                             .overlay(
                                 RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -241,17 +363,21 @@ public struct ReviewInboxView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .help("Check for Changes")
-                    .accessibilityLabel("Refresh Review Inbox")
+                    .onHover { hovering in
+                        isRefreshHovered = hovering
+                    }
+                    .help("Refresh Inbox")
+                    .accessibilityLabel("Refresh Inbox")
                 }
             }
 
             if counts.needsReview > 0 {
-                Text("\(counts.unreadNeedsReview) unread · \(counts.readNeedsReview) read pending")
+                Text(pendingSummaryText(counts: counts))
                     .font(.system(size: 11))
                     .foregroundStyle(colors.mutedText.swiftUIColor)
+                    .lineLimit(1)
                     .accessibilityLabel(
-                        "\(counts.unreadNeedsReview) unopened pending review, \(counts.readNeedsReview) read and still pending review"
+                        "\(counts.unreadNeedsReview) unopened awaiting review, \(counts.readNeedsReview) read and still awaiting review"
                     )
             }
         }
@@ -260,8 +386,18 @@ public struct ReviewInboxView: View {
         .background(colors.windowBackground.swiftUIColor)
     }
 
+    private func pendingSummaryText(counts: ReviewInboxPresentationCounts) -> String {
+        if counts.unreadNeedsReview > 0 && counts.readNeedsReview > 0 {
+            return "\(counts.unreadNeedsReview) unread · \(counts.readNeedsReview) read pending"
+        }
+        if counts.unreadNeedsReview > 0 {
+            return "\(counts.unreadNeedsReview) unread"
+        }
+        return "\(counts.readNeedsReview) read pending"
+    }
+
     private func filterBar(counts: ReviewInboxPresentationCounts) -> some View {
-        Picker("Inbox filter", selection: $filter) {
+        Picker("Filter Inbox", selection: $filter) {
             Text("Needs Review (\(counts.needsReview))").tag(ReviewInboxPresentationFilter.needsReview)
             Text("Unread (\(counts.unread))").tag(ReviewInboxPresentationFilter.unread)
             Text("Read Pending (\(counts.readNeedsReview))").tag(ReviewInboxPresentationFilter.readPending)
@@ -273,13 +409,16 @@ public struct ReviewInboxView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
         .background(colors.sidebarBackground.swiftUIColor)
+        .help("Filter Inbox submissions by review and read state")
+        .accessibilityLabel("Filter Inbox submissions")
     }
 
     private func libraryScopeBar(scopeBinding: Binding<FullTextSearchScope>) -> some View {
-        Picker("Inbox library", selection: scopeBinding) {
+        Picker("Filter Inbox by library", selection: scopeBinding) {
             Text("All Libraries").tag(FullTextSearchScope.allLibraries)
             ForEach(libraries) { library in
-                Text(library.displayName).tag(FullTextSearchScope.library(library.id))
+                Text(verbatim: Self.scopeOptionLabel(for: library))
+                    .tag(FullTextSearchScope.library(library.id))
             }
         }
         .labelsHidden()
@@ -287,16 +426,18 @@ public struct ReviewInboxView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
         .background(colors.sidebarBackground.swiftUIColor)
+        .help("Limit Inbox to submissions in one library")
+        .accessibilityLabel("Filter Inbox by library")
     }
 
-    private func errorBanner(message: String) -> some View {
+    private func offlineNoticeBanner(message: String) -> some View {
         HStack(alignment: .center, spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(.orange)
                 .accessibilityHidden(true)
 
-            Text(message)
+            Text(verbatim: message)
                 .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(colors.text.swiftUIColor)
                 .fixedSize(horizontal: false, vertical: true)
@@ -307,7 +448,28 @@ public struct ReviewInboxView: View {
         .padding(.vertical, 8)
         .background(Color.orange.opacity(0.12))
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Review inbox storage error: \(message)")
+        .accessibilityLabel("Offline library notice: \(message)")
+    }
+
+    private func errorBanner(message: String) -> some View {
+        HStack(alignment: .center, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.orange)
+                .accessibilityHidden(true)
+
+            Text(verbatim: message)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(colors.text.swiftUIColor)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Spacer(minLength: 4)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Color.orange.opacity(0.12))
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Inbox storage error: \(message)")
     }
 
     // MARK: - Content Area
@@ -316,13 +478,17 @@ public struct ReviewInboxView: View {
     private func contentArea(
         visible: [ReviewInboxRowItem],
         duplicates: Set<String>,
+        offlineState: ReviewInboxOfflineState?,
+        hasOfflineLibrariesInAllScope: Bool,
         emptyKind: ReviewInboxEmptyStateKind?
     ) -> some View {
-        if let errorMessage, !errorMessage.isEmpty, visible.isEmpty {
+        if let offlineState {
+            offlineStateView(for: offlineState)
+        } else if let errorMessage, !errorMessage.isEmpty, visible.isEmpty {
             M2EmptyStateView(
                 systemImage: "exclamationmark.triangle.fill",
                 tint: .orange,
-                title: "Review Inbox unavailable",
+                title: "Inbox unavailable",
                 message: errorMessage,
                 colors: colors
             ) {
@@ -336,58 +502,152 @@ public struct ReviewInboxView: View {
                 }
             }
         } else if let emptyKind {
-            emptyStateView(for: emptyKind)
+            emptyStateView(
+                for: emptyKind,
+                hasOfflineLibrariesInAllScope: hasOfflineLibrariesInAllScope
+            )
+        } else if let fixedDate = referenceDate {
+            rowsList(visible: visible, duplicates: duplicates, now: fixedDate)
         } else {
-            let safeIndex = M2KeyboardNavigation.clampedIndex(keyboardSelectedIndex, count: visible.count) ?? 0
-            let showLibraryDisambiguation = (scopeLibraryID == nil)
+            TimelineView(.everyMinute) { context in
+                rowsList(visible: visible, duplicates: duplicates, now: context.date)
+            }
+        }
+    }
 
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 6) {
-                        ForEach(Array(visible.enumerated()), id: \.element.id) { index, entry in
-                            let isDuplicate = entry.isDuplicateFileName || duplicates.contains(entry.fileName.lowercased())
+    @ViewBuilder
+    private func offlineStateView(for state: ReviewInboxOfflineState) -> some View {
+        switch state {
+        case .scopedLibraryOffline(let libraryID, let libraryName, let hasOtherConnectedLibraries):
+            let showAllLibrariesButton = hasOtherConnectedLibraries && scopeBinding != nil
+            M2EmptyStateView(
+                systemImage: "exclamationmark.triangle.fill",
+                tint: .orange,
+                title: "“\(libraryName)” is offline",
+                message: "This folder could not be reached. Pending submissions for this library stay saved and will reappear when it is reconnected.",
+                colors: colors
+            ) {
+                if onReconnectLibrary != nil || showAllLibrariesButton {
+                    HStack(spacing: 8) {
+                        if let onReconnectLibrary {
+                            Button {
+                                onReconnectLibrary(libraryID)
+                            } label: {
+                                M2SecondaryButtonLabel(
+                                    "Reconnect Folder…",
+                                    systemImage: "arrow.triangle.2.circlepath",
+                                    colors: colors,
+                                    tint: .orange
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Reconnect \(libraryName)")
+                        }
 
-                            ReviewInboxRow(
-                                entry: entry,
-                                isKeyboardSelected: index == safeIndex,
-                                isOpenInReader: selectedDocumentID == entry.documentID,
-                                emphasizeDisambiguation: showLibraryDisambiguation || isDuplicate,
-                                isDuplicateFileName: isDuplicate,
-                                colors: colors,
-                                onOpen: {
-                                    keyboardSelectedIndex = index
-                                    onOpenDocument(entry)
-                                },
-                                onMarkReviewed: {
-                                    onMarkReviewed(entry)
-                                },
-                                onReopenReview: {
-                                    onReopenReview(entry)
-                                }
-                            )
-                            .id(entry.id)
+                        if showAllLibrariesButton, let scopeBinding {
+                            Button {
+                                scopeBinding.wrappedValue = .allLibraries
+                            } label: {
+                                M2SecondaryButtonLabel("All Libraries", colors: colors)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Show All Libraries")
                         }
                     }
-                    .padding(10)
                 }
-                .onChange(of: keyboardSelectedIndex) { _, newIndex in
-                    if visible.indices.contains(newIndex) {
-                        proxy.scrollTo(visible[newIndex].id, anchor: .center)
+            }
+
+        case .allLibrariesOffline(let singleLibraryID, let singleLibraryName):
+            let title = singleLibraryName.map { "“\($0)” is offline" } ?? "All libraries are offline"
+            let message = singleLibraryName != nil
+                ? "This folder could not be reached. Pending submissions for this library stay saved and will reappear when it is reconnected."
+                : "Reconnect a library folder from the sidebar to review pending submissions."
+            M2EmptyStateView(
+                systemImage: "exclamationmark.triangle.fill",
+                tint: .orange,
+                title: title,
+                message: message,
+                colors: colors
+            ) {
+                if let singleLibraryID, let singleLibraryName, let onReconnectLibrary {
+                    Button {
+                        onReconnectLibrary(singleLibraryID)
+                    } label: {
+                        M2SecondaryButtonLabel(
+                            "Reconnect Folder…",
+                            systemImage: "arrow.triangle.2.circlepath",
+                            colors: colors,
+                            tint: .orange
+                        )
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Reconnect \(singleLibraryName)")
+                }
+            }
+        }
+    }
+
+    private func rowsList(
+        visible: [ReviewInboxRowItem],
+        duplicates: Set<String>,
+        now: Date
+    ) -> some View {
+        let safeIndex = M2KeyboardNavigation.clampedIndex(keyboardSelectedIndex, count: visible.count) ?? 0
+        let showLibraryDisambiguation = (scopeLibraryID == nil)
+
+        return ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 6) {
+                    ForEach(Array(visible.enumerated()), id: \.element.id) { index, entry in
+                        let isDuplicate = entry.isDuplicateFileName || duplicates.contains(entry.fileName.lowercased())
+
+                        ReviewInboxRowView(
+                            entry: entry,
+                            isKeyboardSelected: index == safeIndex,
+                            isOpenInReader: selectedDocumentID == entry.documentID,
+                            emphasizeDisambiguation: showLibraryDisambiguation || isDuplicate,
+                            isDuplicateFileName: isDuplicate,
+                            referenceDate: now,
+                            colors: colors,
+                            canOpenExternalURL: canOpenExternalURL,
+                            onOpenExternalURL: onOpenExternalURL,
+                            onCopyToPasteboard: onCopyToPasteboard,
+                            onOpen: {
+                                keyboardSelectedIndex = index
+                                onOpenDocument(entry)
+                            },
+                            onMarkReviewed: {
+                                onMarkReviewed(entry)
+                            },
+                            onReopenReview: {
+                                onReopenReview(entry)
+                            }
+                        )
+                        .id(entry.id)
+                    }
+                }
+                .padding(10)
+            }
+            .onChange(of: keyboardSelectedIndex) { _, newIndex in
+                if visible.indices.contains(newIndex) {
+                    proxy.scrollTo(visible[newIndex].id, anchor: .center)
                 }
             }
         }
     }
 
     @ViewBuilder
-    private func emptyStateView(for kind: ReviewInboxEmptyStateKind) -> some View {
+    private func emptyStateView(
+        for kind: ReviewInboxEmptyStateKind,
+        hasOfflineLibrariesInAllScope: Bool
+    ) -> some View {
         switch kind {
         case .noLibraries:
             M2EmptyStateView(
                 systemImage: "folder.badge.plus",
                 tint: colors.accent.swiftUIColor,
                 title: "No libraries connected",
-                message: "Add a local folder to follow new and revised Markdown notes and HTML reports.",
+                message: "Add a local folder and share it over MCP to receive Markdown documents and HTML reports in your Inbox.",
                 colors: colors
             )
 
@@ -395,8 +655,8 @@ public struct ReviewInboxView: View {
             M2EmptyStateView(
                 systemImage: "sparkles",
                 tint: colors.accent.swiftUIColor,
-                title: "Establishing library baseline",
-                message: "Existing notes stay out of your inbox on first scan. New and changed Markdown or HTML files will appear here.",
+                title: "Preparing library baseline",
+                message: "Existing notes stay out of your Inbox. Documents written over MCP or submitted with a review request will appear here.",
                 colors: colors
             )
 
@@ -405,7 +665,7 @@ public struct ReviewInboxView: View {
                 systemImage: "checkmark.circle",
                 tint: colors.accent.swiftUIColor,
                 title: "Nothing waiting for review",
-                message: "All revisions in this scope have been marked reviewed in your inbox. New or updated Markdown and HTML files will reappear here automatically.",
+                message: "All submissions in this scope have been marked reviewed in your Inbox. New MCP writes or review requests will appear here.",
                 colors: colors
             ) {
                 if reviewedCount > 0 {
@@ -426,10 +686,10 @@ public struct ReviewInboxView: View {
             M2EmptyStateView(
                 systemImage: "envelope.open",
                 tint: colors.accent.swiftUIColor,
-                title: "No unread revisions",
+                title: "No unread submissions",
                 message: readPendingCount > 0
-                    ? "Every current revision has been opened. \(readPendingCount == 1 ? "1 read revision still needs review." : "\(readPendingCount) read revisions still need review.")"
-                    : "You have opened every revision in this scope.",
+                    ? "Every current submission has been opened. \(readPendingCount == 1 ? "1 read submission still needs review." : "\(readPendingCount) read submissions still need review.")"
+                    : "You have opened every submission in this scope.",
                 colors: colors
             ) {
                 HStack(spacing: 8) {
@@ -462,10 +722,10 @@ public struct ReviewInboxView: View {
         case .noReadPendingItems(let unreadPendingCount, let reviewedCount):
             M2EmptyStateView(
                 systemImage: "doc.text.magnifyingglass",
-                title: "No read revisions awaiting review",
+                title: "No read submissions awaiting review",
                 message: unreadPendingCount > 0
-                    ? "\(unreadPendingCount == 1 ? "1 unopened revision is" : "\(unreadPendingCount) unopened revisions are") waiting to be opened and reviewed."
-                    : "Opened revisions that still need an explicit review action will appear here.",
+                    ? "\(unreadPendingCount == 1 ? "1 unopened submission is" : "\(unreadPendingCount) unopened submissions are") waiting to be opened and reviewed."
+                    : "Opened submissions that still need an explicit Mark Reviewed action will appear here.",
                 colors: colors
             ) {
                 if unreadPendingCount > 0 {
@@ -496,8 +756,8 @@ public struct ReviewInboxView: View {
         case .noReviewedItems(let needsReviewCount):
             M2EmptyStateView(
                 systemImage: "checkmark.circle",
-                title: "No reviewed revisions yet",
-                message: "Opening a file marks it read. Use Mark Reviewed when you finish reviewing a revision in your inbox — separate from formal document approval.",
+                title: "No reviewed submissions yet",
+                message: "Opening a submission marks it read. Use Mark Reviewed when you finish reviewing it in your Inbox — separate from formal document approval.",
                 colors: colors
             ) {
                 if needsReviewCount > 0 {
@@ -517,8 +777,10 @@ public struct ReviewInboxView: View {
         case .emptyInbox:
             M2EmptyStateView(
                 systemImage: "tray",
-                title: "Inbox is clear",
-                message: "Your initial library scan is treated as a baseline so existing notes do not flood your inbox. New and changed files will appear here.",
+                title: hasOfflineLibrariesInAllScope ? "Connected libraries are clear" : "Inbox is clear",
+                message: hasOfflineLibrariesInAllScope
+                    ? "No submissions are waiting in your connected libraries. Offline libraries stay hidden until reconnected."
+                    : "Documents written over MCP automatically appear here, along with explicit review requests. Filesystem-only edits stay out of your Inbox.",
                 colors: colors
             )
         }
@@ -535,351 +797,5 @@ public struct ReviewInboxView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
         .background(colors.sidebarBackground.swiftUIColor)
-    }
-}
-
-// MARK: - Inbox Row
-
-private struct ReviewInboxRow: View {
-    let entry: ReviewInboxRowItem
-    let isKeyboardSelected: Bool
-    let isOpenInReader: Bool
-    let emphasizeDisambiguation: Bool
-    let isDuplicateFileName: Bool
-    let colors: ThemePaletteColors
-    let onOpen: () -> Void
-    let onMarkReviewed: () -> Void
-    let onReopenReview: () -> Void
-
-    @State private var isHovered: Bool = false
-
-    private var accessibilitySummary: String {
-        var parts: [String] = [
-            entry.title,
-            M2FormatIcons.accessibleDescription(for: entry.format),
-            entry.changeKind.badgeLabel,
-            entry.readState.displayName,
-            entry.reviewState == .reviewed ? "Reviewed in inbox" : "Needs review"
-        ]
-        if entry.revisionState.hasUpdatedSinceLastReview {
-            parts.append("updated since last review")
-        } else if entry.revisionState.hasUpdatedSinceLastRead {
-            parts.append("updated since last read")
-        }
-        parts.append("in \(entry.libraryName)")
-        parts.append("path \(entry.relativePath)")
-        if let summary = entry.changeSummary, !summary.isEmpty {
-            parts.append(summary)
-        }
-        return parts.joined(separator: ", ")
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            // Primary clickable area opens the document to read (marks current revision read, never reviewed)
-            Button(action: onOpen) {
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack(alignment: .center, spacing: 6) {
-                        statusIndicator
-
-                        Image(systemName: M2FormatIcons.systemImage(for: entry.format))
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(
-                                isOpenInReader || isKeyboardSelected
-                                    ? colors.accent.swiftUIColor
-                                    : (entry.format == .html ? colors.link.swiftUIColor : colors.mutedText.swiftUIColor)
-                            )
-                            .frame(width: 15)
-                            .accessibilityHidden(true)
-
-                        Text(entry.title)
-                            .font(.system(size: 13, weight: entry.isUnread ? .semibold : .medium))
-                            .foregroundStyle(
-                                entry.changeKind == .deleted
-                                    ? colors.mutedText.swiftUIColor
-                                    : colors.text.swiftUIColor
-                            )
-                            .strikethrough(entry.changeKind == .deleted, color: colors.mutedText.swiftUIColor)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-
-                        Spacer(minLength: 4)
-
-                        changeKindBadge
-
-                        M2FormatBadge(format: entry.format, colors: colors)
-                    }
-
-                    // Change summary or rename origin
-                    if let detailLine = detailSummaryText {
-                        Text(detailLine)
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(colors.mutedText.swiftUIColor)
-                            .lineLimit(2)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.leading, 29)
-                    }
-
-                    // Library + relative path + revision metadata
-                    HStack(alignment: .center, spacing: 6) {
-                        M2LibraryBadge(
-                            name: entry.libraryName,
-                            emphasized: emphasizeDisambiguation,
-                            colors: colors
-                        )
-
-                        if !emphasizeDisambiguation {
-                            Text("·")
-                                .font(.system(size: 10))
-                                .foregroundStyle(colors.mutedText.swiftUIColor)
-                                .accessibilityHidden(true)
-                        }
-
-                        Text(entry.relativePath)
-                            .font(.system(size: 11, weight: isDuplicateFileName ? .semibold : .regular))
-                            .foregroundStyle(
-                                emphasizeDisambiguation
-                                    ? colors.text.swiftUIColor.opacity(0.82)
-                                    : colors.mutedText.swiftUIColor
-                            )
-                            .lineLimit(1)
-                            .truncationMode(.head)
-
-                        if let rev = entry.revisionLabel, !rev.isEmpty {
-                            Text(rev)
-                                .font(.system(size: 10, design: .monospaced))
-                                .foregroundStyle(colors.mutedText.swiftUIColor)
-                                .lineLimit(1)
-                        }
-                    }
-                    .padding(.leading, 29)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(!entry.canOpenDocument)
-            .accessibilityLabel(accessibilitySummary)
-            .accessibilityHint(
-                entry.canOpenDocument
-                    ? "Open document to read this revision without marking it reviewed"
-                    : "This file was removed from disk"
-            )
-            .accessibilityAddTraits(isKeyboardSelected ? .isSelected : [])
-
-            // Independent read + review state badges and explicit action
-            HStack(spacing: 6) {
-                readStateBadge
-
-                Spacer(minLength: 4)
-
-                explicitActionButton.fixedSize()
-            }
-            .padding(.leading, 29)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 9)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(rowBackground)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(rowBorderColor, lineWidth: 1)
-        )
-        .onHover { hovering in
-            isHovered = hovering
-        }
-        .accessibilityAction(named: entry.needsReview ? "Mark Reviewed" : "Reopen Review") {
-            if entry.needsReview {
-                onMarkReviewed()
-            } else {
-                onReopenReview()
-            }
-        }
-    }
-
-    // MARK: - Subviews
-
-    @ViewBuilder
-    private var statusIndicator: some View {
-        switch (entry.readState, entry.reviewState) {
-        case (.unread, .needsReview):
-            // Filled accent dot: unopened and waiting for review
-            Circle()
-                .fill(colors.accent.swiftUIColor)
-                .frame(width: 8, height: 8)
-                .accessibilityHidden(true)
-
-        case (.read, .needsReview):
-            // Hollow accent ring: read, still waiting for explicit review
-            Circle()
-                .strokeBorder(colors.accent.swiftUIColor, lineWidth: 1.75)
-                .frame(width: 8, height: 8)
-                .accessibilityHidden(true)
-
-        case (.read, .reviewed):
-            // Filled muted check: read and explicitly reviewed in inbox
-            Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(colors.mutedText.swiftUIColor.opacity(0.85))
-                .frame(width: 10, height: 10)
-                .accessibilityHidden(true)
-
-        case (.unread, .reviewed):
-            // Outlined muted check: explicitly reviewed in inbox without opening this revision
-            Image(systemName: "checkmark.circle")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(colors.mutedText.swiftUIColor.opacity(0.85))
-                .frame(width: 10, height: 10)
-                .accessibilityHidden(true)
-        }
-    }
-
-    private var changeKindBadge: some View {
-        let tint: Color = {
-            switch entry.changeKind {
-            case .added, .reviewRequested: return colors.accent.swiftUIColor
-            case .modified: return colors.link.swiftUIColor
-            case .renamed: return colors.mutedText.swiftUIColor
-            case .deleted: return .orange
-            }
-        }()
-
-        return Text(entry.changeKind.badgeLabel)
-            .font(.system(size: 9.5, weight: .semibold))
-            .foregroundStyle(tint)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(
-                Capsule()
-                    .fill(tint.opacity(0.13))
-            )
-            .overlay(
-                Capsule()
-                    .stroke(tint.opacity(0.32), lineWidth: 1)
-            )
-            .fixedSize()
-            .accessibilityHidden(true)
-    }
-
-    private var readStateBadge: some View {
-        let isUnread = entry.isUnread
-        return Text(isUnread ? "Unread" : "Read")
-            .font(.system(size: 10, weight: isUnread ? .semibold : .medium))
-            .foregroundStyle(isUnread ? colors.accent.swiftUIColor : colors.mutedText.swiftUIColor)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(
-                Capsule()
-                    .fill(
-                        isUnread
-                            ? colors.accent.swiftUIColor.opacity(0.13)
-                            : colors.windowBackground.swiftUIColor
-                    )
-            )
-            .overlay(
-                Capsule()
-                    .stroke(
-                        isUnread
-                            ? colors.accent.swiftUIColor.opacity(0.35)
-                            : colors.border.swiftUIColor,
-                        lineWidth: 1
-                    )
-            )
-            .fixedSize()
-            .accessibilityHidden(true)
-    }
-
-    @ViewBuilder
-    private var explicitActionButton: some View {
-        switch entry.reviewState {
-        case .needsReview:
-            Button(action: onMarkReviewed) {
-                HStack(spacing: 4) {
-                    Image(systemName: "checkmark.circle")
-                        .font(.system(size: 10.5, weight: .semibold))
-                    Text("Mark Reviewed")
-                        .font(.system(size: 11, weight: .semibold))
-                }
-                .foregroundStyle(colors.accent.swiftUIColor)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(colors.accent.swiftUIColor.opacity(0.12))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .stroke(colors.accent.swiftUIColor.opacity(0.38), lineWidth: 1)
-                )
-            }
-            .buttonStyle(.plain)
-            .help("Mark this revision as reviewed in your inbox (does not approve the document)")
-            .accessibilityLabel("Mark \(entry.title) as reviewed in inbox")
-            .accessibilityHint("Clears this revision from Needs Review without approving the document or changing read status")
-
-        case .reviewed:
-            Button(action: onReopenReview) {
-                HStack(spacing: 4) {
-                    Image(systemName: "arrow.uturn.backward.circle")
-                        .font(.system(size: 10.5, weight: .medium))
-                    Text("Reopen Review")
-                        .font(.system(size: 11, weight: .medium))
-                }
-                .foregroundStyle(colors.mutedText.swiftUIColor)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(colors.windowBackground.swiftUIColor)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .stroke(colors.border.swiftUIColor, lineWidth: 1)
-                )
-            }
-            .buttonStyle(.plain)
-            .help("Return this revision to Needs Review without erasing reading history")
-            .accessibilityLabel("Reopen review for \(entry.title)")
-            .accessibilityHint("Returns this revision to Needs Review while preserving whether it was read")
-        }
-    }
-
-    private var detailSummaryText: String? {
-        if let summary = entry.changeSummary, !summary.isEmpty {
-            return summary
-        }
-        if case .renamed(let previousPath) = entry.changeKind, let previousPath, !previousPath.isEmpty {
-            return "Renamed from \(previousPath)"
-        }
-        return nil
-    }
-
-    private var rowBackground: Color {
-        if isKeyboardSelected {
-            return colors.selection.swiftUIColor
-        }
-        if isOpenInReader {
-            return colors.selection.swiftUIColor.opacity(0.55)
-        }
-        if isHovered {
-            return colors.selection.swiftUIColor.opacity(0.4)
-        }
-        return Color.clear
-    }
-
-    private var rowBorderColor: Color {
-        if isKeyboardSelected {
-            return colors.accent.swiftUIColor.opacity(0.5)
-        }
-        if isOpenInReader {
-            return colors.border.swiftUIColor
-        }
-        if isHovered {
-            return colors.border.swiftUIColor.opacity(0.8)
-        }
-        return colors.border.swiftUIColor.opacity(0.35)
     }
 }

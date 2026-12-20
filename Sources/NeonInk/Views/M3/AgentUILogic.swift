@@ -175,7 +175,7 @@ enum AgentServicePresentation {
 
     static func reviewInboxMenuTitle(pendingCount: Int) -> String {
         let clamped = max(0, pendingCount)
-        return clamped > 0 ? "Review Inbox (\(clamped))" : "Review Inbox"
+        return clamped > 0 ? "Inbox (\(clamped))" : "Inbox"
     }
 
     static func sharedLibrariesSummary(
@@ -296,6 +296,25 @@ enum AppLifecyclePolicy {
             return nil
         }
         return NeonInkSettingsTab.fromLaunchArgument(arguments[index + 1])
+    }
+
+    static func parseInitialMiddlePane(arguments: [String]) -> WorkspaceMiddlePane? {
+        guard let index = arguments.firstIndex(of: "--open-pane"),
+              arguments.indices.contains(index + 1) else {
+            return nil
+        }
+        switch arguments[index + 1].trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "documents", "library", "libraries":
+            return .documents
+        case "search":
+            return .search
+        case "inbox", "review-inbox", "reviewinbox":
+            return .reviewInbox
+        case "recently-changed", "recentlychanged", "recent":
+            return .recentlyChanged
+        default:
+            return nil
+        }
     }
 }
 
