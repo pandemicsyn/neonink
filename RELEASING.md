@@ -17,10 +17,11 @@ replaces its local artifacts. Use this for local testing only. Drag **Neon Ink**
 to **Applications**, eject the image and open the installed app.
 
 Both builds verify the finished disk image and mount it read-only. The script checks
-the Applications shortcut, app signature, version, commit, bundled Mermaid files,
-icon and Sparkle framework. The installed executable’s architecture and UUID must
-match the build Mac and the debug symbols. A failure stops the draft before
-uploading symbols or release assets.
+the Applications shortcut, app signature, version, commit, update and crash
+reporting settings, resource bundles, icons, licenses and Sparkle framework.
+The installed executable’s architecture and UUID must match the build Mac and
+the debug symbols. If verification fails, the previous DMG, checksum and symbols
+stay together and the script stops before uploading them.
 
 ## Check a downloaded beta on a second Mac
 
@@ -46,11 +47,17 @@ uploading symbols or release assets.
 
 ## Stage a beta for testers
 
-Use a clean, pushed commit with a passing `script/verify` and a fresh version number. Confirm
-that the signing certificate is in your keychain with
-`security find-identity -v -p codesigning`. Configure a Keychain profile once with
-`xcrun notarytool store-credentials neonink-notary` and authenticate the GitHub
-CLI with release access to pandemicsyn/neonink.
+1. Use a clean, full Git checkout of the pushed commit and a fresh beta number.
+   Run `script/verify` in that checkout. If you verified elsewhere, run
+   `swift build` here first to install the pinned Sparkle tools.
+2. Confirm the Developer ID Application certificate with
+   `security find-identity -v -p codesigning`. Keep the existing Sparkle signing
+   key for `app.neonink.NeonInk` in the login keychain. Configure the Apple
+   notary profile once with `xcrun notarytool store-credentials neonink-notary`.
+3. Authenticate the GitHub CLI with release access to `pandemicsyn/neonink`.
+   Install the [Sentry CLI](https://cli.sentry.dev/commands/auth/) and use
+   `sentry auth login` or `SENTRY_AUTH_TOKEN`. Check `sentry auth status` and
+   confirm the account can upload debug files to the project named by `SENTRY_DSN`.
 
 ```sh
 export NEONINK_SIGN_IDENTITY='Developer ID Application: Your Name (TEAMID)'
@@ -59,9 +66,11 @@ export SENTRY_DSN='https://<key>@o<org>.ingest.us.sentry.io/<project>'
 ./script/release_macos.py 0.1.0-beta.1 --draft
 ```
 
-This signs with hardened runtime, submits the DMG to Apple, staples and validates
-the ticket, then uploads the DMG and SHA-256 checksum to a **draft prerelease**
-targeting the current commit. Artifacts remain under
+The script signs the app with hardened runtime, submits the DMG to Apple, staples
+and validates the ticket, then verifies the mounted app. It signs the update feed
+and uploads matching debug symbols to Sentry. The GitHub **draft prerelease**
+contains the DMG, SHA-256 checksum and signed appcast XML for the current commit.
+Local artifacts remain under
 `.build/releases/v0.1.0-beta.1/`. The script never publishes a release.
 
 Before publishing manually, verify the checksum, test a downloaded build on a

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build a local Neon Ink beta or explicitly stage a notarized GitHub draft."""
 import argparse
+from contextlib import ExitStack
 import hashlib
 import os
 from pathlib import Path
@@ -15,6 +16,10 @@ import appcast
 from appcast import BUNDLE_ID, REPO
 
 ROOT = Path(__file__).resolve().parents[1]
+ICONS_DIR = Path("Sources/NeonInk/AppIcons")
+APP_ICONS = ("Neon.icns", "Aurora.icns", "Ember.icns", "Porcelain.icns", "Silver.icns")
+SENTRY_KEYS = ("NeonInkSentryDSN", "NeonInkSentryEnvironment")
+SPARKLE_TOOLS = ("generate_keys", "sign_update")
 
 RESOURCE_BUNDLES = (
     "MarkdownKit_MarkdownKit.bundle", "MathJaxSwift_MathJaxSwift.bundle",
@@ -26,6 +31,10 @@ THIRD_PARTY_PACKAGES = (
     "swift-sdk", "swift-nio", "swift-system", "swift-atomics", "swift-collections",
     "swift-crypto", "swift-asn1", "swift-log", "Yams",
 )
+THIRD_PARTY_NOTICES = (
+    ("NOTICE.txt", "NOTICE"),
+    ("THIRD_PARTY_NOTICES.md", "THIRD_PARTY_NOTICES.md"),
+)
 
 
 def run(*args):
@@ -34,6 +43,32 @@ def run(*args):
 
 def read(*args):
     return subprocess.check_output(args, text=True).strip()
+
+
+def check_sparkle_tools():
+    tools = appcast.TOOLS if appcast.TOOLS.is_absolute() else ROOT / appcast.TOOLS
+    missing = [name for name in SPARKLE_TOOLS
+               if not (tools / name).is_file() or not os.access(tools / name, os.X_OK)]
+    if missing:
+        raise SystemExit(
+            f"Missing Sparkle tools ({', '.join(missing)}) under {appcast.TOOLS}. "
+            "Run `swift build` first to install the pinned Sparkle tools."
+        )
+
+
+def check_sentry_cli():
+    if shutil.which("sentry") is None:
+        raise SystemExit(
+            "Missing `sentry` CLI on PATH. Install the Sentry CLI (https://cli.sentry.dev) "
+            "for draft debug-symbol uploads."
+        )
+    # Keep account details out of build logs. Project upload rights are checked
+    # by Sentry itself when the verified symbols are uploaded.
+    try:
+        subprocess.run(["sentry", "auth", "status"], check=True, timeout=30,
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        raise SystemExit("Check `sentry auth status` before staging a draft.") from None
 
 
 def check_source(commit, tag):
@@ -62,9 +97,51 @@ def write_dsym(output):
     """Keep debug symbols beside the DMG so Sentry can name Neon Ink's stack frames."""
     binary_dir = Path(read("swift", "build", *BUILD_FLAGS, "--show-bin-path"))
     dsym = output / "NeonInk.dSYM"
-    shutil.rmtree(dsym, ignore_errors=True)
     run("dsymutil", binary_dir / "NeonInk", "-o", dsym)
     return dsym
+
+
+def base_info(version, build, commit):
+    return dict(
+        CFBundleIdentifier=BUNDLE_ID,
+        CFBundleExecutable="NeonInk",
+        CFBundleName="Neon Ink",
+        CFBundleIconFile="Neon.icns",
+        CFBundlePackageType="APPL",
+        CFBundleShortVersionString=version.split("-")[0],
+        CFBundleVersion=build,
+        NeonInkVersion=version,
+        NeonInkCommit=commit,
+        LSMinimumSystemVersion=appcast.MINIMUM_MACOS,
+        NSHighResolutionCapable=True,
+    )
+
+
+def required_third_party_licenses():
+    names = []
+    for package in THIRD_PARTY_PACKAGES:
+        names.append(f"{package}-LICENSE")
+        checkout = ROOT / ".build/checkouts" / package
+        for notice_name, suffix in THIRD_PARTY_NOTICES:
+            if (checkout / notice_name).is_file():
+                names.append(f"{package}-{suffix}")
+    return names
+
+
+def promote_artifacts(output, *files):
+    """Roll back the whole set if any move from the staging directory fails."""
+    destinations = tuple(output / file.name for file in files)
+    with ExitStack() as rollback:
+        for staged, destination in zip(files, destinations):
+            if destination.is_symlink() or (destination.exists() and destination.is_dir() != staged.is_dir()):
+                raise SystemExit(f"Unexpected release artifact at {destination}")
+            if destination.exists():
+                backup = destination.rename(staged.with_name(f"previous-{staged.name}"))
+                rollback.callback(backup.rename, destination)
+            staged.rename(destination)
+            rollback.callback(destination.rename, staged)
+        rollback.pop_all()
+    return destinations
 
 
 def build_app(stage, version, commit, identity):
@@ -79,11 +156,9 @@ def build_app(stage, version, commit, identity):
     shutil.copy2(binary_dir / "NeonInk", contents / "MacOS/NeonInk")
     for bundle in RESOURCE_BUNDLES:
         shutil.copytree(binary_dir / bundle, resources / bundle)
-    icons = ROOT / "Sources/NeonInk/AppIcons"
-    for icon in icons.glob("*.icns"):
-        shutil.copy2(icon, resources / icon.name)
-    if not (resources / "Neon.icns").is_file():
-        raise FileNotFoundError("Missing default app icon")
+    icons = ROOT / ICONS_DIR
+    for name in APP_ICONS:
+        shutil.copy2(icons / name, resources / name)
     licenses = resources / "Licenses"
     licenses.mkdir()
     shutil.copy2("LICENSE", licenses)
@@ -102,17 +177,11 @@ def build_app(stage, version, commit, identity):
         if license_file is None:
             raise FileNotFoundError(f"Missing license file for {package}")
         shutil.copy2(license_file, licenses / f"{package}-LICENSE")
-        for notice_name, suffix in (("NOTICE.txt", "NOTICE"),
-                                    ("THIRD_PARTY_NOTICES.md", "THIRD_PARTY_NOTICES.md")):
+        for notice_name, suffix in THIRD_PARTY_NOTICES:
             notice = checkout / notice_name
             if notice.is_file():
                 shutil.copy2(notice, licenses / f"{package}-{suffix}")
-    info = dict(CFBundleIdentifier=BUNDLE_ID, CFBundleExecutable="NeonInk",
-                CFBundleName="Neon Ink", CFBundleIconFile="Neon.icns", CFBundlePackageType="APPL",
-                CFBundleShortVersionString=version.split("-")[0],
-                CFBundleVersion=read("git", "rev-list", "--count", "HEAD"),
-                NeonInkVersion=version, NeonInkCommit=commit,
-                LSMinimumSystemVersion=appcast.MINIMUM_MACOS, NSHighResolutionCapable=True)
+    info = base_info(version, read("git", "rev-list", "--count", "HEAD"), commit)
     info.update(sentry_settings(identity))
     if identity != "-":
         info.update(appcast.settings(platform.machine()))
@@ -133,7 +202,7 @@ def build_app(stage, version, commit, identity):
     return info["CFBundleVersion"]
 
 
-def verify_installer(dmg, dsym, version, build, commit):
+def verify_installer(dmg, dsym, version, build, commit, identity="-"):
     """Check the files a tester receives before handing off the image or symbols."""
     run("hdiutil", "verify", "-quiet", dmg)
     with tempfile.TemporaryDirectory(dir=dmg.parent) as tmp:
@@ -141,24 +210,60 @@ def verify_installer(dmg, dsym, version, build, commit):
         run("hdiutil", "attach", "-readonly", "-nobrowse", "-noautoopen", "-quiet",
             "-mountpoint", mount, dmg)
         try:
-            if os.readlink(mount / "Applications") != "/Applications":
+            shortcut = mount / "Applications"
+            if not shortcut.is_symlink() or os.readlink(shortcut) != "/Applications":
                 raise SystemExit("The installer shortcut must point to /Applications.")
             app = mount / "Neon Ink.app"
             run("codesign", "--verify", "--strict", "--deep", app)
             contents = app / "Contents"
             info = plistlib.loads((contents / "Info.plist").read_bytes())
-            expected = dict(CFBundleIdentifier=BUNDLE_ID, CFBundleExecutable="NeonInk",
-                            NeonInkVersion=version, CFBundleVersion=build, NeonInkCommit=commit,
-                            LSMinimumSystemVersion=appcast.MINIMUM_MACOS)
+            arch = platform.machine()
+            expected = base_info(version, build, commit)
+            sparkle = appcast.settings(arch)
+            sentry = sentry_settings(identity)
+            forbidden = []
+            if identity != "-":
+                if not sentry:
+                    raise SystemExit("Draft verification requires SENTRY_DSN.")
+                expected.update(sparkle)
+                expected.update(sentry)
+            else:
+                forbidden.extend(sparkle)
+                if sentry:
+                    expected.update(sentry)
+                else:
+                    forbidden.extend(SENTRY_KEYS)
             for key, value in expected.items():
-                if info.get(key) != value:
+                actual = info.get(key)
+                if type(actual) is not type(value) or actual != value:
                     raise SystemExit(f"Incorrect {key} in the packaged app.")
+            for key in forbidden:
+                if key in info:
+                    raise SystemExit(f"Unexpected {key} in the packaged app.")
             resources = contents / "Resources"
+            for bundle in RESOURCE_BUNDLES:
+                bundle_dir = resources / bundle
+                if not bundle_dir.is_dir() or not any(bundle_dir.iterdir()):
+                    raise SystemExit(f"Missing or empty resource bundle: {bundle}")
+            licenses = resources / "Licenses"
+            third_party_dir = licenses / "ThirdParty/Licenses"
+            if not third_party_dir.is_dir() or not any(third_party_dir.iterdir()):
+                raise SystemExit("Missing or empty packaged resource: Resources/Licenses/ThirdParty/Licenses")
             mermaid = resources / "MarkdownKit_MarkdownKit.bundle/Contents/Resources"
-            for asset in (mermaid / "mermaid-bootstrap.html", mermaid / "mermaid.min.js",
-                          resources / "Neon.icns", contents / "Frameworks/Sparkle.framework/Sparkle"):
+            required_files = [
+                mermaid / "mermaid-bootstrap.html",
+                mermaid / "mermaid.min.js",
+                contents / "Frameworks/Sparkle.framework/Sparkle",
+                *(resources / name for name in APP_ICONS),
+                licenses / "LICENSE",
+                licenses / "MarkdownKit-LICENSE",
+                licenses / "THIRD_PARTY_NOTICES.md",
+                licenses / "Sparkle-LICENSE",
+                *(licenses / name for name in required_third_party_licenses()),
+            ]
+            for asset in required_files:
                 if not asset.is_file() or not asset.stat().st_size:
-                    raise SystemExit(f"Missing or empty packaged resource: {asset.name}")
+                    raise SystemExit(f"Missing or empty packaged resource: {asset.relative_to(contents)}")
             # dsymutil reads the SwiftPM output. Compare against the executable
             # after install_name_tool, code signing and disk image creation.
             def uuids(path):
@@ -166,7 +271,7 @@ def verify_installer(dmg, dsym, version, build, commit):
                 return re.findall(r"^UUID: ([0-9A-Fa-f-]+) \(([^)]+)\)", output, re.MULTILINE)
 
             binary = uuids(contents / "MacOS/NeonInk")
-            if len(binary) != 1 or binary[0][1] != platform.machine() or binary != uuids(dsym):
+            if len(binary) != 1 or binary[0][1] != arch or binary != uuids(dsym):
                 raise SystemExit("The mounted executable, host architecture and debug symbols must match.")
         finally:
             run("hdiutil", "detach", "-quiet", mount)
@@ -185,6 +290,7 @@ def main():
     commit = read("git", "rev-parse", "HEAD")
     tag = "v" + args.version
     if args.stage_feed:
+        check_sparkle_tools()
         appcast.check_key()
         appcast.stage(ROOT / ".build/releases" / tag, args.version, platform.machine())
         return
@@ -196,6 +302,8 @@ def main():
             parser.error("set NEONINK_SIGN_IDENTITY and NEONINK_NOTARY_PROFILE for drafts")
         if not os.getenv("SENTRY_DSN", "").strip():
             parser.error("set SENTRY_DSN for drafts so crash reports reach Sentry")
+        check_sparkle_tools()
+        check_sentry_cli()
         check_source(commit, tag)
         appcast.check_key()
     suffix = "" if args.draft else "-local"
@@ -205,7 +313,7 @@ def main():
         stage = Path(tmp) / "image"
         dmg = Path(tmp) / f"NeonInk-{args.version}-{platform.machine()}{suffix}.dmg"
         build = build_app(stage, args.version, commit, identity)
-        dsym = write_dsym(output)
+        dsym = write_dsym(Path(tmp))
         run("hdiutil", "create", "-quiet", "-volname", "Neon Ink", "-fs", "HFS+",
             "-format", "UDZO", "-srcfolder", stage, dmg)
         if args.draft:
@@ -214,11 +322,10 @@ def main():
             run("xcrun", "notarytool", "submit", dmg, "--keychain-profile", profile, "--wait")
             run("xcrun", "stapler", "staple", dmg)
             run("xcrun", "stapler", "validate", dmg)
-        verify_installer(dmg, dsym, args.version, build, commit)
+        verify_installer(dmg, dsym, args.version, build, commit, identity)
         checksum = dmg.with_suffix(".dmg.sha256")
         checksum.write_text(f"{hashlib.sha256(dmg.read_bytes()).hexdigest()}  {dmg.name}\n")
-        dmg = dmg.replace(output / dmg.name)
-        checksum = checksum.replace(output / checksum.name)
+        dsym, dmg, checksum = promote_artifacts(output, dsym, dmg, checksum)
     print(dmg, flush=True)
     if args.draft:
         check_source(commit, tag)

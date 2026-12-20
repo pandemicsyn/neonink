@@ -60,11 +60,14 @@ All clients using the same token share these permissions. They govern access thr
 
 ## Remove Neon Ink
 
-1. Save any drafts you want to keep. If you connected an agent, choose **Settings → Agents → Revoke… → Revoke & Turn Off**. Remove the connection and any copied token from your agent’s configuration.
-2. Choose **Neon Ink → Quit Neon Ink**. Closing the reader alone can leave the server running.
-3. Move **Neon Ink.app** from **Applications** to the Trash. If you used only `swift run`, there’s no installed app to remove. Keep your library folders, including any notes you saved inside the source checkout.
+1. Save any drafts you want to keep. In **Settings → Agents**, turn off **Launch at Login** if it’s on.
+2. If you ever turned on **MCP Server**, choose **Revoke… → Revoke & Turn Off** if available. Turning on the server creates a Keychain token even if no agent connects. Check that the server is off and remove the connection and any copied token from your agent’s configuration.
+3. Choose **Neon Ink → Quit Neon Ink**. Closing the reader alone can leave the server running.
+4. Move **Neon Ink.app** from **Applications** to the Trash. If you used only `swift run`, there’s no installed app to remove. Keep your library folders, including any notes you saved inside the source checkout.
 
 To keep local notes, shared discussions, approvals, drafts and reading positions for a reinstall, leave the app’s data in place. To remove that data from the default setup, use **Finder → Go → Go to Folder…** and open `~/Library/Application Support/`. Back up the **NeonInk** folder, check that it contains no library you want to keep, then move just that folder to the Trash. This removes local review history for **all** libraries.
+
+macOS stores preferences separately, including whether the server starts on launch. To reset the installed app’s preferences too, quit the app and run `defaults delete app.neonink.NeonInk` in Terminal. This does not revoke tokens. If you removed the app before turning off **Launch at Login**, check **System Settings → General → Login Items & Extensions**.
 
 ## Explore the project
 
