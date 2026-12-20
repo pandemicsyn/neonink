@@ -4,19 +4,6 @@ import WebKit
 public enum HTMLIsolation {
     public static let blockRemoteRuleListIdentifier: String = "app.neonink.isolated-html.block-remote"
 
-    /// Default-deny WebKit Content Rule List JSON blocking all remote and external URL schemes
-    /// (`http`, `https`, `ws`, `wss`, `ftp`, `file://host/...`, custom schemes) while permitting
-    /// local `file:///`, `data:`, `blob:`, and `about:blank`.
-    public static let blockAllRemoteContentRuleListJSON: String = """
-    [
-      {"trigger":{"url-filter":".*"},"action":{"type":"block"}},
-      {"trigger":{"url-filter":"^file:///"},"action":{"type":"ignore-previous-rules"}},
-      {"trigger":{"url-filter":"^data:"},"action":{"type":"ignore-previous-rules"}},
-      {"trigger":{"url-filter":"^blob:"},"action":{"type":"ignore-previous-rules"}},
-      {"trigger":{"url-filter":"^about:blank$"},"action":{"type":"ignore-previous-rules"}}
-    ]
-    """
-
     public static let strictCSPMetaTag: String =
         "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline' file:; img-src file: data:; font-src file: data:; script-src 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; media-src 'none'; base-uri 'none';\">"
 
@@ -133,7 +120,9 @@ public enum HTMLIsolation {
         let webpagePreferences = WKWebpagePreferences()
         webpagePreferences.allowsContentJavaScript = javaScriptPolicy.allowsContentJavaScript
         webpagePreferences.allowsJSHandleCreationInPageWorld = false
-        webpagePreferences.securityRestrictionMode = .maximizeCompatibility
+        // Content rules alone do not govern WebRTC. Keep the page in WebKit’s
+        // most restrictive mode at creation and for each accepted navigation.
+        webpagePreferences.securityRestrictionMode = .lockdown
         configuration.defaultWebpagePreferences = webpagePreferences
 
         let preferences = WKPreferences()
@@ -147,6 +136,7 @@ public enum HTMLIsolation {
     }
 
     /// Compiles a WebKit content rule list using the supplied `WKContentRuleListStore` provider.
+    /// Each compilation removes its own persisted copy after handing off the in-memory rule list.
     /// Fails closed when the store is unavailable, compilation fails, or WebKit returns a nil rule list.
     @MainActor
     public static func makeContentRuleCompiler(
@@ -158,8 +148,9 @@ public enum HTMLIsolation {
                 return
             }
 
+            let compilationIdentifier = "\(identifier).\(UUID().uuidString)"
             store.compileContentRuleList(
-                forIdentifier: identifier,
+                forIdentifier: compilationIdentifier,
                 encodedContentRuleList: encodedRuleList
             ) { ruleList, error in
                 let outcome: ContentRuleCompilationResult
@@ -172,6 +163,7 @@ public enum HTMLIsolation {
                 }
                 DispatchQueue.main.async {
                     completion(outcome)
+                    store.removeContentRuleList(forIdentifier: compilationIdentifier) { _ in }
                 }
             }
         }
@@ -204,6 +196,8 @@ public enum IsolatedHTMLPreviewFailure: Equatable, Sendable {
     case ruleCompilationFailed(String)
     case ruleListUnavailable
     case documentOutsideAllowedRoot
+    case loadFailed
+    case webViewBoundToDifferentRoot
     case webContentProcessTerminated
 
     public var title: String {
@@ -220,6 +214,10 @@ public enum IsolatedHTMLPreviewFailure: Equatable, Sendable {
             return "WebKit did not return compiled remote-blocking content rules. The HTML file was not loaded for safety."
         case .documentOutsideAllowedRoot:
             return "The HTML file could not be verified inside the allowed library root. The file was not loaded for safety."
+        case .loadFailed:
+            return "The HTML document could not be loaded in the isolated preview. You can retry the preview or inspect the file in source view."
+        case .webViewBoundToDifferentRoot:
+            return "This preview belongs to another library. Reopen the document to start a fresh preview."
         case .webContentProcessTerminated:
             return "WebKit’s isolated preview process stopped unexpectedly. You can retry the preview or inspect the file in source view."
         }
@@ -251,6 +249,7 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
     public weak var webView: WKWebView?
     public private(set) var state: IsolatedHTMLPreviewState = .idle
     public private(set) var hasInstalledContentRules: Bool = false
+    /// Switching policies requires a fresh controller and WebView.
     public let javaScriptPolicy: HTMLPreviewJavaScriptPolicy
     public private(set) var activeDocumentURL: URL?
     public private(set) var activeLibraryRootURL: URL?
@@ -271,14 +270,23 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
     private static let blankTeardownURL = URL(string: "about:blank")!
 
     private let ruleListIdentifier: String
-    private let explicitEncodedRuleList: String?
     private let ruleCompiler: ContentRuleCompiler
     private let navigationLoadHandler: NavigationLoadHandler
     private let usesCustomLoadHandler: Bool
     private var requestGeneration: UInt64 = 0
-    // WebKit keeps rules on the user content controller across detach/reattach.
-    // Retain just our last rule per live controller, without retaining the WebView.
-    private static let installedRules = NSMapTable<WKUserContentController, WKContentRuleList>.weakToStrongObjects()
+    /// WebKit keeps rules on the user content controller across detach/reattach.
+    /// Retain just our last rule per live controller, without retaining the WebView.
+    private final class RuleBinding {
+        let scope: String
+        let rule: WKContentRuleList
+
+        init(scope: String, rule: WKContentRuleList) {
+            self.scope = scope
+            self.rule = rule
+        }
+    }
+
+    private static let installedRules = NSMapTable<WKUserContentController, RuleBinding>.weakToStrongObjects()
     private var installedContentRuleScope: String?
     private weak var activeNavigation: WKNavigation?
     private weak var teardownNavigation: WKNavigation?
@@ -288,14 +296,12 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
 
     public init(
         ruleListIdentifier: String = HTMLIsolation.blockRemoteRuleListIdentifier,
-        encodedRuleList: String? = nil,
         ruleCompiler: ContentRuleCompiler? = nil,
         loadHandler: DocumentLoadHandler? = nil,
         navigationLoadHandler: NavigationLoadHandler? = nil,
         javaScriptPolicy: HTMLPreviewJavaScriptPolicy = .disabled
     ) {
         self.ruleListIdentifier = ruleListIdentifier
-        self.explicitEncodedRuleList = encodedRuleList
         self.ruleCompiler = ruleCompiler ?? HTMLIsolation.makeContentRuleCompiler()
         self.javaScriptPolicy = javaScriptPolicy
         if let navigationLoadHandler {
@@ -330,7 +336,8 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
         syncWebViewPreferences(on: webView)
     }
 
-    /// The app creates a new controller and WebView when the user changes the script setting.
+    /// Returns `true` when `load(documentURL:libraryRootURL:contentRevision:forceReload:)`
+    /// will start a new load for the attached web view.
     public func willStartLoad(
         documentURL: URL,
         libraryRootURL: URL,
@@ -386,20 +393,13 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
             return true
         }
 
-        let requiredRuleScope: String
-        let effectiveIdentifier: String
-        let effectiveRuleList: String
-        if let explicitEncodedRuleList {
-            requiredRuleScope = "custom:\(ruleListIdentifier)"
-            effectiveIdentifier = ruleListIdentifier
-            effectiveRuleList = explicitEncodedRuleList
-        } else {
-            requiredRuleScope = "root:\(target.canonicalLibraryRootURL.path)"
-            effectiveIdentifier = "\(ruleListIdentifier).\(HTMLIsolation.rootScopeDigest(for: target.canonicalLibraryRootURL))"
-            effectiveRuleList = HTMLIsolation.makeContentRuleListJSON(
-                allowingLocalRoot: target.canonicalLibraryRootURL,
-                standardizedRootURL: target.libraryRootURL
-            )
+        let requiredRuleScope = "root:\(target.canonicalLibraryRootURL.path)"
+        if Self.isBoundToDifferentRoot(webView: webView, requiredScope: requiredRuleScope) {
+            installedContentRuleScope = nil
+            hasInstalledContentRules = false
+            unloadActivePageIfNeeded(in: webView)
+            transition(to: .failed(.webViewBoundToDifferentRoot))
+            return true
         }
 
         if hasInstalledContentRules, installedContentRuleScope == requiredRuleScope {
@@ -410,6 +410,12 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
             )
             return true
         }
+
+        let effectiveIdentifier = "\(ruleListIdentifier).\(HTMLIsolation.rootScopeDigest(for: target.canonicalLibraryRootURL))"
+        let effectiveRuleList = HTMLIsolation.makeContentRuleListJSON(
+            allowingLocalRoot: target.canonicalLibraryRootURL,
+            standardizedRootURL: target.libraryRootURL
+        )
 
         // Keep the old page covered while the new rules compile. A failed
         // compilation must never leave a still-running report unrestricted.
@@ -437,12 +443,17 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
                     self.transition(to: .failed(.documentOutsideAllowedRoot))
                     return
                 }
+                guard !Self.isBoundToDifferentRoot(webView: webView, requiredScope: requiredRuleScope) else {
+                    self.unloadActivePageIfNeeded(in: webView)
+                    self.transition(to: .failed(.webViewBoundToDifferentRoot))
+                    return
+                }
                 let contentController = webView.configuration.userContentController
                 if let previous = Self.installedRules.object(forKey: contentController) {
-                    contentController.remove(previous)
+                    contentController.remove(previous.rule)
                 }
                 contentController.add(ruleList)
-                Self.installedRules.setObject(ruleList, forKey: contentController)
+                Self.installedRules.setObject(RuleBinding(scope: requiredRuleScope, rule: ruleList), forKey: contentController)
                 self.installedContentRuleScope = requiredRuleScope
                 self.hasInstalledContentRules = true
                 self.performLoad(
@@ -497,6 +508,13 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
         transition(to: .idle)
     }
 
+    /// A WebView retains its original user content controller. Pin that controller
+    /// too, so a second view cannot inherit rules while keeping a different read grant.
+    private static func isBoundToDifferentRoot(webView: WKWebView, requiredScope: String) -> Bool {
+        guard let binding = installedRules.object(forKey: webView.configuration.userContentController) else { return false }
+        return binding.scope != requiredScope
+    }
+
     private func unloadActivePageIfNeeded(
         in webView: WKWebView,
         detachDelegates: Bool = false
@@ -520,10 +538,11 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
     }
 
     private func syncWebViewPreferences(on webView: WKWebView) {
+        webView.allowsLinkPreview = false
         webView.configuration.defaultWebpagePreferences.allowsContentJavaScript =
             javaScriptPolicy.allowsContentJavaScript
         webView.configuration.defaultWebpagePreferences.allowsJSHandleCreationInPageWorld = false
-        webView.configuration.defaultWebpagePreferences.securityRestrictionMode = .maximizeCompatibility
+        webView.configuration.defaultWebpagePreferences.securityRestrictionMode = .lockdown
     }
 
     private func isDuplicateActiveLoad(
@@ -626,7 +645,7 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
         )
         preferences.allowsContentJavaScript = decision.allowsJavaScript
         preferences.allowsJSHandleCreationInPageWorld = false
-        preferences.securityRestrictionMode = .maximizeCompatibility
+        preferences.securityRestrictionMode = .lockdown
         decisionHandler(decision.policy, preferences)
     }
 
@@ -672,7 +691,6 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
         guard self.webView === webView,
               hasInstalledContentRules,
               navigationResponse.isForMainFrame,
-              navigationResponse.canShowMIMEType,
               let responseURL = navigationResponse.response.url,
               let docURL = activeDocumentURL,
               let rootURL = activeLibraryRootURL,
@@ -683,6 +701,17 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
               ) else {
             reportBlockedNavigation("Blocked response in isolated HTML preview.")
             decisionHandler(.cancel)
+            return
+        }
+
+        guard navigationResponse.canShowMIMEType else {
+            reportBlockedNavigation("Blocked response in isolated HTML preview.")
+            decisionHandler(.cancel)
+            if hasPendingActiveNavigation,
+               activeNavigationGeneration == requestGeneration,
+               responseURL.absoluteString.lowercased() != "about:blank" {
+                transition(to: .failed(.loadFailed))
+            }
             return
         }
 
@@ -773,6 +802,7 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
 
         clearPendingNavigationState()
         unloadActivePageIfNeeded(in: webView)
+        transition(to: .failed(.loadFailed))
         onNavigationDidFail?(error)
     }
 
@@ -856,6 +886,7 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
         suggestedFilename: String,
         completionHandler: @MainActor @escaping (URL?) -> Void
     ) {
+        reportBlockedNavigation("Blocked file destination in isolated HTML preview.")
         download.cancel()
         completionHandler(nil)
     }

@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 @testable import NeonInkCore
 import Network
@@ -30,8 +31,8 @@ final class HTMLInteractionPolicyTests: XCTestCase {
         ruleCompiler: ContentRuleCompiler? = nil,
         policy: HTMLPreviewJavaScriptPolicy = .enabled,
         loadHandler: IsolatedHTMLPreviewController.DocumentLoadHandler? = nil
-    ) -> (webView: WKWebView, controller: IsolatedHTMLPreviewController) {
-        let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 640, height: 480), configuration: HTMLIsolation.makeIsolatedWebViewConfiguration(javaScriptPolicy: policy))
+    ) -> (webView: IsolatedHTMLWebView, controller: IsolatedHTMLPreviewController) {
+        let webView = IsolatedHTMLWebView(frame: CGRect(x: 0, y: 0, width: 640, height: 480), configuration: HTMLIsolation.makeIsolatedWebViewConfiguration(javaScriptPolicy: policy))
         let compiler = ruleCompiler ?? HTMLIsolation.makeContentRuleCompiler(storeProvider: { ruleStore })
         let controller = IsolatedHTMLPreviewController(
             ruleListIdentifier: id, ruleCompiler: compiler, loadHandler: loadHandler, javaScriptPolicy: policy
@@ -62,22 +63,80 @@ final class HTMLInteractionPolicyTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: workspace) }
 
         let libraryRoot = workspace.appendingPathComponent("Library", isDirectory: true)
-        let probe = try LoopbackProbe()
-        let port = try await probe.start()
-        defer { probe.stop() }
+        let tcpProbe = try LoopbackProbe(transport: .tcp)
+        let tcpPort = try await tcpProbe.start()
+        defer { tcpProbe.stop() }
 
+        let udpProbe = try LoopbackProbe(transport: .udp)
+        let udpPort = try await udpProbe.start()
+        defer { udpProbe.stop() }
+
+        // Residual DNS coverage limitation: these passive loopback listeners bind numeric 127.0.0.1
+        // sockets and never contact external servers or run a custom DNS resolver, so DNS-only
+        // resolution leaks (such as hostname lookups from <link rel="dns-prefetch">) cannot be
+        // observed directly by this test.
         let reportURL = try write(
             """
-            <!doctype html><meta charset="utf-8"><p id="out">pending</p><script>(async () => {
-              let fetchBlocked = false;
-              try { await fetch('http://127.0.0.1:\(port)/fetch'); } catch (_) { fetchBlocked = true; }
-              try { new Image().src = 'http://127.0.0.1:\(port)/pixel.png'; } catch (_) {}
-              try { navigator.sendBeacon('http://127.0.0.1:\(port)/beacon', 'exfil'); } catch (_) {}
-              try { const ws = new WebSocket('ws://127.0.0.1:\(port)/ws'); ws.onerror = () => {}; } catch (_) {}
-              const handlers = (window.webkit && window.webkit.messageHandlers)
-                ? Object.keys(window.webkit.messageHandlers).join(',') : '';
-              document.getElementById('out').textContent = (fetchBlocked ? 'blocked' : 'unexpected') + '|' + handlers;
-            })();</script>
+            <!doctype html>
+            <html>
+            <head>
+              <meta charset="utf-8">
+              <link rel="preconnect" href="http://127.0.0.1:\(tcpPort)">
+              <link rel="dns-prefetch" href="http://127.0.0.1:\(tcpPort)">
+              <link rel="stylesheet" href="http://127.0.0.1:\(tcpPort)/linked.css">
+              <style>
+                @import url("http://127.0.0.1:\(tcpPort)/imported.css");
+                @font-face {
+                  font-family: "LoopbackProbeFont";
+                  src: url("http://127.0.0.1:\(tcpPort)/probe.woff2") format("woff2");
+                }
+                body {
+                  font-family: "LoopbackProbeFont", sans-serif;
+                  background-image: url("http://127.0.0.1:\(tcpPort)/bg.png");
+                }
+              </style>
+            </head>
+            <body>
+              <audio id="probe-audio" preload="auto" src="http://127.0.0.1:\(tcpPort)/probe.mp3"></audio>
+              <video id="probe-video" preload="auto" muted playsinline poster="http://127.0.0.1:\(tcpPort)/poster.png" src="http://127.0.0.1:\(tcpPort)/probe.mp4"></video>
+              <a id="probe-ping" href="#ping-target" ping="http://127.0.0.1:\(tcpPort)/ping">Ping</a>
+              <p id="ping-target"></p>
+              <p id="out">pending</p>
+              <script>(async () => {
+                let fetchBlocked = false;
+                try { await fetch('http://127.0.0.1:\(tcpPort)/fetch'); } catch (_) { fetchBlocked = true; }
+                try { new Image().src = 'http://127.0.0.1:\(tcpPort)/pixel.png'; } catch (_) {}
+                try { navigator.sendBeacon('http://127.0.0.1:\(tcpPort)/beacon', 'exfil'); } catch (_) {}
+                try { const ws = new WebSocket('ws://127.0.0.1:\(tcpPort)/ws'); ws.onerror = () => {}; } catch (_) {}
+                try { void getComputedStyle(document.body).backgroundImage; } catch (_) {}
+                try { if (document.fonts) { document.fonts.load('16px LoopbackProbeFont').catch(() => {}); } } catch (_) {}
+                try { document.getElementById('probe-audio').load(); } catch (_) {}
+                try { document.getElementById('probe-video').load(); } catch (_) {}
+                try { document.getElementById('probe-ping').click(); } catch (_) {}
+                const webrtcUnavailable = typeof window.RTCPeerConnection === 'undefined'
+                  && typeof window.webkitRTCPeerConnection === 'undefined'
+                  && typeof window.RTCDataChannel === 'undefined';
+                const RTCCtor = window.RTCPeerConnection || window.webkitRTCPeerConnection;
+                if (RTCCtor) {
+                  try {
+                    const pc = new RTCCtor({ iceServers: [{ urls: 'stun:127.0.0.1:\(udpPort)' }] });
+                    pc.createDataChannel('probe');
+                    await Promise.race([
+                      pc.createOffer().then((offer) => pc.setLocalDescription(offer)).catch(() => {}),
+                      new Promise((resolve) => setTimeout(resolve, 250))
+                    ]);
+                    setTimeout(() => { try { pc.close(); } catch (_) {} }, 100);
+                  } catch (_) {}
+                }
+                const handlers = (window.webkit && window.webkit.messageHandlers)
+                  ? Object.keys(window.webkit.messageHandlers).join(',') : '';
+                document.getElementById('out').textContent =
+                  'js=ran|fetch=' + (fetchBlocked ? 'blocked' : 'unexpected')
+                  + '|webrtc=' + (webrtcUnavailable ? 'unavailable' : 'exposed')
+                  + '|handlers=' + handlers;
+              })();</script>
+            </body>
+            </html>
             """,
             to: "network-probe.html", in: libraryRoot
         )
@@ -88,17 +147,48 @@ final class HTMLInteractionPolicyTests: XCTestCase {
         let config = webView.configuration
         XCTAssertFalse(config.websiteDataStore.isPersistent)
         XCTAssertTrue(config.defaultWebpagePreferences.allowsContentJavaScript)
+        XCTAssertTrue(controller.allowsContentJavaScript)
+        XCTAssertEqual(config.defaultWebpagePreferences.securityRestrictionMode, .lockdown)
         XCTAssertFalse(config.preferences.javaScriptCanOpenWindowsAutomatically)
         XCTAssertFalse(config.preferences.isElementFullscreenEnabled)
         XCTAssertTrue(webView.uiDelegate === controller)
         XCTAssertTrue(webView.navigationDelegate === controller)
+        XCTAssertFalse(webView.allowsLinkPreview)
 
         XCTAssertTrue(controller.load(documentURL: reportURL, libraryRootURL: libraryRoot, contentRevision: "rev-net"))
         XCTAssertFalse(controller.load(documentURL: reportURL, libraryRootURL: libraryRoot, contentRevision: "rev-net"))
 
-        await waitForOut("blocked|", in: webView, "Active script must run, block fetch, and expose no native bridge.")
-        try? await Task.sleep(for: .milliseconds(150))
-        XCTAssertEqual(probe.acceptedCount, 0, "Content rules must block loopback HTTP, WebSocket, beacon, and image requests.")
+        var probeOutput: String?
+        let scriptRan = await waitUntil {
+            let value = try? await webView.evaluateJavaScript(
+                "document.getElementById('out')?.textContent",
+                in: nil,
+                contentWorld: .defaultClient
+            ) as? String
+            probeOutput = value
+            return value != nil && value != "pending"
+        }
+        XCTAssertTrue(
+            scriptRan,
+            "Active page script must execute so disabled JS cannot produce a false pass (last value: \(probeOutput ?? "nil"))."
+        )
+        XCTAssertEqual(
+            probeOutput,
+            "js=ran|fetch=blocked|webrtc=unavailable|handlers=",
+            "Active script must run, block fetch, see WebRTC unavailable, and expose no native bridge."
+        )
+
+        try? await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(
+            tcpProbe.acceptedCount,
+            0,
+            "Content rules must block loopback HTTP, WebSocket, beacon, image, media, resource hint, ping, font, and stylesheet requests."
+        )
+        XCTAssertEqual(
+            udpProbe.acceptedCount,
+            0,
+            "Isolated HTML preview must not emit outgoing local UDP traffic (including WebRTC STUN)."
+        )
     }
 
     func testLocalAssetsStayConfinedAcrossRootsAndSymlinksFailClosed() async throws {
@@ -109,11 +199,17 @@ final class HTMLInteractionPolicyTests: XCTestCase {
         let libraryB = workspace.appendingPathComponent("LibraryB", isDirectory: true)
         let outsideDir = workspace.appendingPathComponent("Outside", isDirectory: true)
 
-        try write("window.__inRootOK = true;", to: "assets/local.js", in: libraryA)
-        try Self.tinyPNG.write(to: libraryA.appendingPathComponent("assets/pixel.png"), options: .atomic)
+        let localAJS = try write("window.__inRootOK = true;", to: "assets/local.js", in: libraryA)
+        let pixelA = libraryA.appendingPathComponent("assets/pixel.png")
+        try Self.tinyPNG.write(to: pixelA, options: .atomic)
+        try write("window.__inRootB = true;", to: "assets/local-b.js", in: libraryB)
+        let pixelB = libraryB.appendingPathComponent("assets/pixel-b.png")
+        try Self.tinyPNG.write(to: pixelB, options: .atomic)
         let outsideJS = try write("window.__outsideLeaked = true;", to: "secret.js", in: outsideDir)
         let outsideDoc = try write("<html><body>Outside Secret</body></html>", to: "secret.html", in: outsideDir)
         try FileManager.default.createSymbolicLink(at: libraryA.appendingPathComponent("assets/escape.js"), withDestinationURL: outsideJS)
+        try FileManager.default.createSymbolicLink(at: libraryB.appendingPathComponent("assets/symlink-to-a.js"), withDestinationURL: localAJS)
+        try FileManager.default.createSymbolicLink(at: libraryB.appendingPathComponent("assets/symlink-to-a.png"), withDestinationURL: pixelA)
         let symlinkDoc = libraryA.appendingPathComponent("escape-doc.html")
         try FileManager.default.createSymbolicLink(at: symlinkDoc, withDestinationURL: outsideDoc)
 
@@ -134,31 +230,90 @@ final class HTMLInteractionPolicyTests: XCTestCase {
         )
         let reportB = try write(
             """
-            <!doctype html><meta charset="utf-8"><script src="../LibraryA/assets/local.js"></script><p id="out">pending</p>
-            <script>document.getElementById('out').textContent = window.__inRootOK === true ? 'leaked' : 'confined';</script>
+            <!doctype html><meta charset="utf-8">
+            <script src="assets/local-b.js"></script>
+            <script src="../LibraryA/assets/local.js"></script>
+            <script src="assets/symlink-to-a.js"></script>
+            <script src="..%2FLibraryA/assets/local.js"></script>
+            <img id="imgB" src="assets/pixel-b.png">
+            <img id="symImg" src="assets/symlink-to-a.png">
+            <img id="encImg" src="..%2FLibraryA/assets/pixel.png">
+            <p id="out">pending</p>
+            <script>
+              const imgB = document.getElementById('imgB');
+              const symImg = document.getElementById('symImg');
+              const encImg = document.getElementById('encImg');
+              const imgs = [imgB, symImg, encImg];
+              let reported = false;
+              const check = () => {
+                if (reported || !imgs.every(i => i.complete)) return;
+                reported = true;
+                document.getElementById('out').textContent = 'localB=' + (window.__inRootB === true)
+                  + ';imgB=' + (imgB.naturalWidth === 1)
+                  + ';leakedJS=' + (window.__inRootOK === true)
+                  + ';symImg=' + (symImg.naturalWidth > 0)
+                  + ';encImg=' + (encImg.naturalWidth > 0);
+              };
+              for (const img of imgs) { img.onload = check; img.onerror = check; }
+              window.addEventListener('load', check);
+              check();
+            </script>
             """,
             to: "report-b.html", in: libraryB
         )
 
         var compileCount = 0
+        var compiledRulePayloads: [String] = []
         let baseCompiler = HTMLIsolation.makeContentRuleCompiler(storeProvider: { ruleStore })
-        let (webView, controller) = makePreview(
+        let (webViewA, controller) = makePreview(
             id: "neonink-policy-confinement",
-            ruleCompiler: { id, json, done in compileCount += 1; baseCompiler(id, json, done) }
+            ruleCompiler: { id, json, done in
+                compileCount += 1
+                compiledRulePayloads.append(json)
+                baseCompiler(id, json, done)
+            }
         )
         defer { controller.invalidate() }
 
         controller.load(documentURL: reportA, libraryRootURL: libraryA, contentRevision: "rev-a")
-        await waitForOut("local=true;img=true;leaked=false", in: webView, "In-root assets must load; outside/symlink scripts stay blocked.")
+        await waitForOut("local=true;img=true;leaked=false", in: webViewA, "In-root assets must load; outside/symlink scripts stay blocked.")
         XCTAssertEqual(compileCount, 1)
+        let firstPayload = try XCTUnwrap(compiledRulePayloads.last)
+        XCTAssertFalse(firstPayload.contains(#""^file:///""#), "Per-root rules must never allow unscoped file:/// URLs.")
+        XCTAssertTrue(firstPayload.contains("%2f"), "Per-root rules must defend against percent-encoded slash traversal.")
+        XCTAssertTrue(firstPayload.contains("%2e%2e"), "Per-root rules must defend against percent-encoded dot traversal.")
 
+        // Reusing a WKWebView bound to LibraryA for LibraryB must fail closed instead of carrying over read grants.
         controller.load(documentURL: reportB, libraryRootURL: libraryB, contentRevision: "rev-b")
-        await waitForOut("confined", in: webView, "Switching roots must recompile rules and block prior-root assets.")
+        XCTAssertEqual(controller.state, .failed(.webViewBoundToDifferentRoot))
+        XCTAssertFalse(controller.hasInstalledContentRules)
+        XCTAssertEqual(compileCount, 1, "Cross-root reuse on the same WKWebView must fail before compiling rules.")
+        let failureMessage = IsolatedHTMLPreviewFailure.webViewBoundToDifferentRoot.message
+        XCTAssertTrue(failureMessage.contains("Reopen"))
+        XCTAssertFalse(failureMessage.contains(libraryA.path) || failureMessage.contains(libraryB.path))
+        let crossRootUnloaded = await waitUntil { webViewA.url?.absoluteString.lowercased() == "about:blank" }
+        XCTAssertTrue(crossRootUnloaded, "Cross-root failure must unload the prior page to about:blank.")
+
+        controller.retry()
+        XCTAssertEqual(controller.state, .failed(.webViewBoundToDifferentRoot))
+        XCTAssertEqual(compileCount, 1, "Retrying on the same bound WKWebView must remain fail-closed.")
+
+        // Retrying with a fresh WKWebView and non-persistent configuration loads LibraryB while keeping LibraryA inaccessible.
+        let freshConfigB = HTMLIsolation.makeIsolatedWebViewConfiguration(javaScriptPolicy: .enabled)
+        XCTAssertFalse(freshConfigB.websiteDataStore.isPersistent)
+        let webViewB = WKWebView(frame: CGRect(x: 0, y: 0, width: 640, height: 480), configuration: freshConfigB)
+        controller.attach(webView: webViewB)
+        controller.load(documentURL: reportB, libraryRootURL: libraryB, contentRevision: "rev-b")
+        await waitForOut(
+            "localB=true;imgB=true;leakedJS=false;symImg=false;encImg=false",
+            in: webViewB,
+            "Fresh WKWebView for LibraryB must load in-root assets while blocking relative, symlink, and percent-encoded access to LibraryA."
+        )
         XCTAssertEqual(compileCount, 2)
 
         controller.load(documentURL: symlinkDoc, libraryRootURL: libraryA, contentRevision: "rev-escape")
         XCTAssertEqual(controller.state, .failed(.documentOutsideAllowedRoot))
-        let unloaded = await waitUntil { webView.url?.absoluteString.lowercased() == "about:blank" }
+        let unloaded = await waitUntil { webViewB.url?.absoluteString.lowercased() == "about:blank" }
         XCTAssertTrue(unloaded, "Failing closed after an active page must unload it to about:blank.")
 
         controller.load(documentURL: libraryA, libraryRootURL: libraryA, contentRevision: "rev-dir")
@@ -168,26 +323,165 @@ final class HTMLInteractionPolicyTests: XCTestCase {
     func testReattachingRetiredWebViewReplacesItsPreviousLibraryRules() async throws {
         let (workspace, rules) = try makeWorkspace("HTMLReattach")
         defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let rootA = workspace.appendingPathComponent("A", isDirectory: true)
+        let rootB = workspace.appendingPathComponent("B", isDirectory: true)
+        try write("window.loaded.push('A');", to: "asset.js", in: rootA)
+        try write("window.loaded.push('B');", to: "asset.js", in: rootB)
+
+        let reportA1 = try write(
+            """
+            <!doctype html><p id="out"></p><script>window.loaded = [];</script>
+            <script src="asset.js"></script><script src="../B/asset.js"></script>
+            <script>document.getElementById("out").textContent = window.loaded.join(",") + "|1";</script>
+            """,
+            to: "report-1.html", in: rootA
+        )
+        let reportA2 = try write(
+            """
+            <!doctype html><p id="out"></p><script>window.loaded = [];</script>
+            <script src="asset.js"></script><script src="../B/asset.js"></script>
+            <script>document.getElementById("out").textContent = window.loaded.join(",") + "|2";</script>
+            """,
+            to: "report-2.html", in: rootA
+        )
+        let reportB = try write(
+            """
+            <!doctype html><p id="out"></p><script>window.loaded = [];</script>
+            <script src="asset.js"></script><script src="../A/asset.js"></script>
+            <script>document.getElementById("out").textContent = window.loaded.join(",") + "|B";</script>
+            """,
+            to: "report.html", in: rootB
+        )
+
         let (webView, controller) = makePreview(ruleStore: rules)
         defer { controller.invalidate() }
-        for (folder, previous) in [("A", "B"), ("B", "A"), ("A", "B")] {
-            let root = workspace.appendingPathComponent(folder, isDirectory: true)
-            try write("window.loaded.push('\(folder)');", to: "asset.js", in: root)
-            let report = try write(
-                """
-                <!doctype html><p id="out"></p><script>window.loaded = [];</script>
-                <script src="asset.js"></script><script src="../\(previous)/asset.js"></script>
-                <script>document.getElementById("out").textContent = window.loaded.join(",");</script>
-                """,
-                to: "report.html", in: root
-            )
+
+        // Same-root reattachment across invalidate() must replace rules cleanly and succeed.
+        for (report, expected) in [(reportA1, "A|1"), (reportA2, "A|2")] {
             controller.attach(webView: webView)
-            controller.load(documentURL: report, libraryRootURL: root)
-            await waitForOut(folder, in: webView, "Only the current library's asset may run.")
+            controller.load(documentURL: report, libraryRootURL: rootA)
+            await waitForOut(expected, in: webView, "Same-root reattachment must succeed with only root A assets allowed.")
             controller.invalidate()
             let unloaded = await waitUntil { webView.url?.absoluteString == "about:blank" }
             XCTAssertTrue(unloaded)
         }
+
+        // Reattaching the same retired WKWebView to a brand-new controller for the same root still succeeds.
+        let secondController = IsolatedHTMLPreviewController(
+            ruleCompiler: HTMLIsolation.makeContentRuleCompiler(storeProvider: { rules }),
+            javaScriptPolicy: .enabled
+        )
+        defer { secondController.invalidate() }
+        secondController.attach(webView: webView)
+        secondController.load(documentURL: reportA1, libraryRootURL: rootA)
+        await waitForOut("A|1", in: webView, "New controller reattached to retired WKWebView for the same root must succeed.")
+        secondController.invalidate()
+        let unloadedAgain = await waitUntil { webView.url?.absoluteString == "about:blank" }
+        XCTAssertTrue(unloadedAgain)
+
+        // Reattaching that retired WKWebView to any controller for a different root must fail closed.
+        let crossRootController = IsolatedHTMLPreviewController(
+            ruleCompiler: HTMLIsolation.makeContentRuleCompiler(storeProvider: { rules }),
+            javaScriptPolicy: .enabled
+        )
+        defer { crossRootController.invalidate() }
+        crossRootController.attach(webView: webView)
+        crossRootController.load(documentURL: reportB, libraryRootURL: rootB)
+        XCTAssertEqual(crossRootController.state, .failed(.webViewBoundToDifferentRoot))
+        XCTAssertFalse(crossRootController.hasInstalledContentRules)
+
+        // A second WKWebView sharing the bound userContentController must also fail closed for a different root.
+        let sharedControllerView = WKWebView(frame: CGRect(x: 0, y: 0, width: 640, height: 480), configuration: webView.configuration)
+        crossRootController.attach(webView: sharedControllerView)
+        crossRootController.load(documentURL: reportB, libraryRootURL: rootB)
+        XCTAssertEqual(crossRootController.state, .failed(.webViewBoundToDifferentRoot))
+        XCTAssertFalse(crossRootController.hasInstalledContentRules)
+    }
+
+    func testPersistedPerRootRuleListsCleanUpWithoutDisturbingInUseRulesOrOtherClients() async throws {
+        let (workspace, ruleStore) = try makeWorkspace("HTMLRuleCleanup")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let foreignIdentifier = "com.example.other-client.rule-list"
+        let foreignRuleJSON = #"[{"trigger":{"url-filter":"^https://example\\.com/"},"action":{"type":"block"}}]"#
+        _ = try await ruleStore.compileContentRuleList(
+            forIdentifier: foreignIdentifier,
+            encodedContentRuleList: foreignRuleJSON
+        )
+        let initialIdentifiers = await ruleStore.availableIdentifiers() ?? []
+        XCTAssertEqual(initialIdentifiers, [foreignIdentifier])
+
+        let libraryA = workspace.appendingPathComponent("LibraryA", isDirectory: true)
+        let libraryB = workspace.appendingPathComponent("LibraryB", isDirectory: true)
+        try write("window.loaded.push('A');", to: "asset.js", in: libraryA)
+        try write("window.loaded.push('B');", to: "asset.js", in: libraryB)
+
+        let reportA1 = try write(
+            """
+            <!doctype html><p id="out"></p><script>window.loaded = [];</script>
+            <script src="asset.js"></script><script src="../LibraryB/asset.js"></script>
+            <script>document.getElementById("out").textContent = window.loaded.join(",") + "|A1";</script>
+            """,
+            to: "report-a1.html", in: libraryA
+        )
+        let reportA2 = try write(
+            """
+            <!doctype html><p id="out"></p><script>window.loaded = [];</script>
+            <script src="asset.js"></script><script src="../LibraryB/asset.js"></script>
+            <script>document.getElementById("out").textContent = window.loaded.join(",") + "|A2";</script>
+            """,
+            to: "report-a2.html", in: libraryA
+        )
+        let reportB = try write(
+            """
+            <!doctype html><p id="out"></p><script>window.loaded = [];</script>
+            <script src="asset.js"></script><script src="../LibraryA/asset.js"></script>
+            <script>document.getElementById("out").textContent = window.loaded.join(",") + "|B1";</script>
+            """,
+            to: "report-b.html", in: libraryB
+        )
+
+        var compileCountA = 0
+        let baseCompiler = HTMLIsolation.makeContentRuleCompiler(storeProvider: { ruleStore })
+        let (webViewA, controllerA) = makePreview(
+            id: "neonink-cleanup-a",
+            ruleCompiler: { id, json, done in
+                compileCountA += 1
+                baseCompiler(id, json, done)
+            }
+        )
+        let (webViewB, controllerB) = makePreview(id: "neonink-cleanup-b", ruleStore: ruleStore)
+        let (staleView, staleController) = makePreview(id: "neonink-cleanup-stale", ruleStore: ruleStore)
+        defer {
+            controllerA.invalidate()
+            controllerB.invalidate()
+            staleController.invalidate()
+        }
+
+        // Launch concurrent compilations plus an immediately invalidated (stale) compilation on the shared store.
+        controllerA.load(documentURL: reportA1, libraryRootURL: libraryA, contentRevision: "rev-a1")
+        controllerB.load(documentURL: reportB, libraryRootURL: libraryB, contentRevision: "rev-b1")
+        staleController.load(documentURL: reportA1, libraryRootURL: libraryA, contentRevision: "rev-stale")
+        staleController.invalidate()
+        withExtendedLifetime(staleView) {}
+
+        await waitForOut("A|A1", in: webViewA, "Concurrent preview A must load with root-A rules intact.")
+        await waitForOut("B|B1", in: webViewB, "Concurrent preview B must load with root-B rules intact.")
+        XCTAssertEqual(compileCountA, 1)
+
+        // All NeonInk persisted rule lists (active and stale) must be removed while the foreign client's list remains.
+        let cleanedUp = await waitUntil {
+            let identifiers = await ruleStore.availableIdentifiers() ?? []
+            return identifiers == [foreignIdentifier]
+        }
+        let remainingIdentifiers = await ruleStore.availableIdentifiers() ?? []
+        XCTAssertTrue(cleanedUp, "Expected only foreign rule list to remain in store, found: \(remainingIdentifiers)")
+
+        // In-use rules on preview A must remain active across same-root navigation without recompiling.
+        controllerA.load(documentURL: reportA2, libraryRootURL: libraryA, contentRevision: "rev-a2")
+        await waitForOut("A|A2", in: webViewA, "In-use rules must stay active after store cleanup.")
+        XCTAssertEqual(compileCountA, 1, "Same-root load must reuse the already-installed in-memory rule list.")
     }
 
     func testSubframesPopupsDownloadsDialogsNavigationPolicyAndProcessTermination() async throws {
@@ -195,14 +489,19 @@ final class HTMLInteractionPolicyTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: workspace) }
 
         let libraryRoot = workspace.appendingPathComponent("Library", isDirectory: true)
-        try write("<html><body>SIBLING_SECRET</body></html>", to: "sibling.html", in: libraryRoot)
+        try write(
+            "<html><body>SIBLING_SECRET<script>window.parent.__siblingLeaked = true;</script></body></html>",
+            to: "sibling.html", in: libraryRoot
+        )
         let reportURL = try write(
             """
-            <!doctype html><meta charset="utf-8"><iframe src="sibling.html"></iframe>
-            <a id="dl" download="leak.txt" href="data:text/plain,hello">Download</a><p id="out">pending</p><script>
+            <!doctype html><meta charset="utf-8"><iframe id="frame" src="sibling.html"></iframe>
+            <a id="dl" download="leak.txt" href="data:text/plain,hello">Download</a>
+            <a id="dl-local" download="leak.html" href="sibling.html">Download Local</a>
+            <a id="popup-link" target="_blank" href="https://example.com/secret?token=TOPSECRET">Popup</a>
+            <p id="out">pending</p><script>
               const c = confirm('no'), p = prompt('no', 'default'); alert('no');
               const popup = window.open('https://example.com/secret?token=TOPSECRET');
-              document.getElementById('dl').click();
               document.getElementById('out').textContent = 'confirm=' + c + ';prompt=' + (p === null) + ';popup=' + (popup === null);
             </script>
             """,
@@ -213,12 +512,72 @@ final class HTMLInteractionPolicyTests: XCTestCase {
         defer { controller.invalidate() }
 
         var blockedMessages: [String] = []
+        var finishedDocument = false
         controller.onBlockedNavigation = { blockedMessages.append($0) }
+        controller.onDocumentNavigationDidFinish = { url, _ in
+            if url == reportURL { finishedDocument = true }
+        }
         controller.load(documentURL: reportURL, libraryRootURL: libraryRoot, contentRevision: "rev-r1")
 
         await waitForOut("confirm=false;prompt=true;popup=true", in: webView, "Dialogs and popups must be suppressed.")
-        let sawBlocked = await waitUntil { !blockedMessages.isEmpty }
-        XCTAssertTrue(sawBlocked, "Subframe, popup, or download attempt must report blocked navigation.")
+        let finished = await waitUntil { finishedDocument }
+        XCTAssertTrue(finished, "Main document must finish loading while subframes are blocked.")
+        let sawIframeBlock = await waitUntil {
+            blockedMessages.contains("Blocked navigation in isolated HTML preview.")
+        }
+        XCTAssertTrue(sawIframeBlock, "Same-root sibling iframe must be blocked by the main-frame check.")
+
+        let iframeInspectionJSON = try await webView.evaluateJavaScript(
+            """
+            (() => {
+              const f = document.getElementById('frame');
+              let text = '';
+              let href = '';
+              try { text = f?.contentDocument?.body?.textContent ?? ''; } catch (_) {}
+              try { href = f?.contentWindow?.location?.href ?? ''; } catch (_) {}
+              return JSON.stringify({ leaked: window.__siblingLeaked === true, text, href });
+            })()
+            """,
+            in: nil,
+            contentWorld: .defaultClient
+        ) as? String
+        let iframeData = try XCTUnwrap(iframeInspectionJSON?.data(using: .utf8))
+        let iframeState = try XCTUnwrap(JSONSerialization.jsonObject(with: iframeData) as? [String: Any])
+        XCTAssertEqual(iframeState["leaked"] as? Bool, false, "Blocked iframe script must never run.")
+        let iframeText = iframeState["text"] as? String ?? ""
+        let iframeHref = iframeState["href"] as? String ?? ""
+        XCTAssertFalse(iframeText.contains("SIBLING_SECRET"), "Same-root iframe must not load sibling content.")
+        XCTAssertTrue(iframeText.isEmpty, "Blocked iframe contentDocument body must stay empty.")
+        XCTAssertFalse(iframeHref.contains("sibling.html"), "Blocked iframe must not navigate to sibling.html.")
+
+        blockedMessages.removeAll()
+        _ = try? await webView.evaluateJavaScript(
+            "document.getElementById('popup-link').click()",
+            in: nil,
+            contentWorld: .defaultClient
+        )
+        let sawPopupBlock = await waitUntil { !blockedMessages.isEmpty }
+        XCTAssertTrue(sawPopupBlock, "Target=_blank popup link must be blocked.")
+        for message in blockedMessages {
+            XCTAssertFalse(
+                message.contains("TOPSECRET") || message.contains("example.com") || message.contains(libraryRoot.path),
+                "Blocked banner leaked sensitive details: \(message)"
+            )
+        }
+
+        blockedMessages.removeAll()
+        _ = try? await webView.evaluateJavaScript(
+            "document.getElementById('dl-local').click(); document.getElementById('dl').click();",
+            in: nil,
+            contentWorld: .defaultClient
+        )
+        let sawDownloadBlock = await waitUntil { !blockedMessages.isEmpty }
+        XCTAssertTrue(sawDownloadBlock, "Download anchor attempts must be blocked.")
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertFalse(
+            blockedMessages.contains("Blocked file destination in isolated HTML preview."),
+            "No download may reach the delegate's destination callback."
+        )
         for message in blockedMessages {
             XCTAssertFalse(
                 message.contains("TOPSECRET") || message.contains("example.com") || message.contains(libraryRoot.path),
@@ -249,6 +608,99 @@ final class HTMLInteractionPolicyTests: XCTestCase {
         XCTAssertEqual(controller.state, .failed(.webContentProcessTerminated))
     }
 
+    func testLinkPreviewsDisabledAndContextMenuStripsExternalLinkAndDownloadActions() throws {
+        let webView = IsolatedHTMLWebView(
+            frame: CGRect(x: 0, y: 0, width: 640, height: 480),
+            configuration: HTMLIsolation.makeIsolatedWebViewConfiguration()
+        )
+        XCTAssertFalse(webView.allowsLinkPreview)
+        XCTAssertFalse(webView.allowsBackForwardNavigationGestures)
+        webView.allowsLinkPreview = true
+        XCTAssertFalse(webView.allowsLinkPreview, "IsolatedHTMLWebView must keep link previews disabled.")
+
+        let event = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+            context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+        ))
+        let menu = NSMenu()
+        for name in ["OpenLink", "DownloadLinkedFile", "CopyLink", "DownloadImage", "DownloadMedia",
+                     "InspectElement", "SearchWeb", "PreviewLink", "Copy", "SelectAll"] {
+            let item = menu.addItem(withTitle: name, action: nil, keyEquivalent: "")
+            item.identifier = NSUserInterfaceItemIdentifier("WKMenuItemIdentifier" + name)
+        }
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Copy Selection", action: #selector(NSText.copy(_:)), keyEquivalent: "")
+        menu.addItem(withTitle: "Select All", action: #selector(NSResponder.selectAll(_:)), keyEquivalent: "")
+        menu.addItem(withTitle: "Unknown", action: #selector(NSObject.copy), keyEquivalent: "")
+        menu.addItem(withTitle: "Share", action: #selector(NSText.copy(_:)), keyEquivalent: "").submenu = NSMenu()
+
+        webView.willOpenMenu(menu, with: event)
+        XCTAssertFalse(menu.allowsContextMenuPlugIns)
+        XCTAssertFalse(menu.automaticallyInsertsWritingToolsItems)
+        XCTAssertEqual(menu.items.map(\.title), ["Copy", "SelectAll", "Copy Selection", "Select All"])
+    }
+
+    func testActiveLoadFailureAndNavigationResponseCancellationFailAndRecoverOnRetry() async throws {
+        let (workspace, ruleStore) = try makeWorkspace("HTMLPolicyLoadFailure")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+
+        let libraryRoot = workspace.appendingPathComponent("Library", isDirectory: true)
+        let existingURL = try write(
+            "<!doctype html><meta charset=\"utf-8\"><p id=\"out\">existing</p>",
+            to: "existing.html", in: libraryRoot
+        )
+        let missingURL = libraryRoot.appendingPathComponent("deleted-report.html", isDirectory: false)
+        let archiveURL = libraryRoot.appendingPathComponent("archive.zip", isDirectory: false)
+        try Data([0x50, 0x4B, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00]).write(to: archiveURL, options: .atomic)
+
+        let (webView, controller) = makePreview(id: "neonink-policy-load-failure", ruleStore: ruleStore)
+        defer { controller.invalidate() }
+
+        var blockedMessages: [String] = []
+        var failureCallbacks = 0
+        var finishedURLs: [URL] = []
+        controller.onBlockedNavigation = { blockedMessages.append($0) }
+        controller.onNavigationDidFail = { _ in failureCallbacks += 1 }
+        controller.onDocumentNavigationDidFinish = { url, _ in finishedURLs.append(url) }
+
+        controller.load(documentURL: existingURL, libraryRootURL: libraryRoot, contentRevision: "rev-1")
+        await waitForOut("existing", in: webView, "Initial valid report must load.")
+
+        // 1. Deleted/missing authorized report fails to generic .failed(.loadFailed) and unloads prior page.
+        controller.load(documentURL: missingURL, libraryRootURL: libraryRoot, contentRevision: "rev-missing")
+        let enteredMissingFailure = await waitUntil { controller.state == .failed(.loadFailed) && failureCallbacks >= 1 }
+        XCTAssertTrue(enteredMissingFailure, "Missing authorized document must transition to .failed(.loadFailed).")
+        let unloadedAfterMissing = await waitUntil { webView.url?.absoluteString.lowercased() == "about:blank" }
+        XCTAssertTrue(unloadedAfterMissing, "Failed load must unload prior active page to about:blank.")
+        XCTAssertFalse(IsolatedHTMLPreviewFailure.loadFailed.message.contains(libraryRoot.path))
+        XCTAssertFalse(IsolatedHTMLPreviewFailure.loadFailed.message.contains("deleted-report.html"))
+
+        // Recreate the report and recover via retry().
+        try write("<!doctype html><meta charset=\"utf-8\"><p id=\"out\">recovered</p>", to: "deleted-report.html", in: libraryRoot)
+        controller.retry()
+        await waitForOut("recovered", in: webView, "Retrying after recreating the report must recover cleanly.")
+        let finishedRetry = await waitUntil { finishedURLs.last == missingURL }
+        XCTAssertTrue(finishedRetry)
+        XCTAssertEqual(controller.state, .loaded(missingURL))
+
+        // 2. Navigation response cancellation (unshowable MIME type) also transitions to .failed(.loadFailed) and recovers.
+        blockedMessages.removeAll()
+        controller.load(documentURL: archiveURL, libraryRootURL: libraryRoot, contentRevision: "rev-zip")
+        let enteredResponseFailure = await waitUntil {
+            controller.state == .failed(.loadFailed)
+                && blockedMessages.contains("Blocked response in isolated HTML preview.")
+        }
+        XCTAssertTrue(enteredResponseFailure, "Cancelled navigation response must transition to .failed(.loadFailed).")
+        XCTAssertFalse(IsolatedHTMLPreviewFailure.loadFailed.message.contains("archive.zip"))
+
+        // Recover by loading a valid HTML report again.
+        controller.load(documentURL: existingURL, libraryRootURL: libraryRoot, contentRevision: "rev-recover")
+        await waitForOut("existing", in: webView, "Loading a valid report after response cancellation must recover.")
+        let finishedRecovered = await waitUntil { finishedURLs.last == existingURL }
+        XCTAssertTrue(finishedRecovered)
+        XCTAssertEqual(controller.state, .loaded(existingURL))
+    }
+
     func testSpecialRootsCompileStalePendingLoadsDropAndMissingStoreFailsClosed() async throws {
         let (workspace, ruleStore) = try makeWorkspace("HTMLPolicyEdgeCases")
         defer { try? FileManager.default.removeItem(at: workspace) }
@@ -270,7 +722,8 @@ final class HTMLInteractionPolicyTests: XCTestCase {
         let report1 = try write("<html><body>v1</body></html>", to: "race-1.html", in: libraryRoot)
         let report2 = try write("<html><body>v2</body></html>", to: "race-2.html", in: libraryRoot)
         let rawRule = try await ruleStore.compileContentRuleList(
-            forIdentifier: "neonink-race-rule", encodedContentRuleList: HTMLIsolation.blockAllRemoteContentRuleListJSON
+            forIdentifier: "neonink-race-rule",
+            encodedContentRuleList: HTMLIsolation.makeContentRuleListJSON(allowingLocalRoot: libraryRoot)
         )
         let compiledRule = try XCTUnwrap(rawRule)
 
@@ -324,12 +777,23 @@ final class HTMLInteractionPolicyTests: XCTestCase {
 }
 
 private final class LoopbackProbe: Sendable {
+    enum Transport: String, Sendable {
+        case tcp
+        case udp
+    }
+
+    private let transport: Transport
     private let listener: NWListener
     private let hits = Mutex(0)
     var acceptedCount: Int { hits.withLock { $0 } }
 
-    init() throws {
-        let params = NWParameters.tcp
+    init(transport: Transport = .tcp) throws {
+        self.transport = transport
+        let params: NWParameters
+        switch transport {
+        case .tcp: params = .tcp
+        case .udp: params = .udp
+        }
         params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
         listener = try NWListener(using: params)
         listener.newConnectionHandler = { [weak self] connection in
@@ -339,7 +803,8 @@ private final class LoopbackProbe: Sendable {
     }
 
     func start() async throws -> UInt16 {
-        try await withCheckedThrowingContinuation { continuation in
+        let queueLabel = "app.neonink.tests.html-loopback-probe.\(transport.rawValue)"
+        return try await withCheckedThrowingContinuation { continuation in
             let resumed = Mutex(false)
             listener.stateUpdateHandler = { [listener] state in
                 let result: Result<UInt16, any Error>?
@@ -355,7 +820,7 @@ private final class LoopbackProbe: Sendable {
                     continuation.resume(with: result)
                 }
             }
-            listener.start(queue: DispatchQueue(label: "app.neonink.tests.html-loopback-probe"))
+            listener.start(queue: DispatchQueue(label: queueLabel))
         }
     }
 
