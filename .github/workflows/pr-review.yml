@@ -46,6 +46,6 @@ jobs:
           REVIEW_GITHUB: ${{ vars.PR_REVIEW_GITHUB_INTEGRATION }}
           REVIEW_OPENROUTER: openrouter
           REVIEW_LOGIN: "beachside-compute[bot]"
-          REVIEW_MODEL: deepseek/deepseek-v4.1-flash-1017
+          REVIEW_MODEL: deepseek/deepseek-v4.1-flash-1214
           REVIEW_OUTPUT_LIMIT_RETRY: ${{ vars.PR_REVIEW_OUTPUT_LIMIT_RETRY == format('{0}:{1}', github.run_id, github.run_attempt) }}
           FREESTYLE_API_KEY: ${{ secrets.FREESTYLE_API_KEY }}

@@ -113,7 +113,7 @@ fs.mkdirSync(".pi/agent", { recursive: true });
 fs.writeFileSync(".pi/agent/models.json", JSON.stringify({ providers: { review: {
   api: "openai-completions", baseUrl: process.env.OPENROUTER_BASE_URL, apiKey: "$OPENROUTER_API_KEY",
   models: [{id: model, contextWindow: 128000, maxTokens: 8192,
-    samplingParams: model === "deepseek/deepseek-v4.1-flash-1017" ? { reasoning: { effort } } : undefined,
+    samplingParams: model === "deepseek/deepseek-v4.1-flash-1214" ? { reasoning: { effort } } : undefined,
     compat: { maxTokensField: "max_tokens", supportsDeveloperRole: false, supportsStore: false } }]
 } } }));`;
 

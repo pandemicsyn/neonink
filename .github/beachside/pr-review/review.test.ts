@@ -311,8 +311,8 @@ test("only the pinned DeepSeek model gets a reasoning override in the guest conf
 
   try {
     for (const [model, effort, recover] of [
-      ["deepseek/deepseek-v4.1-flash-1017", "low", "false"],
-      ["deepseek/deepseek-v4.1-flash-1017", "none", "true"],
+      ["deepseek/deepseek-v4.1-flash-1214", "low", "false"],
+      ["deepseek/deepseek-v4.1-flash-1214", "none", "true"],
       ["other/model", undefined, "true"],
     ] as const) {
       const child = Bun.spawnSync(["node", "-e", configure], {
