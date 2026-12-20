@@ -20,7 +20,6 @@ final class MermaidReaderController {
     static let maxConcurrentRenders = 2
     static let maxNearbyPrefetchSlots = 2
     static let maxMountedOverlays = 12
-    static let maxRetainedImages = 16
     static let minRequestWidth: CGFloat = 120
     static let maxRequestWidth: CGFloat = 4_096
     static let minRequestScale: CGFloat = 1.0
@@ -37,7 +36,6 @@ final class MermaidReaderController {
         var state: MermaidDiagramRenderState = .pending
         var showsSourceOverride = false
         var lastRenderedSize: CGSize?
-        var lastTouchedSeq: UInt64 = 0
         var isShowingDiagram: Bool { state.renderedImage != nil && !showsSourceOverride }
     }
 
@@ -70,7 +68,6 @@ final class MermaidReaderController {
     private var isAdjustingLayout = false
     private var activeTasks: [String: ActiveRenderTask] = [:]
     private var scheduleTask: Task<Void, Never>?
-    private var accessSeq: UInt64 = 0
 
     private(set) var generation: UInt64 = 0
     private(set) var slots: [Slot] = []
@@ -289,33 +286,31 @@ final class MermaidReaderController {
 
         var visible: [(Int, CGFloat)] = []
         var nearby: [(Int, CGFloat)] = []
-        var protectedIndices: Set<Int> = []
         for i in slots.indices {
             let descriptor = slots[i].descriptor
             guard NSMaxRange(descriptor.range) <= storage.length else { continue }
-            if let charWindow, descriptor.range.location < charWindow.lowerBound || descriptor.range.location > charWindow.upperBound {
+            if let charWindow, !charWindow.overlaps(descriptor.range.location..<NSMaxRange(descriptor.range)) {
                 continue
             }
             let rect = blockRect(for: descriptor, allowLayout: !layoutManager.allowsNonContiguousLayout)
             guard rect.height > 0 else { continue }
             if rect.intersects(visibleRect) {
-                accessSeq &+= 1
-                slots[i].lastTouchedSeq = accessSeq
                 visible.append((i, abs(rect.midY - visibleRect.midY)))
-                protectedIndices.insert(i)
             } else if rect.intersects(nearbyRect) {
-                accessSeq &+= 1
-                slots[i].lastTouchedSeq = accessSeq
                 nearby.append((i, abs(rect.midY - visibleRect.midY)))
-                protectedIndices.insert(i)
             }
         }
-
-        evictDistantRenderedImages(protectedIndices: protectedIndices)
 
         let desired = visible.sorted { $0.1 < $1.1 }.map { ($0.0, MermaidRenderPriority.visible) }
             + nearby.sorted { $0.1 < $1.1 }.prefix(Self.maxNearbyPrefetchSlots).map { ($0.0, MermaidRenderPriority.prefetch) }
         let eligible = Set(desired.map { slots[$0.0].descriptor.id })
+
+        // The service owns the bounded image cache. Keep only the layout size
+        // of distant diagrams so scrolling back never needs to guess their height.
+        for i in slots.indices where slots[i].state.renderedImage != nil && !eligible.contains(slots[i].descriptor.id) {
+            slots[i].state = .pending
+            refreshCard(at: i)
+        }
 
         for (id, active) in activeTasks where !eligible.contains(id) {
             active.task.cancel()
@@ -393,10 +388,8 @@ final class MermaidReaderController {
     }
 
     private func applyRenderedSnapshot(_ snapshot: MermaidSnapshot, at index: Int) {
-        accessSeq &+= 1
         slots[index].state = .rendered(snapshot.makeNSImage())
         slots[index].lastRenderedSize = snapshot.intrinsicSize
-        slots[index].lastTouchedSeq = accessSeq
         refreshCard(at: index)
         applySlotLayout(at: index, compensateScroll: true)
         updateZoomWindowIfActive(for: slots[index])
@@ -408,23 +401,6 @@ final class MermaidReaderController {
         refreshCard(at: index)
         applySlotLayout(at: index, compensateScroll: true)
         updateZoomWindowIfActive(for: slots[index])
-    }
-
-    private func evictDistantRenderedImages(protectedIndices: Set<Int>) {
-        let renderedIndices = slots.indices.filter { slots[$0].state.renderedImage != nil }
-        guard renderedIndices.count > Self.maxRetainedImages else { return }
-        let activeZoomID = zoomWindowController?.activeDiagramID
-        let evictable = renderedIndices
-            .filter { !protectedIndices.contains($0) && slots[$0].descriptor.id != activeZoomID }
-            .sorted { slots[$0].lastTouchedSeq < slots[$1].lastTouchedSeq }
-        var remaining = renderedIndices.count
-        for i in evictable where remaining > Self.maxRetainedImages {
-            slots[i].state = .pending
-            remaining -= 1
-            if slots[i].overlayView != nil {
-                refreshCard(at: i)
-            }
-        }
     }
 
     // MARK: - Adaptive Height & Scroll-Jump Compensation
@@ -495,7 +471,7 @@ final class MermaidReaderController {
         for i in slots.indices {
             let descriptor = slots[i].descriptor
             guard NSMaxRange(descriptor.range) <= storage.length else { continue }
-            if let charWindow, descriptor.range.location < charWindow.lowerBound || descriptor.range.location > charWindow.upperBound {
+            if let charWindow, !charWindow.overlaps(descriptor.range.location..<NSMaxRange(descriptor.range)) {
                 continue
             }
             let rect = blockRect(for: descriptor, allowLayout: !layoutManager.allowsNonContiguousLayout)
@@ -503,7 +479,11 @@ final class MermaidReaderController {
             candidates.append((i, rect, abs(rect.midY - visibleRect.midY)))
         }
 
-        let selected = candidates.sorted { $0.distance < $1.distance }.prefix(Self.maxMountedOverlays)
+        let selected = candidates.sorted {
+            let lhsVisible = $0.rect.intersects(visibleRect)
+            let rhsVisible = $1.rect.intersects(visibleRect)
+            return lhsVisible == rhsVisible ? $0.distance < $1.distance : lhsVisible
+        }.prefix(Self.maxMountedOverlays)
         let mountedIndices = Set(selected.map(\.index))
 
         for i in slots.indices where !mountedIndices.contains(i) {
@@ -625,7 +605,9 @@ final class MermaidReaderController {
             height: max(1, rect.height)
         )
         let glyphs = layoutManager.glyphRange(forBoundingRectWithoutAdditionalLayout: local, in: container)
+        guard glyphs.location != NSNotFound else { return nil }
         let chars = layoutManager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+        guard chars.location != NSNotFound else { return nil }
         let lower = max(0, chars.location - 4_096)
         let upper = max(NSMaxRange(chars) + 4_096, 8_192)
         return lower..<upper

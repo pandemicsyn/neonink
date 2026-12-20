@@ -316,6 +316,19 @@ final class MermaidReaderIntegrationTests: XCTestCase {
         let firstDone = await waitUntil { controller.slot(for: "mermaid-0")?.isShowingDiagram == true }
         XCTAssertTrue(firstDone)
 
+        // A distant card must not pin its image after the shared cache evicts it.
+        let textView = try XCTUnwrap(coordinator.textView)
+        let manager = try XCTUnwrap(coordinator.layoutManager)
+        manager.ensureLayout(for: try XCTUnwrap(textView.textContainer))
+        let originalOrigin = scrollView.contentView.bounds.origin
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: textView.bounds.height / 2))
+        controller.handleViewportChanged()
+        XCTAssertNil(controller.slot(for: "mermaid-0")?.state.renderedImage)
+        XCTAssertEqual(controller.slot(for: "mermaid-0")?.lastRenderedSize, CGSize(width: 360, height: 180))
+        scrollView.contentView.scroll(to: originalOrigin)
+        controller.handleViewportChanged()
+        XCTAssertTrue(controller.slot(for: "mermaid-0")?.isShowingDiagram == true)
+
         // Switching Light -> Dark -> Light reuses the memory cache synchronously for diagram 0 without re-rendering it.
         let (_, renderedDark) = try await renderMarkdown(md, in: root, theme: dark, width: 680)
         coordinator.applyViewUpdate(makeView(loaded: loaded, rendered: renderedDark, theme: dark, service: service))
