@@ -67,11 +67,19 @@ class ReleaseTests(unittest.TestCase):
         self.verify_installer.assert_called_once()
         dmg, _, _, _, _, identity = self.verify_installer.call_args.args
         self.assertEqual(identity, "Developer ID Application: Test")
+        app = dmg.parent / "image" / "Neon Ink.app"
+        archive = dmg.parent / "NeonInk.zip"
+        self.assertIn(("ditto", "-c", "-k", "--keepParent", app, archive), self.commands)
         self.assertEqual([cmd for cmd in self.commands if cmd[0] == "xcrun"], [
+            ("xcrun", "notarytool", "submit", archive, "--keychain-profile", "test", "--wait"),
+            ("xcrun", "stapler", "staple", app),
+            ("xcrun", "stapler", "validate", app),
             ("xcrun", "notarytool", "submit", dmg, "--keychain-profile", "test", "--wait"),
             ("xcrun", "stapler", "staple", dmg),
             ("xcrun", "stapler", "validate", dmg),
         ])
+        image_index = next(i for i, cmd in enumerate(self.commands) if cmd[:2] == ("hdiutil", "create"))
+        self.assertIn(("xcrun", "stapler", "validate", app), self.commands[:image_index])
         self.assertFalse(any(cmd[0] in ("gh", "sentry") for cmd in self.commands))
         output = self.root / ".build/releases/v1.0.0-beta.1-notarized"
         self.assertTrue((output / dmg.name).is_file())
@@ -96,6 +104,16 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn(("xcrun", "stapler", "validate"), [cmd[:3] for cmd in self.commands])
         self.assertFalse(any(cmd[0] == "sentry" or cmd[:2] == ("gh", "release") for cmd in self.commands))
 
+    def test_failed_app_ticket_stops_before_creating_the_disk_image(self):
+        def reject_ticket(*args):
+            if args[:3] == ("xcrun", "stapler", "validate"):
+                raise SystemExit("invalid app ticket")
+            self.record(*args)
+
+        with patch.object(release, "run", reject_ticket), self.assertRaisesRegex(SystemExit, "invalid app ticket"):
+            self.build("--draft")
+        self.assertFalse(any(cmd[0] in ("hdiutil", "sentry") or cmd[:2] == ("gh", "release") for cmd in self.commands))
+
     def test_draft_targets_commit_after_ticket_validation(self):
         self.build("--draft")
         self.assertEqual(self.sentry_status.call_args.args[0], ["sentry", "auth", "status"])
@@ -108,6 +126,7 @@ class ReleaseTests(unittest.TestCase):
         samples = self.root / ".build/releases/v1.0.0-beta.1/NeonInk-Review.zip"
         self.assertIn(samples, upload)
         self.assertEqual(samples.read_bytes(), b"review libraries")
+        self.assertFalse(any(str(arg).endswith("NeonInk.zip") for arg in upload))
         self.assertIn(f"macOS {release.appcast.MINIMUM_MACOS} or later", upload[upload.index("--notes") + 1])
         self.assertEqual(upload[upload.index("--target") + 1], "a" * 40)
         self.assertIn(("xcrun", "stapler", "validate"), [cmd[:3] for cmd in self.commands[:-1]])

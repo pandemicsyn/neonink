@@ -114,8 +114,10 @@ export SENTRY_DSN='https://<key>@o<org>.ingest.us.sentry.io/<project>'
 ./script/release_macos.py 1.0.0-beta.1 --notarize
 ```
 
-The script signs the app with hardened runtime, submits the DMG to Apple, staples
-and validates the ticket, then verifies the mounted app. The DMG, checksum and
+The script signs the app with hardened runtime, submits a temporary ZIP to
+Apple and staples the resulting ticket to the app. It then signs and notarizes
+the DMG, staples the image and validates both tickets, including the one on the
+mounted app. The temporary ZIP stays out of GitHub Releases. The DMG, checksum and
 symbols stay in `.build/releases/v1.0.0-beta.1-notarized/`. This build has production
 updates and crash reporting enabled. The command skips GitHub and symbol uploads.
 
