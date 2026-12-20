@@ -210,29 +210,38 @@ final class CorpusWalkthroughTests: XCTestCase {
             XCTAssertEqual(rendered.headings.last?.outline.title, finalHeading)
 
             if expectedBytes == 2_097_152 {
-                // Exercise native text layout/display and steady scroll steps in an offscreen viewport
-                let viewport = ReaderBenchmarkHarness.NativeViewport(themeSnapshot: snapshot)
-                defer { viewport.teardown() }
-                let (layoutDisplayMs, _) = viewport.attachAndDisplayFirstViewport(
-                    attributedString: rendered.attributedString
-                )
-                let scroll = viewport.measureScroll()
-                let memory = ReaderBenchmarkHarness.currentMemorySnapshot()
-                let firstReadableSeconds = loadElapsed + renderElapsed + layoutDisplayMs / 1000.0
-                print(
-                    String(
-                        format: "[CorpusWalkthrough] 2097152.md load=%.3fs render=%.3fs firstReadable=%.3fs medianScrollStep=%.2fms p95ScrollStep=%.2fms hitches60Hz=%d/%d peakFootprint=%.1fMiB headings=%d",
-                        loadElapsed,
-                        renderElapsed,
-                        firstReadableSeconds,
-                        scroll.stepMedianMs,
-                        scroll.stepP95Ms,
-                        scroll.hitchCount60Hz,
-                        scroll.stepCount,
-                        memory.peakPhysicalFootprintMiB,
-                        rendered.headings.count
-                    )
-                )
+                // Measure programmatic scroll steps in a real NSTextView with non-contiguous layout
+                let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 780, height: 700))
+                let storage = NSTextStorage()
+                let lm = NSLayoutManager()
+                lm.allowsNonContiguousLayout = true
+                storage.addLayoutManager(lm)
+                let tc = NSTextContainer(size: NSSize(width: 720, height: CGFloat.greatestFiniteMagnitude))
+                tc.widthTracksTextView = true
+                lm.addTextContainer(tc)
+                let tv = NSTextView(frame: NSRect(x: 0, y: 0, width: 720, height: 700), textContainer: tc)
+                tv.isVerticallyResizable = true
+                tv.isHorizontallyResizable = false
+                scrollView.documentView = tv
+                storage.setAttributedString(rendered.attributedString)
+                lm.ensureLayout(forCharacterRange: NSRange(location: 0, length: min(2000, storage.length)))
+
+                var stepTimesMs: [Double] = []
+                let maxChar = max(1, storage.length - 1)
+                for step in 1...20 {
+                    let targetChar = (maxChar * step) / 20
+                    let t0 = CFAbsoluteTimeGetCurrent()
+                    let r = NSRange(location: min(targetChar, maxChar), length: 1)
+                    let gr = lm.glyphRange(forCharacterRange: r, actualCharacterRange: nil)
+                    let rect = lm.boundingRect(forGlyphRange: gr, in: tc)
+                    scrollView.contentView.scroll(to: NSPoint(x: 0, y: max(0, rect.origin.y)))
+                    scrollView.reflectScrolledClipView(scrollView.contentView)
+                    let dtMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0
+                    stepTimesMs.append(dtMs)
+                }
+                let sorted = stepTimesMs.sorted()
+                let medianMs = sorted[sorted.count / 2]
+                print(String(format: "[CorpusWalkthrough] 2097152.md load=%.3fs render=%.3fs medianScrollStep=%.2fms headings=%d", loadElapsed, renderElapsed, medianMs, rendered.headings.count))
             } else {
                 print(String(format: "[CorpusWalkthrough] %d.md load=%.3fs render=%.3fs headings=%d", expectedBytes, loadElapsed, renderElapsed, rendered.headings.count))
             }

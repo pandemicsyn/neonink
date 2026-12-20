@@ -26,19 +26,48 @@ Explicitly runs the full app checks in order, failing fast with one build. Conte
 2. `script/test --serial` (warnings-as-errors build and canonical serial Swift suite)
 3. `python3 -B -m unittest discover -s script`
 
+## Reader corpus
+
+From the repository root, generate the two synthetic libraries once and validate them before each comparison.
+
+```sh
+python3 -B script/reader_corpus.py generate
+python3 -B script/reader_corpus.py validate
+NEONINK_CORPUS_DIR="$PWD/.build/reader-corpus" swift test --filter CorpusWalkthroughTests
+```
+
+Harbor and Ridge contain prose, lists, tables, code, Mermaid diagrams, local PNGs, links and HTML. Harbor also has multibyte Markdown documents at 1 MiB, 1 MiB plus one byte, 2 MiB and 2 MiB plus one byte. The walkthrough checks both rendered content and the over-limit fallback.
+
+Both generator commands accept an optional directory. Generation requires a new directory and never overwrites one. Validation checks bytes, filenames and local links, and prints a SHA-256 workload ID. Use the same ID for release comparisons. Keep the generated folder outside libraries and out of Git. Retain the included [Neon Ink License](../LICENSE) when sharing the synthetic corpus.
+
 ## `script/bench`
 
-Runs opt-in, release-mode reader performance benchmarks in a separate `.build/bench` scratch directory so debug builds stay untouched. Each invocation runs 1 warmup followed by 5 fresh-process measured samples per workload by default. Normal `swift test` and `script/verify` runs skip benchmark tests unless `NEONINK_RUN_BENCHMARKS=1` is set.
+Run one warmup followed by five fresh XCTest processes per workload using the release build in `.build/bench`. The default workloads measure a 2 MiB Markdown note and a document with diagrams. Add `--corpus` to measure Harbor’s dense survey and field guide too.
 
-- `script/bench` runs the built-in temporary synthetic 2 MiB Markdown workload (`first readable`, scroll hitches vs frame budget, memory footprint) and a temporary Mermaid cache lifecycle workload (prose-first open, real cold WebKit render, warm memory hit, and warm persistent disk reopen in an isolated temporary cache).
-- `--corpus [PATH]` or `NEONINK_CORPUS_DIR` adds the external synthetic Harbor/Ridge corpus workloads (`Harbor/archive/2097152.md` and read-only Mermaid cache runs on Harbor's diagram documents). Omitting `PATH` uses `NEONINK_CORPUS_DIR` when set, or `Benchmarks/Generated` in an existing `test/reader-corpus` worktree. Keep synthetic fixtures out of feature branches and `main`, and never point benchmarks at a private library.
-- `--runs N` sets the sample count, `--skip-build` reuses the existing `.build/bench` test bundle, and `--frame-budget-ms MS` sets the primary scroll hitch deadline (default `16.67` ms for 60 Hz; use `8.33` for 120 Hz ProMotion; both 60 Hz and 120 Hz stats are recorded in JSON).
-- `--json` writes machine-readable JSON (including git, Swift, macOS, CPU, RAM and methodology metadata) to standard output while progress goes to standard error. `--output PATH` writes the same JSON report to a file.
-- `--baseline PATH` compares the current run against a previously saved JSON report. `--compare BASELINE CANDIDATE` compares two saved JSON reports directly without building or running benchmarks, surfacing deltas and hardware/OS/budget mismatch warnings.
+```sh
+script/bench --corpus --output .build/baseline.json
+# After switching to the release to compare, on the same Mac and display
+script/bench --corpus --output .build/candidate.json --baseline .build/baseline.json
+script/bench --compare .build/baseline.json .build/candidate.json
+```
 
-### Measurement scope and proxies
+- `--corpus PATH` selects the synthetic corpus explicitly. Otherwise `NEONINK_CORPUS_DIR` takes precedence, followed by `.build/reader-corpus` and the older `test/reader-corpus` worktree. Use only synthetic files.
+- `--runs N` changes the sample count. Use `--skip-build` only when the release tests still match the checkout. `--json` sends the report to standard output. Use a new filename with `--output` to preserve previous measurements.
+- `--frame-budget-ms` sets the duration against which to count slow scroll steps. The default is 16.67 ms at 60 Hz. Use 8.33 at 120 Hz or 6.945 at 144 Hz. Match the budget across releases and check the report for differences in hardware and build context.
 
-- **First readable content** measures disk load, Markdown parsing and attributed rendering, plus native AppKit `NSTextView` layout and synchronous offscreen `cacheDisplay(in:to:)` draw callbacks in a non-ordered borderless `NSWindow`. This is a native layout and display-callback proxy; it excludes app launch, WindowServer compositing, GPU scanout and physical display pixels.
-- **Scroll hitches** measure 30 programmatic 240 pt viewport scroll steps across top, middle and near-end regions (non-contiguous layout plus offscreen `cacheDisplay`) against the frame budget. They exclude trackpad input latency, AppKit scroll momentum physics and physical display VSync.
-- **Memory** reports in-process Darwin `task_vm_info` physical footprint (`phys_footprint`) and resident size per fresh `xctest` process. It does not include out-of-process WebKit `WebContent` or GPU helper processes during Mermaid rendering.
-- **Mermaid cache behavior** exercises the real `MermaidSnapshotService`, bundled `MermaidWebViewSnapshotRenderer` and `MermaidSnapshotDiskCache` inside a temporary private directory and temporary `WKContentRuleListStore`, verifying real cold misses, warm memory hits and warm disk reopens after service invalidation without touching user caches, user settings or library directories.
+**First readable content** measures loading, parsing, rendering, layout and the first offscreen draw of the actual reader. A blank viewport fails the test. **Scroll** measures 30 programmatic 240-point steps near the start, middle and end. These measure CPU work including drawing to a bitmap. They exclude hardware presentation, input latency and time spent jumping between regions.
+
+**Memory** reports process footprint, peak footprint and resident memory. WebKit helper processes run separately. **Diagram cache** measures cold WebKit rendering, in-memory hits and reopening from disk with a fresh service and isolated cache. The test verifies the cache outcomes and compares the returned images.
+
+### Live display check
+
+On an unlocked Mac, run this separately from the offscreen measurements. It briefly shows a non-activating panel with the generated 2 MiB survey and closes it automatically. Keep the panel visible and the display configuration unchanged.
+
+```sh
+NEONINK_RUN_BENCHMARKS=1 NEONINK_RUN_LIVE_DISPLAY=1 \
+  NEONINK_CORPUS_DIR="$PWD/.build/reader-corpus" \
+  swift test --scratch-path .build/bench -c release -Xswiftc -warnings-as-errors \
+  --filter ReaderPerformanceBenchmarkTests/testLiveDisplayCadence
+```
+
+The `[NeonInkDisplay]` JSON lines report display-link timestamps and main-thread callback intervals during idle, scrolling, fast scrolling and two jumps into unseen text. Compare p95, maximum and the count above 1.5 frame periods. The refresh target comes from the screen. Watch for lower observed rates on adaptive displays. Check the XCTest output for skipped measurements. No display settings are changed.
