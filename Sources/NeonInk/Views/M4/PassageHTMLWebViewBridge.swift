@@ -35,6 +35,8 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
     var surfaceKind: PassageSurfaceKind { .isolatedHTML }
     private(set) var currentDocumentIdentity: PassageDocumentIdentity?
 
+    private static let maxNativeHighlightRects = 512
+
     private weak var webView: WKWebView?
     private weak var selectionController: PassageSelectionController?
     private var messageHandlerProxy: WeakScriptMessageHandler?
@@ -48,6 +50,13 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
     private var lastActivatedBridgeToken: String?
     private var isDocumentLoaded = false
     private var activationTask: Task<Void, Never>?
+    private var activeHighlightRevision: UInt64 = 0
+    private var activeHighlightSlotColors: [Int: NSColor] = [:]
+    private var highlightOverlay: PassageHTMLHighlightOverlayView?
+
+    private var usesNativeHighlightOverlay: Bool {
+        webView?.configuration.defaultWebpagePreferences.allowsContentJavaScript == true
+    }
 
     init(
         themeColors: ThemePaletteColors,
@@ -117,6 +126,8 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
             selectionController = controller
             activeGeneration = 0
             activeBridgeToken = ""
+            activeHighlightRevision &+= 1
+            highlightOverlay?.clear()
 
             if let controller {
                 let gen = controller.attachAdapter(
@@ -157,6 +168,8 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
         activationTask?.cancel()
         activationTask = nil
         isDocumentLoaded = false
+        activeHighlightRevision &+= 1
+        highlightOverlay?.clear()
 
         let identity = PassageDocumentIdentity(
             surface: .isolatedHTML,
@@ -205,6 +218,8 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
         activationTask?.cancel()
         activationTask = nil
         isDocumentLoaded = false
+        activeHighlightRevision &+= 1
+        highlightOverlay?.clear()
         guard let selectionController else { return }
         selectionController.adapterDidReportFailure(
             self,
@@ -231,6 +246,7 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
         let world = contentWorld
 
         activeGeneration &+= 1
+        activeHighlightRevision &+= 1
         activeBridgeToken = ""
         lastActivatedBridgeToken = nil
         uninstallFromWebView()
@@ -331,23 +347,35 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
         _ highlights: [PassageHighlight],
         expectedGeneration: UInt64
     ) async -> Result<PassageHighlightResult, PassageBridgeFailure> {
-        let rawPalette = PassageHighlightPalette.cssPaletteDictionary(for: themeColors)
-        let sortedRoleKeys = rawPalette.keys.sorted()
-        let bucketByRoleKey = Dictionary(
-            uniqueKeysWithValues: sortedRoleKeys.enumerated().map { ($0.element, "b\($0.offset)") }
-        )
-        let palette = Dictionary(
-            uniqueKeysWithValues: sortedRoleKeys.enumerated().compactMap { index, roleKey in
-                rawPalette[roleKey].map { ("b\(index)", $0) }
+        guard isGenerationValid(expectedGeneration) else {
+            return .failure(.staleDocumentGeneration(expected: expectedGeneration, current: activeGeneration))
+        }
+
+        let useNativeOverlay = usesNativeHighlightOverlay
+        activeHighlightRevision &+= 1
+        let highlightRevision = activeHighlightRevision
+
+        let paletteEntries = PassageHighlightRole.allCases.flatMap { role in
+            [false, true].map { emph in
+                (emph ? "\(role.rawValue)-emph" : role.rawValue, PassageHighlightPalette.colors(for: role, isEmphasized: emph, themeColors: themeColors))
             }
-        )
+        }.sorted { $0.0 < $1.0 }
+        let slotByRoleKey = Dictionary(uniqueKeysWithValues: paletteEntries.enumerated().map { ($0.element.0, $0.offset) })
+        let cssPalette: [String: String]
+        if useNativeOverlay {
+            activeHighlightSlotColors = Dictionary(uniqueKeysWithValues: paletteEntries.enumerated().map { ($0.offset, $0.element.1.nsBackgroundColor) })
+            cssPalette = [:]
+        } else {
+            removeNativeHighlightOverlay()
+            cssPalette = Dictionary(uniqueKeysWithValues: paletteEntries.enumerated().map { ("b\($0.offset)", $0.element.1.cssRGBA) })
+        }
+
         let highlightPayloads: [[String: Any]] = highlights.map { item in
-            let roleKey = item.isEmphasized ? "\(item.role.rawValue)-emph" : item.role.rawValue
-            return [
-                "start": max(0, item.utf16Range.location),
-                "length": max(0, item.utf16Range.length),
-                "bucket": bucketByRoleKey[roleKey] ?? "b0"
-            ]
+            let slot = slotByRoleKey[item.isEmphasized ? "\(item.role.rawValue)-emph" : item.role.rawValue] ?? 0
+            if useNativeOverlay {
+                return ["start": max(0, item.utf16Range.location), "length": max(0, item.utf16Range.length), "slot": slot]
+            }
+            return ["start": max(0, item.utf16Range.location), "length": max(0, item.utf16Range.length), "bucket": "b\(slot)"]
         }
 
         let dict: [String: Any]
@@ -355,7 +383,9 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
             PassageHTMLBridgeScripts.applyHighlightsScript,
             arguments: [
                 "highlights": highlightPayloads,
-                "palette": palette
+                "palette": cssPalette,
+                "nativeOverlay": useNativeOverlay,
+                "highlightRevision": NSNumber(value: highlightRevision)
             ],
             expectedGeneration: expectedGeneration,
             responseLabel: "Highlight"
@@ -363,12 +393,23 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
         case .success(let payload):
             dict = payload
         case .failure(let failure):
+            if useNativeOverlay, isGenerationValid(expectedGeneration), highlightRevision == activeHighlightRevision {
+                highlightOverlay?.clear()
+            }
             return .failure(failure)
         }
 
         let appliedCount = (dict["appliedCount"] as? NSNumber)?.intValue ?? 0
         let skippedCount = (dict["skippedOutOfBoundsCount"] as? NSNumber)?.intValue ?? 0
-        let modeString = (dict["mode"] as? String) ?? "css"
+        if useNativeOverlay, highlightRevision == activeHighlightRevision {
+            if let webView, appliedCount > 0 {
+                updateNativeHighlightOverlay(rects: decodeNativeHighlightRects(dict["rects"], in: webView), in: webView)
+            } else {
+                highlightOverlay?.clear()
+            }
+        }
+
+        let modeString = useNativeOverlay ? "overlay" : ((dict["mode"] as? String) ?? "css")
         let mode: PassageHighlightMode
         switch modeString {
         case "css":
@@ -513,6 +554,13 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
         case "cleared":
             selectionController.adapterDidClearSelection(self, generation: generation)
 
+        case "highlightRects":
+            guard usesNativeHighlightOverlay,
+                  (body["revision"] as? NSNumber)?.uint64Value == activeHighlightRevision else {
+                return
+            }
+            updateNativeHighlightOverlay(rects: decodeNativeHighlightRects(body["rects"], in: webView), in: webView)
+
         default:
             break
         }
@@ -562,10 +610,42 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
                 }
             }
         }
+        removeNativeHighlightOverlay()
         installedMessageHandler = false
         installedBootstrapUserScript = false
         messageHandlerProxy = nil
         webView = nil
+    }
+
+    private func decodeNativeHighlightRects(_ raw: Any?, in webView: WKWebView) -> [PassageHTMLHighlightRect] {
+        guard let items = raw as? [Any], !items.isEmpty else { return [] }
+        let bounds = CGRect(origin: .zero, size: webView.bounds.size)
+        guard bounds.width > 0, bounds.height > 0 else { return [] }
+        let scale = Double(webView.pageZoom > 0 ? webView.pageZoom : 1.0)
+        return items.prefix(Self.maxNativeHighlightRects).compactMap { item in
+            guard let d = item as? [String: Any],
+                  let slot = (d["slot"] as? NSNumber)?.intValue, activeHighlightSlotColors[slot] != nil,
+                  let x = (d["x"] as? NSNumber)?.doubleValue, let y = (d["y"] as? NSNumber)?.doubleValue,
+                  let w = (d["w"] as? NSNumber)?.doubleValue, let h = (d["h"] as? NSNumber)?.doubleValue,
+                  x.isFinite, y.isFinite, w.isFinite, h.isFinite, w > 0, h > 0 else { return nil }
+            let rect = CGRect(x: x * scale, y: y * scale, width: w * scale, height: h * scale).intersection(bounds)
+            return (!rect.isNull && rect.width > 0 && rect.height > 0) ? PassageHTMLHighlightRect(rect: rect, slot: slot) : nil
+        }
+    }
+
+    private func updateNativeHighlightOverlay(rects: [PassageHTMLHighlightRect], in webView: WKWebView) {
+        if rects.isEmpty { highlightOverlay?.clear(); return }
+        let overlay = highlightOverlay ?? PassageHTMLHighlightOverlayView(frame: webView.bounds)
+        highlightOverlay = overlay
+        overlay.attach(above: webView)
+        overlay.update(rects: rects, slotColors: activeHighlightSlotColors)
+    }
+
+    private func removeNativeHighlightOverlay() {
+        highlightOverlay?.clear()
+        highlightOverlay?.removeFromSuperview()
+        highlightOverlay = nil
+        activeHighlightSlotColors = [:]
     }
 
     private func ownedTokensForCleanup() -> [String] {

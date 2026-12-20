@@ -34,6 +34,8 @@ enum PassageHTMLBridgeScripts {
       const docCreateElement = Document.prototype.createElement;
       const docCreateRange = Document.prototype.createRange;
       const docHasFocus = Document.prototype.hasFocus;
+      const rangeGetClientRects = Range.prototype.getClientRects;
+      const MAX_NATIVE_HIGHLIGHT_RECTS = 512;
       const getDocBody = protoGetter(Document.prototype, "body", HTMLDocument.prototype);
       const getDocHead = protoGetter(Document.prototype, "head", HTMLDocument.prototype);
       const getDocElement = protoGetter(Document.prototype, "documentElement");
@@ -87,6 +89,11 @@ enum PassageHTMLBridgeScripts {
         ownedHighlightKeys: [],
         activeHighlightSpecs: [],
         highlightMode: "none",
+        highlightRevision: 0,
+        nativeSyncTimer: null,
+        nativeSyncRAF: null,
+        nativeNeedsValidation: false,
+        lastPostedNativeRectsSignature: "",
         overlaySpecs: [],
         overlayPalette: {},
         ownedNodes: new WeakSet(),
@@ -306,6 +313,11 @@ enum PassageHTMLBridgeScripts {
               } catch (_) {}
             }
           }
+        } else if (state.highlightMode === "native") {
+          cancelNativeHighlightSync();
+          state.nativeNeedsValidation = false;
+          if (validSpecs.length === 0) state.highlightMode = "none";
+          postNativeHighlightRects(validSpecs, false);
         } else if (state.highlightMode === "overlay") {
           state.overlaySpecs = validSpecs;
           if (validSpecs.length === 0) {
@@ -933,8 +945,62 @@ enum PassageHTMLBridgeScripts {
         state.appliedStyleSignature = "";
       }
 
+      function cancelNativeHighlightSync() {
+        if (state.nativeSyncRAF !== null) { try { cancelAnimationFrame(state.nativeSyncRAF); } catch (_) {} state.nativeSyncRAF = null; }
+        if (state.nativeSyncTimer !== null) { clearTimeout(state.nativeSyncTimer); state.nativeSyncTimer = null; }
+      }
+
+      function postNativeHighlightRects(specs, force) {
+        if (!state.token) return [];
+        const vw = Math.max(0, window.innerWidth || 0), vh = Math.max(0, window.innerHeight || 0);
+        const rects = [], sigParts = [String(state.highlightRevision)];
+        if (vw > 0 && vh > 0 && specs) {
+          for (let i = 0; i < specs.length && rects.length < MAX_NATIVE_HIGHLIGHT_RECTS; i += 1) {
+            const spec = specs[i], slot = typeof spec.slot === "number" ? spec.slot : 0;
+            let clientRects;
+            try { clientRects = rangeGetClientRects.call(spec.range); } catch (_) { continue; }
+            for (let j = 0; j < clientRects.length && rects.length < MAX_NATIVE_HIGHLIGHT_RECTS; j += 1) {
+              const r = clientRects[j];
+              if (!Number.isFinite(r.left) || !Number.isFinite(r.top) || !Number.isFinite(r.width) || !Number.isFinite(r.height) || r.width <= 0 || r.height <= 0) continue;
+              const left = Math.max(0, r.left), top = Math.max(0, r.top);
+              const w = Math.round((Math.min(vw, r.left + r.width) - left) * 2) / 2;
+              const h = Math.round((Math.min(vh, r.top + r.height) - top) * 2) / 2;
+              if (w <= 0 || h <= 0) continue;
+              const x = Math.round(left * 2) / 2, y = Math.round(top * 2) / 2;
+              rects.push({ slot: slot, x: x, y: y, w: w, h: h });
+              sigParts.push(slot + "," + x + "," + y + "," + w + "," + h);
+            }
+          }
+        }
+        const sig = sigParts.join(";");
+        if (!force && sig === state.lastPostedNativeRectsSignature) return rects;
+        state.lastPostedNativeRectsSignature = sig;
+        try {
+          const handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.neonInkPassageSelection;
+          if (handler) handler.postMessage({ token: state.token, kind: "highlightRects", revision: state.highlightRevision, rects: rects });
+        } catch (_) {}
+        return rects;
+      }
+
+      function flushNativeHighlightRects() {
+        cancelNativeHighlightSync();
+        if (!state.token || state.highlightMode !== "native") return;
+        if (state.nativeNeedsValidation) { state.nativeNeedsValidation = false; reconcileHighlightsAfterMutation(); return; }
+        postNativeHighlightRects(state.activeHighlightSpecs, false);
+      }
+
+      function scheduleNativeHighlightSync() {
+        if (!state.token || state.highlightMode !== "native" || state.activeHighlightSpecs.length === 0) return;
+        if (state.nativeSyncTimer !== null || state.nativeSyncRAF !== null) return;
+        if (typeof requestAnimationFrame === "function") state.nativeSyncRAF = requestAnimationFrame(flushNativeHighlightRects);
+        state.nativeSyncTimer = setTimeout(flushNativeHighlightRects, 24);
+      }
+
       function clearHighlightsInternal(removeStyleElement) {
-        if (typeof CSS !== "undefined" && CSS.highlights) {
+        cancelNativeHighlightSync();
+        state.nativeNeedsValidation = false;
+        state.lastPostedNativeRectsSignature = "";
+        if (state.ownedHighlightKeys.length > 0 && typeof CSS !== "undefined" && CSS.highlights) {
           for (let i = 0; i < state.ownedHighlightKeys.length; i += 1) {
             try {
               CSS.highlights.delete(state.ownedHighlightKeys[i]);
@@ -1075,9 +1141,18 @@ enum PassageHTMLBridgeScripts {
         flushImmediatelyIfPending();
       }
 
+      function handleScroll() {
+        if (state.highlightMode === "native" && state.activeHighlightSpecs.length > 0) {
+          scheduleNativeHighlightSync();
+        }
+      }
+
       function handleResize() {
         invalidateWalkCache();
-        if (state.highlightMode === "overlay" && state.overlaySpecs.length > 0) {
+        if (state.highlightMode === "native" && state.activeHighlightSpecs.length > 0) {
+          state.nativeNeedsValidation = true;
+          scheduleNativeHighlightSync();
+        } else if (state.highlightMode === "overlay" && state.overlaySpecs.length > 0) {
           reconcileHighlightsAfterMutation();
         }
       }
@@ -1091,6 +1166,7 @@ enum PassageHTMLBridgeScripts {
         eventAddListener.call(document, "toggle", invalidateWalkCache, true);
         eventAddListener.call(window, "blur", handleBlur, false);
         eventAddListener.call(window, "hashchange", invalidateWalkCache, { passive: true });
+        eventAddListener.call(window, "scroll", handleScroll, { capture: true, passive: true });
         eventAddListener.call(window, "resize", handleResize, { passive: true });
         state.listenersAttached = true;
       }
@@ -1104,6 +1180,7 @@ enum PassageHTMLBridgeScripts {
         eventRemoveListener.call(document, "toggle", invalidateWalkCache, true);
         eventRemoveListener.call(window, "blur", handleBlur, false);
         eventRemoveListener.call(window, "hashchange", invalidateWalkCache, false);
+        eventRemoveListener.call(window, "scroll", handleScroll, true);
         eventRemoveListener.call(window, "resize", handleResize, false);
         state.listenersAttached = false;
       }
@@ -1125,6 +1202,7 @@ enum PassageHTMLBridgeScripts {
           state.styleRewriteCount = 0;
           state.domMutationVersion = 0;
           state.reconciledDomMutationVersion = 0;
+          state.highlightRevision = 0;
           state.lastCapturedVisibleText = null;
           state.token = token || "";
           state.highlightPrefix = makeOpaqueHighlightPrefix();
@@ -1233,14 +1311,19 @@ enum PassageHTMLBridgeScripts {
             rangeLength: walked.rangeEnd - walked.rangeStart
           };
         },
-        applyHighlights: function(token, highlights, palette) {
+        applyHighlights: function(token, highlights, palette, nativeOverlay, highlightRevision) {
           if (!token || token !== state.token) {
             return { stale: true };
           }
+          const useNative = !!nativeOverlay;
           flushPendingMutationReconciliation();
-          clearHighlightsInternal(false);
+          clearHighlightsInternal(useNative);
 
           if (!Array.isArray(highlights) || highlights.length === 0) {
+            if (useNative) {
+              state.highlightRevision = typeof highlightRevision === "number" ? highlightRevision : 0;
+              return { mode: "overlay", appliedCount: 0, skippedOutOfBoundsCount: 0, rects: [] };
+            }
             const cssSupported = (typeof CSS !== "undefined" && !!CSS.highlights && typeof Highlight !== "undefined");
             return {
               mode: cssSupported ? "css" : "overlay",
@@ -1261,6 +1344,7 @@ enum PassageHTMLBridgeScripts {
             const start = typeof item.start === "number" ? item.start : -1;
             const length = typeof item.length === "number" ? item.length : 0;
             const bucket = typeof item.bucket === "string" ? item.bucket : "b0";
+            const slot = typeof item.slot === "number" ? item.slot : 0;
             if (start < 0 || length <= 0 || start >= totalLen) {
               skippedCount += 1;
               continue;
@@ -1283,15 +1367,26 @@ enum PassageHTMLBridgeScripts {
               continue;
             }
             appliedCount += 1;
-            if (!byBucket[bucket]) {
-              byBucket[bucket] = [];
+            if (!useNative) {
+              if (!byBucket[bucket]) {
+                byBucket[bucket] = [];
+              }
+              byBucket[bucket].push(mapped.range);
             }
-            byBucket[bucket].push(mapped.range);
             resolvedSpecs.push({
               bucket: bucket,
+              slot: slot,
               range: mapped.range,
               expectedRangeText: expectedRangeText
             });
+          }
+
+          if (useNative) {
+            state.highlightRevision = typeof highlightRevision === "number" ? highlightRevision : 0;
+            if (appliedCount === 0) return { mode: "overlay", appliedCount: 0, skippedOutOfBoundsCount: skippedCount, rects: [] };
+            state.activeHighlightSpecs = resolvedSpecs;
+            state.highlightMode = "native";
+            return { mode: "overlay", appliedCount: appliedCount, skippedOutOfBoundsCount: skippedCount, rects: postNativeHighlightRects(resolvedSpecs, true) };
           }
 
           if (appliedCount === 0) {
@@ -1388,6 +1483,9 @@ enum PassageHTMLBridgeScripts {
               didScroll = true;
             }
           }
+          if (didScroll && state.highlightMode === "native" && state.activeHighlightSpecs.length > 0) {
+            scheduleNativeHighlightSync();
+          }
 
           return {
             didScroll: didScroll,
@@ -1449,7 +1547,7 @@ enum PassageHTMLBridgeScripts {
     if (!globalThis.__neonInkPassageBridge) {
       return { stale: true };
     }
-    return globalThis.__neonInkPassageBridge.applyHighlights(token, highlights, palette);
+    return globalThis.__neonInkPassageBridge.applyHighlights(token, highlights, palette, nativeOverlay, highlightRevision);
     """
 
     static let jumpToRangeScript: String = """
