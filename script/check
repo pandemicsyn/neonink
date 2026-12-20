@@ -16,7 +16,7 @@ MANIFESTS = frozenset({"Package.swift", "Package.resolved"})
 
 AREAS = {
     "reader": (
-        "ReaderAndHTMLTests|ReaderRenderFreshnessTests|ReaderSidebarAndPassageActionTests|HTMLPassageLifecycleTests",
+        "ReaderAndHTMLTests|ReaderRenderFreshnessTests|ReaderSidebarAndPassageActionTests|HTMLPassageLifecycleTests|HTMLPassageActiveScriptBridgeTests|HTMLInteractionPolicyTests|HTMLPreview",
         "Markdown reader and isolated HTML preview",
     ),
     "editor": (
@@ -65,6 +65,9 @@ SOURCE_AREAS = {
     "reader": (
         "Sources/NeonInkCore/MarkdownDocumentRenderer.swift",
         "Sources/NeonInkCore/HTMLIsolation.swift",
+        "Sources/NeonInkCore/HTMLPreviewPolicy.swift",
+        "Sources/NeonInkCore/IsolatedHTMLWebView.swift",
+        "Sources/NeonInkCore/RichDocuments/HTML",
         "Sources/NeonInk/Views/SelectableReaderView.swift",
         "Sources/NeonInk/Views/ReaderContainerView.swift",
         "Sources/NeonInk/Views/IsolatedHTMLPreviewView.swift",

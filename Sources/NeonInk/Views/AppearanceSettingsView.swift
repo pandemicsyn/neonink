@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 
 struct AppearanceSettingsView: View {
     let store: AppStore
+    @AppStorage(HTMLPreviewPreferences.javaScriptEnabledKey) private var runsPreviewScripts = HTMLPreviewPreferences.defaultJavaScriptEnabled
 
     @State private var editorMode: ThemeEditorMode?
     @State private var pendingImport: PendingThemeImport?
@@ -39,7 +40,24 @@ struct AppearanceSettingsView: View {
                     Divider()
                         .padding(.vertical, 2)
 
-                    privacySection
+                    preferenceRow(
+                        title: "Run JavaScript in HTML Previews",
+                        detail: "Run interactive charts and controls when you open a report or it changes. Network access stays blocked. Opening a report never approves it.",
+                        isOn: $runsPreviewScripts
+                    )
+                    .accessibilityIdentifier("settings.htmlPreview.javaScriptEnabled")
+
+                    Divider()
+                        .padding(.vertical, 2)
+
+                    preferenceRow(
+                        title: "Send Crash Reports",
+                        detail: "Share crashes, errors and render timings with the developer through Sentry. Reports leave out document text and error details, and hide your home folder in file paths.",
+                        isOn: $sendsCrashReports
+                    )
+                    .onChange(of: sendsCrashReports) { _, enabled in
+                        CrashReporting.setEnabled(enabled)
+                    }
                 }
                 .padding(20)
             }
@@ -124,7 +142,7 @@ struct AppearanceSettingsView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Settings")
                     .font(.title2.weight(.semibold))
-                Text("Choose light and dark palettes independently, tune reading typography and manage crash reports.")
+                Text("Choose themes, adjust reading and HTML previews, and manage crash reports.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -146,14 +164,12 @@ struct AppearanceSettingsView: View {
         .padding(.vertical, 14)
     }
 
-    // MARK: - Privacy
-
-    private var privacySection: some View {
+    private func preferenceRow(title: String, detail: String, isOn: Binding<Bool>) -> some View {
         HStack(alignment: .center, spacing: 16) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Send Crash Reports")
+                Text(title)
                     .font(.headline)
-                Text("Share crashes, errors and render timings with the developer through Sentry. Reports leave out document text and error details, and hide your home folder in file paths.")
+                Text(detail)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -161,12 +177,11 @@ struct AppearanceSettingsView: View {
 
             Spacer(minLength: 12)
 
-            Toggle("Send Crash Reports", isOn: $sendsCrashReports)
+            Toggle(title, isOn: isOn)
                 .toggleStyle(.switch)
                 .labelsHidden()
-                .onChange(of: sendsCrashReports) { _, enabled in
-                    CrashReporting.setEnabled(enabled)
-                }
+                .accessibilityLabel(title)
+                .accessibilityHint(detail)
         }
         .padding(14)
         .background(

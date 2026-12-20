@@ -150,6 +150,8 @@ final class HTMLPassageActiveScriptBridgeTests: XCTestCase {
         XCTAssertTrue(vis1.visibleText.contains("Interactive v1"))
         XCTAssertTrue(vis1.visibleText.contains("Clobbered form copy readable."))
 
+        // Changing the default after navigation cannot change how a live page is protected.
+        webView.configuration.defaultWebpagePreferences.allowsContentJavaScript = false
         let doc1 = try XCTUnwrap(store.documentReview.state.document)
         for (id, quote, audience, body) in [("priv", privateQuote, ReviewAnnotationAudience.privateNote, privateBody), ("sh", sharedQuote, ReviewAnnotationAudience.sharedComment, sharedBody)] {
             try await selectElement(id, in: webView, bridge: bridge, selection: selection)

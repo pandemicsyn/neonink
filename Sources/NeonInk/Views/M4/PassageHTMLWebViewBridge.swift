@@ -54,8 +54,12 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
     private var activeHighlightSlotColors: [Int: NSColor] = [:]
     private var highlightOverlay: PassageHTMLHighlightOverlayView?
 
+    // Only a controller known to have disabled page scripts for this attachment
+    // may draw inside the shared DOM. A mutable WebKit default is insufficient.
+    private weak var scriptFreeController: IsolatedHTMLPreviewController?
     private var usesNativeHighlightOverlay: Bool {
-        webView?.configuration.defaultWebpagePreferences.allowsContentJavaScript == true
+        guard let scriptFreeController, let webView else { return true }
+        return webView.navigationDelegate !== scriptFreeController || scriptFreeController.webView !== webView
     }
 
     init(
@@ -105,6 +109,8 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
                 contentWorld: world
             )
             self.webView = webView
+            let controller = webView.navigationDelegate as? IsolatedHTMLPreviewController
+            scriptFreeController = controller?.javaScriptPolicy == .disabled ? controller : nil
             installIntoWebView(webView)
         }
 
@@ -702,7 +708,7 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
                     arguments: [
                         "token": token,
                         "maxPreviewLength": PassageSelectionSummary.maxPreviewUTF16Length,
-                        "pageScriptsEnabled": self.webView?.configuration.defaultWebpagePreferences.allowsContentJavaScript ?? true
+                        "pageScriptsEnabled": self.usesNativeHighlightOverlay
                     ]
                 )
                 guard !Task.isCancelled,

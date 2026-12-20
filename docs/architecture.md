@@ -10,9 +10,9 @@ Neon Ink targets macOS 27.0 and opens multiple directories in place. Each direct
 | Shared Swift package | Root permissions, relative paths, file revisions, Markdown structure, search, annotations, review baselines, human approval, recoverable drafts and atomic writes |
 | Local MCP server | Opt-in Streamable HTTP endpoint in the Mac app sharing its access store, write locks, review queue and shared comment store |
 | Local SQLite index | Disposable, rebuildable FTS5 index for titles, headings, text search, outgoing links and backlinks |
-| Isolated HTML preview | Non-persistent `WKWebView` with page JavaScript disabled, fail-closed remote blocking and a private `WKContentWorld` bridge for passage selection and highlights |
+| Isolated HTML preview | Non-persistent `WKWebView` with an app-wide JavaScript setting, fail-closed remote blocking and a private `WKContentWorld` bridge for passage selection and highlights |
 
-Async Mermaid snapshots, automatic JavaScript in isolated HTML previews (on by default in Settings) and Metal STL rendering belong to planned later milestones in the [roadmap](../ROADMAP.md).
+Async Mermaid snapshots and Metal STL rendering belong to planned later milestones in the [roadmap](../ROADMAP.md).
 
 ## Local data and permissions
 
@@ -107,18 +107,19 @@ Your **Inbox** is dedicated to agent submissions, covering both Markdown documen
 
 HTML reports are replaced as complete files under the same root checks and revision safeguards as Markdown edits. Submissions and optional self-reported submission metadata persist durably in local app storage outside user documents and outside `search.sqlite` so the app can pick them up after launch. Neon Ink treats those fields as unverified context and never launches external applications or executes shell commands from them. **Inbox** keeps one pending entry per document. A follow-up `request_review` call can add submission details to an existing entry without creating a duplicate. If a person later edits a pending submission, the entry stays in **Inbox** marked **Modified since submission**. Edits from any source across libraries appear in **Recently Changed**, sorted by file modification time. Opening a file marks it read, an explicit Inbox action marks that submission reviewed, and human revision approval remains separate. A replacement never inherits review or approval from its predecessor.
 
-HTML reports open in the isolated preview. An agent’s review request grants no permission to run scripts. Feedback stays outside the HTML file so the agent can regenerate the report while leaving comments intact.
+HTML reports open in the isolated preview. The reader’s JavaScript setting applies independently of who submitted a report or whether a reviewer approved it. Feedback stays outside the HTML file so the agent can regenerate the report while leaving comments intact.
 
 ## HTML isolation and planned rich content
 
-Standalone HTML reports load in a non-persistent `WKWebView` configured with `allowsContentJavaScript` set to `false` and `javaScriptCanOpenWindowsAutomatically` set to `false`. Before loading any file, `IsolatedHTMLPreviewController` compiles and installs a `WKContentRuleList` blocking `http`, `https`, `ws` and `wss` requests, failing closed into a source-view fallback if compilation fails or the rule store is unavailable. The controller loads the on-disk file through `loadFileURL` scoped to the library root, restricts navigation to `about:blank` or the canonical document URL inside the root and re-enforces `allowsContentJavaScript` set to `false` on every navigation. `HTMLIsolation.prepareIsolatedHTML` exists in `NeonInkCore` as a sanitization helper, while the live preview loads the on-disk file directly under those fail-closed WebKit policies.
+**Settings → Appearance → Run JavaScript in HTML Previews** is on by default. It applies to every standalone report, including revisions. Changing the setting replaces the open preview. The app uses a non-persistent `WKWebView` and applies the script policy to each navigation. Switching libraries also replaces the web view so the new report has its own file access scope.
 
-To support passage selection, visible-text UTF-16 range capture, non-mutating highlights (CSS Custom Highlight API or overlay rectangles, degrading to scroll-only when a document Content Security Policy blocks injected styles) and passage navigation inside isolated HTML previews, `PassageHTMLWebViewBridge` runs compile-time static scripts and a single generation-token-gated `WKScriptMessageHandler` strictly inside a private named `WKContentWorld` (`app.neonink.m4.passage-bridge`). Page JavaScript stays disabled, page markup has no access to that private content world or message handler, and the WebView exposes no native filesystem or MCP bridge.
+Before loading a report, `IsolatedHTMLPreviewController` installs WebKit content rules that block network requests. It also sets WebKit’s security restriction mode to `.lockdown` at creation and on navigation to disable WebRTC. If the rules cannot be installed, the app offers the source view. The controller scopes local assets to the library root and limits navigation to the current report and its fragments. Popups, form submissions, downloads and access to native files through an upload control are blocked.
+
+Selection, passage navigation and highlights use a private `WKContentWorld` with a generation-checked message handler. The bridge runs even when page scripts are off. When scripts are on, a native AppKit overlay draws passage highlights outside the page. Each preview owns its web view and overlay. It never sends note bodies, comments or approval records into the page. The page has no filesystem or MCP bridge. Search and MCP text extraction read the saved HTML without running JavaScript.
 
 Later milestones in the [roadmap](../ROADMAP.md) track planned rich-content work outside current source.
 
 - **Mermaid (planned)** — Async snapshots from bundled Mermaid.js in a dedicated reusable `WKWebView`, prioritizing visible misses, caching by source, renderer version, theme, scale and width, preserving the reading anchor and falling back to source on failure.
-- **Interactive HTML previews (planned)** — Current previews keep JavaScript disabled. A planned Settings toggle, on by default, will run JavaScript automatically in isolated previews, including changed reports, with no repeated trust prompts. Turning the setting off blocks it. Previews keep the non-persistent `WKWebView`, blocked network access, restricted local assets and navigation, private passage bridge, no native filesystem or MCP bridge, and separate human approval.
 - **STL (planned)** — Background thumbnail generation and an on-demand live Metal viewer for standalone files and relative Markdown links, asking for scale before presenting physical dimensions.
 
 Generated previews will live outside user libraries with bounded memory and disk usage. No renderer or MCP server runs after Quit.

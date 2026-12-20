@@ -36,7 +36,7 @@ Your **Inbox** (`⇧⌘I`) is dedicated to agent submissions for Markdown plans 
 
 ## Annotations and feedback
 
-Passage annotations and shared feedback work in both rendered Markdown documents and isolated, script-free HTML reports.
+Passage annotations and shared feedback work in rendered Markdown and isolated HTML previews.
 
 - **Annotate a selected passage.** Select text in a Markdown document or HTML report, then click **Annotate in Review** (`⌥⌘N`) or open the **Review** inspector (`⌥⌘R`) to attach a note or comment to that passage. Press ⇧⌘Return in the composer to submit. Selecting other text leaves the draft on its original passage until you click **Use current selection**. Unsent comments survive closing the window and are lost when you quit Neon Ink.
 - **Keep notes private by default.** The composer defaults to **Private**, saving a highlight or personal note on your Mac that agents can never read, even when a library has read-write access. Switch to **Shared** to start a comment thread. For feedback, authorized agents see only the explicitly shared quote, its anchored revision, thread resolution state and thread messages. Surrounding context, character ranges, private notes, drafts and approval state stay local.
@@ -47,12 +47,18 @@ Passage annotations and shared feedback work in both rendered Markdown documents
 - **Store annotations outside your folders.** Private notes and shared comment threads live in local app storage outside your library directories.
 - **Future ideas.** Portable Markdown sidecar files for shared comments and inline accept or reject suggestions.
 
+## Interactive HTML reports
+
+Open a standalone HTML report to use its charts and filters. JavaScript runs automatically, including when a report is updated. To read reports without running their scripts, turn off **Settings → Appearance → Run JavaScript in HTML Previews**. The change also applies to the open preview.
+
+Reports stay read-only and network access stays blocked. You can select text, add private notes and share comments with either setting. Choose **Approve** in Review to approve the current revision.
+
 ## Rich documents and embeds
 
 | Format | Proposed experience |
 | --- | --- |
 | Markdown | Native reading and source editing, including tables, tasks and code |
-| HTML | Standalone reports in isolated previews, script-free today. Planned previews run JavaScript automatically, including changed reports, with a Settings toggle on by default and no repeated trust prompts. Turning the setting off blocks it. Isolation stays intact and human approval stays separate. |
+| HTML | [Interactive, isolated previews](#interactive-html-reports) for standalone reports |
 | Mermaid | Deferred, cached diagrams with zoom, fullscreen and source fallback |
 | STL | Cached thumbnails and an interactive 3D viewer with orbit and zoom |
 | SVG and images | Scalable illustrations, image galleries, zoom and metadata |
