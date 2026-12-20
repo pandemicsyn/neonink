@@ -64,11 +64,25 @@ final class STLMeshDecoderTests: XCTestCase {
         }
     }
 
+    private func makeASCIISTL(
+        facets: [(SIMD3<Float>, SIMD3<Float>, SIMD3<Float>, SIMD3<Float>)],
+        solidName: String = "part"
+    ) -> Data {
+        var text = "solid \(solidName)\n"
+        for (n, a, b, c) in facets {
+            text += "facet normal \(n.x) \(n.y) \(n.z)\nouter loop\n"
+            text += "vertex \(a.x) \(a.y) \(a.z)\nvertex \(b.x) \(b.y) \(b.z)\nvertex \(c.x) \(c.y) \(c.z)\n"
+            text += "endloop\nendfacet\n"
+        }
+        text += "endsolid \(solidName)\n"
+        return Data(text.utf8)
+    }
+
     func testASCIIWithBOMCRLFMultiSolidAndScientificNotation() throws {
         let text = "\u{FEFF}SOLID Part A\r\nfacet normal 0 0 0\r\nouter loop\r\n"
             + "vertex 0 0 0\r\nvertex 2.5e0 0 0\r\nvertex 0 1.5 0\r\nendloop\r\nendfacet\r\nendsolid Part A\r\n"
             + "solid\r\nfacet normal -1 0 0\r\nouter loop\r\n"
-            + "vertex -5e-1 0 1\r\nvertex -5e-1 1 1\r\nvertex -5e-1 0 2\r\nendloop\r\nendfacet\r\nendsolid"
+            + "vertex -5e-1 0 1\r\nvertex -5e-1 0 2\r\nvertex -5e-1 1 1\r\nendloop\r\nendfacet\r\nendsolid"
         let mesh = try STLMeshDecoder.decode(Data(text.utf8))
         XCTAssertEqual(mesh.format, .ascii)
         XCTAssertEqual(mesh.triangleCount, 2)
@@ -78,20 +92,84 @@ final class STLMeshDecoderTests: XCTestCase {
         XCTAssertEqual(mesh.vertices[3].normal, SIMD3(-1, 0, 0))
     }
 
+    func testNormalResolutionPreservesReasonableAuthoredAndFavorsGeometryWhenInconsistent() throws {
+        let a = SIMD3<Float>(0, 0, 0)
+        let b = SIMD3<Float>(1, 0, 0)
+        let c = SIMD3<Float>(0, 1, 0)
+        let slightlyTilted = SIMD3<Float>(0.2, 0, 1) // ~11.3 degrees from +Z
+        let expectedTilted = simd_normalize(slightlyTilted)
+        let triangles: [(SIMD3<Float>, SIMD3<Float>, SIMD3<Float>, SIMD3<Float>)] = [
+            (slightlyTilted, a, b, c), // reasonable authored normal preserved
+            (SIMD3(0, 0, -1), a, b, c), // flipped normal overridden by geometry (+Z)
+            (SIMD3(1, 0, 0), a, b, c), // orthogonal stale normal overridden by geometry (+Z)
+            (SIMD3(1, 0, 0.25), a, b, c), // severely misaligned (~76 deg) overridden by geometry (+Z)
+            (.zero, a, b, c), // zero authored normal uses geometry (+Z)
+            (SIMD3(0, 3, 0), a, a, a), // degenerate triangle keeps normalized authored normal
+            (.zero, a, a, a) // degenerate triangle with zero normal falls back to +Z
+        ]
+
+        for data in [makeBinarySTL(triangles: triangles), makeASCIISTL(facets: triangles)] {
+            let mesh = try STLMeshDecoder.decode(data)
+            XCTAssertEqual(mesh.triangleCount, triangles.count)
+            XCTAssertEqual(mesh.vertices[0].normal.x, expectedTilted.x, accuracy: 1e-5)
+            XCTAssertEqual(mesh.vertices[0].normal.y, expectedTilted.y, accuracy: 1e-5)
+            XCTAssertEqual(mesh.vertices[0].normal.z, expectedTilted.z, accuracy: 1e-5)
+            XCTAssertEqual(mesh.vertices[3].normal, SIMD3(0, 0, 1))
+            XCTAssertEqual(mesh.vertices[6].normal, SIMD3(0, 0, 1))
+            XCTAssertEqual(mesh.vertices[9].normal, SIMD3(0, 0, 1))
+            XCTAssertEqual(mesh.vertices[12].normal, SIMD3(0, 0, 1))
+            XCTAssertEqual(mesh.vertices[15].normal, SIMD3(0, 1, 0))
+            XCTAssertEqual(mesh.vertices[18].normal, SIMD3(0, 0, 1))
+        }
+    }
+
     func testRejectsEmptyTruncatedMalformedNonFiniteAndOverBudget() {
         let unitTri = (SIMD3<Float>(0, 0, 1), SIMD3<Float>(0, 0, 0), SIMD3<Float>(1, 0, 0), SIMD3<Float>(0, 1, 0))
         XCTAssertThrowsError(try STLMeshDecoder.decode(Data())) { XCTAssertEqual($0 as? STLMeshError, .emptyInput) }
         XCTAssertThrowsError(try STLMeshDecoder.decode(makeBinarySTL(triangles: []))) { XCTAssertEqual($0 as? STLMeshError, .emptyMesh) }
         XCTAssertThrowsError(try STLMeshDecoder.decode(Data("solid a\nendsolid a\n".utf8))) { XCTAssertEqual($0 as? STLMeshError, .emptyMesh) }
 
+        // Strict binary length rejection: truncated, trailing bytes, zero/stale/mismatched counts, and corrupt count
         let bin = makeBinarySTL(header: "solid bin", pad: 0x20, triangles: [unitTri, unitTri])
+        let nonSolidBin = makeBinarySTL(header: "Binary mesh", pad: 0, triangles: [unitTri, unitTri])
         XCTAssertThrowsError(try STLMeshDecoder.decode(bin.dropLast(10))) { XCTAssertEqual($0 as? STLMeshError, .truncatedData) }
-        XCTAssertThrowsError(try STLMeshDecoder.decode(makeBinarySTL(triangles: [], declaredCount: UInt32.max))) { XCTAssertEqual($0 as? STLMeshError, .truncatedData) }
+        XCTAssertThrowsError(try STLMeshDecoder.decode(nonSolidBin.dropLast(10))) { XCTAssertEqual($0 as? STLMeshError, .truncatedData) }
+        XCTAssertThrowsError(try STLMeshDecoder.decode(makeBinarySTL(triangles: [unitTri], declaredCount: 2))) {
+            XCTAssertEqual($0 as? STLMeshError, .truncatedData)
+        }
+        XCTAssertThrowsError(try STLMeshDecoder.decode(makeBinarySTL(triangles: [], declaredCount: UInt32.max))) {
+            guard case .malformedData(let detail) = $0 as? STLMeshError else { return XCTFail("\($0)") }
+            XCTAssertTrue(detail.contains("not a recognized binary or ASCII STL"))
+        }
+        for badBinary in [
+            bin + Data([0xFF]),
+            nonSolidBin + Data([0x0A]),
+            makeBinarySTL(header: "Zero count", triangles: [unitTri], declaredCount: 0),
+            makeBinarySTL(header: "Stale count", triangles: [unitTri, unitTri], declaredCount: 1)
+        ] {
+            XCTAssertThrowsError(try STLMeshDecoder.decode(badBinary)) {
+                guard case .malformedData = $0 as? STLMeshError else { return XCTFail("\($0)") }
+            }
+        }
         XCTAssertThrowsError(try STLMeshDecoder.decode(Data("solid cut\nfacet normal 0 0 1\n".utf8))) { XCTAssertEqual($0 as? STLMeshError, .truncatedData) }
 
-        var trailing = bin
-        trailing.append(0xFF)
-        XCTAssertThrowsError(try STLMeshDecoder.decode(trailing)) { guard case .malformedData = $0 as? STLMeshError else { return XCTFail("\($0)") } }
+        // Unrecognized non-STL inputs (short/long text, "solidarity", PNG/random binary) report malformedData rather than truncatedData
+        let pngPrefix = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        let longPNG = pngPrefix + Data(repeating: 0xAB, count: 160)
+        for nonSTL in [
+            Data("Hello, not an STL file.".utf8),
+            Data(String(repeating: "Not an STL document. ", count: 10).utf8),
+            Data("solidarity is not an STL solid header\n".utf8),
+            Data([0x00, 0x01, 0x02, 0x03]),
+            pngPrefix,
+            longPNG
+        ] {
+            XCTAssertThrowsError(try STLMeshDecoder.decode(nonSTL)) {
+                guard case .malformedData(let detail) = $0 as? STLMeshError else { return XCTFail("\($0)") }
+                XCTAssertTrue(detail.contains("not a recognized binary or ASCII STL"), detail)
+            }
+        }
+
         let quad = "solid q\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 1 1 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid q\n"
         XCTAssertThrowsError(try STLMeshDecoder.decode(Data(quad.utf8))) { guard case .malformedData = $0 as? STLMeshError else { return XCTFail("\($0)") } }
         let hexFloat = "solid h\nfacet normal 0 0 1\nouter loop\nvertex 0x1p0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid h\n"
@@ -112,6 +190,77 @@ final class STLMeshDecoderTests: XCTestCase {
         }
     }
 
+    func testASCIIRegressionEdgeCasesBoundariesAndErrorCopy() throws {
+        let unitTri = (SIMD3<Float>(0, 0, 1), SIMD3<Float>(0, 0, 0), SIMD3<Float>(1, 0, 0), SIMD3<Float>(0, 1, 0))
+        let asciiTwo = makeASCIISTL(facets: [unitTri, unitTri])
+
+        // ASCII triangle limit
+        XCTAssertThrowsError(try STLMeshDecoder.decode(asciiTwo, limits: STLMeshLimits(maxTriangleCount: 1))) { error in
+            XCTAssertEqual(error as? STLMeshError, .triangleLimitExceeded(actualCount: 2, limitCount: 1))
+            XCTAssertEqual(
+                (error as? STLMeshError)?.errorDescription,
+                "STL mesh exceeds the 1-triangle limit (at least 2 triangles)."
+            )
+        }
+
+        // Exact file-size and triangle-count boundaries succeed for both binary and ASCII
+        let binTwo = makeBinarySTL(triangles: [unitTri, unitTri])
+        let exactBin = try STLMeshDecoder.decode(binTwo, limits: STLMeshLimits(maxFileBytes: binTwo.count, maxTriangleCount: 2))
+        XCTAssertEqual(exactBin.triangleCount, 2)
+        let exactASCII = try STLMeshDecoder.decode(asciiTwo, limits: STLMeshLimits(maxFileBytes: asciiTwo.count, maxTriangleCount: 2))
+        XCTAssertEqual(exactASCII.triangleCount, 2)
+
+        // Compact ASCII trims excess capacity
+        let compactASCII = makeASCIISTL(facets: Array(repeating: unitTri, count: 600))
+        let compactMesh = try STLMeshDecoder.decode(compactASCII)
+        XCTAssertEqual(compactMesh.triangleCount, 600)
+        XCTAssertLessThanOrEqual(compactMesh.vertices.capacity, compactMesh.vertices.count + compactMesh.vertices.count / 4)
+
+        // Control bytes in first 84 bytes, skipSpace, skipLine, token, and NUL-padded ASCII
+        let validOne = String(decoding: makeASCIISTL(facets: [unitTri]), as: UTF8.self)
+        let controlInHeaderShort = "solid a\u{00}\nendsolid a\n"
+        let controlInHeaderLong = "solid a\u{00}\n" + validOne
+        let controlInSkipSpace = validOne.replacingOccurrences(of: "endfacet", with: "\u{01}endfacet")
+        let controlInSkipLine = validOne + "solid second\u{07}\nendsolid second\n"
+        let controlInToken = validOne.replacingOccurrences(of: "endloop", with: "end\u{02}loop")
+        let nulPadded = validOne + "\u{00}\u{00}\u{00}\u{00}"
+        for bad in [controlInHeaderShort, controlInHeaderLong, controlInSkipSpace, controlInSkipLine, controlInToken, nulPadded] {
+            XCTAssertThrowsError(try STLMeshDecoder.decode(Data(bad.utf8))) {
+                guard case .malformedData = $0 as? STLMeshError else { return XCTFail("\($0)") }
+            }
+        }
+
+        // Token cap: 256-byte numeric token succeeds, 257-byte token fails
+        let tok256 = "0." + String(repeating: "0", count: 254)
+        let tok257 = "0." + String(repeating: "0", count: 255)
+        let ok256 = "solid t\nfacet normal 0 0 1\nouter loop\nvertex \(tok256) 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid t\n"
+        XCTAssertEqual(try STLMeshDecoder.decode(Data(ok256.utf8)).triangleCount, 1)
+        let bad257 = "solid t\nfacet normal 0 0 1\nouter loop\nvertex \(tok257) 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid t\n"
+        XCTAssertThrowsError(try STLMeshDecoder.decode(Data(bad257.utf8))) {
+            XCTAssertEqual($0 as? STLMeshError, .malformedData("Token exceeds max length."))
+        }
+
+        // Line-structure violations and trailing garbage after endsolid
+        let splitFacetNormal = "solid s\nfacet\nnormal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid s\n"
+        let wrappedVertex = "solid w\nfacet normal 0 0 1\nouter loop\nvertex 0 0\n0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid w\n"
+        let trailingGarbage = validOne + "garbage trailing tokens\n"
+        XCTAssertThrowsError(try STLMeshDecoder.decode(Data(splitFacetNormal.utf8))) {
+            XCTAssertEqual($0 as? STLMeshError, .malformedData("Unexpected end of line."))
+        }
+        XCTAssertThrowsError(try STLMeshDecoder.decode(Data(wrappedVertex.utf8))) {
+            XCTAssertEqual($0 as? STLMeshError, .malformedData("Unexpected end of line."))
+        }
+        XCTAssertThrowsError(try STLMeshDecoder.decode(Data(trailingGarbage.utf8))) {
+            guard case .malformedData = $0 as? STLMeshError else { return XCTFail("\($0)") }
+        }
+
+        // Shared STLMeshError user-facing copy
+        XCTAssertEqual(
+            STLMeshError.fileTooLarge(actualBytes: 200, limitBytes: 100).errorDescription,
+            "STL file exceeds the 100-byte limit (at least 200 bytes)."
+        )
+    }
+
     func testCancellationDuringDecodeThrowsCancellationError() async {
         let tris = (0..<2500).map { i in (SIMD3<Float>(0, 0, 1), SIMD3<Float>(Float(i), 0, 0), SIMD3<Float>(Float(i) + 1, 0, 0), SIMD3<Float>(Float(i), 1, 0)) }
         let bin = makeBinarySTL(triangles: tris)
@@ -121,10 +270,31 @@ final class STLMeshDecoderTests: XCTestCase {
             if checks >= 3 { throw CancellationError() }
         }) { XCTAssertTrue($0 is CancellationError) }
 
-        let task = Task { () throws -> STLMesh in
-            withUnsafeCurrentTask { $0?.cancel() }
-            return try STLMeshDecoder.decode(bin)
+        // ASCII cancellation via injected closure (facet loop and >32 KiB header/whitespace scan)
+        let ascii = makeASCIISTL(facets: Array(tris.prefix(1200)))
+        var asciiChecks = 0
+        XCTAssertThrowsError(try STLMeshDecoder.decode(ascii, limits: .default) {
+            asciiChecks += 1
+            if asciiChecks >= 4 { throw CancellationError() }
+        }) { XCTAssertTrue($0 is CancellationError) }
+        XCTAssertEqual(asciiChecks, 4)
+
+        let longPreambleASCII = Data(
+            (String(repeating: " ", count: 40_000) + "solid " + String(repeating: "x", count: 40_000) + "\nendsolid\n").utf8
+        )
+        var scanChecks = 0
+        XCTAssertThrowsError(try STLMeshDecoder.decode(longPreambleASCII, limits: .default) {
+            scanChecks += 1
+            if scanChecks >= 3 { throw CancellationError() }
+        }) { XCTAssertTrue($0 is CancellationError) }
+        XCTAssertEqual(scanChecks, 3)
+
+        for payload in [bin, ascii] {
+            let task = Task { () throws -> STLMesh in
+                withUnsafeCurrentTask { $0?.cancel() }
+                return try STLMeshDecoder.decode(payload)
+            }
+            do { _ = try await task.value; XCTFail("Expected CancellationError") } catch is CancellationError {} catch { XCTFail("\(error)") }
         }
-        do { _ = try await task.value; XCTFail("Expected CancellationError") } catch is CancellationError {} catch { XCTFail("\(error)") }
     }
 }

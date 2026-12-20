@@ -6,7 +6,7 @@ Run the commands below from the repository root. They also work from other direc
 
 Fast incremental checks with `-warnings-as-errors` during active work.
 
-- `script/check` inspects uncommitted changes (modified, staged and untracked) and runs matching Swift suites, Python script tests for `script/` edits, or `script/test` when shared Swift code, test helpers or package manifests change. On a clean tree or docs-only edits, it runs the `reader` smoke check.
+- `script/check` inspects uncommitted changes (modified, staged and untracked) and runs matching Swift suites, Python script tests for `script/` edits, or `script/test` when shared Swift code, test helpers or package manifests change. On a clean tree it runs the `reader` smoke check. For edits limited to root Markdown, `docs/`, `demo/` or `.agents/skills/`, it runs `git diff --check HEAD` without starting Swift. Stage new files to include them in that whitespace check. Verify changed links, samples and helpers separately.
 - `script/check <area>` targets one area (`reader`, `editor`, `review`, `mcp`, `search` or `library`).
 - `script/check --filter REGEX` runs an incremental `swift test` with a custom filter regex.
 
@@ -20,7 +20,7 @@ Full debug test run from a single warnings-as-errors build.
 
 ## `script/verify`
 
-Matches CI checks in order, failing fast with one build. CI workflows stay unchanged and continue running the underlying commands directly.
+Explicitly runs the full app checks in order, failing fast with one build. Content-only PRs skip the Mac CI workflow. The separate site workflow still covers published docs.
 
 1. `script/format.sh --lint`
 2. `script/test --serial` (warnings-as-errors build and canonical serial Swift suite)

@@ -1,0 +1,14 @@
+[
+  {"file":"site/public/neon-ink.mp4","in":0,"seconds":2},
+  {"file":"site/public/readers/neon.webp","seconds":3,"from":[1060,600,1580],"to":[1230,435,865],"hold":0.4,"settle":0.6},
+  {"file":"site/src/assets/screenshots/appearance.png","seconds":2,"from":[800,392,1010],"to":[800,636,1010],"settle":0.35},
+  {"file":"site/public/readers/paper.webp","seconds":0.5,"from":[1230,448,854]},
+  {"file":"site/public/readers/parchment.webp","seconds":0.5,"from":[1230,448,854]},
+  {"file":"site/public/readers/sea-glass.webp","seconds":0.5,"from":[1230,448,854]},
+  {"file":"site/public/readers/daybreak.webp","seconds":0.5,"from":[1230,448,854]},
+  {"file":"site/public/readers/midnight.webp","seconds":0.5,"from":[1230,448,854]},
+  {"file":"site/public/readers/ember.webp","seconds":0.5,"from":[1230,448,854]},
+  {"file":"site/public/readers/deep-water.webp","seconds":0.5,"from":[1230,448,854]},
+  {"file":"site/public/readers/neon.webp","seconds":0.5,"from":[1230,448,854]},
+  {"file":"site/public/neon-ink.mp4","in":23,"seconds":3}
+]

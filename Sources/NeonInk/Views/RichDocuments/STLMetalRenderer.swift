@@ -11,6 +11,7 @@ enum STLMetalError: Error, LocalizedError, Equatable, Sendable {
     case metalUnavailable
     case emptyMesh
     case invalidSize(width: Int, height: Int)
+    case queueFull
     case failed(String)
 
     var errorDescription: String? {
@@ -18,6 +19,7 @@ enum STLMetalError: Error, LocalizedError, Equatable, Sendable {
         case .metalUnavailable: return "Metal graphics hardware is not available on this Mac."
         case .emptyMesh: return "This STL mesh contains no triangles to render."
         case .invalidSize(let w, let h): return "Invalid STL render dimensions (\(w)×\(h))."
+        case .queueFull: return "The STL thumbnail queue is full. Try again in a moment."
         case .failed(let detail): return detail
         }
     }
@@ -37,6 +39,7 @@ enum STLMetalAppearance: Equatable, Hashable, Sendable {
         }
     }
 
+    /// Straight (unpremultiplied) sRGB background RGBA clamped to `[0, 1]`.
     var backgroundRGBA: SIMD4<Float> {
         switch self {
         case .light: return SIMD4(0.955, 0.960, 0.970, 1.0)
@@ -47,9 +50,16 @@ enum STLMetalAppearance: Equatable, Hashable, Sendable {
         }
     }
 
+    /// The render target encodes linear RGB to sRGB. Store premultiplied sRGB
+    /// bytes so the same buffer can back both the Metal view and the PNG.
     var clearColor: MTLClearColor {
         let c = backgroundRGBA
-        return MTLClearColor(red: Double(c.x), green: Double(c.y), blue: Double(c.z), alpha: Double(c.w))
+        let alpha = Double(c.w)
+        func linear(_ channel: Float) -> Double {
+            let x = Double(channel) * alpha
+            return x <= 0.04045 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4)
+        }
+        return MTLClearColor(red: linear(c.x), green: linear(c.y), blue: linear(c.z), alpha: alpha)
     }
 }
 
@@ -95,7 +105,8 @@ struct STLMetalCamera: Equatable, Hashable, Sendable {
         zoom *= factor
     }
 
-    /// Fits `bounds` inside any square or nonsquare viewport using right-handed Metal NDC `[0, 1]`.
+    /// Fits the bounding sphere of `bounds` inside any square or nonsquare viewport using right-handed Metal NDC `[0, 1]`.
+    /// Sphere-based framing keeps camera distance and pivot stable while orbiting and matches thumbnails to live views.
     func framing(for bounds: STLBounds, viewportSize: CGSize) -> Framing {
         let w = viewportSize.width.isFinite && viewportSize.width >= 1 ? Float(viewportSize.width) : 1
         let h = viewportSize.height.isFinite && viewportSize.height >= 1 ? Float(viewportSize.height) : 1
@@ -160,13 +171,15 @@ struct STLMetalUniforms {
 
 /// Shared immutable Metal pipeline reused by both offscreen thumbnails and `STLMetalView`.
 struct STLMetalPipeline: Sendable {
-    static let colorPixelFormat: MTLPixelFormat = .bgra8Unorm
+    /// Keep lighting and MSAA resolve linear. Metal encodes sRGB on output.
+    static let colorPixelFormat: MTLPixelFormat = .bgra8Unorm_srgb
     static let depthPixelFormat: MTLPixelFormat = .depth32Float
     private static let sharedResult: Result<STLMetalPipeline, STLMetalError> = Result {
         try make(device: MTLCreateSystemDefaultDevice())
     }.mapError { ($0 as? STLMetalError) ?? .failed($0.localizedDescription) }
 
     let device: any MTLDevice
+    /// Command queue for interactive rendering; offscreen thumbnail renderers create their own queue to avoid contention.
     let commandQueue: any MTLCommandQueue
     let renderPipelineState: any MTLRenderPipelineState
     let depthStencilState: any MTLDepthStencilState
@@ -258,10 +271,6 @@ struct STLMetalPipeline: Sendable {
     struct VertexIn { float3 position [[attribute(0)]]; float3 normal [[attribute(1)]]; };
     struct STLUniforms { float4x4 viewProjection; float4x4 view; float4 centerScale; float4 shadingParams; };
     struct VertexOut { float4 clipPos [[position]]; float3 viewPos; float3 viewNormal; };
-    static inline float3 toSRGB(float3 c) {
-        float3 x = clamp(c, 0.0f, 1.0f);
-        return select(1.055f * pow(max(x, float3(1e-6f)), float3(1.0f / 2.4f)) - 0.055f, x * 12.92f, x <= float3(0.0031308f));
-    }
     vertex VertexOut stlVertexMain(VertexIn in [[stage_in]], constant STLUniforms &u [[buffer(1)]]) {
         float4 p = float4((in.position - u.centerScale.xyz) * u.centerScale.w, 1.0f);
         float3x3 rot = float3x3(u.view[0].xyz, u.view[1].xyz, u.view[2].xyz);
@@ -294,47 +303,109 @@ struct STLMetalPipeline: Sendable {
         float graz = max(1.0f - clamp(dot(n, v), 0.0f, 1.0f), 0.0f);
         float3 rim = (dark ? float3(0.58f, 0.72f, 0.92f) : float3(0.24f, 0.30f, 0.40f)) * (graz > 0.0f ? pow(graz, 2.6f) * (dark ? 0.38f : 0.16f) : 0.0f);
         float3 color = albedo * diff + keyCol * spec + rim;
-        return float4(toSRGB(color / (float3(1.0f) + color * 0.18f)), 1.0f);
+        return float4(color / (float3(1.0f) + color * 0.18f), 1.0f);
     }
     """
 }
 
-/// Background offscreen thumbnail renderer reusing pipeline and render targets via actor isolation.
+/// Background offscreen thumbnail renderer reusing the shared pipeline on a dedicated command queue.
+/// Render targets are reused across back-to-back queued renders of the same size and released once idle.
 actor STLMetalOffscreenRenderer {
+    static let maxPixelSize = 2048
+    static let defaultMaxQueuedRenders = 16
+    /// Pending tasks retain their meshes. Budget the equivalent of a single maximum-size mesh.
+    static let defaultMaxQueuedBytes = STLMeshLimits.defaultMaxTriangleCount * 3 * STLVertex.byteStride
+
     private struct Targets {
-        let width: Int, height: Int, sampleCount: Int, bytesPerRow: Int
+        let width: Int, height: Int, sampleCount: Int, bytesPerRow: Int, deviceRegistryID: UInt64
         let msaaColor: (any MTLTexture)?, resolveColor: any MTLTexture, depth: any MTLTexture, readback: any MTLBuffer
     }
 
+    private struct ReadbackImage: Sendable {
+        let bgra: Data
+        let width: Int
+        let height: Int
+        let bytesPerRow: Int
+    }
+
+    private struct Waiter {
+        let id: UInt64
+        let vertexBytes: Int
+        let continuation: CheckedContinuation<Void, any Error>
+    }
+
     private let pipelineProvider: @Sendable () throws -> STLMetalPipeline
+    private let maxQueuedRenders: Int
+    private let maxQueuedBytes: Int
+    private let beforeRender: (@Sendable () async throws -> Void)?
+    private var commandQueue: (any MTLCommandQueue)?
+    private var commandQueueDeviceID: UInt64?
     private var targets: Targets?
     private var busy = false
-    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var nextWaiterID: UInt64 = 0
+    private var waiters: [Waiter] = []
 
-    init(pipelineProvider: @escaping @Sendable () throws -> STLMetalPipeline = { try STLMetalPipeline.shared() }) {
+    var hasRetainedTargets: Bool { targets != nil }
+    var queuedRenderCount: Int { waiters.count }
+
+    init(
+        pipelineProvider: @escaping @Sendable () throws -> STLMetalPipeline = { try STLMetalPipeline.shared() },
+        maxQueuedRenders: Int = defaultMaxQueuedRenders,
+        maxQueuedBytes: Int = defaultMaxQueuedBytes,
+        beforeRender: (@Sendable () async throws -> Void)? = nil
+    ) {
         self.pipelineProvider = pipelineProvider
+        self.maxQueuedRenders = max(0, maxQueuedRenders)
+        self.maxQueuedBytes = max(0, maxQueuedBytes)
+        self.beforeRender = beforeRender
+    }
+
+    func usesDistinctCommandQueue(from pipeline: STLMetalPipeline) -> Bool {
+        guard let queue = commandQueue else { return false }
+        return ObjectIdentifier(queue as AnyObject) != ObjectIdentifier(pipeline.commandQueue as AnyObject)
     }
 
     func renderPNG(mesh: STLMesh, width: Int, height: Int, appearance: STLMetalAppearance, camera: STLMetalCamera) async throws -> Data {
-        guard width > 0, height > 0, width <= 2048, height <= 2048 else { throw STLMetalError.invalidSize(width: width, height: height) }
+        guard width > 0, height > 0, width <= Self.maxPixelSize, height <= Self.maxPixelSize else {
+            throw STLMetalError.invalidSize(width: width, height: height)
+        }
         try Task.checkCancellation()
+        let frame = try await renderRawBGRA(
+            mesh: mesh,
+            width: width,
+            height: height,
+            appearance: appearance,
+            camera: camera
+        )
+        try Task.checkCancellation()
+        return try await Self.encodePNG(frame)
+    }
+
+    private func renderRawBGRA(
+        mesh: STLMesh,
+        width: Int,
+        height: Int,
+        appearance: STLMetalAppearance,
+        camera: STLMetalCamera
+    ) async throws -> ReadbackImage {
         // The actor can re-enter while awaiting the GPU. Acquire the shared
         // targets before uploading, so queued thumbnails hold no GPU buffers.
-        if busy {
-            await withCheckedContinuation { waiters.append($0) }
-        } else {
-            busy = true
-        }
-        defer {
-            if waiters.isEmpty { busy = false }
-            else { waiters.removeFirst().resume() }
-        }
+        try await acquireRenderSlot(vertexBytes: mesh.vertexBufferByteCount)
+        defer { releaseRenderSlot() }
 
         try Task.checkCancellation()
+        if let beforeRender {
+            try await beforeRender()
+            try Task.checkCancellation()
+        }
+
         let pipeline = try pipelineProvider()
+        let queue = try ensureCommandQueue(for: pipeline.device)
         let uploaded = try pipeline.makeVertexBuffer(for: mesh)
         let rt = try ensureTargets(width: width, height: height, pipeline: pipeline)
-        guard let cmd = pipeline.commandQueue.makeCommandBuffer() else { throw STLMetalError.failed("Could not create Metal command buffer.") }
+        guard let cmd = queue.makeCommandBuffer() else {
+            throw STLMetalError.failed("Could not create Metal command buffer.")
+        }
 
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].loadAction = .clear
@@ -347,11 +418,23 @@ actor STLMetalOffscreenRenderer {
         pass.depthAttachment.storeAction = .dontCare
         pass.depthAttachment.clearDepth = 1.0
 
-        guard let enc = cmd.makeRenderCommandEncoder(descriptor: pass) else { throw STLMetalError.failed("Could not create Metal render encoder.") }
-        pipeline.encodeDraw(encoder: enc, vertexBuffer: uploaded.buffer, vertexCount: uploaded.vertexCount, bounds: mesh.bounds, viewportSize: CGSize(width: width, height: height), camera: camera, appearance: appearance)
+        guard let enc = cmd.makeRenderCommandEncoder(descriptor: pass) else {
+            throw STLMetalError.failed("Could not create Metal render encoder.")
+        }
+        pipeline.encodeDraw(
+            encoder: enc,
+            vertexBuffer: uploaded.buffer,
+            vertexCount: uploaded.vertexCount,
+            bounds: mesh.bounds,
+            viewportSize: CGSize(width: width, height: height),
+            camera: camera,
+            appearance: appearance
+        )
         enc.endEncoding()
 
-        guard let blit = cmd.makeBlitCommandEncoder() else { throw STLMetalError.failed("Could not create Metal blit encoder.") }
+        guard let blit = cmd.makeBlitCommandEncoder() else {
+            throw STLMetalError.failed("Could not create Metal blit encoder.")
+        }
         blit.copy(
             from: rt.resolveColor, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(),
             sourceSize: MTLSize(width: width, height: height, depth: 1),
@@ -369,33 +452,118 @@ actor STLMetalOffscreenRenderer {
             cmd.commit()
         }
         try Task.checkCancellation()
-        return try Self.encodePNG(bgra: Data(bytes: rt.readback.contents(), count: rt.bytesPerRow * height), width: width, height: height, bytesPerRow: rt.bytesPerRow)
+        return ReadbackImage(
+            bgra: Data(bytes: rt.readback.contents(), count: rt.bytesPerRow * height),
+            width: width,
+            height: height,
+            bytesPerRow: rt.bytesPerRow
+        )
+    }
+
+    private func acquireRenderSlot(vertexBytes: Int) async throws {
+        try Task.checkCancellation()
+        if !busy {
+            busy = true
+            return
+        }
+        guard waiters.count < maxQueuedRenders,
+              vertexBytes <= maxQueuedBytes - waiters.reduce(0, { $0 + $1.vertexBytes }) else {
+            throw STLMetalError.queueFull
+        }
+        nextWaiterID &+= 1
+        let id = nextWaiterID
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                } else {
+                    waiters.append(Waiter(id: id, vertexBytes: vertexBytes, continuation: continuation))
+                }
+            }
+        } onCancel: {
+            Task { await self.cancelWaiter(id: id) }
+        }
+    }
+
+    private func cancelWaiter(id: UInt64) {
+        guard let index = waiters.firstIndex(where: { $0.id == id }) else { return }
+        let waiter = waiters.remove(at: index)
+        waiter.continuation.resume(throwing: CancellationError())
+    }
+
+    private func releaseRenderSlot() {
+        if waiters.isEmpty {
+            busy = false
+            targets = nil
+        } else {
+            waiters.removeFirst().continuation.resume()
+        }
+    }
+
+    private func ensureCommandQueue(for device: any MTLDevice) throws -> any MTLCommandQueue {
+        if let queue = commandQueue, commandQueueDeviceID == device.registryID {
+            return queue
+        }
+        guard let queue = device.makeCommandQueue() else {
+            throw STLMetalError.failed("Could not create offscreen Metal command queue.")
+        }
+        commandQueue = queue
+        commandQueueDeviceID = device.registryID
+        return queue
     }
 
     private func ensureTargets(width: Int, height: Int, pipeline: STLMetalPipeline) throws -> Targets {
-        if let t = targets, t.width == width, t.height == height, t.sampleCount == pipeline.sampleCount { return t }
-        func makeTex(_ fmt: MTLPixelFormat, samples: Int) -> (any MTLTexture)? {
+        let deviceID = pipeline.device.registryID
+        if let t = targets,
+           t.width == width,
+           t.height == height,
+           t.sampleCount == pipeline.sampleCount,
+           t.deviceRegistryID == deviceID {
+            return t
+        }
+        // Release previous targets before allocating a different size to avoid doubling peak memory.
+        targets = nil
+        let supportsMemoryless = pipeline.device.supportsFamily(.apple1)
+        func makeTex(_ fmt: MTLPixelFormat, samples: Int, memoryless: Bool) -> (any MTLTexture)? {
             let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: fmt, width: width, height: height, mipmapped: false)
             d.textureType = samples > 1 ? .type2DMultisample : .type2D
             d.sampleCount = samples
             d.usage = [.renderTarget]
-            d.storageMode = .private
+            d.storageMode = memoryless ? .memoryless : .private
             return pipeline.device.makeTexture(descriptor: d)
         }
         let bpr = ((width * 4 + 255) / 256) * 256
-        let msaa = pipeline.sampleCount > 1 ? makeTex(STLMetalPipeline.colorPixelFormat, samples: pipeline.sampleCount) : nil
+        let msaa = pipeline.sampleCount > 1
+            ? makeTex(STLMetalPipeline.colorPixelFormat, samples: pipeline.sampleCount, memoryless: supportsMemoryless)
+            : nil
         guard pipeline.sampleCount == 1 || msaa != nil,
-              let resolve = makeTex(STLMetalPipeline.colorPixelFormat, samples: 1),
-              let depth = makeTex(STLMetalPipeline.depthPixelFormat, samples: pipeline.sampleCount),
+              let resolve = makeTex(STLMetalPipeline.colorPixelFormat, samples: 1, memoryless: false),
+              let depth = makeTex(STLMetalPipeline.depthPixelFormat, samples: pipeline.sampleCount, memoryless: supportsMemoryless),
               let readback = pipeline.device.makeBuffer(length: bpr * height, options: .storageModeShared) else {
             throw STLMetalError.failed("Could not allocate offscreen Metal render targets.")
         }
-        let next = Targets(width: width, height: height, sampleCount: pipeline.sampleCount, bytesPerRow: bpr, msaaColor: msaa, resolveColor: resolve, depth: depth, readback: readback)
+        let next = Targets(
+            width: width,
+            height: height,
+            sampleCount: pipeline.sampleCount,
+            bytesPerRow: bpr,
+            deviceRegistryID: deviceID,
+            msaaColor: msaa,
+            resolveColor: resolve,
+            depth: depth,
+            readback: readback
+        )
         targets = next
         return next
     }
 
-    private static func encodePNG(bgra: Data, width: Int, height: Int, bytesPerRow: Int) throws -> Data {
+    @concurrent
+    private static func encodePNG(_ frame: ReadbackImage) async throws -> Data {
+        try Task.checkCancellation()
+        return try encodePNGSync(bgra: frame.bgra, width: frame.width, height: frame.height, bytesPerRow: frame.bytesPerRow)
+    }
+
+    private static func encodePNGSync(bgra: Data, width: Int, height: Int, bytesPerRow: Int) throws -> Data {
         let info = CGBitmapInfo(rawValue: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue)
         guard let cs = CGColorSpace(name: CGColorSpace.sRGB),
               let provider = CGDataProvider(data: bgra as CFData),
@@ -415,8 +583,10 @@ actor STLMetalOffscreenRenderer {
 /// Background offscreen STL thumbnail generator returning PNG `Data`.
 enum STLMetalThumbnail {
     static let defaultPixelSize = 512
+    static let maxPixelSize = STLMetalOffscreenRenderer.maxPixelSize
     private static let sharedRenderer = STLMetalOffscreenRenderer()
 
+    /// Renders an STL mesh to PNG data. Callers must pass rounded pixel dimensions within `1...maxPixelSize`.
     static func render(
         mesh: STLMesh,
         pixelSize: CGSize = CGSize(width: defaultPixelSize, height: defaultPixelSize),
@@ -425,7 +595,10 @@ enum STLMetalThumbnail {
     ) async throws -> Data {
         guard let width = Int(exactly: pixelSize.width.rounded()),
               let height = Int(exactly: pixelSize.height.rounded()) else {
-            throw STLMetalError.invalidSize(width: 0, height: 0)
+            throw STLMetalError.invalidSize(
+                width: diagnosticDimension(pixelSize.width),
+                height: diagnosticDimension(pixelSize.height)
+            )
         }
         return try await sharedRenderer.renderPNG(
             mesh: mesh,
@@ -434,5 +607,12 @@ enum STLMetalThumbnail {
             appearance: appearance,
             camera: camera
         )
+    }
+
+    private static func diagnosticDimension(_ value: CGFloat) -> Int {
+        if value.isNaN { return 0 }
+        let rounded = value.rounded()
+        if let exact = Int(exactly: rounded) { return exact }
+        return value > 0 ? Int.max : Int.min
     }
 }
