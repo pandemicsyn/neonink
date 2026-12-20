@@ -147,6 +147,12 @@ public struct DocumentChangesView: View {
             }
         }
         .background(colors.readerBackground.swiftUIColor)
+        .environment(\.colorScheme, isDarkSurface ? .dark : .light)
+        .onKeyPress(.escape) {
+            guard let onClose else { return .ignored }
+            onClose()
+            return .handled
+        }
         .task(id: diffTaskKey) {
             await recomputeIfNeeded()
         }
@@ -155,58 +161,61 @@ public struct DocumentChangesView: View {
     // MARK: - Header Bar
 
     private var headerBar: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 7) {
-                    Image(systemName: "doc.text.magnifyingglass")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(colors.accent.swiftUIColor)
-                        .accessibilityHidden(true)
+        let titleBlock = VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 7) {
+                Image(systemName: "doc.text.magnifyingglass")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(colors.accent.swiftUIColor)
+                    .accessibilityHidden(true)
 
-                    Text(title)
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(colors.text.swiftUIColor)
-                        .lineLimit(1)
+                Text(title)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(colors.text.swiftUIColor)
+                    .lineLimit(1)
+                    .accessibilityAddTraits(.isHeader)
 
-                    Text(format.badgeLabel)
-                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                        .foregroundStyle(colors.accent.swiftUIColor)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 2)
-                        .background(
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .fill(colors.accent.swiftUIColor.opacity(0.14))
-                        )
-                }
-
-                HStack(spacing: 6) {
-                    if let relativePath, !relativePath.isEmpty {
-                        Text(relativePath)
-                            .font(.system(size: 11))
-                            .foregroundStyle(colors.mutedText.swiftUIColor)
-                            .lineLimit(1)
-                            .truncationMode(.head)
-
-                        Text("·")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(colors.mutedText.swiftUIColor)
-                    }
-
-                    Text("\(priorLabel) → \(currentLabel)")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(colors.mutedText.swiftUIColor)
-                        .lineLimit(1)
-                }
+                Text(format.badgeLabel)
+                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                    .foregroundStyle(colors.accent.swiftUIColor)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(colors.accent.swiftUIColor.opacity(0.14))
+                    )
+                    .accessibilityHidden(true)
             }
 
-            Spacer(minLength: 8)
+            HStack(spacing: 6) {
+                if let relativePath, !relativePath.isEmpty {
+                    Text(relativePath)
+                        .font(.system(size: 11))
+                        .foregroundStyle(colors.mutedText.swiftUIColor)
+                        .lineLimit(1)
+                        .truncationMode(.head)
 
+                    Text("·")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(colors.mutedText.swiftUIColor)
+                        .accessibilityHidden(true)
+                }
+
+                Text("\(priorLabel) → \(currentLabel)")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(colors.mutedText.swiftUIColor)
+                    .lineLimit(1)
+            }
+        }
+
+        let controls = HStack(spacing: 10) {
             if let result = diffResult {
                 summaryBadges(summary: result.summary)
             }
-
             stylePicker
+        }
+        .fixedSize()
 
+        let closeButton = Group {
             if let onClose {
                 Button(action: onClose) {
                     Image(systemName: "xmark")
@@ -223,8 +232,27 @@ public struct DocumentChangesView: View {
                         )
                 }
                 .buttonStyle(.plain)
-                .help("Close Changes View")
+                .keyboardShortcut(.cancelAction)
+                .help("Close Changes View (Esc)")
                 .accessibilityLabel("Close Changes View")
+            }
+        }
+
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                titleBlock
+                Spacer(minLength: 8)
+                controls
+                closeButton
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    titleBlock
+                    Spacer(minLength: 8)
+                    closeButton
+                }
+                controls
             }
         }
         .padding(.horizontal, 14)
@@ -280,36 +308,16 @@ public struct DocumentChangesView: View {
     }
 
     private var stylePicker: some View {
-        HStack(spacing: 2) {
+        Picker("Diff layout", selection: $displayStyle) {
             ForEach(DocumentChangesDisplayStyle.allCases) { style in
-                let isSelected = (displayStyle == style)
-                Button {
-                    displayStyle = style
-                } label: {
-                    Text(style.title)
-                        .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
-                        .foregroundStyle(isSelected ? colors.accent.swiftUIColor : colors.mutedText.swiftUIColor)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .fill(isSelected ? colors.selection.swiftUIColor : Color.clear)
-                        )
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("\(style.title) diff layout")
-                .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+                Text(style.title).tag(style)
             }
         }
-        .padding(2)
-        .background(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(colors.readerBackground.swiftUIColor)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .stroke(colors.border.swiftUIColor, lineWidth: 1)
-        )
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .controlSize(.small)
+        .fixedSize()
+        .accessibilityLabel("Diff layout")
     }
 
     private func infoBanner(message: String, isWarning: Bool) -> some View {
@@ -406,6 +414,7 @@ public struct DocumentChangesView: View {
                             Image(systemName: "number")
                                 .font(.system(size: 9, weight: .semibold))
                                 .foregroundStyle(colors.accent.swiftUIColor)
+                                .accessibilityHidden(true)
                             Text(section)
                                 .font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(colors.text.swiftUIColor)
@@ -424,6 +433,7 @@ public struct DocumentChangesView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(targetHunk == nil)
+                    .accessibilityLabel("Jump to changed section \(section)")
                 }
             }
             .padding(.horizontal, 14)
@@ -576,6 +586,8 @@ public struct DocumentChangesView: View {
             .padding(.vertical, 3)
         }
         .background(rowBg)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(Self.accessibilityDescription(for: line, lineNumber: line.currentLineNumber ?? line.priorLineNumber))
     }
 
     // MARK: - Split (Side-by-Side) Body
@@ -665,7 +677,27 @@ public struct DocumentChangesView: View {
                     .padding(.vertical, 3)
             }
             .background(backgroundColor(for: line.kind))
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(Self.accessibilityDescription(for: line, lineNumber: lineNum))
         )
+    }
+
+    static func accessibilityDescription(for line: DiffLine, lineNumber: Int?) -> String {
+        let kindLabel: String
+        switch line.kind {
+        case .added:
+            kindLabel = "Added"
+        case .removed:
+            kindLabel = "Removed"
+        case .context:
+            kindLabel = "Unchanged"
+        }
+        let linePrefix = lineNumber.map { "\(kindLabel), line \($0)" } ?? kindLabel
+        let trimmed = line.displayText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            return "\(linePrefix), blank line"
+        }
+        return "\(linePrefix): \(line.displayText)"
     }
 
     private func buildSplitRows(from lines: [DiffLine]) -> [SplitRow] {

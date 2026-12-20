@@ -41,6 +41,8 @@ final class NeonInkLayoutManager: NSLayoutManager {
 final class NeonInkTextView: NSTextView {
     var onLinkTap: ((String) -> Void)?
     var onFirstResponderChange: ((Bool) -> Void)?
+    var accessibleOverlayViews: [NSView] = []
+    var accessibleOverlayActions: (() -> [NSAccessibilityCustomAction])?
 
     override func clicked(onLink link: Any, at charIndex: Int) {
         if let url = link as? URL {
@@ -66,6 +68,62 @@ final class NeonInkTextView: NSTextView {
             onFirstResponderChange?(false)
         }
         return resigned
+    }
+
+    private func visibleAccessibleOverlays() -> [NSView] {
+        accessibleOverlayViews.filter { $0.superview === self && !$0.isHidden }
+    }
+
+    private static func isUnlabeledUnknownPlaceholder(_ element: Any) -> Bool {
+        guard let accessible = element as? any NSAccessibilityProtocol else { return false }
+        guard accessible.accessibilityRole() == .unknown else { return false }
+        let hasLabel = !(accessible.accessibilityLabel()?.isEmpty ?? true)
+        let hasTitle = !(accessible.accessibilityTitle()?.isEmpty ?? true)
+        let hasChildren = !(accessible.accessibilityChildren()?.isEmpty ?? true)
+        return !hasLabel && !hasTitle && !hasChildren
+    }
+
+    override func accessibilityChildren() -> [Any]? {
+        let base = super.accessibilityChildren() ?? []
+        let overlays = visibleAccessibleOverlays()
+        guard !overlays.isEmpty else { return base }
+        let filteredBase = base.filter { !Self.isUnlabeledUnknownPlaceholder($0) }
+        let existing = Set(filteredBase.compactMap { $0 as AnyObject? }.map(ObjectIdentifier.init))
+        let extra = overlays.filter { !existing.contains(ObjectIdentifier($0)) }
+        return filteredBase + extra
+    }
+
+    override func accessibilityChildrenInNavigationOrder() -> [any NSAccessibilityElementProtocol]? {
+        let base = super.accessibilityChildrenInNavigationOrder() ?? []
+        let overlays = visibleAccessibleOverlays()
+        guard !overlays.isEmpty else { return base }
+        let filteredBase = base.filter { !Self.isUnlabeledUnknownPlaceholder($0) }
+        let existing = Set(filteredBase.map { ObjectIdentifier($0 as AnyObject) })
+        let extra: [any NSAccessibilityElementProtocol] = overlays.filter {
+            !existing.contains(ObjectIdentifier($0))
+        }
+        return filteredBase + extra
+    }
+
+    private func hitOverlay(atScreenPoint point: NSPoint) -> NSView? {
+        guard let window else { return nil }
+        let windowPoint = window.convertPoint(fromScreen: point)
+        let localPoint = convert(windowPoint, from: nil)
+        return visibleAccessibleOverlays().reversed().first { $0.frame.contains(localPoint) }
+    }
+
+    nonisolated override func accessibilityHitTest(_ point: NSPoint) -> Any? {
+        if let overlay = MainActor.assumeIsolated({ self.hitOverlay(atScreenPoint: point) }) {
+            return overlay.accessibilityHitTest(point) ?? overlay
+        }
+        return super.accessibilityHitTest(point)
+    }
+
+    override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
+        let base = super.accessibilityCustomActions() ?? []
+        let overlayActions = accessibleOverlayActions?() ?? []
+        let combined = base + overlayActions
+        return combined.isEmpty ? nil : combined
     }
 }
 
@@ -234,7 +292,9 @@ struct SelectableReaderView: NSViewRepresentable {
         }
 
         func makeScrollView() -> NSScrollView {
+            let appearance = Self.nsAppearance(for: parent.themeSnapshot)
             let scrollView = NSScrollView()
+            scrollView.appearance = appearance
             scrollView.hasVerticalScroller = true
             scrollView.hasHorizontalScroller = false
             scrollView.autohidesScrollers = true
@@ -252,6 +312,7 @@ struct SelectableReaderView: NSViewRepresentable {
             layoutManager.addTextContainer(textContainer)
 
             let textView = NeonInkTextView(frame: .zero, textContainer: textContainer)
+            textView.appearance = appearance
             textView.isEditable = false
             textView.isSelectable = true
             textView.isRichText = true
@@ -275,7 +336,15 @@ struct SelectableReaderView: NSViewRepresentable {
                 self?.handleFirstResponderChange(isFirstResponder: isFirstResponder)
             }
             textView.setAccessibilityRole(.textArea)
-            textView.setAccessibilityLabel("Document reader")
+            textView.setAccessibilityLabel(
+                Self.accessibilityLabel(
+                    documentName: parent.documentID?.fileName ?? parent.documentURL?.lastPathComponent,
+                    isSourceMode: parent.isSourceMode
+                )
+            )
+            textView.setAccessibilityHelp(
+                "Read document text, select a passage to annotate in Review, or activate links."
+            )
 
             scrollView.documentView = textView
             scrollView.contentView.postsBoundsChangedNotifications = true
@@ -296,6 +365,22 @@ struct SelectableReaderView: NSViewRepresentable {
                   let textView,
                   let layoutManager else {
                 return
+            }
+
+            let appearance = Self.nsAppearance(for: view.themeSnapshot)
+            if scrollView.appearance?.name != appearance?.name {
+                scrollView.appearance = appearance
+            }
+            if textView.appearance?.name != appearance?.name {
+                textView.appearance = appearance
+            }
+
+            let desiredLabel = Self.accessibilityLabel(
+                documentName: view.documentID?.fileName ?? view.documentURL?.lastPathComponent,
+                isSourceMode: view.isSourceMode
+            )
+            if textView.accessibilityLabel() != desiredLabel {
+                textView.setAccessibilityLabel(desiredLabel)
             }
 
             let colors = view.themeSnapshot.colors
@@ -694,19 +779,54 @@ struct SelectableReaderView: NSViewRepresentable {
 
         // MARK: - Layout, Highlights & Scrolling
 
+        static func nsAppearance(for snapshot: ResolvedThemeSnapshot) -> NSAppearance? {
+            let isDark = snapshot.theme.appearance == .dark || snapshot.colors.readerBackground.relativeLuminance < 0.35
+            return NSAppearance(named: isDark ? .darkAqua : .aqua)
+        }
+
+        static func accessibilityLabel(documentName: String?, isSourceMode: Bool) -> String {
+            let prefix = isSourceMode ? "Source view" : "Document reader"
+            guard let documentName = documentName?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !documentName.isEmpty else {
+                return prefix
+            }
+            return "\(prefix): \(documentName)"
+        }
+
+        static func columnMetrics(
+            viewportWidth: CGFloat,
+            desiredColumnWidth: CGFloat
+        ) -> (horizontalPadding: CGFloat, effectiveTextWidth: CGFloat) {
+            let minPadding: CGFloat
+            if viewportWidth >= 420 {
+                minPadding = 28
+            } else if viewportWidth <= 280 {
+                minPadding = 14
+            } else {
+                let progress = (viewportWidth - 280) / 140
+                minPadding = floor(14 + progress * 14)
+            }
+            let horizontalPadding = max(minPadding, floor((viewportWidth - desiredColumnWidth) / 2))
+            let effectiveTextWidth = max(120, viewportWidth - horizontalPadding * 2)
+            return (horizontalPadding, effectiveTextWidth)
+        }
+
         func updateColumnInsets() {
             guard let scrollView, let textView else { return }
             let viewportWidth = scrollView.contentSize.width
             guard viewportWidth > 80 else { return }
 
             let desiredColumnWidth = CGFloat(parent.themeSnapshot.typography.columnWidth)
-            let horizontalPadding = max(28, floor((viewportWidth - desiredColumnWidth) / 2))
-            let newInset = NSSize(width: horizontalPadding, height: 28)
+            let metrics = Self.columnMetrics(
+                viewportWidth: viewportWidth,
+                desiredColumnWidth: desiredColumnWidth
+            )
+            let newInset = NSSize(width: metrics.horizontalPadding, height: 28)
             if abs(textView.textContainerInset.width - newInset.width) > 0.5 {
                 textView.textContainerInset = newInset
             }
 
-            let effectiveTextWidth = max(280, viewportWidth - horizontalPadding * 2)
+            let effectiveTextWidth = metrics.effectiveTextWidth
             if abs(effectiveTextWidth - lastReportedWidth) > 12 {
                 lastReportedWidth = effectiveTextWidth
                 DispatchQueue.main.async { [weak self] in

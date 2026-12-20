@@ -388,16 +388,23 @@ struct NeonInkCommands: Commands {
 
             Divider()
 
+            Button("Documents") {
+                Self.performShowDocumentsCommand(on: store)
+                openMainReaderWindow()
+            }
+            .keyboardShortcut("l", modifiers: [.command, .shift])
+
             Button("Inbox") {
-                store.selectReviewInbox()
+                Self.performShowInboxCommand(on: store)
                 openMainReaderWindow()
             }
             .keyboardShortcut("i", modifiers: [.command, .shift])
 
             Button("Recently Changed") {
-                store.selectRecentlyChanged()
+                Self.performShowRecentlyChangedCommand(on: store)
                 openMainReaderWindow()
             }
+            .keyboardShortcut("r", modifiers: [.command, .shift])
 
             Button("Compare Changes Since Last Read") {
                 openMainReaderWindow()
@@ -408,17 +415,15 @@ struct NeonInkCommands: Commands {
 
             Divider()
 
-            Button(store.showOutline ? "Hide Inspector" : "Show Inspector") {
+            Button(store.showOutline && !store.isDistractionFree ? "Hide Inspector" : "Show Inspector") {
                 openMainReaderWindow()
-                store.showOutline.toggle()
+                Self.performToggleInspectorCommand(on: store)
             }
             .keyboardShortcut("o", modifiers: [.command, .option])
 
             Button("Show Backlinks") {
                 openMainReaderWindow()
-                store.showOutline = true
-                store.selectedInspectorTab = .backlinks
-                store.refreshBacklinksForCurrentDocument()
+                Self.performShowBacklinksCommand(on: store)
             }
             .keyboardShortcut("b", modifiers: [.command, .option])
             .disabled(store.currentDocumentID == nil)
@@ -471,6 +476,42 @@ struct NeonInkCommands: Commands {
             }
             .keyboardShortcut("f", modifiers: [.command, .shift])
         }
+    }
+
+    @MainActor
+    static func performShowDocumentsCommand(on store: AppStore) {
+        store.isDistractionFree = false
+        store.middlePane = .documents
+    }
+
+    @MainActor
+    static func performShowInboxCommand(on store: AppStore) {
+        store.isDistractionFree = false
+        store.selectReviewInbox()
+    }
+
+    @MainActor
+    static func performShowRecentlyChangedCommand(on store: AppStore) {
+        store.isDistractionFree = false
+        store.selectRecentlyChanged()
+    }
+
+    @MainActor
+    static func performToggleInspectorCommand(on store: AppStore) {
+        if store.isDistractionFree {
+            store.isDistractionFree = false
+            store.showOutline = true
+        } else {
+            store.showOutline.toggle()
+        }
+    }
+
+    @MainActor
+    static func performShowBacklinksCommand(on store: AppStore) {
+        store.isDistractionFree = false
+        store.showOutline = true
+        store.selectedInspectorTab = .backlinks
+        store.refreshBacklinksForCurrentDocument()
     }
 
     @MainActor
@@ -658,6 +699,7 @@ struct MainContentView: View {
         }
         .sheet(isPresented: $store.isQuickOpenPresented) {
             QuickOpenSheet(store: store)
+                .preferredColorScheme(store.preferredSwiftUIColorScheme)
         }
         .sheet(item: $store.activeSTLPreview) { request in
             STLPreviewSheetView(
@@ -670,6 +712,7 @@ struct MainContentView: View {
                 themeSnapshot: store.activeThemeSnapshot,
                 onClose: { store.activeSTLPreview = nil }
             )
+            .preferredColorScheme(store.preferredSwiftUIColorScheme)
             .onChange(of: store.currentDocumentID) { _, currentID in
                 if let source = request.sourceDocumentID, source != currentID {
                     store.activeSTLPreview = nil
@@ -691,6 +734,7 @@ struct MainContentView: View {
                     store.exclusionsEditorLibrary = nil
                 }
             )
+            .preferredColorScheme(store.preferredSwiftUIColorScheme)
         }
         .sheet(
             item: $store.sharingEditorLibrary,
@@ -721,6 +765,7 @@ struct MainContentView: View {
                     store.sharingEditorLibrary = nil
                 }
             )
+            .preferredColorScheme(store.preferredSwiftUIColorScheme)
         }
         .sheet(isPresented: $store.isDocumentChangesPresented) {
             if let comparison = store.currentDocumentComparison,
@@ -742,6 +787,7 @@ struct MainContentView: View {
                     }
                 )
                 .frame(minWidth: 760, idealWidth: 920, minHeight: 540, idealHeight: 680)
+                .preferredColorScheme(store.preferredSwiftUIColorScheme)
             }
         }
         .frame(minWidth: 920, minHeight: 600)

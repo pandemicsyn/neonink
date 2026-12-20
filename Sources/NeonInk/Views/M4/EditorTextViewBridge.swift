@@ -747,7 +747,9 @@ public struct EditorTextViewBridge: NSViewRepresentable {
     }
 
     public func makeNSView(context: Context) -> NSScrollView {
+        let appearance = NSAppearance(named: themeSnapshot.isDarkSurface ? .darkAqua : .aqua)
         let scrollView = NSScrollView()
+        scrollView.appearance = appearance
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = false
         scrollView.autohidesScrollers = true
@@ -763,6 +765,7 @@ public struct EditorTextViewBridge: NSViewRepresentable {
             isEditable: isEditable,
             themeSnapshot: themeSnapshot
         )
+        textView.appearance = appearance
 
         textView.onSaveShortcut = { [weak coordinator] in
             coordinator?.syncTextAndSelectionToParentIfNeeded()
@@ -797,6 +800,13 @@ public struct EditorTextViewBridge: NSViewRepresentable {
             return
         }
 
+        let appearance = NSAppearance(named: themeSnapshot.isDarkSurface ? .darkAqua : .aqua)
+        if scrollView.appearance?.name != appearance?.name {
+            scrollView.appearance = appearance
+        }
+        if textView.appearance?.name != appearance?.name {
+            textView.appearance = appearance
+        }
         scrollView.backgroundColor = themeSnapshot.colors.readerBackground.nsColor
 
         if textView.isEditable != isEditable {

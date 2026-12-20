@@ -360,9 +360,9 @@ struct ReviewInlineTextEditor: View {
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .stroke(
                     fieldFocused
-                        ? colors.accent.swiftUIColor.opacity(0.65)
+                        ? colors.accent.swiftUIColor.opacity(0.85)
                         : colors.border.swiftUIColor,
-                    lineWidth: 1
+                    lineWidth: fieldFocused ? 1.5 : 1
                 )
         )
         .onAppear {

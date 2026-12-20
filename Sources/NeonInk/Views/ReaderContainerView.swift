@@ -244,6 +244,7 @@ struct ReaderContainerView: View {
                 }
             )
             .frame(minWidth: 760, idealWidth: 920, minHeight: 540, idealHeight: 680)
+            .preferredColorScheme(store.preferredSwiftUIColorScheme)
         }
         .onChange(of: store.isFindPresented) { _, presented in
             if presented {
@@ -303,6 +304,12 @@ struct ReaderContainerView: View {
         }
     }
 
+    private func warningTint(for colors: ThemePaletteColors) -> Color {
+        colors.windowBackground.relativeLuminance < 0.35
+            ? Color(.sRGB, red: 0.96, green: 0.72, blue: 0.28, opacity: 1)
+            : Color(.sRGB, red: 0.72, green: 0.41, blue: 0.04, opacity: 1)
+    }
+
     // MARK: - Top Toolbar
 
     private func toolbar(
@@ -311,11 +318,14 @@ struct ReaderContainerView: View {
         reviewSummary: ReaderWorkspaceReviewSummary,
         isCompactToolbar: Bool
     ) -> some View {
-        HStack(spacing: 10) {
+        let attentionTint = warningTint(for: colors)
+
+        return HStack(spacing: 10) {
             HStack(spacing: 4) {
                 toolbarIconButton(
                     systemImage: "chevron.left",
                     isActive: false,
+                    isToggle: false,
                     isDisabled: !store.canGoBack,
                     help: "Back (⌘[)",
                     accessibilityLabel: "Back",
@@ -328,6 +338,7 @@ struct ReaderContainerView: View {
                 toolbarIconButton(
                     systemImage: "chevron.right",
                     isActive: false,
+                    isToggle: false,
                     isDisabled: !store.canGoForward,
                     help: "Forward (⌘])",
                     accessibilityLabel: "Forward",
@@ -351,6 +362,7 @@ struct ReaderContainerView: View {
                         title: isCompactToolbar ? nil : "Edit",
                         systemImage: "pencil",
                         isActive: false,
+                        isToggle: false,
                         isDisabled: !capabilities.canStartEditing,
                         showsDot: capabilities.showsRecoverableDraftCue,
                         dotTint: colors.accent.swiftUIColor,
@@ -371,6 +383,7 @@ struct ReaderContainerView: View {
                     toolbarIconButton(
                         systemImage: "doc.text.magnifyingglass",
                         isActive: store.isDocumentChangesPresented,
+                        isToggle: true,
                         isDisabled: !store.canCompareCurrentDocumentChanges,
                         help: "Compare Changes Since Last Read (⇧⌘D)",
                         accessibilityLabel: "Compare Changes Since Last Read",
@@ -383,6 +396,7 @@ struct ReaderContainerView: View {
                     toolbarIconButton(
                         systemImage: "magnifyingglass",
                         isActive: store.isFindPresented,
+                        isToggle: true,
                         isDisabled: !capabilities.canFindInDocument,
                         help: "Find in Document (⌘F)",
                         accessibilityLabel: "Find in Document",
@@ -399,6 +413,7 @@ struct ReaderContainerView: View {
                     toolbarIconButton(
                         systemImage: "chevron.left.forwardslash.chevron.right",
                         isActive: store.showSourceView,
+                        isToggle: true,
                         isDisabled: !capabilities.canToggleSourceView(
                             storeCanToggleSourceView: store.canToggleSourceView
                         ),
@@ -414,6 +429,7 @@ struct ReaderContainerView: View {
                 toolbarIconButton(
                     systemImage: "list.bullet.indent",
                     isActive: store.showOutline && !store.isDistractionFree && store.selectedInspectorTab == .outline,
+                    isToggle: true,
                     isDisabled: store.currentDocumentID == nil || store.isDistractionFree,
                     help: store.showOutline && store.selectedInspectorTab == .outline ? "Hide Outline (⌥⌘O)" : "Show Outline (⌥⌘O)",
                     accessibilityLabel: "Document Outline",
@@ -431,6 +447,7 @@ struct ReaderContainerView: View {
                 toolbarIconButton(
                     systemImage: "link",
                     isActive: store.showOutline && !store.isDistractionFree && store.selectedInspectorTab == .backlinks,
+                    isToggle: true,
                     isDisabled: store.currentDocumentID == nil || store.isDistractionFree,
                     help: store.showOutline && store.selectedInspectorTab == .backlinks ? "Hide Backlinks (⌥⌘B)" : "Show Backlinks (⌥⌘B)",
                     accessibilityLabel: "Document Backlinks, \(store.backlinksCount)",
@@ -450,9 +467,10 @@ struct ReaderContainerView: View {
                     title: isCompactToolbar ? nil : "Review",
                     systemImage: "text.bubble",
                     isActive: capabilities.isReviewInspectorVisible,
+                    isToggle: true,
                     isDisabled: store.currentDocumentID == nil || store.isDistractionFree,
                     showsDot: reviewSummary.hasAttentionNeeded,
-                    dotTint: .orange,
+                    dotTint: attentionTint,
                     badgeCount: (!isCompactToolbar && reviewSummary.itemCount > 0) ? reviewSummary.itemCount : nil,
                     help: ReaderWorkspaceCopy.reviewButtonHelp(
                         isActive: capabilities.isReviewInspectorVisible,
@@ -476,6 +494,7 @@ struct ReaderContainerView: View {
                         ? "arrow.down.right.and.arrow.up.left"
                         : "arrow.up.left.and.arrow.down.right",
                     isActive: store.isDistractionFree,
+                    isToggle: true,
                     isDisabled: false,
                     help: store.isDistractionFree ? "Exit Distraction-Free Mode (⇧⌘F)" : "Distraction-Free Mode (⇧⌘F)",
                     accessibilityLabel: store.isDistractionFree ? "Exit Distraction-Free Mode" : "Distraction-Free Mode",
@@ -488,6 +507,7 @@ struct ReaderContainerView: View {
                 toolbarIconButton(
                     systemImage: "paintpalette",
                     isActive: store.isAppearanceSettingsVisible,
+                    isToggle: true,
                     isDisabled: false,
                     help: "Appearance & Themes (⌘,)",
                     accessibilityLabel: "Appearance and Themes",
@@ -573,6 +593,7 @@ struct ReaderContainerView: View {
         title: String?,
         systemImage: String,
         isActive: Bool,
+        isToggle: Bool,
         isDisabled: Bool,
         showsDot: Bool,
         dotTint: Color,
@@ -645,11 +666,14 @@ struct ReaderContainerView: View {
         .help(help)
         .accessibilityLabel(accessibilityLabel)
         .accessibilityHint(accessibilityHint)
+        .accessibilityValue(isToggle ? (isActive ? "On" : "Off") : "")
+        .accessibilityAddTraits((isToggle && isActive) ? .isSelected : [])
     }
 
     private func toolbarIconButton(
         systemImage: String,
         isActive: Bool,
+        isToggle: Bool,
         isDisabled: Bool,
         help: String,
         accessibilityLabel: String,
@@ -684,6 +708,8 @@ struct ReaderContainerView: View {
         .help(help)
         .accessibilityLabel(accessibilityLabel)
         .accessibilityHint(accessibilityHint)
+        .accessibilityValue(isToggle ? (isActive ? "On" : "Off") : "")
+        .accessibilityAddTraits((isToggle && isActive) ? .isSelected : [])
     }
 
     // MARK: - Banners
@@ -725,7 +751,7 @@ struct ReaderContainerView: View {
 
     private func statusBannerView(banner: StatusBanner, colors: ThemePaletteColors) -> some View {
         let isWarning = (banner.kind == .warning)
-        let tint: Color = isWarning ? .orange : colors.accent.swiftUIColor
+        let tint: Color = isWarning ? warningTint(for: colors) : colors.accent.swiftUIColor
 
         return HStack(spacing: 10) {
             Image(systemName: isWarning ? "exclamationmark.triangle.fill" : "info.circle.fill")
@@ -762,66 +788,80 @@ struct ReaderContainerView: View {
         reason: DocumentFallbackReason,
         colors: ThemePaletteColors
     ) -> some View {
-        HStack(alignment: .center, spacing: 10) {
+        let warnTint = warningTint(for: colors)
+        let messageContent = HStack(alignment: .center, spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.orange)
+                .foregroundStyle(warnTint)
                 .accessibilityHidden(true)
 
             Text(reason.bannerMessage(for: loaded.format))
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(colors.text.swiftUIColor)
                 .fixedSize(horizontal: false, vertical: true)
+        }
 
-            Spacer(minLength: 8)
+        let actions = HStack(spacing: 6) {
+            Button {
+                NSWorkspace.shared.activateFileViewerSelecting([loaded.fileURL])
+            } label: {
+                Label("Reveal in Finder", systemImage: "finder")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(colors.text.swiftUIColor)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(colors.windowBackground.swiftUIColor)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .stroke(colors.border.swiftUIColor, lineWidth: 1)
+                    )
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .accessibilityLabel("Reveal in Finder")
+            .accessibilityHint("Show this file in Finder without modifying it")
 
-            HStack(spacing: 6) {
-                Button {
-                    NSWorkspace.shared.activateFileViewerSelecting([loaded.fileURL])
-                } label: {
-                    Label("Reveal in Finder", systemImage: "finder")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(colors.text.swiftUIColor)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(colors.windowBackground.swiftUIColor)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .stroke(colors.border.swiftUIColor, lineWidth: 1)
-                        )
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Reveal in Finder")
-                .accessibilityHint("Show this file in Finder without modifying it")
+            Button {
+                NSWorkspace.shared.open(loaded.fileURL)
+            } label: {
+                Label("Open in Default App", systemImage: "arrow.up.forward.app")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(colors.text.swiftUIColor)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(colors.windowBackground.swiftUIColor)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .stroke(colors.border.swiftUIColor, lineWidth: 1)
+                    )
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .accessibilityLabel("Open in Default App")
+            .accessibilityHint("Open this file in its default macOS application")
+        }
 
-                Button {
-                    NSWorkspace.shared.open(loaded.fileURL)
-                } label: {
-                    Label("Open in Default App", systemImage: "arrow.up.forward.app")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(colors.text.swiftUIColor)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(colors.windowBackground.swiftUIColor)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .stroke(colors.border.swiftUIColor, lineWidth: 1)
-                        )
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Open in Default App")
-                .accessibilityHint("Open this file in its default macOS application")
+        return ViewThatFits(in: .horizontal) {
+            HStack(alignment: .center, spacing: 10) {
+                messageContent
+                Spacer(minLength: 8)
+                actions
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                messageContent
+                actions
             }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
-        .background(Color.orange.opacity(0.12))
+        .background(warnTint.opacity(0.12))
     }
 
     private func changesSinceLastReadBanner(
@@ -841,7 +881,7 @@ struct ReaderContainerView: View {
             return lead
         }()
 
-        return HStack(alignment: .center, spacing: 10) {
+        let leadContent = HStack(alignment: .center, spacing: 8) {
             Image(systemName: "clock.arrow.2.circlepath")
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(colors.accent.swiftUIColor)
@@ -853,93 +893,112 @@ struct ReaderContainerView: View {
                 .lineLimit(1)
                 .help(message)
                 .accessibilityLabel(message)
+        }
 
-            Spacer(minLength: 8)
+        let dismissButton = Button {
+            store.currentDocumentComparison = nil
+        } label: {
+            Image(systemName: "xmark")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(colors.mutedText.swiftUIColor)
+                .frame(width: 22, height: 22)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Dismiss changes banner")
+        .accessibilityLabel("Dismiss changes banner")
 
-            HStack(spacing: 6) {
-                if comparison.canDisplayDiff {
-                    Button {
-                        store.isDocumentChangesPresented = true
-                    } label: {
-                        Label("Compare Changes", systemImage: "doc.text.magnifyingglass")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(colors.accent.swiftUIColor)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .fill(colors.accent.swiftUIColor.opacity(0.14))
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .stroke(colors.accent.swiftUIColor.opacity(0.4), lineWidth: 1)
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .help("View bounded source diff since your last read (⇧⌘D)")
-                    .accessibilityLabel("Compare Changes Since Last Read")
-                }
-
-                if isUnreadCurrent {
-                    Button {
-                        store.markCurrentDocumentRead()
-                    } label: {
-                        Text("Mark Read")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(colors.text.swiftUIColor)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .fill(colors.windowBackground.swiftUIColor)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .stroke(colors.border.swiftUIColor, lineWidth: 1)
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .help("Mark the reloaded revision as read without marking it reviewed")
-                    .accessibilityLabel("Mark current revision as read")
-                }
-
-                if isPendingReview {
-                    Button {
-                        store.markCurrentDocumentReviewed()
-                    } label: {
-                        Label("Mark Reviewed", systemImage: "checkmark.circle")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(colors.text.swiftUIColor)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .fill(colors.windowBackground.swiftUIColor)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .stroke(colors.border.swiftUIColor, lineWidth: 1)
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .help("Mark this revision reviewed in Inbox (does not approve the document)")
-                    .accessibilityLabel("Mark current revision reviewed in Inbox")
-                }
-
+        let actionButtons = HStack(spacing: 6) {
+            if comparison.canDisplayDiff {
                 Button {
-                    store.currentDocumentComparison = nil
+                    store.isDocumentChangesPresented = true
                 } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(colors.mutedText.swiftUIColor)
-                        .frame(width: 22, height: 22)
-                        .contentShape(Rectangle())
+                    Label("Compare Changes", systemImage: "doc.text.magnifyingglass")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(colors.accent.swiftUIColor)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(colors.accent.swiftUIColor.opacity(0.14))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .stroke(colors.accent.swiftUIColor.opacity(0.4), lineWidth: 1)
+                        )
                 }
                 .buttonStyle(.plain)
-                .help("Dismiss changes banner")
-                .accessibilityLabel("Dismiss changes banner")
+                .help("View bounded source diff since your last read (⇧⌘D)")
+                .accessibilityLabel("Compare Changes Since Last Read")
             }
-            .fixedSize()
+
+            if isUnreadCurrent {
+                Button {
+                    store.markCurrentDocumentRead()
+                } label: {
+                    Text("Mark Read")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(colors.text.swiftUIColor)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(colors.windowBackground.swiftUIColor)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .stroke(colors.border.swiftUIColor, lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+                .help("Mark the reloaded revision as read without marking it reviewed")
+                .accessibilityLabel("Mark current revision as read")
+            }
+
+            if isPendingReview {
+                Button {
+                    store.markCurrentDocumentReviewed()
+                } label: {
+                    Label("Mark Reviewed", systemImage: "checkmark.circle")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(colors.text.swiftUIColor)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(colors.windowBackground.swiftUIColor)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .stroke(colors.border.swiftUIColor, lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+                .help("Mark this revision reviewed in Inbox (does not approve the document)")
+                .accessibilityLabel("Mark current revision reviewed in Inbox")
+            }
+        }
+        .fixedSize()
+
+        return ViewThatFits(in: .horizontal) {
+            HStack(alignment: .center, spacing: 10) {
+                leadContent
+                Spacer(minLength: 8)
+                HStack(spacing: 6) {
+                    actionButtons
+                    dismissButton
+                }
+                .fixedSize()
+            }
+
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(alignment: .center, spacing: 8) {
+                    leadContent
+                    Spacer(minLength: 8)
+                    dismissButton
+                }
+                actionButtons
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
@@ -964,54 +1023,57 @@ struct ReaderContainerView: View {
             return "\(store.currentFindMatchIndex + 1) of \(store.findMatches.count)"
         }()
 
-        return HStack(spacing: 8) {
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(colors.mutedText.swiftUIColor)
-                    .accessibilityHidden(true)
+        let searchField = HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(colors.mutedText.swiftUIColor)
+                .accessibilityHidden(true)
 
-                TextField("Find in document…", text: queryBinding)
-                    .textFieldStyle(.plain)
-                    .autocorrectionDisabled(true)
-                    .font(.system(size: 12))
-                    .foregroundStyle(colors.text.swiftUIColor)
-                    .focused($isFindFieldFocused)
-                    .onSubmit {
-                        store.nextFindMatch()
-                    }
-                    .accessibilityLabel("Find query")
-
-                if !store.findQuery.isEmpty {
-                    Button {
-                        store.updateFindQuery("")
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 12))
-                            .foregroundStyle(colors.mutedText.swiftUIColor)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Clear find text")
+            TextField("Find in document…", text: queryBinding)
+                .textFieldStyle(.plain)
+                .autocorrectionDisabled(true)
+                .font(.system(size: 12))
+                .foregroundStyle(colors.text.swiftUIColor)
+                .focused($isFindFieldFocused)
+                .onSubmit {
+                    store.nextFindMatch()
                 }
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .frame(maxWidth: 320)
-            .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(colors.readerBackground.swiftUIColor)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .stroke(colors.border.swiftUIColor, lineWidth: 1)
-            )
+                .accessibilityLabel("Find query")
 
+            if !store.findQuery.isEmpty {
+                Button {
+                    store.updateFindQuery("")
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(colors.mutedText.swiftUIColor)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear find text")
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .frame(minWidth: 160, maxWidth: 320)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(colors.readerBackground.swiftUIColor)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .stroke(
+                    isFindFieldFocused ? colors.accent.swiftUIColor.opacity(0.65) : colors.border.swiftUIColor,
+                    lineWidth: 1
+                )
+        )
+
+        let controls = HStack(spacing: 8) {
             if !matchCounterText.isEmpty {
                 Text(matchCounterText)
                     .font(.system(size: 11, weight: .medium, design: .rounded))
                     .foregroundStyle(
                         store.findMatches.isEmpty
-                            ? Color.orange
+                            ? warningTint(for: colors)
                             : colors.mutedText.swiftUIColor
                     )
                     .frame(minWidth: 68, alignment: .leading)
@@ -1048,6 +1110,7 @@ struct ReaderContainerView: View {
             .help("Case Sensitive")
             .accessibilityLabel("Case Sensitive")
             .accessibilityValue(store.findCaseSensitive ? "On" : "Off")
+            .accessibilityAddTraits(store.findCaseSensitive ? .isSelected : [])
 
             HStack(spacing: 4) {
                 Button {
@@ -1100,21 +1163,38 @@ struct ReaderContainerView: View {
                 .help("Next Match (⏎)")
                 .accessibilityLabel("Next Match")
             }
+        }
+        .fixedSize()
 
-            Spacer(minLength: 8)
+        let closeButton = Button {
+            store.closeFind()
+        } label: {
+            Image(systemName: "xmark")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(colors.mutedText.swiftUIColor)
+                .frame(width: 24, height: 22)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Close Find (Esc)")
+        .accessibilityLabel("Close Find")
 
-            Button {
-                store.closeFind()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(colors.mutedText.swiftUIColor)
-                    .frame(width: 24, height: 22)
-                    .contentShape(Rectangle())
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                searchField
+                controls
+                Spacer(minLength: 8)
+                closeButton
             }
-            .buttonStyle(.plain)
-            .help("Close Find (Esc)")
-            .accessibilityLabel("Close Find")
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    searchField
+                    Spacer(minLength: 4)
+                    closeButton
+                }
+                controls
+            }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
@@ -1594,7 +1674,7 @@ struct ReaderContainerView: View {
                     .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                     .foregroundStyle(
                         hasAttention
-                            ? Color.orange
+                            ? warningTint(for: colors)
                             : (isSelected ? colors.accent.swiftUIColor : colors.mutedText.swiftUIColor)
                     )
                     .padding(.horizontal, 4)
@@ -1603,7 +1683,7 @@ struct ReaderContainerView: View {
                         Capsule()
                             .fill(
                                 hasAttention
-                                    ? Color.orange.opacity(0.16)
+                                    ? warningTint(for: colors).opacity(0.16)
                                     : (
                                         isSelected
                                             ? colors.accent.swiftUIColor.opacity(0.16)
@@ -1674,6 +1754,7 @@ struct ReaderContainerView: View {
                                 RoundedRectangle(cornerRadius: 1.5, style: .continuous)
                                     .fill(isActive ? colors.accent.swiftUIColor : Color.clear)
                                     .frame(width: 3, height: 14)
+                                    .accessibilityHidden(true)
 
                                 Text(heading.title)
                                     .font(
@@ -1705,6 +1786,7 @@ struct ReaderContainerView: View {
                         .buttonStyle(.plain)
                         .accessibilityLabel("Heading level \(heading.level): \(heading.title)")
                         .accessibilityHint("Jump to section \(heading.title)")
+                        .accessibilityAddTraits(isActive ? .isSelected : [])
                     }
                 }
                 .padding(8)

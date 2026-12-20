@@ -357,6 +357,11 @@ public struct ReviewNoteEditDraft: Equatable, Sendable {
         self.originalBody = originalBody
         self.pendingOperationID = pendingOperationID
     }
+
+    public var hasUnsavedChanges: Bool {
+        body.trimmingCharacters(in: .whitespacesAndNewlines)
+            != originalBody.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 }
 
 /// Draft state for replying inside a specific shared comment thread.
@@ -1222,6 +1227,78 @@ public struct ReviewInspectorDraftStore: Equatable, Sendable {
             }
         }
         return false
+    }
+
+    public enum EscapeDismissal: Equatable, Sendable {
+        case deleteConfirmation
+        case reattach
+        case noteEdit(UUID)
+        case reply(UUID)
+        case composer
+    }
+
+    /// Dismisses the topmost safe confirmation or unmodified inline editor for `documentID`
+    /// without discarding unsent draft text or interrupting in-flight operations.
+    @discardableResult
+    public mutating func dismissOnEscape(
+        for documentID: String,
+        focusedNoteEditID: UUID? = nil,
+        focusedReplyThreadID: UUID? = nil,
+        operations: ReviewInspectorOperationState = .idle
+    ) -> EscapeDismissal? {
+        let current = bucket(for: documentID)
+
+        if let pendingDelete = current.pendingDelete,
+           !operations.isInFlight(pendingDelete.pendingOperationID) {
+            cancelDeleteConfirmation(documentID: documentID, operations: operations)
+            return .deleteConfirmation
+        }
+
+        if let activeReattach = current.activeReattach,
+           !operations.isInFlight(activeReattach.pendingOperationID) {
+            cancelReattach(documentID: documentID, operations: operations)
+            return .reattach
+        }
+
+        if let noteID = focusedNoteEditID,
+           let edit = current.noteEdits[noteID],
+           !edit.hasUnsavedChanges,
+           !operations.isInFlight(edit.pendingOperationID) {
+            cancelNoteEdit(noteID: noteID, documentID: documentID, operations: operations)
+            return .noteEdit(noteID)
+        }
+
+        if let threadID = focusedReplyThreadID,
+           let reply = current.replies[threadID],
+           reply.isExpanded,
+           !reply.hasUnsentText,
+           !operations.isInFlight(reply.pendingOperationID) {
+            cancelReply(for: threadID, documentID: documentID, operations: operations)
+            return .reply(threadID)
+        }
+
+        if current.composer.isExpanded,
+           !current.composer.hasUnsentText,
+           !operations.isInFlight(current.composer.pendingOperationID) {
+            cancelComposer(for: documentID, operations: operations)
+            return .composer
+        }
+
+        if let unmodifiedNote = current.noteEdits
+            .sorted(by: { $0.key.uuidString < $1.key.uuidString })
+            .first(where: { !$0.value.hasUnsavedChanges && !operations.isInFlight($0.value.pendingOperationID) }) {
+            cancelNoteEdit(noteID: unmodifiedNote.key, documentID: documentID, operations: operations)
+            return .noteEdit(unmodifiedNote.key)
+        }
+
+        if let emptyReply = current.replies
+            .sorted(by: { $0.key.uuidString < $1.key.uuidString })
+            .first(where: { $0.value.isExpanded && !$0.value.hasUnsentText && !operations.isInFlight($0.value.pendingOperationID) }) {
+            cancelReply(for: emptyReply.key, documentID: documentID, operations: operations)
+            return .reply(emptyReply.key)
+        }
+
+        return nil
     }
 
     private func canDeleteItem(_ target: ReviewAnnotationTarget, in document: ReviewDocumentContext) -> Bool {

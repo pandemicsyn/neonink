@@ -439,6 +439,7 @@ public struct ReviewInspectorView: View {
                     )
                     .fixedSize(horizontal: false, vertical: true)
             }
+            .accessibilityElement(children: .combine)
 
             // Quoted Passage Preview
             if !quoteText.isEmpty {
@@ -916,6 +917,7 @@ public struct ReviewInspectorView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Resolved threads, \(threads.count)")
             .accessibilityValue(showResolvedThreads ? "Expanded" : "Collapsed")
+            .accessibilityHint("Shows or hides resolved shared comment threads")
 
             if showResolvedThreads {
                 hairlineDivider
@@ -1046,29 +1048,29 @@ public struct ReviewInspectorView: View {
         guard let documentID = state.document?.documentID else {
             return .ignored
         }
-        let bucket = draftStore.bucket(for: documentID)
+        let focusedNoteEditID: UUID? = if case .privateNoteEdit(let id) = activeEditor { id } else { nil }
+        let focusedReplyThreadID: UUID? = if case .threadReply(let id) = activeEditor { id } else { nil }
 
-        if let pendingDelete = bucket.pendingDelete,
-           !state.operations.isInFlight(pendingDelete.pendingOperationID) {
-            draftStore.cancelDeleteConfirmation(documentID: documentID, operations: state.operations)
-            return .handled
+        guard let dismissed = draftStore.dismissOnEscape(
+            for: documentID,
+            focusedNoteEditID: focusedNoteEditID,
+            focusedReplyThreadID: focusedReplyThreadID,
+            operations: state.operations
+        ) else {
+            return .ignored
         }
 
-        if let activeReattach = bucket.activeReattach,
-           !state.operations.isInFlight(activeReattach.pendingOperationID) {
-            draftStore.cancelReattach(documentID: documentID, operations: state.operations)
-            return .handled
-        }
-
-        if bucket.composer.isExpanded,
-           !bucket.composer.hasUnsentText,
-           !state.operations.isInFlight(bucket.composer.pendingOperationID) {
-            draftStore.cancelComposer(for: documentID, operations: state.operations)
+        switch dismissed {
+        case .composer where activeEditor == .composer:
             activeEditor = nil
-            return .handled
+        case .noteEdit(let noteID) where activeEditor == .privateNoteEdit(noteID):
+            activeEditor = nil
+        case .reply(let threadID) where activeEditor == .threadReply(threadID):
+            activeEditor = nil
+        default:
+            break
         }
-
-        return .ignored
+        return .handled
     }
 }
 

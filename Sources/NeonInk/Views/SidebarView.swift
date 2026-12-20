@@ -451,6 +451,7 @@ struct SidebarView: View {
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel(isExpanded ? "Collapse \(library.displayName)" : "Expand \(library.displayName)")
+                            .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
                         } else {
                             Color.clear
                                 .frame(width: 14, height: 16)
@@ -779,6 +780,7 @@ private struct FolderTreeNodeView: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(isExpanded ? "Collapse folder \(node.name)" : "Expand folder \(node.name)")
+                        .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
                     } else {
                         Color.clear
                             .frame(width: 14, height: 16)
@@ -852,6 +854,7 @@ private struct SidebarSelectableRow<Content: View>: View {
         .onHover { hovering in
             isHovered = hovering
         }
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private var backgroundColor: Color {

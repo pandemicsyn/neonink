@@ -200,12 +200,18 @@ final class MermaidReaderController {
         guard syncKey != nil || !slots.isEmpty || !activeTasks.isEmpty else { return }
         invalidateWork()
         closeZoomWindow()
+        let hadOverlays = textView?.accessibleOverlayViews.isEmpty == false
         for i in slots.indices {
             slots[i].overlayView?.removeFromSuperview()
             slots[i].overlayView = nil
         }
         slots.removeAll()
         syncKey = nil
+        textView?.accessibleOverlayViews = []
+        textView?.accessibleOverlayActions = nil
+        if hadOverlays, let textView {
+            NSAccessibility.post(element: textView, notification: .layoutChanged)
+        }
     }
 
     func detach() {
@@ -527,8 +533,7 @@ final class MermaidReaderController {
                     theme: theme
                 ))
                 created.appearance = appearance
-                created.setAccessibilityRole(.group)
-                created.setAccessibilityLabel("Mermaid diagram")
+                created.setAccessibilityLabel("Mermaid diagram \(slots[i].descriptor.index + 1)")
                 textView.addSubview(created)
                 slots[i].overlayView = created
                 overlay = created
@@ -548,6 +553,68 @@ final class MermaidReaderController {
                 overlay.frame = target
             }
         }
+
+        syncAccessibleOverlays(on: textView)
+    }
+
+    private func syncAccessibleOverlays(on textView: NeonInkTextView) {
+        let mounted: [NSView] = slots.compactMap { slot in
+            guard let overlay = slot.overlayView, !overlay.isHidden else { return nil }
+            return overlay
+        }
+        let previousIDs = textView.accessibleOverlayViews.map(ObjectIdentifier.init)
+        let currentIDs = mounted.map(ObjectIdentifier.init)
+        if previousIDs != currentIDs {
+            textView.accessibleOverlayViews = mounted
+            NSAccessibility.post(element: textView, notification: .layoutChanged)
+        }
+        if mounted.isEmpty {
+            textView.accessibleOverlayActions = nil
+        } else {
+            textView.accessibleOverlayActions = { [weak self] in
+                self?.makeOverlayAccessibilityCustomActions() ?? []
+            }
+        }
+    }
+
+    private func makeOverlayAccessibilityCustomActions() -> [NSAccessibilityCustomAction] {
+        var actions: [NSAccessibilityCustomAction] = []
+        for slot in slots where slot.overlayView != nil && slot.overlayView?.isHidden == false {
+            let diagramID = slot.descriptor.id
+            let labelPrefix = "Mermaid diagram \(slot.descriptor.index + 1)"
+            if slot.state.renderedImage != nil {
+                let toggleName = slot.showsSourceOverride
+                    ? "Show rendered \(labelPrefix)"
+                    : "Show \(labelPrefix) source"
+                actions.append(
+                    NSAccessibilityCustomAction(name: toggleName) { [weak self] in
+                        self?.toggleSourceVisibility(for: diagramID)
+                        return true
+                    }
+                )
+                actions.append(
+                    NSAccessibilityCustomAction(name: "Zoom \(labelPrefix)") { [weak self] in
+                        self?.openZoomViewer(for: diagramID)
+                        return true
+                    }
+                )
+            }
+            if case .failed(let reason) = slot.state, reason != .emptySource {
+                actions.append(
+                    NSAccessibilityCustomAction(name: "Retry \(labelPrefix)") { [weak self] in
+                        self?.retryDiagram(for: diagramID)
+                        return true
+                    }
+                )
+            }
+            actions.append(
+                NSAccessibilityCustomAction(name: "Copy \(labelPrefix) source") { [weak self] in
+                    self?.copySource(for: diagramID)
+                    return true
+                }
+            )
+        }
+        return actions
     }
 
     // MARK: - Helpers
