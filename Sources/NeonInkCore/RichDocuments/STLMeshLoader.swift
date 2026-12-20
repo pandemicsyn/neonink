@@ -175,6 +175,14 @@ public enum STLMeshLoader {
     }
 
     /// Loads and decodes a standalone user-selected `.stl` file off the main actor.
+    ///
+    /// Enforces no-symlink traversal (`O_NOFOLLOW_ANY`) and intentionally requires the opened
+    /// descriptor's kernel `F_GETPATH` to match the lexically canonicalized input path (allowing
+    /// only verified `/var`, `/tmp`, `/etc` -> `/private/...` system aliases, and case-insensitive
+    /// matching on case-insensitive volumes). Alternate spellings such as `/System/Volumes/Data/...`
+    /// firmlink paths or hard links whose `F_GETPATH` resolves to another name are rejected with
+    /// `STLMeshError.pathTraversal`, and `LoadedSTLMesh.fileURL` returns the kernel-verified
+    /// on-disk `F_GETPATH` spelling (normalizing case on case-insensitive volumes).
     @concurrent
     public static func load(standaloneURL: URL, limits: STLMeshLimits = .default) async throws -> LoadedSTLMesh {
         try Task.checkCancellation()
@@ -300,6 +308,10 @@ public enum STLMeshLoader {
         )
     }
 
+    /// Intentionally strict standalone descriptor verification: requires `F_GETPATH` to match the
+    /// canonicalized request path so symlink, firmlink, or hard-link indirection cannot pass
+    /// validation, and returns the kernel-verified on-disk path spelling for `LoadedSTLMesh.fileURL`
+    /// and subsequent `STLAssetWatcher` revalidation.
     private static func verifyStandaloneDescriptor(fd: Int32, canonicalPath: String, label: String) throws -> String {
         _ = try statRegularFile(fd: fd, label: label)
         guard let realPath = MCPFileAccess.realPathForFD(fd) else {

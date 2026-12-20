@@ -159,6 +159,18 @@ final class STLAssetWatcherTests: XCTestCase {
         let armUnchanged = await watcher.arm(target: .standalone(canonicalURL: loaded1.fileURL), loaded: loaded1, onChange: {})
         XCTAssertEqual(armUnchanged, .watching)
 
+        // On case-insensitive volumes, standalone load normalizes fileURL to on-disk F_GETPATH casing.
+        let dirFD = Darwin.open(tempRoot.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        let isCaseSensitive = dirFD >= 0 && Darwin.fpathconf(dirFD, _PC_CASE_SENSITIVE) == 1
+        if dirFD >= 0 { _ = Darwin.close(dirFD) }
+        if !isCaseSensitive {
+            let upperURL = tempRoot.appendingPathComponent("PART.STL")
+            let loadedUpper = try await STLMeshLoader.load(standaloneURL: upperURL)
+            XCTAssertEqual(loadedUpper.fileURL.lastPathComponent, "part.stl")
+            let armUpper = await watcher.arm(target: .standalone(canonicalURL: loadedUpper.fileURL), loaded: loadedUpper, onChange: {})
+            XCTAssertEqual(armUpper, .watching)
+        }
+
         // Metadata-only mtime touch does not trigger a reload.
         try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(60)], ofItemAtPath: stlURL.path)
         let armAfterTouch = await watcher.arm(target: .standalone(canonicalURL: loaded1.fileURL), loaded: loaded1, onChange: {})
@@ -214,7 +226,38 @@ final class STLAssetWatcherTests: XCTestCase {
         await watcher.stop()
     }
 
-    func testStandaloneLiveWatchingHandlesInPlaceAtomicTouchSiblingsAndStopCancellation() async throws {
+    func testWatchSetupFailureReturnsUnarmedWhenUnchangedAndNeedsReloadWhenStale() async throws {
+        let tempRoot = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let restrictedDir = tempRoot.appendingPathComponent("exec-only", isDirectory: true)
+        try FileManager.default.createDirectory(at: restrictedDir, withIntermediateDirectories: true)
+        defer { _ = Darwin.chmod(restrictedDir.path, 0o700) }
+
+        let stlURL = restrictedDir.appendingPathComponent("part.stl")
+        let v1 = asciiSTL(scale: 1)
+        let v2 = asciiSTL(scale: 2)
+        XCTAssertEqual(v1.count, v2.count)
+        try writeAtomic(v1, to: stlURL)
+
+        // Execute-only parent allows opening the file by path, while O_EVTONLY on the parent fails with EACCES.
+        XCTAssertEqual(Darwin.chmod(restrictedDir.path, 0o111), 0)
+
+        let loaded = try await STLMeshLoader.load(standaloneURL: stlURL)
+        let watcher = STLAssetWatcher()
+
+        let unchangedOutcome = await watcher.arm(target: .standalone(canonicalURL: loaded.fileURL), loaded: loaded, onChange: {})
+        XCTAssertEqual(unchangedOutcome, .unarmed)
+
+        // Same-size edit under the unwatched parent must still report .needsReload so stale data is never shown.
+        try overwriteInPlace(v2, at: stlURL)
+        let staleOutcome = await watcher.arm(target: .standalone(canonicalURL: loaded.fileURL), loaded: loaded, onChange: {})
+        XCTAssertEqual(staleOutcome, .needsReload)
+
+        await watcher.stop()
+    }
+
+    func testStandaloneLiveWatchingHandlesBaselineRefreshSlowWritesTruncateStopAndNoWriteGen() async throws {
         let tempRoot = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: tempRoot) }
 
@@ -240,38 +283,110 @@ final class STLAssetWatcherTests: XCTestCase {
         try writeAtomic(v2, to: siblingURL)
         try FileManager.default.removeItem(at: siblingURL)
         try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(60)], ofItemAtPath: stlURL.path)
-        try await Task.sleep(for: .milliseconds(150))
+        try await Task.sleep(for: .milliseconds(350))
         let countAfterNoise = await recorder.currentCount()
         XCTAssertEqual(countAfterNoise, 0)
 
-        // Same-size in-place edit fires onChange.
+        // Same-size in-place edit fires onChange once; exact count proves prior noise did not fire late.
         try overwriteInPlace(v2, at: stlURL)
         let sawInPlace = await recorder.waitForCount(atLeast: 1)
         XCTAssertTrue(sawInPlace)
+        let countAfterInPlace = await recorder.currentCount()
+        XCTAssertEqual(countAfterInPlace, 1)
 
-        // Re-arm on v2, then atomic replace triggers onChange.
-        let loaded2 = try await STLMeshLoader.load(standaloneURL: stlURL)
-        let countBeforeAtomic = await recorder.currentCount()
-        let outcome2 = await watcher.arm(target: .standalone(canonicalURL: loaded2.fileURL), loaded: loaded2) {
-            recorder.record()
+        // Sibling saves after a callback without re-arming must stay silent (baseline refreshed).
+        try writeAtomic(v1, to: siblingURL)
+        try writeAtomic(v2, to: siblingURL)
+        try await Task.sleep(for: .milliseconds(350))
+        let countAfterPostCallbackSibling = await recorder.currentCount()
+        XCTAssertEqual(countAfterPostCallbackSibling, 1)
+
+        // Slow truncate-and-write with a mid-write pause coalesces into a single settled callback on the full mesh.
+        do {
+            let slowFD = Darwin.open(stlURL.path, O_WRONLY | O_TRUNC)
+            XCTAssertGreaterThanOrEqual(slowFD, 0)
+            defer { _ = Darwin.close(slowFD) }
+            let split = v3.count / 2
+            v3.prefix(split).withUnsafeBytes { raw in
+                XCTAssertEqual(Darwin.write(slowFD, raw.baseAddress, raw.count), split)
+            }
+            try await Task.sleep(for: .milliseconds(90))
+            v3.suffix(v3.count - split).withUnsafeBytes { raw in
+                XCTAssertEqual(Darwin.write(slowFD, raw.baseAddress, raw.count), v3.count - split)
+            }
         }
-        XCTAssertEqual(outcome2, .watching)
 
-        try writeAtomic(v3, to: stlURL)
-        let sawAtomic = await recorder.waitForCount(atLeast: countBeforeAtomic + 1)
-        XCTAssertTrue(sawAtomic)
+        let sawSlowWrite = await recorder.waitForCount(atLeast: 2)
+        XCTAssertTrue(sawSlowWrite)
+        try await Task.sleep(for: .milliseconds(350))
+        let countAfterSlowWrite = await recorder.currentCount()
+        XCTAssertEqual(countAfterSlowWrite, 2)
+        let loadedSlow = try await STLMeshLoader.load(standaloneURL: stlURL)
+        XCTAssertEqual(loadedSlow.contentRevision, DocumentRevisionHasher.sha256Hex(data: v3))
 
-        // Stopping immediately after an edit cancels pending debounce and suppresses further callbacks.
-        let loaded3 = try await STLMeshLoader.load(standaloneURL: stlURL)
+        // Non-atomic truncate to 0 bytes (Data().write without .atomic emits only Darwin .attrib)
+        // fires once, ignores siblings while truncated, and recovers on a later valid write.
+        try Data().write(to: stlURL)
+        let sawTruncate = await recorder.waitForCount(atLeast: 3)
+        XCTAssertTrue(sawTruncate)
+        try writeAtomic(v1, to: siblingURL)
+        try await Task.sleep(for: .milliseconds(350))
+        let countWhileTruncated = await recorder.currentCount()
+        XCTAssertEqual(countWhileTruncated, 3)
+
+        try overwriteInPlace(v1, at: stlURL)
+        let sawTruncateRecovery = await recorder.waitForCount(atLeast: 4)
+        XCTAssertTrue(sawTruncateRecovery)
+        let countAfterRecovery = await recorder.currentCount()
+        XCTAssertEqual(countAfterRecovery, 4)
+
+        // No-writeGen fallback path: a writable MAP_SHARED mmap forces ATTR_CMN_GEN_COUNT == 0 on APFS.
+        do {
+            let mapFD = Darwin.open(stlURL.path, O_RDWR)
+            XCTAssertGreaterThanOrEqual(mapFD, 0)
+            defer { _ = Darwin.close(mapFD) }
+            let mapped = Darwin.mmap(nil, v1.count, PROT_READ | PROT_WRITE, MAP_SHARED, mapFD, 0)
+            XCTAssertNotEqual(mapped, MAP_FAILED)
+            defer { _ = Darwin.munmap(mapped, v1.count) }
+            XCTAssertNil(MCPFileAccess.dataWriteGenerationCount(forFD: mapFD))
+
+            let loadedForMap = try await STLMeshLoader.load(standaloneURL: stlURL)
+            let countBeforeMmap = await recorder.currentCount()
+            let armedMmap = await watcher.arm(target: .standalone(canonicalURL: loadedForMap.fileURL), loaded: loadedForMap) {
+                recorder.record()
+            }
+            XCTAssertEqual(armedMmap, .watching)
+
+            // Without writeGen, sibling save + metadata-only mtime touch must not fire.
+            try writeAtomic(v2, to: siblingURL)
+            try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(120)], ofItemAtPath: stlURL.path)
+            try await Task.sleep(for: .milliseconds(350))
+            let countAfterMmapNoise = await recorder.currentCount()
+            XCTAssertEqual(countAfterMmapNoise, countBeforeMmap)
+
+            // Without writeGen, same-size in-place pwrite still fires and refreshes baseline against later siblings.
+            try overwriteInPlace(v2, at: stlURL)
+            let sawMmapWrite = await recorder.waitForCount(atLeast: countBeforeMmap + 1)
+            XCTAssertTrue(sawMmapWrite)
+            try writeAtomic(v3, to: siblingURL)
+            try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(180)], ofItemAtPath: stlURL.path)
+            try await Task.sleep(for: .milliseconds(350))
+            let countAfterMmapPostSibling = await recorder.currentCount()
+            XCTAssertEqual(countAfterMmapPostSibling, countBeforeMmap + 1)
+        }
+
+        // Stopping during an active pending debounce cancels it and suppresses further callbacks.
+        let loadedBeforeStop = try await STLMeshLoader.load(standaloneURL: stlURL)
         let countBeforeStop = await recorder.currentCount()
-        let outcome3 = await watcher.arm(target: .standalone(canonicalURL: loaded3.fileURL), loaded: loaded3) {
+        let outcomeStop = await watcher.arm(target: .standalone(canonicalURL: loadedBeforeStop.fileURL), loaded: loadedBeforeStop) {
             recorder.record()
         }
-        XCTAssertEqual(outcome3, .watching)
-        try writeAtomic(v1, to: stlURL)
+        XCTAssertEqual(outcomeStop, .watching)
+        try overwriteInPlace(v3, at: stlURL)
+        try await Task.sleep(for: .milliseconds(25))
         await watcher.stop()
-        try writeAtomic(v2, to: stlURL)
-        try await Task.sleep(for: .milliseconds(150))
+        try writeAtomic(v1, to: stlURL)
+        try await Task.sleep(for: .milliseconds(350))
         let finalCount = await recorder.currentCount()
         XCTAssertEqual(finalCount, countBeforeStop)
     }
@@ -311,13 +426,15 @@ final class STLAssetWatcherTests: XCTestCase {
         XCTAssertEqual(armedNested, .watching)
 
         try writeAtomic(Data("sibling note".utf8), to: siblingURL)
-        try await Task.sleep(for: .milliseconds(150))
+        try await Task.sleep(for: .milliseconds(350))
         let countAfterSibling = await recorder.currentCount()
         XCTAssertEqual(countAfterSibling, 0)
 
         try writeAtomic(asciiSTL(scale: 2), to: nestedURL)
         let sawNestedUpdate = await recorder.waitForCount(atLeast: 1)
         XCTAssertTrue(sawNestedUpdate)
+        let countAfterNestedUpdate = await recorder.currentCount()
+        XCTAssertEqual(countAfterNestedUpdate, 1)
 
         // Swapping the parent directory even with a hardlink to the same file inode fires onChange.
         let loadedNested2 = try await STLMeshLoader.load(relativePath: "models/gear.stl", in: library)
@@ -358,12 +475,15 @@ final class STLAssetWatcherTests: XCTestCase {
         await watcher.stop()
     }
 
-    func testSubsequentSymlinkDeletionCancellationAndUnboundedHashGuard() async throws {
+    func testSubsequentSymlinkDeletionRenameAwayRecoveryCancellationAndUnboundedHashGuard() async throws {
         let tempRoot = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: tempRoot) }
 
         let stlURL = tempRoot.appendingPathComponent("hook.stl")
         let outsideURL = tempRoot.appendingPathComponent("outside.stl")
+        let siblingURL = tempRoot.appendingPathComponent("sibling.stl")
+        let tempLinkURL = tempRoot.appendingPathComponent("hook-link.tmp")
+        let movedURL = tempRoot.appendingPathComponent("hook-moved.stl")
         try writeAtomic(asciiSTL(scale: 1), to: stlURL)
         try writeAtomic(asciiSTL(scale: 1), to: outsideURL)
 
@@ -371,21 +491,23 @@ final class STLAssetWatcherTests: XCTestCase {
         let watcher = STLAssetWatcher()
         let recorder = ChangeRecorder()
 
-        // Replacing watched file with a symlink triggers onChange conservatively.
+        // Atomically swapping a symlink over the watched file via rename(2) triggers the event-path symlink guard.
         let armedForSymlink = await watcher.arm(target: .standalone(canonicalURL: loaded.fileURL), loaded: loaded) {
             recorder.record()
         }
         XCTAssertEqual(armedForSymlink, .watching)
-        try FileManager.default.removeItem(at: stlURL)
-        try FileManager.default.createSymbolicLink(at: stlURL, withDestinationURL: outsideURL)
+        try FileManager.default.createSymbolicLink(at: tempLinkURL, withDestinationURL: outsideURL)
+        XCTAssertEqual(Darwin.rename(tempLinkURL.path, stlURL.path), 0)
         let sawSymlink = await recorder.waitForCount(atLeast: 1)
         XCTAssertTrue(sawSymlink)
+        let countAfterSymlink = await recorder.currentCount()
+        XCTAssertEqual(countAfterSymlink, 1)
 
         // Arming directly against a symlink refuses to watch.
         let armSymlink = await watcher.arm(target: .standalone(canonicalURL: loaded.fileURL), loaded: loaded, onChange: {})
         XCTAssertEqual(armSymlink, .needsReload)
 
-        // Deleting a watched file triggers onChange conservatively and missing target refuses to watch.
+        // Delete -> ignore sibling while missing -> recreate while armed -> ignore sibling -> in-place edit recovers.
         try FileManager.default.removeItem(at: stlURL)
         try writeAtomic(asciiSTL(scale: 1), to: stlURL)
         let loadedAgain = try await STLMeshLoader.load(standaloneURL: stlURL)
@@ -394,10 +516,49 @@ final class STLAssetWatcherTests: XCTestCase {
             recorder.record()
         }
         XCTAssertEqual(armedForDelete, .watching)
+
         try FileManager.default.removeItem(at: stlURL)
         let sawDelete = await recorder.waitForCount(atLeast: countBeforeDelete + 1)
         XCTAssertTrue(sawDelete)
 
+        try writeAtomic(asciiSTL(scale: 2), to: siblingURL)
+        try await Task.sleep(for: .milliseconds(350))
+        let countWhileDeleted = await recorder.currentCount()
+        XCTAssertEqual(countWhileDeleted, countBeforeDelete + 1)
+
+        try writeAtomic(asciiSTL(scale: 2), to: stlURL)
+        let sawRecreate = await recorder.waitForCount(atLeast: countBeforeDelete + 2)
+        XCTAssertTrue(sawRecreate)
+        try writeAtomic(asciiSTL(scale: 3), to: siblingURL)
+        try await Task.sleep(for: .milliseconds(350))
+        let countAfterRecreateSibling = await recorder.currentCount()
+        XCTAssertEqual(countAfterRecreateSibling, countBeforeDelete + 2)
+
+        // In-place edit on the recreated file proves the file vnode source re-attached to the new inode.
+        try overwriteInPlace(asciiSTL(scale: 3), at: stlURL)
+        let sawPostRecreateEdit = await recorder.waitForCount(atLeast: countBeforeDelete + 3)
+        XCTAssertTrue(sawPostRecreateEdit)
+        let countAfterPostRecreateEdit = await recorder.currentCount()
+        XCTAssertEqual(countAfterPostRecreateEdit, countBeforeDelete + 3)
+
+        // Renaming the watched file away fires once, ignores edits to the moved file, and recovers when renamed back.
+        let countBeforeRename = await recorder.currentCount()
+        try FileManager.default.moveItem(at: stlURL, to: movedURL)
+        let sawRenameAway = await recorder.waitForCount(atLeast: countBeforeRename + 1)
+        XCTAssertTrue(sawRenameAway)
+        try overwriteInPlace(asciiSTL(scale: 4), at: movedURL)
+        try await Task.sleep(for: .milliseconds(350))
+        let countWhileMovedAway = await recorder.currentCount()
+        XCTAssertEqual(countWhileMovedAway, countBeforeRename + 1)
+
+        try FileManager.default.moveItem(at: movedURL, to: stlURL)
+        let sawRenameBack = await recorder.waitForCount(atLeast: countBeforeRename + 2)
+        XCTAssertTrue(sawRenameBack)
+        let countAfterRenameBack = await recorder.currentCount()
+        XCTAssertEqual(countAfterRenameBack, countBeforeRename + 2)
+
+        // Missing target refuses to watch when revision is valid, and stays unarmed when revision is invalid.
+        try FileManager.default.removeItem(at: stlURL)
         let armMissingValid = await watcher.arm(target: .standalone(canonicalURL: loadedAgain.fileURL), loaded: loadedAgain, onChange: {})
         XCTAssertEqual(armMissingValid, .needsReload)
 
@@ -428,7 +589,7 @@ final class STLAssetWatcherTests: XCTestCase {
         }.value
         XCTAssertEqual(cancelledOutcome, .unarmed)
         try writeAtomic(asciiSTL(scale: 2), to: stlURL)
-        try await Task.sleep(for: .milliseconds(150))
+        try await Task.sleep(for: .milliseconds(350))
         let countAfterCancelledArm = await recorder.currentCount()
         XCTAssertEqual(countAfterCancelledArm, countBeforeCancelledArm)
 
