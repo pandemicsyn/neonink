@@ -6,6 +6,8 @@ Read [PRODUCT.md](PRODUCT.md) before planning, implementing, reviewing or writin
 
 ## Pull requests, screenshots and progress blurbs
 
+Aim for one PR per user-facing feature within a milestone. Keep the implementation, tests and documentation together. Use focused checks during development and apply the verification rules below to the combined feature before opening or updating its PR.
+
 For UI, rendering, theme, layout or interaction changes, embed current screenshots in the PR body. Use synthetic content, check for private data and stray overlays, and verify that the images load on GitHub. Leave video production to the dedicated video agent. Do not include videos in PRs.
 
 Every delivered PR and milestone handoff must include a short **Tweet This Progress** blurb ready for X or LinkedIn.
