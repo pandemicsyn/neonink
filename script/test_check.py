@@ -73,7 +73,7 @@ class CheckTests(unittest.TestCase):
         return code, out.getvalue(), err.getvalue(), calls
 
     def test_areas_filter_and_cli_errors(self) -> None:
-        for area in ("reader", "editor", "review", "mcp", "stl", "search", "library"):
+        for area in ("reader", "editor", "review", "mcp", "stl", "mermaid", "search", "library"):
             code, _, err, calls = self._run([area])
             self.assertEqual((code, calls), (0, [(check.swift_cmd(check.AREAS[area][0]), self.root)]), err)
         self.assertEqual(
@@ -127,6 +127,8 @@ class CheckTests(unittest.TestCase):
             ("NeonInk/AppStore+M4Reconnect.swift", "M4ReplacedRootTests"),
             ("NeonInkCore/MCP/Writes/PinnedDocumentWriteTransaction.swift", "HumanIOAndWriteTransactionTests"),
             ("NeonInkCore/Editing/HumanMarkdownSaveService.swift", "HumanIOAndWriteTransactionTests"),
+            ("NeonInkCore/RichDocuments/MermaidSnapshotService.swift", "MermaidSnapshotServiceTests"),
+            ("NeonInk/Views/RichDocuments/MermaidReaderController.swift", "MermaidReaderIntegrationTests"),
         ):
             selected = self._run([], git_paths=["Sources/" + path])[3][0][0]
             self.assertRegex(expected, selected[-1])

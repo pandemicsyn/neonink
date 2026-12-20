@@ -12,6 +12,14 @@ Neon Ink targets macOS 27.0 and opens multiple directories in place. Each direct
 | Local SQLite index | Disposable, rebuildable FTS5 index for titles, headings, text search, outgoing links and backlinks |
 | Isolated HTML preview | Non-persistent `WKWebView` with an app-wide JavaScript setting, fail-closed remote blocking and a private `WKContentWorld` bridge for passage selection and highlights |
 
+## Mermaid diagrams
+
+The Markdown renderer keeps the source in the selectable text and reserves space with an attachment. The reader schedules visible diagrams first, then nearby diagrams. As images arrive it adjusts the reserved height and compensates for layout changes above the viewport. The text offsets used by Find, selection and passage highlights stay stable.
+
+`MermaidSnapshotService` coalesces matching requests. A dedicated, non-persistent WebKit view loads Mermaid from the bundled MarkdownKit resources with remote access blocked. The renderer uses strict mode and a time limit. Invalid or oversized diagrams fall back to their source. A new document, width or theme invalidates obsolete work.
+
+Cache keys include the source, renderer version, theme, scale and width. The memory cache holds up to 64 entries or 48 MiB. The local disk cache holds up to 256 entries or 64 MiB, verifies images on read and evicts older entries.
+
 ## STL previews
 
 The reader opens one local model at a time in a sheet. A standalone file or a library-relative link goes through `STLMeshLoader` and a bounded binary or ASCII decoder off the main actor. Metal renders the thumbnail in memory and draws the interactive view on demand. No model, cache or thumbnail is written into a library.
@@ -26,6 +34,7 @@ Neon Ink keeps all app state, indexes, review data, annotations, baselines and d
 |---|---|
 | `state.json` | Registered libraries, folder references, root directory identities (`LibraryRootIdentity` pairing `(st_dev, st_ino)` with persistent volume UUID when available), display names, sidebar order, exclusions, theme preferences, reading positions and cold-start library baselines (`PersistenceStore`) |
 | `search.sqlite` | Disposable, rebuildable SQLite FTS5 index for search and backlinks |
+| `Caches/Mermaid/` | Disposable diagram snapshots with owner-only permissions |
 | `Review/` | Agent-only **Inbox** state and bounded last-read source snapshots (`ReviewInboxStore`) |
 | `MCP/` | Explicit library grants (`access.json`), durable agent review queue (`ReviewQueue/`) and per-document write locks (`locks/`) using `0o700` directories, `0o600` files and `O_NOFOLLOW` where enforced |
 | `Annotations/Private/notes.json` | Human-only private notes and highlight marks (`PrivateNoteStore`) using a private lock file, `0o700` directories, `0o600` files, `O_NOFOLLOW` and atomic replacement with `F_FULLFSYNC` and a fallback to `fsync` |
@@ -113,7 +122,7 @@ HTML reports are replaced as complete files under the same root checks and revis
 
 HTML reports open in the isolated preview. The reader’s JavaScript setting applies independently of who submitted a report or whether a reviewer approved it. Feedback stays outside the HTML file so the agent can regenerate the report while leaving comments intact.
 
-## HTML isolation and planned rich content
+## HTML isolation
 
 **Settings → Appearance → Run JavaScript in HTML Previews** is on by default. It applies to every standalone report, including revisions. Changing the setting replaces the open preview. The app uses a non-persistent `WKWebView` and applies the script policy to each navigation. Switching libraries also replaces the web view so the new report has its own file access scope.
 
@@ -123,8 +132,4 @@ Selection, passage navigation and highlights use a private `WKContentWorld` with
 
 On interactive pages, the bridge accepts new selections during trusted input and checks the captured text again before jumping or highlighting. It excludes text inside shadow roots. The overlay clips text rectangles to the viewport and scroll containers. Complex clipping paths and overlapping elements can still affect placement.
 
-Later milestones in the [roadmap](../ROADMAP.md) track planned rich-content work outside current source.
-
-- **Mermaid (planned)** — Async snapshots from bundled Mermaid.js in a dedicated reusable `WKWebView`, prioritizing visible misses, caching by source, renderer version, theme, scale and width, preserving the reading anchor and falling back to source on failure.
-
-Generated previews will live outside user libraries with bounded memory and disk usage. No renderer or MCP server runs after Quit.
+Quitting Neon Ink stops the renderers and the local MCP server.
