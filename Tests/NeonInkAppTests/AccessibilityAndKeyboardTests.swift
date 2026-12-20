@@ -585,6 +585,9 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
         let dark = AppearancePreferences.default.snapshot(for: .dark)
         let passageController = PassageSelectionController()
 
+        var finishedGeneration: UInt64?
+        var previewState = IsolatedHTMLPreviewState.idle
+
         func makePreview(theme: ResolvedThemeSnapshot) -> some View {
             IsolatedHTMLPreviewView(
                 documentURL: reportURL,
@@ -594,7 +597,12 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
                 passageSelectionController: passageController,
                 onBlockedNavigation: { _ in },
                 onViewSource: {},
-                onStateChange: { _ in }
+                onStateChange: { previewState = $0 },
+                onDocumentNavigationDidFinish: { url, revision in
+                    XCTAssertEqual(url, reportURL)
+                    XCTAssertEqual(revision, "rev-1")
+                    finishedGeneration = passageController.documentGeneration
+                }
             )
             .defaultAppStorage(defaults)
         }
@@ -614,12 +622,48 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
             window.close()
         }
 
-        let loadedLight = await waitUntil(timeout: 5.0) {
-            host.layoutSubtreeIfNeeded()
-            return self.firstSubview(of: IsolatedHTMLWebView.self, in: host)?.title == "Bench"
-                && passageController.isReady
+        // Both policies load the same revision. Require a fresh navigation and bridge
+        // activation before inspecting the mounted page, independent of WKWebView.title updates.
+        func loadedPage(
+            replacing previous: IsolatedHTMLWebView? = nil,
+            line: UInt = #line
+        ) async throws -> IsolatedHTMLWebView {
+            var page: IsolatedHTMLWebView?
+            var content: [String]?
+            var scriptError: Error?
+            let completed = await waitUntil(timeout: 20) {
+                host.layoutSubtreeIfNeeded()
+                if case .failed = previewState { return true }
+                if page != nil { return content != nil || scriptError != nil }
+                guard finishedGeneration == passageController.documentGeneration, passageController.isReady,
+                      let current = self.firstSubview(of: IsolatedHTMLWebView.self, in: host),
+                      current !== previous, !current.isLoading else { return false }
+                page = current
+                Task { @MainActor in
+                    do {
+                        let script = "[document.title, document.querySelector('main')?.textContent]"
+                        content = try await current.evaluateJavaScript(script) as? [String] ?? []
+                    } catch {
+                        scriptError = error
+                    }
+                }
+                return false
+            }
+            let current = firstSubview(of: IsolatedHTMLWebView.self, in: host)
+            if let scriptError { throw scriptError }
+            let loaded = try XCTUnwrap(
+                completed && content != nil ? page : nil,
+                "Expected benchmark.html, state=\(previewState), finishedGeneration=\(String(describing: finishedGeneration)), "
+                    + "readingDOM=\(page != nil), "
+                    + "bridge=\(passageController.status), url=\(current?.url?.absoluteString ?? "none"), "
+                    + "loading=\(current?.isLoading ?? false), reused=\(previous != nil && current === previous)",
+                line: line
+            )
+            XCTAssertEqual(content, ["Bench", "BenchmarkLatency summary"], line: line)
+            return loaded
         }
-        XCTAssertTrue(loadedLight)
+
+        let webView = try await loadedPage()
 
         // Apply an active highlight so PassageHTMLHighlightOverlayView mounts above IsolatedHTMLWebView.
         let highlightRange = NSRange(location: 0, length: 9)
@@ -629,7 +673,6 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
             XCTFail("Expected highlight to apply on loaded HTML report: \(error)")
         }
 
-        let webView = try XCTUnwrap(firstSubview(of: IsolatedHTMLWebView.self, in: host))
         let container = try XCTUnwrap(webView.superview)
         let overlay = try XCTUnwrap(firstSubview(of: PassageHTMLHighlightOverlayView.self, in: container))
 
@@ -650,17 +693,11 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
         XCTAssertEqual(webView.accessibilityValue() as? String, "JavaScript On")
 
         // Switch to Dark colors and disable JavaScript in preferences.
+        finishedGeneration = nil
         defaults.set(false, forKey: HTMLPreviewPreferences.javaScriptEnabledKey)
         host.rootView = makePreview(theme: dark)
 
-        let loadedDark = await waitUntil(timeout: 5.0) {
-            host.layoutSubtreeIfNeeded()
-            guard let next = self.firstSubview(of: IsolatedHTMLWebView.self, in: host) else { return false }
-            return next !== webView && next.title == "Bench"
-        }
-        XCTAssertTrue(loadedDark)
-
-        let updatedWebView = try XCTUnwrap(firstSubview(of: IsolatedHTMLWebView.self, in: host))
+        let updatedWebView = try await loadedPage(replacing: webView)
         let updatedContainer = try XCTUnwrap(updatedWebView.superview)
         let updatedUnignored = NSAccessibility.unignoredChildren(
             from: updatedContainer.accessibilityChildren() ?? []
