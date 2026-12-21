@@ -167,6 +167,7 @@ public final class AppStore {
     var renameDraft = ""
     var libraryPendingRemoval: LibraryRecord?
     public var exclusionsEditorLibrary: LibraryRecord?
+    @ObservationIgnored let diagramWindows = DiagramWindows()
     var activeSTLPreview: STLPreviewRequest?
 
     // MARK: - Recently Changed UI State
@@ -369,6 +370,7 @@ public final class AppStore {
         case anchor(ReadingAnchor)
         case characterOffset(Int)
         case headingSlug(String)
+        case diagram(String)
         case range(NSRange)
     }
 
@@ -2223,6 +2225,7 @@ public final class AppStore {
             if canonical.path != previousRootPath || previousRootIdentity == nil {
                 resetLoadedDocumentPipelinePreservingSelection(for: id)
             }
+            diagramWindows.close(libraryID: id)
             offlineLibraryIDs.remove(id)
             pendingFullSearchResyncLibraryIDs.insert(id)
             mcpCatchUpRescanAttemptsByLibrary.removeValue(forKey: id)
@@ -2378,6 +2381,7 @@ public final class AppStore {
         folderTreesByLibrary[id] = nil
         latestSnapshotsByLibrary[id] = nil
         libraryBaselines = candidateBaselines
+        diagramWindows.close(libraryID: id)
         offlineLibraryIDs.remove(id)
         scanningLibraryIDs.remove(id)
         pendingFullSearchResyncLibraryIDs.remove(id)

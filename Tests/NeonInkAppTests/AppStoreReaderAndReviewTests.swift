@@ -115,6 +115,39 @@ final class AppStoreReaderAndReviewTests: XCTestCase {
         return sources
     }
 
+    func testShowDiagramInDocumentResolvesTheOriginalFileAndContent() async throws {
+        let workspace = try makeTempDirectory(prefix: "DiagramJump")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Guides", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let fence = String(repeating: "\u{0060}", count: 3)
+        let markdown = "# Exposure\n\n\(fence)mermaid\nflowchart LR\nA --> B\n\(fence)\n"
+        _ = try writeUTF8(markdown, to: "Photo.md", in: root)
+        _ = try writeUTF8(markdown.replacingOccurrences(of: "Exposure", with: "Another"), to: "Other.md", in: root)
+        let library = LibraryRecord(displayName: "Guides", rootPath: root.path)
+        let photo = DocumentID(libraryID: library.id, relativePath: "Photo.md")
+        let other = DocumentID(libraryID: library.id, relativePath: "Other.md")
+        let (store, _, _) = try makeStore(appSupportDir: workspace.appendingPathComponent("Support"), libraries: [library])
+        store.openDocument(photo)
+        await flushDocumentWork(store)
+        let first = try XCTUnwrap(store.renderedDocument?.mermaidDiagrams.first)
+        let origin = DiagramWindowOrigin(document: photo, revision: store.currentDocumentRevision,
+                                         diagramID: first.id, ordinal: 1, source: first.source, section: "Exposure")
+        for _ in 0..<2 {
+            store.openDocument(other)
+            await flushDocumentWork(store)
+            XCTAssertEqual(store.currentDocumentID, other)
+            await store.showDiagramInDocument(origin)
+            XCTAssertEqual(store.currentDocumentID, photo)
+            XCTAssertEqual(store.pendingScrollTarget, .diagram(first.id))
+        }
+        let another = DiagramWindowOrigin(document: other, revision: nil, diagramID: first.id, ordinal: 1, source: first.source, section: nil)
+        XCTAssertEqual(another.title, "Diagram 1")
+        let a = store.diagramWindows.viewer(for: origin, show: {})
+        let b = store.diagramWindows.viewer(for: another, show: {})
+        XCTAssertFalse(a === b)
+    }
+
     // MARK: - B2 (P0): Exact Revision Read Replay
 
     func testB2OpenModifiedDocumentBeforeReconciliationReplaysExactRevisionReadAndRetainsDiffSource() async throws {

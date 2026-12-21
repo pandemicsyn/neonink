@@ -10,6 +10,7 @@ struct STLPreviewSheetView: View {
     let onClose: () -> Void
 
     @State private var controller = STLPreviewController()
+    @AppStorage("hasLearnedSTLRotation") private var hasLearnedRotation = false
     private var colors: ThemePaletteColors { themeSnapshot.colors }
     private var metalAppearance: STLMetalAppearance {
         let bg = colors.codeBackground, isDark = themeSnapshot.isDarkSurface
@@ -31,11 +32,12 @@ struct STLPreviewSheetView: View {
                             .help("Automatic refresh is unavailable. Reload the model from disk.")
                     }
                     Picker("View Mode", selection: $controller.viewMode) {
-                        Text("Thumbnail").tag(STLPreviewController.ViewMode.thumbnail)
-                        Text("3D View").tag(STLPreviewController.ViewMode.interactive)
-                    }.pickerStyle(.segmented).labelsHidden().frame(width: 170).accessibilityLabel("STL preview mode")
+                        Text("Preview").tag(STLPreviewController.ViewMode.thumbnail)
+                        Text("3D").tag(STLPreviewController.ViewMode.interactive)
+                    }.pickerStyle(.segmented).labelsHidden().frame(width: 136).accessibilityLabel("STL preview mode")
                 }
-                Button("Done", action: onClose).keyboardShortcut(.cancelAction)
+                Button(request.sourceDocumentID == nil ? "Done" : "Show in Document", action: onClose)
+                    .keyboardShortcut(.cancelAction)
             }.padding(.horizontal, 16).padding(.vertical, 10)
             Divider().overlay(colors.border.swiftUIColor)
             viewport.frame(maxWidth: .infinity, maxHeight: .infinity).padding(14)
@@ -51,6 +53,9 @@ struct STLPreviewSheetView: View {
                 onClose()
             }
         }
+        .onChange(of: controller.camera) { old, new in
+            if old.yaw != new.yaw || old.pitch != new.pitch { hasLearnedRotation = true }
+        }
         .onChange(of: metalAppearance) { _, updated in controller.updateAppearance(updated) }
         .onDisappear { controller.release() }
     }
@@ -65,7 +70,17 @@ struct STLPreviewSheetView: View {
                 let dims = STLDisplayUnit.formatDimensions(bounds: loaded.mesh.bounds, unit: controller.selectedUnit)
                 if controller.viewMode == .interactive {
                     STLMetalView(mesh: loaded.mesh, appearance: metalAppearance, camera: $controller.camera)
-                        .help("Drag to orbit, scroll or pinch to zoom, and double-click to reset.")
+                        .help("Drag or use arrow keys to rotate. Scroll or pinch to zoom. Double-click or press 0 to reset.")
+                        .overlay(alignment: .bottom) {
+                            if !hasLearnedRotation {
+                                HStack {
+                                    Label("Drag or use arrow keys to rotate · 0 resets", systemImage: "move.3d")
+                                    Button("Dismiss", systemImage: "xmark") { hasLearnedRotation = true }
+                                        .labelStyle(.iconOnly).buttonStyle(.plain)
+                                }.font(.callout).padding(.vertical, 7).padding(.horizontal, 12)
+                                    .background(.regularMaterial, in: Capsule()).padding(12)
+                            }
+                        }
                 } else if let img = controller.thumbnailImage {
                     Image(nsImage: img).resizable().interpolation(.high).aspectRatio(contentMode: .fit)
                         .accessibilityLabel("STL thumbnail for \(request.displayTitle), \(loaded.mesh.triangleCount) triangles, \(dims)")
@@ -91,29 +106,39 @@ struct STLPreviewSheetView: View {
     }
 
     private var footerBar: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             if case .loaded(let loaded) = controller.state {
-                let dims = STLDisplayUnit.formatDimensions(bounds: loaded.mesh.bounds, unit: controller.selectedUnit)
+                let unit = controller.selectedUnit
+                let dims = STLDisplayUnit.formatDimensions(bounds: loaded.mesh.bounds, unit: unit)
+                let interactive = controller.viewMode == .interactive
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("\(loaded.mesh.triangleCount.formatted()) triangles · \(loaded.mesh.format.rawValue.uppercased())").font(.caption).foregroundStyle(colors.mutedText.swiftUIColor)
-                    Text(dims).font(.caption.monospacedDigit()).foregroundStyle(colors.text.swiftUIColor)
+                    Text(unit.isPhysical ? "Assumed size · \(dims)" : dims)
+                        .font(.callout.monospacedDigit()).foregroundStyle(colors.text.swiftUIColor)
+                        .lineLimit(1).help(dims)
+                    Text("\(loaded.mesh.triangleCount.formatted()) triangles · \(loaded.mesh.format.rawValue.uppercased())")
+                        .font(.caption).foregroundStyle(colors.mutedText.swiftUIColor)
                 }
-                Spacer(minLength: 8)
-                Picker("Units", selection: $controller.selectedUnit) { ForEach(STLDisplayUnit.allCases) { Text($0.label).tag($0) } }
-                    .pickerStyle(.menu).fixedSize().help("STL files have no units. Choose the unit used when the model was exported.")
-                if controller.viewMode == .interactive {
-                    Button { controller.camera.zoom(by: 1 / 1.18) } label: { Image(systemName: "minus.magnifyingglass") }
-                        .disabled(controller.camera.zoom <= STLMetalCamera.minZoom).help("Zoom Out").accessibilityLabel("Zoom Out")
-                    Button { controller.camera.zoom(by: 1.18) } label: { Image(systemName: "plus.magnifyingglass") }
-                        .disabled(controller.camera.zoom >= STLMetalCamera.maxZoom).help("Zoom In").accessibilityLabel("Zoom In")
-                    Button("Reset") { controller.camera.reset() }.help("Reset 3D camera")
-                } else {
-                    Button("Interactive 3D") { controller.viewMode = .interactive }.buttonStyle(.borderedProminent).tint(colors.accent.swiftUIColor)
-                }
+                Picker("Units", selection: $controller.selectedUnit) {
+                    ForEach(STLDisplayUnit.allCases) { Text($0.label).tag($0) }
+                }.pickerStyle(.menu).labelsHidden().fixedSize()
+                    .help("STL has no physical units. This only labels the measurements.")
+                Spacer(minLength: 0)
+                VStack(alignment: .trailing, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Button("Zoom Out", systemImage: "minus.magnifyingglass") { controller.camera.zoom(by: 1 / 1.18) }
+                            .labelStyle(.iconOnly).help("Zoom out (−)").disabled(controller.camera.zoom <= STLMetalCamera.minZoom)
+                        Button("100%") { controller.camera.zoom = 1 }.help("Fit the model without changing its rotation")
+                        Button("Zoom In", systemImage: "plus.magnifyingglass") { controller.camera.zoom(by: 1.18) }
+                            .labelStyle(.iconOnly).help("Zoom in (+)").disabled(controller.camera.zoom >= STLMetalCamera.maxZoom)
+                        Button("Reset") { controller.camera.reset() }.help("Reset camera (0)")
+                    }.disabled(!interactive)
+                    Text(interactive ? controller.camera.descriptionForReader : "Preview · Fixed camera")
+                        .font(.caption.monospacedDigit()).foregroundStyle(colors.mutedText.swiftUIColor)
+                }.fixedSize()
             } else {
                 Text("STL model preview").font(.caption).foregroundStyle(colors.mutedText.swiftUIColor)
                 Spacer()
             }
-        }
+        }.controlSize(.small).frame(height: 42)
     }
 }

@@ -69,7 +69,7 @@ flowchart LR
 ```
 ````
 
-Click the diagram or choose **Zoom** to pan, magnify or go full screen. **Fit** brings the whole diagram back into view. Choose **Source** to inspect the original text or **Copy** to reuse it. If a diagram can’t render, its source stays selectable and **Retry** runs the renderer again.
+Click the diagram or choose **Zoom** to pan, magnify or go full screen. The viewer names the section and file. **Show in Document** returns to that diagram even after switching documents. **Fit** brings the whole diagram back into view. Choose **Source** to inspect the original text or **Copy** to reuse it. If a diagram can’t render, its source stays selectable and **Retry** runs the renderer again.
 
 Diagrams render locally with a bundled copy of Mermaid. The HTML preview JavaScript setting applies only to standalone reports. Neon Ink caches rendered images on your Mac, outside your library.
 
@@ -107,7 +107,7 @@ Embedded HTML follows the same isolation and script settings as a standalone rep
 
 ## STL models
 
-Choose **File → Open STL Model…** or follow a local link such as `[Inspect the hook](models/hook.stl)` in a Markdown document. The sheet opens on a thumbnail. Switch to **3D View** and drag to orbit, scroll or pinch to zoom, and double-click to reset. With the model focused, the arrow keys rotate, `+` and `−` zoom, and `0` resets the view.
+Choose **File → Open STL Model…** or follow a local link such as `[Inspect the hook](models/hook.stl)` in a Markdown document. The sheet opens in **Preview**. Switch to **3D** and drag to orbit, scroll or pinch to zoom, and double-click to reset. With the model focused, the arrow keys rotate, `+` and `−` zoom, and `0` resets the view. **Show in Document** returns to the link. For a standalone file, choose **Done**.
 
 STL files store numbers without units. Choose the units used at export to label the dimensions. The choice does not rescale the model or change the file.
 

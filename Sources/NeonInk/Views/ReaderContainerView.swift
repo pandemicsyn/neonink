@@ -4,6 +4,7 @@ import SwiftUI
 
 struct ReaderContainerView: View {
     @Bindable var store: AppStore
+    @Environment(\.openWindow) private var openWindow
     let reviewDraftSession: ReviewInspectorDraftSession
     @FocusState private var isFindFieldFocused: Bool
     @AppStorage(HTMLPreviewPreferences.javaScriptEnabledKey) private var runsPreviewScripts = HTMLPreviewPreferences.defaultJavaScriptEnabled
@@ -1011,6 +1012,13 @@ struct ReaderContainerView: View {
                 passageSelectionController: store.passageSelection,
                 mermaidSnapshotService: freshRenderedDocument?.mermaidDiagrams.isEmpty == false
                     ? MermaidReaderController.defaultService(for: store.persistence.fileURL) : nil,
+                diagramViewer: { [weak store, openWindow] origin in
+                    guard let store else { return MermaidDiagramZoomWindowController() }
+                    return store.diagramWindows.viewer(for: origin) { [weak store] in
+                        openWindow(id: NeonInkSceneID.mainWindow)
+                        Task { @MainActor in await store?.showDiagramInDocument(origin) }
+                    }
+                },
                 onContentWidthChange: { width in
                     store.reRenderPreservingAnchor(contentWidth: width)
                 },
