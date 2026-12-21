@@ -1,0 +1,33 @@
+{
+  "title": "Neon Ink interface audit",
+  "version": "",
+  "build": "",
+  "date": "",
+  "environment": "",
+  "method": "",
+  "limits": "",
+  "headline": "",
+  "summary": "",
+  "screens": [
+    {
+      "key": "",
+      "group": "",
+      "short": "",
+      "title": "",
+      "shot": "",
+      "trial": "",
+      "idea": "",
+      "findings": [
+        {
+          "kind": "Design",
+          "level": 2,
+          "title": "",
+          "problem": "",
+          "change": "",
+          "check": "",
+          "box": []
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,168 @@
+#!/usr/bin/env node
+// Optional behavioral checks for the reports just built by this skill.
+// Only evaluate the local template. Never run an arbitrary report's script.
+"use strict";
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const { JSDOM, VirtualConsole } = require("jsdom");
+
+const [root, out] = process.argv.slice(2);
+if (!root || !out) throw Error("Usage: node scripts/verify.cjs WORKSPACE OUTPUT");
+const template = fs.readFileSync(path.join(__dirname, "../assets/report.js"), "utf8");
+const read = (base, file) => fs.readFileSync(path.join(base, file));
+const source = JSON.parse(read(root, "audit.json"));
+const original = (folder, key) => {
+  const file = fs.readdirSync(folder).find(n => path.parse(n).name === key && /\.(jpe?g|png)$/.test(n));
+  assert(file, "Missing original " + key);
+  return { file, bytes: read(folder, file) };
+};
+
+async function verify(name) {
+  const filename = path.join(out, name);
+  const html = fs.readFileSync(filename, "utf8");
+  const web = name.startsWith("web/"), embedded = name === "inline.html";
+  assert(html.includes("<script>" + template + "</script>"), "Rebuild after changing report.js");
+  const pack = html.match(/<script id="payload" type="application\/json">(.+?)<\/script>/s)[1];
+  const data = JSON.parse(pack);
+  const { screens, plan, media, sizes } = data;
+  if (!embedded) assert.deepEqual(screens.map(s => s.key), source.screens.map(s => s.key));
+  for (const [key, url] of Object.entries(media)) {
+    if (key === "logo") continue;
+    const { file, bytes } = original(path.join(root, sizes[key] ? "captures" : "art"), key);
+    if (web) assert.equal(url, "./" + file);
+    else assert.match(url, /^data:image\/(png|jpeg);base64,/);
+    const actual = web ? read(path.dirname(filename), file) : Buffer.from(url.split(",")[1], "base64");
+    assert(actual.equals(bytes), "Original image changed in " + name + " — " + file);
+    // Avoid re-parsing megabytes of data URLs on every click. Verified above.
+    media[key] = "./" + file;
+  }
+  const errors = [];
+  const consoleLog = new VirtualConsole();
+  consoleLog.on("jsdomError", error => errors.push(error.message));
+  const dom = new JSDOM(html.replace(pack, () => JSON.stringify(data).replaceAll("<", "\\u003c")), {
+    runScripts: "outside-only", url: "https://example.test/audit/", virtualConsole: consoleLog,
+  });
+  const w = dom.window, doc = w.document;
+  const $ = selector => doc.querySelector(selector), $$ = selector => [...doc.querySelectorAll(selector)];
+  const nav = hash => {
+    w.history.replaceState({}, "", "#" + hash);
+    w.dispatchEvent(new w.HashChangeEvent("hashchange"));
+  };
+  const keypress = key => doc.body.dispatchEvent(new w.KeyboardEvent("keydown", {key, bubbles: true}));
+  const click = selector => {
+    assert($(selector), name + " " + w.location.hash + " " + selector);
+    $(selector).click();
+  };
+  const act = key => click('[data-act="' + key + '"]');
+  const checkStudy = () => {
+    assert($(".study") && !$(".study").outerHTML.includes("@@"));
+    for (const image of $$(".study image")) assert(Object.values(media).includes(image.getAttribute("href")));
+  };
+  const change = (key, value) => {
+    const el = $('[data-f="' + key + '"]');
+    el.value = value;
+    el.dispatchEvent(new w.Event("input", {bubbles: true}));
+  };
+  let printed = 0;
+  w.scrollTo = () => {};
+  w.HTMLElement.prototype.scrollIntoView = () => {};
+  w.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  w.HTMLDialogElement.prototype.close = function () { this.open = false; this.dispatchEvent(new w.Event("close")); };
+  w.Image = class {
+    set src(value) {
+      assert(Object.values(media).includes(value), "Unresolved print image");
+      queueMicrotask(() => this.onload());
+    }
+  };
+  w.print = () => {
+    printed++;
+    w.dispatchEvent(new w.Event("beforeprint"));
+    assert.equal($$(".print-plate").length, screens.length + (plan ? 1 : 0));
+    w.dispatchEvent(new w.Event("afterprint"));
+  };
+  try {
+    w.eval(template);
+    assert.equal($('meta[name="robots"]').content, "noindex");
+    assert.equal(Boolean($('link[rel="canonical"]')), web);
+    assert(!$("script[src],iframe,link[rel=stylesheet]"));
+    assert.equal($("#main h1").textContent, screens[0].title);
+    let count = 0;
+    for (const [i, s] of screens.entries()) {
+      act("index");
+      click('.pick-row[href="#s/' + s.key + '/1/0/0"]');
+      assert.equal($("#main h1").textContent, s.title);
+      assert.equal($(".original").getAttribute("src"), media[s.shot]);
+      assert.equal($$(".pin").length, s.findings.length);
+      for (const f of s.findings) {
+        act("pin-" + f.index);
+        if (!embedded) assert.equal(w.location.hash, "#s/" + s.key + "/" + f.index + "/0/0");
+        assert.equal($(".chosen .hn strong").textContent, f.title);
+        assert.equal($(".chosen .advice p").textContent, f.change);
+        assert.equal($(".chosen .check p").textContent, f.check);
+        act("detail");
+        assert.equal($$(".detail-svg").length, f.witness ? 2 : 1);
+        act("detail");
+        count++;
+      }
+      keypress("a"); assert(!$(".marks")); keypress("a");
+      act("zoom-original"); assert($("#overlay").open);
+      assert.equal($(".big-original").getAttribute("src"), media[s.shot]);
+      act("actual-size"); assert($(".pixels")); act("close");
+      s.more.forEach((item, j) => {
+        act("take-" + (j + 1));
+        assert.equal($(".original").getAttribute("src"), media[item.shot]);
+        assert(!$(".pin"));
+      });
+      if (s.more.length) act("take-0");
+      if (s.idea) {
+        act("view-1"); checkStudy(); assert(!$(".original"));
+        act("zoom-proposal"); assert($("#overlay").open); act("close");
+        act("view-2"); checkStudy(); assert($(".original"));
+        keypress("v"); assert(!$(".study"));
+      } else {
+        assert(!$(".seg")); keypress("v"); assert($(".original") && !$(".study"));
+      }
+      if (i + 1 < screens.length) {
+        keypress("ArrowRight");
+        assert.equal($("#main h1").textContent, screens[i + 1].title);
+      }
+    }
+    click('nav a[href="#findings"]');
+    assert.equal($$(".finding-row").length, count);
+    change("kind", "UX");
+    assert.equal($$(".finding-row").length, screens.flatMap(s => s.findings).filter(f => f.kind === "UX").length);
+    change("q", "absent " + "q".repeat(70)); assert($(".nohits")); act("reset");
+    assert.equal($$(".finding-row").length, count);
+    click('nav a[href="#method"]');
+    assert.equal($$(".contrast-row").length, data.swatches.length);
+    if (!embedded) {
+      nav("decisions"); assert($(".decision"));
+      if (plan) {
+        nav("plan");
+        assert.equal($$(".step-list article").length, plan.steps.length);
+        for (const c of plan.concepts) { act("large-" + c.key); checkStudy(); act("close"); }
+      }
+      const target = screens.at(-1);
+      nav("s/" + target.key + "/1/2/0");
+      assert.equal($("#main h1").textContent, target.title);
+      assert.equal(Boolean($(".study")), Boolean(target.idea));
+      act("print");
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(printed, 1);
+      assert(!$(".print-plate"));
+    }
+    assert.deepEqual(errors, []);
+    const totals = [[screens.length, "screen"], [count, "finding"], [Object.keys(sizes).length, "original"]];
+    console.log(name, totals.map(([n, what]) => n + " " + what + (n === 1 ? "" : "s")).join(", "), "verified");
+  } finally {
+    w.close();
+  }
+}
+
+(async () => {
+  await verify("report.html");
+  for (const name of ["web/index.html", "inline.html"]) {
+    if (fs.existsSync(path.join(out, name))) await verify(name);
+  }
+})().catch(error => { console.error(error.stack.slice(0, 900)); process.exitCode = 1; });

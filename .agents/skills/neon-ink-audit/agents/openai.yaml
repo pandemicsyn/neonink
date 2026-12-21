@@ -1,0 +1,4 @@
+interface:
+  display_name: "Neon Ink UI and UX Audit"
+  short_description: "Audit the real Mac app and build an interactive report"
+  default_prompt: "Use $neon-ink-audit to audit the running Neon Ink Mac app and create a screenshot-based HTML report with design proposals."
