@@ -127,6 +127,9 @@ class CheckTests(unittest.TestCase):
             ("NeonInk/AppStore+M4Reconnect.swift", "M4ReplacedRootTests"),
             ("NeonInkCore/MCP/Writes/PinnedDocumentWriteTransaction.swift", "HumanIOAndWriteTransactionTests"),
             ("NeonInkCore/Editing/HumanMarkdownSaveService.swift", "HumanIOAndWriteTransactionTests"),
+            ("NeonInkCore/Editing/LivePreviewTable.swift", "LivePreviewTableTests"),
+            ("NeonInkCore/Editing/LivePreviewMedia.swift", "LivePreviewMediaTests"),
+            ("NeonInkCore/Editing/MarkdownLivePreview.swift", "MarkdownLivePreviewTests"),
             ("NeonInkCore/RichDocuments/MermaidSnapshotService.swift", "MermaidSnapshotServiceTests"),
             ("NeonInk/Views/RichDocuments/MermaidReaderController.swift", "MermaidReaderIntegrationTests"),
         ):
