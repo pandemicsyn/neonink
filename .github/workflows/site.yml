@@ -53,25 +53,61 @@ jobs:
           cache-dependency-path: site/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
-      - name: Publish neonink.app
-        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+      - name: Keep the build for publishing
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v7
+        with:
+          name: site-dist
+          path: site/dist
+          # Keep dotfiles such as .well-known/ so the published site matches the build.
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish neonink.app
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Cloudflare credentials live in the production environment, which only
+    # protected branches can use. Pull request builds never receive them.
+    environment:
+      name: production
+      url: https://neonink.app/
+    concurrency:
+      group: site-publish
+      cancel-in-progress: false
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 12
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: pnpm
+          cache-dependency-path: site/pnpm-lock.yaml
+      # Installs the pinned cf CLI. cf deploy reads cloudflare.config.ts from the checkout.
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@v8
+        with:
+          name: site-dist
+          path: site/dist
+      - name: Deploy to Cloudflare
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CF_SEND_TELEMETRY: "false"
         run: |
-          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
-            message="Site built but unpublished. Configure the CLOUDFLARE_API_TOKEN repository secret and run Site on main."
-            echo "$message" >> "$GITHUB_STEP_SUMMARY"
-            if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
-              echo "::error::$message"
-              exit 1
-            fi
-            echo "::warning::$message"
-            exit 0
-          fi
-
-          if [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
-            unset CLOUDFLARE_ACCOUNT_ID
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "::error::Set CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID in the production environment. neonink.app is unchanged."
+            exit 1
           fi
           test -f dist/index.html
           pnpm exec cf deploy ./dist
