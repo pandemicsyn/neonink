@@ -101,6 +101,28 @@ const ASSETS = {
 	'docs/reader-study.html': 'research/reader-study.html',
 };
 
+// The report and the original screenshots live together on pr-assets. Pin the
+// reviewed snapshot so later uploads there cannot change the production site.
+const AUDIT = '1c1438f00c5b7357e2b713e8e1266d87d462c5e6:audits/beta-1';
+
+/** @param {URL} dir Astro's freshly built static output. */
+function publishAudit(dir) {
+	const destination = fileURLToPath(new URL('audit/', dir));
+	let archive;
+	try {
+		archive = execFileSync('git', ['archive', '--format=tar', AUDIT], {
+			// git archive implicitly limits the tree to the current directory.
+			cwd: fileURLToPath(new URL('../..', import.meta.url)),
+			maxBuffer: 32 * 1024 * 1024,
+		});
+	} catch (cause) {
+		throw new Error('Cannot read the interface audit. Run `git fetch origin pr-assets` before building.', { cause });
+	}
+	mkdirSync(destination, { recursive: true });
+	execFileSync('tar', ['-xf', '-', '-C', destination], { input: archive });
+	if (!existsSync(join(destination, 'index.html'))) throw new Error('Missing /audit/index.html in the snapshot.');
+}
+
 /** The app's theme catalog: the site offers exactly the palettes the app ships. */
 const THEME_CATALOG = 'Sources/NeonInkCore/ThemeCatalog.swift';
 
@@ -323,6 +345,10 @@ export default function repoDocs() {
 				const siteRoot = fileURLToPath(config.root);
 				sync(siteRoot);
 				logger.info(`Synced ${PAGES.length} pages from the repository`);
+			},
+			'astro:build:done': ({ dir, logger }) => {
+				publishAudit(dir);
+				logger.info('Published the interface audit at /audit/');
 			},
 			'astro:server:setup': ({ server, logger }) => {
 				const siteRoot = server.config.root;
