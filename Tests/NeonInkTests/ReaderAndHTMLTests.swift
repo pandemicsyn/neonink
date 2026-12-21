@@ -219,6 +219,51 @@ final class ReaderAndHTMLTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testCompactTableUsesAvailableSpaceWithTheReviewInspectorOpen() async throws {
+        let root = try makeTempDirectory(prefix: "ReadingTable")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let markdown = """
+        Packing list
+
+        | Equipment | Quantity | Location | Notes |
+        | --- | ---: | --- | --- |
+        | Wide angle lens | 2 | Cabin | Check focus before boarding |
+        | Tripod | 3 | Studio | Spare in the van |
+        | Battery pack | 10 | Cabin | Keep warm |
+        """
+        _ = try writeUTF8(markdown, to: "List.md", in: root)
+        let library = LibraryRecord(displayName: "Field Notes", rootPath: root.path)
+        let loaded = try DocumentLoader.load(documentID: .init(libraryID: library.id, relativePath: "List.md"), in: library)
+        let document = try XCTUnwrap(loaded.parsedDocument)
+        let snapshot = AppearancePreferences.default.snapshot(for: .light)
+        for width: CGFloat in [338, snapshot.typography.layoutWidth] {
+            let rendered = await MarkdownDocumentRenderer.render(document: document, outline: loaded.outline,
+                                                                 snapshot: snapshot, contentWidth: width)
+            let view = NSTextView(frame: NSRect(x: 0, y: 0, width: width, height: 1000))
+            let container = try XCTUnwrap(view.textContainer)
+            container.lineFragmentPadding = 0
+            view.textStorage?.setAttributedString(rendered.attributedString)
+            let manager = try XCTUnwrap(view.layoutManager)
+            manager.ensureLayout(for: container)
+            let string = view.string as NSString
+            func bounds(_ word: String) throws -> NSRect {
+                let match = string.range(of: word)
+                let range = try XCTUnwrap(match.location == NSNotFound ? nil : match)
+                let glyphs = manager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+                let box = manager.boundingRect(forGlyphRange: glyphs, in: container)
+                var line = NSRange()
+                _ = manager.lineFragmentRect(forGlyphAt: glyphs.location, effectiveRange: &line)
+                XCTAssertGreaterThanOrEqual(NSMaxRange(line), NSMaxRange(glyphs), "\(word) broke mid-word at \(width) pt")
+                XCTAssertLessThanOrEqual(box.maxX, width + 1)
+                return box
+            }
+            let start = try bounds("Packing").minX
+            XCTAssertEqual(try bounds("Equipment").minX, start, accuracy: 6)
+            for word in ["Quantity", "Location", "Notes", "Battery", "boarding"] { _ = try bounds(word) }
+        }
+    }
+
     func testMarkdownRenderingCoversAllElementsLocalImageAndLinkStyling() async throws {
         let root = try makeTempDirectory(prefix: "RichMarkdown")
         defer { try? FileManager.default.removeItem(at: root) }

@@ -626,7 +626,7 @@ public enum MarkdownDocumentRenderer {
                     mermaidMeta = (source, estimatedHeight, snippet)
                 }
             } else if isTable {
-                styleReadingTable(blockAttr, snapshot: snapshot, sideInset: proseInset)
+                styleReadingTable(blockAttr, snapshot: snapshot, width: max(120, contentWidth), sideInset: proseInset)
                 blockKind = .table
             } else if node is BlockQuoteNode {
                 styleBlockQuote(
@@ -772,7 +772,9 @@ public enum MarkdownDocumentRenderer {
 
     /// Keep native text-table semantics, selection, and the author's column alignment.
     /// Only compact tables lose the vertical grid. Large matrices keep the full grid.
-    private static func styleReadingTable(_ text: NSMutableAttributedString, snapshot: ResolvedThemeSnapshot, sideInset: CGFloat) {
+    private static func styleReadingTable(
+        _ text: NSMutableAttributedString, snapshot: ResolvedThemeSnapshot, width: CGFloat, sideInset: CGFloat
+    ) {
         let all = NSRange(location: 0, length: text.length)
         var cells: [(NSParagraphStyle, NSTextTableBlock, NSRange)] = []
         var dense = false
@@ -785,27 +787,52 @@ public enum MarkdownDocumentRenderer {
             }
             cells.append((style, block, range))
         }
-        guard !dense else { return }
+        guard !dense, let first = cells.first?.1, let table = first.table.copy() as? NSTextTable else { return }
+        let columns = max(1, table.numberOfColumns)
+        let size = CGFloat(snapshot.typography.fontSize)
+        let headingFont = NSFont.monospacedDigitSystemFont(ofSize: max(12, 0.9 * size), weight: .semibold)
+        let bodyFont = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .regular)
+        let tableWidth = width - 2 * sideInset
+        let padding: CGFloat = tableWidth / CGFloat(columns) < 100 ? 3 : 5
+        let available = tableWidth - 2 - 2 * padding * CGFloat(columns)
+        let average = floor(available / CGFloat(columns))
+        var widths = [CGFloat](repeating: average, count: columns)
+        if average < 7 * size {
+            // Reserve room for intact words before sharing spare width. A single
+            // very long identifier must not squeeze every other column.
+            var minimums = [CGFloat](repeating: floor(average * 0.6), count: columns)
+            let string = text.string as NSString
+            for (_, block, range) in cells {
+                let font = block.startingRow == 0 ? headingFont : bodyFont
+                let column = block.startingColumn
+                let sample = string.substring(with: NSRange(location: range.location, length: min(192, range.length)))
+                for word in sample.split(whereSeparator: \.isWhitespace) {
+                    let length = ceil((String(word) as NSString).size(withAttributes: [.font: font]).width) + 2
+                    minimums[column] = max(minimums[column], min(length, average * 1.5))
+                }
+            }
+            let total = minimums.reduce(0, +)
+            let extra = max(0, available - total) / CGFloat(columns)
+            widths = minimums.map { floor($0 * min(1, available / total) + extra) }
+        }
+        // AppKit collapses margins on individual cells. The table owns the prose inset.
+        table.setWidth(sideInset, type: .absoluteValueType, for: .margin, edge: .minX)
+        table.setWidth(sideInset, type: .absoluteValueType, for: .margin, edge: .maxX)
         for (original, block, range) in cells {
-            guard let style = original.mutableCopy() as? NSMutableParagraphStyle,
-                  let cell = block.copy() as? NSTextTableBlock else { continue }
+            guard let style = original.mutableCopy() as? NSMutableParagraphStyle else { continue }
+            let cell = NSTextTableBlock(table: table, startingRow: block.startingRow, rowSpan: block.rowSpan,
+                                        startingColumn: block.startingColumn, columnSpan: block.columnSpan)
             let header = cell.startingRow == 0
-            let columns = max(cell.table.numberOfColumns, 1)
-            let indent = min(sideInset, max(0, (cell.contentWidth - 72) * CGFloat(columns) / 2))
-            cell.setWidth(0, type: .absoluteValueType, for: .border)
+            cell.setContentWidth(widths[cell.startingColumn], type: .absoluteValueType)
             cell.setWidth(header ? 1.25 : 0.75, type: .absoluteValueType, for: .border, edge: .maxY)
             cell.setWidth(5, type: .absoluteValueType, for: .padding)
+            for edge in [NSRectEdge.minX, .maxX] {
+                cell.setWidth(padding, type: .absoluteValueType, for: .padding, edge: edge)
+            }
             cell.setBorderColor(snapshot.colors.tableBorder.nsColor)
             cell.backgroundColor = .clear
-            if indent > 0 {
-                cell.setContentWidth(cell.contentWidth - 2 * indent / CGFloat(columns), type: .absoluteValueType)
-                if cell.startingColumn == 0 { cell.setWidth(indent, type: .absoluteValueType, for: .margin, edge: .minX) }
-                if cell.startingColumn == columns - 1 { cell.setWidth(indent, type: .absoluteValueType, for: .margin, edge: .maxX) }
-            }
             style.textBlocks = [cell]
-            let size = CGFloat(snapshot.typography.fontSize)
-            let font = NSFont.monospacedDigitSystemFont(ofSize: header ? max(12, 0.9 * size) : size,
-                                                        weight: header ? .semibold : .regular)
+            let font = header ? headingFont : bodyFont
             text.addAttributes([.paragraphStyle: style, .font: font,
                                 .foregroundColor: header ? snapshot.colors.mutedText.nsColor : snapshot.colors.text.nsColor],
                                range: range)
