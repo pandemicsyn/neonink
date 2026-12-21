@@ -1,0 +1,11 @@
+# Publishing an audit to neonink.app
+
+Publish only when the user has authorized that destination. A direct URL on the site and the public `pr-assets` branch are public even if the report is omitted from search. Check all captures, file names, source links and proposal artwork. Use synthetic documents and clean profiles. If an image contains private material, recapture it before upload.
+
+1. Inspect the current `site/README.md`, `site/AGENTS.md` and `site/integrations/interface-audit.mjs` in the checkout. Confirm whether the goal is to replace the existing report or give a new version a separate URL. Preserve existing shared links unless replacement was requested.
+2. Run the [build and checks](report.md) with `--site-url` matching the actual destination, including its trailing slash. Only the contents of `web/` belong in the published snapshot. Exclude the offline copy, source workspace, helper app, test results and unused captures.
+3. Follow the repository's `pr-assets` convention. Fetch the current branch and append the reviewed directory, for example `audits/beta-2/`. Check the staged paths, fast-forward without force, confirm the remote SHA and compare a downloaded image. Pin the exact commit and directory in the site integration. Keep binaries off main and feature branches.
+4. Preserve the integration order. Repo docs run first. Starlight finishes Pagefind and sitemap generation before the direct-link snapshot is extracted. Run `git diff --check`, `pnpm build` in `site/` and `pnpm run deploy:dry-run`. Compare every file in the built report to the reviewed snapshot. Verify search results and sitemap omit the unlisted route.
+5. Follow the existing site publication process. Verify the live HTML and images against the staged bytes. Check a direct comparison URL, the landing page, all download redirects and the signed Sparkle feed using `RELEASING.md`. A green build alone does not establish publication. On an interrupted deploy, check the current Worker version and live files before retrying.
+
+Report the verified URL, what is public and any remaining limitations. Publishing an audit does not authorize a new app release, a change to credentials, or implementation of design proposals.
