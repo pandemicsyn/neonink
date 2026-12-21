@@ -663,15 +663,9 @@ public final class AppStore {
         activeThemeSnapshot.colors
     }
 
-    public var preferredSwiftUIColorScheme: ColorScheme? {
-        if let livePreviewOverride {
-            return livePreviewOverride.theme.appearance == .dark ? .dark : .light
-        }
-        switch appearance.mode {
-        case .system: return nil
-        case .light: return .light
-        case .dark: return .dark
-        }
+    /// Keep native controls and rendered content on the same resolved appearance.
+    public var preferredSwiftUIColorScheme: ColorScheme {
+        effectiveAppearance == .dark ? .dark : .light
     }
 
     // MARK: - Launch, Monitoring & Persistence
@@ -2856,8 +2850,6 @@ public final class AppStore {
         activeHeadingID = nil
         saveImmediately()
 
-        let snapshot = activeThemeSnapshot
-        let width = effectiveRenderWidth
         let reviewStore = reviewInboxStore
 
         documentLoadTask = Task { [weak self] in
@@ -2951,8 +2943,8 @@ public final class AppStore {
                     self.startRender(
                         document: ast,
                         outline: loaded.outline,
-                        snapshot: snapshot,
-                        width: width,
+                        snapshot: self.activeThemeSnapshot,
+                        width: self.effectiveRenderWidth,
                         loadToken: loadToken,
                         pendingRemap: nil
                     )
@@ -3023,8 +3015,6 @@ public final class AppStore {
         renderTask?.cancel()
         isRenderingDocument = false
 
-        let snapshot = activeThemeSnapshot
-        let width = effectiveRenderWidth
         let reviewStore = reviewInboxStore
 
         documentLoadTask = Task { [weak self, revisionOpenTask, generation = monitoringGeneration] in
@@ -3165,8 +3155,8 @@ public final class AppStore {
                     self.startRender(
                         document: ast,
                         outline: loaded.outline,
-                        snapshot: snapshot,
-                        width: width,
+                        snapshot: self.activeThemeSnapshot,
+                        width: self.effectiveRenderWidth,
                         loadToken: loadToken,
                         pendingRemap: priorRemap
                     )
@@ -3187,8 +3177,8 @@ public final class AppStore {
                         self.startRender(
                             document: ast,
                             outline: loaded.outline,
-                            snapshot: snapshot,
-                            width: width,
+                            snapshot: self.activeThemeSnapshot,
+                            width: self.effectiveRenderWidth,
                             loadToken: loadToken,
                             pendingRemap: nil
                         )
@@ -3744,22 +3734,32 @@ public final class AppStore {
     }
 
     public func setAppearanceMode(_ mode: AppearanceMode) {
-        guard appearance.mode != mode else { return }
+        guard appearance.mode != mode || livePreviewOverride != nil else { return }
+        livePreviewOverride = nil
         appearance.mode = mode
         saveImmediately()
         reRenderPreservingAnchor()
     }
 
     public func selectTheme(id: String, for targetAppearance: ThemeAppearance) {
-        switch targetAppearance {
-        case .light:
-            appearance.selectedLightThemeID = id
-        case .dark:
-            appearance.selectedDarkThemeID = id
-        }
+        guard let theme = ThemeCatalog.themes(for: targetAppearance, customThemes: appearance.customThemes)
+            .first(where: { $0.id == id }) else { return }
+        activateTheme(theme)
         saveImmediately()
-        if effectiveAppearance == targetAppearance && livePreviewOverride == nil {
-            reRenderPreservingAnchor()
+        reRenderPreservingAnchor()
+    }
+
+    /// A direct choice should appear immediately, even when macOS is on the
+    /// opposite side of the pair. Keep the other side for the next mode change.
+    private func activateTheme(_ theme: ThemeDefinition) {
+        livePreviewOverride = nil
+        switch theme.appearance {
+        case .light:
+            appearance.selectedLightThemeID = theme.id
+            appearance.mode = .light
+        case .dark:
+            appearance.selectedDarkThemeID = theme.id
+            appearance.mode = .dark
         }
     }
 
@@ -3793,14 +3793,7 @@ public final class AppStore {
         } else {
             appearance.customThemes.append(custom)
         }
-        if selectImmediately {
-            switch custom.appearance {
-            case .light:
-                appearance.selectedLightThemeID = custom.id
-            case .dark:
-                appearance.selectedDarkThemeID = custom.id
-            }
-        }
+        if selectImmediately { activateTheme(custom) }
         saveImmediately()
         if effectiveAppearance == custom.appearance && livePreviewOverride == nil {
             reRenderPreservingAnchor()

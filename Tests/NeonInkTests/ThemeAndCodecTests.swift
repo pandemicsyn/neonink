@@ -182,8 +182,8 @@ final class ThemeAndCodecTests: XCTestCase {
             mode: .dark,
             selectedLightThemeID: "daybreak",
             selectedDarkThemeID: customTheme.id,
-            useExtendedLightPalette: true,
-            useExtendedDarkPalette: true,
+            useExtendedLightPalette: false,
+            useExtendedDarkPalette: false,
             customThemes: [customTheme],
             typography: customTypography
         )
@@ -193,8 +193,8 @@ final class ThemeAndCodecTests: XCTestCase {
         XCTAssertEqual(prefs.mode, .system)
         XCTAssertEqual(prefs.selectedLightThemeID, "paper")
         XCTAssertEqual(prefs.selectedDarkThemeID, "midnight")
-        XCTAssertFalse(prefs.useExtendedLightPalette)
-        XCTAssertFalse(prefs.useExtendedDarkPalette)
+        XCTAssertTrue(prefs.useExtendedLightPalette)
+        XCTAssertTrue(prefs.useExtendedDarkPalette)
         XCTAssertEqual(prefs.customThemes, [customTheme], "resetToDefaultPair must not delete custom themes.")
         XCTAssertEqual(prefs.typography, customTypography, "resetToDefaultPair must not alter typography settings.")
     }
