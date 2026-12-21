@@ -1635,17 +1635,22 @@ final class AppStoreMCPReviewTests: XCTestCase {
         XCTAssertTrue(hasUndo)
         let receipt = try XCTUnwrap(store.inboxReviewReceipt)
         XCTAssertEqual(receipt.id, row.id)
+        XCTAssertEqual(store.inboxDecisionAnnouncement(for: receipt), "plan.md reviewed in Inbox. Undo is available.")
+        XCTAssertNil(store.inboxDecisionAnnouncement(for: row))
         XCTAssertTrue(store.visibleInbox.isEmpty)
         XCTAssertNil(store.readerReviewReceipt)
         XCTAssertNil(store.currentDocumentID)
 
         store.reviewInboxScope = .library(UUID())
         XCTAssertNil(store.inboxReviewReceipt)
+        XCTAssertEqual(store.inboxDecisionAnnouncement(for: receipt), "plan.md reviewed in Inbox.")
         store.reviewInboxScope = .library(library.id)
         XCTAssertEqual(store.inboxReviewReceipt?.id, row.id)
         store.reopenInboxEntryReview(receipt)
         let restored = await waitUntil { store.inboxReviewReceipt == nil && store.visibleInbox.first?.id == row.id }
         XCTAssertTrue(restored)
+        XCTAssertEqual(store.inboxDecisionAnnouncement(for: row), "plan.md returned to Needs Review.")
+        XCTAssertNil(store.inboxDecisionAnnouncement(for: receipt))
         XCTAssertTrue(try XCTUnwrap(store.visibleInbox.first).isUnreadPendingReview)
         XCTAssertNil(store.currentDocumentID)
 
@@ -1655,7 +1660,9 @@ final class AppStoreMCPReviewTests: XCTestCase {
         let hasReaderUndo = await waitUntil { store.readerReviewReceipt?.id == row.id }
         XCTAssertTrue(hasReaderUndo)
         XCTAssertNil(store.inboxReviewReceipt)
-        XCTAssertTrue(try XCTUnwrap(store.readerReviewReceipt).isRead)
+        let readerReceipt = try XCTUnwrap(store.readerReviewReceipt)
+        XCTAssertTrue(readerReceipt.isRead)
+        XCTAssertEqual(store.inboxDecisionAnnouncement(for: readerReceipt), "plan.md reviewed in Inbox. Undo is available.")
 
         try writeUTF8("# Revised Plan\n", to: "plan.md", in: root)
         let revision = try await scanSnapshot(for: library)
@@ -1663,6 +1670,7 @@ final class AppStoreMCPReviewTests: XCTestCase {
         await store.applySuccessfulSnapshot(revision, reconciliation: reconciliation, isInitialBaseline: false)
         XCTAssertNil(store.readerReviewReceipt)
         XCTAssertNil(store.inboxReviewReceipt)
+        XCTAssertNil(store.inboxDecisionAnnouncement(for: readerReceipt))
     }
 
     // MARK: - 9. Same-Bytes Reversion & Delete/Recreate Explicit Re-Request Regressions

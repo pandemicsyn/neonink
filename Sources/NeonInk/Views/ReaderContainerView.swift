@@ -87,8 +87,7 @@ struct ReaderContainerView: View {
                 HStack {
                     Label("Reviewed in Inbox · \(receipt.fileName)", systemImage: "checkmark.circle")
                         .lineLimit(1).truncationMode(.middle)
-                    Button("Undo") { store.reopenInboxEntryReview(receipt) }
-                        .help("Reopen Review for \(receipt.fileName). Approval stays unchanged.")
+                    InboxUndoButton(receipt: receipt, reopen: store.reopenInboxEntryReview)
                     Spacer(minLength: 4)
                     if store.isReviewInboxSelected, let next = store.nextInboxTarget {
                         Button("Open next · \(next.title)") {

@@ -1,4 +1,3 @@
-import Accessibility
 import AppKit
 import Foundation
 import MarkdownKit
@@ -151,6 +150,7 @@ public final class AppStore {
     public var reviewInboxScope: FullTextSearchScope = .allLibraries
     public var reviewInboxEntries: [ReviewInboxRowItem] = []
     private var reviewedReceipt: ReviewInboxRowItem?
+    @ObservationIgnored private var inboxAnnouncementTask: Task<Void, Never>?
 
     var readerReviewReceipt: ReviewInboxRowItem? {
         guard let receipt = reviewedReceipt, receipt.documentID == currentDocumentID,
@@ -1773,33 +1773,48 @@ public final class AppStore {
 
     func recordInboxDecision(_ result: ReviewActionResult) {
         guard case .applied(let state) = result else { return }
-        guard state.status == .reviewed else {
-            if reviewedReceipt?.documentID == state.id { reviewedReceipt = nil }
-            return
-        }
+        inboxAnnouncementTask?.cancel()
         guard let entry = reviewInboxEntries.first(where: {
-            $0.documentID == state.id && $0.revisionState.currentRevisionID == state.currentRevision && $0.isReviewed
+            $0.documentID == state.id && $0.revisionState.currentRevisionID == state.currentRevision
         }) else { return }
-        reviewedReceipt = entry
+        if state.status == .reviewed, entry.isReviewed {
+            reviewedReceipt = entry
+            if isReviewInboxSelected && !isDistractionFree {
+                inboxCursor.update(visibleInbox, sameIdentity: { $0.documentID == $1.documentID })
+            }
+        } else {
+            guard state.isPendingInInbox, entry.needsReview else { return }
+            if reviewedReceipt?.documentID == state.id { reviewedReceipt = nil }
+        }
+
+        // Let VoiceOver finish processing the list's change of focus before speaking
+        // the result. Recheck the revision and Return target after that transition.
+        inboxAnnouncementTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled, let message = self?.inboxDecisionAnnouncement(for: entry),
+                  let app = NSApp, app.isActive else { return }
+            NSAccessibility.post(element: app, notification: .announcementRequested, userInfo: [
+                .announcement: message,
+                .priority: NSAccessibilityPriorityLevel.high.rawValue
+            ])
+        }
+    }
+
+    func inboxDecisionAnnouncement(for entry: ReviewInboxRowItem) -> String? {
+        guard reviewInboxEntries.contains(where: { $0.id == entry.id && $0.isReviewed == entry.isReviewed }) else { return nil }
+        if !entry.isReviewed { return "\(entry.fileName) returned to Needs Review." }
         var message = "\(entry.fileName) reviewed in Inbox."
-        if readerReviewReceipt != nil || inboxReviewReceipt != nil {
+        if readerReviewReceipt?.id == entry.id || inboxReviewReceipt?.id == entry.id {
             message += " Undo is available."
         }
-        if isReviewInboxSelected && !isDistractionFree {
-            let rows = visibleInbox
-            inboxCursor.update(rows)
-            if let next = nextInboxTarget {
-                message += " Return opens \(next.title), \(next.fileName)."
-            }
+        if isReviewInboxSelected && !isDistractionFree, let next = nextInboxTarget {
+            message += " Return opens \(next.title)."
         }
-        AccessibilityNotification.Announcement(message).post()
+        return message
     }
 
     var nextInboxTarget: ReviewInboxRowItem? {
-        let rows = visibleInbox
-        guard rows.indices.contains(inboxCursor.index) else { return nil }
-        let row = rows[inboxCursor.index]
-        return row.documentID != currentDocumentID && row.canOpenDocument ? row : nil
+        inboxCursor.nextInboxTarget(in: visibleInbox, excluding: currentDocumentID)
     }
 
     public func markInboxEntryReviewed(_ entry: ReviewInboxRowItem) {

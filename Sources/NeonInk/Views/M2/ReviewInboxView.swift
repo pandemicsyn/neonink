@@ -7,6 +7,14 @@ enum ReviewInboxOfflineState: Equatable, Sendable {
     case allLibrariesOffline(singleLibraryID: UUID?, singleLibraryName: String?)
 }
 
+extension DocumentListSelection where Row == ReviewInboxRowItem {
+    func nextInboxTarget(in visible: [Row], excluding openDocument: DocumentID?) -> Row? {
+        guard visible.indices.contains(index) else { return nil }
+        let target = visible[index]
+        return target.canOpenDocument && target.documentID != openDocument ? target : nil
+    }
+}
+
 /// Themed Inbox presentation component tracking per-revision reading and Inbox review independently.
 ///
 /// Only submissions enter Inbox: successful changed MCP writes automatically submit, and explicit
@@ -215,12 +223,15 @@ public struct ReviewInboxView: View {
                 .frame(height: 1)
 
             HStack(spacing: 6) {
-                filterBar(counts: currentCounts)
+                filterBar
                 if let scopeBinding, libraries.count > 1 {
                     libraryScopeBar(scopeBinding: scopeBinding)
                 }
             }
-            .padding(.horizontal, 8)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(colors.sidebarBackground.swiftUIColor)
             Divider()
 
             if let errorMessage, !errorMessage.isEmpty {
@@ -245,11 +256,14 @@ public struct ReviewInboxView: View {
                 emptyKind: emptyKind
             )
 
-            Rectangle()
-                .fill(colors.border.swiftUIColor)
-                .frame(height: 1)
-
-            footer
+            let receipt = store?.inboxReviewReceipt
+            let target = keyboardSelection.nextInboxTarget(in: currentVisible, excluding: selectedDocumentID)
+            if receipt != nil || target != nil {
+                Rectangle()
+                    .fill(colors.border.swiftUIColor)
+                    .frame(height: 1)
+                footer(receipt: receipt, target: target)
+            }
         }
         .background(colors.listBackground.swiftUIColor)
         .accessibilityElement(children: .contain)
@@ -369,7 +383,7 @@ public struct ReviewInboxView: View {
         .background(colors.windowBackground.swiftUIColor)
     }
 
-    private func filterBar(counts: ReviewInboxPresentationCounts) -> some View {
+    private var filterBar: some View {
         Picker("Filter Inbox", selection: $filter) {
             Text("Needs Review").tag(ReviewInboxPresentationFilter.needsReview)
             Text("Unread").tag(ReviewInboxPresentationFilter.unread)
@@ -378,10 +392,7 @@ public struct ReviewInboxView: View {
             Text("All").tag(ReviewInboxPresentationFilter.all)
         }
         .labelsHidden()
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(colors.sidebarBackground.swiftUIColor)
+        .fixedSize(horizontal: true, vertical: false)
         .help("Filter Inbox submissions by review and read state")
         .accessibilityLabel("Filter Inbox submissions")
     }
@@ -395,10 +406,7 @@ public struct ReviewInboxView: View {
             }
         }
         .labelsHidden()
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(colors.sidebarBackground.swiftUIColor)
+        .frame(maxWidth: .infinity, alignment: .trailing)
         .help("Limit Inbox to submissions in one library")
         .accessibilityLabel("Filter Inbox by library")
     }
@@ -762,28 +770,21 @@ public struct ReviewInboxView: View {
 
     // MARK: - Footer
 
-    private var footer: some View {
+    private func footer(receipt: ReviewInboxRowItem?, target: ReviewInboxRowItem?) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            if let receipt = store?.inboxReviewReceipt {
+            if let receipt {
                 let path = "\(receipt.libraryName) › \(receipt.relativePath)"
                 HStack(spacing: 8) {
                     Text("Reviewed · \(receipt.isDuplicateFileName ? path : receipt.fileName)")
                         .lineLimit(1).truncationMode(.middle)
                         .help(path)
                     Spacer(minLength: 4)
-                    Button("Undo") { onReopenReview(receipt) }
-                        .fixedSize()
-                        .accessibilityLabel("Undo Mark Reviewed for \(path)")
-                        .help("Reopen Review for \(receipt.fileName). Approval stays unchanged.")
+                    InboxUndoButton(receipt: receipt, reopen: onReopenReview)
                 }
             }
-            let rows = visibleEntries
-            if rows.indices.contains(keyboardSelection.index) {
-                let target = rows[keyboardSelection.index]
-                if target.canOpenDocument {
-                    Text("Return opens \(target.title)").font(.callout).lineLimit(2)
-                        .help("\(target.libraryName) › \(target.relativePath)")
-                }
+            if let target {
+                Text("Return opens \(target.title)").font(.callout).lineLimit(2)
+                    .help("\(target.libraryName) › \(target.relativePath)")
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -791,5 +792,25 @@ public struct ReviewInboxView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
         .background(colors.sidebarBackground.swiftUIColor)
+    }
+}
+
+struct InboxUndoButton: View {
+    let receipt: ReviewInboxRowItem
+    let reopen: (ReviewInboxRowItem) -> Void
+    @Environment(AppStore.self) private var store: AppStore?
+    @Environment(AppSceneCoordinator.self) private var coordinator: AppSceneCoordinator?
+
+    var body: some View {
+        Button("Undo") {
+            // Hand focus back before removing the button, so macOS doesn't select the sidebar.
+            if let store, store.isReviewInboxSelected, !store.isDistractionFree {
+                coordinator?.requestedPaneFocus = .reviewInbox
+            }
+            reopen(receipt)
+        }
+        .fixedSize()
+        .accessibilityLabel("Undo Mark Reviewed for \(receipt.libraryName) › \(receipt.relativePath)")
+        .help("Reopen Review for \(receipt.fileName). Approval stays unchanged.")
     }
 }

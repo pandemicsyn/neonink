@@ -155,6 +155,38 @@ final class WorkspaceNavigationTests: XCTestCase {
         XCTAssertNil(resumed.persistence.load().pinnedInspector)
     }
 
+    func testInboxAnnouncementUsesTheCurrentReturnTargetAfterFocusMoves() throws {
+        let store = try makeStore()
+        let reviewed = ReviewInboxRowItem(
+            documentID: file("Prints.md").id, title: "Print selection", libraryName: field.displayName,
+            readState: .unread, reviewState: .reviewed, isReviewRequested: true
+        )
+        let pending = ["Exposure.html", "Aurora.md"].map { name in
+            ReviewInboxRowItem(documentID: file(name).id, title: name, libraryName: field.displayName,
+                               readState: .unread, reviewState: .needsReview, isReviewRequested: true)
+        }
+        store.reviewInboxEntries = [reviewed] + pending
+        store.middlePane = .reviewInbox
+        let visible = store.visibleInbox
+        XCTAssertEqual(visible.count, 2)
+        for (index, target) in visible.enumerated() {
+            store.inboxCursor.index = index
+            XCTAssertEqual(store.inboxDecisionAnnouncement(for: reviewed),
+                           "Prints.md reviewed in Inbox. Return opens \(target.title).")
+            store.currentDocumentID = target.documentID
+            XCTAssertNil(store.nextInboxTarget)
+            XCTAssertEqual(store.inboxDecisionAnnouncement(for: reviewed), "Prints.md reviewed in Inbox.")
+            store.currentDocumentID = nil
+        }
+        store.isDistractionFree = true
+        XCTAssertEqual(store.inboxDecisionAnnouncement(for: reviewed), "Prints.md reviewed in Inbox.")
+        store.isDistractionFree = false
+        store.middlePane = .documents
+        XCTAssertEqual(store.inboxDecisionAnnouncement(for: reviewed), "Prints.md reviewed in Inbox.")
+        store.reviewInboxEntries = pending
+        XCTAssertNil(store.inboxDecisionAnnouncement(for: reviewed))
+    }
+
     func testQueueMovingFocusRetainsTheOpenFileAndOnlyNamesARealNextItem() throws {
         let store = try makeStore()
         let rows = ["Prints.md", "Exposure.html", "Aurora.md"].map { path in
