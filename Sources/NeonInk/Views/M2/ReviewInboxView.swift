@@ -763,16 +763,31 @@ public struct ReviewInboxView: View {
     // MARK: - Footer
 
     private var footer: some View {
-        HStack(spacing: 12) {
-            if visibleEntries.indices.contains(keyboardSelection.index) {
-                let target = visibleEntries[keyboardSelection.index]
+        VStack(alignment: .leading, spacing: 6) {
+            if let receipt = store?.inboxReviewReceipt {
+                let path = "\(receipt.libraryName) › \(receipt.relativePath)"
+                HStack(spacing: 8) {
+                    Text("Reviewed · \(receipt.isDuplicateFileName ? path : receipt.fileName)")
+                        .lineLimit(1).truncationMode(.middle)
+                        .help(path)
+                    Spacer(minLength: 4)
+                    Button("Undo") { onReopenReview(receipt) }
+                        .fixedSize()
+                        .accessibilityLabel("Undo Mark Reviewed for \(path)")
+                        .help("Reopen Review for \(receipt.fileName). Approval stays unchanged.")
+                }
+            }
+            let rows = visibleEntries
+            if rows.indices.contains(keyboardSelection.index) {
+                let target = rows[keyboardSelection.index]
                 if target.canOpenDocument {
                     Text("Return opens \(target.title)").font(.callout).lineLimit(2)
                         .help("\(target.libraryName) › \(target.relativePath)")
                 }
             }
-            Spacer(minLength: 4)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .foregroundStyle(colors.text.swiftUIColor)
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
         .background(colors.sidebarBackground.swiftUIColor)

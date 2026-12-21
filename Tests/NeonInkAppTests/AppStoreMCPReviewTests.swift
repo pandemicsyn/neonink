@@ -1609,6 +1609,62 @@ final class AppStoreMCPReviewTests: XCTestCase {
         XCTAssertEqual(clearedState.lastReviewedRevision, planV1Rev)
     }
 
+    func testReviewingAnUnopenedSubmissionKeepsUndoInTheInbox() async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Project", isDirectory: true)
+        let text = "# Migration Plan\n"
+        try writeUTF8(text, to: "plan.md", in: root)
+        let library = LibraryRecord(displayName: "Project", rootPath: root.path)
+        let plan = DocumentID(libraryID: library.id, relativePath: "plan.md")
+        let (store, _, reviewStore) = try makeStore(
+            appSupportDir: workspace.appendingPathComponent("Support"),
+            libraries: [library]
+        )
+        defer { store.shutdownMonitoring() }
+        let snapshot = try await scanSnapshot(for: library)
+        await store.applySuccessfulSnapshot(snapshot, reconciliation: nil, isInitialBaseline: true)
+        _ = try await reviewStore.applyReviewRequest(documentID: plan, expectedRevision: sha256(text))
+        await store.refreshReviewInboxFromStore()
+        store.middlePane = .reviewInbox
+        let row = try XCTUnwrap(store.visibleInbox.first)
+        XCTAssertTrue(row.isUnreadPendingReview)
+
+        store.markInboxEntryReviewed(row)
+        let hasUndo = await waitUntil { store.inboxReviewReceipt != nil }
+        XCTAssertTrue(hasUndo)
+        let receipt = try XCTUnwrap(store.inboxReviewReceipt)
+        XCTAssertEqual(receipt.id, row.id)
+        XCTAssertTrue(store.visibleInbox.isEmpty)
+        XCTAssertNil(store.readerReviewReceipt)
+        XCTAssertNil(store.currentDocumentID)
+
+        store.reviewInboxScope = .library(UUID())
+        XCTAssertNil(store.inboxReviewReceipt)
+        store.reviewInboxScope = .library(library.id)
+        XCTAssertEqual(store.inboxReviewReceipt?.id, row.id)
+        store.reopenInboxEntryReview(receipt)
+        let restored = await waitUntil { store.inboxReviewReceipt == nil && store.visibleInbox.first?.id == row.id }
+        XCTAssertTrue(restored)
+        XCTAssertTrue(try XCTUnwrap(store.visibleInbox.first).isUnreadPendingReview)
+        XCTAssertNil(store.currentDocumentID)
+
+        store.openDocument(plan, keepMiddlePane: true)
+        await flushDocumentWork(store)
+        store.markCurrentDocumentReviewed()
+        let hasReaderUndo = await waitUntil { store.readerReviewReceipt?.id == row.id }
+        XCTAssertTrue(hasReaderUndo)
+        XCTAssertNil(store.inboxReviewReceipt)
+        XCTAssertTrue(try XCTUnwrap(store.readerReviewReceipt).isRead)
+
+        try writeUTF8("# Revised Plan\n", to: "plan.md", in: root)
+        let revision = try await scanSnapshot(for: library)
+        let reconciliation = LibraryReconciler.reconcile(previous: snapshot, current: revision)
+        await store.applySuccessfulSnapshot(revision, reconciliation: reconciliation, isInitialBaseline: false)
+        XCTAssertNil(store.readerReviewReceipt)
+        XCTAssertNil(store.inboxReviewReceipt)
+    }
+
     // MARK: - 9. Same-Bytes Reversion & Delete/Recreate Explicit Re-Request Regressions
 
     func testReviewedDirectDiskRequestRevertedToSameBytesAllowsExplicitReRequestAtNewGeneration() async throws {

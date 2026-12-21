@@ -150,7 +150,21 @@ public final class AppStore {
     public var reviewInboxFilter: ReviewInboxPresentationFilter = .defaultFilter
     public var reviewInboxScope: FullTextSearchScope = .allLibraries
     public var reviewInboxEntries: [ReviewInboxRowItem] = []
-    private(set) var reviewedReceipt: ReviewInboxRowItem?
+    private var reviewedReceipt: ReviewInboxRowItem?
+
+    var readerReviewReceipt: ReviewInboxRowItem? {
+        guard let receipt = reviewedReceipt, receipt.documentID == currentDocumentID,
+              receipt.revisionState.currentRevisionID == currentDocumentRevision else { return nil }
+        return receipt
+    }
+
+    /// A row can be reviewed from its context menu or VoiceOver without opening it.
+    var inboxReviewReceipt: ReviewInboxRowItem? {
+        guard isReviewInboxSelected, !isDistractionFree, let receipt = reviewedReceipt,
+              readerReviewReceipt == nil,
+              reviewInboxScope.libraryID == nil || reviewInboxScope.libraryID == receipt.documentID.libraryID else { return nil }
+        return receipt
+    }
 
     var visibleInbox: [ReviewInboxRowItem] {
         ReviewInboxPresentation.filteredEntries(reviewInboxEntries, filter: reviewInboxFilter, scopeLibraryID: reviewInboxScope.libraryID)
@@ -1767,8 +1781,11 @@ public final class AppStore {
             $0.documentID == state.id && $0.revisionState.currentRevisionID == state.currentRevision && $0.isReviewed
         }) else { return }
         reviewedReceipt = entry
-        var message = "\(entry.fileName) reviewed in Inbox. Undo is available."
-        if isReviewInboxSelected {
+        var message = "\(entry.fileName) reviewed in Inbox."
+        if readerReviewReceipt != nil || inboxReviewReceipt != nil {
+            message += " Undo is available."
+        }
+        if isReviewInboxSelected && !isDistractionFree {
             let rows = visibleInbox
             inboxCursor.update(rows)
             if let next = nextInboxTarget {

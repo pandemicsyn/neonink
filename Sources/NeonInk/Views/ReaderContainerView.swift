@@ -83,8 +83,7 @@ struct ReaderContainerView: View {
         let isCompactToolbar = self.isCompactToolbar
 
         VStack(spacing: 0) {
-            if let receipt = store.reviewedReceipt, receipt.documentID == store.currentDocumentID,
-               receipt.revisionState.currentRevisionID == store.currentDocumentRevision {
+            if let receipt = store.readerReviewReceipt {
                 HStack {
                     Label("Reviewed in Inbox · \(receipt.fileName)", systemImage: "checkmark.circle")
                         .lineLimit(1).truncationMode(.middle)

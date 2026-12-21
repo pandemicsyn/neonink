@@ -30,7 +30,9 @@ In Documents, type part of a name or path. Use **↑** and **↓** to move the h
 
 If no names or paths match, choose **Search text** to look for the same phrase in document contents. Escape clears the query first, then returns to your previous pane. Open the document title to jump to a heading or reveal the file in Finder. Choose **Navigate → Show Outline** to keep the headings beside the document.
 
-In Inbox and Recently Changed, use **↑** and **↓** to select a row and **Return** to open it. When a button or menu has focus, press **⇧⌘I** or **⇧⌘R** again to return to the list. The outline shows where Return will go. The **Open** label stays with the file you’re reading. Marking an Inbox item reviewed keeps that document open. Use **Undo** to return it to the queue, or choose the named next request. **Changed since I read it** filters Recently Changed to files with a known earlier read. A first scan creates no review requests.
+In Inbox and Recently Changed, use **↑** and **↓** to select a row and **Return** to open it. When a button or menu has focus, press **⇧⌘I** or **⇧⌘R** again to return to the list. The outline shows where Return will go. The **Open** label stays with the file you’re reading. **Changed since I read it** filters Recently Changed to files with a known earlier read. A first scan creates no review requests.
+
+**Mark Reviewed** keeps the current document open. Use **Undo** in the reader to return it to the queue, or open the named next request. If you mark an unopened submission reviewed from its context menu or VoiceOver actions, **Undo** appears at the bottom of the Inbox. The submission stays unread.
 
 To annotate a passage, select text and press **⌥⌘N**. Check the quoted passage before submitting. A private note stays on this Mac. Choose **Comment** to draft a shared discussion. Escape dismisses an open confirmation or collapses a typed note or comment. **Resume** restores the draft, audience and quote. Choose **Keep Original Quote** or **Use New Selection** to resolve a changed selection. Reading a document, reviewing an Inbox entry and approving a revision are separate actions.
 
