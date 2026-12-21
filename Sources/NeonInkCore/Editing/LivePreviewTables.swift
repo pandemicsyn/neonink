@@ -5,8 +5,8 @@ import AppKit
 @MainActor
 final class LivePreviewTables {
     private struct Region {
-        let range: NSRange
-        let table: NSRange?
+        var range: NSRange
+        var table: NSRange?
         var didParse = false
         var preview: LivePreviewTable?
     }
@@ -15,6 +15,7 @@ final class LivePreviewTables {
     private let previews = NSCache<NSData, LivePreviewTable>()
     private let bitmaps = NSCache<NSImage, NSImage>()
     private var recent: Region?
+    private var plainLine: NSRange?
     private var beforeEdit: (location: Int, preview: LivePreviewTable)?
     private(set) var editing: NSRange?
     private(set) var parseCount = 0
@@ -27,6 +28,7 @@ final class LivePreviewTables {
     }
 
     func reset() {
+        plainLine = nil
         recent = nil
         beforeEdit = nil
         editing = nil
@@ -68,6 +70,7 @@ final class LivePreviewTables {
     }
 
     func select(_ offset: Int, in text: NSString) {
+        plainLine = nil
         guard offset != NSNotFound, offset <= text.length else {
             editing = nil
             return
@@ -75,7 +78,9 @@ final class LivePreviewTables {
         if let editing, NSLocationInRange(offset, editing) { return }
         let line = text.paragraphRange(for: NSRange(location: offset, length: 0))
         if let editing, NSLocationInRange(line.location, editing) { return }
-        editing = region(at: line, in: text)?.table.flatMap { NSLocationInRange(line.location, $0) ? $0 : nil }
+        let region = region(at: line, in: text)
+        if region == nil { plainLine = line }
+        editing = region?.table.flatMap { NSLocationInRange(line.location, $0) ? $0 : nil }
     }
 
     /// Track the open source block through temporarily incomplete syntax. An
@@ -83,6 +88,8 @@ final class LivePreviewTables {
     func didEdit(_ text: NSString, range: NSRange, delta: Int) -> NSRange? {
         let prior = recent
         recent = nil
+        let oldLine = plainLine
+        plainLine = nil
         let oldEnd = NSMaxRange(range) - delta
         if var block = editing {
             if range.location <= block.location, oldEnd >= NSMaxRange(block) {
@@ -111,6 +118,23 @@ final class LivePreviewTables {
         // even when the edit has removed the last pipe in the delimiter.
         guard range.length < text.length else { return nil }
         let lines = text.paragraphRange(for: range)
+        // A caption can touch the grid without belonging to it. If this
+        // remains a single pipe-free paragraph, its neighbors are unchanged.
+        // For deletion/replacement we must also know the original line was
+        // plain. Otherwise deleting a delimiter's last pipe needs a refresh.
+        let knownPlain = oldLine.map {
+            $0.location == lines.location && $0.length + delta == lines.length && oldEnd <= NSMaxRange($0)
+        } ?? false
+        if oldEnd == range.location || knownPlain, !isPipeLine(lines, in: text),
+           text.rangeOfCharacter(from: .newlines, options: [], range: range).location == NSNotFound {
+            plainLine = lines
+            recent = prior
+            if let prior, oldEnd <= prior.range.location {
+                recent?.range.location += delta
+                recent?.table?.location += delta
+            }
+            return nil
+        }
         var affected: NSRange?
         for offset in [lines.location - 1, NSMaxRange(lines)] where offset >= 0 && offset < text.length {
             let line = text.paragraphRange(for: NSRange(location: offset, length: 0))

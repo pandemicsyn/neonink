@@ -265,3 +265,40 @@ func benchmark(_ args: [String]) throws {
     ]
     print(String(decoding: try JSONEncoder().encode(report), as: UTF8.self))
 }
+
+/// Include deferred TextKit invalidations. A synchronous loop can miss the
+/// expensive redraw one run-loop turn after a caption edit.
+@MainActor
+func benchmarkTableCaptions() async {
+    let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 700, height: 600),
+                        styleMask: .borderless, backing: .buffered, defer: false)
+    for rows in [250, 1000, 5000] {
+        let table = "| Name | Value | Note |\n|---|---:|---|\n"
+            + (1...rows).map { "| Row \($0) | \($0 * 7) | some **note** text here |\n" }.joined()
+        for gap in ["", "\n"] {
+            let source = "Top\n\n" + table + gap + "Caption line\n\nEnd\n"
+            let editor = Editor(panel, source: source, preview: true)
+            let view = editor.view
+            let caret = NSMaxRange((source as NSString).range(of: "Caption line"))
+            view.setSelectedRange(NSRange(location: caret, length: 0))
+            view.scrollRangeToVisible(view.selectedRange())
+            view.textLayoutManager?.textViewportLayoutController.layoutViewport()
+            view.displayIfNeeded()
+            try? await Task.sleep(for: .milliseconds(50))
+            var samples: [Double] = []
+            for _ in 0..<15 {
+                let start = CACurrentMediaTime()
+                view.insertText("x", replacementRange: view.selectedRange())
+                await Task.yield()
+                await Task.yield()
+                view.textLayoutManager?.textViewportLayoutController.layoutViewport()
+                view.displayIfNeeded()
+                samples.append((CACurrentMediaTime() - start) * 1000)
+            }
+            precondition(view.string.contains("Caption line" + String(repeating: "x", count: samples.count)))
+            let label = gap.isEmpty ? "adjacent" : "blank line"
+            print("\(rows) rows, \(label), median \(String(format: "%.2f", samples.sorted()[samples.count / 2])) ms")
+            editor.live.detach()
+        }
+    }
+}

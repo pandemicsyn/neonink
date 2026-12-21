@@ -361,6 +361,34 @@ final class LivePreviewTableTests: XCTestCase {
         XCTAssertEqual(destination.midY - view.visibleRect.minY, before, accuracy: destination.height)
     }
 
+    func testTypingBesideGridSkipsInvalidationUntilABoundaryChanges() throws {
+        let table = "| Name | Value |\n|---|---|\n| First | 1 |\n"
+        for label in ["Before", "After"] {
+            let text = NSMutableString(string: "Before\n" + table + "After")
+            let tables = LivePreviewTables(theme: theme)
+            let caret = NSMaxRange(text.range(of: label))
+            tables.select(caret, in: text)
+            text.insert("!", at: caret)
+            XCTAssertNil(tables.didEdit(text, range: NSRange(location: caret, length: 1), delta: 1))
+            text.deleteCharacters(in: NSRange(location: caret, length: 1))
+            XCTAssertNil(tables.didEdit(text, range: NSRange(location: caret, length: 0), delta: -1))
+            text.insert("|", at: caret)
+            let affected = try XCTUnwrap(tables.didEdit(text, range: NSRange(location: caret, length: 1), delta: 1))
+            XCTAssertTrue(NSLocationInRange(text.range(of: "First").location, affected))
+        }
+    }
+
+    func testRemovingTheLastPipeOrSplittingARowRefreshesTheGrid() {
+        let text = NSMutableString(string: "A | B\n---|---\n1 | 2\nCaption")
+        let tables = LivePreviewTables(theme: theme)
+        tables.select(text.range(of: "Caption").location, in: text)
+        let delimiter = text.range(of: "---|").location + 3
+        text.deleteCharacters(in: NSRange(location: delimiter, length: 1))
+        XCTAssertNotNil(tables.didEdit(text, range: NSRange(location: delimiter, length: 0), delta: -1))
+        text.insert("\n", at: delimiter)
+        XCTAssertNotNil(tables.didEdit(text, range: NSRange(location: delimiter, length: 1), delta: 1))
+    }
+
     func testEditsOutsideSelectionRefreshOnlyAffectedPreviews() async throws {
         let source = sample + "\n\n" + sample.replacingOccurrences(of: "Lens", with: "Other")
         let (view, preview) = makeView(source)

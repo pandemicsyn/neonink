@@ -77,7 +77,13 @@ final class Playground: NSObject, NSApplicationDelegate {
 let app = NSApplication.shared
 let args = Array(CommandLine.arguments.dropFirst())
 do {
-    if args == ["--check"] || (args.first == "--bench" && args.count == 3) {
+    if args == ["--captions"] {
+        Task { @MainActor in
+            await benchmarkTableCaptions()
+            exit(0)
+        }
+        RunLoop.main.run()
+    } else if args == ["--check"] || (args.first == "--bench" && args.count == 3) {
         try benchmark(args)
     } else if args.count <= 1 && args.first?.hasPrefix("--") != true {
         let source = try args.first.map { try String(contentsOfFile: $0, encoding: .utf8) } ?? sample
@@ -86,7 +92,7 @@ do {
         app.delegate = playground
         playground.show(source, document: args.first.map { URL(fileURLWithPath: $0) } ?? sampleURL)
     } else {
-        print("Usage: experiments/live-preview/run [file.md | --check | --bench [fixture.md ...]]")
+        print("Usage: experiments/live-preview/run [file.md | --check | --captions | --bench [fixture.md ...]]")
         exit(args == ["--help"] ? 0 : 2)
     }
 } catch {

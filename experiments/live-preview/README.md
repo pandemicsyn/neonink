@@ -6,6 +6,7 @@ Run from the repository root on macOS with the project’s Swift toolchain. The 
 experiments/live-preview/run                 # Try the sample
 experiments/live-preview/run README.md       # Edit an in-memory copy
 experiments/live-preview/run --check         # Exercise TextKit and compare rendered output
+experiments/live-preview/run --captions      # Type in paragraphs directly beside tables
 experiments/live-preview/run --bench         # Compare plain and live on synthetic Markdown
 ```
 
@@ -21,6 +22,12 @@ TextKit 2 requests display paragraphs on demand. Hidden delimiters use zero-widt
 Live previews standalone GitHub-style pipe tables with an explicit header and delimiter row. Outer pipes are optional. Escape a literal pipe as `\|`. Each row needs at least one pipe. The preview respects column alignment, wraps long values and displays link labels and image descriptions as text. Clicking those cells opens their Markdown.
 
 Malformed blocks and rows with extra cells stay as text. Live has no separate size limits for tables. The app’s 2 MiB document limit still applies. Large tables can take longer to open or redraw after an edit. Very wide tables fit the writing column, so values can wrap to a single character per line.
+
+## Typing beside a table
+
+Run `experiments/live-preview/run --captions` to compare typing in a caption immediately following a table with typing after a blank line. Each run uses 15 insertions per layout in a 700 × 600 point offscreen panel. It yields to deferred invalidation after every insertion, then lays out the viewport and asks AppKit to redraw. This isolates the editor from workspace and draft work.
+
+A release probe on the M4 Pro with a 5,000-row table took 69.8 ms per insertion at the median, compared with 0.8 ms after a blank line. Skipping adjacent block invalidation for edits confined to plain text brought both to 0.9 ms in the same probe. Adding a pipe, splitting a row or removing a delimiter still rechecks the grid.
 
 ## Reading the benchmark
 
