@@ -629,7 +629,7 @@ public struct ReviewInboxView: View {
                 systemImage: "folder.badge.plus",
                 tint: colors.accent.swiftUIColor,
                 title: "No libraries connected",
-                message: "Add a local folder and share it over MCP to receive Markdown documents and HTML reports in your Inbox.",
+                message: "Add a local folder and share it over MCP to receive Markdown documents and HTML files in your Inbox.",
                 colors: colors
             )
 

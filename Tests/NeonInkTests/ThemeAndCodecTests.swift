@@ -5,19 +5,22 @@ import XCTest
 final class ThemeAndCodecTests: XCTestCase {
     // MARK: - Built-in Palettes & WCAG AA Contrast
 
-    func testAllEightBuiltInPalettesExistWithCorrectAppearanceAndWCAGContrast() {
+    func testAllBuiltInPalettesExistWithCorrectAppearanceAndWCAGContrast() {
         let expected: [(id: String, appearance: ThemeAppearance, group: ThemeGroup)] = [
             ("paper", .light, .defaultTheme),
             ("parchment", .light, .builtIn),
             ("sea-glass", .light, .builtIn),
             ("daybreak", .light, .builtIn),
+            ("porcelain", .light, .builtIn),
             ("midnight", .dark, .defaultTheme),
             ("ember", .dark, .builtIn),
             ("deep-water", .dark, .builtIn),
-            ("neon", .dark, .builtIn)
+            ("neon", .dark, .builtIn),
+            ("aurora", .dark, .builtIn),
+            ("silver", .dark, .builtIn)
         ]
 
-        XCTAssertEqual(ThemeCatalog.builtInThemes.count, 8)
+        XCTAssertEqual(ThemeCatalog.builtInThemes.count, expected.count)
         XCTAssertEqual(ThemeColorRole.standardRoles.count, 18)
         XCTAssertEqual(ThemeColorRole.extendedRoles.count, 12)
         XCTAssertEqual(ThemeColorRole.allCases.count, 30)
@@ -29,6 +32,7 @@ final class ThemeAndCodecTests: XCTestCase {
             }
             XCTAssertEqual(theme.appearance, spec.appearance, "Appearance mismatch for '\(spec.id)'.")
             XCTAssertEqual(theme.group, spec.group, "Group mismatch for '\(spec.id)'.")
+            XCTAssertEqual(theme.basePaletteID, spec.id)
             XCTAssertTrue(theme.isBuiltIn)
 
             let colors = ThemeCatalog.resolveColors(for: theme)
@@ -178,8 +182,8 @@ final class ThemeAndCodecTests: XCTestCase {
             mode: .dark,
             selectedLightThemeID: "daybreak",
             selectedDarkThemeID: customTheme.id,
-            useExtendedLightPalette: true,
-            useExtendedDarkPalette: true,
+            useExtendedLightPalette: false,
+            useExtendedDarkPalette: false,
             customThemes: [customTheme],
             typography: customTypography
         )
@@ -189,8 +193,8 @@ final class ThemeAndCodecTests: XCTestCase {
         XCTAssertEqual(prefs.mode, .system)
         XCTAssertEqual(prefs.selectedLightThemeID, "paper")
         XCTAssertEqual(prefs.selectedDarkThemeID, "midnight")
-        XCTAssertFalse(prefs.useExtendedLightPalette)
-        XCTAssertFalse(prefs.useExtendedDarkPalette)
+        XCTAssertTrue(prefs.useExtendedLightPalette)
+        XCTAssertTrue(prefs.useExtendedDarkPalette)
         XCTAssertEqual(prefs.customThemes, [customTheme], "resetToDefaultPair must not delete custom themes.")
         XCTAssertEqual(prefs.typography, customTypography, "resetToDefaultPair must not alter typography settings.")
     }

@@ -5,34 +5,36 @@ import UniformTypeIdentifiers
 
 struct AppearanceSettingsView: View {
     let store: AppStore
-    @State private var editingSide: ThemeAppearance?
     @State private var editorMode: ThemeEditorMode?
     @State private var pendingImport: PendingThemeImport?
     @State private var importErrorMessage: String?
     @State private var exportErrorMessage: String?
     @State private var themePendingDeletion: ThemeDefinition?
 
-    private var side: ThemeAppearance { editingSide ?? store.effectiveAppearance }
+    var selectedTheme: ThemeDefinition {
+        // A temporary preview can change the reader’s appearance without changing the selection.
+        let side: ThemeAppearance = switch store.appearance.mode {
+        case .system: store.systemColorScheme
+        case .light: .light
+        case .dark: .dark
+        }
+        return store.appearance.resolvedTheme(for: side)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             topBar
             Divider()
-            VStack(alignment: .leading, spacing: 16) {
-                appearanceModeSection
-                Picker("Choose a theme for", selection: Binding(
-                    get: { side }, set: { selection in
-                        store.endLivePreview()
-                        editingSide = selection
-                    }
-                )) {
-                    ForEach(ThemeAppearance.allCases, id: \.self) { appearance in
-                        Text("\(appearance.displayName) · \(store.appearance.resolvedTheme(for: appearance).name)")
-                            .tag(appearance)
-                    }
-                }.pickerStyle(.segmented).labelsHidden()
-            }.padding(20)
-            themeRowSection(for: side)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    AppIconPicker(theme: selectedTheme)
+                    Divider()
+                    themeControls
+                    themeGallery
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 12)
+            }
         }
         .sheet(item: $editorMode) { mode in
             ThemeEditorSheet(store: store, mode: mode)
@@ -43,8 +45,6 @@ struct AppearanceSettingsView: View {
                 useExtendedPalette: store.appearance.isExtendedPaletteEnabled(for: pending.preview.theme.appearance),
                 existingThemeNames: allExistingThemeNames(),
                 onSave: { finalTheme in
-                    store.endLivePreview()
-                    editingSide = finalTheme.appearance
                     store.saveCustomTheme(finalTheme, selectImmediately: true)
                     store.showBanner("Imported theme “\(finalTheme.name)”.", kind: .info)
                     pendingImport = nil
@@ -116,39 +116,16 @@ struct AppearanceSettingsView: View {
 
             Spacer(minLength: 12)
 
-            Button("Reset to Default Pair") {
-                editingSide = nil
-                store.resetAppearanceToDefaultPair()
-            }
-            .help("Restore Paper for Light Mode, Midnight for Dark Mode, and System appearance.")
-
-            Button {
-                presentImportPanel()
-            } label: {
-                Label("Import Theme…", systemImage: "square.and.arrow.down")
-            }
-        }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 14)
-    }
-
-    private var appearanceModeSection: some View {
-        HStack(spacing: 12) {
-            Text(store.appliedThemeDescription).font(.headline)
-            Spacer(minLength: 4)
             if store.livePreviewOverride != nil {
                 Button("Stop Preview") { store.endLivePreview() }
-                    .keyboardShortcut(.cancelAction).help("Stop Preview (Esc)")
+                    .keyboardShortcut(.cancelAction)
+                    .help("Stop Preview (Esc)")
             }
             Picker(
                 "Appearance Mode",
                 selection: Binding(
                     get: { store.appearance.mode },
-                    set: { mode in
-                        store.endLivePreview()
-                        editingSide = nil
-                        store.setAppearanceMode(mode)
-                    }
+                    set: { store.setAppearanceMode($0) }
                 )
             ) {
                 ForEach(AppearanceMode.allCases, id: \.self) { mode in
@@ -160,98 +137,94 @@ struct AppearanceSettingsView: View {
             .frame(width: 240)
             .accessibilityLabel("Appearance Mode")
         }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 14)
     }
 
-    private func themeRowSection(for rowAppearance: ThemeAppearance) -> some View {
-        let selectedTheme = store.appearance.resolvedTheme(for: rowAppearance)
-        let useExtended = store.appearance.isExtendedPaletteEnabled(for: rowAppearance)
-        let isRowPreviewing = store.livePreviewOverride?.theme.appearance == rowAppearance
-
-        let allThemes = ThemeCatalog.themes(for: rowAppearance, customThemes: store.appearance.customThemes)
-
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 12) {
-                Button {
-                    store.beginLivePreview(theme: selectedTheme, useExtendedPalette: useExtended)
-                } label: {
-                    Label(
-                        "Preview on Current Document",
-                        systemImage: isRowPreviewing ? "eye.slash.fill" : "eye"
-                    )
-                }
-                .controlSize(.small)
-                .buttonStyle(.bordered)
-                .disabled(isRowPreviewing || store.currentDocumentID == nil)
-                Spacer(minLength: 8)
-                Toggle(
-                    "Use extended palette",
-                    isOn: Binding(
-                        get: { store.appearance.isExtendedPaletteEnabled(for: rowAppearance) },
-                        set: { newValue in
-                            store.setExtendedPalette(newValue, for: rowAppearance)
-                            if let preview = store.livePreviewOverride,
-                               preview.theme.appearance == rowAppearance {
-                                store.beginLivePreview(theme: preview.theme, useExtendedPalette: newValue)
-                            }
-                        }
-                    )
-                )
-                .toggleStyle(.switch)
-                .controlSize(.small)
-
-                Button {
-                    store.endLivePreview()
-                    editorMode = .createNew(from: selectedTheme, useExtendedPalette: useExtended)
-                } label: {
-                    Label("New", systemImage: "plus")
-                }
-                .controlSize(.small)
-                .help("Create a new custom \(rowAppearance.displayName.lowercased()) theme starting from \(selectedTheme.name)")
-            }
-
-            .padding(.horizontal, 20)
-            ScrollView {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 182), spacing: 12)], spacing: 18) {
-                    ForEach(allThemes) { theme in
-                        let resolved = ThemeCatalog.resolveColors(for: theme)
-                        let isCardPreviewing = store.livePreviewOverride?.theme.id == theme.id
-
-                        ThemePreviewCard(
-                            theme: theme,
-                            colors: resolved,
-                            useExtendedPalette: useExtended,
-                            isSelected: theme.id == selectedTheme.id,
-                            isPreviewing: isCardPreviewing,
-                            onSelect: {
-                                store.selectTheme(id: theme.id, for: rowAppearance)
-                                store.endLivePreview()
-                            },
-                            onPreview: {
-                                if isCardPreviewing {
-                                    store.endLivePreview()
-                                } else {
-                                    store.beginLivePreview(theme: theme, useExtendedPalette: useExtended)
-                                }
-                            },
-                            onEdit: {
-                                store.endLivePreview()
-                                editorMode = .edit(theme: theme, useExtendedPalette: useExtended)
-                            },
-                            onDuplicate: {
-                                let copy = store.duplicateTheme(theme)
-                                store.showBanner("Duplicated “\(theme.name)” as “\(copy.name)”.", kind: .info)
-                            },
-                            onExport: {
-                                exportTheme(theme)
-                            },
-                            onDelete: theme.isBuiltIn ? nil : {
-                                themePendingDeletion = theme
-                            }
-                        )
+    private var themeControls: some View {
+        let theme = store.livePreviewOverride?.theme ?? selectedTheme
+        let side = theme.appearance
+        let extended = store.appearance.isExtendedPaletteEnabled(for: side)
+        return HStack(spacing: 12) {
+            Text("Themes").font(.headline).accessibilityAddTraits(.isHeader)
+            Text(store.appliedThemeDescription).foregroundStyle(.secondary).lineLimit(1)
+                .help(store.appliedThemeDescription)
+            Spacer(minLength: 0)
+            Toggle("Extended palette", isOn: Binding(
+                get: { extended },
+                set: { enabled in
+                    store.setExtendedPalette(enabled, for: side)
+                    if let preview = store.livePreviewOverride {
+                        store.beginLivePreview(theme: preview.theme, useExtendedPalette: enabled)
                     }
-                }.padding(.horizontal, 16).padding(.vertical, 6)
+                }
+            ))
+            .toggleStyle(.switch)
+            .help("Use extra colors for headings and quotes in \(side.displayName) themes.")
+            .accessibilityLabel("Extended palette for \(side.displayName) themes")
+            Button("New Theme…", systemImage: "plus") {
+                store.endLivePreview()
+                editorMode = .createNew(from: theme, useExtendedPalette: extended)
             }
-            .id(rowAppearance)
+            Menu {
+                Button("Import Theme…", systemImage: "square.and.arrow.down") { presentImportPanel() }
+                Divider()
+                Button("Reset to Default Pair") { store.resetAppearanceToDefaultPair() }
+                    .help("Restore Paper for Light Mode, Midnight for Dark Mode, and System appearance.")
+            } label: {
+                Label("Manage Themes", systemImage: "ellipsis.circle").labelStyle(.iconOnly)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Import a theme or restore the defaults")
+        }
+        .controlSize(.small)
+    }
+
+    private var themeGallery: some View {
+        let themes = ThemeAppearance.allCases.flatMap {
+            ThemeCatalog.themes(for: $0, customThemes: store.appearance.customThemes)
+        }
+        return LazyVGrid(columns: [GridItem(.adaptive(minimum: 136), spacing: 12)], spacing: 10) {
+            ForEach(themes) { theme in
+                let resolved = ThemeCatalog.resolveColors(for: theme)
+                let useExtended = store.appearance.isExtendedPaletteEnabled(for: theme.appearance)
+                let isCardPreviewing = store.livePreviewOverride?.theme.id == theme.id
+
+                ThemePreviewCard(
+                    theme: theme,
+                    colors: resolved,
+                    useExtendedPalette: useExtended,
+                    isSelected: theme.id == selectedTheme.id,
+                    isPreviewing: isCardPreviewing,
+                    canPreview: store.currentDocumentID != nil,
+                    onSelect: {
+                        store.selectTheme(id: theme.id, for: theme.appearance)
+                    },
+                    onPreview: {
+                        if isCardPreviewing {
+                            store.endLivePreview()
+                        } else {
+                            store.beginLivePreview(theme: theme, useExtendedPalette: useExtended)
+                        }
+                    },
+                    onEdit: {
+                        store.endLivePreview()
+                        editorMode = .edit(theme: theme, useExtendedPalette: useExtended)
+                    },
+                    onDuplicate: {
+                        let copy = store.duplicateTheme(theme)
+                        store.showBanner("Duplicated “\(theme.name)” as “\(copy.name)”.", kind: .info)
+                    },
+                    onExport: {
+                        exportTheme(theme)
+                    },
+                    onDelete: theme.isBuiltIn ? nil : {
+                        themePendingDeletion = theme
+                    }
+                )
+            }
         }
     }
 
@@ -418,6 +391,7 @@ private struct ThemeImportPreviewSheet: View {
                     onExport: {},
                     onDelete: nil
                 )
+                .frame(width: 180)
                 .allowsHitTesting(false)
 
                 VStack(alignment: .leading, spacing: 10) {

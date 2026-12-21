@@ -33,6 +33,13 @@ public enum ThemeCatalog {
             group: .builtIn,
             basePaletteID: "daybreak"
         ),
+        ThemeDefinition(
+            id: "porcelain",
+            name: "Porcelain",
+            appearance: .light,
+            group: .builtIn,
+            basePaletteID: "porcelain"
+        ),
 
         // Dark palettes
         ThemeDefinition(
@@ -62,6 +69,20 @@ public enum ThemeCatalog {
             appearance: .dark,
             group: .builtIn,
             basePaletteID: "neon"
+        ),
+        ThemeDefinition(
+            id: "aurora",
+            name: "Aurora",
+            appearance: .dark,
+            group: .builtIn,
+            basePaletteID: "aurora"
+        ),
+        ThemeDefinition(
+            id: "silver",
+            name: "Silver",
+            appearance: .dark,
+            group: .builtIn,
+            basePaletteID: "silver"
         )
     ]
 
@@ -134,10 +155,13 @@ public enum ThemeCatalog {
         "parchment": parchmentColors,
         "sea-glass": seaGlassColors,
         "daybreak": daybreakColors,
+        "porcelain": porcelainColors,
         "midnight": midnightColors,
         "ember": emberColors,
         "deep-water": deepWaterColors,
-        "neon": neonColors
+        "neon": neonColors,
+        "aurora": auroraColors,
+        "silver": silverColors
     ]
 
     private static func hex(_ value: String) -> HexColor {
@@ -283,6 +307,40 @@ public enum ThemeCatalog {
         syntaxPreprocessing: hex("#944606")
     )
 
+    /// Porcelain — Cobalt ink and violet details on cool white.
+    private static let porcelainColors = ThemePaletteColors(
+        windowBackground: hex("#EFF2FC"),
+        sidebarBackground: hex("#E7EBF8"),
+        listBackground: hex("#F4F6FE"),
+        readerBackground: hex("#FBFCFF"),
+        text: hex("#181C3C"),
+        mutedText: hex("#515976"),
+        border: hex("#CFD6ED"),
+        selection: hex("#CCDFFF"),
+        accent: hex("#174FC2"),
+        link: hex("#144CBD"),
+        codeBackground: hex("#EEF2FC"),
+        codeText: hex("#171E42"),
+        inlineCodeBackground: hex("#E7EDFB"),
+        inlineCodeText: hex("#29285C"),
+        tableHeaderBackground: hex("#EAEFFD"),
+        tableBorder: hex("#C7D1EA"),
+        blockquoteBar: hex("#5355BC"),
+        blockquoteText: hex("#464F73"),
+        heading1: hex("#151367"),
+        heading2: hex("#234596"),
+        heading3: hex("#4A45A4"),
+        listMarker: hex("#174FC2"),
+        syntaxKeyword: hex("#872574"),
+        syntaxString: hex("#086452"),
+        syntaxType: hex("#1253AD"),
+        syntaxCall: hex("#5936AB"),
+        syntaxNumber: hex("#9C410D"),
+        syntaxComment: hex("#545F7F"),
+        syntaxProperty: hex("#076073"),
+        syntaxPreprocessing: hex("#884114")
+    )
+
     /// Midnight — Neutral dark default with a crisp blue accent.
     private static let midnightColors = ThemePaletteColors(
         windowBackground: hex("#14161B"),
@@ -417,5 +475,73 @@ public enum ThemeCatalog {
         syntaxComment: hex("#9C94B5"),
         syntaxProperty: hex("#5CEAD8"),
         syntaxPreprocessing: hex("#FF9678")
+    )
+
+    /// Aurora — Mint light and orchid on a blue night sky.
+    private static let auroraColors = ThemePaletteColors(
+        windowBackground: hex("#0D132D"),
+        sidebarBackground: hex("#121B38"),
+        listBackground: hex("#101733"),
+        readerBackground: hex("#090E25"),
+        text: hex("#E8F4FF"),
+        mutedText: hex("#A3B3D7"),
+        border: hex("#253358"),
+        selection: hex("#16485F"),
+        accent: hex("#4AEAC0"),
+        link: hex("#71F5D4"),
+        codeBackground: hex("#101B38"),
+        codeText: hex("#E1F4FF"),
+        inlineCodeBackground: hex("#192444"),
+        inlineCodeText: hex("#B5FFFA"),
+        tableHeaderBackground: hex("#14203F"),
+        tableBorder: hex("#2D3D63"),
+        blockquoteBar: hex("#54E7CB"),
+        blockquoteText: hex("#BDCDEB"),
+        heading1: hex("#E7FFFC"),
+        heading2: hex("#86F8DC"),
+        heading3: hex("#E6A1FF"),
+        listMarker: hex("#4AEAC0"),
+        syntaxKeyword: hex("#F692FF"),
+        syntaxString: hex("#75F2BB"),
+        syntaxType: hex("#7FC6FF"),
+        syntaxCall: hex("#C3A7FF"),
+        syntaxNumber: hex("#FFD489"),
+        syntaxComment: hex("#99ABCE"),
+        syntaxProperty: hex("#77ECFA"),
+        syntaxPreprocessing: hex("#FFA7AD")
+    )
+
+    /// Silver — Moonlit graphite with restrained steel highlights.
+    private static let silverColors = ThemePaletteColors(
+        windowBackground: hex("#17181E"),
+        sidebarBackground: hex("#1D1F26"),
+        listBackground: hex("#1A1C22"),
+        readerBackground: hex("#121318"),
+        text: hex("#ECEEF3"),
+        mutedText: hex("#A9AFBF"),
+        border: hex("#343741"),
+        selection: hex("#383F53"),
+        accent: hex("#C2CCDE"),
+        link: hex("#C6D9F6"),
+        codeBackground: hex("#1D1F27"),
+        codeText: hex("#E7EBF3"),
+        inlineCodeBackground: hex("#252833"),
+        inlineCodeText: hex("#E1E8F8"),
+        tableHeaderBackground: hex("#20232C"),
+        tableBorder: hex("#3A3E4C"),
+        blockquoteBar: hex("#BDC6D6"),
+        blockquoteText: hex("#C2C7D3"),
+        heading1: hex("#F7FAFF"),
+        heading2: hex("#D4DCEB"),
+        heading3: hex("#B4C1DB"),
+        listMarker: hex("#C2CCDE"),
+        syntaxKeyword: hex("#E6AFD0"),
+        syntaxString: hex("#B1D8BC"),
+        syntaxType: hex("#AACBF0"),
+        syntaxCall: hex("#CBBCEB"),
+        syntaxNumber: hex("#EBC59F"),
+        syntaxComment: hex("#A0A8BA"),
+        syntaxProperty: hex("#9CD4D7"),
+        syntaxPreprocessing: hex("#E7B5A7")
     )
 }

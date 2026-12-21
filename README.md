@@ -12,7 +12,7 @@ A native Markdown workspace for your Mac. Beautiful to read, effortless to navig
 
 Your agent sends a Markdown migration plan and an HTML benchmark report to your **Inbox**. Halfway through the plan, you highlight a paragraph and ask, “How do we roll back if the migration fails?”
 
-Share that comment with the agent and keep separate notes or highlights private on your Mac. The agent reads shared threads, replies in context and revises the plan or regenerates the HTML report. When the revision arrives, compare it against the version under review, check the rollback steps, resolve the thread and approve that revision. Opening a document, marking an **Inbox** submission reviewed, resolving a thread and approving a revision are four separate decisions. Only the reviewer can approve a revision, and any later change clears it.
+Share that comment with the agent and keep separate notes or highlights private on your Mac. The agent reads shared threads, replies in context and revises the plan or updates the benchmark results. When the revision arrives, compare it against the version under review, check the rollback steps, resolve the thread and approve that revision. Opening a document, marking an **Inbox** submission reviewed, resolving a thread and approving a revision are four separate decisions. Only the reviewer can approve a revision, and any later change clears it.
 
 ## Install and try Neon Ink
 
@@ -33,10 +33,10 @@ swift run NeonInk
 Use **Choose Folder…** on the welcome screen or **File → Add Library…**. Add a personal notebook, an entire Git repository or just one project’s docs. Edit Markdown in Neon Ink or keep using Finder, Git and your favorite editor. Removing a library leaves your source files intact and deletes its local review data and drafts.
 
 - **Find the right document.** Search the text of one library or all of them, use Quick Open for filenames or follow backlinks to related notes.
-- **Edit Markdown safely.** In this test build, editable Markdown opens in **Live**. Move the caret into a paragraph to reveal formatting, or click a task to check it off. Click a table cell to edit the whole table as Markdown. Pictures and Mermaid diagrams also reveal their source when you click. **Source** shows every marker and shares undo with Live. **Read** shows the saved document with full rendering and passage review. Press **⌘S** to write changes to disk. Drafts remain recoverable, and a conflict opens in Diff. HTML reports stay read-only.
-- **Explore interactive reports.** Use self-contained charts and filters in isolated HTML previews. JavaScript runs by default, including when a report changes. Turn it off in **Settings → Privacy & Reports → Run JavaScript in all reports**.
+- **Edit Markdown safely.** In this test build, editable Markdown opens in **Live**. Move the caret into a paragraph to reveal formatting, or click a task to check it off. Click a table cell to edit the whole table as Markdown. Pictures and Mermaid diagrams also reveal their source when you click. **Source** shows every marker and shares undo with Live. **Read** shows the saved document with full rendering and passage review. Press **⌘S** to write changes to disk. Drafts remain recoverable, and a conflict opens in Diff. HTML previews stay read-only.
+- **Preview HTML files.** Open standalone HTML in an isolated preview that blocks network access. JavaScript runs by default, including after edits. Turn it off in **Settings → Privacy → Run JavaScript in all HTML files**.
 - **Read Mermaid diagrams in place.** Keep reading while a diagram loads, zoom in to trace a connection or switch to the original source.
-- **Annotate in context.** Keep private notes and highlights on Markdown passages and HTML report selections, stored outside your library folders.
+- **Annotate in context.** Keep private notes and highlights on text you select in Markdown or HTML, stored outside your library folders.
 - **Catch up on changes.** Use **Recently Changed** to browse edits from any source across your libraries and compare changes since your last read. Your own edits stay out of your **Inbox**.
 - **Settle in for a long read.** Jump between headings, follow relative links, select text across paragraphs and return to your place in each library.
 - **Inspect a 3D model.** Open a relative STL link in Markdown or choose **File → Open STL Model…**. Orbit and zoom, then close the preview to return to your place.
@@ -48,7 +48,7 @@ No agent setup is required.
 
 Agent access is optional and starts off. In **Settings → Agents**, enable the [local MCP server](docs/mcp.md). Copy the endpoint and use the token stored in Keychain. Neon Ink supports Streamable HTTP with MCP revision `2026-07-28`.
 
-Every library starts with agent access **Off**. In the sidebar, right-click a library and choose **Agent Access**. Choose **Read Only** for search, outlines, section reads, backlinks and reading shared comment threads with `get_comments`. Choose **Read & Write** to let agents create documents, revise Markdown sections, replace HTML reports, request review and answer shared threads with `reply_to_comment`. Private notes, highlights and local drafts stay inaccessible over MCP even with write access.
+Every library starts with agent access **Off**. In the sidebar, right-click a library and choose **Agent Access**. Choose **Read Only** for search, outlines, section reads, backlinks and reading shared comment threads with `get_comments`. Choose **Read & Write** to let agents create documents, revise Markdown sections, replace HTML files, request review and answer shared threads with `reply_to_comment`. Private notes, highlights and local drafts stay inaccessible over MCP even with write access.
 
 Try asking your agent to find the rollout section of a plan and preview a change. If the file changes before the agent saves its edit, it needs to read the new revision first. If an agent saves a file during an unsaved Markdown edit, your draft stays recoverable and opens beside the saved file. When an agent saves a new or revised document through Neon Ink, it appears in your **Inbox**. An agent that edits a file directly on disk can request review for that revision too. Opening a submission marks it read. Marking it reviewed, resolving threads and approving a revision stay separate decisions for the reviewer.
 

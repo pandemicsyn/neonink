@@ -1,6 +1,6 @@
 # Connect an agent to Neon Ink
 
-You can close the reader window while an agent updates a plan or sends a report for review. Neon Ink stays in the menu bar while the MCP server is enabled. **Quit Neon Ink** closes the local endpoint and disconnects agents. If you’re new to Neon Ink, [install the app and open the sample libraries](install.md) first.
+You can close the reader window while an agent updates a plan or submits an HTML file for review. Neon Ink stays in the menu bar while the MCP server is enabled. **Quit Neon Ink** closes the local endpoint and disconnects agents. If you’re new to Neon Ink, [install the app and open the sample libraries](install.md) first.
 
 ## Set up access
 
@@ -30,13 +30,13 @@ Use [Field Notes for your first review](install.md#try-your-first-review) or sta
 
 Committed writes saved through Neon Ink appear in your **Inbox** automatically. Previews, unchanged or failed writes and your own edits stay out of your **Inbox**. Use **Recently Changed** to browse edits from any source across your libraries by modification time.
 
-If an agent writes a Markdown file or standalone HTML report directly to disk inside a `read_write` library, it can call `request_review` with the current `expected_revision` to submit that revision. Neon Ink keeps one pending entry per document in your **Inbox**. Calling `request_review` after saving can add optional `meta` details without creating a duplicate item. If you later edit a pending submission yourself, the entry stays in your **Inbox** labeled **Modified since submission**.
+If an agent writes a Markdown file or standalone HTML file directly to disk inside a `read_write` library, it can call `request_review` with the current `expected_revision` to submit that revision. Neon Ink keeps one pending entry per document in your **Inbox**. Calling `request_review` after saving can add optional `meta` details without creating a duplicate item. If you later edit a pending submission yourself, the entry stays in your **Inbox** labeled **Modified since submission**.
 
-Open your **Inbox** with the [keyboard shortcut](accessibility.md#reader-shortcuts) `⇧⌘I` or from the sidebar or menu bar. Standalone HTML reports saved with `create_document` or `replace_report` follow the same loop. Keep reports self-contained. The preview blocks network access. JavaScript runs by default when a person opens the report or its revision. Only the person using Neon Ink can change the setting or approve a revision.
+Open your **Inbox** with the [keyboard shortcut](accessibility.md#reader-shortcuts) `⇧⌘I` or from the sidebar or menu bar. HTML files saved with `create_document` or `replace_report` follow the same loop. Keep HTML files self-contained because previews block network access. JavaScript runs by default when a person opens the file or a revised version. Only the person using Neon Ink can change the setting or approve a revision.
 
-1. **Annotate a passage.** Select text in `plans/migration.md` or an isolated report such as `reports/benchmark.html`. In **Review** (`⌥⌘R`), choose **Note** to keep a note on this Mac or **Comment** to ask for rollback steps or a latency breakdown. The shortcut `⌥⌘N` starts a private note. Check the quote and audience before choosing **Share with Agents**. When access is off, **Save for future sharing** makes the comment available once access is enabled. Agents see the shared quote and thread messages through `get_comments`.
+1. **Annotate a passage.** Select text in `plans/migration.md` or an HTML preview such as `reports/benchmark.html`. In **Review** (`⌥⌘R`), choose **Note** to keep a note on this Mac or **Comment** to ask for rollback steps or a latency breakdown. The shortcut `⌥⌘N` starts a private note. Check the quote and audience before choosing **Share with Agents**. When access is off, **Save for future sharing** makes the comment available once access is enabled. Agents see the shared quote and thread messages through `get_comments`.
 2. **Let the agent reply.** The agent calls `get_comments` to read shared threads on the document and answers with `reply_to_comment` using the current `expected_revision`.
-3. **Revise safely.** When edits are needed, the agent reads the current revision, updates the Markdown section with `update_section` or regenerates the HTML report with `replace_report`, and can reply against the new `resulting_revision` to note what changed. If you are editing that Markdown file in Neon Ink’s source editor (`⌥⌘E`) when an agent saves, your unsaved draft stays in local recovery storage and opens beside the disk file in **Diff**. Choose **Edit Draft** to revise your text so neither edit is lost.
+3. **Revise safely.** When edits are needed, the agent reads the current revision, updates the Markdown section with `update_section` or replaces the entire HTML file with `replace_report`, and can reply against the new `resulting_revision` to note what changed. If you are editing that Markdown file in Neon Ink’s source editor (`⌥⌘E`) when an agent saves, your unsaved draft stays in local recovery storage and opens beside the disk file in **Diff**. Choose **Edit Draft** to revise your text so neither edit is lost.
 4. **Compare, resolve and approve.** The saved revision returns to your **Inbox**. In **Review**, choose **Review Baseline ↔ Current** to inspect the changes since your pinned revision, inspect replies, resolve or reopen the thread and approve that exact revision in Neon Ink. Opening a document, marking it reviewed, resolving a thread and approving a revision are separate decisions. Approval is human-only and bound to the exact revision (content hash and generation), so any later edit clears only approval while resolved threads stay resolved.
 
 ## Control or stop access
@@ -55,7 +55,7 @@ Each library starts **Off**. While the server is running, every client with the 
 | --- | --- |
 | **Off** | The library is hidden from the catalog and search. Knowing its ID or a file’s path gives no access. |
 | **Read Only** | List and search Markdown and HTML documents, read saved source, see revisions and backlinks, read Markdown sections and read shared comments, including resolved threads. |
-| **Read & Write** | All of the above, plus preview or save new documents, update a Markdown section, replace an HTML report, reply to a shared thread and request review of a saved revision. |
+| **Read & Write** | All of the above, plus preview or save new documents, update a Markdown section, replace an HTML file, reply to a shared thread and request review of a saved revision. |
 
 **What you share.** The catalog includes the library name, ID and grant. Document results can include relative paths, titles, sizes, modification dates, revisions and excerpts. A [shared thread](#shared-comments) includes the quoted text, messages and resolution status. Its quote may still contain text removed from the current file. Archived threads stay hidden until you restore them.
 
@@ -130,7 +130,7 @@ All wire names and fields use `snake_case`, and every tool schema rejects unknow
 | --- | --- | --- | --- |
 | `create_document` | `library_id`, `path`, `content` | `preview` (default `true`), `meta` | Markdown or HTML (create only, conflicts if file exists). Saving with `preview` set to `false` adds the document to your **Inbox** automatically. |
 | `update_section` | `library_id`, `path`, `expected_revision`, `section_id`, `content` | `preview` (default `true`), `meta` | Markdown only. Replaces the section including its heading line. Saving a changed section adds the document to your **Inbox** automatically. |
-| `replace_report` | `library_id`, `path`, `expected_revision`, `content` | `preview` (default `true`), `meta` | HTML only (`.html`, `.htm`). Replaces the complete file atomically. Saving a changed report adds the document to your **Inbox** automatically. |
+| `replace_report` | `library_id`, `path`, `expected_revision`, `content` | `preview` (default `true`), `meta` | HTML only (`.html`, `.htm`). Replaces the complete file atomically. Saving a changed file adds the document to your **Inbox** automatically. |
 | `request_review` | `library_id`, `path`, `expected_revision` | `meta` | Markdown or HTML. Verifies current bytes for direct disk writes or follow-up submissions, creating or updating the document’s single pending **Inbox** entry without duplicates (`created` set to `true` or `false`). |
 | `reply_to_comment` | `library_id`, `path`, `expected_revision`, `thread_id`, `body` | None | Markdown or HTML. Appends an `agent` reply to an existing shared thread after verifying `expected_revision`. Leaves document bytes and **Inbox** unchanged. |
 
@@ -291,7 +291,7 @@ A `get_comments` response returns the live file revision, bounded thread context
 
 Neon Ink checks `expected_revision` against the live file and rechecks server state, write access, root identity, exclusions, canonical path and live file bytes inside the store lock right before saving. If the document changed on disk, the call returns `conflict` with `current_revision` so the agent can reread the document and threads before retrying. A missing `thread_id`, or one belonging to another document or library, returns `not_found` without disclosing whether that thread exists elsewhere.
 
-A successful call returns `library_id`, canonical `path`, `format`, the verified `revision`, the updated `thread` (with up to 50 recent messages) and the appended `reply` message. The following `reply_to_comment` arguments answer a question on a standalone HTML report using synthetic IDs.
+A successful call returns `library_id`, canonical `path`, `format`, the verified `revision`, the updated `thread` (with up to 50 recent messages) and the appended `reply` message. The following `reply_to_comment` arguments answer a question on an HTML benchmark report using synthetic IDs.
 
 ```json
 {

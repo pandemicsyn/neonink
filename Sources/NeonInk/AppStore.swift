@@ -243,13 +243,45 @@ public final class AppStore {
             if currentDocumentID != oldValue {
                 backlinkNavigation.reset()
                 pendingLinkChoice = nil
+                dismissedChangeRevision = nil
             }
         }
     }
 
     public var currentDocumentRevision: String?
     public var currentDocumentReviewState: ReviewDocumentState?
-    public var currentDocumentComparison: DocumentChangeComparisonContext?
+    private var loadedDocumentComparison: DocumentChangeComparisonContext?
+    // Saving may finish after the reader has moved on to another document.
+    var pendingEditorSaves: [DocumentID: EditorSaveReceipt] = [:]
+    private var dismissedChangeRevision: String?
+
+    /// Keep an unconfirmed comparison out of the reader, editor, and menus.
+    /// A different file with the same bytes can still need this comparison.
+    public var currentDocumentComparison: DocumentChangeComparisonContext? {
+        get {
+            guard let comparison = loadedDocumentComparison,
+                  comparison.currentRevision != pendingEditorSaves[comparison.documentID]?.revision else { return nil }
+            return comparison
+        }
+        set { loadedDocumentComparison = newValue }
+    }
+
+    var readerChangeNotice: DocumentChangeComparisonContext? {
+        guard let comparison = currentDocumentComparison,
+              comparison.documentID == currentDocumentID,
+              comparison.currentRevision == currentDocumentRevision,
+              comparison.currentRevision != dismissedChangeRevision else { return nil }
+        if let state = currentDocumentReviewState, state.id == comparison.documentID,
+           state.currentRevision == comparison.currentRevision, state.isCurrentRevisionRead {
+            return nil
+        }
+        return comparison
+    }
+
+    func dismissReaderChangeNotice() {
+        dismissedChangeRevision = readerChangeNotice?.currentRevision
+    }
+
     public var isDocumentChangesPresented: Bool = false
     public var loadedDocument: LoadedDocument?
     public private(set) var renderedDocument: RenderedMarkdownDocument?
@@ -640,15 +672,9 @@ public final class AppStore {
         activeThemeSnapshot.colors
     }
 
-    public var preferredSwiftUIColorScheme: ColorScheme? {
-        if let livePreviewOverride {
-            return livePreviewOverride.theme.appearance == .dark ? .dark : .light
-        }
-        switch appearance.mode {
-        case .system: return nil
-        case .light: return .light
-        case .dark: return .dark
-        }
+    /// Keep native controls and rendered content on the same resolved appearance.
+    public var preferredSwiftUIColorScheme: ColorScheme {
+        effectiveAppearance == .dark ? .dark : .light
     }
 
     // MARK: - Launch, Monitoring & Persistence
@@ -824,6 +850,7 @@ public final class AppStore {
         }
         humanSaveRescanTasks.removeAll()
         humanSavePendingDirtyPaths.removeAll()
+        pendingEditorSaves.removeAll()
         for task in cleanReplacementResetTasks.values {
             task.cancel()
         }
@@ -952,6 +979,7 @@ public final class AppStore {
     /// Unloads any active document belonging to `libraryID` without clearing `currentDocumentID`,
     /// `lastDocumentPath`, or reading positions.
     func resetLoadedDocumentPipelinePreservingSelection(for libraryID: UUID) {
+        pendingEditorSaves = pendingEditorSaves.filter { $0.key.libraryID != libraryID }
         guard loadedDocument?.id.libraryID == libraryID
             || (isLoadingDocument && currentDocumentID?.libraryID == libraryID) else {
             return
@@ -963,6 +991,7 @@ public final class AppStore {
         documentReview.reset()
         activeLoadToken &+= 1
         activeRenderToken &+= 1
+        dismissedChangeRevision = nil
         pendingViewReceipt = nil
         deferredReadReceipt = nil
         documentLoadTask?.cancel()
@@ -1112,7 +1141,7 @@ public final class AppStore {
                         deferredReadReceipt = nil
                     }
                 }
-                if let existingComparison = currentDocumentComparison,
+                if let existingComparison = loadedDocumentComparison,
                    existingComparison.documentID == current {
                     currentDocumentComparison = DocumentChangeComparisonContext(
                         documentID: renamedTarget,
@@ -1185,6 +1214,11 @@ public final class AppStore {
         mcpRescanScheduledLibraryIDs.remove(libraryID)
         _ = await consumePendingMCPReviewRequests(forLibraryID: libraryID)
         guard snapshotRootIsCurrent() else { return }
+
+        if reviewSummary != nil, !pendingEditorSaves.isEmpty {
+            await acknowledgeEditorSaves(in: snapshot)
+            guard snapshotRootIsCurrent() else { return }
+        }
 
         // Replay an exact-revision deferred read receipt once the reconciled snapshot contains that revision.
         if let activeDocID = currentDocumentID,
@@ -2478,6 +2512,7 @@ public final class AppStore {
         mcpCatchUpRescanAttemptsByLibrary.removeValue(forKey: id)
         humanSaveRescanTasks.removeValue(forKey: id)?.cancel()
         humanSavePendingDirtyPaths.removeValue(forKey: id)
+        pendingEditorSaves = pendingEditorSaves.filter { $0.key.libraryID != id }
         clearBlockedMismatchedRootState(for: id)
         cleanReplacementResetState.removeValue(forKey: id)
         cleanReplacementResetTasks.removeValue(forKey: id)?.cancel()
@@ -2577,6 +2612,7 @@ public final class AppStore {
             let isMonitored = await self.changeMonitor.isMonitoring(libraryID: id)
             guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
             guard let currentLib = self.library(for: id) else { return }
+            let requested = self.pendingEditorSaves.filter { $0.key.libraryID == id }
             let result: Result<LibraryScanOutcome, LibraryScanError>
             if isMonitored {
                 result = await self.changeMonitor.rescan(libraryID: currentLib.id, forceFullHash: true)
@@ -2589,6 +2625,10 @@ public final class AppStore {
             guard !Task.isCancelled, self.monitoringGeneration == generation, self.library(for: id) != nil else {
                 await self.changeMonitor.stopMonitoring(libraryID: id)
                 return
+            }
+            if !requested.isEmpty {
+                await self.finishEditorSaveScan(result, requested: requested)
+                guard !Task.isCancelled, self.monitoringGeneration == generation, self.library(for: id) != nil else { return }
             }
             if case .success = result,
                openRestoredDocumentIfCurrent,
@@ -2827,6 +2867,7 @@ public final class AppStore {
         isRenderingDocument = false
 
         currentDocumentID = docID
+        dismissedChangeRevision = nil
         if keepMiddlePane, middlePane == .reviewInbox, userInitiated, reviewInboxEntries.contains(where: { $0.documentID == docID }) {
             selectInspector(.review)
         } else if isSwitchingDocument, !isDistractionFree, let pinnedInspector {
@@ -2870,8 +2911,6 @@ public final class AppStore {
         activeHeadingID = nil
         saveImmediately()
 
-        let snapshot = activeThemeSnapshot
-        let width = effectiveRenderWidth
         let reviewStore = reviewInboxStore
 
         documentLoadTask = Task { [weak self] in
@@ -2887,7 +2926,11 @@ public final class AppStore {
             guard !Task.isCancelled, let self, self.activeLoadToken == loadToken, self.currentDocumentID == docID else {
                 return
             }
-            self.isLoadingDocument = false
+            // Review and root checks below can suspend. Keep the pending surface
+            // until the document or its error is ready, even on an early return.
+            defer {
+                if self.activeLoadToken == loadToken { self.isLoadingDocument = false }
+            }
 
             switch loadOutcome {
             case .failure(let error):
@@ -2941,6 +2984,7 @@ public final class AppStore {
                     return
                 }
 
+                self.isLoadingDocument = false
                 self.loadedDocument = loaded
                 self.currentDocumentRevision = loadedRevision
                 self.currentDocumentReviewState = docReviewState
@@ -2960,8 +3004,8 @@ public final class AppStore {
                     self.startRender(
                         document: ast,
                         outline: loaded.outline,
-                        snapshot: snapshot,
-                        width: width,
+                        snapshot: self.activeThemeSnapshot,
+                        width: self.effectiveRenderWidth,
                         loadToken: loadToken,
                         pendingRemap: nil
                     )
@@ -3019,9 +3063,11 @@ public final class AppStore {
             isLoadingDocument = true
         }
 
+        // Reconciliation can acknowledge a save while this load is still in flight.
+        let editorSave = pendingEditorSaves[docID]
         let previousLoadedText = loadedDocument?.sourceText
         let previousLoadedRevision = currentDocumentRevision
-        let existingComparison = currentDocumentComparison
+        let existingComparison = loadedDocumentComparison
 
         activeLoadToken &+= 1
         activeRenderToken &+= 1
@@ -3032,8 +3078,6 @@ public final class AppStore {
         renderTask?.cancel()
         isRenderingDocument = false
 
-        let snapshot = activeThemeSnapshot
-        let width = effectiveRenderWidth
         let reviewStore = reviewInboxStore
 
         documentLoadTask = Task { [weak self, revisionOpenTask, generation = monitoringGeneration] in
@@ -3056,7 +3100,11 @@ public final class AppStore {
             guard !Task.isCancelled, let self, self.activeLoadToken == loadToken, self.currentDocumentID == docID else {
                 return
             }
-            self.isLoadingDocument = false
+            // Review and root checks below can suspend. Keep the pending surface
+            // until the document or its error is ready, even on an early return.
+            defer {
+                if self.activeLoadToken == loadToken { self.isLoadingDocument = false }
+            }
 
             switch loadOutcome {
             case .failure:
@@ -3138,17 +3186,22 @@ public final class AppStore {
                     return
                 }
 
+                // Only discard the comparison once the scan confirms both
+                // identity and bytes, even if the reload finishes first.
+                let savedState = editorSave?.revision == loadedRevision ? editorSave?.acknowledgedState : nil
+                if contentChangedWhileOpen { self.dismissedChangeRevision = nil }
+                self.isLoadingDocument = false
                 self.loadedDocument = loaded
                 self.currentDocumentRevision = loadedRevision
-                self.currentDocumentReviewState = docReviewState
-                self.currentDocumentComparison = nextComparison
+                self.currentDocumentReviewState = savedState ?? docReviewState
+                self.currentDocumentComparison = savedState == nil ? nextComparison : nil
                 if !hadLoadedDocument {
                     self.presentationState.reset()
                 }
                 self.presentationState.applyLoadedDocument(loaded)
                 self.sourceEditor.documentDidLoad()
 
-                // External reload / rename MUST NOT silently mark the revision read.
+                // Only a matching editor receipt can advance read state on a passive reload.
                 self.pendingViewReceipt = PendingViewReceipt(
                     token: loadToken,
                     documentID: docID,
@@ -3163,8 +3216,8 @@ public final class AppStore {
                     self.startRender(
                         document: ast,
                         outline: loaded.outline,
-                        snapshot: snapshot,
-                        width: width,
+                        snapshot: self.activeThemeSnapshot,
+                        width: self.effectiveRenderWidth,
                         loadToken: loadToken,
                         pendingRemap: priorRemap
                     )
@@ -3185,8 +3238,8 @@ public final class AppStore {
                         self.startRender(
                             document: ast,
                             outline: loaded.outline,
-                            snapshot: snapshot,
-                            width: width,
+                            snapshot: self.activeThemeSnapshot,
+                            width: self.effectiveRenderWidth,
                             loadToken: loadToken,
                             pendingRemap: nil
                         )
@@ -3765,22 +3818,32 @@ public final class AppStore {
     }
 
     public func setAppearanceMode(_ mode: AppearanceMode) {
-        guard appearance.mode != mode else { return }
+        guard appearance.mode != mode || livePreviewOverride != nil else { return }
+        livePreviewOverride = nil
         appearance.mode = mode
         saveImmediately()
         reRenderPreservingAnchor()
     }
 
     public func selectTheme(id: String, for targetAppearance: ThemeAppearance) {
-        switch targetAppearance {
-        case .light:
-            appearance.selectedLightThemeID = id
-        case .dark:
-            appearance.selectedDarkThemeID = id
-        }
+        guard let theme = ThemeCatalog.themes(for: targetAppearance, customThemes: appearance.customThemes)
+            .first(where: { $0.id == id }) else { return }
+        activateTheme(theme)
         saveImmediately()
-        if effectiveAppearance == targetAppearance && livePreviewOverride == nil {
-            reRenderPreservingAnchor()
+        reRenderPreservingAnchor()
+    }
+
+    /// A direct choice should appear immediately, even when macOS is on the
+    /// opposite side of the pair. Keep the other side for the next mode change.
+    private func activateTheme(_ theme: ThemeDefinition) {
+        livePreviewOverride = nil
+        switch theme.appearance {
+        case .light:
+            appearance.selectedLightThemeID = theme.id
+            appearance.mode = .light
+        case .dark:
+            appearance.selectedDarkThemeID = theme.id
+            appearance.mode = .dark
         }
     }
 
@@ -3814,14 +3877,7 @@ public final class AppStore {
         } else {
             appearance.customThemes.append(custom)
         }
-        if selectImmediately {
-            switch custom.appearance {
-            case .light:
-                appearance.selectedLightThemeID = custom.id
-            case .dark:
-                appearance.selectedDarkThemeID = custom.id
-            }
-        }
+        if selectImmediately { activateTheme(custom) }
         saveImmediately()
         if effectiveAppearance == custom.appearance && livePreviewOverride == nil {
             reRenderPreservingAnchor()

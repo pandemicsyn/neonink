@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 @testable import NeonInk
 import NeonInkCore
@@ -40,11 +41,21 @@ final class WorkspaceNavigationTests: XCTestCase {
         let markdown = file("Exposure.md")
         store.documentsByLibrary[field.id] = [html, markdown]
         XCTAssertNotEqual(store.documentLocations.title(html.id), store.documentLocations.title(markdown.id))
-        XCTAssertTrue(store.documentLocations.subtitle(html.id).contains("HTML report"))
+        XCTAssertEqual(store.documentLocations.subtitle(html.id), "Library root · HTML")
         store.documentsByLibrary[field.id] = [html]
-        XCTAssertEqual(store.documentLocations.subtitle(html.id), "HTML report")
+        XCTAssertEqual(store.documentLocations.subtitle(html.id), "HTML")
+        let nested = file("Iceland/Map.htm")
+        XCTAssertEqual(store.documentLocations.subtitle(nested.id), "Iceland · HTML")
+        XCTAssertEqual(store.documentLocations.subtitle(nested.id, library: "Field Notes"), "Field Notes › Iceland · HTML")
         XCTAssertEqual(store.documentLocations.title(html.id), "Exposure")
         XCTAssertEqual(store.documentLocations.subtitle(file("Iceland/Aurora.md").id), "Iceland")
+    }
+
+    func testHTMLFileIconAndAccessibilityLabel() {
+        let symbol = M2FormatIcons.systemImage(for: .html)
+        XCTAssertEqual(symbol, "chevron.left.forwardslash.chevron.right")
+        XCTAssertNotNil(NSImage(systemSymbolName: symbol, accessibilityDescription: nil))
+        XCTAssertEqual(M2FormatIcons.accessibleDescription(for: .html), "HTML file")
     }
 
     func testQuickOpenOnlyCrossesImplicitScope() {

@@ -157,7 +157,7 @@ enum ReaderWorkspaceCopy {
 
     static func documentModeHelp(capabilities: ReaderWorkspaceCapabilities) -> String {
         if capabilities.isHTMLDocument {
-            return "HTML reports are read-only"
+            return "HTML files are read-only"
         }
         if capabilities.hasEditorConflict { return "Compare the draft with the saved document in Source." }
         if capabilities.canStartEditing && capabilities.hasRecoverableDraft {

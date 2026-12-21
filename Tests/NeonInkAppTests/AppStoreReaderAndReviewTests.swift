@@ -232,6 +232,7 @@ final class AppStoreReaderAndReviewTests: XCTestCase {
         XCTAssertEqual(stateR3?.canDiffSinceLastRead, true)
         XCTAssertEqual(store.currentDocumentComparison?.priorText, textV2)
         XCTAssertEqual(store.currentDocumentComparison?.currentText, textV3)
+        XCTAssertEqual(store.readerChangeNotice?.currentRevision, expectedRev3)
 
         // 5. Explicit review request enters Inbox as unread, and explicit Mark Read preserves read vs reviewed.
         let requestOutcome = try await reviewStore.applyReviewRequest(
@@ -256,6 +257,21 @@ final class AppStoreReaderAndReviewTests: XCTestCase {
         XCTAssertEqual(stateR3Read?.status, .readPendingReview, "Marking R3 read must keep it pending review, never reviewed.")
         XCTAssertEqual(stateR3Read?.isCurrentRevisionRead, true)
         XCTAssertEqual(stateR3Read?.isCurrentRevisionReviewed, false)
+        XCTAssertNil(store.readerChangeNotice)
+        XCTAssertTrue(store.canCompareCurrentDocumentChanges)
+        XCTAssertEqual(store.currentDocumentComparison?.priorText, textV2)
+
+        _ = try writeUTF8(textV1, to: "plan.md", in: libRoot)
+        let snap4 = try await scanSnapshot(for: library)
+        await store.applySuccessfulSnapshot(
+            snap4, reconciliation: LibraryReconciler.reconcile(previous: snap3, current: snap4), isInitialBaseline: false
+        )
+        await flushDocumentWork(store)
+        XCTAssertEqual(store.readerChangeNotice?.priorText, textV3)
+        store.dismissReaderChangeNotice()
+        XCTAssertNil(store.readerChangeNotice)
+        XCTAssertTrue(store.canCompareCurrentDocumentChanges)
+        XCTAssertEqual(store.currentDocumentReviewState?.isCurrentRevisionRead, false)
     }
 
     func testB2OpenBaselineDocumentBeforeInitialBaselineReconciliationCapturesRetainedLastReadSource() async throws {

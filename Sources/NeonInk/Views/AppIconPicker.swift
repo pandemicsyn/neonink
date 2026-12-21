@@ -1,12 +1,31 @@
 import AppKit
+import NeonInkCore
 import SwiftUI
 
 enum AppIcon: String, CaseIterable {
+    case paper = "Paper"
+    case parchment = "Parchment"
+    case seaGlass = "SeaGlass"
+    case daybreak = "Daybreak"
+    case porcelain = "Porcelain"
+    case midnight = "Midnight"
+    case ember = "Ember"
+    case deepWater = "DeepWater"
     case neon = "Neon"
     case aurora = "Aurora"
-    case ember = "Ember"
-    case porcelain = "Porcelain"
     case silver = "Silver"
+
+    var displayName: String {
+        switch self {
+        case .seaGlass: "Sea Glass"
+        case .deepWater: "Deep Water"
+        default: rawValue
+        }
+    }
+
+    static func matching(_ theme: ThemeDefinition) -> Self? {
+        allCases.first { $0.displayName.lowercased().replacingOccurrences(of: " ", with: "-") == theme.basePaletteID }
+    }
 
     static let preferenceKey = "NeonInk.dockIcon"
 
@@ -14,64 +33,83 @@ enum AppIcon: String, CaseIterable {
         UserDefaults.standard.string(forKey: preferenceKey).flatMap(Self.init(rawValue:)) ?? .neon
     }
 
-    var image: NSImage? {
+    /// Keep the picker from decoding every ICNS again after each selection.
+    @MainActor private static var images: [Self: NSImage] = [:]
+
+    @MainActor var image: NSImage? {
+        if let cached = Self.images[self] { return cached }
+
         // The release packager places the icons beside Info.plist's Finder icon.
         let url = Bundle.main.bundleURL.pathExtension == "app"
             ? Bundle.main.url(forResource: rawValue, withExtension: "icns")
             : Bundle.module.url(forResource: rawValue, withExtension: "icns", subdirectory: "AppIcons")
-        return url.flatMap(NSImage.init(contentsOf:))
+        let image = url.flatMap(NSImage.init(contentsOf:))
+        Self.images[self] = image
+        return image
     }
 
     @MainActor func apply() {
-        NSApp.applicationIconImage = image ?? AppIcon.neon.image
+        guard let image else { return }
+        NSApp.applicationIconImage = image
+        NSApp.dockTile.display()
     }
 }
 
 struct AppIconPicker: View {
     @AppStorage(AppIcon.preferenceKey) private var selected: AppIcon = .neon
 
+    let theme: ThemeDefinition
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("App Icon")
-                .font(.headline)
-            Text("Changes the Dock icon while Neon Ink is running. Finder always shows Neon.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            HStack(spacing: 12) {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("App Icon").font(.headline).accessibilityAddTraits(.isHeader)
+                Text(selected.displayName).foregroundStyle(.secondary)
+                Spacer()
+                if let match = AppIcon.matching(theme) {
+                    Button("Match Theme") { choose(match) }
+                        .controlSize(.small)
+                        .disabled(selected == match)
+                        .help("Use the \(match.displayName) icon once. Changing themes keeps your icon.")
+                }
+            }
+            HStack(spacing: 4) {
                 ForEach(AppIcon.allCases, id: \.self) { icon in
                     let active = selected == icon
                     Button {
-                        selected = icon
-                        icon.apply()
+                        choose(icon)
                     } label: {
-                        VStack(spacing: 5) {
+                        Group {
                             if let image = icon.image {
-                                Image(nsImage: image)
-                                    .resizable()
-                                    .frame(width: 56, height: 56)
-                                    .padding(5)
-                                    .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 12))
-                                    .overlay {
-                                        if active {
-                                            RoundedRectangle(cornerRadius: 12)
-                                                .strokeBorder(Color.accentColor, lineWidth: 2)
-                                        }
-                                    }
+                                Image(nsImage: image).resizable().scaledToFit()
+                            } else {
+                                Image(systemName: "app.dashed")
                             }
-                            Text(icon.rawValue)
-                                .fontWeight(active ? .semibold : .regular)
-                                .foregroundStyle(active ? .primary : .secondary)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 46)
+                        .padding(2)
+                        .background(active ? Color.accentColor.opacity(0.12) : .clear, in: .rect(cornerRadius: 11))
+                        .overlay {
+                            if active {
+                                RoundedRectangle(cornerRadius: 11).strokeBorder(Color.accentColor, lineWidth: 2)
+                            }
                         }
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(icon.rawValue)
+                    .help(icon.displayName)
+                    .accessibilityLabel(icon.displayName)
                     .accessibilityAddTraits(active ? .isSelected : [])
                 }
             }
+            Text("The Dock shows your choice while Neon Ink is running. Finder always shows Neon.")
+                .font(.caption).foregroundStyle(.secondary)
         }
-        .padding(14)
-        .background(Color.primary.opacity(0.035), in: .rect(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.08)))
+    }
+
+    private func choose(_ icon: AppIcon) {
+        selected = icon
+        icon.apply()
     }
 }

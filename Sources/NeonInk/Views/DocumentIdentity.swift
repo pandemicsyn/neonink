@@ -69,8 +69,7 @@ struct DocumentLocations {
     func subtitle(_ id: DocumentID, library: String? = nil) -> String {
         let path = location(id, library: library)
         if id.format == .html {
-            if path.isEmpty || (library == nil && distinct[id] == nil) { return "HTML report" }
-            return path + " · HTML report"
+            return path.isEmpty ? "HTML" : path + " · HTML"
         }
         return path.isEmpty ? "Markdown document" : path
     }
@@ -106,9 +105,9 @@ extension AppStore {
     }
 }
 
-struct ReportIcon: View {
+struct HTMLFileIcon: View {
     var body: some View {
-        Image(systemName: "chart.bar.xaxis")
+        Image(systemName: M2FormatIcons.systemImage(for: .html))
             .font(.system(size: 13, weight: .medium))
             .foregroundStyle(.secondary)
             .accessibilityHidden(true)

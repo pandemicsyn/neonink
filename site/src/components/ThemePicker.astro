@@ -2,7 +2,7 @@
 /**
  * The site's appearance control, modelled on Settings → Appearance in the app:
  * a System / Light / Dark mode plus one theme pick for each appearance, from
- * the same eight palettes the app ships. Replaces Starlight's ThemeSelect and
+ * the app’s built-in palettes. Replaces Starlight's ThemeSelect and
  * is reused in the landing page header.
  */
 import catalog from '../data/generated/themes.json';
@@ -74,7 +74,7 @@ const chipStyle = (c: Record<string, string>) =>
 				</fieldset>
 			))
 		}
-		<p class="note">The same eight themes the Mac app ships.</p>
+		<p class="note">Choose a palette for each mode.</p>
 	</div>
 </ni-theme-picker>
 
@@ -228,7 +228,7 @@ const chipStyle = (c: Record<string, string>) =>
 
 	.chips {
 		display: grid;
-		grid-template-columns: repeat(4, minmax(0, 1fr));
+		grid-template-columns: repeat(3, minmax(0, 1fr));
 		gap: 0.5rem;
 	}
 

@@ -66,7 +66,7 @@ final class ReaderWorkspaceTests: XCTestCase {
         XCTAssertTrue(capabilities.showsPassageCaptureBar)
         XCTAssertEqual(
             ReaderWorkspaceCopy.documentModeHelp(capabilities: capabilities),
-            "HTML reports are read-only"
+            "HTML files are read-only"
         )
     }
 

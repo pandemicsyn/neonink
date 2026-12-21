@@ -640,6 +640,83 @@ final class HTMLInteractionPolicyTests: XCTestCase {
         XCTAssertEqual(menu.items.map(\.title), ["Copy", "SelectAll", "Copy Selection", "Select All"])
     }
 
+    func testInvalidFinalURLFailsTheMatchingNavigationAndAllowsRetry() async throws {
+        final class FinalURLWebView: WKWebView {
+            var finalURL: URL?
+            override var url: URL? { finalURL ?? super.url }
+        }
+        let (workspace, ruleStore) = try makeWorkspace("InvalidFinalURL")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Library", isDirectory: true)
+        let file = try write("<p>Ready</p>", to: "page.html", in: root)
+        let webView = FinalURLWebView(frame: .zero, configuration: HTMLIsolation.makeIsolatedWebViewConfiguration())
+        let controller = IsolatedHTMLPreviewController(
+            ruleCompiler: HTMLIsolation.makeContentRuleCompiler(storeProvider: { ruleStore }),
+            loadHandler: { _, _, _ in }
+        )
+        controller.attach(webView: webView)
+        defer { controller.invalidate() }
+        var failures = 0
+        var finished: [URL] = []
+        controller.onNavigationDidFail = { _ in failures += 1 }
+        controller.onDocumentNavigationDidFinish = { url, _ in finished.append(url) }
+        controller.load(documentURL: file, libraryRootURL: root)
+        let submitted = await waitUntil { controller.state == .loaded(file) }
+        XCTAssertTrue(submitted)
+        webView.finalURL = file.appending(queryItems: [URLQueryItem(name: "tab", value: "2")])
+        controller.webView(webView, didFinish: nil)
+        XCTAssertEqual(controller.state, .failed(.loadFailed))
+        XCTAssertEqual(failures, 1)
+        XCTAssertTrue(finished.isEmpty)
+        controller.retry()
+        webView.finalURL = file
+        controller.webView(webView, didFinish: nil)
+        XCTAssertEqual(finished, [file])
+        XCTAssertEqual(controller.state, .loaded(file))
+    }
+
+    func testRefusedFileNavigationFailsWithoutWaitingForADelegateCallbackAndCanRetry() async throws {
+        final class RefusingWebView: WKWebView {
+            var refuseNextLoad = true
+
+            override func loadFileURL(_ URL: URL, allowingReadAccessTo readAccessURL: URL) -> WKNavigation? {
+                if refuseNextLoad {
+                    refuseNextLoad = false
+                    return nil
+                }
+                return super.loadFileURL(URL, allowingReadAccessTo: readAccessURL)
+            }
+        }
+
+        let (workspace, ruleStore) = try makeWorkspace("RefusedHTMLNavigation")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Library", isDirectory: true)
+        let file = try write("<p>Ready</p>", to: "page.html", in: root)
+        let webView = RefusingWebView(
+            frame: CGRect(x: 0, y: 0, width: 640, height: 480),
+            configuration: HTMLIsolation.makeIsolatedWebViewConfiguration()
+        )
+        let controller = IsolatedHTMLPreviewController(
+            ruleCompiler: HTMLIsolation.makeContentRuleCompiler(storeProvider: { ruleStore })
+        )
+        controller.attach(webView: webView)
+        defer { controller.invalidate() }
+        var failures = 0
+        var finished: [URL] = []
+        controller.onNavigationDidFail = { _ in failures += 1 }
+        controller.onDocumentNavigationDidFinish = { url, _ in finished.append(url) }
+        controller.load(documentURL: file, libraryRootURL: root)
+        let failed = await waitUntil { controller.state == .failed(.loadFailed) }
+        XCTAssertTrue(failed)
+        XCTAssertEqual(failures, 1)
+        XCTAssertTrue(finished.isEmpty)
+        controller.retry()
+        let recovered = await waitUntil { finished == [file] }
+        XCTAssertTrue(recovered)
+        XCTAssertEqual(controller.state, .loaded(file))
+        XCTAssertEqual(failures, 1)
+    }
+
     func testActiveLoadFailureAndNavigationResponseCancellationFailAndRecoverOnRetry() async throws {
         let (workspace, ruleStore) = try makeWorkspace("HTMLPolicyLoadFailure")
         defer { try? FileManager.default.removeItem(at: workspace) }

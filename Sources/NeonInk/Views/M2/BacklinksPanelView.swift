@@ -334,7 +334,7 @@ private struct BacklinkMentionRow: View {
         Button(action: onSelect) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    if mention.sourceFormat == .html { ReportIcon() }
+                    if mention.sourceFormat == .html { HTMLFileIcon() }
                     Text(mention.sourceTitle).font(.headline).lineLimit(1)
                     Spacer(minLength: 0)
                 }

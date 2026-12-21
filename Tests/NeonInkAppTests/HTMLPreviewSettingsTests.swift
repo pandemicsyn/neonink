@@ -20,6 +20,7 @@ final class HTMLPreviewSettingsTests: XCTestCase {
         let key = HTMLPreviewPreferences.javaScriptEnabledKey
         XCTAssertNil(defaults.object(forKey: key))
         var finishedRevision: String?
+        var loadedRevisions: [String] = []
         func report(_ revision: String, at library: URL? = nil) throws -> some View {
             let folder = library ?? root
             let url = folder.appending(path: "report.html")
@@ -30,6 +31,10 @@ final class HTMLPreviewSettingsTests: XCTestCase {
                 themeSnapshot: AppearancePreferences.default.snapshot(for: .light),
                 onBlockedNavigation: { XCTFail($0) }, onViewSource: {},
                 onStateChange: { state in
+                    if case .loaded(let loadedURL) = state {
+                        XCTAssertEqual(loadedURL.standardizedFileURL, url.standardizedFileURL)
+                        loadedRevisions.append(revision)
+                    }
                     if case .failed(let failure) = state { XCTFail(failure.message) }
                 },
                 onDocumentNavigationDidFinish: { _, revision in finishedRevision = revision }
@@ -78,6 +83,8 @@ final class HTMLPreviewSettingsTests: XCTestCase {
                     + "loading=\(current?.isLoading ?? false), finished=\(finishedRevision ?? "none")",
                 line: line
             )
+            XCTAssertEqual(loadedRevisions, [revision], line: line)
+            loadedRevisions.removeAll()
             finishedRevision = nil
             XCTAssertEqual(page.configuration.defaultWebpagePreferences.allowsContentJavaScript, scriptsEnabled, line: line)
             if let previous {
@@ -93,8 +100,17 @@ final class HTMLPreviewSettingsTests: XCTestCase {
         XCTAssertEqual(current.configuration.defaultWebpagePreferences.securityRestrictionMode, .lockdown)
         defaults.set(false, forKey: key)
         current = try await expectPage("two", scriptsEnabled: false, replacing: current)
+        // Observe WebKit independently on the reused view. Submitting the next
+        // revision to the same file URL must not make it ready for the reader.
+        let controller = try XCTUnwrap(current.navigationDelegate as? IsolatedHTMLPreviewController)
+        var webKitFinishedRevision: String?
+        controller.onNavigationDidFinish = { [weak controller] _ in
+            XCTAssertTrue(loadedRevisions.isEmpty, "The preview announced readiness before WebKit finished")
+            webKitFinishedRevision = controller?.activeContentRevision
+        }
         host.rootView = try report("three")
         let sameView = try await expectPage("three", scriptsEnabled: false)
+        XCTAssertEqual(webKitFinishedRevision, "three")
         XCTAssertTrue(current === sameView)
         defaults.set(true, forKey: key)
         current = try await expectPage("three", replacing: current)

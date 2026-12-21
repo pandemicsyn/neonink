@@ -813,7 +813,6 @@ struct ThemeEditorSheet: View {
             overrides: overrides
         )
         previewOnDocument = false
-        store.endLivePreview()
         store.saveCustomTheme(finalTheme, selectImmediately: true)
         dismiss()
     }
