@@ -747,6 +747,8 @@ public struct ReviewCreateAnnotationRequest: Equatable, Hashable, Sendable {
     public let revision: ReviewRevisionToken
     public let selectionID: String
     public let originalAnchor: TextQuoteAnchor?
+    /// The complete quote the composer displayed. A matching short preview is insufficient.
+    public let expectedSelectionAnchor: TextQuoteAnchor?
     public let audience: ReviewAnnotationAudience
     public let body: String
 
@@ -756,6 +758,7 @@ public struct ReviewCreateAnnotationRequest: Equatable, Hashable, Sendable {
         revision: ReviewRevisionToken,
         selectionID: String,
         originalAnchor: TextQuoteAnchor? = nil,
+        expectedSelectionAnchor: TextQuoteAnchor? = nil,
         audience: ReviewAnnotationAudience,
         body: String
     ) {
@@ -764,6 +767,7 @@ public struct ReviewCreateAnnotationRequest: Equatable, Hashable, Sendable {
         self.revision = revision
         self.selectionID = selectionID
         self.originalAnchor = originalAnchor
+        self.expectedSelectionAnchor = expectedSelectionAnchor
         self.audience = audience
         self.body = body
     }

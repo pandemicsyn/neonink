@@ -1300,6 +1300,13 @@ public final class DocumentReviewController {
             anchor = captured
         }
 
+        if let expected = request.expectedSelectionAnchor,
+           expected != anchor || !expected.quote.utf16.elementsEqual(anchor.quote.utf16) {
+            guard session == sessionGeneration else { return }
+            failOperation(request.operationID, documentKey: request.documentID, scope: .composer,
+                          message: "This passage changed. Select it again and check the complete quote before saving.")
+            return
+        }
         guard !Task.isCancelled, session == sessionGeneration else {
             return
         }

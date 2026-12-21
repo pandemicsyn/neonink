@@ -75,7 +75,10 @@ public struct ReviewInspectorView: View {
         .sheet(isPresented: Binding(get: { conversion != nil }, set: { if !$0 { conversion = nil } })) {
             if let document = state.document, let draft = conversion,
                draft.capturedSelection?.documentID == document.documentID {
-                reviewConversion(draft, for: document)
+                // The exact anchor can finish loading just after the sheet was requested.
+                let current = draftStore.bucket(for: document.documentID).composer
+                let samePassage = draft.capturedSelection == current.capturedSelection && draft.body.utf8.elementsEqual(current.body.utf8)
+                reviewConversion(draft.anchor == nil && samePassage ? current : draft, for: document)
             }
         }
         .onKeyPress(.escape) {
@@ -516,7 +519,12 @@ public struct ReviewInspectorView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Quoted passage").font(.caption.weight(.semibold))
-                    Text(draft.anchor?.quote ?? draft.capturedQuote ?? "")
+                    if let anchor = draft.anchor {
+                        Text(anchor.quote)
+                    } else {
+                        Text("The full passage is unavailable. Keep this draft private and select the passage again.")
+                            .foregroundStyle(.secondary)
+                    }
                     Divider()
                     Text("Private draft").font(.caption.weight(.semibold))
                     Text(draft.body)
@@ -529,7 +537,9 @@ public struct ReviewInspectorView: View {
                     draftStore.setComposerAudience(.sharedComment, for: document.documentID, reviewedDraft: draft)
                     conversion = nil
                 }
-                .disabled(!document.canCreateSharedComment || draftStore.bucket(for: document.documentID).composer != draft)
+                .disabled(!document.canCreateSharedComment || draft.anchor == nil ||
+                    draft.capturedSelection?.revision != document.version.currentRevision ||
+                    draftStore.bucket(for: document.documentID).composer != draft)
             }
         }.padding(20).frame(width: 430)
     }

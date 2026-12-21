@@ -275,6 +275,20 @@ final class DocumentReviewControllerTests: XCTestCase {
         XCTAssertLessThanOrEqual(selection.quote.utf16.count, PassageSelectionSummary.maxPreviewUTF16Length)
         XCTAssertEqual(selection.sectionHeading, "Rollout")
 
+        let quoted = await controller.draftAnchor(for: selection)
+        let complete = try XCTUnwrap(quoted)
+        XCTAssertEqual(complete.quote, longRolloutParagraph)
+        var draftStore = ReviewInspectorDraftStore()
+        draftStore.openComposer(for: docContext.documentID, selection: selection)
+        draftStore.updateComposerBody("Review this first", for: docContext.documentID)
+        draftStore.rememberAnchor(complete, for: selection)
+        let draft = draftStore.bucket(for: docContext.documentID).composer
+        XCTAssertTrue(draftStore.setComposerAudience(.sharedComment, for: docContext.documentID, reviewedDraft: draft))
+        guard case .createAnnotation(let request) = draftStore.prepareCreateAnnotationAction(state: controller.state) else {
+            return XCTFail("Expected an explicit shared-comment action")
+        }
+        XCTAssertEqual(request.expectedSelectionAnchor?.quote, longRolloutParagraph)
+
         // One-click highlights bypass composer state, retain the full quote and can be undone.
         let menu = NSMenu()
         store.passageSelection.appendSelectionActions(to: menu)

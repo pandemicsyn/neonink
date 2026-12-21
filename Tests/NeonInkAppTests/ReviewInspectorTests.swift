@@ -71,7 +71,7 @@ final class ReviewInspectorTests: XCTestCase {
         XCTAssertEqual(request.body, "Private question")
     }
 
-    func testPrivateDraftNeedsExactReviewAndIsRecoverableAfterCollapseOrDiscard() {
+    func testPrivateDraftNeedsExactReviewAndIsRecoverableAfterCollapseOrDiscard() throws {
         let doc = makeDocument()
         let id = doc.documentID
         let selection = makeSelection()
@@ -86,6 +86,13 @@ final class ReviewInspectorTests: XCTestCase {
         XCTAssertEqual(store.bucket(for: id).composer, first)
         store.updateComposerBody("New text", for: id)
         XCTAssertFalse(store.setComposerAudience(.sharedComment, for: id, reviewedDraft: first))
+        let unverified = store.bucket(for: id).composer
+        XCTAssertFalse(store.setComposerAudience(.sharedComment, for: id, reviewedDraft: unverified))
+        let anchor = try XCTUnwrap(TextQuoteAnchor.capture(
+            in: selection.quote, range: NSRange(location: 0, length: selection.quote.utf16.count),
+            surface: .renderedMarkdown, revision: selection.revision.revision
+        ))
+        store.rememberAnchor(anchor, for: selection)
         let final = store.bucket(for: id).composer
         XCTAssertTrue(store.setComposerAudience(.sharedComment, for: id, reviewedDraft: final))
         store.discardComposer(for: id)

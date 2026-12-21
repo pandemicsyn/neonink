@@ -533,8 +533,13 @@ public struct ReviewInspectorDraftStore: Equatable, Sendable {
                                              reviewedDraft: ReviewComposerDraft? = nil) -> Bool {
         var current = bucket(for: documentID)
         guard current.composer.isExpanded, current.composer.pendingOperationID == nil else { return false }
-        if audience == .sharedComment, current.composer.audience == .privateNote,
-           current.composer.hasUnsentText, reviewedDraft != current.composer { return false }
+        if audience == .sharedComment, current.composer.audience == .privateNote, current.composer.hasUnsentText {
+            guard let reviewedDraft, let quote = reviewedDraft.anchor?.quote,
+                  let captured = current.composer.anchor,
+                  reviewedDraft == current.composer,
+                  reviewedDraft.body.utf8.elementsEqual(current.composer.body.utf8),
+                  quote.utf16.elementsEqual(captured.quote.utf16) else { return false }
+        }
         current.composer.audience = audience
         storeBucket(current, for: documentID)
         return true
@@ -656,6 +661,7 @@ public struct ReviewInspectorDraftStore: Equatable, Sendable {
                 revision: document.version.currentRevision,
                 selectionID: selection.selectionID,
                 originalAnchor: current.composer.keepOriginal ? current.composer.anchor : nil,
+                expectedSelectionAnchor: current.composer.anchor,
                 audience: current.composer.audience,
                 body: trimmedBody
             )
