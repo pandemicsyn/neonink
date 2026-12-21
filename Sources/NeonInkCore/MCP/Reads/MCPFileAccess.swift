@@ -716,7 +716,7 @@ enum MCPFileAccess {
         fd: Int32,
         expectedRelativeDir: String,
         pinnedRoot: PinnedRoot,
-        normalizedExclusions: [String],
+        isExcluded: (String, Bool) -> Bool,
         hooks: TestHooks
     ) throws -> Bool {
         try verifyPinnedRootUnchanged(pinnedRoot, hooks: hooks)
@@ -740,12 +740,7 @@ enum MCPFileAccess {
             return false
         }
 
-        if isPathExcluded(
-            relativePath: realRelDir,
-            normalizedExclusions: normalizedExclusions,
-            isCaseSensitiveVolume: pinnedRoot.isCaseSensitiveVolume,
-            isDirectory: true
-        ) || isPackageDirectory(atRealPath: realDirPath)
+        if isExcluded(realRelDir, true) || isPackageDirectory(atRealPath: realDirPath)
             || hasPackageAncestorOnDisk(
                 realRelativePath: realRelDir,
                 pinnedRootRealPath: pinnedRoot.realPath,
@@ -759,6 +754,12 @@ enum MCPFileAccess {
 
     // MARK: - Pinned Directory Enumeration
 
+    /// Both previews require a complete scan. Only the grant sheet displays skipped names.
+    enum LocalPreview {
+        case agentAccess(excluded: (String) -> Void)
+        case exclusionInventory
+    }
+
     /// Recursively enumerates valid, non-excluded, non-symlink regular Markdown and HTML files
     /// directly under `pinnedRoot`, failing closed if the root moves or any opened directory
     /// descriptor moves outside the authorized root or into an excluded path.
@@ -767,8 +768,7 @@ enum MCPFileAccess {
         exclusions: [String],
         pathPrefix: String? = nil,
         formatFilter: DocumentFormat? = nil,
-        // Only the local grant sheet requests excluded names. Never return them in client results.
-        localPreviewExcluded: ((String) -> Void)? = nil,
+        localPreview: LocalPreview? = nil,
         hooks: TestHooks = TestHooks()
     ) throws -> [DiscoveredFile] {
         try verifyPinnedRootUnchanged(pinnedRoot, hooks: hooks)
@@ -776,9 +776,22 @@ enum MCPFileAccess {
         let normalizedExclusions = LibraryFileSystem.normalizedExclusions(exclusions)
         var discovered: [DiscoveredFile] = []
 
-        // The grant sheet must not describe a partial discovery as the entire scope.
+        // Inventory includes everything the local catalog can see. On a case-insensitive
+        // volume the impact calculation reports additional agent exclusions separately.
+        func isExcluded(_ path: String, isDirectory: Bool) -> Bool {
+            if case .exclusionInventory = localPreview {
+                return LibraryFileSystem.isPathExcluded(
+                    relativePath: path, normalizedExclusions: normalizedExclusions, isDirectory: isDirectory
+                )
+            }
+            return isPathExcluded(
+                relativePath: path, normalizedExclusions: normalizedExclusions,
+                isCaseSensitiveVolume: pinnedRoot.isCaseSensitiveVolume, isDirectory: isDirectory
+            )
+        }
+
         func requireCompletePreview() throws {
-            if localPreviewExcluded != nil {
+            if localPreview != nil {
                 throw MCPReadError.libraryUnavailable(libraryID: pinnedRoot.libraryID)
             }
         }
@@ -788,7 +801,7 @@ enum MCPFileAccess {
                 fd: directoryFD,
                 expectedRelativeDir: relativeDir,
                 pinnedRoot: pinnedRoot,
-                normalizedExclusions: normalizedExclusions,
+                isExcluded: isExcluded,
                 hooks: hooks
             ) else {
                 try requireCompletePreview()
@@ -806,7 +819,7 @@ enum MCPFileAccess {
             defer { _ = Darwin.closedir(dirStream) }
 
             while true {
-                if localPreviewExcluded != nil { try Task.checkCancellation() }
+                if localPreview != nil { try Task.checkCancellation() }
                 errno = 0
                 guard let entryPtr = Darwin.readdir(dirStream) else {
                     if errno != 0 { try requireCompletePreview() }
@@ -837,6 +850,9 @@ enum MCPFileAccess {
                     if errno != ENOENT { try requireCompletePreview() }
                     continue
                 }
+                if case .exclusionInventory = localPreview, st.st_flags & UInt32(UF_HIDDEN) != 0 {
+                    continue
+                }
 
                 let fileType = st.st_mode & S_IFMT
                 if fileType == S_IFLNK {
@@ -844,13 +860,8 @@ enum MCPFileAccess {
                 }
 
                 if fileType == S_IFDIR {
-                    if isPathExcluded(
-                        relativePath: relPath,
-                        normalizedExclusions: normalizedExclusions,
-                        isCaseSensitiveVolume: pinnedRoot.isCaseSensitiveVolume,
-                        isDirectory: true
-                    ) {
-                        localPreviewExcluded?(relPath + "/")
+                    if isExcluded(relPath, isDirectory: true) {
+                        if case .agentAccess(let excluded) = localPreview { excluded(relPath + "/") }
                         continue
                     }
                     if isPackageDirectoryName(name) { continue }
@@ -888,7 +899,7 @@ enum MCPFileAccess {
                         fd: childFD,
                         expectedRelativeDir: relPath,
                         pinnedRoot: pinnedRoot,
-                        normalizedExclusions: normalizedExclusions,
+                        isExcluded: isExcluded,
                         hooks: hooks
                     ) else {
                         try requireCompletePreview()
@@ -907,14 +918,10 @@ enum MCPFileAccess {
                     continue
                 }
 
-                if isPathExcluded(
-                    relativePath: relPath,
-                    normalizedExclusions: normalizedExclusions,
-                    isCaseSensitiveVolume: pinnedRoot.isCaseSensitiveVolume,
-                    isDirectory: false
-                ) {
-                    if localPreviewExcluded != nil, DocumentFormat.from(fileExtension: (name as NSString).pathExtension) != nil {
-                        localPreviewExcluded?(relPath)
+                if isExcluded(relPath, isDirectory: false) {
+                    if case .agentAccess(let excluded) = localPreview,
+                       DocumentFormat.from(fileExtension: (name as NSString).pathExtension) != nil {
+                        excluded(relPath)
                     }
                     continue
                 }
@@ -933,7 +940,7 @@ enum MCPFileAccess {
                     fd: directoryFD,
                     expectedRelativeDir: relativeDir,
                     pinnedRoot: pinnedRoot,
-                    normalizedExclusions: normalizedExclusions,
+                    isExcluded: isExcluded,
                     hooks: hooks
                 ) else {
                     try requireCompletePreview()

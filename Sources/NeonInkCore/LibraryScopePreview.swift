@@ -49,7 +49,7 @@ public struct LibraryAccessPreview: Sendable {
         var excluded: [String] = []
         let files = try MCPFileAccess.discoverDocuments(
             under: root, exclusions: library.exclusions,
-            localPreviewExcluded: { path in
+            localPreview: .agentAccess { path in
                 if excluded.count < 5 { excluded.append(path) }
             }
         )
@@ -91,10 +91,16 @@ public struct ExclusionInventory: Sendable {
 
     @concurrent
     public static func load(_ library: LibraryRecord) async throws -> Self {
+        try load(library, hooks: .init())
+    }
+
+    static func load(_ library: LibraryRecord, hooks: MCPFileAccess.TestHooks) throws -> Self {
         try Task.checkCancellation()
         let (root, identity) = try pinnedDirectory(library)
         defer { root.close() }
-        let files = try LibraryFileSystem.scanLibrary(library).get()
+        let files = try MCPFileAccess.discoverDocuments(
+            under: root, exclusions: library.exclusions, localPreview: .exclusionInventory, hooks: hooks
+        )
         try Task.checkCancellation()
         try MCPFileAccess.verifyPinnedRootUnchanged(root)
         return Self(scope: LibraryScopeID(library), identity: identity, documents: files.map(\.relativePath),
