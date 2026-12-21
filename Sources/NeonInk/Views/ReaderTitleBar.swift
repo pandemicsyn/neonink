@@ -41,9 +41,9 @@ struct ReaderTitleBar: ToolbarContent {
                             .popover(isPresented: $showsPreviewDetails) {
                                 VStack(alignment: .leading, spacing: 10) {
                                     Label("Isolated HTML · \(previewStatus)", systemImage: "lock.shield").font(.headline)
-                                    Text("This read-only preview blocks network access. The JavaScript setting applies to every HTML report, including revisions.")
+                                    Text("This read-only preview blocks network access. The JavaScript setting applies to every HTML file, including revisions.")
                                         .fixedSize(horizontal: false, vertical: true)
-                                    Button("Privacy & Reports…") {
+                                    Button("\(NeonInkSettingsTab.privacy.title)…") {
                                         showsPreviewDetails = false
                                         store.requestsPrivacySettings = true
                                     }
@@ -102,7 +102,7 @@ struct ReaderTitleBar: ToolbarContent {
         let path = "\(store.libraryLabel(for: id.libraryID)) › \(id.relativePath)"
         return Button { showDocumentMenu.toggle() } label: {
             HStack(spacing: 8) {
-                if id.format == .html { ReportIcon() }
+                if id.format == .html { HTMLFileIcon() }
                 VStack(alignment: .leading, spacing: 1) {
                     Text(id.fileName).font(.headline).truncationMode(.middle)
                     if !store.isDistractionFree || titleHovered || titleFocused {

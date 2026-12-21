@@ -156,7 +156,7 @@ enum ReaderWorkspaceCopy {
 
     static func editButtonHelp(capabilities: ReaderWorkspaceCapabilities) -> String {
         if capabilities.isHTMLDocument {
-            return "HTML reports are read-only"
+            return "HTML files are read-only"
         }
         if capabilities.canStartEditing && capabilities.hasRecoverableDraft {
             return "Edit Markdown — Unsaved draft available (⌥⌘E)"
@@ -179,7 +179,7 @@ enum ReaderWorkspaceCopy {
 
     static func editButtonAccessibilityHint(capabilities: ReaderWorkspaceCapabilities) -> String {
         if capabilities.isHTMLDocument {
-            return "HTML reports can be read and reviewed, but cannot be edited"
+            return "HTML files can be read and reviewed, but cannot be edited"
         }
         if capabilities.canStartEditing && capabilities.hasRecoverableDraft {
             return "Open the Markdown source editor to review or recover your saved draft"

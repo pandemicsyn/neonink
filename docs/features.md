@@ -4,9 +4,11 @@ The [product vision](../PRODUCT.md) explains who Neon Ink is for. This catalog c
 
 This guide describes [Neon Ink 1.0 beta 2](releases.md) and identifies plans for later releases.
 
-Two workflows should feel equally natural. Open years of existing notes and find a paragraph without setting up an agent. Or ask an agent for a report, review it in Neon Ink and follow the revisions as they arrive.
+Two workflows should feel equally natural. Open years of existing notes and find a paragraph without setting up an agent. Or ask an agent for a draft, review it in Neon Ink and follow the revisions as they arrive.
 
 ## Reading
+
+**Coming after beta 2.** The current source build shows every [theme](themes.md) in one gallery and marks HTML files with a code icon. Quick opens skip the loading indicator. If a document takes longer than 350 milliseconds, a soft band of color appears under the toolbar. Saving your own Markdown edits keeps the reader quiet. When someone else changes the file, **Mark Read** clears the update banner. You can still compare revisions from Review.
 
 - Choose a typeface, text size, line spacing and reading width in **Settings → Reading**. **Comfortable** aims for 70 characters per line and leaves extra space for wide blocks. **Custom** remembers an exact point width. You can also switch widths from the document title. Use Focus (`⇧⌘F`) to hide the navigation and inspector panes.
 - Pair independent light and dark themes, including the warm sepia Parchment theme. Preview, customize, import and export [themes](themes.md).
@@ -22,7 +24,7 @@ Two workflows should feel equally natural. Open years of existing notes and find
 - Reconnecting a moved or offline library via **Reconnect Folder…** or **Reconnect** turns off any active agent access grant. When a library has local drafts, private notes, shared comments, review baselines, revision approvals or active editor or review work, reconnecting requires the original folder (add a different folder separately with **Add Library**).
 - Open **Exclusions…** to preview which documents a folder name or pattern would hide from scanning, search, Inbox checks and agents. Paths start at the library folder. Use **Add Rule** or **Update Rule** before saving. Custom rules appear first. Expand **Default rules** to inspect the built-in exclusions. Removing rules can make current and future files visible. Cancel leaves your settings unchanged, and saving never edits source files.
 - Watch for external changes and remember each library’s last open document and reading position.
-- Use **Filter names and paths** for the current list, **Search text** (`⌥⌘F`) for passages and **Find** (`⌘F`) for the open document. **Quick Open** (`⌘K`) shows the full path of the selected file. HTML reports have a chart icon.
+- Use **Filter names and paths** for the current list, **Search text** (`⌥⌘F`) for passages and **Find** (`⌘F`) for the open document. **Quick Open** (`⌘K`) shows the full path of the selected file.
 - If a link omits the extension and both the .md and .markdown files exist, choose the intended file before opening it.
 - Follow relative Markdown links and inspect references in **Backlinks** (`⌥⌘B`) in the local index. Each reference shows the surrounding passage or its heading. Select a reference to open it, then use Back to return to your paragraph.
 - **Planned for milestone 7.** Favorites, pins, tags, smart collections, wiki links and file renaming with a preview of link updates.
@@ -30,14 +32,14 @@ Two workflows should feel equally natural. Open years of existing notes and find
 
 ## Inbox and review
 
-Your **Inbox** (`⇧⌘I`) is dedicated to agent submissions for Markdown plans and standalone HTML reports. When an agent saves a new or revised document through Neon Ink with `preview` set to `false`, it appears in your **Inbox** automatically. An agent that writes directly to a shared library can also call `request_review` for that revision. Previews and your own edits stay out of your **Inbox**.
+Your **Inbox** (`⇧⌘I`) is dedicated to agent submissions for Markdown and HTML files. When an agent saves a new or revised document through Neon Ink with `preview` set to `false`, it appears in your **Inbox** automatically. An agent that writes directly to a shared library can also call `request_review` for that revision. Previews and your own edits stay out of your **Inbox**.
 
 - **Track pending submissions.** Neon Ink keeps one pending entry per document in your **Inbox**. Follow-up review requests can add an optional title, note, agent label or session reference without creating duplicate items. If you edit a pending submission yourself, the entry stays in your **Inbox** labeled **Modified since submission**.
 - **Follow all edits in Recently Changed.** Open **Recently Changed** in the sidebar to browse edits from any source across your libraries, sorted by modification time.
 - **Inspect changes since your last read.** Press ⇧⌘D or choose **Last Read ↔ Current**. In Unified or Split, use ⌥⌘[ and ⌥⌘] to move between changes, or choose a heading from the list. **Show in Reader** opens that passage. Open the info button for the patch range.
 - **Compare against the pinned review baseline.** Opening the **Review** inspector (`⌥⌘R`), opening a pending **Inbox** submission or leaving a comment pins that version as your review baseline separately from last-read tracking so later revisions stay comparable. Use **Review Baseline ↔ Current** to compare. Matching revisions are labeled inline, independently of approval. When two different revisions compare equal, open another available comparison from that result. To move the baseline, choose **Set Current (…) as Baseline** from the baseline menu to advance it explicitly.
 - **Keep review decisions separate.** Opening a submission leaves it in your **Inbox**. **Mark Reviewed** removes that request from the queue and offers **Undo**. You can then open the next named request. Resolving a comment closes a thread. **Approve** signs off on the exact saved revision. Only you can click **Approve** or **Revoke** in Neon Ink. Approval is bound to the exact revision (content hash and generation), so any later edit requires fresh approval while resolved threads stay resolved.
-- **Compare HTML reports.** Start with **Rendered** for equal-sized previews of both revisions. At narrow widths, switch between versions. Turn off **Link scrolling** to inspect them independently. The source-change count opens **Source**, including nonvisual edits such as accessible labels. Previews use the saved standalone HTML and the global script setting. They cannot fetch the network or look up adjacent files in today’s library.
+- **Compare HTML revisions.** Start with **Rendered** for equal-sized previews of both revisions. At narrow widths, switch between versions. Turn off **Link scrolling** to inspect them independently. The source-change count opens **Source**, including nonvisual edits such as accessible labels. Previews use the saved standalone HTML and the global script setting. They cannot fetch the network or look up adjacent files in today’s library.
 
 ## Annotations and feedback
 
@@ -48,17 +50,17 @@ Passage annotations and shared feedback work in rendered Markdown and isolated H
 - **Review before sharing.** Converting a typed private note requires reviewing its quote and message first. Use ⇧⌘Return to submit. **Save for future sharing** saves a comment that authorized agents can read if you later enable library access. Saving a comment never turns access on.
 - **Keep notes private by default.** Highlights and notes stay on your Mac, even when a library has read-write access. Choose **Comment** to start a thread. For feedback, authorized agents see only the explicitly shared quote, its anchored revision, thread resolution state and thread messages. Surrounding context, character ranges, private notes, drafts and approval state stay local.
 - **Keep decisions human-only.** Starting a thread, choosing what to share, editing or deleting private notes, resolving or reopening threads, reattaching moved anchors and approving revisions happen only in Neon Ink. Agents can read shared threads with `get_comments` and post replies with `reply_to_comment`.
-- **Follow passages across revisions.** Anchors track quoted passages across Markdown edits and regenerated HTML reports. If a passage disappears or matches more than once, Neon Ink flags the annotation as **Missing** or **Ambiguous** so you can select the updated passage and reattach it.
+- **Follow passages across revisions.** Anchors track quoted passages across edits to Markdown and HTML files. If a passage disappears or matches more than once, Neon Ink flags the annotation as **Missing** or **Ambiguous** so you can select the updated passage and reattach it.
 - **Recover a discussion after switching branches.** If a deleted file returns to the same path with the same contents, private notes can reappear automatically. Shared threads stay hidden from agents. To share them again, open **Review**, choose **Restore Shared Comments…** and confirm **Restore and Share**. The file needs fresh approval.
 - **Recover an unreadable annotation file.** If Review reports a damaged file, choose **Show in Finder**. Each file covers all libraries. Pause agent access before recovering shared comments. If a newer version of Neon Ink wrote the file, update first. To start with an empty store, quit Neon Ink, move the affected file to a private location outside your libraries and reopen the app. Keep the original for recovery.
 - **Store annotations outside your folders.** Private notes and shared comment threads live in local app storage outside your library directories.
 - **Future ideas.** Portable Markdown sidecar files for shared comments and inline accept or reject suggestions.
 
-## Interactive HTML reports
+## HTML previews
 
-Open a standalone HTML report to use its charts and filters. JavaScript runs automatically, including when a report is updated. To read reports without running their scripts, turn off **Settings → Privacy & Reports → Run JavaScript in all reports**. You can also open **Privacy & Reports** from the lock in the report toolbar. This setting applies to open reports and both sides of a report comparison.
+Open an HTML file to preview it without leaving Neon Ink. JavaScript runs by default, including after edits. Open the lock menu in the preview toolbar to reach the JavaScript setting. The pane is called **Privacy & Reports** in beta 2 and **Privacy** in the current source build. The setting applies to open previews and both sides of a comparison.
 
-Reports stay read-only and network access stays blocked. You can select text, add private notes and share comments with either setting. Text inside a web component’s shadow tree can’t be annotated. Choose **Approve** in Review to approve the current revision.
+HTML previews are read-only and block network access. You can select text, add private notes and share comments with either setting. Text inside a web component’s shadow tree can’t be annotated. Choose **Approve** in Review to approve the current revision.
 
 ## Mermaid diagrams
 
@@ -76,14 +78,14 @@ flowchart LR
 
 Click the diagram or choose **Zoom** to pan, magnify or go full screen. The viewer names the section and file. **Show in Document** returns to that diagram even after switching documents. **Fit** brings the whole diagram back into view. Choose **Source** to inspect the original text or **Copy** to reuse it. If a diagram can’t render, its source stays selectable and **Retry** runs the renderer again.
 
-Diagrams render locally with a bundled copy of Mermaid. The HTML preview JavaScript setting applies only to standalone reports. Neon Ink caches rendered images on your Mac, outside your library.
+Diagrams render locally with a bundled copy of Mermaid. Turning off JavaScript in HTML previews leaves Mermaid diagrams available. Neon Ink caches rendered images on your Mac, outside your library.
 
 ## Rich documents and embeds
 
 | Format | In 1.0 beta 2 |
 | --- | --- |
 | Markdown | Native reading and source editing, including tables, tasks and code |
-| HTML | [Interactive, isolated previews](#interactive-html-reports) for standalone reports |
+| HTML | [Isolated previews](#html-previews) for `.html` and `.htm` files |
 | Mermaid | [Inline diagrams with zoom and selectable source](#mermaid-diagrams) |
 | STL | [Local models with a thumbnail and a 3D viewer](#stl-models) |
 
@@ -108,7 +110,7 @@ Ordinary relative links open local STL models. A future version could also embed
 ![[comparison.html]]
 ```
 
-Embedded HTML follows the same isolation and script settings as a standalone report. A library link cannot bypass access restrictions.
+Embedded HTML follows the same isolation and script settings as a standalone HTML file. A library link cannot bypass access restrictions.
 
 ## STL models
 
@@ -120,7 +122,7 @@ Neon Ink reads binary and ASCII STL files up to 64 MiB and two million triangles
 
 ## Writing
 
-Neon Ink pairs the reader with a native TextKit 2 Markdown source editor. HTML reports remain read-only previews.
+Neon Ink pairs the reader with a native TextKit 2 Markdown source editor. HTML previews remain read-only.
 
 - **Edit Markdown and return to your place.** Click **Edit** or press `⌥⌘E` to open the source editor with native undo, a formatting toolbar and Markdown shortcuts (`⌘B` bold, `⌘I` italic, `⌘E` inline code, `⇧⌘K` link, `⌥⌘1` to `⌥⌘6` headings, `⌥⌘0` plain paragraph). Save with `⌘S` and jump back to the rendered paragraph at your cursor with `⌘⏎`.
 - **Preserve untouched bytes.** Atomic, revision-checked saves keep UTF-8 BOMs, line endings (LF, CRLF, CR or mixed), trailing newlines and untouched lines byte-for-byte. Opening and closing a document without edits leaves its bytes unchanged.
@@ -158,8 +160,8 @@ neonink search "authentication migration"
 
 ## Priorities
 
-- **Core v1 workflow.** Reading, libraries, themes, full-text search, Quick Open, Markdown editing, HTML reports, Inbox, annotations, shared agent feedback over MCP, revision comparisons and human approval.
-- **Also in beta 2.** Backlinks, Mermaid diagrams, STL previews and side-by-side HTML report comparison.
+- **Core v1 workflow.** Reading, libraries, themes, full-text search, Quick Open, Markdown editing, HTML previews, Inbox, annotations, shared agent feedback over MCP, revision comparisons and human approval.
+- **Also in beta 2.** Backlinks, Mermaid diagrams, STL previews and side-by-side comparison of HTML revisions.
 - **Milestone 7.** Everyday navigation and library organization.
 - **Follow-up candidates.** PDF, structured data and additional embeds.
 - **Longer term.** Knowledge graph, semantic search and iPhone and iPad clients.

@@ -70,11 +70,6 @@ struct NeonInkSettingsView: View {
     @ViewBuilder
     private var detail: some View {
         switch coordinator.selectedSettingsTab {
-        case .general:
-            VStack(alignment: .leading, spacing: 20) {
-                Text("General").font(.title2.bold())
-                AppIconPicker()
-            }.padding(24)
         case .reading:
             ReadingSettingsView(store: store) { coordinator.selectedSettingsTab = .appearance }
         case .appearance:
@@ -95,9 +90,9 @@ private struct PrivacySettingsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                Text("Privacy & Reports").font(.title2.bold())
-                setting("HTML reports", title: "Run JavaScript in all reports",
-                        detail: "Scripts can run when a report opens or changes, including earlier revisions in comparisons. Network access stays blocked. Opening a report never approves a revision.",
+                Text("Privacy").font(.title2.bold())
+                setting("HTML files", title: "Run JavaScript in all HTML files",
+                        detail: "Scripts can run when a file opens or changes, including earlier revisions in comparisons. Network access stays blocked. Opening a file never approves a revision.",
                         isOn: $runsPreviewScripts, id: "settings.htmlPreview.javaScriptEnabled")
                 setting("Diagnostics", title: "Share diagnostics",
                         detail: "Crashes, errors and render timings go to the developer through Sentry. Reports omit document text and error details and hide your home folder in file paths.",

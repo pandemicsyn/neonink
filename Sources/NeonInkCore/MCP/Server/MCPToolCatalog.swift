@@ -278,16 +278,16 @@ public enum MCPToolCatalog {
     private static func replaceReportTool(limits: MCPInputLimits) -> MCP.Tool {
         MCP.Tool(
             name: MCPToolName.replaceReport.rawValue,
-            description: "Replace a complete standalone HTML report atomically using expected_revision. Defaults to preview: true. Pass preview: false to commit. Committed replacements that change bytes add the resulting revision to Inbox. Include optional meta for review context and populate meta.session using known session info only. Omit if unknown and never invent session IDs or URLs.",
+            description: "Replace a complete standalone HTML file atomically using expected_revision. Defaults to preview: true. Pass preview: false to commit. Committed replacements that change bytes add the resulting revision to Inbox. Include optional meta for review context and populate meta.session using known session info only. Omit if unknown and never invent session IDs or URLs.",
             inputSchema: objectSchema(
                 properties: [
                     "library_id": uuidSchema("Identifier of a read/write shared library."),
                     "path": relativePathSchema(
-                        "Relative path to the HTML report (.html or .htm).",
+                        "Relative path to the HTML file (.html or .htm).",
                         maxBytes: limits.maxPathBytes
                     ),
                     "expected_revision": revisionSchema(
-                        "Required lowercase 64-character SHA-256 revision of the current report bytes."
+                        "Required lowercase 64-character SHA-256 revision of the current file bytes."
                     ),
                     "content": stringSchema(
                         "Complete replacement HTML document content.",
@@ -310,7 +310,7 @@ public enum MCPToolCatalog {
     private static func requestReviewTool(limits: MCPInputLimits) -> MCP.Tool {
         MCP.Tool(
             name: MCPToolName.requestReview.rawValue,
-            description: "Submit a Markdown document or standalone HTML report in a read/write shared library to Inbox after verifying expected_revision, or enrich an already-queued revision with optional meta. Populate meta.session using known session info only. Omit if unknown and never invent session IDs or URLs.",
+            description: "Submit a Markdown document or standalone HTML file in a read/write shared library to Inbox after verifying expected_revision, or enrich an already-queued revision with optional meta. Populate meta.session using known session info only. Omit if unknown and never invent session IDs or URLs.",
             inputSchema: objectSchema(
                 properties: [
                     "library_id": uuidSchema("Identifier of a read/write shared library."),

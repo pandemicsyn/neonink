@@ -182,7 +182,7 @@ struct QuickOpenSheet: View {
         let location = store.documentLocations.location(row.id, library: showLibrary ? store.libraryLabel(for: row.id.libraryID) : nil)
         return Button { open(row.id) } label: {
             HStack(spacing: 10) {
-                if row.id.format == .html { ReportIcon() }
+                if row.id.format == .html { HTMLFileIcon() }
                 else { Image(systemName: "doc.text").foregroundStyle(.secondary).accessibilityHidden(true) }
                 VStack(alignment: .leading, spacing: 4) {
                     MatchedName(name: row.id.fileName, query: query).lineLimit(1).truncationMode(.middle)

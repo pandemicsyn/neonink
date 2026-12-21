@@ -333,7 +333,7 @@ public struct FullTextSearchView: View {
                 systemImage: "folder.badge.plus",
                 tint: colors.accent.swiftUIColor,
                 title: "No libraries connected",
-                message: "Choose a folder to search its notes and reports.",
+                message: "Choose a folder to search its Markdown and HTML files.",
                 colors: colors
             ) {
                 if let store { Button("Choose Folder…") { store.presentAddLibraryPanel() }.buttonStyle(.borderedProminent) }
@@ -508,7 +508,7 @@ private struct FullTextSearchResultRow: View {
         Button(action: onSelect) {
             VStack(alignment: .leading, spacing: 5) {
                 HStack {
-                    if item.format == .html { ReportIcon() }
+                    if item.format == .html { HTMLFileIcon() }
                     Text(item.fileName).font(.headline).lineLimit(1).truncationMode(.middle)
                     Spacer(minLength: 2)
                     if isOpenInReader {

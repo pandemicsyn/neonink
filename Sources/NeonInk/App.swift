@@ -146,6 +146,8 @@ final class NeonInkAppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDeleg
         NSApp.setActivationPolicy(.regular)
         AppIcon.current.apply()
         NSApp.activate(ignoringOtherApps: true)
+        // A window can be forced light or dark by a theme. Only the app's
+        // inherited appearance represents macOS when switching back to System.
         appearanceObservation = NSApp.observe(\.effectiveAppearance, options: [.new]) { [weak self] app, _ in
             DispatchQueue.main.async {
                 let match = app.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua])
@@ -800,7 +802,6 @@ struct MainContentView: View {
 
     @State private var columns = WorkspaceColumns()
     @State private var isNarrow = false
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
 
@@ -964,11 +965,6 @@ struct MainContentView: View {
             guard isPresented else { return }
             presentSettings(tab: .appearance)
             store.requestsAppearanceSettings = false
-        }
-        .onChange(of: colorScheme) { _, newValue in
-            if store.appearance.mode == .system && store.livePreviewOverride == nil {
-                store.updateSystemColorScheme(newValue == .dark ? .dark : .light)
-            }
         }
         .sheet(isPresented: $store.showsKeyboardHelp) {
             KeyboardHelp()

@@ -42,7 +42,7 @@ public enum MarkdownEditorOpenRejection: Error, Equatable, Sendable {
     public var userFacingMessage: String {
         switch self {
         case .unsupportedFormat(.html):
-            return "HTML reports are read-only and cannot be opened in the Markdown editor."
+            return "HTML files are read-only and cannot be opened in the Markdown editor."
         case .unsupportedFormat(.markdown):
             return "This document format cannot be opened in the Markdown editor."
         case .truncatedExcerpt:

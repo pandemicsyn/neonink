@@ -7,6 +7,7 @@ struct ThemePreviewCard: View {
     let useExtendedPalette: Bool
     let isSelected: Bool
     let isPreviewing: Bool
+    var canPreview = true
     let onSelect: () -> Void
     let onPreview: () -> Void
     let onEdit: () -> Void
@@ -20,10 +21,6 @@ struct ThemePreviewCard: View {
         (useExtendedPalette ? colors.heading1 : colors.text).swiftUIColor
     }
 
-    private var fourthSwatchColor: Color {
-        (useExtendedPalette ? colors.heading2 : colors.blockquoteBar).swiftUIColor
-    }
-
     private var groupTagText: String {
         switch theme.group {
         case .defaultTheme: return "Default"
@@ -35,9 +32,9 @@ struct ThemePreviewCard: View {
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
             Button(action: onSelect) {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 3) {
                     miniaturePage
-                        .frame(width: 176, height: 112)
+                        .frame(height: 74)
                         .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                         .overlay(
                             RoundedRectangle(cornerRadius: 9, style: .continuous)
@@ -62,7 +59,7 @@ struct ThemePreviewCard: View {
                                 .padding(6)
                             }
                         }
-                        .overlay(alignment: .topLeading) {
+                        .overlay(alignment: .bottomTrailing) {
                             if isPreviewing {
                                 HStack(spacing: 3) {
                                     Image(systemName: "eye.fill")
@@ -87,7 +84,7 @@ struct ThemePreviewCard: View {
                             y: isSelected ? 2 : 1
                         )
 
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    HStack(alignment: .center, spacing: 6) {
                         Text(theme.name)
                             .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
                             .foregroundStyle(.primary)
@@ -96,22 +93,23 @@ struct ThemePreviewCard: View {
 
                         Spacer(minLength: 4)
 
-                        Color.clear.frame(width: 20, height: 18)
+                        Color.clear.frame(width: 20, height: 17)
                     }
-                    .frame(width: 176)
+                    .frame(maxWidth: .infinity)
                 }
                 .padding(2)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .focusable(true)
+            .help("\(theme.name) · \(theme.appearance.displayName)")
             .onHover { hovering in
                 withAnimation(.easeInOut(duration: 0.12)) {
                     isHovered = hovering
                 }
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(theme.name), \(theme.appearance.displayName) theme, \(isSelected ? "selected" : "not selected")")
+            .accessibilityLabel("\(theme.name), \(theme.appearance.displayName) theme")
+            .accessibilityValue(isPreviewing ? "Previewing" : "")
             .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : [.isButton])
             .accessibilityHint("Applies \(theme.name) for \(theme.appearance.displayName.lowercased()) mode.")
             .contextMenu { actions }
@@ -138,6 +136,7 @@ struct ThemePreviewCard: View {
         Button(isPreviewing ? "Stop Previewing" : "Preview on Current Document") {
             onPreview()
         }
+        .disabled(!canPreview && !isPreviewing)
 
         Divider()
 
@@ -208,95 +207,45 @@ struct ThemePreviewCard: View {
         }
         .padding(.top, 9)
         .padding(.horizontal, 4)
-        .frame(width: 36)
+        .frame(width: 34)
         .frame(maxHeight: .infinity)
         .background(colors.sidebarBackground.swiftUIColor)
     }
 
     private var miniReaderSurface: some View {
         VStack(alignment: .leading, spacing: 5) {
-            // Miniature heading
             Text("Field Notes")
                 .font(.system(size: 11, weight: .bold))
                 .foregroundStyle(headingColor)
                 .lineLimit(1)
 
-            // Body text + underlined link
-            miniBodyText
-                .font(.system(size: 8.5, weight: .regular))
-                .lineSpacing(1.5)
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
-
-            // Inline code pill + subtle blockquote bar
-            HStack(spacing: 5) {
-                Text("render()")
-                    .font(.system(size: 7.5, weight: .medium, design: .monospaced))
-                    .foregroundStyle(colors.inlineCodeText.swiftUIColor)
-                    .padding(.horizontal, 4.5)
-                    .padding(.vertical, 1.5)
-                    .background(
-                        RoundedRectangle(cornerRadius: 3, style: .continuous)
-                            .fill(colors.inlineCodeBackground.swiftUIColor)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 3, style: .continuous)
-                            .strokeBorder(colors.border.swiftUIColor.opacity(0.6), lineWidth: 0.5)
-                    )
-
-                HStack(spacing: 3) {
-                    RoundedRectangle(cornerRadius: 1)
-                        .fill((useExtendedPalette ? colors.blockquoteBar : colors.accent).swiftUIColor)
-                        .frame(width: 2, height: 9)
-                    RoundedRectangle(cornerRadius: 1.5)
-                        .fill(colors.mutedText.swiftUIColor.opacity(0.55))
-                        .frame(width: 34, height: 3)
-                }
-            }
+            let link = Text("trail map").foregroundStyle(colors.link.swiftUIColor).underline()
+            Text("See the \(link)")
+                .font(.system(size: 9))
+                .foregroundStyle(colors.text.swiftUIColor)
+                .lineLimit(1)
 
             Spacer(minLength: 0)
-
-            // Bottom row of 4 color swatches: accent, link, codeBackground, heading2/blockquoteBar
-            HStack(spacing: 5) {
-                colorSwatch(colors.accent.swiftUIColor, innerDot: nil)
-                colorSwatch(colors.link.swiftUIColor, innerDot: nil)
-                colorSwatch(colors.codeBackground.swiftUIColor, innerDot: colors.codeText.swiftUIColor)
-                colorSwatch(fourthSwatchColor, innerDot: nil)
-                Spacer(minLength: 0)
+            if !isPreviewing {
+                HStack(spacing: 5) {
+                    swatch(colors.accent)
+                    swatch(useExtendedPalette ? colors.heading3 : colors.link)
+                    swatch(useExtendedPalette ? colors.syntaxString : colors.blockquoteBar)
+                    swatch(useExtendedPalette ? colors.syntaxCall : colors.inlineCodeText)
+                    swatch(colors.codeText)
+                }
             }
-            .padding(.top, 2)
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 9)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(colors.readerBackground.swiftUIColor)
     }
 
-    private var miniBodyText: Text {
-        let lead = Text("Crisp prose with ")
-            .foregroundStyle(colors.text.swiftUIColor)
-        let link = Text("linked docs")
-            .foregroundStyle(colors.link.swiftUIColor)
-            .underline(true, color: colors.link.swiftUIColor)
-        let tail = Text(" ready to scan.")
-            .foregroundStyle(colors.text.swiftUIColor)
-        return Text("\(lead)\(link)\(tail)")
-    }
-
-    private func colorSwatch(_ fill: Color, innerDot: Color?) -> some View {
-        ZStack {
-            Circle()
-                .fill(fill)
-                .frame(width: 11, height: 11)
-            if let innerDot {
-                Circle()
-                    .fill(innerDot)
-                    .frame(width: 3.5, height: 3.5)
-            }
-        }
-        .overlay(
-            Circle()
-                .strokeBorder(colors.border.swiftUIColor, lineWidth: 0.75)
-        )
+    private func swatch(_ color: HexColor) -> some View {
+        Circle()
+            .fill(color.swiftUIColor)
+            .frame(width: 10, height: 10)
+            .overlay(Circle().strokeBorder(colors.border.swiftUIColor.opacity(0.5), lineWidth: 0.5))
     }
 }

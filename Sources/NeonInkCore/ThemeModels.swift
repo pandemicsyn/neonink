@@ -800,8 +800,8 @@ public struct AppearancePreferences: Codable, Equatable, Sendable {
         mode: AppearanceMode = .system,
         selectedLightThemeID: String = "paper",
         selectedDarkThemeID: String = "midnight",
-        useExtendedLightPalette: Bool = false,
-        useExtendedDarkPalette: Bool = false,
+        useExtendedLightPalette: Bool = true,
+        useExtendedDarkPalette: Bool = true,
         customThemes: [ThemeDefinition] = [],
         typography: ReadingTypographySettings = .default
     ) {
@@ -814,15 +814,7 @@ public struct AppearancePreferences: Codable, Equatable, Sendable {
         self.typography = typography
     }
 
-    public static let `default` = AppearancePreferences(
-        mode: .system,
-        selectedLightThemeID: "paper",
-        selectedDarkThemeID: "midnight",
-        useExtendedLightPalette: false,
-        useExtendedDarkPalette: false,
-        customThemes: [],
-        typography: .default
-    )
+    public static let `default` = AppearancePreferences()
 
     public func resolvedTheme(for appearance: ThemeAppearance) -> ThemeDefinition {
         let selectedID = appearance == .light ? selectedLightThemeID : selectedDarkThemeID
@@ -860,8 +852,8 @@ public struct AppearancePreferences: Codable, Equatable, Sendable {
         mode = .system
         selectedLightThemeID = ThemeCatalog.defaultThemeID(for: .light)
         selectedDarkThemeID = ThemeCatalog.defaultThemeID(for: .dark)
-        useExtendedLightPalette = false
-        useExtendedDarkPalette = false
+        useExtendedLightPalette = Self.default.useExtendedLightPalette
+        useExtendedDarkPalette = Self.default.useExtendedDarkPalette
     }
 }
 

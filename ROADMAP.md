@@ -2,7 +2,7 @@
 
 Read the [product vision](PRODUCT.md) for the review workflow and the [feature catalog](docs/features.md) for the broader backlog and ideas still awaiting a milestone.
 
-**The first six milestones shipped in 1.0 beta 1.** They cover reading, finding changes, sharing feedback, approving revisions, rich formats and release preparation. [1.0 beta 2](docs/releases.md) adds side-by-side HTML report comparison and improves reading, navigation and review. Milestone 7 brings everyday navigation and library organization together in one workspace.
+**The first six milestones shipped in 1.0 beta 1.** They cover reading, finding changes, sharing feedback, approving revisions, rich formats and release preparation. [1.0 beta 2](docs/releases.md) adds side-by-side HTML comparison and improves reading, navigation and review. Milestone 7 brings everyday navigation and library organization together in one workspace.
 
 ## 1. Read across existing libraries
 
@@ -13,7 +13,7 @@ Read the [product vision](PRODUCT.md) for the review workflow and the [feature c
 - [x] Ship [themes](docs/themes.md) with the first reader. Include separate light and dark picks, system switching, preview cards, an extended palette and live customization.
 - [x] Create, duplicate, import and export custom themes. Keep typography and reading width independent of color.
 - [x] Open an existing folder in place. Support headings, lists, code, tables, local images and relative links.
-- [x] List standalone HTML reports alongside Markdown and open them in an isolated preview. Milestone 5 adds the JavaScript setting.
+- [x] List standalone HTML files alongside Markdown and open them in an isolated preview. Milestone 5 adds the JavaScript setting.
 - [x] Add an outline, Find, keyboard navigation and reading position restoration.
 - [x] Check input size before rendering and offer a source view when rich rendering cannot proceed.
 
@@ -35,23 +35,23 @@ Read the [product vision](PRODUCT.md) for the review workflow and the [feature c
 - [x] Embed an opt-in Streamable HTTP MCP server in Neon Ink with a menu bar control, Keychain credentials and per-library access. Start with no libraries shared. Allow explicit read-only or read/write grants.
 - [x] Start with search, outlines, section reads and backlinks. Return a revision with each read.
 - [x] Add opt-in creation and section updates with previewable diffs, revision checks and atomic file replacement.
-- [x] Allow agents to create or replace complete HTML reports with revision checks on replacement. Add new or revised documents saved through Neon Ink to your **Inbox** automatically, accept explicit review requests for files written directly to disk, and store optional submission details outside user documents.
+- [x] Allow agents to create or replace complete HTML files with revision checks on replacement. Add new or revised documents saved through Neon Ink to your **Inbox** automatically, accept explicit review requests for files written directly to disk, and store optional submission details outside user documents.
 - [x] Test stale reads, ambiguous headings, path traversal, symlink escapes and interrupted writes.
 
-**Ready when** an agent cannot discover a private library through search, backlinks or direct paths. In a shared library, an agent can find and revise one section with the reader window closed and Neon Ink running in the menu bar. Quitting the app disconnects agents. A stale update returns a conflict and preserves the newer file. The reader shows the change on the next open. An agent can also submit a standalone HTML report for review, and a new agent update returns it to your Inbox.
+**Ready when** an agent cannot discover a private library through search, backlinks or direct paths. In a shared library, an agent can find and revise one section with the reader window closed and Neon Ink running in the menu bar. Quitting the app disconnects agents. A stale update returns a conflict and preserves the newer file. The reader shows the change on the next open. An agent can also submit a standalone HTML file for review, and a new agent update returns it to your Inbox.
 
 **Verified locally** with a warnings-as-errors build, the full Swift suite including the reader corpus, HTTP integration checks and release-script tests. The [embedded server tests](Tests/NeonInkAppTests/MCPEmbeddedHTTPJourneyTests.swift) exercise the endpoint and check Inbox and reader state. See the [MCP setup guide](docs/mcp.md) to try it.
 
 ## 4. Write, annotate and review revisions
 
-- [x] Anchor private notes and shared comments to Markdown passages or HTML report selections. Preserve threads across revisions and flag missing or ambiguous anchors for reattachment.
+- [x] Anchor private notes and shared comments to Markdown passages or HTML selections. Preserve threads across revisions and flag missing or ambiguous anchors for reattachment.
 - [x] Let authorized agents retrieve explicitly shared feedback and respond through MCP. Test that private notes stay inaccessible, even with library write access.
 - [x] Compare a revision with the version under review. Keep read status, thread resolution and human approval separate. Require fresh approval after a change.
 - [x] Add a TextKit 2 source editor with undo, Markdown shortcuts and a jump back to the rendered paragraph.
 - [x] Preserve formatting, line endings and untouched source. Keep a recoverable draft when disk content changes.
 - [x] Show local and external edits side by side and let the writer choose how to reconcile them.
 
-**Ready when** a reviewer can share a question about a passage, receive an agent revision, inspect the changes, resolve the thread and approve that version. Repeat with a regenerated HTML report. Verify that private notes stay private, any later revision clears that approval, and a new agent submission returns previously reviewed work to your Inbox.
+**Ready when** a reviewer can share a question about a passage, receive an agent revision, inspect the changes, resolve the thread and approve that version. Repeat with a regenerated HTML file. Verify that private notes stay private, any later revision clears that approval, and a new agent submission returns previously reviewed work to your Inbox.
 
 An agent edit during an unsaved human edit leaves both versions recoverable. Opening and closing a document without edits leaves its bytes unchanged.
 
@@ -60,7 +60,7 @@ An agent edit during an unsaved human edit leaves both versions recoverable. Ope
 ## 5. Read rich documents
 
 - [x] Show Mermaid diagrams after the surrounding text, with adaptive sizing, zoom, source fallback and a persistent cache.
-- [x] Run JavaScript automatically in isolated HTML previews, including changed reports, using a Settings toggle on by default with no repeated trust prompts. Turning the setting off blocks it. Keep network, local asset, navigation and native bridge isolation intact and keep human approval separate.
+- [x] Run JavaScript automatically in isolated HTML previews, including after edits, using a Settings toggle on by default with no repeated trust prompts. Turning the setting off blocks it. Keep network, local asset, navigation and native bridge isolation intact and keep human approval separate.
 - [x] Generate STL thumbnails in the background and open a live Metal viewer with orbit and zoom.
 
 **Ready when** prose appears before uncached diagrams finish, failed diagrams remain readable as source, and a changed asset refreshes without moving the reader. Confirm isolated HTML previews run JavaScript automatically across revisions without repeated trust prompts when the default Settings toggle is on, block it when off, stay isolated and keep human approval separate. Exercise larger meshes in a live window.
@@ -80,18 +80,18 @@ An agent edit during an unsaved human edit leaves both versions recoverable. Ope
 
 ## 7. Navigate and organize your workspace
 
-Open a document wherever you found it, keep related work together and pick up where you left off. This milestone is in progress. The [interface and workflow findings](https://neonink.app/audit/) guide the changes to the existing reader. Side-by-side report comparison shipped in [1.0 beta 2](docs/releases.md).
+Open a document wherever you found it, keep related work together and pick up where you left off. This milestone is in progress. The [interface and workflow findings](https://neonink.app/audit/) guide the changes to the existing reader. Side-by-side HTML comparison shipped in [1.0 beta 2](docs/releases.md).
 
 - [ ] Open individual Markdown files from Finder without adding their parent folders as libraries.
 - [ ] Add native Mac tabs. Restore the open documents, active tab and reading positions on relaunch.
 - [ ] Open a document at a specific heading from the command line or a deep link. Handle ambiguous or unavailable targets without silently opening the wrong file.
-- [x] Compare two rendered versions of an HTML report side by side. Keep the source diff available and [isolate both previews](Tests/NeonInkAppTests/ReportComparisonTests.swift).
+- [x] Compare two rendered versions of an HTML file side by side. Keep the source diff available and [isolate both previews](Tests/NeonInkAppTests/ReportComparisonTests.swift).
 - [ ] Make frequently used documents easy to reach with favorites and pins.
 - [ ] Organize documents with tags and saved smart collections across libraries. Keep app metadata outside the source folders.
 - [ ] Resolve wiki links within a library and let the reader choose between ambiguous matches.
 - [ ] Preview affected links before renaming a file. Update confirmed references safely and preserve a recovery path if a file changes during the rename.
 
-**Ready when** someone can open a loose Markdown file from Finder, follow a deep link to a heading in a second tab, relaunch and resume both documents. They can find a pinned note through a tag collection, rename it with a preview and follow its updated links. They can compare two rendered reports and check their source without changing approval. Opening a file or following a link never expands agent access.
+**Ready when** someone can open a loose Markdown file from Finder, follow a deep link to a heading in a second tab, relaunch and resume both documents. They can find a pinned note through a tag collection, rename it with a preview and follow its updated links. They can compare two rendered HTML revisions and check their source without changing approval. Opening a file or following a link never expands agent access.
 
 ## Updates and What’s New in the source build
 

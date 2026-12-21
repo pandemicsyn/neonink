@@ -311,8 +311,8 @@ class BuildAppPackagingTests(unittest.TestCase):
         (docs / "releases.md").write_text("# Release notes\n\n## 1.0 beta 1\n\nFirst beta.\n")
         icons = self.root / "Sources/NeonInk/AppIcons"
         icons.mkdir(parents=True)
-        for name in ("Neon", "Aurora", "Ember", "Porcelain", "Silver"):
-            (icons / f"{name}.icns").write_bytes(b"icns")
+        for name in release.APP_ICONS:
+            (icons / name).write_bytes(b"icns")
 
         markdown = self.root / ".build/checkouts/MarkdownKit"
         (markdown / "ThirdParty/Licenses").mkdir(parents=True)
@@ -464,6 +464,10 @@ class BuildAppPackagingTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "NeonInkSentryEnvironment"):
                 self._verify_stage(version, build, commit, "-")
 
+    def test_packages_every_app_icon(self):
+        icons = Path(__file__).resolve().parents[1] / "Sources/NeonInk/AppIcons"
+        self.assertCountEqual(release.APP_ICONS, [path.name for path in icons.glob("*.icns")])
+
     def test_installer_checks_resource_bundles_icons_and_licenses(self):
         version, build, commit, contents = self._prepare_mounted_stage("-")
         resources = contents / "Resources"
@@ -472,7 +476,7 @@ class BuildAppPackagingTests(unittest.TestCase):
         cases = (
             ("Sentry_SentryObjCInternal.bundle", resources / "Sentry_SentryObjCInternal.bundle", True),
             ("releases.md", resources / "releases.md", False),
-            ("Aurora.icns", resources / "Aurora.icns", False),
+            *((name, resources / name, False) for name in release.APP_ICONS),
             ("Sparkle-LICENSE", resources / "Licenses/Sparkle-LICENSE", False),
             ("swift-nio-LICENSE", resources / "Licenses/swift-nio-LICENSE", False),
             ("swift-nio-NOTICE", resources / "Licenses/swift-nio-NOTICE", False),

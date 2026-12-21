@@ -4,7 +4,7 @@ import SwiftUI
 
 // MARK: - ReviewInspectorView
 
-/// Compact, macOS-native M4 review inspector for Markdown documents and HTML reports.
+/// Compact, macOS-native M4 review inspector for Markdown documents and HTML files.
 ///
 /// Designed for a 310–360pt reader inspector rail using `ThemePaletteColors`, Dynamic Type
 /// semantic fonts, and flat hairline-delimited sections. Owns no `AppStore` or storage
@@ -92,7 +92,7 @@ public struct ReviewInspectorView: View {
         VStack(alignment: .leading, spacing: 4) {
             if let document = state.document {
                 HStack(spacing: 6) {
-                    if document.format == .html { ReportIcon() }
+                    if document.format == .html { HTMLFileIcon() }
                     Text("Review \(document.fileName)").font(.headline).lineLimit(2).truncationMode(.middle)
                         .accessibilityAddTraits(.isHeader).help(document.fileName)
                     Spacer(minLength: 2)
@@ -966,7 +966,7 @@ public struct ReviewInspectorView: View {
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(colors.text.swiftUIColor)
 
-            Text("Open a Markdown note or HTML report to compare revisions, keep private notes, or share feedback.")
+            Text("Open a Markdown note or HTML file to compare revisions, keep private notes, or share feedback.")
                 .font(.caption)
                 .foregroundStyle(colors.mutedText.swiftUIColor)
                 .multilineTextAlignment(.center)

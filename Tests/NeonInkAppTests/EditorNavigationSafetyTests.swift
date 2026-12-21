@@ -177,7 +177,7 @@ final class EditorNavigationSafetyTests: XCTestCase {
         let docA = DocumentID(libraryID: libA.id, relativePath: "a.md")
         let docB = DocumentID(libraryID: libB.id, relativePath: "b.md")
 
-        let (store, persistence, _) = try makeStore(appSupportDir: appSupport, libraries: [libA, libB])
+        let (store, persistence, inbox) = try makeStore(appSupportDir: appSupport, libraries: [libA, libB])
         defer { store.shutdownMonitoring() }
 
         let (enteredStream, enteredContinuation) = AsyncStream.makeStream(of: Void.self)
@@ -204,6 +204,8 @@ final class EditorNavigationSafetyTests: XCTestCase {
         store.sourceEditor = AppEditorController(store: store, session: gatedSession)
         let editor = store.sourceEditor
 
+        let baseline = try await LibrarySnapshotScanner().scanSnapshot(for: libA).get()
+        await store.applySuccessfulSnapshot(baseline, reconciliation: nil, isInitialBaseline: true)
         await openAndLoad(docA, in: store)
         editor.beginEditing()
         let opened = await waitUntil { editor.isEditing }
@@ -229,6 +231,17 @@ final class EditorNavigationSafetyTests: XCTestCase {
         let settled = await waitUntil { store.libraryRemovalBlocker(for: libA.id) == nil }
         XCTAssertTrue(settled)
         XCTAssertEqual(try String(contentsOf: fileA, encoding: .utf8), savedText)
+
+        await store.humanSaveRescanTasks[libA.id]?.value
+        let acknowledged = await waitUntil { store.pendingEditorSaves[docA] == nil }
+        XCTAssertTrue(acknowledged)
+        let savedState = await inbox.documentState(for: docA)
+        XCTAssertEqual(savedState?.currentRevision, DocumentRevisionHasher.sha256Hex(data: Data(savedText.utf8)))
+        XCTAssertEqual(savedState?.isCurrentRevisionRead, true)
+        let source = await inbox.retainedLastReadSource(for: docA)
+        XCTAssertEqual(source?.text, savedText)
+        XCTAssertEqual(store.currentDocumentID, docB)
+        XCTAssertNil(store.readerChangeNotice)
 
         store.removeLibrary(id: libA.id)
         await store.flushPendingLibraryRemovalCleanup()

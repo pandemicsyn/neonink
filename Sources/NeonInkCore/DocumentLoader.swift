@@ -333,7 +333,7 @@ public enum DocumentLoader {
             )
         }
 
-        // 3. Standalone HTML reports don't go through MarkdownParser
+        // 3. Standalone HTML files don't go through MarkdownParser
         if format == .html {
             return LoadedDocument(
                 id: documentID,

@@ -312,7 +312,7 @@ struct RecentlyChangedView: View {
                 systemImage: "folder.badge.plus",
                 tint: colors.accent.swiftUIColor,
                 title: "No libraries connected",
-                message: "Add a local folder to browse recently modified Markdown notes and HTML reports.",
+                message: "Add a local folder to browse recently modified Markdown and HTML files.",
                 colors: colors
             ) {
                 Button {
@@ -465,7 +465,7 @@ private struct RecentlyChangedRow: View {
     var body: some View {
         Button(action: onSelect) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                if item.format == .html { ReportIcon() }
+                if item.format == .html { HTMLFileIcon() }
                 VStack(alignment: .leading, spacing: 4) {
                     Text(item.fileName).font(.headline).lineLimit(1).truncationMode(.middle)
                     Text(location).font(.callout).lineLimit(1)

@@ -7,7 +7,6 @@ enum NeonInkSceneID {
 }
 
 enum NeonInkSettingsTab: String, CaseIterable, Hashable, Sendable {
-    case general
     case reading
     case appearance
     case privacy
@@ -15,17 +14,15 @@ enum NeonInkSettingsTab: String, CaseIterable, Hashable, Sendable {
 
     var title: String {
         switch self {
-        case .general: "General"
         case .reading: "Reading"
         case .appearance: "Appearance"
-        case .privacy: "Privacy & Reports"
+        case .privacy: "Privacy"
         case .agents: "Agents"
         }
     }
 
     var systemImage: String {
         switch self {
-        case .general: "slider.horizontal.3"
         case .reading: "book"
         case .appearance: "paintpalette"
         case .privacy: "hand.raised"
@@ -35,10 +32,9 @@ enum NeonInkSettingsTab: String, CaseIterable, Hashable, Sendable {
 
     private var keywords: String {
         switch self {
-        case .general: "Dock app icon"
         case .reading: "font typography typeface text size line spacing measure column width"
-        case .appearance: "themes light dark system colors palette import export"
-        case .privacy: "Sentry share diagnostics crashes errors render timings JavaScript HTML previews scripts"
+        case .appearance: "General Dock app icon themes light dark system colors palette import export"
+        case .privacy: "Sentry share diagnostics crashes errors render timings JavaScript HTML files reports previews scripts"
         case .agents: "MCP server token port connect access permissions libraries sharing exclusions"
         }
     }
@@ -50,10 +46,9 @@ enum NeonInkSettingsTab: String, CaseIterable, Hashable, Sendable {
 
     static func fromLaunchArgument(_ value: String) -> Self? {
         switch value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "general", "icon": .general
         case "reading", "typography": .reading
-        case "appearance", "themes": .appearance
-        case "privacy", "reports", "privacy & reports": .privacy
+        case "appearance", "themes", "general", "icon", "app icon": .appearance
+        case "privacy", "html", "reports", "privacy & reports": .privacy
         case "agents", "agent", "mcp": .agents
         default: nil
         }

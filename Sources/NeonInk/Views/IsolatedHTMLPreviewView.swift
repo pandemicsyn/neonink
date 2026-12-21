@@ -48,8 +48,8 @@ struct IsolatedHTMLPreviewView: View {
         self.onDocumentNavigationDidFinish = onDocumentNavigationDidFinish
     }
 
-    private var isFailed: Bool {
-        if case .failed = previewState {
+    private var isReady: Bool {
+        if case .loaded = previewState {
             return true
         }
         return false
@@ -77,28 +77,14 @@ struct IsolatedHTMLPreviewView: View {
             // A new identity retires both the page and its data store. Revisions of
             // the same report can still use the existing view and compiled rules.
             .id(PreviewScope(root: libraryRootURL, javaScriptEnabled: javaScriptEnabled, retry: retryNonce))
-            .opacity(isFailed ? 0 : 1)
-            .allowsHitTesting(!isFailed)
-            .accessibilityHidden(isFailed)
+            .opacity(isReady ? 1 : 0)
+            .allowsHitTesting(isReady)
+            .accessibilityHidden(!isReady)
 
             if case .failed(let failure) = previewState {
                 failedFallbackView(failure: failure)
-            } else if previewState == .preparing {
-                preparingOverlay
             }
         }
-        .background(colors.readerBackground.swiftUIColor)
-    }
-
-    private var preparingOverlay: some View {
-        VStack(spacing: 10) {
-            ProgressView()
-                .controlSize(.regular)
-            Text("Preparing isolated HTML preview…")
-                .font(.system(size: 13))
-                .foregroundStyle(colors.mutedText.swiftUIColor)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(colors.readerBackground.swiftUIColor)
     }
 
@@ -310,8 +296,8 @@ private struct IsolatedHTMLWebViewRepresentable: NSViewRepresentable {
     ) {
         let name = documentURL.lastPathComponent
         let label = name.isEmpty
-            ? "Isolated HTML report preview"
-            : "Isolated HTML report preview: \(name)"
+            ? "Isolated HTML preview"
+            : "Isolated HTML preview: \(name)"
         if webView.accessibilityLabel() != label {
             webView.setAccessibilityLabel(label)
         }
@@ -320,7 +306,7 @@ private struct IsolatedHTMLWebViewRepresentable: NSViewRepresentable {
             webView.setAccessibilityValue(value)
         }
         webView.setAccessibilityHelp(
-            "Read-only isolated HTML report. Select text to annotate in Review."
+            "Read-only isolated HTML file. Select text to annotate in Review."
         )
     }
 
@@ -355,7 +341,9 @@ private struct IsolatedHTMLWebViewRepresentable: NSViewRepresentable {
                 case .idle, .preparing:
                     self.lastFinishedDocument = nil
                 case .loaded:
-                    break
+                    // The controller has submitted a navigation. Wait for WebKit
+                    // to finish the matching page before exposing it to the reader.
+                    return
                 }
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
@@ -381,6 +369,8 @@ private struct IsolatedHTMLWebViewRepresentable: NSViewRepresentable {
                           self.controller.activeContentRevision == finishedRevision else {
                         return
                     }
+                    guard case .loaded = self.controller.state else { return }
+                    self.parent.onStateChange(.loaded(finishedURL))
                     self.parent.onDocumentNavigationDidFinish(finishedURL, finishedRevision)
                 }
             }
@@ -452,6 +442,14 @@ private struct IsolatedHTMLWebViewRepresentable: NSViewRepresentable {
                 documentURL: documentURL, libraryRootURL: libraryRootURL, contentRevision: contentRevision
             ) else { return }
             lastFinishedDocument = nil
+            // Reusing compiled rules can skip the controller's preparing state.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.controller.activeDocumentURL == documentURL,
+                      self.controller.activeContentRevision == contentRevision,
+                      self.lastFinishedDocument == nil,
+                      case .loaded = self.controller.state else { return }
+                self.parent.onStateChange(.preparing)
+            }
             passageBridge?.handleDocumentWillLoad(
                 documentURL: documentURL, contentRevision: contentRevision, retryNonce: parent.retryNonce
             )

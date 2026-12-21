@@ -689,7 +689,7 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
         XCTAssertEqual(webView.appearance?.name, .aqua)
         XCTAssertTrue(webView.isAccessibilityElement())
         XCTAssertEqual(webView.accessibilityRole(), .group)
-        XCTAssertEqual(webView.accessibilityLabel(), "Isolated HTML report preview: benchmark.html")
+        XCTAssertEqual(webView.accessibilityLabel(), "Isolated HTML preview: benchmark.html")
         XCTAssertEqual(webView.accessibilityValue() as? String, "JavaScript On")
 
         // Switch to Dark colors and disable JavaScript in preferences.
@@ -706,7 +706,7 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
         XCTAssertTrue((updatedUnignored.first as AnyObject?) === updatedWebView)
         XCTAssertEqual(updatedContainer.appearance?.name, .darkAqua)
         XCTAssertEqual(updatedWebView.appearance?.name, .darkAqua)
-        XCTAssertEqual(updatedWebView.accessibilityLabel(), "Isolated HTML report preview: benchmark.html")
+        XCTAssertEqual(updatedWebView.accessibilityLabel(), "Isolated HTML preview: benchmark.html")
         XCTAssertEqual(updatedWebView.accessibilityValue() as? String, "JavaScript Off")
     }
 

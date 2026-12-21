@@ -295,6 +295,16 @@ final class AgentUILogicTests: XCTestCase {
         XCTAssertTrue(AppLifecyclePolicy.shouldReopenMainWindow(hasVisibleWindows: false))
         XCTAssertFalse(AppLifecyclePolicy.shouldReopenMainWindow(hasVisibleWindows: true))
 
+        XCTAssertEqual(NeonInkSettingsTab.allCases, [.reading, .appearance, .privacy, .agents])
+        XCTAssertEqual(NeonInkSettingsTab.privacy.title, "Privacy")
+        for alias in ["General", "icon", "app icon", "themes"] {
+            XCTAssertEqual(NeonInkSettingsTab.fromLaunchArgument(alias), .appearance)
+        }
+        for alias in ["Privacy & Reports", "reports", "HTML"] {
+            XCTAssertEqual(NeonInkSettingsTab.fromLaunchArgument(alias), .privacy)
+        }
+        XCTAssertEqual(NeonInkSettingsTab.allCases.filter { $0.matches("Dock icon") }, [.appearance])
+        XCTAssertEqual(NeonInkSettingsTab.allCases.filter { $0.matches("HTML files") }, [.privacy])
         for tab in NeonInkSettingsTab.allCases {
             XCTAssertEqual(NeonInkSettingsTab.fromLaunchArgument(tab.title), tab)
             XCTAssertTrue(tab.matches(tab.title))

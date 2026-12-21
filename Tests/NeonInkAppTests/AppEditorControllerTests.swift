@@ -258,6 +258,8 @@ final class AppEditorControllerTests: XCTestCase {
         await flushDocumentWork(store)
         XCTAssertNotNil(store.currentDocumentRevision)
         XCTAssertNotEqual(store.currentDocumentRevision, originalRevision)
+        XCTAssertNil(store.readerChangeNotice)
+        XCTAssertNil(store.currentDocumentComparison)
         XCTAssertTrue(editor.isEditing)
         XCTAssertEqual(editor.text, "# Rollout\n\nStep one updated.\nStep two.")
 
