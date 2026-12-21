@@ -582,6 +582,42 @@ final class AppEditorControllerTests: XCTestCase {
         }
     }
 
+    func testLiveTaskKeyboardAndAccessibilityActionsUseTheEditorUndoStack() async throws {
+        let source = "  - [ ] Plan\n\n```md\n- [ ] code\n```\n"
+        try await withLiveWorkspace(source) { store, view, panel, _ in
+            panel.makeFirstResponder(view)
+            view.setSelectedRange((source as NSString).range(of: "Plan"))
+            let event = try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [.command, .option], timestamp: 0,
+                windowNumber: panel.windowNumber, context: nil, characters: "\r",
+                charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36
+            ))
+            XCTAssertTrue(view.performKeyEquivalent(with: event))
+            let checked = source.replacingOccurrences(of: "[ ] Plan", with: "[x] Plan")
+            XCTAssertEqual(view.string, checked)
+            XCTAssertEqual(store.sourceEditor.text, checked)
+            view.undoManager?.undo()
+            XCTAssertEqual(view.string, source)
+            view.setSelectedRange(NSRange(location: 5, length: 0))
+            let action = try XCTUnwrap(view.accessibilityCustomActions()?.first { $0.name == "Toggle Task" })
+            XCTAssertEqual(action.handler?(), true)
+            XCTAssertEqual(view.string, checked)
+
+            view.setSelectedRange((checked as NSString).range(of: "code"))
+            XCTAssertFalse(view.accessibilityCustomActions()?.contains { $0.name == "Toggle Task" } ?? false)
+            XCTAssertFalse(view.livePreview?.toggleTaskAtSelection() ?? true)
+            XCTAssertEqual(view.string, checked)
+            store.sourceEditor.selectMode(.source)
+            let switched = await waitUntil {
+                panel.contentView?.layoutSubtreeIfNeeded()
+                return view.livePreview == nil
+            }
+            XCTAssertTrue(switched)
+            view.setSelectedRange((checked as NSString).range(of: "Plan"))
+            XCTAssertFalse(view.accessibilityCustomActions()?.contains { $0.name == "Toggle Task" } ?? false)
+        }
+    }
+
     func testLiveTableClickEditUndoAndSavePreserveMarkdown() async throws {
         let workspace = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: workspace) }

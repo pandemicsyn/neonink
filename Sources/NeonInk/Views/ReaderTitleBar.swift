@@ -204,7 +204,8 @@ struct KeyboardHelp: View {
             Text("Keyboard Shortcuts").font(.title2.bold())
             ForEach([
                 ("Quick Open", "⌘K"), ("Search text", "⌥⌘F"), ("Inbox", "⇧⌘I"),
-                ("Find in Document", "⌘F"), ("Live Preview or Read", "⌥⌘E"), ("Toggle Source", "⌥⌘U"), ("Show or Hide Inspector", "⌥⌘O"),
+                ("Find in Document", "⌘F"), ("Live Preview or Read", "⌥⌘E"), ("Toggle Source", "⌥⌘U"),
+                ("Toggle Task in Live", "⌥⌘↩"), ("Show or Hide Inspector", "⌥⌘O"),
                 ("Show Backlinks", "⌥⌘B"), ("Show Review", "⌥⌘R"), ("Enter or Exit Focus", "⇧⌘F")
             ], id: \.0) { row in
                 HStack { Text(row.0); Spacer(); Text(row.1).monospaced() }

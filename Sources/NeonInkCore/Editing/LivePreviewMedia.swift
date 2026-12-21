@@ -29,6 +29,7 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
         /// Shared by all of a diagram's display paragraphs. A body edit
         /// invalidates only its own source. Moving a fence preserves it.
         var diagramSource: String?
+        var isContainer = false
 
         var isClosed: Bool { closingLength > 0 }
     }
@@ -173,6 +174,12 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
                 continue
             }
 
+            if fence.isContainer {
+                if oldStart > fenceEnd { continue }
+                // Editing indentation can move the end of a nested fence.
+                reindexAfterEdit(storage, range: range, delta: delta)
+                return
+            }
             if fence.isClosed, oldStart >= fenceEnd {
                 // Appending to a closing fence with no trailing newline still modifies that fence line.
                 guard lines.location >= fenceEnd else {
@@ -493,10 +500,26 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
             cursor = nextCursor
 
             let prefixLength = nextRange.location - line.location
-            guard prefixLength >= 0, prefixLength <= 3 else { continue }
-
             let lineText = text.substring(with: line)
-            guard let parsed = Self.parseFenceLine(lineText) else { continue }
+            if opening == nil, prefixLength > 0, let container = MarkdownContainerFence(lineText) {
+                // Consume the matching closer so it cannot start a new fence.
+                var closingLength = 0
+                while cursor < totalLength {
+                    let row = text.paragraphRange(for: NSRange(location: cursor, length: 0))
+                    let kind = container.classify(text.substring(with: row))
+                    if kind == .outside { break }
+                    cursor = NSMaxRange(row)
+                    if kind == .closing {
+                        closingLength = row.length
+                        break
+                    }
+                }
+                fences.append(Fence(range: NSRange(location: line.location, length: cursor - line.location),
+                                    openingLength: line.length, closingLength: closingLength,
+                                    kind: .code, isContainer: true))
+                continue
+            }
+            guard prefixLength <= 3, let parsed = Self.parseFenceLine(lineText) else { continue }
 
             if let open = opening {
                 if parsed.character == open.character,

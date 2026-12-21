@@ -38,6 +38,89 @@ final class MarkdownLivePreviewTests: XCTestCase {
         XCTAssertNil(storage.attribute(.backgroundColor, at: code, effectiveRange: nil))
     }
 
+    func testLiteralMarkersAndNestedInlineMarkupMatchCommonMark() {
+        let markup = LivePreviewMarkup(theme: theme)
+        func displayed(_ line: String) -> String {
+            let storage = NSTextStorage(string: line, attributes: MarkdownLivePreview.bodyAttributes(for: theme))
+            let value = markup.paragraph(line, range: NSRange(location: 0, length: storage.length),
+                                         storage: storage, reveal: false)?.attributedString.string ?? line
+            XCTAssertEqual(value.utf16.count, storage.length)
+            XCTAssertEqual(storage.string, line)
+            return value.replacingOccurrences(of: "\u{2060}", with: "")
+        }
+        for line in ["Delete *.txt and *.md files", "2 * 3 * 4", "    cp *.txt *.bak", "a ~~ b ~~ c", "* * *", "- - -", "#\n"] {
+            XCTAssertEqual(displayed(line), line)
+        }
+        XCTAssertEqual(displayed("***both***"), "both")
+        XCTAssertEqual(displayed("**bold *nested* tail**"), "bold nested tail")
+        XCTAssertEqual(displayed("Use ``a ` b``"), "Use a ` b")
+        XCTAssertEqual(displayed("🌊 [**notes**](<file name.md> \"title\")"), "🌊 notes")
+    }
+
+    func testCommandClickUsesParsedDestinationsAtUTF16Offsets() {
+        let markup = LivePreviewMarkup(theme: theme)
+        for (source, target) in [
+            ("🌊 [label](a.md \"Title\")", "a.md"),
+            ("[label](<my file.md>)", "my file.md"),
+            ("See [label](https://example.org/Foo_(bar))", "https://example.org/Foo_(bar)"),
+            ("[**label**](docs/note.md#heading)", "docs/note.md#heading")
+        ] {
+            let at = (source as NSString).range(of: "label").location
+            XCTAssertEqual(markup.link(in: source, at: at), target)
+            XCTAssertNil(markup.link(in: source, at: source.utf16.count - 2))
+        }
+        for source in ["![label](image.png)", "`[label](url)`", "    [label](url)", "[label](unbalanced("] {
+            XCTAssertNil(markup.link(in: source, at: (source as NSString).range(of: "label").location))
+        }
+    }
+
+    func testContainerFencesKeepCodeLiteralAndReleaseFollowingBlocks() throws {
+        for prefix in ["- ```sh\n  **literal**\n  ```", "10. ~~~sh\n    **literal**\n    ~~~",
+                       "10. Run\n\n    ```sh\n    **literal**\n    ```", "> ```sh\n> **literal**\n> ```",
+                       "- ```sh\n  **literal**", "> - ~~~js\n>   **literal**\n>   ~~~"] {
+            let root = FileManager.default.temporaryDirectory
+            let document = LivePreviewDocument(fileURL: root.appendingPathComponent("test.md"), libraryRoot: root)
+            let view = NSTextView(usingTextLayoutManager: true)
+            view.string = prefix + "\n\n# Next\n\n- [ ] Real\n\n| A | B |\n|---|---|\n| a | b |\n"
+            let preview = MarkdownLivePreview(document: document, theme: theme)
+            preview.attach(to: view)
+            defer { preview.detach() }
+            let content = try XCTUnwrap(view.textContentStorage)
+            let source = view.string as NSString
+            func display(_ needle: String) -> String {
+                let line = source.paragraphRange(for: source.range(of: needle))
+                return preview.textContentStorage(content, textParagraphWith: line)?.attributedString.string
+                    ?? source.substring(with: line)
+            }
+            XCTAssertTrue(display("literal").contains("**literal**"), prefix)
+            XCTAssertFalse(display("Next").contains("#"), prefix)
+            XCTAssertTrue(display("Real").hasPrefix("☐"), prefix)
+            XCTAssertTrue(display("| A").hasPrefix("\u{fffc}"), prefix)
+            XCTAssertEqual(SourceHeadingExtractor.extractMarkdownHeadings(from: view.string).last?.title, "Next", prefix)
+        }
+    }
+
+    func testJoiningTheFinalEmptyLineRevealsTheNewCaretParagraph() throws {
+        let root = FileManager.default.temporaryDirectory
+        let document = LivePreviewDocument(fileURL: root.appendingPathComponent("test.md"), libraryRoot: root)
+        let view = NSTextView(usingTextLayoutManager: true)
+        view.string = "Top\n\n**bold** tail\n"
+        let preview = MarkdownLivePreview(document: document, theme: theme)
+        preview.attach(to: view)
+        defer { preview.detach() }
+        let content = try XCTUnwrap(view.textContentStorage)
+        let manager = try XCTUnwrap(view.textLayoutManager)
+        view.setSelectedRange(NSRange(location: view.string.utf16.count, length: 0))
+        preview.selectionDidChange()
+        manager.ensureLayout(for: content.documentRange)
+        view.deleteBackward(nil)
+        preview.selectionDidChange()
+        manager.ensureLayout(for: content.documentRange)
+        let start = try XCTUnwrap(content.location(content.documentRange.location, offsetBy: 5))
+        let paragraph = try XCTUnwrap(manager.textLayoutFragment(for: start)?.textElement as? NSTextParagraph)
+        XCTAssertEqual(paragraph.attributedString.string, "**bold** tail")
+    }
+
     func testTasksStayClickableOnActiveLineAndCodeStaysLiteral() throws {
         let markup = LivePreviewMarkup(theme: theme)
         for line in ["- [ ] Plan", "- [] Plan", "  * [X] Plan", "+ [x] Plan"] {
@@ -49,10 +132,13 @@ final class MarkdownLivePreviewTests: XCTestCase {
             XCTAssertEqual((display.string as NSString).substring(with: NSRange(location: box.marker.location, length: 1)),
                            line.lowercased().contains("[x]") ? "☑" : "☐")
             XCTAssertEqual((display.string as NSString).range(of: "Plan"), (line as NSString).range(of: "Plan"))
+            let raw = markup.paragraph(line, range: NSRange(location: 0, length: storage.length),
+                                       storage: storage, reveal: true, caret: box.state.location)
+            XCTAssertEqual(raw?.attributedString.string, line)
             let style = try XCTUnwrap(display.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
             XCTAssertGreaterThan(style.headIndent, 0)
         }
-        for other in ["- [x](url)", "- [link](url)", "- [x]invalid", "`- [ ] code`", "**bold**"] {
+        for other in ["- [x](url)", "- [link](url)", "- [x]invalid", "`- [ ] code`", "    - [x] code", "**bold**"] {
             XCTAssertNil(markup.task(in: other))
         }
         let line = "`**literal** [link](url)`"

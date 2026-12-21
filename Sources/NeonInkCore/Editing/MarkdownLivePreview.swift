@@ -71,6 +71,9 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
     public func textStorage(_ storage: NSTextStorage, willProcessEditing mask: NSTextStorageEditActions,
                             range: NSRange, changeInLength delta: Int) {
         guard mask.contains(.editedCharacters) else { return }
+        // Joining the empty final line can move the old caret beyond EOF.
+        // TextKit requests the joined paragraph before the selection callback.
+        if active != NSNotFound, active > storage.length { active = storage.length }
         media.textStorage(storage, willProcessEditing: mask, range: range, changeInLength: delta)
         guard range.location != NSNotFound, NSMaxRange(range) <= storage.length else {
             tables.reset()
@@ -149,7 +152,17 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
             return source.paragraphRange(for: NSRange(location: min(offset, source.length), length: 0))
         }
         let old = paragraph(previous)
-        if let old, NSLocationInRange(next, old) { return }
+        if let old, NSLocationInRange(next, old) {
+            // Keep tasks clickable while editing their label. Reveal their
+            // brackets only when the insertion point enters the marker.
+            if old.length <= LivePreviewMarkup.maxLength,
+               [9, 32, 42, 43, 45].contains(source.character(at: old.location)),
+               let box = markup.task(in: source.substring(with: old)),
+               box.containsBracketOffset(previous - old.location) != box.containsBracketOffset(next - old.location) {
+                refresh(old)
+            }
+            return
+        }
         let new = paragraph(next)
         guard new != old else { return }
         let oldBlock = old.flatMap { media.block(at: $0.location) }
@@ -196,14 +209,20 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
         if media.block(at: range.location) != nil {
             return media.paragraph(line, range: range, storage: storage, active: active)
         }
-        if media.isCode(at: range.location) { return markup.codeParagraph(storage: storage, range: range) }
+        if media.isCode(at: range.location) {
+            return markup.codeParagraph(storage: storage, range: range)
+        }
         if let table = tables.paragraph(line, range: range, text: storage.mutableString) { return table }
+        if LivePreviewMarkup.isIndentedCode(line) {
+            return markup.codeParagraph(storage: storage, range: range)
+        }
         if LivePreviewMedia.imagePrefix(in: line) != nil {
             return media.paragraph(line, range: range, storage: storage, active: active)
         }
         let reveal = NSLocationInRange(active, range)
             || (active == storage.length && NSMaxRange(range) == active && line.last?.isNewline != true)
-        return markup.paragraph(line, range: range, storage: storage, reveal: reveal)
+        return markup.paragraph(line, range: range, storage: storage, reveal: reveal,
+                                caret: reveal ? active - range.location : nil)
     }
 
     /// Returns false for ordinary selection, modified clicks and non-rendered media.
@@ -233,7 +252,7 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
         let range = text.paragraphRange(for: NSRange(location: offset, length: 0))
         guard range.length > 0, range.length <= LivePreviewMarkup.maxLength else { return false }
         let line = text.substring(with: range)
-        guard !media.isCode(at: range.location) else { return false }
+        guard !media.isCode(at: range.location), !LivePreviewMarkup.isIndentedCode(line) else { return false }
         let diagram = media.block(at: range.location)
         if let openLink {
             guard diagram == nil,
@@ -256,8 +275,33 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
             return true
         }
         guard let box = markup.task(in: line),
+              !box.containsBracketOffset(active - range.location),
               let glyph = glyphRect(at: range.location + box.marker.location),
               glyph.insetBy(dx: -3, dy: -2).contains(point) else { return false }
+        return toggle(box, in: range)
+    }
+
+    private func selectedTask() -> (LivePreviewMarkup.TaskBox, NSRange)? {
+        guard let view, view.isEditable, !view.hasMarkedText(), let text = view.textStorage?.mutableString else { return nil }
+        let caret = view.selectedRange().location
+        guard caret <= text.length, !media.isCode(at: caret), media.block(at: caret) == nil else { return nil }
+        let range = text.paragraphRange(for: NSRange(location: caret, length: 0))
+        guard range.length > 0, range.length <= LivePreviewMarkup.maxLength,
+              media.block(at: range.location) == nil, !media.isCode(at: range.location),
+              let box = markup.task(in: text.substring(with: range)) else { return nil }
+        return (box, range)
+    }
+
+    public var canToggleTaskAtSelection: Bool { selectedTask() != nil }
+
+    @discardableResult
+    public func toggleTaskAtSelection() -> Bool {
+        guard let (box, range) = selectedTask() else { return false }
+        return toggle(box, in: range)
+    }
+
+    private func toggle(_ box: LivePreviewMarkup.TaskBox, in range: NSRange) -> Bool {
+        guard let view, let text = view.textStorage?.mutableString else { return false }
         let replacement = NSRange(location: range.location + box.state.location, length: box.state.length)
         view.window?.makeFirstResponder(view)
         view.breakUndoCoalescing()

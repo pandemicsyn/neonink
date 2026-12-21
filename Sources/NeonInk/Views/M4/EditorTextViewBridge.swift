@@ -53,7 +53,7 @@ public final class MarkdownSourceTextView: NSTextView {
         livePreview?.attach(to: self)
         setAccessibilityHelp(document == nil
             ? "Edit Markdown source. Press Command-S to save or Command-Return to return to the rendered paragraph."
-            : "Edit Markdown in Live Preview. Move the caret to reveal formatting, or Command-click a link. Press Command-S to save.")
+            : "Edit Markdown in Live Preview. Move the caret to reveal formatting, or Command-click a link. Press Option-Command-Return to toggle a task or Command-S to save.")
         position?.restore(in: self)
     }
 
@@ -391,6 +391,14 @@ public final class MarkdownSourceTextView: NSTextView {
 
     // MARK: - Keyboard Shortcuts
 
+    override public func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
+        let inherited = super.accessibilityCustomActions()
+        guard livePreview?.canToggleTaskAtSelection == true else { return inherited }
+        return (inherited ?? []) + [NSAccessibilityCustomAction(name: "Toggle Task") { [weak self] in
+            self?.livePreview?.toggleTaskAtSelection() ?? false
+        }]
+    }
+
     override public func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard window?.firstResponder === self else {
             return super.performKeyEquivalent(with: event)
@@ -399,6 +407,10 @@ public final class MarkdownSourceTextView: NSTextView {
         guard !hasMarkedText() else {
             return super.performKeyEquivalent(with: event)
         }
+
+        if event.keyCode == 36 || event.keyCode == 76,
+           event.modifierFlags.intersection([.command, .option, .control, .shift]) == [.option, .command],
+           livePreview?.toggleTaskAtSelection() == true { return true }
 
         guard let action = EditorShortcutMatcher.match(
             charactersIgnoringModifiers: event.charactersIgnoringModifiers,
