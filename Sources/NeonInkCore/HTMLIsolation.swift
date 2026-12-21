@@ -610,9 +610,15 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
                 target.canonicalLibraryRootURL
             )
         }
+        // The injected loader may deliver delegate callbacks without a navigation
+        // object. A nil result from WebKit itself means no callback will arrive.
+        guard navigation != nil || usesCustomLoadHandler else {
+            failActiveLoad(in: webView, error: URLError(.cannotOpenFile))
+            return
+        }
         activeNavigation = navigation
         expectsSpecificNavigation = (navigation != nil)
-        hasPendingActiveNavigation = (navigation != nil) || usesCustomLoadHandler
+        hasPendingActiveNavigation = true
         transition(to: .loaded(target.documentURL))
     }
 
@@ -800,6 +806,10 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
             return
         }
 
+        failActiveLoad(in: webView, error: error)
+    }
+
+    private func failActiveLoad(in webView: WKWebView, error: Error) {
         clearPendingNavigationState()
         unloadActivePageIfNeeded(in: webView)
         transition(to: .failed(.loadFailed))

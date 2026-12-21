@@ -83,7 +83,6 @@ struct IsolatedHTMLPreviewView: View {
 
             if case .failed(let failure) = previewState {
                 failedFallbackView(failure: failure)
-
             }
         }
         .background(colors.readerBackground.swiftUIColor)
