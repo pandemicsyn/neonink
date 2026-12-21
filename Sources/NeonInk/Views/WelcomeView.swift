@@ -52,7 +52,10 @@ private struct SampleNote: View {
         VStack(alignment: .leading, spacing: 20) {
             if let note {
                 Text(note).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-            } else { ProgressView() }
+            } else {
+                ReaderAurora(accent: theme.colors.accent.swiftUIColor, label: "Loading sample note")
+                    .frame(height: 22)
+            }
             Divider()
             HStack {
                 Text("Sample note").foregroundStyle(.secondary)

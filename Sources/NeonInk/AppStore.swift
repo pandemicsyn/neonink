@@ -2873,7 +2873,11 @@ public final class AppStore {
             guard !Task.isCancelled, let self, self.activeLoadToken == loadToken, self.currentDocumentID == docID else {
                 return
             }
-            self.isLoadingDocument = false
+            // Review and root checks below can suspend. Keep the pending surface
+            // until the document or its error is ready, even on an early return.
+            defer {
+                if self.activeLoadToken == loadToken { self.isLoadingDocument = false }
+            }
 
             switch loadOutcome {
             case .failure(let error):
@@ -2927,6 +2931,7 @@ public final class AppStore {
                     return
                 }
 
+                self.isLoadingDocument = false
                 self.loadedDocument = loaded
                 self.currentDocumentRevision = loadedRevision
                 self.currentDocumentReviewState = docReviewState
@@ -3042,7 +3047,11 @@ public final class AppStore {
             guard !Task.isCancelled, let self, self.activeLoadToken == loadToken, self.currentDocumentID == docID else {
                 return
             }
-            self.isLoadingDocument = false
+            // Review and root checks below can suspend. Keep the pending surface
+            // until the document or its error is ready, even on an early return.
+            defer {
+                if self.activeLoadToken == loadToken { self.isLoadingDocument = false }
+            }
 
             switch loadOutcome {
             case .failure:
@@ -3127,6 +3136,7 @@ public final class AppStore {
                 let isEditorSave = self.pendingEditorSaveRevision == loadedRevision
                 self.pendingEditorSaveRevision = nil
                 if contentChangedWhileOpen { self.dismissedChangeRevision = nil }
+                self.isLoadingDocument = false
                 self.loadedDocument = loaded
                 self.currentDocumentRevision = loadedRevision
                 self.currentDocumentReviewState = docReviewState

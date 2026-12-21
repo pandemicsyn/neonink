@@ -182,19 +182,21 @@ struct ReaderContainerView: View {
                     }
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
+            } else if let error = store.whatsNewErrorMessage {
                 VStack(spacing: 10) {
                     Image(systemName: "doc.text")
                         .font(.system(size: 28, weight: .light))
                         .foregroundStyle(colors.mutedText.swiftUIColor)
                         .accessibilityHidden(true)
 
-                    Text(store.whatsNewErrorMessage ?? "Loading release notes…")
+                    Text(error)
                         .font(.system(size: 13))
                         .foregroundStyle(colors.mutedText.swiftUIColor)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(24)
+            } else {
+                ReaderAurora(accent: colors.accent.swiftUIColor, label: "Loading release notes")
             }
         }
     }
@@ -281,6 +283,11 @@ struct ReaderContainerView: View {
                     VStack(spacing: 0) {
                         readerBody(colors: colors)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .overlay {
+                                if let id = store.currentDocumentID, isReaderPending {
+                                    ReaderAurora(accent: colors.accent.swiftUIColor).id(id)
+                                }
+                            }
 
                         if store.documentReview.undoableHighlight != nil {
                             HStack {
@@ -907,19 +914,9 @@ struct ReaderContainerView: View {
                 actions: store.sourceEditor.paneActions
             )
         } else {
-            VStack(spacing: 12) {
-                ProgressView()
-                    .controlSize(.regular)
-                Text("Preparing Markdown editor…")
-                    .font(.system(size: 13))
-                    .foregroundStyle(colors.mutedText.swiftUIColor)
-                Button("Return to Reader") {
-                    store.sourceEditor.returnToReader()
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+            ReaderAurora(accent: colors.accent.swiftUIColor, label: "Preparing Markdown editor") {
+                store.sourceEditor.returnToReader()
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(colors.readerBackground.swiftUIColor)
         }
     }
@@ -998,6 +995,18 @@ struct ReaderContainerView: View {
 
     // MARK: - Reader Body
 
+    private var isReaderPending: Bool {
+        guard let loaded = store.loadedDocument else { return store.isLoadingDocument }
+        switch store.presentationMode {
+        case .richMarkdown:
+            return store.isRenderingDocument && store.currentRenderedDocument(for: loaded) == nil
+        case .isolatedHTML:
+            return isolatedHTMLState == .idle || isolatedHTMLState == .preparing
+        case .source, .empty:
+            return false
+        }
+    }
+
     @ViewBuilder
     private func readerBody(colors: ThemePaletteColors) -> some View {
         if store.currentDocumentID == nil {
@@ -1030,24 +1039,17 @@ struct ReaderContainerView: View {
                         }
                     )
                 } else {
-                    selectableReaderBody(loaded: loaded, isSourceMode: true, colors: colors)
+                    selectableReaderBody(loaded: loaded, isSourceMode: true)
                 }
             case .richMarkdown:
-                selectableReaderBody(loaded: loaded, isSourceMode: false, colors: colors)
+                selectableReaderBody(loaded: loaded, isSourceMode: false)
             case .source:
-                selectableReaderBody(loaded: loaded, isSourceMode: true, colors: colors)
+                selectableReaderBody(loaded: loaded, isSourceMode: true)
             case .empty:
                 emptyReaderState(colors: colors)
             }
         } else if store.isLoadingDocument {
-            VStack(spacing: 10) {
-                ProgressView()
-                    .controlSize(.regular)
-                Text("Loading document…")
-                    .font(.system(size: 13))
-                    .foregroundStyle(colors.mutedText.swiftUIColor)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            colors.readerBackground.swiftUIColor
         } else {
             VStack(spacing: 10) {
                 Image(systemName: "doc.questionmark")
@@ -1070,63 +1072,44 @@ struct ReaderContainerView: View {
 
     private func selectableReaderBody(
         loaded: LoadedDocument,
-        isSourceMode: Bool,
-        colors: ThemePaletteColors
+        isSourceMode: Bool
     ) -> some View {
         let freshRenderedDocument = isSourceMode ? nil : store.currentRenderedDocument(for: loaded)
-        return ZStack(alignment: .topTrailing) {
-            SelectableReaderView(
-                documentID: loaded.id,
-                documentURL: loaded.fileURL,
-                renderedDocument: freshRenderedDocument,
-                renderedDocumentBinding: isSourceMode ? nil : store.renderedDocumentBinding,
-                sourceText: loaded.sourceText,
-                sourceRevision: loaded.contentRevision,
-                documentFormat: loaded.format,
-                isSourceMode: isSourceMode,
-                themeSnapshot: store.activeThemeSnapshot,
-                findMatches: store.findMatches,
-                activeFindMatchIndex: store.currentFindMatchIndex,
-                findRevision: store.findRevision,
-                scrollTarget: store.pendingScrollTarget,
-                scrollRequestRevision: store.scrollRequestRevision,
-                passageSelectionController: store.passageSelection,
-                mermaidSnapshotService: freshRenderedDocument?.mermaidDiagrams.isEmpty == false
-                    ? MermaidReaderController.defaultService(for: store.persistence.fileURL) : nil,
-                diagramViewer: { [weak store, openWindow] origin in
-                    guard let store else { return MermaidDiagramZoomWindowController() }
-                    return store.diagramWindows.viewer(for: origin) { [weak store] in
-                        openWindow(id: NeonInkSceneID.mainWindow)
-                        Task { @MainActor in await store?.showDiagramInDocument(origin) }
-                    }
-                },
-                onContentWidthChange: { width in
-                    store.reRenderPreservingAnchor(contentWidth: width)
-                },
-                onReadingPositionChange: { offset, fraction in
-                    store.reportReadingPosition(characterOffset: offset, scrollFraction: fraction)
-                },
-                onLinkTap: { rawHref in
-                    store.handleLinkTap(rawHref: rawHref)
+        return SelectableReaderView(
+            documentID: loaded.id,
+            documentURL: loaded.fileURL,
+            renderedDocument: freshRenderedDocument,
+            renderedDocumentBinding: isSourceMode ? nil : store.renderedDocumentBinding,
+            sourceText: loaded.sourceText,
+            sourceRevision: loaded.contentRevision,
+            documentFormat: loaded.format,
+            isSourceMode: isSourceMode,
+            themeSnapshot: store.activeThemeSnapshot,
+            findMatches: store.findMatches,
+            activeFindMatchIndex: store.currentFindMatchIndex,
+            findRevision: store.findRevision,
+            scrollTarget: store.pendingScrollTarget,
+            scrollRequestRevision: store.scrollRequestRevision,
+            passageSelectionController: store.passageSelection,
+            mermaidSnapshotService: freshRenderedDocument?.mermaidDiagrams.isEmpty == false
+                ? MermaidReaderController.defaultService(for: store.persistence.fileURL) : nil,
+            diagramViewer: { [weak store, openWindow] origin in
+                guard let store else { return MermaidDiagramZoomWindowController() }
+                return store.diagramWindows.viewer(for: origin) { [weak store] in
+                    openWindow(id: NeonInkSceneID.mainWindow)
+                    Task { @MainActor in await store?.showDiagramInDocument(origin) }
                 }
-            )
-
-            if store.isRenderingDocument && !isSourceMode && freshRenderedDocument == nil {
-                ProgressView("Rendering…")
-                    .controlSize(.small)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(colors.windowBackground.swiftUIColor)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .stroke(colors.border.swiftUIColor, lineWidth: 1)
-                    )
-                    .padding(16)
+            },
+            onContentWidthChange: { width in
+                store.reRenderPreservingAnchor(contentWidth: width)
+            },
+            onReadingPositionChange: { offset, fraction in
+                store.reportReadingPosition(characterOffset: offset, scrollFraction: fraction)
+            },
+            onLinkTap: { rawHref in
+                store.handleLinkTap(rawHref: rawHref)
             }
-        }
+        )
     }
 
     @ViewBuilder
