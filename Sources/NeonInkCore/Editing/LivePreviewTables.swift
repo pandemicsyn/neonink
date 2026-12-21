@@ -1,16 +1,12 @@
 import AppKit
 
-/// Find small, standalone pipe tables only where TextKit requests paragraphs.
+/// Find standalone pipe tables only where TextKit requests paragraphs.
 /// No table index or document-wide parse is needed when opening a note.
 @MainActor
 final class LivePreviewTables {
-    static let maxLines = 98 // Header, delimiter and up to 96 body rows.
-    static let maxLength = 16 * 1024
-
     private struct Region {
-        var range: NSRange
+        let range: NSRange
         let table: NSRange?
-        let oversized: Bool
         var didParse = false
         var preview: LivePreviewTable?
     }
@@ -42,40 +38,28 @@ final class LivePreviewTables {
     private func region(at line: NSRange, in text: NSString) -> Region? {
         if let recent, NSLocationInRange(line.location, recent.range) { return recent }
         guard isPipeLine(line, in: text) else { return nil }
-        if let recent, recent.oversized, line.location == NSMaxRange(recent.range) {
-            self.recent?.range.length += line.length
-            return self.recent
-        }
-        var lines = [line]
-        var start = line.location
-        var end = NSMaxRange(line)
-        while start > 0, lines.count <= Self.maxLines, end - start <= Self.maxLength {
-            let previous = text.paragraphRange(for: NSRange(location: start - 1, length: 0))
+        var first = line
+        while first.location > 0 {
+            let previous = text.paragraphRange(for: NSRange(location: first.location - 1, length: 0))
             guard isPipeLine(previous, in: text) else { break }
-            lines.append(previous)
-            start = previous.location
+            first = previous
         }
-        lines.reverse()
-        while end < text.length, lines.count <= Self.maxLines, end - start <= Self.maxLength {
-            let next = text.paragraphRange(for: NSRange(location: end, length: 0))
+        // Only keep the header offset. A long pipe-delimited run should not
+        // allocate an array of source ranges just to find a delimiter.
+        var header: Int?
+        var row = first
+        while NSMaxRange(row) < text.length {
+            let next = text.paragraphRange(for: NSRange(location: NSMaxRange(row), length: 0))
             guard isPipeLine(next, in: text) else { break }
-            lines.append(next)
-            end = NSMaxRange(next)
-        }
-        let range = NSRange(location: start, length: end - start)
-        var table: NSRange?
-        let oversized = lines.count > Self.maxLines || range.length > Self.maxLength
-        if !oversized {
-            for index in lines.indices.dropFirst() {
-                let divider = lines[index]
-                guard text.range(of: "-", options: .literal, range: divider).location != NSNotFound,
-                      text.substring(with: divider).utf8.allSatisfy({ " \t\r\n|:-".utf8.contains($0) }) else { continue }
-                let header = lines[index - 1]
-                table = NSRange(location: header.location, length: end - header.location)
-                break
+            if header == nil, text.range(of: "-", options: .literal, range: next).location != NSNotFound,
+               text.substring(with: next).utf8.allSatisfy({ " \t\r\n|:-".utf8.contains($0) }) {
+                header = row.location
             }
+            row = next
         }
-        recent = Region(range: range, table: table, oversized: oversized)
+        let end = NSMaxRange(row)
+        recent = Region(range: NSRange(location: first.location, length: end - first.location),
+                        table: header.map { NSRange(location: $0, length: end - $0) })
         return recent
     }
 

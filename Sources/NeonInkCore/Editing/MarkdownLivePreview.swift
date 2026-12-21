@@ -134,7 +134,7 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
             if let anchor, let oldTable {
                 // Estimated heights above the caret can change on the next
                 // viewport pass. Resolve only the block being restored.
-                if oldTable.length <= LivePreviewTables.maxLength, let content = view.textContentStorage,
+                if let content = view.textContentStorage,
                    let start = content.location(content.documentRange.location, offsetBy: oldTable.location),
                    let end = content.location(start, offsetBy: oldTable.length),
                    let range = NSTextRange(location: start, end: end) {
@@ -184,8 +184,15 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
     }
 
     public func textContentStorage(_ content: NSTextContentStorage, textParagraphWith range: NSRange) -> NSTextParagraph? {
-        guard range.length > 0, let storage = content.textStorage,
-              NSMaxRange(range) <= storage.length, range.length <= LivePreviewMarkup.maxLength else { return nil }
+        guard range.length > 0, let storage = content.textStorage, NSMaxRange(range) <= storage.length else { return nil }
+        if range.length > LivePreviewMarkup.maxLength {
+            // Keep the general inline markup guard for large paragraphs. A long
+            // table row must still participate in its block's presentation.
+            let text = storage.mutableString
+            guard !media.isCode(at: range.location), media.block(at: range.location) == nil,
+                  text.range(of: "|", options: .literal, range: range).location != NSNotFound else { return nil }
+            return tables.paragraph(text.substring(with: range), range: range, text: text)
+        }
         let line = storage.mutableString.substring(with: range)
         if media.block(at: range.location) != nil {
             return media.paragraph(line, range: range, storage: storage, active: active)

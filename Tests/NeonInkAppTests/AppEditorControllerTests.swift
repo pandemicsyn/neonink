@@ -111,7 +111,8 @@ final class AppEditorControllerTests: XCTestCase {
     /// the mounted workspace, MarkdownEditorSession bindings and native layout.
     func testLiveWorkspaceTypingBenchmark() async throws {
         let workload = ProcessInfo.processInfo.environment["NEONINK_LIVE_BENCH"]
-        let includeTables = workload == "tables"
+        let scale = workload == "scale"
+        let includeTables = workload == "tables" || scale
         guard workload == "1" || workload == "burst" || includeTables else {
             throw XCTSkip("Opt-in Live Preview release benchmark.")
         }
@@ -126,25 +127,44 @@ final class AppEditorControllerTests: XCTestCase {
         panel.contentView = host
         defer { panel.contentView = nil }
         let paragraph = String(repeating: "A *quiet* **night** at the café. See [the plan](plan.md) before leaving. ", count: 8) + "\n\n"
-        let requestedRows = Int(ProcessInfo.processInfo.environment["NEONINK_LIVE_TABLE_ROWS"] ?? "") ?? 4
-        let rows = min(96, max(4, requestedRows))
-        let table = """
+        let environment = ProcessInfo.processInfo.environment
+        let rows = Int(environment["NEONINK_LIVE_TABLE_ROWS"] ?? "") ?? 4
+        let columns = Int(environment["NEONINK_LIVE_TABLE_COLUMNS"] ?? "") ?? 3
+        let budgetBytes = DocumentLoader.defaultMaxRenderBytes
+        // Keep the note size fixed. Never silently downsize a requested table.
+        guard rows >= 4, columns >= 3, rows <= budgetBytes / columns else {
+            return XCTFail("Use at least four rows and three columns within the document size budget.")
+        }
+        let extraHeaders = (3..<columns).map { "C\($0) | " }.joined()
+        let extraDivider = String(repeating: "--- | ", count: columns - 3)
+        let extraValues = String(repeating: "8 | ", count: columns - 3)
+        var table = """
         Camera settings
 
-        | Lens | Notes | ISO |
-        | :--- | :---: | ---: |
-        | 20 mm | Long exposure under a bright moon over the **ridge** | 1600 |
-        | 35 mm | Before sunrise | 2000 |
-        | 50 mm | Waterfalls | 1200 |
-        | 70 mm | First light | 0400 |
+        | Lens | Notes | \(extraHeaders)ISO |
+        | :--- | :---: | \(extraDivider)---: |
+        | 20 mm | Long exposure under a bright moon over the **ridge** | \(extraValues)1600 |
+        | 35 mm | Before sunrise | \(extraValues)2000 |
+        | 50 mm | Waterfalls | \(extraValues)1200 |
+        | 70 mm | First light | \(extraValues)0400 |
 
-        """ + String(repeating: "| 35 mm | Evening at the lagoon | 0800 |\n", count: rows - 4)
-        for size in [50, 500, 2048] {
+        """
+        if includeTables {
+            for row in 4..<rows {
+                table += scale ? "| 35 mm | At the lagoon \(row) | \(extraValues)0800 |\n" : "| 35 mm | Evening at the lagoon | \(extraValues)0800 |\n"
+                guard table.utf8.count <= budgetBytes else { return XCTFail("Table exceeds the document size budget.") }
+            }
+            guard (scale ? 1 : 3) * (table.utf8.count + 1 + paragraph.utf8.count) <= budgetBytes else {
+                return XCTFail("Requested fixture exceeds the document size budget. Use scale for one table.")
+            }
+        }
+        for size in scale ? [2048] : [50, 500, 2048] {
             let id = DocumentID(libraryID: library.id, relativePath: "\(size).md")
-            let targets = [0.0, 0.5, 0.85]
+            let targets = scale ? [0.0] : [0.0, 0.5, 0.85]
             let insert = includeTables ? table + "\n" : ""
             let budget = size * 1024 - targets.count * insert.utf8.count
             let count = budget / paragraph.utf8.count
+            guard count >= targets.count else { continue }
             var parts = [String](repeating: paragraph, count: count)
             var positions = [Int]()
             for fraction in targets {
@@ -210,38 +230,45 @@ final class AppEditorControllerTests: XCTestCase {
                             view.scroll(NSPoint(x: 0, y: max(0, first.minY - 80)))
                             display()
                         }
-                        for step in 0..<20 {
-                            let frame = try XCTUnwrap(preview.glyphRect(at: header))
-                            guard frame.height > 100, view.visibleRect.contains(NSPoint(x: frame.midX, y: frame.minY + 48)) else {
-                                return XCTFail("Table at \(header) outside viewport on step \(step). Grid \(frame), viewport \(view.visibleRect)")
+                        let cycles = scale ? 40 : 20
+                        for step in 0..<cycles {
+                            try autoreleasepool {
+                                let frame = try XCTUnwrap(preview.glyphRect(at: header))
+                                guard frame.height > 100, view.visibleRect.contains(NSPoint(x: frame.midX, y: frame.minY + 48)) else {
+                                    return XCTFail("Table at \(header) outside viewport on step \(step). Grid \(frame), viewport \(view.visibleRect)")
+                                }
+                                let begin = CACurrentMediaTime()
+                                view.setSelectedRange(selection)
+                                display()
+                                entries.append((CACurrentMediaTime() - begin) * 1000)
+                                let revealed = try XCTUnwrap(preview.glyphRect(at: header))
+                                XCTAssertLessThan(revealed.height, 100)
+                                XCTAssertTrue(view.visibleRect.intersects(revealed))
+                                // Each exit includes a fresh layout for newly edited content.
+                                let value = step == cycles - 1 ? "1600" : String(5000 + entries.count)
+                                view.insertText(value, replacementRange: NSRange(location: selection.location, length: 4))
+                                display()
+                                let end = CACurrentMediaTime()
+                                view.setSelectedRange(outside)
+                                display()
+                                exits.append((CACurrentMediaTime() - end) * 1000)
+                                view.setSelectedRange(selection)
+                                display()
+                                let cached = CACurrentMediaTime()
+                                view.setSelectedRange(outside)
+                                display()
+                                cachedExits.append((CACurrentMediaTime() - cached) * 1000)
                             }
-                            let begin = CACurrentMediaTime()
-                            view.setSelectedRange(selection)
-                            display()
-                            entries.append((CACurrentMediaTime() - begin) * 1000)
-                            let revealed = try XCTUnwrap(preview.glyphRect(at: header))
-                            XCTAssertLessThan(revealed.height, 100)
-                            XCTAssertTrue(view.visibleRect.intersects(revealed))
-                            // Each exit includes a fresh layout for newly edited content.
-                            let value = step == 19 ? "1600" : String(5000 + entries.count)
-                            view.insertText(value, replacementRange: NSRange(location: selection.location, length: 4))
-                            display()
-                            let end = CACurrentMediaTime()
-                            view.setSelectedRange(outside)
-                            display()
-                            exits.append((CACurrentMediaTime() - end) * 1000)
-                            view.setSelectedRange(selection)
-                            display()
-                            let cached = CACurrentMediaTime()
-                            view.setSelectedRange(outside)
-                            display()
-                            cachedExits.append((CACurrentMediaTime() - cached) * 1000)
+                        }
+                        if scale {
+                            try measureTableScroll(rows: rows, sourceEnd: table.utf16.count, view: view, display: display)
                         }
                     }
                     view.setSelectedRange(selection)
                     view.scrollRangeToVisible(selection)
                     display()
-                    for step in 0..<42 {
+                    for operation in 0..<(scale ? 126 : 42) {
+                        let step = operation % 42
                         autoreleasepool {
                             let start = CACurrentMediaTime()
                             if workload != "1" ? (step < 21) : step.isMultiple(of: 2) {
@@ -265,8 +292,9 @@ final class AppEditorControllerTests: XCTestCase {
                     XCTAssertEqual(store.sourceEditor.text, source)
                 }
                 if !entries.isEmpty {
-                    print("Table \(size) KiB \(rows) rows entry p95 \(entries.sorted()[56]) ms · changed exit p95 \(exits.sorted()[56]) ms"
-                        + " · cached exit p95 \(cachedExits.sorted()[56]) ms (60 transitions)")
+                    let p95 = Int(ceil(0.95 * Double(entries.count))) - 1
+                    print("Table \(size) KiB \(rows) rows entry p95 \(entries.sorted()[p95]) ms · changed exit p95 \(exits.sorted()[p95]) ms"
+                        + " · cached exit p95 \(cachedExits.sorted()[p95]) ms (\(entries.count) transitions, \(columns) columns)")
                 }
                 times.sort()
                 print("Editor \(size) KiB \(mode) p50 \(times[60]) ms p95 \(times[113]) ms (\(times.count) samples)"
@@ -275,6 +303,35 @@ final class AppEditorControllerTests: XCTestCase {
         }
         store.sourceEditor.returnToReader()
         _ = await store.sourceEditor.flushPendingDraft()
+    }
+
+    /// Exercise scrolling over the grid, excluding the prose below short tables.
+    private func measureTableScroll(rows: Int, sourceEnd: Int, view: NSTextView, display: () -> Void) throws {
+        let scroll = try XCTUnwrap(view.enclosingScrollView)
+        let clip = scroll.contentView
+        let storage = try XCTUnwrap(view.textContentStorage)
+        let manager = try XCTUnwrap(view.textLayoutManager)
+        let distance: CGFloat = 240
+        let steps = min(20, Int((CGFloat(rows) * 30 - view.visibleRect.height) / distance))
+        guard steps > 0 else { return }
+        var samples: [Double] = []
+        for index in 0..<40 {
+            try autoreleasepool {
+                let before = clip.bounds.minY
+                let direction: CGFloat = (index / steps).isMultiple(of: 2) ? 1 : -1
+                let start = CACurrentMediaTime()
+                clip.scroll(to: NSPoint(x: 0, y: max(0, before + direction * distance)))
+                scroll.reflectScrolledClipView(clip)
+                display()
+                samples.append((CACurrentMediaTime() - start) * 1000)
+                XCTAssertGreaterThan(abs(clip.bounds.minY - before), 1)
+                let visible = try XCTUnwrap(manager.textViewportLayoutController.viewportRange)
+                XCTAssertLessThan(storage.offset(from: storage.documentRange.location, to: visible.location), sourceEnd)
+            }
+        }
+        view.scroll(.zero)
+        display()
+        print("Scroll \(rows) rows p95 \(samples.sorted()[37]) ms (\(samples.count) samples)")
     }
 
     func testLiveTableClickEditUndoAndSavePreserveMarkdown() async throws {

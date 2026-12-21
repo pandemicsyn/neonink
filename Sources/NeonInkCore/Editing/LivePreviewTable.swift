@@ -5,8 +5,6 @@ import Markdown
 /// same preview can survive edits above it or be reused after undo.
 final class LivePreviewTable {
     private static let rowsPerAttachment = 8
-    static let maxColumns = 12
-    static let maxCells = 384
 
     fileprivate struct Cell {
         let content: NSAttributedString
@@ -24,10 +22,8 @@ final class LivePreviewTable {
     init?(source: String, theme: ResolvedThemeSnapshot) {
         let lines = source.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
         guard lines.count >= 2 else { return nil }
-        // Limit the rectangular table before asking the parser to pad sparse rows.
         let columns = Self.cellOffsets(String(lines[1]))
-        guard !columns.isEmpty, columns.count <= Self.maxColumns,
-              columns.count * (lines.count - 1) <= Self.maxCells else { return nil }
+        guard !columns.isEmpty else { return nil }
         let document = Markdown.Document(parsing: source, options: [.disableSmartOpts])
         guard document.childCount == 1, let table = document.child(at: 0) as? Markdown.Table,
               table.columnAlignments.count == columns.count,
@@ -77,7 +73,15 @@ final class LivePreviewTable {
         var starts: [Int] = []
         var body = table.body.rows.makeIterator()
         var idealWidths = [CGFloat](repeating: 0, count: columns.count)
-        for (index, line) in lines.enumerated() where index != 1 {
+        // Count UTF-16 once per line, including CRLF. Counting from the
+        // beginning for every row is quadratic for non-ASCII tables.
+        var lineOffset = 0
+        for (index, line) in lines.enumerated() {
+            defer {
+                lineOffset += line.utf16.count
+                if line.endIndex != source.endIndex { lineOffset += source[line.endIndex].utf16.count }
+            }
+            if index == 1 { continue }
             let cells: [Markdown.Table.Cell]
             if index == 0 {
                 cells = Array(table.head.cells)
@@ -88,7 +92,6 @@ final class LivePreviewTable {
             let offsets = Self.cellOffsets(String(line))
             // GFM drops surplus cells. Never hide text the author just added.
             guard cells.count == columns.count, offsets.count <= cells.count else { return nil }
-            let lineOffset = source[..<line.startIndex].utf16.count
             starts.append(lineOffset)
             var row: [Cell] = []
             for (column, cell) in cells.enumerated() {

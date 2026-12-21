@@ -105,24 +105,60 @@ final class LivePreviewTableTests: XCTestCase {
         XCTAssertEqual(view.string, source)
     }
 
-    func testMalformedOversizedAndFencedTablesStayReadable() throws {
-        let extraColumns = String(repeating: " | C", count: LivePreviewTable.maxColumns - 1)
-        let wideDivider = String(repeating: "--- | ", count: LivePreviewTable.maxColumns) + "---"
+    func testMalformedAndFencedTablesStayReadable() throws {
         for block in [
             "A | B\nnot | a table",
             "A | B\n--- | --- | ---\n1 | 2",
             "| A | B |\n| --- | --- |\n| 1 | 2 | 3 |",
-            "A | B\(extraColumns)\n\(wideDivider)\n1 | 2",
-            "A | B | C | D\n--- | --- | --- | ---\n" + String(repeating: "1 | 2 | 3 | 4\n", count: LivePreviewTable.maxCells / 4),
             "    | A | B |\n    | --- | --- |\n    | 1 | 2 |",
-            "```md\n| A | B |\n| --- | --- |\n| 1 | 2 |\n```",
-            "A | B\n--- | ---\n" + String(repeating: "1 | 2\n", count: LivePreviewTables.maxLines),
-            "A | B\n--- | ---\n" + String(repeating: "x", count: LivePreviewTables.maxLength) + " | 2"
+            "```md\n| A | B |\n| --- | --- |\n| 1 | 2 |\n```"
         ] {
             let (view, preview) = makeView("Start\n\n" + block + "\n\nFinish")
             defer { preview.detach() }
             XCTAssertTrue(try paragraph(view, containing: "A | B").string.contains("A | B"), String(block.prefix(50)))
             XCTAssertTrue(try paragraph(view, containing: "Finish").string.contains("Finish"))
+        }
+    }
+
+    func testLargeTableRevealsEveryRowAndMapsTheLastCellAfterUnicode() throws {
+        let source = "Start\n\n| Stop | Notes | ISO |\n| :--- | --- | ---: |\n"
+            + (1...512).map { "| Ridge \($0) 🌌 | 北 \\| 海 by moonlight | \(1000 + $0) |\n" }.joined()
+            + "\nEnd"
+        let (view, preview) = makeView(source)
+        defer { preview.detach() }
+        let header = try paragraph(view, containing: "Stop")
+        XCTAssertTrue(header.string.hasPrefix("\u{fffc}"))
+        let last = (source as NSString).range(of: "| Ridge 512").location
+        let section = try XCTUnwrap(preview.glyphRect(at: last))
+        XCTAssertGreaterThan(section.width, 500)
+        XCTAssertTrue(preview.handleClick(at: NSPoint(x: section.maxX - 20, y: section.midY)))
+        let cell = (source as NSString).range(of: "1512")
+        XCTAssertEqual(view.selectedRange().location, cell.location)
+        XCTAssertEqual(try paragraph(view, containing: "Stop").string, "| Stop | Notes | ISO |\n")
+        XCTAssertTrue(try paragraph(view, containing: "Ridge 211").string.contains("北 \\| 海"))
+        view.insertText("3200", replacementRange: cell)
+        preview.selectionDidChange()
+        XCTAssertEqual(preview.tableParseCount, 1)
+        view.setSelectedRange(.init())
+        preview.selectionDidChange()
+        XCTAssertTrue(try paragraph(view, containing: "Stop").string.hasPrefix("\u{fffc}"))
+        XCTAssertEqual(preview.tableParseCount, 2)
+        XCTAssertEqual(view.string, source.replacingOccurrences(of: "1512", with: "3200"))
+    }
+
+    func testWideTableAndLongCellStillUseOneDisplayBlock() throws {
+        let wide = "A" + String(repeating: " | B", count: 15) + "\n---" + String(repeating: " | ---", count: 15)
+            + "\n1" + String(repeating: " | 2", count: 15)
+        let long = "A | B\n--- | ---\n1 | " + String(repeating: "abc ", count: 9000)
+        for block in [wide, long] {
+            let (view, preview) = makeView("Start\n\n" + block + "\n\nFinish")
+            defer { preview.detach() }
+            XCTAssertTrue(try paragraph(view, containing: "A | B").string.hasPrefix("\u{fffc}"))
+            XCTAssertFalse(try paragraph(view, containing: "1 | ").string.contains("|"))
+            view.setSelectedRange((view.string as NSString).range(of: "1 | "))
+            preview.selectionDidChange()
+            XCTAssertTrue(try paragraph(view, containing: "A | B").string.contains("A | B"))
+            XCTAssertTrue(try paragraph(view, containing: "1 | ").string.contains("1 | "))
         }
     }
 
