@@ -805,7 +805,7 @@ public final class AppEditorController {
            let library = store?.library(for: completion.documentID.libraryID) {
             refreshActiveDocumentFilesystemIdentity(for: completion.documentID, in: library)
         }
-        store?.reloadAfterHumanSave(completion.documentID)
+        store?.reloadAfterHumanSave(completion.documentID, savedRevision: completion.writeResult.revision)
     }
 
     private func handleReturnToReaderRequest(_ request: MarkdownEditorReturnToReaderRequest) {

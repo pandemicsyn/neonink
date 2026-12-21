@@ -261,7 +261,7 @@ struct ReaderContainerView: View {
                 )
                 Divider()
             } else if !capabilities.shouldDisplayEditorPane,
-                      let comparison = store.currentDocumentComparison {
+                      let comparison = store.readerChangeNotice {
                 changesSinceLastReadBanner(comparison: comparison, colors: colors)
                 Divider()
             }
@@ -571,7 +571,7 @@ struct ReaderContainerView: View {
         }
 
         let dismissButton = Button {
-            store.currentDocumentComparison = nil
+            store.dismissReaderChangeNotice()
         } label: {
             Image(systemName: "xmark")
                 .font(.system(size: 10.5, weight: .semibold))

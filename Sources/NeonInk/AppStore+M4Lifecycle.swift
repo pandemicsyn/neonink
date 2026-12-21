@@ -5,11 +5,12 @@ import NeonInkCore
 public extension AppStore {
     /// Reloads the active reader (preserving reading position) and triggers a background library
     /// rescan after a human Markdown save without creating or reopening an Inbox entry.
-    func reloadAfterHumanSave(_ documentID: DocumentID) {
+    func reloadAfterHumanSave(_ documentID: DocumentID, savedRevision: String? = nil) {
         let libraryID = documentID.libraryID
         guard library(for: libraryID) != nil else { return }
 
         if currentDocumentID == documentID {
+            pendingEditorSaveRevision = savedRevision
             reloadCurrentDocumentPreservingAnchor(for: documentID, expectedRevision: nil)
         }
 

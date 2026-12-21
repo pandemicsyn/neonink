@@ -502,16 +502,21 @@ final class AppStoreM4LifecycleTests: XCTestCase {
 
         // Simulate human save writing v2 directly to disk and invoking reloadAfterHumanSave.
         _ = try writeUTF8(v2, to: "plan.md", in: libRoot)
-        store.reloadAfterHumanSave(docID)
+        store.reloadAfterHumanSave(docID, savedRevision: sha256(v2))
         await store.humanSaveRescanTasks[library.id]?.value
         await flushDocumentWork(store)
 
         let updated = await waitUntil {
             guard let state = await reviewStore.documentState(for: docID) else { return false }
             return state.currentRevision == self.sha256(v2) && store.currentDocumentRevision == self.sha256(v2)
+                && state.isCurrentRevisionRead
         }
         XCTAssertTrue(updated)
         XCTAssertEqual(store.loadedDocument?.sourceText, v2)
+        XCTAssertNil(store.readerChangeNotice)
+        XCTAssertNil(store.currentDocumentComparison)
+        let retained = await reviewStore.retainedLastReadSource(for: docID)
+        XCTAssertEqual(retained?.text, v2)
         XCTAssertTrue(store.reviewInboxEntries.isEmpty, "Human save must never create an Inbox entry.")
         XCTAssertGreaterThan(store.currentLiveAnchor.characterOffset, 0, "Reading anchor must be preserved across reload.")
 
@@ -520,6 +525,38 @@ final class AppStoreM4LifecycleTests: XCTestCase {
         XCTAssertEqual(postSaveState.status, .baseline)
         let approvalAfterSave = await revisionStore.currentApprovalStatus(for: postSaveState)
         XCTAssertFalse(approvalAfterSave.isApproved, "Human save must invalidate prior approval.")
+    }
+
+    func testExternalEditOvertakingEditorSaveStaysUnread() async throws {
+        let workspace = try makeTempDirectory(prefix: "SaveRace")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Lib", isDirectory: true)
+        let original = "# Original\n"
+        let saved = "# Saved\n"
+        let other = "# New external edit\n"
+        _ = try writeUTF8(original, to: "plan.md", in: root)
+        let library = LibraryRecord(displayName: "Docs", rootPath: root.path)
+        let id = DocumentID(libraryID: library.id, relativePath: "plan.md")
+        let (store, _, inbox) = try makeStore(appSupportDir: workspace.appendingPathComponent("State"), libraries: [library])
+        defer { store.shutdownMonitoring() }
+        let first = try await scanSnapshot(for: library)
+        await store.applySuccessfulSnapshot(first, reconciliation: nil, isInitialBaseline: true)
+        store.openDocument(id, userInitiated: true)
+        await flushDocumentWork(store)
+        _ = try writeUTF8(saved, to: "plan.md", in: root)
+        _ = try writeUTF8(other, to: "plan.md", in: root)
+        store.reloadAfterHumanSave(id, savedRevision: sha256(saved))
+        await store.humanSaveRescanTasks[library.id]?.value
+        let settled = await waitUntil {
+            let state = await inbox.documentState(for: id)
+            return state?.currentRevision == self.sha256(other) && store.currentDocumentRevision == self.sha256(other)
+        }
+        XCTAssertTrue(settled)
+        await flushDocumentWork(store)
+        let state = await inbox.documentState(for: id)
+        XCTAssertEqual(state?.isCurrentRevisionRead, false)
+        XCTAssertEqual(store.readerChangeNotice?.currentText, other)
+        XCTAssertEqual(store.readerChangeNotice?.priorText, original)
     }
 
     // MARK: - 5. Library Removal, Launch Pruning & MCP Feedback Wiring

@@ -242,6 +242,8 @@ public final class AppStore {
             if currentDocumentID != oldValue {
                 backlinkNavigation.reset()
                 pendingLinkChoice = nil
+                pendingEditorSaveRevision = nil
+                dismissedChangeRevision = nil
             }
         }
     }
@@ -249,6 +251,28 @@ public final class AppStore {
     public var currentDocumentRevision: String?
     public var currentDocumentReviewState: ReviewDocumentState?
     public var currentDocumentComparison: DocumentChangeComparisonContext?
+    /// The watcher and the save callback can each start the winning reload.
+    /// Consume this only after inspecting the bytes the reader actually loaded.
+    var pendingEditorSaveRevision: String?
+    private var dismissedChangeRevision: String?
+
+    var readerChangeNotice: DocumentChangeComparisonContext? {
+        guard let comparison = currentDocumentComparison,
+              comparison.documentID == currentDocumentID,
+              comparison.currentRevision == currentDocumentRevision,
+              comparison.currentRevision != pendingEditorSaveRevision,
+              comparison.currentRevision != dismissedChangeRevision else { return nil }
+        if let state = currentDocumentReviewState, state.id == comparison.documentID,
+           state.currentRevision == comparison.currentRevision, state.isCurrentRevisionRead {
+            return nil
+        }
+        return comparison
+    }
+
+    func dismissReaderChangeNotice() {
+        dismissedChangeRevision = readerChangeNotice?.currentRevision
+    }
+
     public var isDocumentChangesPresented: Bool = false
     public var loadedDocument: LoadedDocument?
     public private(set) var renderedDocument: RenderedMarkdownDocument?
@@ -962,6 +986,8 @@ public final class AppStore {
         documentReview.reset()
         activeLoadToken &+= 1
         activeRenderToken &+= 1
+        pendingEditorSaveRevision = nil
+        dismissedChangeRevision = nil
         pendingViewReceipt = nil
         deferredReadReceipt = nil
         documentLoadTask?.cancel()
@@ -2785,6 +2811,8 @@ public final class AppStore {
         isRenderingDocument = false
 
         currentDocumentID = docID
+        pendingEditorSaveRevision = nil
+        dismissedChangeRevision = nil
         if keepMiddlePane, middlePane == .reviewInbox, userInitiated, reviewInboxEntries.contains(where: { $0.documentID == docID }) {
             selectInspector(.review)
         } else if isSwitchingDocument, !isDistractionFree, let pinnedInspector {
@@ -3096,17 +3124,23 @@ public final class AppStore {
                     return
                 }
 
+                let isEditorSave = self.pendingEditorSaveRevision == loadedRevision
+                self.pendingEditorSaveRevision = nil
+                if contentChangedWhileOpen { self.dismissedChangeRevision = nil }
                 self.loadedDocument = loaded
                 self.currentDocumentRevision = loadedRevision
                 self.currentDocumentReviewState = docReviewState
-                self.currentDocumentComparison = nextComparison
+                self.currentDocumentComparison = isEditorSave ? nil : nextComparison
                 if !hadLoadedDocument {
                     self.presentationState.reset()
                 }
                 self.presentationState.applyLoadedDocument(loaded)
                 self.sourceEditor.documentDidLoad()
 
-                // External reload / rename MUST NOT silently mark the revision read.
+                // The author already read the exact bytes they saved. A different edit
+                // racing the reload stays unread. The normal read path also handles
+                // a review store that has not reconciled the new revision yet.
+                if isEditorSave { self.markCurrentDocumentRead() }
                 self.pendingViewReceipt = PendingViewReceipt(
                     token: loadToken,
                     documentID: docID,
