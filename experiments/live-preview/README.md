@@ -17,7 +17,7 @@ experiments/live-preview/run --bench         # Compare plain and live on synthet
 - An image on its own line, like `![Aurora](sky.png)`, loads from the document directory or a subdirectory. Remote images and paths outside that directory stay as source.
 - A standalone Mermaid block starts with three backticks followed by `mermaid` and ends with three backticks. Source stays visible during rendering and when rendering fails. The in-memory cache limits previews to 16 items and a 64 MiB cost budget.
 
-TextKit 2 requests display paragraphs on demand. Hidden delimiters use zero-width characters in display copies so UTF-16 offsets still match the original Markdown. Live recognizes simple headings, bullets, tasks, bold, italics, strikethrough, inline code and links. Ordinary code fences stay literal. Nested or escaped inline syntax may display imperfectly. Revealing syntax can reflow a line.
+TextKit 2 requests display paragraphs on demand. Hidden delimiters use zero-width characters in display copies so UTF-16 offsets still match the original Markdown. Live recognizes simple headings, bullets, tasks, bold, italics, strikethrough, inline code and links. Live uses swift-markdown’s source ranges for inline formatting and link targets, including nested emphasis and links with titles. Indented code and fences inside lists or block quotes stay literal. Formatting that spans multiple paragraphs and reference definitions elsewhere in the note may stay visible as Markdown. Revealing syntax can reflow a line.
 
 Live previews standalone GitHub-style pipe tables with an explicit header and delimiter row. Outer pipes are optional. Escape a literal pipe as `\|`. Each row needs at least one pipe. The preview respects column alignment, wraps long values and displays link labels and image descriptions as text. Clicking those cells opens their Markdown.
 
@@ -41,7 +41,7 @@ Each operation includes layout and a bitmap redraw in a 780 × 700 point panel. 
 
 ## In the app
 
-On the test branch, open an editable Markdown note from Documents or Quick Open. **Live** is the default for a normal open. Click a task box to change its Markdown, or Command-click a link to follow it. Images can resolve elsewhere inside the same library. Use **⌥⌘U** to switch between Live and Source without losing undo history. **⌘F** searches the current text in either mode.
+Open an editable Markdown note from Documents or Quick Open. **Live** is the default for a normal open. Click a task box or press **⌥⌘Return** on its line to toggle it. Command-click a link to follow it. Images can resolve elsewhere inside the same library and refresh when a local file arrives or changes. Use **⌥⌘U** to switch between Live and Source without losing undo history. **⌘F** searches the current text in either mode.
 
 Press **⌘S** to save. Choose **Read** or press **⌘Return** for the full saved rendering, passage selection and review. Unsaved edits remain in a recovery draft. Press **⌥⌘E** in Read to edit with Live Preview. Inbox reviews, search passages, direct heading links and recovery prompts start in Read. HTML and forced source fallbacks retain their existing read-only behavior.
 

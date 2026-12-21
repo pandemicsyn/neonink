@@ -1,6 +1,6 @@
 # Keyboard navigation and accessibility
 
-These shortcuts apply to [Neon Ink 1.0 beta 2](releases.md).
+These shortcuts apply to [Neon Ink 1.0 beta 2](releases.md) unless marked for the current source build.
 
 Press **⌘K** to find a document by name or path. Use the arrow keys to select a match and Return to open it. Escape closes Quick Open without changing documents. If a search starts in your current library and has no match there, **Elsewhere** lists matching files from other libraries. Choosing a specific library keeps the results there until you expand the search. The complete path appears below the list. Press **⌘Return** to reveal that file in Finder.
 
@@ -25,6 +25,8 @@ Press **⌘K** to find a document by name or path. Use the arrow keys to select 
 | Submit the focused review draft | ⇧⌘Return |
 | Compare changes since last read, when available | ⇧⌘D |
 | Enter or exit Focus | ⇧⌘F |
+
+In the current source build, editable Markdown normally opens in **Live**. Press **⌥⌘U** to switch between Live and Source, or **⌘Return** to return to the saved document. On a task line in Live, press **⌥⌘Return** or use the **Toggle Task** accessibility action. Undo with **⌘Z**.
 
 In Documents, type part of a name or path. Use **↑** and **↓** to move the highlight and **Return** to open that row. VoiceOver announces the highlighted document and its position in the results. “Currently open” identifies the document in the reader until you press Return. Escape clears the filter. The pane shortcuts bring the lists back when you’re reading in distraction-free mode.
 
