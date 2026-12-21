@@ -2,7 +2,7 @@
 
 Read the [product vision](PRODUCT.md) for the review workflow and the [feature catalog](docs/features.md) for the broader backlog and ideas still awaiting a milestone.
 
-**Proposed sequence for v1.** The first milestone should be useful on its own. The next three complete the everyday workflow of reading a document, sharing feedback with an agent and approving a revised version. The final two expand the formats we can read and prepare the app for release.
+**Six milestones for the 1.0 beta.** The first delivers a standalone reader. The next three cover finding changes, sharing feedback with an agent and approving a revised document. The final two add rich formats and prepare the app for release.
 
 ## 1. Read across existing libraries
 
@@ -68,11 +68,13 @@ An agent edit during an unsaved human edit leaves both versions recoverable. Ope
 ## 6. Prepare the first release
 
 - [x] Create a [redistributable benchmark corpus](script/README.md#reader-corpus) with prose, tables, code, diagrams and large files. Track first readable frame, scroll hitches, memory and cache behavior across releases.
-- [ ] Test VoiceOver, keyboard-only use, light and dark appearance, window resizing and high refresh rate displays.
+- [x] Test [VoiceOver and keyboard navigation](docs/accessibility.md), light and dark appearance, window resizing and high refresh rate displays.
 - [x] [Verify recovery](Tests/NeonInkTests/Recovery/M6RecoveryRegressionTests.swift) from cache corruption, permission changes and [interrupted saves](Tests/NeonInkAppTests/MarkdownEditorSessionTests.swift). Document [what agents can access](docs/mcp.md#what-agents-can-access).
 - [ ] Package, sign and notarize the app with its embedded server. Publish installation, MCP setup and removal instructions.
 
 **Ready when** a fresh Mac can complete the read, comment, agent revision and approval workflow from the published instructions, then uninstall with the library intact.
+
+**Reader checks** on an M4 Pro Mac mini covered VoiceOver announcements for filtered results, keyboard focus in notes and replies, diagram controls and resizing in light and dark appearances. We measured scrolling on a 144 Hz display. In five offscreen benchmark runs using the source for build 289, the median time to first readable text was 105 ms for a 2 MiB note and 500 ms for a 2 MiB survey with 9,344 headings.
 
 ## Decisions to revisit
 

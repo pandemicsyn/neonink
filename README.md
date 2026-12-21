@@ -63,7 +63,7 @@ Follow the [removal guide](docs/install.md#remove-neon-ink) to revoke agent acce
 ## Explore the project
 
 - [Feature catalog](docs/features.md) — the full set of ideas for reading, writing, libraries and agent workflows
-- [Roadmap](ROADMAP.md) — the proposed path to a usable first release
+- [Roadmap](ROADMAP.md) — six milestones for the 1.0 beta and the checks behind them
 - [Themes](docs/themes.md) — appearance settings and custom themes for the first reader build
 - [Keyboard navigation and accessibility](docs/accessibility.md) — reader shortcuts, Review controls and release checks
 - [Research notes](docs/research.md) — Swift renderer comparisons, prototypes and large-file tests
