@@ -17,7 +17,10 @@ from appcast import BUNDLE_ID, REPO
 
 ROOT = Path(__file__).resolve().parents[1]
 ICONS_DIR = Path("Sources/NeonInk/AppIcons")
-APP_ICONS = ("Neon.icns", "Aurora.icns", "Ember.icns", "Porcelain.icns", "Silver.icns")
+APP_ICONS = (
+    "Paper.icns", "Parchment.icns", "SeaGlass.icns", "Daybreak.icns", "Porcelain.icns",
+    "Midnight.icns", "Ember.icns", "DeepWater.icns", "Neon.icns", "Aurora.icns", "Silver.icns",
+)
 SENTRY_KEYS = ("NeonInkSentryDSN", "NeonInkSentryEnvironment")
 SPARKLE_TOOLS = ("generate_keys", "sign_update")
 
