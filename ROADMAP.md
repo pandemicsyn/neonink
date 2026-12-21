@@ -93,6 +93,15 @@ Open a document wherever you found it, keep related work together and pick up wh
 
 **Ready when** someone can open a loose Markdown file from Finder, follow a deep link to a heading in a second tab, relaunch and resume both documents. They can find a pinned note through a tag collection, rename it with a preview and follow its updated links. They can compare two rendered reports and check their source without changing approval. Opening a file or following a link never expands agent access.
 
+## Updates and What’s New in the source build
+
+- [x] Randomize automatic checks between 60 and 90 minutes in signed betas.
+- [x] Show version-specific highlights in Sparkle before installation. Use the same [release notes](docs/releases.md) for GitHub, the website and the app.
+- [x] Show a quiet **Update available** reminder in the sidebar and menu bar. Open Sparkle on click and let it present critical updates immediately.
+- [x] Open **Help → What’s New** in the Markdown reader. After an upgrade, offer a dismissible sidebar entry until the reader opens or dismisses it for that version.
+
+**Verified locally** with `script/verify`, including signed feed tests and [update and reader tests](Tests/NeonInkAppTests/AppUpdaterTests.swift). A live upgrade between signed betas still needs the [release checklist](RELEASING.md#sparkle-updates).
+
 ## Decisions to revisit
 
 Keep one reader until [measurements](docs/research.md) justify another. Prototype progressive layout if opening large documents interrupts reading. Consider moving documents between folders once link-aware renames are dependable. Hosted sync, collaborative editing and mobile clients remain separate proposals.

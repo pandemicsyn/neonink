@@ -3,28 +3,116 @@ from email.utils import formatdate
 import hashlib
 import json
 from pathlib import Path
+import posixpath
+import re
 import subprocess
 import xml.etree.ElementTree as ET
 
 REPO = "pandemicsyn/neonink"
+SITE_URL = "https://neonink.app"
 BUNDLE_ID = "app.neonink.NeonInk"
 MINIMUM_MACOS = "27.0"
 PUBLIC_KEY = "pco/mnZxkySu14PdSCnXMXCUnRIsZojG+vF8R4cBl9U="
 TOOLS = Path(".build/artifacts/sparkle/Sparkle/bin")
+RELEASE_NOTES = Path("docs/releases.md")
 NS = "http://www.andymatuschak.org/xml-namespaces/sparkle"
 ET.register_namespace("sparkle", NS)
 SU = "{" + NS + "}"
+
+# Keep in sync with site/integrations/repo-docs.mjs.
+DOC_ROUTES = {
+    "README.md": "/overview/",
+    "docs/install.md": "/install/",
+    "docs/accessibility.md": "/accessibility/",
+    "docs/releases.md": "/releases/",
+    "ROADMAP.md": "/roadmap/",
+    "docs/features.md": "/features/",
+    "docs/themes.md": "/themes/",
+    "docs/mcp.md": "/mcp/",
+    "docs/architecture.md": "/architecture/",
+    "docs/research.md": "/research/",
+    "docs/reader-study.html": "/research/reader-study",
+}
+
+_VERSION_RE = re.compile(
+    r"^v?(\d+)\.(\d+)(?:\.(\d+))?(?:(?:[-\s]+)(alpha|beta|rc)[\s.-]*(\d+))?(?:\b|$)",
+    re.IGNORECASE,
+)
+_HEADING_RE = re.compile(r"^##\s+(.+?)\s*$")
 
 
 def filename(arch):
     return f"appcast-{arch}.xml"
 
 
+def parse_version_key(text):
+    """Normalize semver and prose headings (e.g. '1.0.0-beta.1' and '1.0 beta 1')."""
+    match = _VERSION_RE.match(text.strip())
+    if not match:
+        return None
+    major, minor, patch, stage, number = match.groups()
+    return (
+        int(major),
+        int(minor),
+        int(patch or 0),
+        stage.lower() if stage else None,
+        int(number) if number else None,
+    )
+
+
+def rewrite_doc_links(markdown, source_path="docs/releases.md"):
+    """Turn repo-relative Markdown links into live neonink.app or GitHub URLs."""
+    source_dir = posixpath.dirname(source_path)
+
+    def replace(match):
+        label, target = match.group(1), match.group(2)
+        if re.match(r"^(?:[a-z][a-z0-9+.-]*:|#|/)", target, re.IGNORECASE):
+            return match.group(0)
+        path, _, fragment = target.partition("#")
+        repo_path = posixpath.normpath(posixpath.join(source_dir, path))
+        suffix = f"#{fragment}" if fragment else ""
+        if repo_path in DOC_ROUTES:
+            return f"[{label}]({SITE_URL}{DOC_ROUTES[repo_path]}{suffix})"
+        return f"[{label}](https://github.com/{REPO}/blob/main/{repo_path}{suffix})"
+
+    return re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)", replace, markdown)
+
+
+def extract_release_notes(version, notes_path=RELEASE_NOTES):
+    """Extract the matching version's Markdown section from docs/releases.md."""
+    target_key = parse_version_key(version)
+    if target_key is None:
+        raise SystemExit(f"Unsupported release version format: {version}")
+    path = Path(notes_path)
+    if not path.is_file():
+        raise SystemExit(f"Missing release notes file: {path}")
+    lines = path.read_text(encoding="utf-8").splitlines()
+    matched_body = None
+    collecting = False
+    for line in lines:
+        heading = _HEADING_RE.match(line)
+        if heading:
+            if collecting:
+                break
+            if parse_version_key(heading.group(1)) == target_key:
+                collecting = True
+                matched_body = []
+            continue
+        if collecting:
+            matched_body.append(line)
+    if matched_body is None:
+        raise SystemExit(f"Missing release notes section for {version} in {path}.")
+    body = "\n".join(matched_body).strip()
+    if not body:
+        raise SystemExit(f"Release notes section for {version} in {path} is empty.")
+    return rewrite_doc_links(body)
+
+
 def settings(arch):
     return dict(SUFeedURL=f"https://neonink.app/updates/{filename(arch)}",
                 SUPublicEDKey=PUBLIC_KEY, SURequireSignedFeed=True,
                 SURequireFeedBundleIdentifier=True, SUVerifyUpdateBeforeExtraction=True,
-                SUEnableAutomaticChecks=True, SUScheduledCheckInterval=21600,
+                SUEnableAutomaticChecks=True, SUScheduledCheckInterval=3600,
                 SUAllowsAutomaticUpdates=False, SUEnableSystemProfiling=False,
                 SUAllowsPackageUpdates=False)
 
@@ -39,7 +127,8 @@ def sign(*args):
     return subprocess.check_output([TOOLS / "sign_update", "--account", BUNDLE_ID, *args], text=True).strip()
 
 
-def create(dmg, version, build, arch):
+def create(dmg, version, build, arch, notes_path=RELEASE_NOTES):
+    highlights = extract_release_notes(version, notes_path=notes_path)
     feed = dmg.parent / filename(arch)
     rss = ET.Element("rss", version="2.0")
     channel = ET.SubElement(rss, "channel")
@@ -48,6 +137,7 @@ def create(dmg, version, build, arch):
     item = ET.SubElement(channel, "item")
     ET.SubElement(item, "title").text = f"Neon Ink {version}"
     ET.SubElement(item, "pubDate").text = formatdate(usegmt=True)
+    ET.SubElement(item, "description", {SU + "format": "markdown"}).text = highlights
     ET.SubElement(item, SU + "version").text = str(build)
     ET.SubElement(item, SU + "shortVersionString").text = version
     ET.SubElement(item, SU + "channel").text = "beta"
@@ -75,6 +165,8 @@ def verify_release(output, version, arch):
     item = channel.find("item")
     if item.findtext(SU + "minimumSystemVersion") != MINIMUM_MACOS:
         raise SystemExit("The feed minimum macOS version does not match this release.")
+    if not (item.findtext("description") or "").strip():
+        raise SystemExit("The feed must include embedded release notes highlights.")
     enclosure = item.find("enclosure")
     name = f"NeonInk-{version}-{arch}.dmg"
     base = f"https://github.com/{REPO}/releases/download/v{version}/"

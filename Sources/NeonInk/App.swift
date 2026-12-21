@@ -4,12 +4,110 @@ import Sparkle
 import SwiftUI
 
 @MainActor
-final class NeonInkAppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
+final class NeonInkAppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate, SPUStandardUserDriverDelegate {
     static var pendingBootstrap: ((NeonInkAppDelegate) -> Void)?
 
     private var updates: SPUStandardUpdaterController?
+    private var cachedAvailableUpdate: AvailableUpdateReminder?
+
+    var onAvailableUpdateChange: ((AvailableUpdateReminder?) -> Void)? {
+        didSet {
+            onAvailableUpdateChange?(cachedAvailableUpdate)
+        }
+    }
+
+    var onShowVersionHistory: (() -> Void)?
+
+    private func setAvailableUpdate(_ reminder: AvailableUpdateReminder?) {
+        cachedAvailableUpdate = reminder
+        onAvailableUpdateChange?(reminder)
+    }
 
     func allowedChannels(for updater: SPUUpdater) -> Set<String> { ["beta"] }
+
+    func updaterDidNotFindUpdate(_ updater: SPUUpdater, error: any Error) {
+        setAvailableUpdate(nil)
+    }
+
+    func updater(_ updater: SPUUpdater, didAbortWithError error: any Error) {
+        setAvailableUpdate(nil)
+    }
+
+    func updaterWillRelaunchApplication(_ updater: SPUUpdater) {
+        setAvailableUpdate(nil)
+    }
+
+    func updater(
+        _ updater: SPUUpdater,
+        didFinishUpdateCycleFor updateCheck: SPUUpdateCheck,
+        error: (any Error)?
+    ) {
+        guard BetaUpdateSchedulePolicy.shouldRandomizeAfterCycle(
+            updateCheck: updateCheck,
+            error: error
+        ) else {
+            return
+        }
+        let info = Bundle.main.infoDictionary ?? [:]
+        BetaUpdateSchedulePolicy.applyRandomizedIntervalIfEligible(
+            isSignedBeta: BetaUpdateSchedulePolicy.isSignedBetaBuild(infoDictionary: info),
+            automaticChecksEnabled: updater.automaticallyChecksForUpdates,
+            defaults: .standard,
+            applyInterval: { interval in
+                updater.updateCheckInterval = interval
+            }
+        )
+    }
+
+    // MARK: - SPUStandardUserDriverDelegate
+
+    nonisolated var supportsGentleScheduledUpdateReminders: Bool { true }
+
+    nonisolated func standardUserDriverShouldHandleShowingScheduledUpdate(
+        _ update: SUAppcastItem,
+        andInImmediateFocus immediateFocus: Bool
+    ) -> Bool {
+        GentleUpdateReminderPolicy.shouldSparkleHandleScheduledUpdate(
+            isCriticalUpdate: update.isCriticalUpdate
+        )
+    }
+
+    nonisolated func standardUserDriverWillHandleShowingUpdate(
+        _ handleShowingUpdate: Bool,
+        forUpdate update: SUAppcastItem,
+        state: SPUUserUpdateState
+    ) {
+        let reminder = GentleUpdateReminderPolicy.nextReminder(
+            handleShowingUpdate: handleShowingUpdate,
+            version: update.displayVersionString,
+            build: update.versionString
+        )
+        MainActor.assumeIsolated {
+            self.setAvailableUpdate(reminder)
+        }
+    }
+
+    nonisolated func standardUserDriverDidReceiveUserAttention(forUpdate update: SUAppcastItem) {
+        MainActor.assumeIsolated {
+            self.setAvailableUpdate(nil)
+        }
+    }
+
+    nonisolated func standardUserDriverWillFinishUpdateSession() {
+        MainActor.assumeIsolated {
+            self.setAvailableUpdate(nil)
+        }
+    }
+
+    nonisolated func standardUserDriverShouldShowVersionHistory(for item: SUAppcastItem) -> Bool {
+        true
+    }
+
+    nonisolated func standardUserDriverShowVersionHistory(for item: SUAppcastItem) {
+        MainActor.assumeIsolated {
+            self.onShowVersionHistory?()
+        }
+    }
 
     func checkForUpdates() {
         updates?.checkForUpdates(nil)
@@ -25,7 +123,25 @@ final class NeonInkAppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDeleg
     func applicationDidFinishLaunching(_ notification: Notification) {
         CrashReporting.startIfEnabled()
         if Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") != nil {
-            updates = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: self, userDriverDelegate: nil)
+            let controller = SPUStandardUpdaterController(
+                startingUpdater: false,
+                updaterDelegate: self,
+                userDriverDelegate: self
+            )
+            let info = Bundle.main.infoDictionary ?? [:]
+            BetaUpdateSchedulePolicy.applyRandomizedIntervalIfEligible(
+                isSignedBeta: BetaUpdateSchedulePolicy.isSignedBetaBuild(infoDictionary: info),
+                automaticChecksEnabled: controller.updater.automaticallyChecksForUpdates,
+                defaults: .standard,
+                applyInterval: { interval in
+                    UserDefaults.standard.set(
+                        interval,
+                        forKey: BetaUpdateSchedulePolicy.scheduledCheckIntervalKey
+                    )
+                }
+            )
+            controller.startUpdater()
+            updates = controller
         }
         NSApp.setActivationPolicy(.regular)
         AppIcon.current.apply()
@@ -186,6 +302,17 @@ struct NeonInkApp: App {
         delegate.onSystemAppearanceChange = { detected in
             store.updateSystemColorScheme(detected)
         }
+        delegate.onAvailableUpdateChange = { reminder in
+            store.availableUpdate = reminder
+        }
+        delegate.onShowVersionHistory = {
+            NSApp.activate(ignoringOtherApps: true)
+            _ = coordinator.openMainWindow()
+            store.openWhatsNew()
+        }
+        store.onOpenAvailableUpdate = { [weak delegate] in
+            delegate?.checkForUpdates()
+        }
         delegate.shouldTerminateAfterLastWindowClosed = {
             let willTerminate = AppLifecyclePolicy.shouldTerminateAfterLastWindowClosed(
                 agentServerEnabled: store.agentServer.enabled
@@ -279,8 +406,17 @@ struct NeonInkCommands: Commands {
 
     var body: some Commands {
         CommandGroup(after: .appInfo) {
-            if Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") != nil {
+            if let availableUpdate = store.availableUpdate {
+                Button(availableUpdate.menuBarTitle) { checkForUpdates() }
+            } else if Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") != nil {
                 Button("Check for Updates…") { checkForUpdates() }
+            }
+        }
+
+        CommandGroup(replacing: .help) {
+            Button("What’s New") {
+                openMainReaderWindow()
+                store.openWhatsNew()
             }
         }
 

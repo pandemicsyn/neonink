@@ -24,6 +24,14 @@ class ReleaseTests(unittest.TestCase):
             path = self.sparkle_tools / tool
             path.write_text("#!/bin/sh\n")
             path.chmod(0o755)
+        docs = root / "docs"
+        docs.mkdir(parents=True)
+        (docs / "releases.md").write_text(
+            "# Release notes\n\n"
+            "## 1.0 beta 1\n\n"
+            "First beta release. See [install guide](install.md#updates).\n",
+            encoding="utf-8",
+        )
         stack.enter_context(patch.dict(os.environ, {
             "NEONINK_SIGN_IDENTITY": "Developer ID Application: Test",
             "NEONINK_NOTARY_PROFILE": "test",
@@ -127,7 +135,10 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn(samples, upload)
         self.assertEqual(samples.read_bytes(), b"review libraries")
         self.assertFalse(any(str(arg).endswith("NeonInk.zip") for arg in upload))
-        self.assertIn(f"macOS {release.appcast.MINIMUM_MACOS} or later", upload[upload.index("--notes") + 1])
+        notes = upload[upload.index("--notes") + 1]
+        self.assertIn("First beta release.", notes)
+        self.assertIn("https://neonink.app/install/#updates", notes)
+        self.assertIn(f"macOS {release.appcast.MINIMUM_MACOS} or later", notes)
         self.assertEqual(upload[upload.index("--target") + 1], "a" * 40)
         self.assertIn(("xcrun", "stapler", "validate"), [cmd[:3] for cmd in self.commands[:-1]])
         upload_dsym = ("sentry", "debug-files", "upload")
@@ -295,6 +306,9 @@ class BuildAppPackagingTests(unittest.TestCase):
 
         # Synthetic source tree files expected by build_app
         (self.root / "LICENSE").write_text("MIT")
+        docs = self.root / "docs"
+        docs.mkdir(parents=True)
+        (docs / "releases.md").write_text("# Release notes\n\n## 1.0 beta 1\n\nFirst beta.\n")
         icons = self.root / "Sources/NeonInk/AppIcons"
         icons.mkdir(parents=True)
         for name in ("Neon", "Aurora", "Ember", "Porcelain", "Silver"):
@@ -457,6 +471,7 @@ class BuildAppPackagingTests(unittest.TestCase):
 
         cases = (
             ("Sentry_SentryObjCInternal.bundle", resources / "Sentry_SentryObjCInternal.bundle", True),
+            ("releases.md", resources / "releases.md", False),
             ("Aurora.icns", resources / "Aurora.icns", False),
             ("Sparkle-LICENSE", resources / "Licenses/Sparkle-LICENSE", False),
             ("swift-nio-LICENSE", resources / "Licenses/swift-nio-LICENSE", False),

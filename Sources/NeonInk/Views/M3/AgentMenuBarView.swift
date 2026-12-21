@@ -10,6 +10,10 @@ struct AgentMenuBarLabel: View {
 
     private var symbolName: String {
         let server = store.agentServer
+        if store.availableUpdate != nil, server.isRunning, !server.isPaused,
+           !server.isBusy, server.errorMessage == nil {
+            return "arrow.down.circle.fill"
+        }
         return AgentServicePresentation.menuBarSymbolName(
             enabled: server.enabled,
             isRunning: server.isRunning,
@@ -19,8 +23,18 @@ struct AgentMenuBarLabel: View {
         )
     }
 
+    private var accessibilityTitle: String {
+        if let update = store.availableUpdate {
+            let version = update.displayVersionLabel
+            return version.isEmpty
+                ? "Neon Ink Agents, Update available"
+                : "Neon Ink Agents, Update available (\(version))"
+        }
+        return "Neon Ink Agents"
+    }
+
     var body: some View {
-        Label("Neon Ink Agents", systemImage: symbolName)
+        Label(accessibilityTitle, systemImage: symbolName)
             .onAppear {
                 coordinator.registerMainWindow { [openWindow] in
                     openWindow(id: NeonInkSceneID.mainWindow)
@@ -63,6 +77,14 @@ struct AgentMenuBarContent: View {
         }
 
         Divider()
+
+        if let availableUpdate = store.availableUpdate {
+            Button(availableUpdate.menuBarTitle) {
+                store.openAvailableUpdate()
+            }
+
+            Divider()
+        }
 
         Button("Open Reader") {
             openReaderWindow()

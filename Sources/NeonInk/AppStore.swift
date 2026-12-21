@@ -340,6 +340,45 @@ public final class AppStore {
 
     var isAppearanceSettingsVisible = false
     var requestsAppearanceSettings = false
+    public var availableUpdate: AvailableUpdateReminder?
+    @ObservationIgnored public var onOpenAvailableUpdate: (@MainActor () -> Void)?
+
+    public func openAvailableUpdate() {
+        onOpenAvailableUpdate?()
+    }
+
+    // MARK: - What's New State
+
+    public internal(set) var currentAppVersion: String?
+    public internal(set) var whatsNewUpgradeState: WhatsNewUpgradePromptState = WhatsNewUpgradePromptState()
+    public var isPresentingWhatsNew: Bool = false
+    public internal(set) var whatsNewDocument: LoadedDocument?
+    public internal(set) var whatsNewRenderedDocument: RenderedMarkdownDocument?
+    public internal(set) var whatsNewRenderedDocumentBinding: RenderedDocumentBinding?
+    public internal(set) var whatsNewErrorMessage: String?
+    @ObservationIgnored var whatsNewSourceURLProvider: () -> URL? = {
+        WhatsNewReleaseNotes.resolveSourceURL()
+    }
+
+    @ObservationIgnored var whatsNewRenderTask: Task<Void, Never>?
+    @ObservationIgnored var activeWhatsNewRenderToken: UInt64 = 0
+
+    public var shouldShowWhatsNewSidebarEntry: Bool {
+        guard let pending = whatsNewUpgradeState.pendingWhatsNewVersion,
+              !pending.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return false
+        }
+        if let current = currentAppVersion {
+            return pending == current
+        }
+        return true
+    }
+
+    public var whatsNewVersionDisplayLabel: String? {
+        WhatsNewReleaseNotes.displayVersionLabel(
+            for: whatsNewUpgradeState.pendingWhatsNewVersion ?? currentAppVersion
+        )
+    }
 
     public var isFindPresented: Bool = false
     public var findQuery: String = ""
@@ -480,7 +519,10 @@ public final class AppStore {
         reviewInboxStore: ReviewInboxStore? = nil,
         searchIndex: SearchIndex? = nil,
         mcpAccessStore: MCPAccessStore? = nil,
-        autoLaunchRestore: Bool = true
+        autoLaunchRestore: Bool = true,
+        currentAppVersion: String? = WhatsNewReleaseNotes.currentAppVersion(
+            infoDictionary: Bundle.main.infoDictionary ?? [:]
+        )
     ) {
         self.persistence = persistence
         self.changeMonitor = changeMonitor
@@ -532,9 +574,22 @@ public final class AppStore {
             self.showOutline = true
         }
         self.libraryBaselines = snapshot.libraryBaselines
+        self.currentAppVersion = currentAppVersion
+        var upgradeState = WhatsNewUpgradePromptState(
+            lastSeenAppVersion: snapshot.lastSeenAppVersion,
+            pendingWhatsNewVersion: snapshot.pendingWhatsNewVersion
+        )
+        let upgradeStateChanged = upgradeState.reconcileOnLaunch(
+            currentVersion: currentAppVersion,
+            hadExistingState: self.didLoadAuthoritativeStateOnLaunch
+        )
+        self.whatsNewUpgradeState = upgradeState
         self.systemColorScheme = Self.detectSystemAppearance()
         configureSearchSessionCallbacks()
         refreshMCPAccessState()
+        if upgradeStateChanged, loadResult != .invalid, self.didLoadAuthoritativeStateOnLaunch || autoLaunchRestore {
+            scheduleSave()
+        }
 
         // Quarantine interrupted replacements before any launch drain or Inbox refresh.
         for library in snapshot.libraries {
@@ -1256,7 +1311,9 @@ public final class AppStore {
             currentDocument: currentDocument,
             pinnedInspector: pinnedInspector?.rawValue,
             appearance: appearance,
-            libraryBaselines: libraryBaselines
+            libraryBaselines: libraryBaselines,
+            lastSeenAppVersion: whatsNewUpgradeState.lastSeenAppVersion,
+            pendingWhatsNewVersion: whatsNewUpgradeState.pendingWhatsNewVersion
         )
         try persistence.save(snapshot)
         publishSharedCatalogIfChanged(libraries)
@@ -2645,6 +2702,9 @@ public final class AppStore {
         userInitiated: Bool = true,
         passage: SearchResultRowItem? = nil
     ) {
+        if userInitiated, isPresentingWhatsNew {
+            isPresentingWhatsNew = false
+        }
         guard let target = library(for: docID.libraryID) else { return }
         cancelPendingOpen()
         pendingOpenID = docID
@@ -3247,6 +3307,9 @@ public final class AppStore {
     public func reRenderPreservingAnchor(contentWidth: CGFloat? = nil) {
         if let contentWidth, contentWidth > 100 {
             lastReaderContentWidth = contentWidth
+        }
+        if isPresentingWhatsNew, let whatsNewDoc = whatsNewDocument {
+            startWhatsNewRender(for: whatsNewDoc)
         }
         guard let loaded = loadedDocument, loaded.canRenderRichMarkdown, let ast = loaded.parsedDocument else {
             return
