@@ -1,6 +1,6 @@
 # Keyboard navigation and accessibility
 
-These shortcuts describe the current source build. [Beta 1](releases.md) has a smaller set of commands.
+These shortcuts apply to [Neon Ink 1.0 beta 2](releases.md).
 
 Press **⌘K** to find a document by name or path. Use the arrow keys to select a match and Return to open it. Escape closes Quick Open without changing documents. If a search starts in your current library and has no match there, **Elsewhere** lists matching files from other libraries. Choosing a specific library keeps the results there until you expand the search. The complete path appears below the list. Press **⌘Return** to reveal that file in Finder.
 
