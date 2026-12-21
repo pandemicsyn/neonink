@@ -11,6 +11,11 @@ struct QuickOpenMatches {
     let isElsewhere: Bool
     let canExpand: Bool
 
+    var sharedLibraryID: UUID? {
+        guard let first = rows.first?.id.libraryID, rows.allSatisfy({ $0.id.libraryID == first }) else { return nil }
+        return first
+    }
+
     func selectedRow(preferred: DocumentID?) -> QuickOpenResult? {
         preferred.flatMap { id in rows.first { $0.id == id } } ?? rows.first
     }
@@ -53,6 +58,8 @@ struct QuickOpenSheet: View {
         let results = matches
         let rows = results.rows
         let selected = results.selectedRow(preferred: selection)
+        let crossLibrary = results.isElsewhere || library == nil || scope == .all
+        let sharedLibrary = crossLibrary ? results.sharedLibraryID.map { store.libraryLabel(for: $0) } : nil
         let colors = store.activeColors
         VStack(spacing: 0) {
             HStack(spacing: 10) {
@@ -124,11 +131,12 @@ struct QuickOpenSheet: View {
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 3) {
-                            if results.isElsewhere {
-                                Text("Elsewhere").font(.headline).padding(.leading, 10).accessibilityAddTraits(.isHeader)
+                            if results.isElsewhere || sharedLibrary != nil {
+                                Text([results.isElsewhere ? "Elsewhere" : nil, sharedLibrary].compactMap { $0 }.joined(separator: " · "))
+                                    .font(.headline).padding(.leading, 10).accessibilityAddTraits(.isHeader)
                             }
                             ForEach(rows) { row in
-                                resultRow(row, selected: row.id == selected?.id, showLibrary: results.isElsewhere || library == nil || scope == .all)
+                                resultRow(row, selected: row.id == selected?.id, showLibrary: crossLibrary && sharedLibrary == nil)
                                     .id(row.id)
                             }
                         }

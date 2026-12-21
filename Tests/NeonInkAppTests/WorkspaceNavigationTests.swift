@@ -54,6 +54,11 @@ final class WorkspaceNavigationTests: XCTestCase {
                              catalog: [field.id: [file("Aurora.md")], studio.id: [other]])
         }
         XCTAssertTrue(results(.automatic).isElsewhere)
+        XCTAssertEqual(results(.automatic).sharedLibraryID, studio.id)
+        XCTAssertNil(results(.local).sharedLibraryID)
+        let mixed = QuickOpenMatches(query: "Prints", scope: .all, library: field.id, libraries: [field, studio],
+                                     catalog: [field.id: [file("Prints.md")], studio.id: [other]])
+        XCTAssertNil(mixed.sharedLibraryID)
         XCTAssertEqual(results(.automatic).rows.map(\.id), [other.id])
         XCTAssertTrue(results(.local).rows.isEmpty)
         XCTAssertTrue(results(.local).canExpand)
