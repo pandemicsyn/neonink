@@ -20,7 +20,7 @@ Two workflows should feel equally natural. Open years of existing notes and find
 - Open **Exclusions…** to preview which documents a folder name or pattern would hide from scanning, search, Inbox checks and agents. Paths start at the library folder. Use **Add Rule** or **Update Rule** before saving. Custom rules appear first. Expand **Default rules** to inspect the built-in exclusions. Removing rules can make current and future files visible. Cancel leaves your settings unchanged, and saving never edits source files.
 - Watch for external changes and remember each library’s last open document and reading position.
 - Search one library or all libraries with full-text search (`⌥⌘F`) and Quick Open (`⌘K`), showing the library and relative path to distinguish identically named notes.
-- Follow relative Markdown links and inspect backlinks (`⌥⌘B`) in the local index.
+- Follow relative Markdown links and inspect references in **Backlinks** (`⌥⌘B`) in the local index. Each reference shows the surrounding passage or its heading. Select a reference to open it, then use Back to return to your paragraph.
 - **Future ideas.** Favorites, recents, pins, nested tags such as `#projects/neonink`, YAML frontmatter filters, smart collections, wiki links, broken-link and unlinked-mention discovery, drag-to-move with link-update previews, templates, daily notes and global quick capture.
 
 ## Inbox and review

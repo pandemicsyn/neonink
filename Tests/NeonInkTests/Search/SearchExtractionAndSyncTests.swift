@@ -5,6 +5,83 @@ import SQLite3
 import Testing
 
 struct SearchExtractionAndSyncTests {
+    @Test func `only resolved references follow A changing implicit link`() async throws {
+        try await withTempWorkspace { workspace in
+            let root = workspace.appendingPathComponent("Notes")
+            let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+            let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+            try writeUTF8("# First", to: "Plan.md", in: root)
+            try writeUTF8("# Second", to: "Plan.markdown", in: root)
+            try writeUTF8("[Implicit](Plan)\n\n[Explicit](Plan.markdown)", to: "Notes.md", in: root)
+            _ = try await index.syncLibrary(library)
+            func excerpts(_ path: String) async throws -> [String] {
+                let sources = try await index.backlinks(libraryID: library.id, relativePath: path, in: [library])
+                return SearchPresentationAdapter.makeBacklinkRowItems(
+                    from: sources, libraryNamesByID: [:], targetLibraryID: library.id
+                ).compactMap(\.contextSnippet)
+            }
+            #expect(try await excerpts("Plan.md") == ["Implicit"])
+            #expect(try await excerpts("Plan.markdown") == ["Explicit"])
+            try FileManager.default.removeItem(at: root.appendingPathComponent("Plan.md"))
+            _ = try await index.syncDocument(relativePath: "Plan.md", in: library)
+            #expect(try await excerpts("Plan.markdown") == ["Implicit", "Explicit"])
+        }
+    }
+
+    @Test func `backlink excerpts follow real links and upgrade old rows`() async throws {
+        try await withTempWorkspace { workspace in
+            let folder = workspace.appendingPathComponent("Field Notes")
+            let library = LibraryRecord(displayName: "Field Notes", rootPath: folder.path)
+            let database = workspace.appendingPathComponent("search.sqlite")
+            try writeUTF8("# Lagoon", to: "Lagoon.md", in: folder)
+            try writeUTF8("""
+            # Aurora
+            ## Exposure
+            🌌 Set the **exposure** near [the lagoon](Lagoon.md) after midnight.
+            ## Exposure
+            \(String(repeating: "🌲", count: 120)) Pack the [tripod](Lagoon.md) before leaving.
+            """, to: "Aurora.md", in: folder)
+            try writeUTF8("""
+            <h2>Timing</h2><script>let privateString = '<a href="Lagoon.md">hidden</a>';</script>
+            <p>Check <a href="Lagoon.md#start">blue hour</a> &amp; the tide.</p>
+            """, to: "Forecast.html", in: folder)
+            func references(_ index: SearchIndex) async throws -> [BacklinkRowItem] {
+                let sources = try await index.backlinks(libraryID: library.id, relativePath: "Lagoon.md", in: [library])
+                #expect(sources.map(\.relativePath) == ["Aurora.md", "Forecast.html"])
+                return SearchPresentationAdapter.makeBacklinkRowItems(
+                    from: sources, libraryNamesByID: [library.id: library.displayName], targetLibraryID: library.id
+                )
+            }
+            let index = try SearchIndex(databaseURL: database)
+            _ = try await index.syncLibrary(library)
+            let rows = try await references(index)
+            #expect(rows.count == 3)
+            #expect(Set(rows.map(\.id)).count == 3)
+            #expect(rows.map(\.sourceHeadingSlug) == ["exposure", "exposure-1", nil])
+            let snippets = rows.compactMap(\.contextSnippet)
+            try #require(snippets.count == 3)
+            #expect(snippets[0].contains("exposure near the lagoon after midnight"))
+            #expect(snippets[1].contains("Pack the tripod"))
+            #expect(snippets[1].unicodeScalars.count <= 86)
+            #expect(snippets[2] == "Check blue hour & the tide.")
+            #expect(BacklinksPresentation.filter(rows, query: "tripod").count == 1)
+            // Simulate a pre-excerpt schema without invalidating unrelated FTS data.
+            var connection: OpaquePointer?
+            try #require(sqlite3_open(database.path, &connection) == SQLITE_OK)
+            defer { sqlite3_close(connection) }
+            try #require(sqlite3_exec(connection, "ALTER TABLE link_candidates DROP COLUMN resolved", nil, nil, nil) == SQLITE_OK)
+            try #require(sqlite3_exec(connection, "ALTER TABLE link_candidates DROP COLUMN excerpts", nil, nil, nil) == SQLITE_OK)
+            let reopened = try SearchIndex(databaseURL: database)
+            let refreshed = try await reopened.syncLibrary(library)
+            #expect(refreshed.indexedCount == 2)
+            #expect(refreshed.unchangedCount == 1)
+            let upgraded = try await references(reopened)
+            #expect(upgraded == rows)
+            let stable = try await reopened.syncLibrary(library)
+            #expect(stable.unchangedCount == 3)
+        }
+    }
+
     // MARK: - Synthetic Fixture Helpers
 
     private struct DirectoryEntrySnapshot: Equatable {

@@ -1,6 +1,18 @@
 import NeonInkCore
 import SwiftUI
 
+/// Kept outside the transient split view so Focus and Find preserve the chosen reference.
+@MainActor @Observable
+final class BacklinkNavigation {
+    var filter = ""
+    var selectedID: String?
+
+    func reset() {
+        filter = ""
+        selectedID = nil
+    }
+}
+
 /// Themed backlinks inspector panel showing documents that link to the currently open document.
 /// Designed to match `ReaderContainerView`'s right-hand `outlinePanel` styling.
 public struct BacklinksPanelView: View {
@@ -13,8 +25,11 @@ public struct BacklinksPanelView: View {
     private let onOpenBacklink: (BacklinkRowItem) -> Void
     private let onRefresh: (() -> Void)?
 
-    @State private var filterQuery: String = ""
-    @State private var keyboardSelectedIndex: Int = 0
+    @Environment(AppStore.self) private var store: AppStore?
+    @State private var fallbackNavigation = BacklinkNavigation()
+    private var navigation: BacklinkNavigation { store?.backlinkNavigation ?? fallbackNavigation }
+
+    @FocusState private var focusedMentionID: String?
     @FocusState private var isFilterFocused: Bool
 
     public init(
@@ -42,7 +57,7 @@ public struct BacklinksPanelView: View {
     }
 
     private var filteredItems: [BacklinkRowItem] {
-        BacklinksPresentation.filter(allItems, query: filterQuery)
+        BacklinksPresentation.filter(allItems, query: navigation.filter)
     }
 
     private var sourceGroups: [BacklinkSourceGroup] {
@@ -55,7 +70,7 @@ public struct BacklinksPanelView: View {
 
     private var showFilterField: Bool {
         if case .loaded(let items) = state {
-            return items.count >= 4 || !filterQuery.isEmpty
+            return items.count >= 4 || !navigation.filter.isEmpty
         }
         return false
     }
@@ -63,6 +78,7 @@ public struct BacklinksPanelView: View {
     public var body: some View {
         let mentions = flattenedMentions
         let groups = sourceGroups
+        let selectedIndex = mentions.firstIndex { $0.id == navigation.selectedID } ?? 0
 
         VStack(alignment: .leading, spacing: 0) {
             header(sourceCount: BacklinksPresentation.groupedSources(from: allItems).count)
@@ -82,39 +98,23 @@ public struct BacklinksPanelView: View {
             contentArea(groups: groups, flattenedMentions: mentions)
         }
         .background(colors.sidebarBackground.swiftUIColor)
-        .onChange(of: targetDocumentID) { _, _ in
-            filterQuery = ""
-            keyboardSelectedIndex = 0
+        .onChange(of: targetDocumentID) { _, _ in navigation.reset() }
+        .onChange(of: navigation.filter) { _, _ in navigation.selectedID = nil }
+        .onChange(of: focusedMentionID) { _, id in
+            if let id { navigation.selectedID = id }
         }
-        .onChange(of: filterQuery) { _, _ in
-            keyboardSelectedIndex = 0
-        }
-        .onChange(of: mentions.count) { _, newCount in
-            keyboardSelectedIndex = M2KeyboardNavigation.clampedIndex(keyboardSelectedIndex, count: newCount) ?? 0
-        }
-        .onKeyPress(.upArrow) {
-            guard !mentions.isEmpty else { return .ignored }
-            keyboardSelectedIndex = M2KeyboardNavigation.movedIndex(
-                current: keyboardSelectedIndex,
-                delta: -1,
-                count: mentions.count
+        .onKeyPress(keys: [.upArrow, .downArrow]) { key in
+            guard !mentions.isEmpty, isFilterFocused || focusedMentionID != nil else { return .ignored }
+            let index = M2KeyboardNavigation.movedIndex(
+                current: selectedIndex, delta: key.key == .upArrow ? -1 : 1, count: mentions.count
             )
-            return .handled
-        }
-        .onKeyPress(.downArrow) {
-            guard !mentions.isEmpty else { return .ignored }
-            keyboardSelectedIndex = M2KeyboardNavigation.movedIndex(
-                current: keyboardSelectedIndex,
-                delta: 1,
-                count: mentions.count
-            )
+            navigation.selectedID = mentions[index].id
+            if !isFilterFocused { focusedMentionID = mentions[index].id }
             return .handled
         }
         .onKeyPress(.return) {
-            guard isFilterFocused, let idx = M2KeyboardNavigation.clampedIndex(keyboardSelectedIndex, count: mentions.count) else {
-                return .ignored
-            }
-            onOpenBacklink(mentions[idx])
+            guard isFilterFocused || focusedMentionID != nil, mentions.indices.contains(selectedIndex) else { return .ignored }
+            onOpenBacklink(mentions[selectedIndex])
             return .handled
         }
     }
@@ -162,13 +162,14 @@ public struct BacklinksPanelView: View {
     }
 
     private var filterBar: some View {
-        HStack(spacing: 6) {
+        @Bindable var navigation = navigation
+        return HStack(spacing: 6) {
             Image(systemName: "line.3.horizontal.decrease")
                 .font(.system(size: 10, weight: .medium))
                 .foregroundStyle(colors.mutedText.swiftUIColor)
                 .accessibilityHidden(true)
 
-            TextField("Filter backlinks…", text: $filterQuery)
+            TextField("Filter backlinks…", text: $navigation.filter)
                 .textFieldStyle(.plain)
                 .autocorrectionDisabled(true)
                 .font(.system(size: 11.5))
@@ -176,9 +177,9 @@ public struct BacklinksPanelView: View {
                 .focused($isFilterFocused)
                 .accessibilityLabel("Filter backlinks")
 
-            if !filterQuery.isEmpty {
+            if !navigation.filter.isEmpty {
                 Button {
-                    filterQuery = ""
+                    navigation.filter = ""
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 11))
@@ -268,37 +269,32 @@ public struct BacklinksPanelView: View {
                     maxMessageWidth: 195
                 ) {
                     Button {
-                        filterQuery = ""
+                        navigation.filter = ""
                     } label: {
                         M2SecondaryButtonLabel("Clear Filter", colors: colors)
                     }
                     .buttonStyle(.plain)
                 }
             } else {
-                let selectedMentionID: String? = M2KeyboardNavigation
-                    .clampedIndex(keyboardSelectedIndex, count: flattenedMentions.count)
-                    .map { flattenedMentions[$0].id }
-
+                let selectedMentionID = flattenedMentions.first { $0.id == navigation.selectedID }?.id
+                    ?? (isFilterFocused ? flattenedMentions.first?.id : nil)
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 8) {
                             ForEach(flattenedMentions) { mention in
                                 BacklinkMentionRow(mention: mention, location: location(mention.sourceDocumentID),
-                                                   isSelected: isFilterFocused && mention.id == selectedMentionID, colors: colors) {
-                                    if let idx = flattenedMentions.firstIndex(where: { $0.id == mention.id }) {
-                                        keyboardSelectedIndex = idx
-                                    }
+                                                   isSelected: mention.id == selectedMentionID, colors: colors) {
+                                    navigation.selectedID = mention.id
                                     onOpenBacklink(mention)
                                 }
+                                .focused($focusedMentionID, equals: mention.id)
                                 .id(mention.id)
                             }
                         }
                         .padding(8)
                     }
-                    .onChange(of: keyboardSelectedIndex) { _, newIndex in
-                        if flattenedMentions.indices.contains(newIndex) {
-                            proxy.scrollTo(flattenedMentions[newIndex].id, anchor: .center)
-                        }
+                    .onChange(of: selectedMentionID, initial: true) { _, id in
+                        if let id { proxy.scrollTo(id) }
                     }
                 }
             }
@@ -342,12 +338,12 @@ private struct BacklinkMentionRow: View {
                     Text(mention.sourceTitle).font(.headline).lineLimit(1)
                     Spacer(minLength: 0)
                 }
-                Text(location).font(.caption).foregroundStyle(colors.mutedText.swiftUIColor).lineLimit(1)
+                Text(location).font(.caption).foregroundStyle(isSelected ? colors.text.swiftUIColor : colors.mutedText.swiftUIColor).lineLimit(1)
                 if let excerpt { Text(excerpt).font(.callout).lineLimit(1) }
             }
             .foregroundStyle(colors.text.swiftUIColor)
             .padding(9).contentShape(Rectangle())
-            .background(colors.selection.swiftUIColor.opacity(isSelected ? 1 : (isHovered ? 0.35 : 0)), in: RoundedRectangle(cornerRadius: 8))
+            .background(colors.rowBackground(selected: isSelected, hovered: isHovered), in: RoundedRectangle(cornerRadius: 8))
         }
         .buttonStyle(.plain).onHover { isHovered = $0 }
         .help(mention.sourceRelativePath).accessibilityLabel(accessibilityLabelText)

@@ -100,11 +100,22 @@ final class WorkspaceNavigationTests: XCTestCase {
         store.currentDocumentID = file("Aurora.md").id
         store.currentLiveAnchor = ReadingAnchor(characterOffset: 305, scrollFraction: 0.42)
         store.selectInspector(.backlinks, pin: true)
+        store.backlinkNavigation.filter = "Exposure"
+        store.backlinkNavigation.selectedID = "reference-two"
+        store.expandedLibraryIDs = [field.id]
+        store.expandedFolderIDs = ["Iceland"]
         store.isDistractionFree = true
         store.currentLiveAnchor = ReadingAnchor(characterOffset: 72, scrollFraction: 0.1)
         store.isDistractionFree = false
         XCTAssertEqual(store.currentLiveAnchor.characterOffset, 305)
         XCTAssertEqual(store.selectedInspectorTab, .backlinks)
+        XCTAssertEqual(store.backlinkNavigation.filter, "Exposure")
+        XCTAssertEqual(store.backlinkNavigation.selectedID, "reference-two")
+        XCTAssertEqual(store.expandedLibraryIDs, [field.id])
+        XCTAssertEqual(store.expandedFolderIDs, ["Iceland"])
+        store.currentDocumentID = file("Lagoon.md").id
+        XCTAssertTrue(store.backlinkNavigation.filter.isEmpty)
+        XCTAssertNil(store.backlinkNavigation.selectedID)
         store.saveImmediately()
         let resumed = AppStore(persistence: store.persistence, autoLaunchRestore: false)
         XCTAssertTrue(resumed.showOutline)

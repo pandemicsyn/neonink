@@ -231,11 +231,12 @@ public extension SearchIndex {
             ?? SearchRecord.contentRevision(for: loaded.revisionData)
 
         let existingRevision = try indexedRevision(libraryID: library.id, relativePath: canonicalPath)
-        if !forceReindex, existingRevision == revision {
+        if !forceReindex, existingRevision == revision,
+           try needsLinkExcerpts(in: library.id, path: canonicalPath).isEmpty {
             return false
         }
 
-        let extracted = SearchRecord.makeWithLinkCandidates(
+        let extracted = SearchRecord.make(
             item: item,
             library: library,
             revision: revision,
@@ -244,7 +245,7 @@ public extension SearchIndex {
         let wasNewlyAdded = (existingRevision == nil)
 
         try performTransaction {
-            try replaceInTransaction(extracted.record, linkCandidates: extracted.linkCandidates)
+            try replaceInTransaction(extracted)
             if wasNewlyAdded || forceReindex {
                 try refreshBacklinksInTransaction(
                     in: library,
@@ -281,6 +282,7 @@ public extension SearchIndex {
 
         try performTransaction {
             let existingRevisions = try indexedRevisions(for: library.id)
+            let missingExcerpts = try needsLinkExcerpts(in: library.id)
             var changedMembershipPaths = Set<String>()
             var upsertedPaths = Set<String>()
 
@@ -317,18 +319,18 @@ public extension SearchIndex {
                         ?? SearchRecord.contentRevision(for: loaded.revisionData)
                     let existingRevision = existingRevisions[item.relativePath]
 
-                    if !forceReindex, existingRevision == revision {
+                    if !forceReindex, existingRevision == revision, !missingExcerpts.contains(item.relativePath) {
                         unchangedCount += 1
                         return
                     }
 
-                    let extracted = SearchRecord.makeWithLinkCandidates(
+                    let extracted = SearchRecord.make(
                         item: item,
                         library: library,
                         revision: revision,
                         source: loaded.source
                     )
-                    try replaceInTransaction(extracted.record, linkCandidates: extracted.linkCandidates)
+                    try replaceInTransaction(extracted)
                     upsertedPaths.insert(item.relativePath)
                     indexedCount += 1
 
@@ -419,13 +421,13 @@ public extension SearchIndex {
 
                         let revision = revisionProvider?(item, loaded.revisionData)
                             ?? SearchRecord.contentRevision(for: loaded.revisionData)
-                        let extracted = SearchRecord.makeWithLinkCandidates(
+                        let extracted = SearchRecord.make(
                             item: item,
                             library: library,
                             revision: revision,
                             source: loaded.source
                         )
-                        try replaceInTransaction(extracted.record, linkCandidates: extracted.linkCandidates)
+                        try replaceInTransaction(extracted)
                         libraryIndexed += 1
                     }
                 }

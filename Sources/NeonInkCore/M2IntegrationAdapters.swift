@@ -509,28 +509,32 @@ public enum SearchPresentationAdapter {
             fileNameCounts[fileName, default: 0] += 1
         }
 
-        return results.map { result in
+        return results.flatMap { result -> [BacklinkRowItem] in
             let docID = result.documentID
             let fileName = docID.fileName
             let isDuplicate = (fileNameCounts[fileName.lowercased()] ?? 0) > 1
             let title = result.title.trimmingCharacters(in: .whitespacesAndNewlines)
 
-            return BacklinkRowItem(
-                id: "\(docID.libraryID.uuidString)::\(docID.relativePath)",
-                sourceDocumentID: docID,
-                sourceTitle: title.isEmpty ? fileName : title,
-                sourceFileName: fileName,
-                sourceRelativePath: docID.relativePath,
-                libraryName: libraryNamesByID[docID.libraryID] ?? "Library",
-                sourceFormat: docID.format,
-                linkText: nil,
-                contextSnippet: nil,
-                sourceHeading: nil,
-                sourceHeadingSlug: nil,
-                occurrenceCount: 1,
-                isCrossLibrary: docID.libraryID != targetLibraryID,
-                isDuplicateFileName: isDuplicate
-            )
+            let references = result.references.sorted { $0.order < $1.order }
+            let baseID = "\(docID.libraryID.uuidString)::\(docID.relativePath)"
+            return (references.isEmpty ? [nil] : references.map(Optional.some)).map { reference in
+                BacklinkRowItem(
+                    id: reference.map { "\(baseID)::\($0.order)" } ?? baseID,
+                    sourceDocumentID: docID,
+                    sourceTitle: title.isEmpty ? fileName : title,
+                    sourceFileName: fileName,
+                    sourceRelativePath: docID.relativePath,
+                    libraryName: libraryNamesByID[docID.libraryID] ?? "Library",
+                    sourceFormat: docID.format,
+                    linkText: nil,
+                    contextSnippet: reference?.excerpt,
+                    sourceHeading: reference?.heading,
+                    sourceHeadingSlug: reference?.slug,
+                    occurrenceCount: 1,
+                    isCrossLibrary: docID.libraryID != targetLibraryID,
+                    isDuplicateFileName: isDuplicate
+                )
+            }
         }
     }
 }

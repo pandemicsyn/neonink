@@ -5,8 +5,6 @@ import SwiftUI
 struct SidebarView: View {
     @Bindable var store: AppStore
 
-    @State private var expandedLibraryIDs: Set<UUID> = []
-    @State private var expandedFolderIDs: Set<String> = []
     @State private var hoveredLibrary: UUID?
     @FocusState private var focusedLibrary: UUID?
 
@@ -121,9 +119,9 @@ struct SidebarView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("Open Appearance & Themes (⌘,)")
-            .accessibilityLabel("Appearance and Themes")
-            .accessibilityHint("Customize reading themes, palette, and typography")
+            .help("Choose themes in Appearance")
+            .accessibilityLabel("Appearance")
+            .accessibilityHint("Choose light and dark themes or customize the palette")
 
             Spacer(minLength: 4)
 
@@ -324,7 +322,7 @@ struct SidebarView: View {
         let isScanning = store.scanningLibraryIDs.contains(library.id)
         let folders = store.folderTreesByLibrary[library.id] ?? []
         let hasFolders = !folders.isEmpty
-        let isExpanded = expandedLibraryIDs.contains(library.id)
+        let isExpanded = store.expandedLibraryIDs.contains(library.id)
         let docCount = store.documentsByLibrary[library.id]?.count ?? 0
         let grantStatus = store.mcpGrantStatus(for: library.id)
         let sharingAccessibilitySuffix: String = {
@@ -470,7 +468,7 @@ struct SidebarView: View {
                         node: folder,
                         depth: 1,
                         store: store,
-                        expandedFolderIDs: $expandedFolderIDs,
+                        expandedFolderIDs: $store.expandedFolderIDs,
                         colors: colors
                     )
                 }
@@ -479,10 +477,10 @@ struct SidebarView: View {
     }
 
     private func toggleLibraryExpanded(_ id: UUID) {
-        if expandedLibraryIDs.contains(id) {
-            expandedLibraryIDs.remove(id)
+        if store.expandedLibraryIDs.contains(id) {
+            store.expandedLibraryIDs.remove(id)
         } else {
-            expandedLibraryIDs.insert(id)
+            store.expandedLibraryIDs.insert(id)
         }
     }
 

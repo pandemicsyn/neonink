@@ -39,20 +39,6 @@ public extension SearchRecord {
         revision: String,
         source: String
     ) -> SearchRecord {
-        makeWithLinkCandidates(
-            item: item,
-            library: library,
-            revision: revision,
-            source: source
-        ).record
-    }
-
-    internal static func makeWithLinkCandidates(
-        item: DocumentItem,
-        library: LibraryRecord,
-        revision: String,
-        source: String
-    ) -> (record: SearchRecord, linkCandidates: [SearchLinkCandidate]) {
         let documentID = DocumentID(libraryID: library.id, relativePath: item.relativePath)
         let extracted: ExtractedDocumentContent
 
@@ -73,7 +59,7 @@ public extension SearchRecord {
             )
         }
 
-        let record = SearchRecord(
+        var record = SearchRecord(
             libraryID: library.id,
             relativePath: item.relativePath,
             revision: revision,
@@ -82,7 +68,10 @@ public extension SearchRecord {
             body: extracted.body,
             outboundLinks: extracted.outboundLinks
         )
-        return (record, extracted.linkCandidates)
+        record.candidates = extracted.linkCandidates
+        record.references = extracted.references
+        record.resolvedHrefs = extracted.resolvedHrefs
+        return record
     }
 }
 
@@ -93,12 +82,36 @@ struct SearchLinkCandidate: Hashable, Sendable {
     let rawHref: String
 }
 
+/// A small sample of visible source prose. No live files need to be opened to display backlinks.
+struct IndexedLinkReference: Codable, Hashable, Sendable {
+    let order: Int
+    let excerpt: String?
+    let heading: String?
+    let slug: String?
+
+    init(order: Int, text: String, offset: Int, heading: String?, slug: String?) {
+        self.order = order
+        self.heading = heading.map { String($0.prefix(120)) }
+        self.slug = slug.flatMap { $0.utf8.count <= 512 ? $0 : nil }
+        // Offsets were recorded while appending to the same text. Bound work even for
+        // a multi-megabyte paragraph with many links. Never split UTF-8 scalars.
+        let anchor = text.utf8.index(text.startIndex, offsetBy: offset)
+        let scalars = text.unicodeScalars
+        let before = scalars[..<anchor].suffix(22).reversed().prefix { !CharacterSet.newlines.contains($0) }.reversed()
+        let after = scalars[anchor...].prefix(64).prefix { !CharacterSet.newlines.contains($0) }
+        let visible = WhitespaceNormalizer.inline(String(String.UnicodeScalarView(before)) + String(String.UnicodeScalarView(after)))
+        self.excerpt = visible.isEmpty ? nil : visible
+    }
+}
+
 private struct ExtractedDocumentContent {
     let title: String
     let headings: [String]
     let body: String
     let outboundLinks: [String]
     let linkCandidates: [SearchLinkCandidate]
+    var references: [String: [IndexedLinkReference]] = [:]
+    var resolvedHrefs: [String: String] = [:]
 }
 
 enum SearchLinkResolver {
@@ -138,7 +151,7 @@ enum SearchLinkResolver {
         }
 
         let parts = trimmed.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
-        let rawPath = String(parts[0])
+        let rawPath = String(parts[0].prefix { $0 != "?" })
         let decodedPath = rawPath.removingPercentEncoding ?? rawPath
         guard !decodedPath.isEmpty else {
             return []
@@ -273,6 +286,12 @@ private enum MarkdownRecordExtractor {
         var seenLinks = Set<String>()
         var linkCandidates: [SearchLinkCandidate] = []
         var seenCandidates = Set<SearchLinkCandidate>()
+        var resolvedHrefs: [String: String] = [:]
+
+        var references: [String: [IndexedLinkReference]] = [:]
+        var headingSlug: String?
+        var slugCounts: [String: Int] = [:]
+        var order = 0
 
         func recordLink(_ destination: String?) {
             guard let destination, !destination.isEmpty else { return }
@@ -297,6 +316,7 @@ private enum MarkdownRecordExtractor {
             ) else {
                 return
             }
+            resolvedHrefs[trimmed] = targetPath
             let resolvedCandidate = SearchLinkCandidate(candidateTarget: targetPath, rawHref: trimmed)
             if seenCandidates.insert(resolvedCandidate).inserted {
                 linkCandidates.append(resolvedCandidate)
@@ -307,28 +327,44 @@ private enum MarkdownRecordExtractor {
         }
 
         func collectInlineText(_ node: MarkdownNode) -> String {
-            if let text = node as? TextNode {
-                return text.text
+            var text = ""
+            var marks: [(href: String, offset: Int)] = []
+            func append(_ node: MarkdownNode) {
+                if let value = node as? TextNode { text += value.text }
+                else if let code = node as? InlineCodeNode { text += code.code }
+                else if let math = node as? MathNode { text += math.equation }
+                else if let image = node as? ImageNode { text += image.altText ?? "" }
+                else {
+                    if let link = node as? LinkNode,
+                       let href = link.destination?.trimmingCharacters(in: .whitespacesAndNewlines), !href.isEmpty {
+                        recordLink(href)
+                        marks.append((href, text.utf8.count))
+                    }
+                    for child in node.children { append(child) }
+                }
             }
-            if let code = node as? InlineCodeNode {
-                return code.code
+            append(node)
+            var heading = headings.last
+            if node is HeaderNode {
+                let title = WhitespaceNormalizer.inline(text)
+                let base = OutlineHeading.makeSlug(from: title.isEmpty ? "Untitled Heading" : title)
+                let count = slugCounts[base, default: 0]
+                slugCounts[base] = count + 1
+                headingSlug = count == 0 ? base : "\(base)-\(count)"
+                heading = title
             }
-            if let math = node as? MathNode {
-                return math.equation
+            for mark in marks {
+                references[mark.href, default: []].append(IndexedLinkReference(
+                    order: order, text: text, offset: mark.offset, heading: heading, slug: headingSlug
+                ))
+                order += 1
             }
-            if let image = node as? ImageNode {
-                return image.altText ?? ""
-            }
-            if let link = node as? LinkNode {
-                recordLink(link.destination)
-                return link.children.map { collectInlineText($0) }.joined()
-            }
-            return node.children.map { collectInlineText($0) }.joined()
+            return text
         }
 
         func visitBlock(_ node: MarkdownNode) {
             if let header = node as? HeaderNode {
-                let rawHeading = header.children.map { collectInlineText($0) }.joined()
+                let rawHeading = collectInlineText(header)
                 let heading = WhitespaceNormalizer.inline(rawHeading)
                 if !heading.isEmpty {
                     headings.append(heading)
@@ -340,7 +376,7 @@ private enum MarkdownRecordExtractor {
             }
 
             if let paragraph = node as? ParagraphNode {
-                let text = WhitespaceNormalizer.block(paragraph.children.map { collectInlineText($0) }.joined())
+                let text = WhitespaceNormalizer.block(collectInlineText(paragraph))
                 if !text.isEmpty {
                     bodySegments.append(text)
                 }
@@ -387,7 +423,7 @@ private enum MarkdownRecordExtractor {
 
             if let details = node as? DetailsNode {
                 if let summary = details.summary {
-                    let summaryText = WhitespaceNormalizer.inline(summary.children.map { collectInlineText($0) }.joined())
+                    let summaryText = WhitespaceNormalizer.inline(collectInlineText(summary))
                     if !summaryText.isEmpty {
                         bodySegments.append(summaryText)
                     }
@@ -399,7 +435,7 @@ private enum MarkdownRecordExtractor {
             }
 
             if let summary = node as? SummaryNode {
-                let summaryText = WhitespaceNormalizer.inline(summary.children.map { collectInlineText($0) }.joined())
+                let summaryText = WhitespaceNormalizer.inline(collectInlineText(summary))
                 if !summaryText.isEmpty {
                     bodySegments.append(summaryText)
                 }
@@ -439,7 +475,9 @@ private enum MarkdownRecordExtractor {
             headings: headings,
             body: body,
             outboundLinks: outboundLinks,
-            linkCandidates: linkCandidates
+            linkCandidates: linkCandidates,
+            references: references,
+            resolvedHrefs: resolvedHrefs
         )
     }
 
@@ -526,7 +564,9 @@ private enum HTMLRecordExtractor {
         var seenLinks = Set<String>()
         var linkCandidates: [SearchLinkCandidate] = []
         var seenCandidates = Set<SearchLinkCandidate>()
+        var resolvedHrefs: [String: String] = [:]
 
+        var linkMarks: [(href: String, offset: Int, heading: String?)] = []
         var headDepth = 0
         var templateDepth = 0
         var svgDepth = 0
@@ -572,6 +612,7 @@ private enum HTMLRecordExtractor {
             let decodedHref = HTMLEntityDecoder.decode(rawHref)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             guard !decodedHref.isEmpty else { return }
+            linkMarks.append((decodedHref, bodyBuffer.utf8.count, headings.last))
 
             for candidateTarget in SearchLinkResolver.candidateTargets(
                 forHref: decodedHref,
@@ -591,6 +632,7 @@ private enum HTMLRecordExtractor {
             ) else {
                 return
             }
+            resolvedHrefs[decodedHref] = targetPath
             let resolvedCandidate = SearchLinkCandidate(candidateTarget: targetPath, rawHref: decodedHref)
             if seenCandidates.insert(resolvedCandidate).inserted {
                 linkCandidates.append(resolvedCandidate)
@@ -758,6 +800,12 @@ private enum HTMLRecordExtractor {
 
         flushActiveHeading()
 
+        var references: [String: [IndexedLinkReference]] = [:]
+        for (order, mark) in linkMarks.enumerated() {
+            references[mark.href, default: []].append(IndexedLinkReference(
+                order: order, text: bodyBuffer, offset: mark.offset, heading: mark.heading, slug: nil
+            ))
+        }
         let title = documentTitle ?? firstH1 ?? fallbackTitle
         let body = WhitespaceNormalizer.block(bodyBuffer)
         return ExtractedDocumentContent(
@@ -765,7 +813,9 @@ private enum HTMLRecordExtractor {
             headings: headings,
             body: body,
             outboundLinks: outboundLinks,
-            linkCandidates: linkCandidates
+            linkCandidates: linkCandidates,
+            references: references,
+            resolvedHrefs: resolvedHrefs
         )
     }
 

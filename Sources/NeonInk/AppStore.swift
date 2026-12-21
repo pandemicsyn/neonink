@@ -98,6 +98,9 @@ public final class AppStore {
     public var listFilterQuery: String = ""
     private(set) var searchOrigin: WorkspaceMiddlePane = .documents
     var documentsCursor: DocumentID?
+    var expandedLibraryIDs: Set<UUID> = []
+    var expandedFolderIDs: Set<String> = []
+    let backlinkNavigation = BacklinkNavigation()
     let recentCursor = DocumentListSelection<RecentlyChangedRowItem>()
     let inboxCursor = DocumentListSelection<ReviewInboxRowItem>()
     var searchCursor = 0
@@ -219,7 +222,14 @@ public final class AppStore {
 
     // MARK: - Reader & Changes Comparison State
 
-    public var currentDocumentID: DocumentID?
+    public var currentDocumentID: DocumentID? {
+        didSet {
+            if currentDocumentID != oldValue {
+                backlinkNavigation.reset()
+            }
+        }
+    }
+
     public var currentDocumentRevision: String?
     public var currentDocumentReviewState: ReviewDocumentState?
     public var currentDocumentComparison: DocumentChangeComparisonContext?
@@ -1380,11 +1390,18 @@ public final class AppStore {
     }
 
     public func openBacklink(_ item: BacklinkRowItem) {
+        let passage = item.contextSnippet.flatMap { text -> SearchResultRowItem? in
+            guard !text.isEmpty, item.sourceFormat == .markdown else { return nil }
+            return SearchResultRowItem(documentID: item.sourceDocumentID, title: item.sourceTitle,
+                                       libraryName: item.libraryName, matchedHeadingSlug: item.sourceHeadingSlug,
+                                       snippet: text, highlights: [.init(location: 0, length: text.utf16.count)])
+        }
         openDocument(
             item.sourceDocumentID,
             recordHistory: true,
             targetSlug: item.sourceHeadingSlug,
-            keepMiddlePane: true
+            keepMiddlePane: true,
+            passage: passage
         )
     }
 
