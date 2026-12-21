@@ -4,7 +4,7 @@
 
 A native Markdown workspace for your Mac. Beautiful to read, effortless to navigate, and built for working alongside AI agents.
 
-**Available from source** — You can run Neon Ink on macOS 27 or later with Xcode 27 or later. There is no published installer yet. See the [roadmap](ROADMAP.md) for release progress.
+[Download the 1.0 beta](https://neonink.app/download) for Apple silicon Macs running macOS 27 or later. [Installation and first review](https://neonink.app/install/)
 
 [neonink.app](https://neonink.app) · [Product vision](PRODUCT.md) · [Roadmap](ROADMAP.md)
 
@@ -16,19 +16,17 @@ Share that comment with the agent and keep separate notes or highlights private 
 
 ## Install and try Neon Ink
 
-Open Xcode once to finish setup. Then run these commands in Terminal.
+Open the disk image, drag **Neon Ink** to **Applications**, eject the image and launch the app from Applications. Follow the [installation guide](docs/install.md) to check the download and try a review with sample documents.
+
+### Run from source
+
+On macOS 27 or later, open Xcode 27 or later once to finish setup. Then run these commands in Terminal.
 
 ```sh
 git clone https://github.com/pandemicsyn/neonink.git
 cd neonink
 swift run NeonInk
 ```
-
-To install a local app instead, use the [local build instructions](RELEASING.md#local-build) from the same checkout. Open the disk image, drag **Neon Ink** to **Applications**, eject the image and open **Neon Ink** from Applications. The app includes its own MCP server.
-
-For a first review, duplicate the [sample library](demo/README.md) at `demo/Field Notes` in Finder and choose **Add Library** on that copy. Open **Iceland → Shoot-Plan.md** and select a sentence under **Scout the shore**. In **Review**, choose **Share…**, ask a question and choose **Share Comment**. You can do this with agent access off.
-
-To try an agent revision, follow [Set up access](docs/mcp.md#set-up-access) and grant **Read & Write** only to the copy. Ask your agent to read the shared question, reply and revise the relevant section through Neon Ink. Open the submission in **Inbox**, compare the change in **Review**, resolve the thread and approve the revision if it looks right.
 
 ## Start with your own notes
 
@@ -60,19 +58,12 @@ All clients using the same token share these permissions. They govern access thr
 
 ## Remove Neon Ink
 
-1. Save any drafts you want to keep. In **Settings → Agents**, turn off **Launch at Login** if it’s on.
-2. If you ever turned on **MCP Server**, choose **Revoke… → Revoke & Turn Off** if available. Turning on the server creates a Keychain token even if no agent connects. Check that the server is off and remove the connection and any copied token from your agent’s configuration.
-3. Choose **Neon Ink → Quit Neon Ink**. Closing the reader alone can leave the server running.
-4. Move **Neon Ink.app** from **Applications** to the Trash. If you used only `swift run`, there’s no installed app to remove. Keep your library folders, including any notes you saved inside the source checkout.
-
-To keep local notes, shared discussions, approvals, drafts and reading positions for a reinstall, leave the app’s data in place. To remove that data from the default setup, use **Finder → Go → Go to Folder…** and open `~/Library/Application Support/`. Back up the **NeonInk** folder, check that it contains no library you want to keep, then move just that folder to the Trash. This removes local review history for **all** libraries.
-
-macOS stores preferences separately, including whether the server starts on launch. To reset the installed app’s preferences too, quit the app and run `defaults delete app.neonink.NeonInk` in Terminal. This does not revoke tokens. If you removed the app before turning off **Launch at Login**, check **System Settings → General → Login Items & Extensions**.
+Follow the [removal guide](docs/install.md#remove-neon-ink) to revoke agent access, uninstall the app and choose whether to keep your local review history. If you used only `swift run`, skip moving the app to the Trash. Keep any library folders inside your checkout.
 
 ## Explore the project
 
 - [Feature catalog](docs/features.md) — the full set of ideas for reading, writing, libraries and agent workflows
-- [Roadmap](ROADMAP.md) — the proposed path to a usable first release
+- [Roadmap](ROADMAP.md) — six milestones for the 1.0 beta and the checks behind them
 - [Themes](docs/themes.md) — appearance settings and custom themes for the first reader build
 - [Keyboard navigation and accessibility](docs/accessibility.md) — reader shortcuts, Review controls and release checks
 - [Research notes](docs/research.md) — Swift renderer comparisons, prototypes and large-file tests

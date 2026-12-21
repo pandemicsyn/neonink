@@ -591,7 +591,8 @@ final class STLMetalTests: XCTestCase {
         XCTAssertTrue(view.acceptsFirstResponder)
         XCTAssertEqual(view.focusRingMaskBounds, view.bounds.insetBy(dx: 2, dy: 2))
         XCTAssertTrue(view.isAccessibilityElement())
-        XCTAssertEqual(view.accessibilityValue() as? String, "100% zoom")
+        let defaultValue = "100% zoom, yaw 37°, pitch 24°"
+        XCTAssertEqual(view.accessibilityValue() as? String, defaultValue)
 
         let actions = try XCTUnwrap(view.accessibilityCustomActions())
         XCTAssertEqual(
@@ -599,6 +600,7 @@ final class STLMetalTests: XCTestCase {
             ["Rotate left", "Rotate right", "Rotate up", "Rotate down", "Zoom in", "Zoom out", "Reset view"]
         )
         XCTAssertTrue(view.accessibilityPerformIncrement())
+        XCTAssertEqual(view.accessibilityValue() as? String, "118% zoom, yaw 37°, pitch 24°")
         XCTAssertGreaterThan(view.camera.zoom, STLMetalCamera.defaultZoom)
         XCTAssertTrue(view.accessibilityPerformDecrement())
         XCTAssertEqual(view.camera.zoom, STLMetalCamera.defaultZoom, accuracy: 1e-5)
@@ -607,8 +609,10 @@ final class STLMetalTests: XCTestCase {
         let resetView = try XCTUnwrap(actions.first { $0.name == "Reset view" })
         XCTAssertTrue(rotateLeft.handler?() ?? false)
         XCTAssertNotEqual(view.camera.yaw, STLMetalCamera.defaultYaw)
+        XCTAssertEqual(view.accessibilityValue() as? String, "100% zoom, yaw 47°, pitch 24°")
         XCTAssertTrue(resetView.handler?() ?? false)
         XCTAssertEqual(view.camera, .default)
+        XCTAssertEqual(view.accessibilityValue() as? String, defaultValue)
 
         view.updateMesh(cube)
         let firstBuffer = try XCTUnwrap(view.vertexBuffer)
@@ -627,11 +631,15 @@ final class STLMetalTests: XCTestCase {
         view.onCameraChange = { lastReported = $0 }
         XCTAssertTrue(view.handleKeyAction(specialKey: .leftArrow, characters: nil, modifiers: []))
         XCTAssertNotNil(lastReported)
+        XCTAssertEqual(view.accessibilityValue() as? String, "150% zoom, yaw 73°, pitch 11°")
+        XCTAssertTrue(view.handleKeyAction(specialKey: .upArrow, characters: nil, modifiers: []))
+        XCTAssertEqual(view.accessibilityValue() as? String, "150% zoom, yaw 73°, pitch 1°")
         let zoomBefore = view.camera.zoom
         XCTAssertTrue(view.handleKeyAction(specialKey: nil, characters: "+", modifiers: []))
         XCTAssertGreaterThan(view.camera.zoom, zoomBefore)
         XCTAssertTrue(view.handleKeyAction(specialKey: nil, characters: "r", modifiers: []))
         XCTAssertEqual(view.camera, .default)
+        XCTAssertEqual(view.accessibilityValue() as? String, defaultValue)
         XCTAssertFalse(view.handleKeyAction(specialKey: nil, characters: "r", modifiers: [.command]))
 
         // Scroll bubbling for horizontal, momentum, and clamped zoom limits.
@@ -651,6 +659,66 @@ final class STLMetalTests: XCTestCase {
 
         view.releaseResources()
         XCTAssertNil(view.vertexBuffer)
+    }
+
+    @MainActor
+    func testOrbitAnnouncesFinalOrientationOnceOnMouseUp() throws {
+        try XCTSkipIf(MTLCreateSystemDefaultDevice() == nil, "Metal GPU unavailable on this host")
+        var announced: [String?] = []
+        let view = try STLMetalCanvasView(
+            frame: CGRect(x: 0, y: 0, width: 320, height: 240),
+            pipeline: STLMetalPipeline.shared(),
+            postAccessibilityValueChanged: { announced.append($0.accessibilityValue() as? String) }
+        )
+        func mouse(_ type: NSEvent.EventType, x: CGFloat, y: CGFloat, clicks: Int = 1) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: CGPoint(x: x, y: y), modifierFlags: [], timestamp: 0,
+                windowNumber: 0, context: nil, eventNumber: 0, clickCount: clicks, pressure: 1
+            ))
+        }
+
+        let down = try mouse(.leftMouseDown, x: 50, y: 50)
+        let origin = try mouse(.leftMouseDragged, x: 50, y: 50)
+        let destination = try mouse(.leftMouseDragged, x: 80, y: 70)
+        let releaseAtOrigin = try mouse(.leftMouseUp, x: 50, y: 50)
+        let up = try mouse(.leftMouseUp, x: 80, y: 70)
+        view.mouseDown(with: down)
+        view.mouseDragged(with: try mouse(.leftMouseDragged, x: 60, y: 65))
+        view.mouseDragged(with: destination)
+        XCTAssertTrue(announced.isEmpty)
+        let finalValue = try XCTUnwrap(view.accessibilityValue() as? String)
+        XCTAssertNotEqual(view.camera, .default)
+        view.mouseUp(with: up)
+        XCTAssertEqual(announced, [finalValue])
+
+        // A click, a stationary drag and a return to the starting angle stay silent.
+        view.mouseUp(with: up)
+        view.mouseDown(with: down)
+        view.mouseUp(with: releaseAtOrigin)
+        view.mouseDown(with: down)
+        view.mouseDragged(with: origin)
+        view.mouseUp(with: releaseAtOrigin)
+        view.mouseDown(with: down)
+        view.mouseDragged(with: destination)
+        view.mouseDragged(with: origin)
+        view.mouseUp(with: releaseAtOrigin)
+        XCTAssertEqual(view.accessibilityValue() as? String, finalValue)
+        XCTAssertEqual(announced, [finalValue])
+
+        // Reset still announces immediately, without a duplicate on release.
+        view.mouseDown(with: try mouse(.leftMouseDown, x: 80, y: 70, clicks: 2))
+        XCTAssertEqual(view.camera, .default)
+        XCTAssertEqual(announced, [finalValue, view.accessibilityValue() as? String])
+        view.mouseUp(with: up)
+        XCTAssertEqual(announced.count, 2)
+
+        // The new zoom and orientation were already announced by the accessible action.
+        view.mouseDown(with: down)
+        view.mouseDragged(with: destination)
+        XCTAssertTrue(view.accessibilityPerformIncrement())
+        XCTAssertEqual(announced.count, 3)
+        view.mouseUp(with: up)
+        XCTAssertEqual(announced.count, 3)
     }
 
     @MainActor

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
+IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+  <channel>
+    <title>Neon Ink</title>
+    <sparkle:bundleIdentifier>app.neonink.NeonInk</sparkle:bundleIdentifier>
+    <item>
+      <title>Neon Ink 1.0.0-beta.1</title>
+      <pubDate>Mon, 21 Dec 2026 00:27:38 GMT</pubDate>
+      <sparkle:version>289</sparkle:version>
+      <sparkle:shortVersionString>1.0.0-beta.1</sparkle:shortVersionString>
+      <sparkle:channel>beta</sparkle:channel>
+      <sparkle:minimumSystemVersion>27.0</sparkle:minimumSystemVersion>
+      <sparkle:fullReleaseNotesLink>https://neonink.app/releases/</sparkle:fullReleaseNotesLink>
+      <enclosure url="https://github.com/pandemicsyn/neonink/releases/download/v1.0.0-beta.1/NeonInk-1.0.0-beta.1-arm64.dmg" type="application/octet-stream" length="29628268" sparkle:edSignature="4w+8z++t7Hn9inLMCeHcM437lleRPGNmQFbKeJQNZwIrIhBoxo7sY0+1+RH2UuEyeOJybmlKyo/aEYv+70SiCQ=="></enclosure>
+    </item>
+  </channel>
+</rss><!-- sparkle-signatures:
+edSignature: DAtbzLpRhzrXjHcUbkyC0GoNMzwERrPjjJ1AlWsWdG7FtDqextLGmYAozWkbtEK4g6ku/wVaEMOBM194CO9tAQ==
+length: 1271
+-->

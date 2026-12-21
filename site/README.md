@@ -10,7 +10,7 @@ The landing page lives in `src/pages/index.astro`. Every other page is generated
 | --- | --- |
 | `/overview/` | `README.md` |
 | `/roadmap/` | `ROADMAP.md` |
-| `/features/`, `/themes/`, `/mcp/`, `/architecture/`, `/research/` | `docs/*.md` |
+| `/install/`, `/releases/`, `/accessibility/`, `/features/`, `/themes/`, `/mcp/`, `/architecture/`, `/research/` | `docs/*.md` |
 | `/research/reader-study` | `docs/reader-study.html` |
 
 Edit the originals, not the generated copies (they are gitignored). Repo-relative links are rewritten to site routes, and anything not published links to GitHub. Milestone progress on the landing page is counted from the checkboxes in `ROADMAP.md`.
@@ -42,6 +42,12 @@ Run from `site/`:
 | `pnpm run deploy` | Build and deploy to Cloudflare (`pnpm deploy` is a pnpm built-in, so include `run`) |
 
 ## Deployment
+
+The Mac download, checksum and review samples use `/download`,
+`/download/checksum` and `/download/samples`. The [release script](../RELEASING.md#sparkle-updates)
+updates `public/_redirects` and the signed Sparkle feed together after the
+GitHub prerelease is public. Keep both in every deploy. Check the public
+files against the release artifacts after deployment.
 
 `cloudflare.config.ts` defines an assets-only Worker named `neonink-site` with no server code. `cf deploy ./dist` uploads the prerendered pages, serves Starlight's `404.html` for unknown paths, and attaches the `neonink.app` custom domain. The domain's zone must be in the same Cloudflare account.
 

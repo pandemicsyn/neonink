@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a local Neon Ink beta or explicitly stage a notarized GitHub draft."""
+"""Build a local Neon Ink beta, notarize a test installer or stage a GitHub draft."""
 import argparse
 from contextlib import ExitStack
 import hashlib
@@ -45,6 +45,12 @@ def read(*args):
     return subprocess.check_output(args, text=True).strip()
 
 
+def notarize(submission, ticket_target, profile):
+    run("xcrun", "notarytool", "submit", submission, "--keychain-profile", profile, "--wait")
+    run("xcrun", "stapler", "staple", ticket_target)
+    run("xcrun", "stapler", "validate", ticket_target)
+
+
 def check_sparkle_tools():
     tools = appcast.TOOLS if appcast.TOOLS.is_absolute() else ROOT / appcast.TOOLS
     missing = [name for name in SPARKLE_TOOLS
@@ -71,11 +77,13 @@ def check_sentry_cli():
         raise SystemExit("Check `sentry auth status` before staging a draft.") from None
 
 
-def check_source(commit, tag):
+def check_source(commit, tag=None):
     if read("git", "status", "--porcelain") or read("git", "rev-parse", "HEAD") != commit:
-        raise SystemExit("Drafts require a clean checkout of the commit being shipped.")
+        raise SystemExit("Developer ID builds require a clean checkout of the commit being shipped.")
     if read("git", "rev-parse", "--is-shallow-repository") == "true":
         raise SystemExit("A full Git history is required for Sparkle build numbers.")
+    if tag is None:
+        return
     run("gh", "api", "--silent", f"repos/{REPO}/commits/{commit}")
     if read("git", "ls-remote", "--tags", f"https://github.com/{REPO}.git", f"refs/tags/{tag}"):
         raise SystemExit(f"{tag} already exists. Increment the beta number.")
@@ -215,6 +223,8 @@ def verify_installer(dmg, dsym, version, build, commit, identity="-"):
                 raise SystemExit("The installer shortcut must point to /Applications.")
             app = mount / "Neon Ink.app"
             run("codesign", "--verify", "--strict", "--deep", app)
+            if identity != "-":
+                run("xcrun", "stapler", "validate", app)
             contents = app / "Contents"
             info = plistlib.loads((contents / "Info.plist").read_bytes())
             arch = platform.machine()
@@ -224,7 +234,7 @@ def verify_installer(dmg, dsym, version, build, commit, identity="-"):
             forbidden = []
             if identity != "-":
                 if not sentry:
-                    raise SystemExit("Draft verification requires SENTRY_DSN.")
+                    raise SystemExit("Developer ID verification requires SENTRY_DSN.")
                 expected.update(sparkle)
                 expected.update(sentry)
             else:
@@ -279,9 +289,10 @@ def verify_installer(dmg, dsym, version, build, commit, identity="-"):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("version", help="e.g. 0.1.0-beta.1")
+    parser.add_argument("version", help="e.g. 1.0.0-beta.1")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--stage-feed", action="store_true", help="copy a published beta feed into site/public")
+    mode.add_argument("--notarize", action="store_true", help="submit to Apple and keep the verified installer locally")
     mode.add_argument("--draft", action="store_true", help="submit to Apple and upload a GitHub prerelease draft")
     args = parser.parse_args()
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+-beta\.[1-9][0-9]*", args.version):
@@ -295,18 +306,20 @@ def main():
         appcast.stage(ROOT / ".build/releases" / tag, args.version, platform.machine())
         return
     identity = "-"
-    if args.draft:
+    signed = args.notarize or args.draft
+    if signed:
         identity = os.getenv("NEONINK_SIGN_IDENTITY", "")
         profile = os.getenv("NEONINK_NOTARY_PROFILE")
         if not identity.startswith("Developer ID Application: ") or not profile:
-            parser.error("set NEONINK_SIGN_IDENTITY and NEONINK_NOTARY_PROFILE for drafts")
+            parser.error("set NEONINK_SIGN_IDENTITY and NEONINK_NOTARY_PROFILE for Developer ID builds")
         if not os.getenv("SENTRY_DSN", "").strip():
-            parser.error("set SENTRY_DSN for drafts so crash reports reach Sentry")
+            parser.error("set SENTRY_DSN for Developer ID builds so crash reports reach Sentry")
         check_sparkle_tools()
-        check_sentry_cli()
-        check_source(commit, tag)
+        if args.draft:
+            check_sentry_cli()
+        check_source(commit, tag if args.draft else None)
         appcast.check_key()
-    suffix = "" if args.draft else "-local"
+    suffix = "" if args.draft else "-notarized" if args.notarize else "-local"
     output = ROOT / ".build/releases" / (tag + suffix)
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output) as tmp:
@@ -314,14 +327,20 @@ def main():
         dmg = Path(tmp) / f"NeonInk-{args.version}-{platform.machine()}{suffix}.dmg"
         build = build_app(stage, args.version, commit, identity)
         dsym = write_dsym(Path(tmp))
+        if signed:
+            # Carry a ticket with the installed app even after the image is ejected.
+            app = stage / "Neon Ink.app"
+            archive = Path(tmp) / "NeonInk.zip"
+            run("ditto", "-c", "-k", "--keepParent", app, archive)
+            check_source(commit)
+            notarize(archive, app, profile)
         run("hdiutil", "create", "-quiet", "-volname", "Neon Ink", "-fs", "HFS+",
             "-format", "UDZO", "-srcfolder", stage, dmg)
-        if args.draft:
+        if signed:
+            check_source(commit)
             run("codesign", "--sign", identity, "--timestamp", "--identifier", BUNDLE_ID + ".dmg", dmg)
             run("codesign", "--verify", "--strict", dmg)
-            run("xcrun", "notarytool", "submit", dmg, "--keychain-profile", profile, "--wait")
-            run("xcrun", "stapler", "staple", dmg)
-            run("xcrun", "stapler", "validate", dmg)
+            notarize(dmg, dmg, profile)
         verify_installer(dmg, dsym, args.version, build, commit, identity)
         checksum = dmg.with_suffix(".dmg.sha256")
         checksum.write_text(f"{hashlib.sha256(dmg.read_bytes()).hexdigest()}  {dmg.name}\n")
@@ -330,9 +349,12 @@ def main():
     if args.draft:
         check_source(commit, tag)
         feed = appcast.create(dmg, args.version, build, platform.machine())
+        samples = Path(read("bash", "demo/prepare-review"))
+        check_source(commit)
+        samples, = promote_artifacts(output, samples)
         # SENTRY_DSN names the project. Upload only after the final image and feed pass.
         run("sentry", "debug-files", "upload", dsym, "--type", "dsym", "--wait")
-        run("gh", "release", "create", tag, dmg, checksum, feed, "--repo", REPO,
+        run("gh", "release", "create", tag, dmg, checksum, feed, samples, "--repo", REPO,
             "--draft", "--prerelease", "--target", commit, "--title", f"Neon Ink {args.version}",
             "--notes", f"macOS {appcast.MINIMUM_MACOS} or later · {platform.machine()} · {commit}")
 

@@ -36,7 +36,9 @@ class ReleaseTests(unittest.TestCase):
         stack.enter_context(patch.object(release.appcast, "check_key"))
         stack.enter_context(patch.object(release.appcast, "create", return_value=root / "appcast.xml"))
         self.commands = []
-        self.responses = {"rev-parse": "a" * 40}
+        samples = root / "NeonInk-Review.zip"
+        samples.write_bytes(b"review libraries")
+        self.responses = {"rev-parse": "a" * 40, "demo/prepare-review": str(samples)}
         stack.enter_context(patch.object(release, "read", lambda *args: self.responses.get(args[1], "")))
         stack.enter_context(patch.object(release, "run", self.record))
 
@@ -49,7 +51,7 @@ class ReleaseTests(unittest.TestCase):
             args[-1].write_bytes(b"fixture")
 
     def build(self, *args):
-        with patch("sys.argv", ["release_macos.py", "0.1.0-beta.1", *args]):
+        with patch("sys.argv", ["release_macos.py", "1.0.0-beta.1", *args]):
             release.main()
 
     def test_local_never_uploads_even_with_signing_settings(self):
@@ -58,12 +60,59 @@ class ReleaseTests(unittest.TestCase):
         self.verify_installer.assert_called_once()
         self.assertEqual([cmd[0] for cmd in self.commands], ["dsymutil", "hdiutil"])
 
+    def test_notarize_submits_only_to_apple_and_keeps_the_verified_image_separate(self):
+        self.build("--notarize")
+        self.sentry_status.assert_not_called()
+        release.appcast.create.assert_not_called()
+        self.verify_installer.assert_called_once()
+        dmg, _, _, _, _, identity = self.verify_installer.call_args.args
+        self.assertEqual(identity, "Developer ID Application: Test")
+        app = dmg.parent / "image" / "Neon Ink.app"
+        archive = dmg.parent / "NeonInk.zip"
+        self.assertIn(("ditto", "-c", "-k", "--keepParent", app, archive), self.commands)
+        self.assertEqual([cmd for cmd in self.commands if cmd[0] == "xcrun"], [
+            ("xcrun", "notarytool", "submit", archive, "--keychain-profile", "test", "--wait"),
+            ("xcrun", "stapler", "staple", app),
+            ("xcrun", "stapler", "validate", app),
+            ("xcrun", "notarytool", "submit", dmg, "--keychain-profile", "test", "--wait"),
+            ("xcrun", "stapler", "staple", dmg),
+            ("xcrun", "stapler", "validate", dmg),
+        ])
+        image_index = next(i for i, cmd in enumerate(self.commands) if cmd[:2] == ("hdiutil", "create"))
+        self.assertIn(("xcrun", "stapler", "validate", app), self.commands[:image_index])
+        self.assertFalse(any(cmd[0] in ("gh", "sentry") for cmd in self.commands))
+        output = self.root / ".build/releases/v1.0.0-beta.1-notarized"
+        self.assertTrue((output / dmg.name).is_file())
+        self.assertTrue((output / dmg.with_suffix(".dmg.sha256").name).is_file())
+        self.assertTrue((output / "NeonInk.dSYM").is_dir())
+
+    def test_signing_aborts_before_apple_submission_if_checkout_changes_during_build(self):
+        def build_and_edit(*args):
+            self.responses["status"] = "edited"
+            return "42"
+
+        release.build_app.side_effect = build_and_edit
+        with self.assertRaisesRegex(SystemExit, "clean checkout"):
+            self.build("--notarize")
+        self.assertFalse(any(cmd[:2] == ("xcrun", "notarytool") for cmd in self.commands))
+        self.verify_installer.assert_not_called()
+
     def test_invalid_final_image_stops_before_uploads(self):
         self.verify_installer.side_effect = SystemExit("invalid image")
         with self.assertRaisesRegex(SystemExit, "invalid image"):
             self.build("--draft")
         self.assertIn(("xcrun", "stapler", "validate"), [cmd[:3] for cmd in self.commands])
         self.assertFalse(any(cmd[0] == "sentry" or cmd[:2] == ("gh", "release") for cmd in self.commands))
+
+    def test_failed_app_ticket_stops_before_creating_the_disk_image(self):
+        def reject_ticket(*args):
+            if args[:3] == ("xcrun", "stapler", "validate"):
+                raise SystemExit("invalid app ticket")
+            self.record(*args)
+
+        with patch.object(release, "run", reject_ticket), self.assertRaisesRegex(SystemExit, "invalid app ticket"):
+            self.build("--draft")
+        self.assertFalse(any(cmd[0] in ("hdiutil", "sentry") or cmd[:2] == ("gh", "release") for cmd in self.commands))
 
     def test_draft_targets_commit_after_ticket_validation(self):
         self.build("--draft")
@@ -74,11 +123,21 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(upload[:3], ("gh", "release", "create"))
         self.assertIn("--draft", upload)
         self.assertIn("--prerelease", upload)
+        samples = self.root / ".build/releases/v1.0.0-beta.1/NeonInk-Review.zip"
+        self.assertIn(samples, upload)
+        self.assertEqual(samples.read_bytes(), b"review libraries")
+        self.assertFalse(any(str(arg).endswith("NeonInk.zip") for arg in upload))
         self.assertIn(f"macOS {release.appcast.MINIMUM_MACOS} or later", upload[upload.index("--notes") + 1])
         self.assertEqual(upload[upload.index("--target") + 1], "a" * 40)
         self.assertIn(("xcrun", "stapler", "validate"), [cmd[:3] for cmd in self.commands[:-1]])
         upload_dsym = ("sentry", "debug-files", "upload")
         self.assertIn(upload_dsym, [cmd[:3] for cmd in self.commands[:-1]])
+
+    def test_missing_demo_stops_before_external_uploads(self):
+        self.responses["demo/prepare-review"] = "missing/NeonInk-Review.zip"
+        with self.assertRaises(FileNotFoundError):
+            self.build("--draft")
+        self.assertFalse(any(cmd[0] == "sentry" or cmd[:2] == ("gh", "release") for cmd in self.commands))
 
     def test_draft_requires_sentry_dsn(self):
         with patch.dict(os.environ, {"SENTRY_DSN": ""}):
@@ -105,11 +164,11 @@ class ReleaseTests(unittest.TestCase):
 
     def test_failed_verification_preserves_previous_release_artifacts(self):
         arch = release.platform.machine()
-        for draft, suffix in ((False, "-local"), (True, "")):
-            with self.subTest(draft=draft):
-                output = self.root / ".build/releases" / f"v0.1.0-beta.1{suffix}"
+        for args, suffix in (([], "-local"), (["--notarize"], "-notarized"), (["--draft"], "")):
+            with self.subTest(args=args):
+                output = self.root / ".build/releases" / f"v1.0.0-beta.1{suffix}"
                 output.mkdir(parents=True, exist_ok=True)
-                old_dmg = output / f"NeonInk-0.1.0-beta.1-{arch}{suffix}.dmg"
+                old_dmg = output / f"NeonInk-1.0.0-beta.1-{arch}{suffix}.dmg"
                 old_sha = old_dmg.with_suffix(".dmg.sha256")
                 old_dsym = output / "NeonInk.dSYM"
                 old_dmg.write_bytes(b"previous-dmg")
@@ -119,7 +178,7 @@ class ReleaseTests(unittest.TestCase):
 
                 self.verify_installer.side_effect = SystemExit("invalid image")
                 with self.assertRaisesRegex(SystemExit, "invalid image"):
-                    self.build(*(["--draft"] if draft else []))
+                    self.build(*args)
 
                 self.assertEqual(old_dmg.read_bytes(), b"previous-dmg")
                 self.assertEqual(old_sha.read_text(), "previous-sha\n")
@@ -150,7 +209,7 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual((self.root / name).read_text(), "previous")
 
     def test_successful_draft_promotes_staged_dsym_before_sentry_upload(self):
-        output = self.root / ".build/releases/v0.1.0-beta.1"
+        output = self.root / ".build/releases/v1.0.0-beta.1"
         old_dsym = output / "NeonInk.dSYM"
         (old_dsym / "Contents").mkdir(parents=True)
         (old_dsym / "Contents/marker").write_text("previous-dsym")
@@ -276,7 +335,7 @@ class BuildAppPackagingTests(unittest.TestCase):
         return ""
 
     def test_installer_checks_the_mounted_copy_and_always_detaches(self):
-        version, commit = "0.1.0-beta.1", "a" * 40
+        version, commit = "1.0.0-beta.1", "a" * 40
         build = release.build_app(self.stage, version, commit, "-")
         contents = self.stage / "Neon Ink.app/Contents"
         (contents / "Frameworks/Sparkle.framework/Sparkle").write_bytes(b"sparkle")
@@ -310,7 +369,7 @@ class BuildAppPackagingTests(unittest.TestCase):
             check()
 
     def _prepare_mounted_stage(self, identity="-"):
-        version, commit = "0.1.0-beta.1", "a" * 40
+        version, commit = "1.0.0-beta.1", "a" * 40
         build = release.build_app(self.stage, version, commit, identity)
         contents = self.stage / "Neon Ink.app/Contents"
         (contents / "Frameworks/Sparkle.framework/Sparkle").write_bytes(b"sparkle")
@@ -421,7 +480,7 @@ class BuildAppPackagingTests(unittest.TestCase):
 
     def test_build_app_embeds_mcp_and_sentry_in_signed_release(self):
         with patch.dict(os.environ, {"SENTRY_DSN": "https://key@example.invalid/1"}):
-            number = release.build_app(self.stage, "0.1.0-beta.1", "a" * 40, "Developer ID Application: Test")
+            number = release.build_app(self.stage, "1.0.0-beta.1", "a" * 40, "Developer ID Application: Test")
         self.assertEqual(number, "42")
         app = self.stage / "Neon Ink.app"
         info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
@@ -457,7 +516,7 @@ class BuildAppPackagingTests(unittest.TestCase):
         self.assertIn("--timestamp", signs[-1])
 
     def test_build_app_adhoc_signs_without_runtime_flags_or_sentry_when_dsn_unset(self):
-        release.build_app(self.stage, "0.1.0-beta.1", "a" * 40, "-")
+        release.build_app(self.stage, "1.0.0-beta.1", "a" * 40, "-")
         info = plistlib.loads((self.stage / "Neon Ink.app/Contents/Info.plist").read_bytes())
         self.assertEqual(info["LSMinimumSystemVersion"], release.appcast.MINIMUM_MACOS)
         self.assertNotIn("SUFeedURL", info)
@@ -468,7 +527,7 @@ class BuildAppPackagingTests(unittest.TestCase):
 
     def test_build_app_adhoc_embeds_local_sentry_environment_when_dsn_set(self):
         with patch.dict(os.environ, {"SENTRY_DSN": "https://key@example.invalid/1"}):
-            release.build_app(self.stage, "0.1.0-beta.1", "a" * 40, "-")
+            release.build_app(self.stage, "1.0.0-beta.1", "a" * 40, "-")
         info = plistlib.loads((self.stage / "Neon Ink.app/Contents/Info.plist").read_bytes())
         self.assertEqual(info["LSMinimumSystemVersion"], release.appcast.MINIMUM_MACOS)
         self.assertNotIn("SUFeedURL", info)

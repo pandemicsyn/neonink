@@ -30,6 +30,9 @@ worker-configuration.d.ts
 
 # generated from the repository by integrations/repo-docs.mjs
 src/content/docs/overview.md
+src/content/docs/install.md
+src/content/docs/accessibility.md
+src/content/docs/releases.md
 src/content/docs/roadmap.md
 src/content/docs/features.md
 src/content/docs/themes.md

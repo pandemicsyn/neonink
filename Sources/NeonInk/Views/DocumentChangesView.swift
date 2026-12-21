@@ -17,8 +17,8 @@ public enum DocumentChangesDisplayStyle: String, CaseIterable, Identifiable, Sen
     }
 }
 
-/// Standalone, themed comparison view showing bounded changes since the reader's last read
-/// for Markdown and HTML source revisions. Has no dependency on `AppStore` so it can be embedded
+/// Compares a Markdown or HTML revision with the last read or pinned review baseline.
+/// Has no dependency on `AppStore` so it can be embedded
 /// as a sheet, split pane, inspector drawer, or standalone preview window.
 public struct DocumentChangesView: View {
     public let title: String
@@ -733,13 +733,10 @@ public struct DocumentChangesView: View {
                 .foregroundStyle(colors.accent.swiftUIColor)
                 .accessibilityHidden(true)
 
-            Text("No changes since last read")
+            Text("These versions have the same text")
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(colors.text.swiftUIColor)
-
-            Text("This revision matches the last version you read.")
-                .font(.system(size: 12.5))
-                .foregroundStyle(colors.mutedText.swiftUIColor)
+                .multilineTextAlignment(.center)
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

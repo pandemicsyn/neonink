@@ -189,7 +189,7 @@ struct SidebarView: View {
             .buttonStyle(.plain)
             .help("Add Library Folder (⇧⌘O)")
             .accessibilityLabel("Add Library")
-            .accessibilityHint("Choose a local folder to add as a read-only library")
+            .accessibilityHint("Choose a local folder. Agent access starts off.")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)

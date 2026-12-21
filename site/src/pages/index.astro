@@ -8,7 +8,6 @@ import appearanceShot from '../assets/screenshots/appearance.png';
 import Aurora from '../components/Aurora.astro';
 import Trailer from '../components/Trailer.astro';
 
-const repo = 'https://github.com/pandemicsyn/neonink';
 const shotSizes = '(min-width: 1264px) 1200px, calc(100vw - 4rem)';
 const shotWidths = [640, 960, 1200, 1600];
 
@@ -65,9 +64,8 @@ const cardStyle = (c: Record<string, string>) =>
 				<a href="#how">Agent review</a>
 				<a href="#folders">Reader</a>
 				<a href="#themes">Themes</a>
-				<a href="/roadmap/">Roadmap</a>
+				<a href="/releases/">Release notes</a>
 				<a href="/overview/">Docs</a>
-				<a href={repo}>GitHub</a>
 			</div>
 			<ThemePicker />
 		</nav>
@@ -76,15 +74,21 @@ const cardStyle = (c: Record<string, string>) =>
 	<main>
 		<section class="hero">
 			<div class="wrap">
-				<p class="eyebrow"><span class="md" aria-hidden="true">#</span> Neon Ink for macOS</p>
+				<p class="eyebrow"><span class="md" aria-hidden="true">#</span> Neon Ink 1.0 beta</p>
 				<h1 class="display">For everything <em>you</em> write.<br /> And everything <em>your agents</em> write.</h1>
 				<p class="lede">
 					A native Markdown workspace for your Mac. Beautiful to read, effortless to navigate, and built for working alongside AI agents.
 				</p>
 				<div class="actions">
+					<a class="button primary" href="/download">
+						<svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+							<path d="M10 2v11m-4-4 4 4 4-4M3 13v2a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-2" />
+						</svg>
+						Download for Mac
+					</a>
 					<Trailer />
-					<a class="button" href={repo}>Star on GitHub</a>
 				</div>
+				<p class="requirements">Apple silicon · macOS 27 or later <a href="/install/">Installation guide</a></p>
 			</div>
 			<div class="horizon">
 				<Aurora />
@@ -244,7 +248,7 @@ const cardStyle = (c: Record<string, string>) =>
 				<div class="section-head">
 					<h2 class="section-title"><span class="md" aria-hidden="true">##</span>Where things stand.</h2>
 					<p>
-						Build Neon Ink from source on macOS 27+ to edit Markdown, explore interactive reports and review work with an agent. Follow each milestone below as we prepare the first public release.
+						The 1.0 beta is available for Apple silicon Macs running macOS 27 or later. See what’s in the <a href="/releases/">release notes</a> and follow each milestone below.
 					</p>
 				</div>
 				<ol class="milestones">
@@ -275,8 +279,8 @@ const cardStyle = (c: Record<string, string>) =>
 			<div class="wrap">
 				<p class="display closing-line">Your files, <em>beautifully</em> read.</p>
 				<div class="actions">
-					<a class="button primary" href={repo}>Watch the repo on GitHub</a>
-					<a class="button" href="/overview/">Read the docs</a>
+					<a class="button primary" href="/download">Download for Mac</a>
+					<a class="button" href="/install/">Try your first review</a>
 				</div>
 			</div>
 		</section>
@@ -288,8 +292,8 @@ const cardStyle = (c: Record<string, string>) =>
 			<a href="/roadmap/">Roadmap</a>
 			<a href="/features/">Features</a>
 			<a href="/architecture/">Architecture</a>
-			<a href={repo}>GitHub</a>
-			<a href={`${repo}/blob/main/LICENSE`}>License</a>
+			<a href="/releases/">Release notes</a>
+			<a href="/overview/#license">License</a>
 		</div>
 	</footer>
 </Landing>
@@ -384,10 +388,6 @@ const cardStyle = (c: Record<string, string>) =>
 		}
 	}
 
-	@media (max-width: 26rem) {
-		.nav-links a[href^="https://github.com"] { display: none; }
-	}
-
 	/* Type */
 	.display {
 		margin: 0;
@@ -438,6 +438,21 @@ const cardStyle = (c: Record<string, string>) =>
 		justify-content: center;
 	}
 
+	.requirements {
+		display: flex;
+		justify-content: center;
+		flex-wrap: wrap;
+		gap: 0.25rem 1rem;
+		margin: 1rem 0 0;
+		font-size: 0.875rem;
+		color: var(--ni-muted-text);
+	}
+
+	.requirements a {
+		color: var(--ni-link);
+		text-underline-offset: 0.2em;
+	}
+
 	.horizon {
 		position: relative;
 		padding: clamp(4rem, 7vw, 8rem) 4vw 0;
@@ -481,6 +496,8 @@ const cardStyle = (c: Record<string, string>) =>
 	.button {
 		display: inline-flex;
 		align-items: center;
+		justify-content: center;
+		gap: 0.6rem;
 		min-height: 3rem;
 		padding-inline: clamp(0.75rem, 3vw, 1.375rem);
 		border-radius: 0.625rem;
@@ -645,6 +662,15 @@ const cardStyle = (c: Record<string, string>) =>
 		.timeline { grid-template-columns: 1fr; }
 		.hero h1 { font-size: clamp(2rem, 9vw, 3.25rem); }
 		.nav-links a[href="#folders"] { display: none; }
+	}
+
+	@media (max-width: 22rem) {
+		.nav-links a[href="#themes"] { display: none; }
+		.actions {
+			display: grid;
+			grid-template-columns: minmax(0, 1fr);
+			justify-items: stretch;
+		}
 	}
 
 	.timeline li {

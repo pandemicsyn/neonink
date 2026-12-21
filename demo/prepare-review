@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Prepare disposable libraries for a second Mac, without bundling local edits.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mkdir -p .build
+output=$(mktemp -d "$PWD/.build/review.XXXXXXXX")
+sample="$output/Neon Ink Review"
+mkdir "$sample"
+
+commit=$(git rev-parse HEAD)
+git archive "$commit" -- LICENSE 'demo/Field Notes' demo/Journal | tar -xf - -C "$sample"
+printf '%s\n' "$commit" > "$sample/commit.txt"
+cd "$sample"
+mv 'demo/Field Notes' demo/Journal .
+rmdir demo
+
+# Put the end marker beyond the 2 MiB preview limit.
+{
+    printf '%s\n' '<!doctype html><title>Large report</title><p>Start of report</p><!--'
+    dd if=/dev/zero bs=1048576 count=2 2>/dev/null | LC_ALL=C tr '\000' ' '
+    printf '%s\n' '--><p>End of report</p>'
+} > 'Field Notes/Large.html'
+
+find 'Field Notes' Journal -type f -exec shasum -a 256 {} + | LC_ALL=C sort -k 2 > original.sha256
+archive="$output/NeonInk-Review.zip"
+ditto -c -k --norsrc --keepParent "$sample" "$archive"
+printf '%s\n' "$archive"

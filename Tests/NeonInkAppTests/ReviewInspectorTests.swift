@@ -767,6 +767,103 @@ final class ReviewInspectorTests: XCTestCase {
         XCTAssertEqual(ReviewInspectorPresentation.boundedQuote("  \r\n\t "), "")
     }
 
+    func testPrivateNoteShortcutFocusesNewEditorAndAcceptsTyping() async throws {
+        let document = makeDocument()
+        let selection = makeSelection()
+        let session = ReviewInspectorDraftSession()
+        let host = NSHostingView(rootView: ReviewInspectorView(
+            colors: AppearancePreferences.default.resolvedColors(for: .light),
+            state: ReviewInspectorState(document: document, currentSelection: selection),
+            draftSession: session
+        ) { _ in })
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 640),
+            styleMask: [.titled], backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+        XCTAssertTrue(window.makeFirstResponder(host))
+
+        session.draftStore.openComposer(for: document.documentID, selection: selection)
+        session.requestedPrivateNoteFocus = document.documentID
+        let deadline = ContinuousClock.now + .seconds(2)
+        while !(window.firstResponder is NSTextView), ContinuousClock.now < deadline {
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+        XCTAssertTrue(editor.isEditable)
+        XCTAssertNil(session.requestedPrivateNoteFocus)
+        try window.sendPaneKey("x", 7)
+        XCTAssertEqual(session.draftStore.bucket(for: document.documentID).composer.body, "x")
+    }
+
+    func testInlineEditorRetriesFocusAfterSavingAndHonorsWithdrawal() async throws {
+        var requested = true
+        var draft = ""
+        func editor(disabled: Bool) -> ReviewInlineTextEditor {
+            ReviewInlineTextEditor(
+                text: Binding(get: { draft }, set: { draft = $0 }),
+                placeholder: "Write a reply",
+                accessibilityLabel: "Reply",
+                isDisabled: disabled,
+                colors: AppearancePreferences.default.resolvedColors(for: .light),
+                isFocused: Binding(get: { requested }, set: { requested = $0 })
+            )
+        }
+
+        let host = NSHostingView(rootView: editor(disabled: true))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 112),
+            styleMask: [.titled], backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+        XCTAssertTrue(window.makeFirstResponder(host))
+
+        func waitForFocus(_ expected: Bool, line: UInt = #line) async throws {
+            let deadline = ContinuousClock.now + .seconds(2)
+            repeat {
+                host.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(10))
+                if (window.firstResponder is NSTextView) == expected { return }
+            } while ContinuousClock.now < deadline
+            XCTFail("Expected text editor focus to be \(expected)", line: line)
+        }
+
+        try await waitForFocus(false)
+        XCTAssertTrue(requested)
+        host.rootView = editor(disabled: false)
+        try await waitForFocus(true)
+        try window.sendPaneKey("x", 7)
+        XCTAssertEqual(draft, "x")
+
+        // Disabling a focused editor must not cancel the pending request.
+        host.rootView = editor(disabled: true)
+        try await waitForFocus(false)
+        XCTAssertTrue(requested)
+        host.rootView = editor(disabled: false)
+        try await waitForFocus(true)
+
+        requested = false
+        host.rootView = editor(disabled: false)
+        try await waitForFocus(false)
+
+        // Withdrawing a request while saving must prevent a later refocus.
+        requested = true
+        host.rootView = editor(disabled: true)
+        try await waitForFocus(false)
+        requested = false
+        host.rootView = editor(disabled: false)
+        try await waitForFocus(false)
+        XCTAssertFalse(requested)
+        XCTAssertEqual(draft, "x")
+    }
+
     func testReviewInspectorViewHostsHTMLReportWithBoundedRailLayout() {
         let colors = AppearancePreferences.default.resolvedColors(for: .light)
         let state = ReviewInspectorState(

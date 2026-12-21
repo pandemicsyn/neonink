@@ -1,13 +1,19 @@
 # Neon Ink macOS betas
 
-Use a Mac with macOS 27 or later, Xcode 27 or later and Python 3.9 or later.
+To build a beta, use macOS 27 or later, Xcode 27 or later and Python 3.9 or later.
 Build on the architecture you want to distribute. Each DMG contains one architecture.
+
+The current release line is **1.0 beta**. Use `1.0.0-beta.N`, incrementing N for
+each public build until the project owner changes the release line. Publish each
+beta as a **prerelease** on GitHub Releases. Keep the public installation guide
+and release notes in [Starlight](site/README.md). Link readers to
+[neonink.app](https://neonink.app/) and its download routes.
 
 ## Local build
 
 ```sh
-./script/release_macos.py 0.1.0-beta.1
-cd .build/releases/v0.1.0-beta.1-local
+./script/release_macos.py 1.0.0-beta.1
+cd .build/releases/v1.0.0-beta.1-local
 shasum -a 256 -c *.sha256
 open *.dmg
 ```
@@ -16,7 +22,7 @@ The default uses the current working tree and ad hoc signing. Repeating a versio
 replaces its local artifacts. Use this for local testing only. Drag **Neon Ink**
 to **Applications**, eject the image and open the installed app.
 
-Both builds verify the finished disk image and mount it read-only. The script checks
+All builds verify the finished disk image and mount it read-only. The script checks
 the Applications shortcut, app signature, version, commit, update and crash
 reporting settings, resource bundles, icons, licenses and Sparkle framework.
 The installed executable’s architecture and UUID must match the build Mac and
@@ -25,57 +31,134 @@ stay together and the script stops before uploading them.
 
 ## Check a downloaded beta on a second Mac
 
-1. Use a fresh account on macOS 27 or later. Download the DMG for the Mac’s
-   architecture and the matching `.dmg.sha256` file from the same release.
-   In their download directory, run `shasum -a 256 -c <checksum-file>`, substituting
-   the actual filename. Continue only if it reports `OK`. Open the image, install
-   as above and launch normally. Treat a Gatekeeper warning as a release blocker.
-2. Use a disposable copy of a Markdown project. Record its files and checksums
-   outside the library. Open a note with a Mermaid diagram, a small interactive
-   HTML report and an HTML report larger than 2 MiB. Check that the last one
-   shows a bounded source preview. Switch libraries, quit and reopen.
-3. Follow the [first review](README.md#install-and-try-neon-ink) and
-   [MCP setup](docs/mcp.md#set-up-access) with a test client. Check the server
-   and library start off. Grant access only to the test library. Leave a private
-   note alongside the shared question. Verify the client can read just the shared
-   thread, reply and revise the document while the reader window is closed.
-4. Reopen the reader. Compare, resolve and approve the revision. Make one more
-   change and confirm approval clears. Record the new checksums and account for
-   every change. Follow the [removal instructions](README.md#remove-neon-ink)
-   and verify the client disconnects and the library still matches the final
-   file list and checksums. Record the version, build, architecture and results.
+Use the `NeonInk-Review.zip` from the same GitHub release as the installer.
+For a local check, run `./demo/prepare-review` at the commit being tested. It contains
+two disposable libraries, an oversized report and the original checksums.
+The **test Mac** needs macOS 27 or later, a fresh account and an MCP client.
 
-## Stage a beta for testers
+1. Download the DMG for the Mac’s architecture and the matching `.dmg.sha256`
+   from the same release. In their download directory, run
+   `shasum -a 256 -c <checksum-file>` using the actual filename. Continue only
+   if it reports `OK`. Drag **Neon Ink** to **Applications**, eject the image
+   and open the installed app normally. Stop if Gatekeeper blocks it.
+2. Unzip the samples. In Terminal, change to the **Neon Ink Review** folder,
+   check that `commit.txt` matches the release commit and run
+   `shasum -a 256 -c original.sha256`. Add **Field Notes** and **Journal** as
+   separate libraries. Check that **Inbox** is empty and both grants and the
+   server are off.
+3. Open **Iceland → Shoot-Plan.md**. Check the diagram and follow the link to
+   **Night-Watch.html**. Try a different time. **Large.html** should show the
+   start of the source and a size warning, with no end marker. Switch to
+   **Journal**, quit and reopen. Check that both libraries return.
+4. In the shooting plan, select a sentence under **Scout the shore**. In
+   **Review**, choose **Share…**, ask “Where should I stand for the midnight
+   shot?” and choose **Share Comment**. Select another sentence, choose
+   **Private Note**, type a unique reminder and choose **Save Private Note**.
+   Run the [keyboard and VoiceOver checks](docs/accessibility.md#keyboard-and-voiceover)
+   using that shared thread. Discard test drafts without sending them.
+5. [Connect a test client](docs/mcp.md#set-up-access). Grant **Read & Write**
+   only to **Field Notes**. Close the reader window and give the client this task.
 
-1. Use a clean, full Git checkout of the pushed commit and a fresh beta number.
+   > Use only Neon Ink MCP. Check that Field Notes is the only shared library.
+   > Read the comments on Iceland/Shoot-Plan.md and reply to my question.
+   > Read the outline and the “Scout the shore” section. Preview a section
+   > update that keeps the heading and adds one sentence about where to stand.
+   > Show me the diff and wait before saving.
+
+6. Check that the client saw only the shared question. The reply and preview
+   should leave **Inbox** empty. Ask the client to save the preview with
+   `update_section` and `preview: false`. Open **Inbox** from the menu bar.
+   Expect one submission. In **Review**, choose **Compare**, check the added
+   sentence and **Resolve** the thread. Confirm approval is still separate.
+   Choose **Approve**, then edit and save the plan outside Neon Ink. Check that
+   approval clears and the thread stays resolved. Use this edit for the
+   [appearance, resizing and motion checks](docs/accessibility.md#appearance-resizing-and-motion).
+7. Leave **Shoot-Plan.md** open, quit Neon Ink and launch it again from
+   Applications. Check that the revised plan and diagram reopen, the thread
+   stays resolved and the edit still needs approval. Switch the diagram to
+   **Source** and confirm that its label and code are readable.
+
+### Check removal
+
+In the same **Neon Ink Review** folder, save the final file list and checksums.
+Only `Field Notes/Iceland/Shoot-Plan.md` should differ from the original.
+
+```sh
+find 'Field Notes' Journal -type f ! -name .DS_Store -exec shasum -a 256 {} + | LC_ALL=C sort -k 2 > final.sha256
+diff -u original.sha256 final.sha256
+```
+
+Follow the [removal instructions](README.md#remove-neon-ink), including token
+revocation, and confirm that the client disconnects. Run the following check.
+An empty diff means the library files and their contents survived removal.
+Record the version, build, commit, architecture and results.
+
+```sh
+find 'Field Notes' Journal -type f ! -name .DS_Store -exec shasum -a 256 {} + | LC_ALL=C sort -k 2 > removed.sha256
+diff -u final.sha256 removed.sha256
+```
+
+## Notarize a test installer
+
+1. Use a clean, full Git checkout and a fresh beta number.
    Run `script/verify` in that checkout. If you verified elsewhere, run
    `swift build` here first to install the pinned Sparkle tools.
 2. Confirm the Developer ID Application certificate with
    `security find-identity -v -p codesigning`. Keep the existing Sparkle signing
-   key for `app.neonink.NeonInk` in the login keychain. Configure the Apple
-   notary profile once with `xcrun notarytool store-credentials neonink-notary`.
-3. Authenticate the GitHub CLI with release access to `pandemicsyn/neonink`.
-   Install the [Sentry CLI](https://cli.sentry.dev/commands/auth/) and use
-   `sentry auth login` or `SENTRY_AUTH_TOKEN`. Check `sentry auth status` and
-   confirm the account can upload debug files to the project named by `SENTRY_DSN`.
+   key for `app.neonink.NeonInk` in the login Keychain. The Developer ID certificate
+   needs its own matching private key on this Mac.
+3. Configure the Apple notary profile once with
+   `xcrun notarytool store-credentials neonink-notary`. Enter the Apple Account,
+   Team ID and app-specific password at the prompts. Use the production Sentry DSN.
 
 ```sh
 export NEONINK_SIGN_IDENTITY='Developer ID Application: Your Name (TEAMID)'
 export NEONINK_NOTARY_PROFILE='neonink-notary'
 export SENTRY_DSN='https://<key>@o<org>.ingest.us.sentry.io/<project>'
-./script/release_macos.py 0.1.0-beta.1 --draft
+./script/release_macos.py 1.0.0-beta.1 --notarize
 ```
 
-The script signs the app with hardened runtime, submits the DMG to Apple, staples
-and validates the ticket, then verifies the mounted app. It signs the update feed
-and uploads matching debug symbols to Sentry. The GitHub **draft prerelease**
-contains the DMG, SHA-256 checksum and signed appcast XML for the current commit.
-Local artifacts remain under
-`.build/releases/v0.1.0-beta.1/`. The script never publishes a release.
+The script signs the app with hardened runtime, submits a temporary ZIP to
+Apple and staples the resulting ticket to the app. It then signs and notarizes
+the DMG, staples the image and validates both tickets, including the one on the
+mounted app. The temporary ZIP stays out of GitHub Releases. The DMG, checksum and
+symbols stay in `.build/releases/v1.0.0-beta.1-notarized/`. This build has production
+updates and crash reporting enabled. The command skips GitHub and symbol uploads.
 
-Before publishing manually, verify the checksum, test a downloaded build on a
-second Mac, confirm the target commit and architecture, and write the release
-notes. Keep the prerelease flag enabled. Increment the beta number for each cut.
+## Stage a beta for testers
+
+Use the [signing setup](#notarize-a-test-installer) above and push the verified
+commit. Authenticate the GitHub CLI with release access to
+`pandemicsyn/neonink`. Install the [Sentry CLI](https://cli.sentry.dev/commands/auth/)
+and use `sentry auth login` or `SENTRY_AUTH_TOKEN`. Check `sentry auth status` and
+confirm the account can upload debug files to the project named by `SENTRY_DSN`.
+
+```sh
+./script/release_macos.py 1.0.0-beta.1 --draft
+```
+
+This builds and notarizes a fresh DMG, signs the update feed and uploads matching
+debug symbols to Sentry. The GitHub **draft prerelease**
+contains the DMG, SHA-256 checksum, signed appcast XML and disposable review samples
+for the current commit.
+Local artifacts remain under
+`.build/releases/v1.0.0-beta.1/`. The script never publishes a release.
+
+## Publish a beta
+
+Verify the downloaded files, run the [second Mac checklist](#check-a-downloaded-beta-on-a-second-mac)
+and confirm the target commit and architecture. Prepare [release notes](docs/releases.md)
+for the site and a short, version-specific summary for GitHub. Publish the tested
+draft in place so the installer, checksum and feed keep their original bytes.
+
+```sh
+gh release edit v1.0.0-beta.1 --repo pandemicsyn/neonink \
+  --notes-file /path/to/beta-notes.md --prerelease --latest=false --draft=false
+```
+
+Finish by [staging the feed and download links](#sparkle-updates) and
+[deploying the site](site/README.md#deployment). The GitHub “latest” URL does
+not select a prerelease.
 
 ## Crash reporting
 
@@ -86,8 +169,9 @@ send only their domain and code, `NSError` user info is dropped, file I/O tracin
 off, and the home directory is redacted from messages, breadcrumbs, logs, stack frames
 and image paths.
 
-Drafts require `SENTRY_DSN` and the [Sentry CLI](https://cli.sentry.dev) signed in
-with `sentry auth login` or `SENTRY_AUTH_TOKEN`. The release script writes the DSN
+Developer ID builds require `SENTRY_DSN`. Only drafts need the
+[Sentry CLI](https://cli.sentry.dev) signed in with `sentry auth login` or
+`SENTRY_AUTH_TOKEN`. The release script writes the DSN
 into `Info.plist` with the `production` environment and a `neonink@<version>+<build>`
 release. Every build writes `NeonInk.dSYM` beside the DMG, and drafts upload it to
 the project the DSN names after notarization, so crash frames show function names
@@ -112,12 +196,14 @@ After the GitHub prerelease is public, use an up-to-date checkout with the
 Astro site and the same local artifacts. Run on the same architecture as the build.
 
 ```sh
-./script/release_macos.py 0.1.0-beta.1 --stage-feed
+./script/release_macos.py 1.0.0-beta.1 --stage-feed
 ```
 
-This verifies the signatures, release status, asset URL, length and GitHub
-SHA-256 digest. It stages the XML in the site directory for review without
-running git add or deploying. Commit the file and deploy the site normally.
+This verifies both signatures, the prerelease status, the checksum and all four
+GitHub asset URLs, lengths and SHA-256 digests. It stages the XML in the site
+directory. On Apple silicon it also updates the three download routes in
+`site/public/_redirects`. Review and commit those files together, then deploy
+the site normally.
 The assets-only Worker serves `https://neonink.app/updates/appcast-arm64.xml`
 (or `appcast-x86_64.xml` for Intel). GitHub Releases serves the DMG.
 Keep the XML byte-for-byte intact, including during site rollbacks. Verify after deployment:
@@ -125,6 +211,10 @@ Keep the XML byte-for-byte intact, including during site rollbacks. Verify after
 ```sh
 arch=$(uname -m)
 curl -fsSL "https://neonink.app/updates/appcast-$arch.xml" | cmp - "site/public/updates/appcast-$arch.xml"
+dir=.build/releases/v1.0.0-beta.1
+curl -fsSL https://neonink.app/download | cmp - "$dir"/NeonInk-1.0.0-beta.1-arm64.dmg
+curl -fsSL https://neonink.app/download/checksum | cmp - "$dir"/*.dmg.sha256
+curl -fsSL https://neonink.app/download/samples | cmp - "$dir"/NeonInk-Review.zip
 ```
 
 Test Check for Updates from an older installed beta on another Mac. Verify that

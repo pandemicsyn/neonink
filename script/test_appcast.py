@@ -34,23 +34,35 @@ class FeedTests(unittest.TestCase):
             os.chdir(tmp)
             public = Path("site/public")
             public.mkdir(parents=True)
-            dmg = Path("NeonInk-0.1.0-beta.1-arm64.dmg")
+            dmg = Path("NeonInk-1.0.0-beta.1-arm64.dmg")
             dmg.write_bytes(b"test image")
-            feed = appcast.create(dmg, "0.1.0-beta.1", "42", "arm64")
+            feed = appcast.create(dmg, "1.0.0-beta.1", "42", "arm64")
             item = ET.parse(feed).find("channel/item")
             self.assertEqual(item.findtext(appcast.SU + "channel"), "beta")
             self.assertEqual(item.findtext(appcast.SU + "minimumSystemVersion"), appcast.MINIMUM_MACOS)
-            asset = dict(browser_download_url=item.find("enclosure").get("url"),
-                         size=dmg.stat().st_size, digest="sha256:wrong")
-            metadata = dict(draft=False, prerelease=True, assets=[asset])
+            self.assertEqual(item.findtext(appcast.SU + "fullReleaseNotesLink"), "https://neonink.app/releases/")
+            base = item.find("enclosure").get("url").removesuffix(dmg.name)
+            checksum = dmg.with_suffix(".dmg.sha256")
+            checksum.write_text(f"{hashlib.sha256(dmg.read_bytes()).hexdigest()}  {dmg.name}\n")
+            samples = Path("NeonInk-Review.zip")
+            samples.write_bytes(b"disposable samples")
+            assets = [dict(browser_download_url=base + path.name, size=path.stat().st_size,
+                           digest="sha256:" + hashlib.sha256(path.read_bytes()).hexdigest())
+                      for path in (dmg, checksum, feed, samples)]
+            metadata = dict(draft=False, prerelease=True, assets=assets)
 
             def stage():
                 with patch.object(subprocess, "check_output", return_value=json.dumps(metadata)):
-                    appcast.stage(Path("."), "0.1.0-beta.1", "arm64")
+                    appcast.stage(Path("."), "1.0.0-beta.1", "arm64")
 
-            with self.assertRaises(SystemExit):
+            for asset in assets:
+                with patch.dict(asset, digest="sha256:wrong"), self.assertRaisesRegex(SystemExit, "release asset"):
+                    stage()
+            self.assertFalse((public / "_redirects").exists())
+            with patch.dict(metadata, assets=assets[:-1]), self.assertRaisesRegex(SystemExit, "NeonInk-Review"):
                 stage()
-            asset["digest"] = "sha256:" + hashlib.sha256(dmg.read_bytes()).hexdigest()
+            with patch.dict(metadata, prerelease=False), self.assertRaisesRegex(SystemExit, "prerelease"):
+                stage()
             metadata["draft"] = True
             with self.assertRaises(SystemExit):
                 stage()
@@ -58,7 +70,13 @@ class FeedTests(unittest.TestCase):
             with patch.object(appcast, "MINIMUM_MACOS", "99.0"):
                 with self.assertRaisesRegex(SystemExit, "minimum macOS version"):
                     stage()
+            redirects = public / "_redirects"
+            redirects.write_text("# Preserve this\n/guide /install/ 301\n/download /old 302\n")
             stage()
+            self.assertEqual(redirects.read_text().splitlines(), [
+                "# Preserve this", "/guide /install/ 301", f"/download {base}{dmg.name} 302",
+                f"/download/checksum {base}{checksum.name} 302", f"/download/samples {base}{samples.name} 302",
+            ])
             self.assertEqual((public / "updates" / feed.name).read_bytes(), feed.read_bytes())
             with self.assertRaises(SystemExit):
                 stage()

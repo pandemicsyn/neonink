@@ -4,8 +4,6 @@ import { defineConfig } from 'astro/config';
 import { site, socialImage } from './src/social.mjs';
 import repoDocs from './integrations/repo-docs.mjs';
 
-const repo = 'https://github.com/pandemicsyn/neonink';
-
 // https://astro.build/config
 export default defineConfig({
 	site,
@@ -18,8 +16,6 @@ export default defineConfig({
 				'A native Markdown workspace for your Mac. Beautiful to read, effortless to navigate, and built for working alongside AI agents.',
 			logo: { src: './src/assets/logo.svg', alt: 'Neon Ink' },
 			favicon: '/favicon.svg',
-			social: [{ icon: 'github', label: 'GitHub', href: repo }],
-			editLink: { baseUrl: `${repo}/edit/main/site/` },
 			customCss: ['./src/styles/theme.css'],
 			components: {
 				// Appearance follows the app: System / Light / Dark plus a theme pick per appearance.
@@ -36,10 +32,13 @@ export default defineConfig({
 					label: 'Product',
 					items: [
 						{ label: 'Overview', slug: 'overview' },
+						{ label: 'Install and try Neon Ink', slug: 'install' },
+						{ label: 'Connect an agent', slug: 'mcp' },
+						{ label: 'Keyboard and VoiceOver', slug: 'accessibility' },
+						{ label: 'Themes', slug: 'themes' },
+						{ label: 'Release notes', slug: 'releases' },
 						{ label: 'Roadmap', slug: 'roadmap' },
 						{ label: 'Feature catalog', slug: 'features' },
-						{ label: 'Themes', slug: 'themes' },
-						{ label: 'Connect an agent', slug: 'mcp' },
 					],
 				},
 				{

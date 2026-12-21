@@ -2,7 +2,7 @@
 
 Read the [product vision](PRODUCT.md) for the review workflow and the [feature catalog](docs/features.md) for the broader backlog and ideas still awaiting a milestone.
 
-**Proposed sequence for v1.** The first milestone should be useful on its own. The next three complete the everyday workflow of reading a document, sharing feedback with an agent and approving a revised version. The final two expand the formats we can read and prepare the app for release.
+**Six milestones for the 1.0 beta.** The first delivers a standalone reader. The next three cover finding changes, sharing feedback with an agent and approving a revised document. The final two add rich formats and prepare the app for release.
 
 ## 1. Read across existing libraries
 
@@ -68,11 +68,15 @@ An agent edit during an unsaved human edit leaves both versions recoverable. Ope
 ## 6. Prepare the first release
 
 - [x] Create a [redistributable benchmark corpus](script/README.md#reader-corpus) with prose, tables, code, diagrams and large files. Track first readable frame, scroll hitches, memory and cache behavior across releases.
-- [ ] Test VoiceOver, keyboard-only use, light and dark appearance, window resizing and high refresh rate displays.
+- [x] Test [VoiceOver and keyboard navigation](docs/accessibility.md), light and dark appearance, window resizing and high refresh rate displays.
 - [x] [Verify recovery](Tests/NeonInkTests/Recovery/M6RecoveryRegressionTests.swift) from cache corruption, permission changes and [interrupted saves](Tests/NeonInkAppTests/MarkdownEditorSessionTests.swift). Document [what agents can access](docs/mcp.md#what-agents-can-access).
-- [ ] Package, sign and notarize the app with its embedded server. Publish installation, MCP setup and removal instructions.
+- [x] Sign and notarize the app, its embedded server and the disk image. Publish [1.0 beta 1](docs/releases.md) with [installation and removal instructions](docs/install.md) and the [MCP setup guide](docs/mcp.md#set-up-access).
 
 **Ready when** a fresh Mac can complete the read, comment, agent revision and approval workflow from the published instructions, then uninstall with the library intact.
+
+**Reader checks** on an M4 Pro Mac mini covered VoiceOver announcements for filtered results, keyboard focus in notes and replies, diagram controls and resizing in light and dark appearances. We measured scrolling on a 144 Hz display. In five offscreen benchmark runs using the source for build 289, the median time to first readable text was 105 ms for a 2 MiB note and 500 ms for a 2 MiB survey with 9,344 headings.
+
+**Release checks** used a fresh app profile on the same Mac mini. Gatekeeper accepted the downloaded app and disk image. We shared a comment, kept a note private, compared the agent’s revision and verified that a later edit cleared approval. Agent access stayed off after revocation and relaunch. All 14 sample files kept their names and contents through uninstall. A second Mac was unavailable for an independent install.
 
 ## Decisions to revisit
 
