@@ -2,6 +2,7 @@
 import starlight from '@astrojs/starlight';
 import { defineConfig } from 'astro/config';
 import { site, socialImage } from './src/social.mjs';
+import interfaceAudit from './integrations/interface-audit.mjs';
 import repoDocs from './integrations/repo-docs.mjs';
 
 // https://astro.build/config
@@ -50,5 +51,7 @@ export default defineConfig({
 				},
 			],
 		}),
+		// Copy the direct-link report only after Starlight has finished indexing.
+		interfaceAudit(),
 	],
 });
