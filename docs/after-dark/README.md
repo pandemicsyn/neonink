@@ -2,6 +2,10 @@
 
 Open [the interactive briefing](index.html) locally in a browser. The file includes the artwork, shader and all three soundtracks so you can send it around on its own. This is a design study. It uses sample content, simulates the folder picker and leaves the native app and your files alone.
 
+## Implementation
+
+Follow the [three-milestone plan](implementation-plan.md) for Getting Started, the main UI and copy. It includes dependencies, design decisions and acceptance checks for each milestone.
+
 ## Copy audit
 
 Open **Copy audit** in the [interactive briefing](index.html#copy-audit) or [read the full review on GitHub](copy-audit.md). Search 102 app entries and 30 Astro landing page entries by wording, source file, area or priority. Start with **First** for decisions involving unsaved work, agent access and approval. **Keep** marks wording worth preserving. The mockups remain design experiments.
