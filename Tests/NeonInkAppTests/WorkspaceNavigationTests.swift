@@ -29,7 +29,8 @@ final class WorkspaceNavigationTests: XCTestCase {
         store.documentsByLibrary[field.id] = Array(files.prefix(3))
         store.documentsByLibrary[field.id]?.append(files[3])
         for (trip, item) in zip(trips, files) {
-            XCTAssertTrue(store.documentLocations.location(item.id).hasPrefix(trip))
+            XCTAssertEqual(store.documentLocations.location(item.id), trip)
+            XCTAssertEqual(store.displayLocation(item.id), "\(trip) · Field Notes")
         }
         store.listFilterQuery = "Northern"
         XCTAssertEqual(store.visibleDocuments.map(\.id), [files[0].id])

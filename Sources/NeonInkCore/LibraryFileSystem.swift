@@ -24,6 +24,7 @@ public enum LibraryScanError: Error, LocalizedError, Equatable, Sendable {
 public enum ResolvedLink: Equatable, Sendable {
     case internalAnchor(fragment: String)
     case libraryDocument(DocumentID, fragment: String?)
+    case ambiguous([DocumentID], fragment: String?)
     case external(URL)
     case missing(path: String)
     case blocked(reason: String)
@@ -323,8 +324,8 @@ public enum LibraryFileSystem {
             return .blocked(reason: "Link points outside the library “\(library.displayName)”.")
         }
 
-        // Try exact path first, then implicit .md extension
-        var resolvedTarget: URL?
+        // An extensionless link can have two distinct, valid Markdown destinations.
+        var targets: [DocumentID] = []
         let candidatesToTry: [URL] = {
             if candidate.pathExtension.isEmpty {
                 return [candidate, candidate.appendingPathExtension("md"), candidate.appendingPathExtension("markdown")]
@@ -340,23 +341,17 @@ public enum LibraryFileSystem {
             if let values = try? resolved.resourceValues(forKeys: [.isRegularFileKey]),
                values.isRegularFile == true,
                DocumentFormat.from(fileExtension: resolved.pathExtension) != nil {
-                resolvedTarget = resolved
-                break
+                guard let path = relativePath(from: canonicalRoot, to: resolved), !path.isEmpty else {
+                    return .blocked(reason: "Link target is outside the library root.")
+                }
+                let id = DocumentID(libraryID: library.id, relativePath: path)
+                if !targets.contains(id) { targets.append(id) }
             }
         }
 
-        guard let target = resolvedTarget else {
-            return .missing(path: decodedPath)
-        }
-
-        guard let targetRelativePath = relativePath(from: canonicalRoot, to: target), !targetRelativePath.isEmpty else {
-            return .blocked(reason: "Link target is outside the library root.")
-        }
-
-        return .libraryDocument(
-            DocumentID(libraryID: library.id, relativePath: targetRelativePath),
-            fragment: fragment
-        )
+        guard let first = targets.first else { return .missing(path: decodedPath) }
+        if targets.count > 1 { return .ambiguous(targets, fragment: fragment) }
+        return .libraryDocument(first, fragment: fragment)
     }
 
     static func isTransientNotFoundError(_ error: Error) -> Bool {

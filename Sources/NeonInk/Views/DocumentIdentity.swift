@@ -25,19 +25,26 @@ struct DocumentLocations {
                         counts[depth][suffix, default: 0] += 1
                     }
                 }
+                // Elide only the shared tail. Keep at least one folder on each
+                // path so a shorter path remains distinct from a nested copy.
+                let shortest = parts.map(\.count).min() ?? 0
+                let commonTail = counts.prefix(max(0, shortest - 1)).prefix { $0.count == 1 }.count
+                let directoryCounts = Dictionary(grouping: ids, by: { $0.directoryPath.lowercased() })
                 for (index, id) in ids.enumerated() {
                     let path = parts[index]
                     var suffix = ""
                     for (depth, component) in path.reversed().enumerated() {
                         suffix = component.lowercased() + "/" + suffix
                         if counts[depth][suffix] == 1 {
-                            distinct[id] = path.suffix(depth + 1).joined(separator: " › ")
+                            distinct[id] = path.suffix(depth + 1).dropLast(commonTail).joined(separator: " › ")
                             break
                         }
                     }
                     if distinct[id] == nil {
-                        distinct[id] = path.isEmpty ? "Library root" : path.joined(separator: " › ")
-                        needsExtension.insert(id)
+                        distinct[id] = path.isEmpty ? "Library root" : path.dropLast(commonTail).joined(separator: " › ")
+                        if directoryCounts[id.directoryPath.lowercased(), default: []].count > 1 {
+                            needsExtension.insert(id)
+                        }
                     }
                 }
             }
@@ -54,6 +61,7 @@ struct DocumentLocations {
     }
 
     func location(_ id: DocumentID, library: String? = nil) -> String {
+        if let unique = distinct[id], let library { return "\(unique) · \(library)" }
         let parent = distinct[id] ?? id.directoryPath.split(separator: "/").last.map(String.init)
         return [library, parent].compactMap { $0 }.joined(separator: " › ")
     }

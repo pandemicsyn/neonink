@@ -839,6 +839,38 @@ final class AppStoreReaderAndReviewTests: XCTestCase {
 
     // MARK: - Relative URLs
 
+    func testImplicitLinkAsksBeforeOpeningAndNeverSubstitutesAnotherTarget() async throws {
+        let workspace = try makeTempDirectory(prefix: "LinkChoice")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let folder = workspace.appendingPathComponent("Library")
+        try writeUTF8("# Start\n\n[Plan](Plan#status)", to: "Start.md", in: folder)
+        let preferred = try writeUTF8("# First\n\n## Status", to: "Plan.md", in: folder)
+        try writeUTF8("# Second\n\n## Status", to: "Plan.markdown", in: folder)
+        let library = LibraryRecord(displayName: "Field Notes", rootPath: folder.path)
+        let (store, _, _) = try makeStore(appSupportDir: workspace.appendingPathComponent("Profile"), libraries: [library])
+        let start = DocumentID(libraryID: library.id, relativePath: "Start.md")
+        store.openDocument(start)
+        await flushDocumentWork(store)
+        store.handleLinkTap(rawHref: "Plan#status")
+        let stale = try XCTUnwrap(store.pendingLinkChoice)
+        XCTAssertEqual(stale.candidates.map(\.relativePath), ["Plan.md", "Plan.markdown"])
+        XCTAssertEqual(stale.fragment, "status")
+        XCTAssertEqual(store.currentDocumentID, start)
+        try FileManager.default.removeItem(at: preferred)
+        store.followLink(stale.candidates[0], from: stale)
+        await flushDocumentWork(store)
+        XCTAssertEqual(store.currentDocumentID, start)
+        XCTAssertNil(store.pendingLinkChoice)
+        try writeUTF8("# First", to: "Plan.md", in: folder)
+        store.handleLinkTap(rawHref: "Plan#status")
+        let choice = try XCTUnwrap(store.pendingLinkChoice)
+        store.followLink(choice.candidates[1], from: choice)
+        await flushDocumentWork(store)
+        XCTAssertEqual(store.currentDocumentID?.relativePath, "Plan.markdown")
+        XCTAssertEqual(store.loadedDocument?.sourceText, "# Second\n\n## Status")
+        XCTAssertTrue(store.canGoBack)
+    }
+
     func testRelativeAssetAndLinkResolutionHandlesNonCanonicalPathsAndQueries() throws {
         let workspace = try makeTempDirectory(prefix: "RelativeURLs")
         defer { try? FileManager.default.removeItem(at: workspace) }

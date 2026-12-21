@@ -101,6 +101,7 @@ public final class AppStore {
     var expandedLibraryIDs: Set<UUID> = []
     var expandedFolderIDs: Set<String> = []
     let backlinkNavigation = BacklinkNavigation()
+    var pendingLinkChoice: LinkChoice?
     let recentCursor = DocumentListSelection<RecentlyChangedRowItem>()
     let inboxCursor = DocumentListSelection<ReviewInboxRowItem>()
     var searchCursor = 0
@@ -226,6 +227,7 @@ public final class AppStore {
         didSet {
             if currentDocumentID != oldValue {
                 backlinkNavigation.reset()
+                pendingLinkChoice = nil
             }
         }
     }
@@ -3438,6 +3440,14 @@ public final class AppStore {
             }
         case .libraryDocument(let targetID, let fragment):
             openDocument(targetID, recordHistory: true, targetSlug: fragment)
+        case .ambiguous(let candidates, let fragment):
+            let available = candidates.filter { !LibraryFileSystem.isPathExcluded(relativePath: $0.relativePath, exclusions: lib.exclusions) }
+            guard !available.isEmpty else {
+                showBanner("The matching documents are excluded from this library.", kind: .warning)
+                return
+            }
+            pendingLinkChoice = LinkChoice(source: docID, revision: currentDocumentRevision, href: rawHref,
+                                           candidates: available, fragment: fragment, library: lib)
         case .external(let url):
             NSWorkspace.shared.open(url)
         case .missing(let path):

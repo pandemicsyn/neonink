@@ -846,6 +846,10 @@ struct MainContentView: View {
             QuickOpenSheet(store: store)
                 .preferredColorScheme(store.preferredSwiftUIColorScheme)
         }
+        .sheet(item: $store.pendingLinkChoice) { choice in
+            LinkChoiceView(store: store, choice: choice)
+                .preferredColorScheme(store.preferredSwiftUIColorScheme)
+        }
         .sheet(item: $store.activeSTLPreview) { request in
             STLPreviewSheetView(
                 request: request,

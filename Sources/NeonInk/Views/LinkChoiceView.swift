@@ -1,0 +1,72 @@
+import NeonInkCore
+import SwiftUI
+
+struct LinkChoice: Identifiable {
+    let id = UUID()
+    let source: DocumentID
+    let revision: String?
+    let href: String
+    let candidates: [DocumentID]
+    let fragment: String?
+    let library: LibraryRecord
+}
+
+extension AppStore {
+    func followLink(_ target: DocumentID, from choice: LinkChoice) {
+        guard pendingLinkChoice?.id == choice.id else { return }
+        pendingLinkChoice = nil
+        guard choice.source == currentDocumentID, choice.revision == currentDocumentRevision,
+              let live = library(for: choice.source.libraryID), live.rootPath == choice.library.rootPath,
+              live.rootIdentity == choice.library.rootIdentity, !offlineLibraryIDs.contains(live.id),
+              choice.candidates.contains(target), !SearchExclusions.isExcluded(relativePath: target.relativePath, in: live) else {
+            showBanner("The link or library changed. Follow the link again.", kind: .warning)
+            return
+        }
+
+        let resolved = LibraryFileSystem.resolveLink(href: choice.href, from: choice.source, in: live)
+        let stillAvailable = switch resolved {
+        case .libraryDocument(let id, _): id == target
+        case .ambiguous(let ids, _): ids.contains(target)
+        default: false
+        }
+        guard stillAvailable else {
+            showBanner("That document is no longer available. Follow the link again.", kind: .warning)
+            return
+        }
+        openDocument(target, recordHistory: true, targetSlug: choice.fragment)
+    }
+}
+
+struct LinkChoiceView: View {
+    let store: AppStore
+    let choice: LinkChoice
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Which file should open?").font(.title2.weight(.semibold))
+            Text("The link “\(choice.href)” matches more than one file in \(choice.library.displayName).")
+                .lineLimit(3).truncationMode(.middle).foregroundStyle(.secondary)
+            ForEach(choice.candidates, id: \.self) { target in
+                Button {
+                    store.followLink(target, from: choice)
+                } label: {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(target.fileName).font(.headline).lineLimit(2).truncationMode(.middle)
+                        if !target.directoryPath.isEmpty {
+                            Text(target.directoryPath).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(6).contentShape(Rectangle())
+                }
+                .accessibilityLabel(target.relativePath)
+                .help(target.relativePath)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel") { store.pendingLinkChoice = nil }.keyboardShortcut(.cancelAction)
+            }
+        }
+        .padding(22).frame(width: 460)
+    }
+}

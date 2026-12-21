@@ -121,10 +121,15 @@ enum SearchLinkResolver {
         in library: LibraryRecord
     ) -> String? {
         let resolved = LibraryFileSystem.resolveLink(href: href, from: documentID, in: library)
-        guard case .libraryDocument(let targetID, _) = resolved else {
-            return nil
+        // Keep the existing .md-first convention for indexing an implicit link once.
+        // The reader presents every possible destination before following the link.
+        let target: DocumentID?
+        switch resolved {
+        case .libraryDocument(let id, _): target = id
+        case .ambiguous(let ids, _): target = ids.first
+        default: return nil
         }
-        guard targetID.libraryID == library.id,
+        guard let targetID = target, targetID.libraryID == library.id,
               targetID.relativePath != documentID.relativePath,
               !SearchExclusions.isExcluded(relativePath: targetID.relativePath, in: library) else {
             return nil
