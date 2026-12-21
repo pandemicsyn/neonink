@@ -111,7 +111,8 @@ final class AppEditorControllerTests: XCTestCase {
     /// the mounted workspace, MarkdownEditorSession bindings and native layout.
     func testLiveWorkspaceTypingBenchmark() async throws {
         let workload = ProcessInfo.processInfo.environment["NEONINK_LIVE_BENCH"]
-        guard workload == "1" || workload == "burst" else {
+        let includeTables = workload == "tables"
+        guard workload == "1" || workload == "burst" || includeTables else {
             throw XCTSkip("Opt-in Live Preview release benchmark.")
         }
         let workspace = try makeTempDirectory()
@@ -125,9 +126,34 @@ final class AppEditorControllerTests: XCTestCase {
         panel.contentView = host
         defer { panel.contentView = nil }
         let paragraph = String(repeating: "A *quiet* **night** at the café. See [the plan](plan.md) before leaving. ", count: 8) + "\n\n"
+        let requestedRows = Int(ProcessInfo.processInfo.environment["NEONINK_LIVE_TABLE_ROWS"] ?? "") ?? 4
+        let rows = min(96, max(4, requestedRows))
+        let table = """
+        Camera settings
+
+        | Lens | Notes | ISO |
+        | :--- | :---: | ---: |
+        | 20 mm | Long exposure under a bright moon over the **ridge** | 1600 |
+        | 35 mm | Before sunrise | 2000 |
+        | 50 mm | Waterfalls | 1200 |
+        | 70 mm | First light | 0400 |
+
+        """ + String(repeating: "| 35 mm | Evening at the lagoon | 0800 |\n", count: rows - 4)
         for size in [50, 500, 2048] {
             let id = DocumentID(libraryID: library.id, relativePath: "\(size).md")
-            let source = String(repeating: paragraph, count: size * 1024 / paragraph.utf8.count)
+            let targets = [0.0, 0.5, 0.85]
+            let insert = includeTables ? table + "\n" : ""
+            let budget = size * 1024 - targets.count * insert.utf8.count
+            let count = budget / paragraph.utf8.count
+            var parts = [String](repeating: paragraph, count: count)
+            var positions = [Int]()
+            for fraction in targets {
+                let index = Int(Double(count) * fraction)
+                positions.append(index * paragraph.utf16.count + positions.count * insert.utf16.count)
+                parts[index] = insert + paragraph
+            }
+            let source = parts.joined()
+            XCTAssertLessThanOrEqual(source.utf8.count, size * 1024)
             let length = source.utf16.count
             try writeUTF8(source, to: id.relativePath, in: root)
             let opened = CACurrentMediaTime()
@@ -149,6 +175,9 @@ final class AppEditorControllerTests: XCTestCase {
             display()
             print("Open \(size) KiB to first Live draw \((CACurrentMediaTime() - opened) * 1000) ms")
             await flushDocumentWork(store)
+            // Isolate file switching from the previous note's undo stack and
+            // pending editor work when comparing first-draw costs.
+            if ProcessInfo.processInfo.environment["NEONINK_LIVE_OPEN_ONLY"] == "1" { continue }
             for mode in [MarkdownWorkspaceMode.live, .source] {
                 store.sourceEditor.selectMode(mode)
                 let ready = await waitUntil {
@@ -159,16 +188,63 @@ final class AppEditorControllerTests: XCTestCase {
                 var times = [Double]()
                 var edits = [Double]()
                 var layouts = [Double]()
-                for fraction in [0.0, 0.5, 0.85] {
-                    let line = Int(Double(source.utf8.count / paragraph.utf8.count) * fraction)
-                    let selection = NSRange(location: line * paragraph.utf16.count + 2, length: 0)
+                var entries = [Double]()
+                var exits = [Double]()
+                var cachedExits = [Double]()
+                for start in positions {
+                    let cell = (table as NSString).range(of: "1600").location
+                    let selection = NSRange(location: start + (includeTables ? cell : 2), length: 0)
+                    if includeTables, let preview = view.livePreview {
+                        let header = start + (table as NSString).range(of: "| Lens").location
+                        let outside = NSRange(location: start, length: 0)
+                        view.setSelectedRange(outside)
+                        view.scrollRangeToVisible(outside)
+                        display()
+                        // Seeking far into a note can take several viewport
+                        // passes as estimated paragraph heights settle. Exclude
+                        // the seek and require the first row in every sample.
+                        for _ in 0..<4 {
+                            let first = try XCTUnwrap(preview.glyphRect(at: header))
+                            let y = first.minY - view.visibleRect.minY
+                            if (0...160).contains(y) { break }
+                            view.scroll(NSPoint(x: 0, y: max(0, first.minY - 80)))
+                            display()
+                        }
+                        for step in 0..<20 {
+                            let frame = try XCTUnwrap(preview.glyphRect(at: header))
+                            guard frame.height > 100, view.visibleRect.contains(NSPoint(x: frame.midX, y: frame.minY + 48)) else {
+                                return XCTFail("Table at \(header) outside viewport on step \(step). Grid \(frame), viewport \(view.visibleRect)")
+                            }
+                            let begin = CACurrentMediaTime()
+                            view.setSelectedRange(selection)
+                            display()
+                            entries.append((CACurrentMediaTime() - begin) * 1000)
+                            let revealed = try XCTUnwrap(preview.glyphRect(at: header))
+                            XCTAssertLessThan(revealed.height, 100)
+                            XCTAssertTrue(view.visibleRect.intersects(revealed))
+                            // Each exit includes a fresh layout for newly edited content.
+                            let value = step == 19 ? "1600" : String(5000 + entries.count)
+                            view.insertText(value, replacementRange: NSRange(location: selection.location, length: 4))
+                            display()
+                            let end = CACurrentMediaTime()
+                            view.setSelectedRange(outside)
+                            display()
+                            exits.append((CACurrentMediaTime() - end) * 1000)
+                            view.setSelectedRange(selection)
+                            display()
+                            let cached = CACurrentMediaTime()
+                            view.setSelectedRange(outside)
+                            display()
+                            cachedExits.append((CACurrentMediaTime() - cached) * 1000)
+                        }
+                    }
                     view.setSelectedRange(selection)
                     view.scrollRangeToVisible(selection)
                     display()
                     for step in 0..<42 {
                         autoreleasepool {
                             let start = CACurrentMediaTime()
-                            if workload == "burst" ? (step < 21) : step.isMultiple(of: 2) {
+                            if workload != "1" ? (step < 21) : step.isMultiple(of: 2) {
                                 view.insertText("x", replacementRange: view.selectedRange())
                             } else {
                                 view.deleteBackward(nil)
@@ -188,6 +264,10 @@ final class AppEditorControllerTests: XCTestCase {
                     XCTAssertEqual(view.selectedRange(), selection)
                     XCTAssertEqual(store.sourceEditor.text, source)
                 }
+                if !entries.isEmpty {
+                    print("Table \(size) KiB \(rows) rows entry p95 \(entries.sorted()[56]) ms · changed exit p95 \(exits.sorted()[56]) ms"
+                        + " · cached exit p95 \(cachedExits.sorted()[56]) ms (60 transitions)")
+                }
                 times.sort()
                 print("Editor \(size) KiB \(mode) p50 \(times[60]) ms p95 \(times[113]) ms (\(times.count) samples)"
                     + " · edit p95 \(edits.sorted()[113]) ms · layout p95 \(layouts.sorted()[113]) ms")
@@ -195,6 +275,59 @@ final class AppEditorControllerTests: XCTestCase {
         }
         store.sourceEditor.returnToReader()
         _ = await store.sourceEditor.flushPendingDraft()
+    }
+
+    func testLiveTableClickEditUndoAndSavePreserveMarkdown() async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Notes", isDirectory: true)
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let id = DocumentID(libraryID: library.id, relativePath: "settings.md")
+        let original = "# Shoot\r\n\r\n| Lens | ISO |\r\n| --- | ---: |\r\n| **20 mm** | 1600 |  \r\n\r\nAfter"
+        let url = try writeUTF8(original, to: id.relativePath, in: root)
+        let (store, _, _) = try makeStore(appSupportDir: workspace, libraries: [library])
+        let editor = store.sourceEditor
+        let host = NSHostingView(rootView: ReaderContainerView(store: store, reviewDraftSession: ReviewInspectorDraftSession()))
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 820, height: 640),
+                            styleMask: .borderless, backing: .buffered, defer: false)
+        panel.contentView = host
+        defer { panel.contentView = nil }
+        store.openDocument(id)
+        await flushDocumentWork(store)
+        let appeared = await waitUntil {
+            host.layoutSubtreeIfNeeded()
+            return editor.mode == .live && sourceView(host)?.livePreview != nil
+        }
+        XCTAssertTrue(appeared)
+        let view = try XCTUnwrap(sourceView(host))
+        let preview = try XCTUnwrap(view.livePreview)
+        panel.makeFirstResponder(view)
+        let text = view.string as NSString
+        let header = text.range(of: "| Lens").location
+        let cell = text.range(of: "1600")
+        let rect = try XCTUnwrap(preview.glyphRect(at: header))
+        XCTAssertGreaterThan(rect.height, 50)
+        XCTAssertTrue(preview.handleClick(at: NSPoint(x: rect.maxX - 20, y: rect.maxY - 12)))
+        XCTAssertEqual(view.selectedRange().location, cell.location)
+        XCTAssertLessThan(try XCTUnwrap(preview.glyphRect(at: header)).height, 50)
+        XCTAssertFalse(editor.session.hasUnsavedChanges)
+        view.insertText("3200", replacementRange: cell)
+        view.setSelectedRange(NSRange(location: 0, length: 0))
+        XCTAssertGreaterThan(try XCTUnwrap(preview.glyphRect(at: header)).height, 50)
+        XCTAssertTrue(editor.text.contains("3200"))
+        let undo = try XCTUnwrap(view.undoManager)
+        undo.undo()
+        XCTAssertEqual(editor.text, original.replacingOccurrences(of: "\r\n", with: "\n"))
+        undo.redo()
+        XCTAssertTrue(editor.text.contains("3200"))
+        editor.save()
+        let flushed = await editor.flushPendingDraft()
+        XCTAssertTrue(flushed)
+        await flushDocumentWork(store)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), original.replacingOccurrences(of: "1600", with: "3200"))
+        XCTAssertEqual(editor.mode, .live)
+        editor.selectMode(.read)
+        _ = await editor.flushPendingDraft()
     }
 
     func testWorkspaceOpensInLiveAndSwitchesSourceWithoutReplacingTheEditor() async throws {

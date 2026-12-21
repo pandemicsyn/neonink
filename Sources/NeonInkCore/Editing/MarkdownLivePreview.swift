@@ -14,19 +14,23 @@ public struct LivePreviewDocument: Equatable, Sendable {
 /// TextKit 2 requests paragraphs on demand. Only the display copies contain hidden
 /// syntax or attachments. The editor, pasteboard, undo manager and disk always see Markdown.
 @MainActor
-public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorageDelegate {
+public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorageDelegate, @MainActor NSTextStorageDelegate {
     private weak var view: NSTextView?
     private let media: LivePreviewMedia
     private let markup: LivePreviewMarkup
+    private let tables: LivePreviewTables
+    private var pendingTableRefresh: NSRange?
     private var active = NSNotFound
 
     public var isLoadingMedia: Bool { media.isLoading }
     public var diagramRenderCount: Int { media.renderCount }
+    var tableParseCount: Int { tables.parseCount }
 
     public init(document: LivePreviewDocument, theme: ResolvedThemeSnapshot) {
         media = LivePreviewMedia(document: document.fileURL, libraryRoot: document.libraryRoot,
                                  theme: MermaidThemeStyle(snapshot: theme))
         markup = LivePreviewMarkup(theme: theme)
+        tables = LivePreviewTables(theme: theme)
         super.init()
         media.onReady = { [weak self] range in self?.refresh(range) }
     }
@@ -44,20 +48,54 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
         self.view = view
         active = view.window?.firstResponder === view ? view.selectedRange().location : NSNotFound
         media.index(storage.mutableString)
-        storage.delegate = media
+        tables.reset()
+        selectTable(at: active, in: storage.mutableString)
+        storage.delegate = self
         content.delegate = self
         refresh(NSRange(location: 0, length: storage.length))
     }
 
     public func detach() {
         media.detach()
+        tables.reset()
+        pendingTableRefresh = nil
         guard let view else { return }
-        if view.textStorage?.delegate === media { view.textStorage?.delegate = nil }
+        if view.textStorage?.delegate === self { view.textStorage?.delegate = nil }
         if view.textContentStorage?.delegate === self {
             view.textContentStorage?.delegate = nil
             refresh(NSRange(location: 0, length: view.textStorage?.length ?? 0))
         }
         self.view = nil
+    }
+
+    public func textStorage(_ storage: NSTextStorage, willProcessEditing mask: NSTextStorageEditActions,
+                            range: NSRange, changeInLength delta: Int) {
+        guard mask.contains(.editedCharacters) else { return }
+        media.textStorage(storage, willProcessEditing: mask, range: range, changeInLength: delta)
+        guard range.location != NSNotFound, NSMaxRange(range) <= storage.length else {
+            tables.reset()
+            return
+        }
+        let affected = tables.didEdit(storage.mutableString, range: range, delta: delta)
+        if let pending = pendingTableRefresh {
+            let start = min(pending.location, range.location)
+            let end = min(storage.length, max(NSMaxRange(range), NSMaxRange(pending) + max(delta, 0)))
+            let updated = NSRange(location: start, length: end - start)
+            pendingTableRefresh = NSUnionRange(updated, affected ?? updated)
+        } else if let affected {
+            // Don't turn the user's character edit into a larger undo operation.
+            pendingTableRefresh = affected
+            Task { [weak self, weak storage] in
+                guard let self, let pending = self.pendingTableRefresh, storage?.delegate === self else { return }
+                self.pendingTableRefresh = nil
+                self.refresh(pending)
+            }
+        }
+    }
+
+    private func selectTable(at offset: Int, in source: NSString) {
+        let fenced = media.isCode(at: offset) || media.block(at: offset) != nil
+        tables.select(fenced ? NSNotFound : offset, in: source)
     }
 
     /// Invalidating layout alone reuses cached NSTextParagraph objects with stale syntax.
@@ -70,13 +108,43 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
     }
 
     /// Refresh only the paragraphs the caret enters and leaves. Keep a whole
-    /// Mermaid fence editable while the selection moves between its lines.
+    /// Mermaid fence or table editable while the selection moves between its lines.
     public func selectionDidChange(focused: Bool = true) {
         guard let view, !view.hasMarkedText(), let source = view.textStorage?.mutableString else { return }
         let next = focused ? view.selectedRange().location : NSNotFound
         guard next != active else { return }
         let previous = active
         active = next
+        let oldTable = tables.editing
+        selectTable(at: next, in: source)
+        let newTable = tables.editing
+        if oldTable != newTable {
+            let anchor = oldTable.flatMap { table -> CGFloat? in
+                guard next != NSNotFound, next >= NSMaxRange(table), newTable == nil,
+                      view.selectedRange().length == 0, view.enclosingScrollView != nil,
+                      let content = view.textContentStorage,
+                      let viewport = view.textLayoutManager?.textViewportLayoutController.viewportRange,
+                      next >= content.offset(from: content.documentRange.location, to: viewport.location),
+                      next <= content.offset(from: content.documentRange.location, to: viewport.endLocation),
+                      let rect = glyphRect(at: next), (view.visibleRect.minY...view.visibleRect.maxY).contains(rect.midY) else { return nil }
+                return rect.midY - view.visibleRect.minY
+            }
+            if let oldTable { refresh(oldTable) }
+            if let newTable { refresh(newTable) }
+            if let anchor, let oldTable {
+                // Estimated heights above the caret can change on the next
+                // viewport pass. Resolve only the block being restored.
+                if oldTable.length <= LivePreviewTables.maxLength, let content = view.textContentStorage,
+                   let start = content.location(content.documentRange.location, offsetBy: oldTable.location),
+                   let end = content.location(start, offsetBy: oldTable.length),
+                   let range = NSTextRange(location: start, end: end) {
+                    view.textLayoutManager?.ensureLayout(for: range)
+                }
+                restoreTableCaret(at: next, viewportY: anchor)
+            }
+        } else if newTable != nil {
+            return
+        }
         func paragraph(_ offset: Int) -> NSRange? {
             guard offset != NSNotFound else { return nil }
             return source.paragraphRange(for: NSRange(location: min(offset, source.length), length: 0))
@@ -92,9 +160,27 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
             if let newBlock { refresh(newBlock) }
         }
         for case let line? in [old, new] where line.length > 1 && line.length <= LivePreviewMarkup.maxLength {
+            if let oldTable, NSLocationInRange(line.location, oldTable) { continue }
+            if let newTable, NSLocationInRange(line.location, newTable) { continue }
             guard media.block(at: line.location) == nil, !media.isCode(at: line.location) else { continue }
             if markup.hasSyntax(source.substring(with: line)) { refresh(line) }
         }
+    }
+
+    /// A tall grid can be much higher than its source. TextKit may anchor a
+    /// viewport inside that attachment to its first line when it reflows.
+    private func restoreTableCaret(at offset: Int, viewportY: CGFloat) {
+        guard let view, let scroll = view.enclosingScrollView else { return }
+        view.textLayoutManager?.textViewportLayoutController.layoutViewport()
+        view.scrollRangeToVisible(view.selectedRange())
+        guard let caret = glyphRect(at: offset) else { return }
+        let clip = scroll.contentView
+        var bounds = clip.bounds
+        let target = caret.midY - viewportY
+        guard abs(bounds.minY - target) > caret.height else { return }
+        bounds.origin.y = target
+        clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
+        scroll.reflectScrolledClipView(clip)
     }
 
     public func textContentStorage(_ content: NSTextContentStorage, textParagraphWith range: NSRange) -> NSTextParagraph? {
@@ -105,6 +191,7 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
             return media.paragraph(line, range: range, storage: storage, active: active)
         }
         if media.isCode(at: range.location) { return markup.codeParagraph(storage: storage, range: range) }
+        if let table = tables.paragraph(line, range: range, text: storage.mutableString) { return table }
         if LivePreviewMedia.imagePrefix(in: line) != nil {
             return media.paragraph(line, range: range, storage: storage, active: active)
         }
@@ -116,6 +203,25 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
     /// Returns false for ordinary selection, modified clicks and non-rendered media.
     public func handleClick(at point: NSPoint, openLink: ((String) -> Void)? = nil) -> Bool {
         guard let view, view.isEditable, !view.hasMarkedText(), let text = view.textStorage?.mutableString else { return false }
+        // A click in the right half of an attachment can resolve to a
+        // following newline. Use the drawn fragment for cell hit testing.
+        let position = NSPoint(x: point.x - view.textContainerOrigin.x, y: point.y - view.textContainerOrigin.y)
+        if let content = view.textContentStorage, let fragment = view.textLayoutManager?.textLayoutFragment(for: position),
+           let paragraph = fragment.textElement as? NSTextParagraph, paragraph.attributedString.length > 0,
+           let table = paragraph.attributedString.attribute(.attachment, at: 0, effectiveRange: nil) as? LivePreviewTableSection {
+            let start = fragment.rangeInElement.location
+            let rect = fragment.frameForTextAttachment(at: start).offsetBy(dx: fragment.layoutFragmentFrame.minX, dy: fragment.layoutFragmentFrame.minY)
+            guard openLink == nil, rect.contains(position) else { return false }
+            let offset = table.sourceOffset(at: CGPoint(x: position.x - rect.minX, y: position.y - rect.minY))
+            let target = content.offset(from: content.documentRange.location, to: start) + offset
+            guard target <= text.length else { return false }
+            let anchor = point.y - view.visibleRect.minY
+            view.window?.makeFirstResponder(view)
+            view.setSelectedRange(NSRange(location: target, length: 0))
+            selectionDidChange()
+            restoreTableCaret(at: target, viewportY: anchor)
+            return true
+        }
         let offset = view.characterIndexForInsertion(at: point)
         guard offset <= text.length else { return false }
         let range = text.paragraphRange(for: NSRange(location: offset, length: 0))
@@ -129,6 +235,7 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
             openLink(href)
             return true
         }
+        if let editing = tables.editing, NSLocationInRange(range.location, editing) { return false }
         let indent = LivePreviewMedia.imagePrefix(in: line)
         if indent != nil || diagram != nil {
             let block = diagram ?? range
@@ -164,11 +271,20 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
     public func glyphRect(at offset: Int) -> NSRect? {
         guard let view, let storage = view.textContentStorage,
               let start = storage.location(storage.documentRange.location, offsetBy: offset),
-              let end = storage.location(start, offsetBy: 1), let range = NSTextRange(location: start, end: end) else { return nil }
+              let end = storage.location(start, offsetBy: offset == storage.textStorage?.length ? 0 : 1),
+              let range = NSTextRange(location: start, end: end) else { return nil }
         var frame: NSRect?
         view.textLayoutManager?.enumerateTextSegments(in: range, type: .standard) { _, rect, _, _ in
             frame = rect.offsetBy(dx: view.textContainerOrigin.x, dy: view.textContainerOrigin.y)
             return false
+        }
+        // Standard text segments can describe just the insertion edge of an attachment.
+        if frame?.width == 0, let fragment = view.textLayoutManager?.textLayoutFragment(for: start) {
+            let attachment = fragment.frameForTextAttachment(at: start)
+            if !attachment.isEmpty {
+                return attachment.offsetBy(dx: fragment.layoutFragmentFrame.minX + view.textContainerOrigin.x,
+                                           dy: fragment.layoutFragmentFrame.minY + view.textContainerOrigin.y)
+            }
         }
         return frame
     }

@@ -144,6 +144,23 @@ func benchmark(_ args: [String]) throws {
         view.undoManager!.undo()
         draw()
         checkResult(view.string == source)
+        let table = (source as NSString).range(of: "| Lens").location
+        view.scrollRangeToVisible(NSRange(location: table, length: 1))
+        draw()
+        let tableRect = editor.live.glyphRect(at: table)!
+        checkResult(displayedLine(at: table).hasPrefix("\u{fffc}") && tableRect.width > 400)
+        checkResult(editor.live.handleClick(at: NSPoint(x: tableRect.maxX - 20, y: tableRect.midY)))
+        draw()
+        let iso = (source as NSString).range(of: "1600")
+        checkResult(view.selectedRange().location == iso.location && displayedLine(at: table).hasPrefix("| Lens"))
+        checkResult(displayedLine(at: (source as NSString).range(of: "2000").location).hasPrefix("| 35"))
+        view.insertText("3200", replacementRange: iso)
+        view.setSelectedRange(NSRange(location: 0, length: 0))
+        draw()
+        checkResult(displayedLine(at: table).hasPrefix("\u{fffc}") && view.string.contains("3200"))
+        view.undoManager!.undo()
+        draw()
+        checkResult(view.string == source)
         print(String(format: "Aurora sample (ms)  first prose %.2f  both previews %.2f  edit p95 %.2f  changed diagram %.2f",
                      first, ready, p95(edits), update))
         let pasteboard = NSPasteboard.withUniqueName()
@@ -166,7 +183,7 @@ func benchmark(_ args: [String]) throws {
         checkResult(editor.live.handleClick(at: NSPoint(x: marker.midX, y: marker.midY)))
         checkResult(view.string.hasSuffix("- [x] test"))
         checkResult(view.selectedRange().location == compact + "- [x] ".utf16.count)
-        print("Passed reveal, source, undo, copy, Unicode, image, diagram, resize and task checks")
+        print("Passed reveal, source, undo, copy, Unicode, image, diagram, table, resize and task checks")
         return
     }
 

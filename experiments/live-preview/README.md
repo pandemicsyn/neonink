@@ -9,13 +9,18 @@ experiments/live-preview/run --check         # Exercise TextKit and compare rend
 experiments/live-preview/run --bench         # Compare plain and live on synthetic Markdown
 ```
 
-**Edits disappear when you close the window.** In the aurora sample, click a task box, the picture or the route diagram. Edit a stop in the diagram, then click the opening paragraph to see the new route. Switch to Source in the title bar to inspect the Markdown.
+**Edits disappear when you close the window.** In the aurora sample, click a task box, a table cell, the picture or the route diagram. Edit a stop in the diagram, then click the opening paragraph to see the new route. Switch to Source in the title bar to inspect the Markdown.
 
 - Checkboxes toggle between `- [ ]` and `- [x]` with native undo. This experiment also accepts `- []` as shorthand for an unchecked task. Use the spaced form for compatibility with the Neon Ink reader.
+- Click a cell to place the caret at its Markdown and reveal every row. Move outside the table to render it again. You can edit pipes and alignment markers without a preview refresh on each keystroke. Wrapped cells can change the height of the block. Use **Read** in the app to select individual values from a rendered table.
 - An image on its own line, like `![Aurora](sky.png)`, loads from the document directory or a subdirectory. Remote images and paths outside that directory stay as source.
 - A standalone Mermaid block starts with three backticks followed by `mermaid` and ends with three backticks. Source stays visible during rendering and when rendering fails. The in-memory cache limits previews to 16 items and a 64 MiB cost budget.
 
-TextKit 2 requests display paragraphs on demand. Hidden delimiters use zero-width characters in display copies so UTF-16 offsets still match the original Markdown. Live recognizes simple headings, bullets, tasks, bold, italics, strikethrough, inline code and links. Ordinary code fences stay literal. Nested or escaped inline syntax may display imperfectly. Tables remain Markdown. Revealing syntax can reflow a line.
+TextKit 2 requests display paragraphs on demand. Hidden delimiters use zero-width characters in display copies so UTF-16 offsets still match the original Markdown. Live recognizes simple headings, bullets, tasks, bold, italics, strikethrough, inline code and links. Ordinary code fences stay literal. Nested or escaped inline syntax may display imperfectly. Revealing syntax can reflow a line.
+
+Live previews standalone GitHub-style pipe tables with an explicit header and delimiter row. Outer pipes are optional. Escape a literal pipe as `\|`. Each row needs at least one pipe. The preview respects column alignment, wraps long values and displays link labels and image descriptions as text. Clicking those cells opens their Markdown.
+
+Malformed or oversized blocks and rows with extra cells stay as text. To bound work when leaving a table, Live limits previews to 96 body rows, 12 columns, 384 cells including the header and 16,384 UTF-16 code units.
 
 ## Reading the benchmark
 
@@ -35,16 +40,20 @@ Press **⌘S** to save. Choose **Read** or press **⌘Return** for the full save
 
 ### Measuring the mounted workspace
 
-Run these commands at the repository root. The first workload alternates insertions and deletions, exercising the transition between a clean file and an unsaved draft on each key. The second types 21 characters before deleting them.
+Run these commands at the repository root. The first workload alternates insertions and deletions, exercising the transition between a clean file and an unsaved draft on each key. The second types 21 characters before deleting them. The third repeats that burst inside a table and measures moving the caret into and out of it.
 
 ```sh
 NEONINK_LIVE_BENCH=1 swift test -c release -Xswiftc -warnings-as-errors --filter AppEditorControllerTests.testLiveWorkspaceTypingBenchmark
 NEONINK_LIVE_BENCH=burst swift test -c release --skip-build --filter AppEditorControllerTests.testLiveWorkspaceTypingBenchmark
+NEONINK_LIVE_BENCH=tables swift test -c release --skip-build --filter AppEditorControllerTests.testLiveWorkspaceTypingBenchmark
+NEONINK_LIVE_BENCH=tables NEONINK_LIVE_TABLE_ROWS=96 swift test -c release --skip-build --filter AppEditorControllerTests.testLiveWorkspaceTypingBenchmark
 ```
 
-Both workloads use temporary files near 50 KiB, 500 KiB and 2 MiB. The test mounts the document workspace in a 940 × 650 point panel, switches from Live to Source and checks that edits round-trip. It reports the interval from the open request through the first Live draw separately. This includes file loading, the draft check and editor setup in an already running test process.
+All workloads use temporary files near 50 KiB, 500 KiB and 2 MiB. The test mounts the document workspace in a 940 × 650 point panel, switches from Live to Source and checks that edits round-trip. It reports the interval from the open request through the first Live draw separately. This includes file loading, the draft check and editor setup in an already running test process.
 
 The typing test measures 120 operations per mode across the beginning, middle and last 15% of each note. Each sample includes the AppKit edit, editor session bindings, a forced SwiftUI workspace layout and a TextKit viewport redraw into a bitmap. File open, seeking, delayed draft writes and hardware display presentation fall outside the typing measurement. The individual edit and layout percentiles describe different samples and should not be added.
+
+The table workload replaces some prose at each position with a three-column table. It defaults to four body rows. Set `NEONINK_LIVE_TABLE_ROWS` to a value from 4 through 96 to vary the height. In Live, each file also gets 60 samples of each transition. The test moves the caret to the first data row, changes an ISO value, moves to the paragraph above the table, then enters and leaves again without editing. These measurements include the workspace layout and redraw. They exclude mouse hit testing and scrolling to the table. Add `NEONINK_LIVE_OPEN_ONLY=1` to any workload to measure opening all three notes with no intervening edits.
 
 ### Local release measurements
 
@@ -57,3 +66,17 @@ Apple M4 Pro, macOS 27.2.1, Swift 6.4.4. Each column shows the median of five fr
 | 2 MiB | 470 ms | 9.97 ms | 7.98 ms | 10.96 ms | 8.75 ms |
 
 The 50 KiB note opens first and includes workspace initialization. Background load varied during the runs. The 2 MiB Live burst p95 ranged from 8.73 to 10.17 ms. One 2 MiB alternating run reached 17.13 ms at p95.
+
+### Table measurements
+
+The same Mac ran five fresh processes per table size, rotating the order and including a prose-only run in each round. Each 2 MiB note contained three tables of the indicated height. Values are median run p95s in milliseconds.
+
+| Body rows per table | Reveal Markdown | Type in Live | Type in Source | Render after an edit | Reuse preview |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 4 | 3.67 | 5.88 | 5.59 | 5.12 | 4.05 |
+| 24 | 3.89 | 5.66 | 5.57 | 9.40 | 6.29 |
+| 96 | 3.96 | 5.62 | 5.64 | 11.06 | 6.02 |
+
+Table height had little effect on typing inside a row. Restoring the grid after an edit cost more as the number of rows increased. The 96-row runs ranged from 10.89 to 11.28 ms at p95 for that transition. Narrower windows, long wrapping values and other hardware can change the result.
+
+With `NEONINK_LIVE_OPEN_ONLY=1`, median time to the first Live draw of a 2 MiB note was 477 ms for prose alone and 482, 483 and 484 ms for the 4-, 24- and 96-row cases. These are five runs per case. The ranges overlapped, and one four-row run took 637 ms. Opening after the previous note’s editing workload showed a larger spread, from a 444 ms median for prose to 508 ms for the 96-row case. That measurement also includes switching away from the edited note.

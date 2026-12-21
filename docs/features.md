@@ -122,11 +122,12 @@ Neon Ink reads binary and ASCII STL files up to 64 MiB and two million triangles
 
 Neon Ink pairs the reader with a native TextKit 2 Markdown source editor. HTML reports remain read-only previews.
 
+- **Try Live Preview on the test branch.** Editable notes normally open in **Live**. Click a task box to toggle it or move the caret into a paragraph to reveal its Markdown. Click a cell in a pipe table to edit the whole table, including the alignment row. Move outside the block to see the rendered table again. Large or malformed tables stay editable as text. Choose **Read** to select text in a rendered table. [See the test build’s limits and examples](../experiments/live-preview/README.md).
 - **Edit Markdown and return to your place.** Click **Edit** or press `⌥⌘E` to open the source editor with native undo, a formatting toolbar and Markdown shortcuts (`⌘B` bold, `⌘I` italic, `⌘E` inline code, `⇧⌘K` link, `⌥⌘1` to `⌥⌘6` headings, `⌥⌘0` plain paragraph). Save with `⌘S` and jump back to the rendered paragraph at your cursor with `⌘⏎`.
 - **Preserve untouched bytes.** Atomic, revision-checked saves keep UTF-8 BOMs, line endings (LF, CRLF, CR or mixed), trailing newlines and untouched lines byte-for-byte. Opening and closing a document without edits leaves its bytes unchanged.
 - **Recover unsaved drafts.** Unsaved edits are stored in a local draft store outside your library folders and flushed across document switches, renames, window closes and quits. When a saved draft exists, a reader banner offers **Review Draft** to open the editor, where a recovery banner lets you confirm **Recover Draft…** or **Discard Draft…**.
 - **Reconcile disk conflicts.** If both your saved draft and the file have changed, choose **Compare Draft with Disk** or **Later**. Deferring preserves the draft and reading status. **Diff** opens at the first change. Use **Use Disk Change** on individual changes, undo a merge, or switch to **Edit Draft**. Review the result and check the confirmation before **Save Reviewed Draft**. A new disk change requires a fresh review. **Discard Draft and Use Disk…** requires separate confirmation.
-- **Future ideas.** Live inline formatting, focus and typewriter modes, slash commands, automatic list continuation, interactive checkboxes, table editing, link and filename completion, pasted image management, frontmatter editing, local revision history and HTML or PDF export.
+- **Future ideas.** Focus and typewriter modes, slash commands, automatic list continuation, editing cells directly in the rendered grid, link and filename completion, pasted image management, frontmatter editing, local revision history and HTML or PDF export.
 
 ## Agent tools
 

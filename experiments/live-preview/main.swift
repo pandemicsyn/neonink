@@ -21,7 +21,12 @@ flowchart LR
 - [ ] Pack a tripod and a *spare lens*
 - [ ] Check `forecast.md` before leaving
 
-Click a box to toggle it. Click the image or diagram to edit its Markdown, then move away to see the preview. Switch to **Source** to see the whole file.
+| Lens | Exposure | ISO |
+| :--- | :---: | ---: |
+| 20 mm | 3 sec | 1600 |
+| 35 mm | 5 sec | 2000 |
+
+Click a box to toggle it. Click a table cell, the image or the diagram to edit its Markdown. Move away to see the preview. Switch to **Source** to see the whole file.
 """
 
 @MainActor

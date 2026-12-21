@@ -257,22 +257,33 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
             return nil
         }
 
+        if continued { return Self.attachmentParagraph(line, range: range, attachment: nil) }
+        let attachment = MediaAttachment()
+        attachment.image = image
+        return Self.attachmentParagraph(line, range: range, attachment: attachment)
+    }
+
+    /// A diagram or table section can span several paragraphs. Keep every
+    /// Markdown line addressable for keyboard navigation, search and copy.
+    static func attachmentParagraph(_ line: String, range: NSRange, attachment: NSTextAttachment?) -> NSTextParagraph? {
         let ends = Self.trailingNewline(in: line)
         let bodyLength = range.length - ends.utf16.count
         guard bodyLength >= 0 else { return nil }
-        if !continued, bodyLength < 1 { return nil }
+        if attachment != nil, bodyLength < 1 { return nil }
 
         let style = NSMutableParagraphStyle()
         let result = NSMutableAttributedString(string: String(repeating: "\u{2060}", count: bodyLength) + ends)
-        if continued {
-            // Preserve each source newline, collapsing the rest of a rendered fence to hairlines.
-            style.maximumLineHeight = 0.1
-            result.addAttribute(.font, value: NSFont.systemFont(ofSize: 0.1), range: NSRange(location: 0, length: range.length))
-        } else {
-            let attachment = MediaAttachment()
-            attachment.image = image
+        if let attachment {
             result.replaceCharacters(in: NSRange(location: 0, length: 1), with: NSAttributedString(attachment: attachment))
             style.alignment = .center
+            if attachment is LivePreviewTableSection {
+                // A default font descender creates a visible seam between sections.
+                result.addAttribute(.font, value: NSFont.systemFont(ofSize: 0.1), range: NSRange(location: 0, length: range.length))
+            }
+        } else {
+            // Preserve each source newline, collapsing the rest of a rendered block to hairlines.
+            style.maximumLineHeight = 0.1
+            result.addAttribute(.font, value: NSFont.systemFont(ofSize: 0.1), range: NSRange(location: 0, length: range.length))
         }
         result.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: range.length))
         return NSTextParagraph(attributedString: result)
@@ -426,7 +437,7 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
         Task { [weak self, weak storage] in
             guard let self, let range = self.pendingFenceRefresh else { return }
             self.pendingFenceRefresh = nil
-            guard let storage, storage === self.trackedStorage, storage.delegate === self else { return }
+            guard let storage, storage === self.trackedStorage else { return }
             self.onReady?(range)
         }
     }
