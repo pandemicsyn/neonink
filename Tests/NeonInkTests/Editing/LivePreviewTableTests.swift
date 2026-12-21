@@ -286,21 +286,25 @@ final class LivePreviewTableTests: XCTestCase {
         let (view, preview) = makeView(source, width: 380)
         defer { preview.detach() }
         let start = (source as NSString).range(of: "| Stop").location
-        _ = try paragraph(view, containing: "Stop")
-        let narrow = try XCTUnwrap(preview.glyphRect(at: start))
+        func grid() throws -> NSRect {
+            let header = try paragraph(view, containing: "Stop")
+            let style = try XCTUnwrap(header.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
+            let rect = try XCTUnwrap(preview.glyphRect(at: start))
+            XCTAssertEqual(style.minimumLineHeight, rect.height, accuracy: 1)
+            return rect
+        }
+        let narrow = try grid()
         let after = (source as NSString).range(of: "After").location
         let narrowEnd = try XCTUnwrap(preview.glyphRect(at: after))
         XCTAssertGreaterThanOrEqual(narrowEnd.minY, narrow.maxY)
         view.setFrameSize(NSSize(width: 600, height: 820))
-        _ = try paragraph(view, containing: "Stop")
-        let wide = try XCTUnwrap(preview.glyphRect(at: start))
+        let wide = try grid()
         let expandedEnd = try XCTUnwrap(preview.glyphRect(at: after))
         XCTAssertGreaterThan(narrow.height, wide.height)
         XCTAssertLessThan(narrow.width, wide.width)
         XCTAssertEqual(narrowEnd.minY - expandedEnd.minY, narrow.height - wide.height, accuracy: 1)
         view.setFrameSize(NSSize(width: 380, height: 820))
-        _ = try paragraph(view, containing: "Stop")
-        XCTAssertEqual(try XCTUnwrap(preview.glyphRect(at: start)).height, narrow.height, accuracy: 1)
+        XCTAssertEqual(try grid().height, narrow.height, accuracy: 1)
         XCTAssertTrue(preview.handleClick(at: NSPoint(x: narrow.maxX - 15, y: narrow.maxY - 16)))
         XCTAssertEqual(view.selectedRange().location, (source as NSString).range(of: "1000").location)
         XCTAssertEqual(preview.tableParseCount, 1)
@@ -337,10 +341,56 @@ final class LivePreviewTableTests: XCTestCase {
         XCTAssertTrue(try paragraph(view, containing: "3200").string.contains("| 50 mm"))
     }
 
-    func testMovingBelowTallTableKeepsDestinationInViewport() throws {
-        let source = "Start\n\n| Stop | ISO |\n| :--- | ---: |\n"
+    private var tallTable: String {
+        "Start\n\n| Stop | ISO |\n| :--- | ---: |\n"
             + (1...96).map { "| Ridge \($0) | \(1000 + $0) |\n" }.joined()
             + "\nAfter the last stop\n" + String(repeating: "\nAnother stop.\n", count: 50)
+    }
+
+    func testTableReservesEverySectionWhenAttachmentsDoNotContributeToLineHeight() throws {
+        let source = tallTable as NSString
+        let (view, preview) = makeView(source as String)
+        let storage = try XCTUnwrap(view.textContentStorage)
+        let rendered = NSMutableAttributedString(attributedString: try XCTUnwrap(view.textStorage))
+        var sections: [(offset: Int, height: CGFloat)] = []
+        var offset = source.range(of: "| Stop").location
+        let end = source.range(of: "\n\nAfter").location
+        while offset < end {
+            let range = source.paragraphRange(for: NSRange(location: offset, length: 0))
+            let line = try XCTUnwrap(preview.textContentStorage(storage, textParagraphWith: range)?.attributedString)
+            if let section = line.attribute(.attachment, at: 0, effectiveRange: nil) as? LivePreviewTableSection {
+                sections.append((offset, section.bounds.height))
+            }
+            rendered.replaceCharacters(in: range, with: line)
+            offset = NSMaxRange(range)
+        }
+        preview.detach()
+        XCTAssertGreaterThan(sections.count, 1)
+
+        // Model the macOS 27.0.1 layout pass. Preserve the actual paragraph
+        // styles, fonts and UTF-16 offsets, but omit the images' ascent.
+        let all = NSRange(location: 0, length: rendered.length)
+        rendered.removeAttribute(.attachment, range: all)
+        rendered.mutableString.replaceOccurrences(of: "\u{fffc}", with: "\u{2060}", range: all)
+        view.textStorage?.setAttributedString(rendered)
+        let manager = try XCTUnwrap(view.textLayoutManager)
+        manager.ensureLayout(for: storage.documentRange)
+        var previousBottom: CGFloat?
+        for section in sections {
+            let location = try XCTUnwrap(storage.location(storage.documentRange.location, offsetBy: section.offset))
+            let fragment = try XCTUnwrap(manager.textLayoutFragment(for: location))
+            let baseline = try XCTUnwrap(fragment.textLineFragments.first).glyphOrigin.y
+            let bottom = view.textContainerOrigin.y + fragment.layoutFragmentFrame.minY + baseline
+            XCTAssertEqual(baseline, section.height, accuracy: 1)
+            if let previousBottom {
+                XCTAssertEqual(bottom - section.height, previousBottom, accuracy: 1)
+            }
+            previousBottom = bottom
+        }
+    }
+
+    func testMovingBelowTallTableKeepsDestinationInViewport() throws {
+        let source = tallTable
         let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 600, height: 480),
                             styleMask: .borderless, backing: .buffered, defer: false)
         let scroll = NSScrollView()

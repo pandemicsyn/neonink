@@ -1182,7 +1182,12 @@ public struct EditorTextViewBridge: NSViewRepresentable {
             let newInset = NSSize(width: horizontalPadding, height: parent.centerColumnWidth ? 28 : 16)
             if abs(textView.textContainerInset.width - newInset.width) > 0.5
                 || abs(textView.textContainerInset.height - newInset.height) > 0.5 {
+                // The vertical scroller can appear after the first layout.
+                // Recentering the column then changes TextKit's height estimates
+                // above the viewport, even if the user hasn't scrolled again.
+                let position = textView.hasMarkedText() ? nil : MarkdownViewport.capture(in: textView)
                 textView.textContainerInset = newInset
+                position?.restore(in: textView)
             }
 
             if abs(textView.minSize.height - viewportHeight) > 1 {

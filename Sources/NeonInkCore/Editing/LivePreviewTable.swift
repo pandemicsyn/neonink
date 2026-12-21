@@ -185,6 +185,49 @@ final class LivePreviewTable {
     }
 }
 
+/// On macOS 27.0 TextKit can position the image at the baseline while giving
+/// the line only the height of its font. Reserve the full section explicitly.
+/// TextKit reuses a paragraph across resizes, so a wrapping change must also
+/// update that reservation when it asks for the paragraph's attributes again.
+final class LivePreviewTableParagraph: NSTextParagraph {
+    private weak var container: NSTextContainer?
+    private let section: LivePreviewTableSection
+    private var height: CGFloat
+    private var content: NSAttributedString
+
+    init(_ text: NSMutableAttributedString, section: LivePreviewTableSection, container: NSTextContainer?) {
+        self.container = container
+        self.section = section
+        height = section.height(in: container)
+        Self.style(text, height: height)
+        content = text
+        super.init(attributedString: text)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var attributedString: NSAttributedString {
+        let measured = section.height(in: container)
+        if measured != height {
+            let text = NSMutableAttributedString(attributedString: content)
+            Self.style(text, height: measured)
+            content = text
+            height = measured
+        }
+        return content
+    }
+
+    private static func style(_ text: NSMutableAttributedString, height: CGFloat) {
+        let style = NSMutableParagraphStyle()
+        style.alignment = .center
+        style.minimumLineHeight = height
+        // Avoid a visible font descender between adjacent sections.
+        text.addAttributes([.font: NSFont.systemFont(ofSize: 1), .paragraphStyle: style],
+                           range: NSRange(location: 0, length: text.length))
+    }
+}
+
 final class LivePreviewTableSection: NSTextAttachment {
     private let rows: ArraySlice<LivePreviewTable.Row>
     private let start: Int
@@ -213,13 +256,10 @@ final class LivePreviewTableSection: NSTextAttachment {
         return rows[row].start - start + rows[row].cells[column].offset
     }
 
-    /// Some TextKit versions calculate line metrics from the attachment's
-    /// initial bounds, before asking for the drawing bounds. Size just this
-    /// section when the paragraph is requested. The bitmap is still lazy.
-    func prepare(in container: NSTextContainer?) {
-        guard let container else { return }
+    fileprivate func height(in container: NSTextContainer?) -> CGFloat {
+        guard let container else { return bounds.height }
         let width = container.size.width - 2 * container.lineFragmentPadding
-        _ = sectionBounds(lineWidth: width)
+        return sectionBounds(lineWidth: width).height
     }
 
     override func attachmentBounds(

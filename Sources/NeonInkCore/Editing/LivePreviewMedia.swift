@@ -279,7 +279,8 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
 
     /// A diagram or table section can span several paragraphs. Keep every
     /// Markdown line addressable for keyboard navigation, search and copy.
-    static func attachmentParagraph(_ line: String, range: NSRange, attachment: NSTextAttachment?) -> NSTextParagraph? {
+    static func attachmentParagraph(_ line: String, range: NSRange, attachment: NSTextAttachment?,
+                                    container: NSTextContainer? = nil) -> NSTextParagraph? {
         let ends = Self.trailingNewline(in: line)
         let bodyLength = range.length - ends.utf16.count
         guard bodyLength >= 0 else { return nil }
@@ -289,12 +290,10 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
         let result = NSMutableAttributedString(string: String(repeating: "\u{2060}", count: bodyLength) + ends)
         if let attachment {
             result.replaceCharacters(in: NSRange(location: 0, length: 1), with: NSAttributedString(attachment: attachment))
-            style.alignment = .center
-            if attachment is LivePreviewTableSection {
-                // Use a nonzero line font without a visible descender between
-                // sections. The attachment bounds supply the section height.
-                result.addAttribute(.font, value: NSFont.systemFont(ofSize: 1), range: NSRange(location: 0, length: range.length))
+            if let section = attachment as? LivePreviewTableSection {
+                return LivePreviewTableParagraph(result, section: section, container: container)
             }
+            style.alignment = .center
         } else {
             // Preserve each source newline, collapsing the rest of a rendered block to hairlines.
             style.maximumLineHeight = 0.1

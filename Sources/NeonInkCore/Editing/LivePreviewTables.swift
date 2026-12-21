@@ -184,7 +184,6 @@ final class LivePreviewTables {
         }
         guard let preview = region.preview else { return nil }
         let section = preview.section(at: range.location - table.location)
-        section?.prepare(in: container)
-        return LivePreviewMedia.attachmentParagraph(line, range: range, attachment: section)
+        return LivePreviewMedia.attachmentParagraph(line, range: range, attachment: section, container: container)
     }
 }

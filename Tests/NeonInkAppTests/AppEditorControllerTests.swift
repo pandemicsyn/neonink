@@ -525,11 +525,18 @@ final class AppEditorControllerTests: XCTestCase {
             store.reRenderPreservingAnchor(contentWidth: 510)
             await flushDocumentWork(store)
             XCTAssertEqual(store.currentLiveAnchor, anchor)
+            XCTAssertTrue(topParagraph(view)?.hasPrefix(label) == true, topParagraph(view) ?? "No viewport")
             for mode in [MarkdownWorkspaceMode.source, .live] {
                 store.sourceEditor.selectMode(mode)
+                var stable = 0
                 let restored = await waitUntil {
                     panel.contentView?.layoutSubtreeIfNeeded()
-                    return (view.livePreview != nil) == (mode == .live) && topParagraph(view)?.hasPrefix(label) == true
+                    guard (view.livePreview != nil) == (mode == .live), topParagraph(view)?.hasPrefix(label) == true else {
+                        stable = 0
+                        return false
+                    }
+                    stable += 1
+                    return stable >= 4
                 }
                 XCTAssertTrue(restored, topParagraph(view) ?? "No viewport")
                 XCTAssertEqual(view.selectedRange().location, 0)
