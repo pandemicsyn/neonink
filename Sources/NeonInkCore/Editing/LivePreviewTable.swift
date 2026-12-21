@@ -213,6 +213,15 @@ final class LivePreviewTableSection: NSTextAttachment {
         return rows[row].start - start + rows[row].cells[column].offset
     }
 
+    /// Some TextKit versions calculate line metrics from the attachment's
+    /// initial bounds, before asking for the drawing bounds. Size just this
+    /// section when the paragraph is requested. The bitmap is still lazy.
+    func prepare(in container: NSTextContainer?) {
+        guard let container else { return }
+        let width = container.size.width - 2 * container.lineFragmentPadding
+        _ = sectionBounds(lineWidth: width)
+    }
+
     override func attachmentBounds(
         for attributes: [NSAttributedString.Key: Any],
         location: any NSTextLocation,
@@ -220,8 +229,12 @@ final class LivePreviewTableSection: NSTextAttachment {
         proposedLineFragment line: CGRect,
         position: CGPoint
     ) -> CGRect {
-        guard line.width.isFinite, line.width > 1 else { return .zero }
-        let width = max(1, floor(min(1800, line.width) - 1))
+        sectionBounds(lineWidth: line.width)
+    }
+
+    private func sectionBounds(lineWidth: CGFloat) -> CGRect {
+        guard lineWidth.isFinite, lineWidth > 1 else { return .zero }
+        let width = max(1, floor(min(1800, lineWidth) - 1))
         if image?.size.width != width { layout(width: width) }
         return CGRect(origin: .zero, size: image?.size ?? .zero)
     }
@@ -294,5 +307,6 @@ final class LivePreviewTableSection: NSTextAttachment {
         }
         rendered.cacheMode = .never
         image = rendered
+        bounds = CGRect(origin: .zero, size: size)
     }
 }

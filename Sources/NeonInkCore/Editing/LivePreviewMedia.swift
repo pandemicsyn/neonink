@@ -291,8 +291,9 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
             result.replaceCharacters(in: NSRange(location: 0, length: 1), with: NSAttributedString(attachment: attachment))
             style.alignment = .center
             if attachment is LivePreviewTableSection {
-                // A default font descender creates a visible seam between sections.
-                result.addAttribute(.font, value: NSFont.systemFont(ofSize: 0.1), range: NSRange(location: 0, length: range.length))
+                // Use a nonzero line font without a visible descender between
+                // sections. The attachment bounds supply the section height.
+                result.addAttribute(.font, value: NSFont.systemFont(ofSize: 1), range: NSRange(location: 0, length: range.length))
             }
         } else {
             // Preserve each source newline, collapsing the rest of a rendered block to hairlines.

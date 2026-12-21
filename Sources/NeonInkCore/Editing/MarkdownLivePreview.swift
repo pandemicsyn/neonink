@@ -32,7 +32,7 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
         markup = LivePreviewMarkup(theme: theme)
         tables = LivePreviewTables(theme: theme)
         super.init()
-        media.onReady = { [weak self] range in self?.refresh(range) }
+        media.onReady = { [weak self] range in self?.refreshMedia(range) }
     }
 
     public static func bodyAttributes(for theme: ResolvedThemeSnapshot) -> [NSAttributedString.Key: Any] {
@@ -108,6 +108,24 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
         content.performEditingTransaction {
             storage.edited(.editedAttributes, range: range, changeInLength: 0)
         }
+    }
+
+    /// A late image or diagram above the reader can change the height of
+    /// everything preceding the viewport without moving the insertion point.
+    private func refreshMedia(_ range: NSRange) {
+        guard let view, view.visibleRect.minY > 0,
+              let position = MarkdownViewport.capture(in: view), position.offset >= NSMaxRange(range) else {
+            refresh(range)
+            return
+        }
+        refresh(range)
+        if let content = view.textContentStorage,
+           let start = content.location(content.documentRange.location, offsetBy: range.location),
+           let end = content.location(start, offsetBy: range.length),
+           let changed = NSTextRange(location: start, end: end) {
+            view.textLayoutManager?.ensureLayout(for: changed)
+        }
+        position.restore(in: view)
     }
 
     /// Refresh only the paragraphs the caret enters and leaves. Keep a whole
@@ -203,7 +221,7 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
             let text = storage.mutableString
             guard !media.isCode(at: range.location), media.block(at: range.location) == nil,
                   text.range(of: "|", options: .literal, range: range).location != NSNotFound else { return nil }
-            return tables.paragraph(text.substring(with: range), range: range, text: text)
+            return tables.paragraph(text.substring(with: range), range: range, text: text, container: view?.textContainer)
         }
         let line = storage.mutableString.substring(with: range)
         if media.block(at: range.location) != nil {
@@ -212,7 +230,7 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
         if media.isCode(at: range.location) {
             return markup.codeParagraph(storage: storage, range: range)
         }
-        if let table = tables.paragraph(line, range: range, text: storage.mutableString) { return table }
+        if let table = tables.paragraph(line, range: range, text: storage.mutableString, container: view?.textContainer) { return table }
         if LivePreviewMarkup.isIndentedCode(line) {
             return markup.codeParagraph(storage: storage, range: range)
         }

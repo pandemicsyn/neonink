@@ -86,6 +86,22 @@ final class LivePreviewTableTests: XCTestCase {
         XCTAssertEqual(view.string, sample.replacingOccurrences(of: "20 mm", with: String(repeating: "x", count: 12) + "20 mm"))
     }
 
+    func testTableReservesItsHeightBeforeTextKitAsksForDrawingBounds() throws {
+        let (view, preview) = makeView(sample)
+        defer { preview.detach() }
+        let storage = try XCTUnwrap(view.textContentStorage)
+        let source = sample as NSString
+        let header = source.paragraphRange(for: source.range(of: "Lens"))
+        let paragraph = try XCTUnwrap(preview.textContentStorage(storage, textParagraphWith: header)?.attributedString)
+        let section = try XCTUnwrap(paragraph.attribute(.attachment, at: 0, effectiveRange: nil) as? LivePreviewTableSection)
+        XCTAssertGreaterThan(section.bounds.height, 60)
+        XCTAssertEqual(section.bounds.size, section.image?.size)
+        let grid = try XCTUnwrap(preview.glyphRect(at: header.location))
+        let after = try XCTUnwrap(preview.glyphRect(at: source.range(of: "After").location))
+        XCTAssertGreaterThanOrEqual(after.minY, grid.maxY)
+        XCTAssertEqual(view.string, sample)
+    }
+
     func testClickMapsToCellWithUnicodeAndOptionalPipes() throws {
         let source = "Sky\n\nPlace | Notes | ISO\n:-- | :---: | --:\n🌌 北 \\| 海 | *Late* | 2400\nRidge | Sun | 400"
         let (view, preview) = makeView(source)
@@ -267,16 +283,24 @@ final class LivePreviewTableTests: XCTestCase {
 
         After
         """
-        let (view, preview) = makeView(source)
+        let (view, preview) = makeView(source, width: 380)
         defer { preview.detach() }
         let start = (source as NSString).range(of: "| Stop").location
         _ = try paragraph(view, containing: "Stop")
-        let wide = try XCTUnwrap(preview.glyphRect(at: start))
-        view.setFrameSize(NSSize(width: 380, height: 820))
-        _ = try paragraph(view, containing: "Stop")
         let narrow = try XCTUnwrap(preview.glyphRect(at: start))
+        let after = (source as NSString).range(of: "After").location
+        let narrowEnd = try XCTUnwrap(preview.glyphRect(at: after))
+        XCTAssertGreaterThanOrEqual(narrowEnd.minY, narrow.maxY)
+        view.setFrameSize(NSSize(width: 600, height: 820))
+        _ = try paragraph(view, containing: "Stop")
+        let wide = try XCTUnwrap(preview.glyphRect(at: start))
+        let expandedEnd = try XCTUnwrap(preview.glyphRect(at: after))
         XCTAssertGreaterThan(narrow.height, wide.height)
         XCTAssertLessThan(narrow.width, wide.width)
+        XCTAssertEqual(narrowEnd.minY - expandedEnd.minY, narrow.height - wide.height, accuracy: 1)
+        view.setFrameSize(NSSize(width: 380, height: 820))
+        _ = try paragraph(view, containing: "Stop")
+        XCTAssertEqual(try XCTUnwrap(preview.glyphRect(at: start)).height, narrow.height, accuracy: 1)
         XCTAssertTrue(preview.handleClick(at: NSPoint(x: narrow.maxX - 15, y: narrow.maxY - 16)))
         XCTAssertEqual(view.selectedRange().location, (source as NSString).range(of: "1000").location)
         XCTAssertEqual(preview.tableParseCount, 1)

@@ -159,7 +159,7 @@ final class LivePreviewTables {
         return NSRange(location: start, length: end - start)
     }
 
-    func paragraph(_ line: String, range: NSRange, text: NSString) -> NSTextParagraph? {
+    func paragraph(_ line: String, range: NSRange, text: NSString, container: NSTextContainer?) -> NSTextParagraph? {
         if let editing, NSLocationInRange(range.location, editing) {
             return NSTextParagraph(attributedString: MarkdownDocumentRenderer.makeSourceAttributedString(text: line, snapshot: theme))
         }
@@ -183,6 +183,8 @@ final class LivePreviewTables {
             recent = region
         }
         guard let preview = region.preview else { return nil }
-        return LivePreviewMedia.attachmentParagraph(line, range: range, attachment: preview.section(at: range.location - table.location))
+        let section = preview.section(at: range.location - table.location)
+        section?.prepare(in: container)
+        return LivePreviewMedia.attachmentParagraph(line, range: range, attachment: section)
     }
 }
