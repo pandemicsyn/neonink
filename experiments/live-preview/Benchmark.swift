@@ -82,6 +82,10 @@ func benchmark(_ args: [String]) throws {
         editor.setPreview(false)
         checkResult(pixels() != prose)
         editor.setPreview(true)
+        // Returning from Source revalidates local images asynchronously.
+        // Compare the completed view with the original, including its pixels.
+        draw()
+        waitForMedia()
         let restored = pixels()
         checkResult(restored == prose && view.selectedRange().location == caret && displayedLine(at: caret).contains("**six**"))
         view.insertText("🌊 ", replacementRange: view.selectedRange())
