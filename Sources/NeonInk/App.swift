@@ -876,33 +876,7 @@ struct MainContentView: View {
             }
             .preferredColorScheme(store.preferredSwiftUIColorScheme)
         }
-        .sheet(isPresented: $store.isDocumentChangesPresented) {
-            if let comparison = store.currentDocumentComparison,
-               let priorText = comparison.priorText {
-                DocumentChangesView(
-                    title: comparison.title,
-                    relativePath: comparison.relativePath,
-                    format: comparison.format,
-                    priorText: priorText,
-                    currentText: comparison.currentText,
-                    priorLabel: "Last Read (\(comparison.priorRevisionShortLabel))",
-                    currentLabel: "Current (\(comparison.currentRevisionShortLabel))",
-                    themeSnapshot: store.activeThemeSnapshot,
-                    onJumpToCurrentLine: { line, utf16Offset in
-                        store.jumpFromChangesView(lineNumber: line, utf16Offset: utf16Offset, comparedText: comparison.currentText)
-                    },
-                    chooseBaseline: {
-                        store.isDocumentChangesPresented = false
-                        store.selectInspector(.review)
-                    },
-                    onClose: {
-                        store.isDocumentChangesPresented = false
-                    }
-                )
-                .frame(minWidth: 760, idealWidth: 920, minHeight: 540, idealHeight: 680)
-                .preferredColorScheme(store.preferredSwiftUIColorScheme)
-            }
-        }
+        .modifier(ComparisonSheets(store: store))
         .frame(minWidth: 920, minHeight: 600)
     }
 

@@ -574,6 +574,37 @@ final class DocumentReviewControllerTests: XCTestCase {
         controller.dismissComparison()
         XCTAssertNil(controller.comparison)
 
+        // Equal text in an independently retained revision offers a direct switch.
+        // Dismissing a sheet must not silently change the requested pair.
+        let savedLastRead = store.currentDocumentComparison
+        func retain(_ prior: String, text: String) -> DocumentChangeComparisonContext {
+            DocumentChangeComparisonContext(documentID: docID, title: "Plan", relativePath: docID.relativePath,
+                                            format: .markdown, priorRevision: prior, currentRevision: v2Rev,
+                                            priorText: text, currentText: v2Text, priorCapturedAt: nil,
+                                            unavailableReason: nil, detectedWhileOpen: true)
+        }
+        store.currentDocumentComparison = retain(v1Rev, text: v1Text)
+        XCTAssertNil(ComparisonSwitch(from: .reviewBaseline, store: store))
+        XCTAssertNil(ComparisonSwitch(from: .lastRead, store: store))
+        store.currentDocumentComparison = retain("independent-revision", text: v2Text)
+        let toLastRead = try XCTUnwrap(ComparisonSwitch(from: .reviewBaseline, store: store))
+        XCTAssertEqual(toLastRead.title, "Last Read ↔ Current")
+        toLastRead.open(in: store)
+        XCTAssertTrue(store.isDocumentChangesPresented)
+        store.isDocumentChangesPresented = false
+        let toReview = try XCTUnwrap(ComparisonSwitch(from: .lastRead, store: store))
+        XCTAssertEqual(toReview.title, "Review Baseline ↔ Current")
+        toReview.open(in: store)
+        await controller.waitForPendingTasks()
+        XCTAssertEqual(controller.comparison?.pair, .reviewBaseline)
+        XCTAssertEqual(controller.comparison?.priorText, v1Text)
+        XCTAssertEqual(controller.state.document?.version.approval, docV2.version.approval)
+        controller.dismissComparison()
+        store.currentDocumentComparison = retain("newer-revision", text: v1Text)
+        toLastRead.open(in: store)
+        XCTAssertFalse(store.isDocumentChangesPresented)
+        store.currentDocumentComparison = savedLastRead
+
         // Explicit advance updates baseline to v2.
         let advanceOp = UUID()
         controller.send(

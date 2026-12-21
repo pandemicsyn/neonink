@@ -197,6 +197,11 @@ struct ReviewVersionHeaderSection: View {
     private var baselineAndCompareRow: some View {
         if let baseline = document.version.baseline, baseline.revision.revision == document.version.currentRevision.revision {
             Label("Matches review baseline", systemImage: "equal.circle").font(.callout)
+            if baseline.revertedToBaselineContent {
+                Text("The text matches a previous revision. This revision has its own approval status.")
+                    .font(.caption).foregroundStyle(colors.mutedText.swiftUIColor)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             baselinePickerMenu
         } else {
             VStack(alignment: .leading, spacing: 4) {
@@ -429,7 +434,7 @@ struct ReviewVersionHeaderSection: View {
         case .approved:
             return "checkmark.seal.fill"
         case .notApproved:
-            return "checkmark.circle"
+            return "circle"
         case .invalidatedByChange, .staleRevision:
             return "exclamationmark.triangle.fill"
         case .unavailable:

@@ -35,7 +35,8 @@ public struct DocumentChangesView: View {
 
     @State private var cursor = ChangeCursor()
     @State private var showReportSource = false
-    public let chooseBaseline: (() -> Void)?
+    public let pair: DocumentComparisonPair
+    public let alternateComparison: (title: String, open: () -> Void)?
     @State private var displayStyle: DocumentChangesDisplayStyle
     @State private var diffResult: DocumentDiffResult?
     @State private var computedInputKey: DiffInputKey?
@@ -56,7 +57,8 @@ public struct DocumentChangesView: View {
         initialStyle: DocumentChangesDisplayStyle = .unified,
         precomputedDiff: DocumentDiffResult? = nil,
         onJumpToCurrentLine: ((Int, Int?) -> Void)? = nil,
-        chooseBaseline: (() -> Void)? = nil,
+        pair: DocumentComparisonPair = .lastRead,
+        alternateComparison: (title: String, open: () -> Void)? = nil,
         onClose: (() -> Void)? = nil
     ) {
         self.title = title
@@ -70,7 +72,8 @@ public struct DocumentChangesView: View {
         self.limits = limits
         self.onJumpToCurrentLine = onJumpToCurrentLine
         self.onClose = onClose
-        self.chooseBaseline = chooseBaseline
+        self.pair = pair
+        self.alternateComparison = alternateComparison
         self._displayStyle = State(initialValue: initialStyle)
 
         let initialKey = DiffInputKey(
@@ -664,12 +667,13 @@ public struct DocumentChangesView: View {
         VStack(spacing: 10) {
             Spacer()
             Image(systemName: "equal.circle").font(.largeTitle).foregroundStyle(.secondary)
-            Text(priorLabel.hasPrefix("Review Baseline") ? "Matches review baseline" : "These versions have the same text")
+            Text(pair == .reviewBaseline ? "Matches review baseline" : "These versions have the same text")
                 .font(.headline)
-            Text("The revision identifiers differ, but the text matches. Approval is unchanged.")
+            Text(pair == .draft ? "Your draft matches the file on disk. Approval is unchanged." :
+                "The revision identifiers differ, but the text matches. Approval is unchanged.")
                 .foregroundStyle(.secondary)
-            if let chooseBaseline {
-                Button("Choose Baseline…", action: chooseBaseline)
+            if let alternateComparison {
+                Button(alternateComparison.title, action: alternateComparison.open)
             }
             Spacer()
         }.frame(maxWidth: .infinity)

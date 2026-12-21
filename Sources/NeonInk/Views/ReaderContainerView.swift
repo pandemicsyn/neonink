@@ -208,40 +208,6 @@ struct ReaderContainerView: View {
                 readerContainerWidth = newWidth
             }
         }
-        .sheet(
-            item: Binding(
-                get: { store.documentReview.comparison },
-                set: { newValue in
-                    if newValue == nil {
-                        store.documentReview.dismissComparison()
-                    }
-                }
-            )
-        ) { comparison in
-            DocumentChangesView(
-                title: comparison.title,
-                relativePath: comparison.relativePath,
-                format: comparison.format,
-                priorText: comparison.priorText,
-                currentText: comparison.currentText,
-                priorLabel: comparison.priorLabel,
-                currentLabel: comparison.currentLabel,
-                themeSnapshot: store.activeThemeSnapshot,
-                onJumpToCurrentLine: { line, utf16Offset in
-                    store.documentReview.dismissComparison()
-                    store.jumpFromChangesView(lineNumber: line, utf16Offset: utf16Offset, comparedText: comparison.currentText)
-                },
-                chooseBaseline: {
-                    store.documentReview.dismissComparison()
-                    store.selectInspector(.review)
-                },
-                onClose: {
-                    store.documentReview.dismissComparison()
-                }
-            )
-            .frame(minWidth: 760, idealWidth: 920, minHeight: 540, idealHeight: 680)
-            .preferredColorScheme(store.preferredSwiftUIColorScheme)
-        }
         .onChange(of: store.isFindPresented) { _, presented in
             if presented {
                 DispatchQueue.main.async {

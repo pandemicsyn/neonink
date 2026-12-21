@@ -1,12 +1,16 @@
 import Foundation
 import NeonInkCore
 
-// MARK: - Review Baseline Comparison Sheet Model
+// MARK: - Revision comparisons
 
-/// Standalone comparison payload for presenting a document's pinned review baseline against
-/// its current revision, strictly independent of M2's last-read comparison state.
+public enum DocumentComparisonPair: Sendable, Equatable {
+    case lastRead, reviewBaseline, draft
+}
+
+/// Snapshot of a requested pair. Presenting it never moves the pinned baseline or marks a revision read.
 public struct ReviewBaselineSheet: Identifiable, Equatable, Sendable {
     public let id: UUID
+    public let pair: DocumentComparisonPair
     public let title: String
     public let relativePath: String
     public let format: DocumentFormat
@@ -17,6 +21,7 @@ public struct ReviewBaselineSheet: Identifiable, Equatable, Sendable {
 
     public init(
         id: UUID = UUID(),
+        pair: DocumentComparisonPair = .reviewBaseline,
         title: String,
         relativePath: String,
         format: DocumentFormat,
@@ -26,6 +31,7 @@ public struct ReviewBaselineSheet: Identifiable, Equatable, Sendable {
         currentLabel: String
     ) {
         self.id = id
+        self.pair = pair
         self.title = title
         self.relativePath = relativePath
         self.format = format
