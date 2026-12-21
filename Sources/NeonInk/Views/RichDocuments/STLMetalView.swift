@@ -161,6 +161,7 @@ final class STLMetalCanvasView: MTKView, MTKViewDelegate {
 
     let pipeline: STLMetalPipeline
     private let asyncUploader: AsyncMeshUploader
+    private let postAccessibilityValueChanged: (STLMetalCanvasView) -> Void
     private(set) var renderAppearance: STLMetalAppearance
     private(set) var camera: STLMetalCamera
     private(set) var vertexBuffer: (any MTLBuffer)?
@@ -172,7 +173,7 @@ final class STLMetalCanvasView: MTKView, MTKViewDelegate {
 
     private var currentMesh: STLMesh?
     private var uploadGeneration = 0
-    private var lastDragPoint: CGPoint?
+    private var orbitDrag: (point: CGPoint, announcedValue: String)?
 
     init(
         frame: CGRect,
@@ -181,10 +182,14 @@ final class STLMetalCanvasView: MTKView, MTKViewDelegate {
         camera: STLMetalCamera = .default,
         asyncUploader: @escaping AsyncMeshUploader = { pipeline, mesh in
             try await pipeline.makeVertexBufferAsync(for: mesh)
+        },
+        postAccessibilityValueChanged: @escaping (STLMetalCanvasView) -> Void = {
+            NSAccessibility.post(element: $0, notification: .valueChanged)
         }
     ) {
         self.pipeline = pipeline
         self.asyncUploader = asyncUploader
+        self.postAccessibilityValueChanged = postAccessibilityValueChanged
         self.renderAppearance = appearance
         self.camera = camera
         super.init(frame: frame, device: pipeline.device)
@@ -248,7 +253,9 @@ final class STLMetalCanvasView: MTKView, MTKViewDelegate {
         needsDisplay = true
     }
 
-    override func accessibilityValue() -> Any? {
+    override func accessibilityValue() -> Any? { accessibleValue }
+
+    private var accessibleValue: String {
         switch uploadState {
         case .uploading: return "Loading 3D model"
         case .failed(let error): return error.localizedDescription
@@ -257,6 +264,12 @@ final class STLMetalCanvasView: MTKView, MTKViewDelegate {
             let pitch = Int((camera.pitch * 180 / .pi).rounded())
             return "\(Int((camera.zoom * 100).rounded()))% zoom, yaw \(yaw)°, pitch \(pitch)°"
         }
+    }
+
+    private func announceValueChange() {
+        // A keyboard action or mesh update can also announce the value mid-drag.
+        orbitDrag?.announcedValue = accessibleValue
+        postAccessibilityValueChanged(self)
     }
 
     override func accessibilityPerformIncrement() -> Bool {
@@ -295,7 +308,7 @@ final class STLMetalCanvasView: MTKView, MTKViewDelegate {
         guard next != camera else { return }
         camera = next
         needsDisplay = true
-        NSAccessibility.post(element: self, notification: .valueChanged)
+        announceValueChange()
     }
 
     func updateMesh(_ mesh: STLMesh) {
@@ -337,6 +350,7 @@ final class STLMetalCanvasView: MTKView, MTKViewDelegate {
     }
 
     func releaseResources() {
+        orbitDrag = nil
         uploadGeneration += 1
         uploadTask?.cancel()
         uploadTask = nil
@@ -348,19 +362,27 @@ final class STLMetalCanvasView: MTKView, MTKViewDelegate {
 
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
-        if event.clickCount == 2 { lastDragPoint = nil; mutateCamera { $0.reset() } }
-        else { lastDragPoint = convert(event.locationInWindow, from: nil) }
+        if event.clickCount == 2 {
+            orbitDrag = nil
+            mutateCamera { $0.reset() }
+        } else {
+            orbitDrag = (convert(event.locationInWindow, from: nil), accessibleValue)
+        }
     }
 
     override func mouseDragged(with event: NSEvent) {
+        guard let previous = orbitDrag?.point else { return }
         let point = convert(event.locationInWindow, from: nil)
-        defer { lastDragPoint = point }
-        guard let prev = lastDragPoint,
-              let delta = Self.dragOrbitDelta(from: prev, to: point, viewportSize: bounds.size) else { return }
+        orbitDrag?.point = point
+        guard let delta = Self.dragOrbitDelta(from: previous, to: point, viewportSize: bounds.size) else { return }
         mutateCamera(notifyAccessibility: false) { $0.orbit(deltaYaw: delta.deltaYaw, deltaPitch: delta.deltaPitch) }
     }
 
-    override func mouseUp(with event: NSEvent) { lastDragPoint = nil }
+    override func mouseUp(with event: NSEvent) {
+        guard let drag = orbitDrag else { return }
+        orbitDrag = nil
+        if drag.announcedValue != accessibleValue { announceValueChange() }
+    }
 
     override func scrollWheel(with event: NSEvent) {
         if !handleScrollZoom(
@@ -478,7 +500,7 @@ final class STLMetalCanvasView: MTKView, MTKViewDelegate {
         uploadState = state
         if changed {
             onUploadStateChange?(state)
-            NSAccessibility.post(element: self, notification: .valueChanged)
+            announceValueChange()
         }
         needsDisplay = true
     }
@@ -492,7 +514,7 @@ final class STLMetalCanvasView: MTKView, MTKViewDelegate {
         needsDisplay = true
         onCameraChange?(next)
         if notifyAccessibility {
-            NSAccessibility.post(element: self, notification: .valueChanged)
+            announceValueChange()
         }
         return true
     }
