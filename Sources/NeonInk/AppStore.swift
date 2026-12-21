@@ -2632,6 +2632,7 @@ public final class AppStore {
     }
 
     public func selectSidebar(_ selection: SidebarSelection) {
+        closeWhatsNew()
         let previousLibraryID = selectedSidebar.libraryID
         middlePane = .documents
         selectedSidebar = selection

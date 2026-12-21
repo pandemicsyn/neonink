@@ -372,6 +372,15 @@ struct WhatsNewTests {
         #expect(store.pendingScrollTarget == .anchor(expectedAnchor))
         #expect(store.scrollRequestRevision == revisionBeforeClose + 1)
 
+        let emptyDir = tmp.appendingPathComponent("Empty", isDirectory: true)
+        try FileManager.default.createDirectory(at: emptyDir, withIntermediateDirectories: true)
+        let empty = try #require(store.addLibrary(url: emptyDir))
+        store.selectSidebar(.library(library.id))
+        store.openWhatsNew()
+        store.selectSidebar(.library(empty.id))
+        #expect(!store.isPresentingWhatsNew)
+        #expect(store.currentDocumentID == nil)
+
         // Confirm no files were created or modified in the user library folder.
         let afterEntries = try FileManager.default.contentsOfDirectory(atPath: libraryDir.path).sorted()
         #expect(afterEntries == beforeEntries)
