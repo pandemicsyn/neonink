@@ -8,6 +8,8 @@ Two workflows should feel equally natural. Open years of existing notes and find
 
 ## Reading
 
+**Coming after beta 2.** The current source build shows every [theme](themes.md) in one gallery and marks HTML files with a code icon. Quick opens skip the loading indicator. If a document takes longer than 350 milliseconds, a soft band of color appears under the toolbar. Saving your own Markdown edits keeps the reader quiet. When someone else changes the file, **Mark Read** clears the update banner. You can still compare revisions from Review.
+
 - Choose a typeface, text size, line spacing and reading width in **Settings → Reading**. **Comfortable** aims for 70 characters per line and leaves extra space for wide blocks. **Custom** remembers an exact point width. You can also switch widths from the document title. Use Focus (`⇧⌘F`) to hide the navigation and inspector panes.
 - Pair independent light and dark themes, including the warm sepia Parchment theme. Preview, customize, import and export [themes](themes.md).
 - Jump to headings from the document title or choose **Navigate → Show Outline**. Toggle the inspector with `⌥⌘O`. Navigate with back and forward history (`⌘[` and `⌘]`), Find (`⌘F`) and keyboard navigation, plus source view (`⌥⌘U`) for oversized files.
@@ -22,7 +24,7 @@ Two workflows should feel equally natural. Open years of existing notes and find
 - Reconnecting a moved or offline library via **Reconnect Folder…** or **Reconnect** turns off any active agent access grant. When a library has local drafts, private notes, shared comments, review baselines, revision approvals or active editor or review work, reconnecting requires the original folder (add a different folder separately with **Add Library**).
 - Open **Exclusions…** to preview which documents a folder name or pattern would hide from scanning, search, Inbox checks and agents. Paths start at the library folder. Use **Add Rule** or **Update Rule** before saving. Custom rules appear first. Expand **Default rules** to inspect the built-in exclusions. Removing rules can make current and future files visible. Cancel leaves your settings unchanged, and saving never edits source files.
 - Watch for external changes and remember each library’s last open document and reading position.
-- Use **Filter names and paths** for the current list, **Search text** (`⌥⌘F`) for passages and **Find** (`⌘F`) for the open document. **Quick Open** (`⌘K`) shows the full path of the selected file. A code icon marks HTML files.
+- Use **Filter names and paths** for the current list, **Search text** (`⌥⌘F`) for passages and **Find** (`⌘F`) for the open document. **Quick Open** (`⌘K`) shows the full path of the selected file.
 - If a link omits the extension and both the .md and .markdown files exist, choose the intended file before opening it.
 - Follow relative Markdown links and inspect references in **Backlinks** (`⌥⌘B`) in the local index. Each reference shows the surrounding passage or its heading. Select a reference to open it, then use Back to return to your paragraph.
 - **Planned for milestone 7.** Favorites, pins, tags, smart collections, wiki links and file renaming with a preview of link updates.
@@ -56,7 +58,7 @@ Passage annotations and shared feedback work in rendered Markdown and isolated H
 
 ## HTML previews
 
-Open an HTML file to preview it without leaving Neon Ink. JavaScript runs by default, including after edits. To disable scripts, turn off **Settings → Privacy → Run JavaScript in all HTML files**. You can also open **Privacy** from the lock icon in the preview toolbar. The setting applies to open previews and both sides of a comparison.
+Open an HTML file to preview it without leaving Neon Ink. JavaScript runs by default, including after edits. Open the lock menu in the preview toolbar to reach the JavaScript setting. The pane is called **Privacy & Reports** in beta 2 and **Privacy** in the current source build. The setting applies to open previews and both sides of a comparison.
 
 HTML previews are read-only and block network access. You can select text, add private notes and share comments with either setting. Text inside a web component’s shadow tree can’t be annotated. Choose **Approve** in Review to approve the current revision.
 

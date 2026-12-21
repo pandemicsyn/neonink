@@ -150,7 +150,7 @@ const cardStyle = (c: Record<string, string>) =>
 						<div>
 							<h3>Read Markdown and HTML together</h3>
 							<p>
-								Open HTML files in a read-only preview that blocks network access. To turn off JavaScript, go to Settings → Privacy.
+								Open HTML files in a read-only preview that blocks network access. You can turn off JavaScript in Settings.
 								Zoom in on a Mermaid diagram or open a linked STL model, then return to your place in the note.
 							</p>
 						</div>
@@ -186,7 +186,7 @@ const cardStyle = (c: Record<string, string>) =>
 					<h2 class="section-title"><span class="md" aria-hidden="true">##</span>One theme for day, one for night.</h2>
 					<p>
 						Pick a light and a dark palette once and let macOS switch. Your typeface, size and reading width stay put.
-						These are the eight themes the app ships, and this page wears whichever you choose.
+						Try any palette on this page, including a preview of Porcelain, Aurora and Silver.
 					</p>
 				</div>
 
@@ -238,7 +238,7 @@ const cardStyle = (c: Record<string, string>) =>
 						sizes={shotSizes}
 						alt="The app’s Appearance settings: Light Mode and Dark Mode rows of theme preview cards, with Paper and Midnight as defaults"
 					/>
-					<figcaption>Settings → Appearance in the Mac app, with the same palettes.</figcaption>
+					<figcaption>Settings → Appearance in the Mac app.</figcaption>
 				</figure>
 			</div>
 		</section>
@@ -468,11 +468,14 @@ const cardStyle = (c: Record<string, string>) =>
 	}
 
 	:global(:root[data-theme='light']) .reader { --preview: url('/readers/daybreak.webp'); }
+	:global(:root[data-theme='light'][data-light='porcelain']) .reader,
 	:global(:root[data-theme='light'][data-light='paper']) .reader { --preview: url('/readers/paper.webp'); }
 	:global(:root[data-theme='light'][data-light='parchment']) .reader { --preview: url('/readers/parchment.webp'); }
 	:global(:root[data-theme='light'][data-light='sea-glass']) .reader { --preview: url('/readers/sea-glass.webp'); }
+	:global(:root[data-theme='dark'][data-dark='silver']) .reader,
 	:global(:root[data-theme='dark'][data-dark='midnight']) .reader { --preview: url('/readers/midnight.webp'); }
 	:global(:root[data-theme='dark'][data-dark='ember']) .reader { --preview: url('/readers/ember.webp'); }
+	:global(:root[data-theme='dark'][data-dark='aurora']) .reader,
 	:global(:root[data-theme='dark'][data-dark='deep-water']) .reader { --preview: url('/readers/deep-water.webp'); }
 
 	@media (max-width: 40rem) {
@@ -716,7 +719,7 @@ const cardStyle = (c: Record<string, string>) =>
 
 	.cards {
 		display: grid;
-		grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+		grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
 		gap: 1.25rem;
 	}
 

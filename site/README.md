@@ -27,7 +27,7 @@ To publish a revision, add the reviewed HTML and its relative image files to `pr
 
 ## Themes
 
-The site offers the same eight themes the Mac app ships. At build time the integration reads names, descriptions and colors from `Sources/NeonInkCore/ThemeCatalog.swift` and writes:
+The site previews the built-in palettes from the Mac app’s source, including themes coming in the next beta. At build time the integration reads names, descriptions and colors from `Sources/NeonInkCore/ThemeCatalog.swift` and writes:
 
 - `src/styles/generated/palettes.css`: one rule per theme, with every palette color as a `--ni-*` custom property
 - `src/data/generated/themes.json`: the same data for the theme picker and the landing page gallery

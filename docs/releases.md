@@ -10,7 +10,7 @@ If you already have beta 1, choose **Neon Ink → Check for Updates…**. New to
 
 Open **Recently Changed** and turn on **Changed since I read it** to see which files have new edits since your last visit. Press **⇧⌘D** to compare the current document with the version you read.
 
-For an HTML report, **Rendered** puts both versions side by side. Scroll them together or turn off **Link scrolling** to inspect a detail. In narrow windows, switch between versions. Choose **Source** to check changes such as an updated accessibility label.
+For an HTML file, **Rendered** puts both versions side by side. Scroll them together or turn off **Link scrolling** to inspect a detail. In narrow windows, switch between versions. Choose **Source** to check changes such as an updated accessibility label.
 
 ### Find a passage and keep your place
 
@@ -20,18 +20,18 @@ If a name or path doesn’t match, choose **Search text** to look inside documen
 
 - Choose **Note** for a private thought or **Comment** for a discussion. Press Escape to set a draft aside. **Resume** brings back the text, quote and audience.
 - **Mark Reviewed** leaves the document open. Choose **Undo** to put the submission back or open the next request by name. You can approve the revision separately.
-- When you [navigate with the keyboard or VoiceOver](accessibility.md), you can tell which row is highlighted and which document is open. A distinct icon identifies HTML reports in the document list.
+- When you [navigate with the keyboard or VoiceOver](accessibility.md), you can tell which row is highlighted and which document is open. A distinct icon identifies HTML files in the document list.
 
 ### Check what you share
 
-[Settings → Agents](mcp.md#set-up-access) now walks you through connecting a client. Preview example file paths and the number of shared threads before granting access to a library. Agent access starts off. Find the controls for JavaScript in reports and diagnostic sharing under [Settings → Privacy & Reports](install.md#privacy-and-updates).
+[Settings → Agents](mcp.md#set-up-access) now walks you through connecting a client. Preview example file paths and the number of shared threads before granting access to a library. Agent access starts off. Find the controls for JavaScript in HTML files and diagnostic sharing under [Settings → Privacy & Reports](install.md#privacy-and-updates).
 
 ## 1.0 beta 1
 
 The first Neon Ink beta runs on Apple silicon Macs with macOS 27 or later.
 
 - **Read files where they live.** Add a folder, find a document by name or path and return to the paragraph you were reading. Edit Markdown in place and compare changes with a previous revision.
-- **Explore reports.** Zoom into Mermaid diagrams, open a 3D model and try the controls in an isolated HTML preview. You can turn off JavaScript in Settings.
+- **Explore rich documents.** Zoom into Mermaid diagrams, open a 3D model and try the controls in an isolated HTML preview. You can turn off JavaScript in Settings.
 - **Keep feedback in context.** Select a passage to save a private note or share a question. When an agent submits a revision, compare the text, resolve the conversation and decide whether to approve that revision. Any later edit clears approval.
 - **Navigate with the keyboard and VoiceOver.** Hear which result is highlighted as you arrow through a filtered list. Start typing as soon as you open a note, comment or reply.
 
