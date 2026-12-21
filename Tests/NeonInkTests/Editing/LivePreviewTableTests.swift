@@ -128,6 +128,8 @@ final class LivePreviewTableTests: XCTestCase {
         defer { preview.detach() }
         let header = try paragraph(view, containing: "Stop")
         XCTAssertTrue(header.string.hasPrefix("\u{fffc}"))
+        let table = try XCTUnwrap(header.attribute(.attachment, at: 0, effectiveRange: nil) as? LivePreviewTableSection)
+        XCTAssertEqual(table.image?.cacheMode, .never)
         let last = (source as NSString).range(of: "| Ridge 512").location
         let section = try XCTUnwrap(preview.glyphRect(at: last))
         XCTAssertGreaterThan(section.width, 500)
@@ -146,6 +148,78 @@ final class LivePreviewTableTests: XCTestCase {
         XCTAssertEqual(view.string, source.replacingOccurrences(of: "1512", with: "3200"))
     }
 
+    func testRebuildParsesOnlyChangedBodyLinesAndRevalidatesTheGrid() throws {
+        let text = "Place | ISO\r\n--- | ---:\r\nCafé | 800\r\nHill | 1200\r\nMoon | 1600"
+        let original = try XCTUnwrap(LivePreviewTable(source: text, theme: theme))
+        XCTAssertEqual(original.parsedBodyRowCount, 3)
+        let edit = text.replacingOccurrences(of: "Café", with: "Cafe\u{301}")
+            .replacingOccurrences(of: "Moon", with: "**Moon** 🌙")
+        let updated = try XCTUnwrap(LivePreviewTable(source: edit, theme: theme, previous: original))
+        XCTAssertEqual(updated.parsedBodyRowCount, 2)
+        let changedAlignment = edit.replacingOccurrences(of: "---:", with: ":---:")
+        let realigned = try XCTUnwrap(LivePreviewTable(source: changedAlignment, theme: theme, previous: updated))
+        XCTAssertEqual(realigned.parsedBodyRowCount, 3)
+        let extended = try XCTUnwrap(LivePreviewTable(source: edit + "\r\nLake | 200", theme: theme, previous: updated))
+        XCTAssertEqual(extended.parsedBodyRowCount, 4)
+        XCTAssertNil(LivePreviewTable(source: edit + " | hidden", theme: theme, previous: updated))
+        XCTAssertNil(LivePreviewTable(source: edit.replacingOccurrences(of: "---:", with: "bad"), theme: theme, previous: updated))
+    }
+
+    func testSectionCanRedrawAfterItsBitmapIsEvictedOrResized() throws {
+        let cache = NSCache<NSImage, NSImage>()
+        let table = try XCTUnwrap(LivePreviewTable(source: "A | B\n--- | ---\nOne | Two", theme: theme, bitmapCache: cache))
+        let section = try XCTUnwrap(table.section(at: 0))
+        let storage = NSTextContentStorage()
+        let location = storage.documentRange.location
+        func draw(_ width: CGFloat) throws -> NSImage {
+            let bounds = section.attachmentBounds(for: [:], location: location, textContainer: nil,
+                                                  proposedLineFragment: CGRect(x: 0, y: 0, width: width, height: 20), position: .zero)
+            return try XCTUnwrap(section.image(for: bounds, attributes: [:], location: location, textContainer: nil))
+        }
+        let first = try draw(600)
+        XCTAssertFalse(first === section.image)
+        XCTAssertEqual(section.image?.cacheMode, .never)
+        XCTAssertTrue(try draw(600) === first)
+        cache.removeAllObjects()
+        let redrawn = try draw(600)
+        XCTAssertFalse(redrawn === first)
+        XCTAssertEqual(redrawn.size, first.size)
+        XCTAssertLessThan(try draw(360).size.width, first.size.width)
+    }
+
+    func testEditingWidthAndUnicodePreservesLaterCellHitsAcrossSections() throws {
+        let source = "Start\n\n| Place | Notes | ISO |\n| --- | --- | ---: |\n"
+            + (1...12).map { "| Hill \($0) | Moonrise at the quiet shore | \(1000 + $0) |\n" }.joined()
+            + "\nEnd"
+        let (view, preview) = makeView(source, width: 430)
+        defer { preview.detach() }
+        _ = try paragraph(view, containing: "Place")
+        let start = (source as NSString).range(of: "| Place").location
+        let initial = try XCTUnwrap(preview.glyphRect(at: start))
+        var value = "Hill 1 "
+        for replacement in ["🌌 A long and winding trail to the summit ", "Pine "] {
+            let edit = (view.string as NSString).range(of: value)
+            view.setSelectedRange(edit)
+            preview.selectionDidChange()
+            view.insertText(replacement, replacementRange: edit)
+            preview.selectionDidChange()
+            view.setSelectedRange(.init())
+            preview.selectionDidChange()
+            value = replacement
+            _ = try paragraph(view, containing: "Place")
+            let grid = try XCTUnwrap(preview.glyphRect(at: start))
+            if replacement == "Pine " {
+                XCTAssertEqual(grid.height, initial.height)
+            } else {
+                XCTAssertGreaterThan(grid.height, initial.height)
+            }
+            let text = view.string as NSString
+            let next = try XCTUnwrap(preview.glyphRect(at: text.range(of: "| Hill 8").location))
+            XCTAssertTrue(preview.handleClick(at: NSPoint(x: next.maxX - 15, y: next.maxY - 16)))
+            XCTAssertEqual(view.selectedRange().location, text.range(of: "1012").location)
+        }
+    }
+
     func testWideTableAndLongCellStillUseOneDisplayBlock() throws {
         let wide = "A" + String(repeating: " | B", count: 15) + "\n---" + String(repeating: " | ---", count: 15)
             + "\n1" + String(repeating: " | 2", count: 15)
@@ -160,6 +234,25 @@ final class LivePreviewTableTests: XCTestCase {
             XCTAssertTrue(try paragraph(view, containing: "A | B").string.contains("A | B"))
             XCTAssertTrue(try paragraph(view, containing: "1 | ").string.contains("1 | "))
         }
+    }
+
+    func testWideTableSplitsDrawingAndStillMapsTheLastColumn() throws {
+        let header = "| Name |" + String(repeating: " N |", count: 30) + " ISO |\n"
+        let separator = "|" + String(repeating: " --- |", count: 32) + "\n"
+        let values = String(repeating: " 8 |", count: 30)
+        let source = "Start\n\n" + header + separator
+            + (1...5).map { "| \($0) |" + values + " \(1000 + $0) |\n" }.joined()
+            + "\nEnd"
+        let (view, preview) = makeView(source)
+        defer { preview.detach() }
+        XCTAssertTrue(try paragraph(view, containing: "Name").string.hasPrefix("\u{fffc}"))
+        XCTAssertTrue(try paragraph(view, containing: "| 4 |").string.hasPrefix("\u{fffc}"))
+        let start = (source as NSString).range(of: "| 4 |").location
+        let section = try XCTUnwrap(preview.glyphRect(at: start))
+        XCTAssertTrue(preview.handleClick(at: NSPoint(x: section.maxX - 4, y: section.maxY - 16)))
+        XCTAssertEqual(view.selectedRange().location, (source as NSString).range(of: "1005").location)
+        XCTAssertEqual(try paragraph(view, containing: "Name").string, header)
+        XCTAssertEqual(view.string, source)
     }
 
     func testWrappedCellsReflowOnResizeAndHitTestingTracksTheNewRowBoundaries() throws {

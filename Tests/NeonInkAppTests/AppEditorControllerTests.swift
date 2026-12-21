@@ -111,7 +111,7 @@ final class AppEditorControllerTests: XCTestCase {
     /// the mounted workspace, MarkdownEditorSession bindings and native layout.
     func testLiveWorkspaceTypingBenchmark() async throws {
         let workload = ProcessInfo.processInfo.environment["NEONINK_LIVE_BENCH"]
-        let scale = workload == "scale"
+        let scale = workload == "scale" || workload == "below"
         let includeTables = workload == "tables" || scale
         guard workload == "1" || workload == "burst" || includeTables else {
             throw XCTSkip("Opt-in Live Preview release benchmark.")
@@ -138,8 +138,12 @@ final class AppEditorControllerTests: XCTestCase {
         let extraHeaders = (3..<columns).map { "C\($0) | " }.joined()
         let extraDivider = String(repeating: "--- | ", count: columns - 3)
         let extraValues = String(repeating: "8 | ", count: columns - 3)
+        // Match the destination above and below so revealing a long paragraph
+        // of Markdown doesn't inflate the cost of leaving through the bottom.
+        let destination = "Camera settings"
+        let suffix = workload == "below" ? "\n\(destination)\n\n" : "\n"
         var table = """
-        Camera settings
+        \(destination)
 
         | Lens | Notes | \(extraHeaders)ISO |
         | :--- | :---: | \(extraDivider)---: |
@@ -154,14 +158,14 @@ final class AppEditorControllerTests: XCTestCase {
                 table += scale ? "| 35 mm | At the lagoon \(row) | \(extraValues)0800 |\n" : "| 35 mm | Evening at the lagoon | \(extraValues)0800 |\n"
                 guard table.utf8.count <= budgetBytes else { return XCTFail("Table exceeds the document size budget.") }
             }
-            guard (scale ? 1 : 3) * (table.utf8.count + 1 + paragraph.utf8.count) <= budgetBytes else {
+            guard (scale ? 1 : 3) * (table.utf8.count + suffix.utf8.count + paragraph.utf8.count) <= budgetBytes else {
                 return XCTFail("Requested fixture exceeds the document size budget. Use scale for one table.")
             }
         }
         for size in scale ? [2048] : [50, 500, 2048] {
             let id = DocumentID(libraryID: library.id, relativePath: "\(size).md")
             let targets = scale ? [0.0] : [0.0, 0.5, 0.85]
-            let insert = includeTables ? table + "\n" : ""
+            let insert = includeTables ? table + suffix : ""
             let budget = size * 1024 - targets.count * insert.utf8.count
             let count = budget / paragraph.utf8.count
             guard count >= targets.count else { continue }
@@ -198,6 +202,11 @@ final class AppEditorControllerTests: XCTestCase {
             // Isolate file switching from the previous note's undo stack and
             // pending editor work when comparing first-draw costs.
             if ProcessInfo.processInfo.environment["NEONINK_LIVE_OPEN_ONLY"] == "1" { continue }
+            if workload == "below" {
+                try measureExitBelowTable(table: table as NSString, rows: rows, view: view, display: display)
+                XCTAssertEqual(store.sourceEditor.text, source)
+                continue
+            }
             for mode in [MarkdownWorkspaceMode.live, .source] {
                 store.sourceEditor.selectMode(mode)
                 let ready = await waitUntil {
@@ -303,6 +312,41 @@ final class AppEditorControllerTests: XCTestCase {
         }
         store.sourceEditor.returnToReader()
         _ = await store.sourceEditor.flushPendingDraft()
+    }
+
+    /// Restoring a grid above the caret also requires stabilizing the viewport.
+    /// Exclude the seek, the edit and positioning the destination from the timing.
+    private func measureExitBelowTable(table: NSString, rows: Int, view: MarkdownSourceTextView, display: () -> Void) throws {
+        let preview = try XCTUnwrap(view.livePreview)
+        let value = rows == 4 ? "0400" : "0800"
+        let lastValue = table.range(of: value + " |", options: .backwards)
+        guard lastValue.location != NSNotFound else { return XCTFail("Missing last ISO value") }
+        let cell = NSRange(location: lastValue.location, length: 0)
+        let outside = NSRange(location: table.length + 1, length: 0)
+        var times: [Double] = []
+        for step in 0..<40 {
+            try autoreleasepool {
+                view.setSelectedRange(cell)
+                view.scrollRangeToVisible(cell)
+                display()
+                let replacement = step == 39 ? value : String(6000 + step)
+                view.insertText(replacement, replacementRange: NSRange(location: cell.location, length: 4))
+                display()
+                let destination = try XCTUnwrap(preview.glyphRect(at: outside.location))
+                view.scroll(NSPoint(x: 0, y: max(0, destination.midY - view.visibleRect.height / 2)))
+                display()
+                let before = try XCTUnwrap(preview.glyphRect(at: outside.location))
+                XCTAssertTrue(view.visibleRect.intersects(before))
+                XCTAssertTrue(view.visibleRect.intersects(try XCTUnwrap(preview.glyphRect(at: cell.location))))
+                let start = CACurrentMediaTime()
+                view.setSelectedRange(outside)
+                display()
+                times.append((CACurrentMediaTime() - start) * 1000)
+                let after = try XCTUnwrap(preview.glyphRect(at: outside.location))
+                XCTAssertTrue(view.visibleRect.intersects(after))
+            }
+        }
+        print("Below \(rows) rows changed exit p95 \(times.sorted()[37]) ms (\(times.count) transitions)")
     }
 
     /// Exercise scrolling over the grid, excluding the prose below short tables.

@@ -4,30 +4,63 @@ import Markdown
 /// A display-only table. Offsets are relative to the start of the block so the
 /// same preview can survive edits above it or be reused after undo.
 final class LivePreviewTable {
-    private static let rowsPerAttachment = 8
+    static let maximumRowsPerAttachment = 8
 
     fileprivate struct Cell {
         let content: NSAttributedString
         let offset: Int
+        let width: CGFloat
     }
+
+    fileprivate struct Row {
+        let start: Int
+        let cells: [Cell]
+    }
+
+    private let rows: [Row]
+    private let lines: [Substring]
 
     private var sections: [Int: LivePreviewTableSection] = [:]
     let estimatedCost: Int
+    let parsedBodyRowCount: Int
 
     func section(at offset: Int) -> LivePreviewTableSection? { sections[offset] }
 
     /// The reader and Live both use swift-markdown's GFM parser. Only parse the
     /// candidate block. Never run a document render, load an image or evaluate HTML.
     @MainActor
-    init?(source: String, theme: ResolvedThemeSnapshot) {
+    init?(source: String, theme: ResolvedThemeSnapshot, previous: LivePreviewTable? = nil,
+          bitmapCache: NSCache<NSImage, NSImage>? = nil) {
         let lines = source.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
         guard lines.count >= 2 else { return nil }
         let columns = Self.cellOffsets(String(lines[1]))
         guard !columns.isEmpty else { return nil }
-        let document = Markdown.Document(parsing: source, options: [.disableSmartOpts])
+        // GFM parses each body line independently under a common header and
+        // delimiter. Compare exact bytes because canonically equivalent Unicode
+        // can have different UTF-16 offsets. Rebuild on structural changes.
+        self.lines = lines
+        var parseSource = source
+        var parseRows = lines.count - 2
+        var unchanged = [Bool](repeating: false, count: lines.count)
+        if let previous, lines.count == previous.lines.count,
+           lines[0].utf8.elementsEqual(previous.lines[0].utf8),
+           lines[1].utf8.elementsEqual(previous.lines[1].utf8) {
+            var changed = [lines[0], lines[1]]
+            for index in 2..<lines.count {
+                if lines[index].utf8.elementsEqual(previous.lines[index].utf8) {
+                    unchanged[index] = true
+                } else {
+                    changed.append(lines[index])
+                }
+            }
+            parseRows = changed.count - 2
+            parseSource = changed.joined(separator: "\n")
+        }
+        parsedBodyRowCount = parseRows
+        let document = Markdown.Document(parsing: parseSource, options: [.disableSmartOpts])
         guard document.childCount == 1, let table = document.child(at: 0) as? Markdown.Table,
               table.columnAlignments.count == columns.count,
-              table.body.childCount + 2 == lines.count else { return nil }
+              table.body.childCount == parsedBodyRowCount else { return nil }
 
         let alignments = table.columnAlignments.map { alignment -> NSParagraphStyle in
             let style = NSMutableParagraphStyle()
@@ -69,8 +102,8 @@ final class LivePreviewTable {
             return true
         }
 
-        var rows: [[Cell]] = []
-        var starts: [Int] = []
+        var rows: [Row] = []
+        rows.reserveCapacity(lines.count - 1)
         var body = table.body.rows.makeIterator()
         var idealWidths = [CGFloat](repeating: 0, count: columns.count)
         // Count UTF-16 once per line, including CRLF. Counting from the
@@ -82,38 +115,47 @@ final class LivePreviewTable {
                 if line.endIndex != source.endIndex { lineOffset += source[line.endIndex].utf16.count }
             }
             if index == 1 { continue }
-            let cells: [Markdown.Table.Cell]
-            if index == 0 {
-                cells = Array(table.head.cells)
-            } else {
-                guard let nextRow = body.next() else { return nil }
-                cells = Array(nextRow.cells)
-            }
-            let offsets = Self.cellOffsets(String(line))
-            // GFM drops surplus cells. Never hide text the author just added.
-            guard cells.count == columns.count, offsets.count <= cells.count else { return nil }
-            starts.append(lineOffset)
             var row: [Cell] = []
-            for (column, cell) in cells.enumerated() {
-                let content = NSMutableAttributedString()
-                guard append(cell, to: content, font: index == 0 ? headerFont : bodyFont) else { return nil }
-                content.addAttribute(.paragraphStyle, value: alignments[column], range: NSRange(location: 0, length: content.length))
-                idealWidths[column] = max(idealWidths[column], ceil(content.size().width) + 2)
-                let start = column < offsets.count ? offsets[column] : line.utf16.count
-                row.append(Cell(content: content, offset: lineOffset + start))
+            if let previous, unchanged[index] {
+                row = previous.rows[index - 1].cells
+            } else {
+                let cells: [Markdown.Table.Cell]
+                if index == 0 {
+                    cells = Array(table.head.cells)
+                } else {
+                    guard let nextRow = body.next() else { return nil }
+                    cells = Array(nextRow.cells)
+                }
+                let offsets = Self.cellOffsets(String(line))
+                // GFM drops surplus cells. Never hide text the author just added.
+                guard cells.count == columns.count, offsets.count <= cells.count else { return nil }
+                for (column, cell) in cells.enumerated() {
+                    let content = NSMutableAttributedString()
+                    guard append(cell, to: content, font: index == 0 ? headerFont : bodyFont) else { return nil }
+                    content.addAttribute(.paragraphStyle, value: alignments[column], range: NSRange(location: 0, length: content.length))
+                    let start = column < offsets.count ? offsets[column] : line.utf16.count
+                    row.append(Cell(content: content, offset: start, width: ceil(content.size().width) + 2))
+                }
             }
-            rows.append(row)
+            for (column, cell) in row.enumerated() {
+                idealWidths[column] = max(idealWidths[column], cell.width)
+            }
+            rows.append(Row(start: lineOffset, cells: row))
         }
-        // Estimate an RGBA backing at 2× in both dimensions. Rows that wrap
-        // heavily use uncached drawing below.
-        estimatedCost = Int(theme.typography.layoutWidth * (size * 1.2 + 12) * 16) * rows.count
-        // Live still edits one block. Small display sections let TextKit
-        // draw only the visible rows of a tall table. All share column widths.
-        for index in stride(from: 0, to: rows.count, by: Self.rowsPerAttachment) {
-            let end = min(rows.count, index + Self.rowsPerAttachment)
-            let start = starts[index]
+        self.rows = rows
+        // Budget the source and attributed strings separately from the
+        // bitmaps. A conservative allowance covers a typical formatted cell.
+        estimatedCost = source.utf8.count + rows.count * columns.count * 1024
+        // Wide tables wrap into much taller rows. Aim for about 64 cells per
+        // drawing section, keeping the header and first data row together.
+        // All sections share widths and the whole table remains one edit block.
+        let sectionRows = min(Self.maximumRowsPerAttachment, max(2, 64 / columns.count))
+        for index in stride(from: 0, to: rows.count, by: sectionRows) {
+            let end = min(rows.count, index + sectionRows)
+            let start = rows[index].start
             sections[start] = LivePreviewTableSection(rows: rows[index..<end], start: start,
-                                                      idealWidths: idealWidths, theme: theme)
+                                                      idealWidths: idealWidths, theme: theme,
+                                                      bitmapCache: bitmapCache)
         }
     }
 
@@ -144,18 +186,21 @@ final class LivePreviewTable {
 }
 
 final class LivePreviewTableSection: NSTextAttachment {
-    private let rows: ArraySlice<[LivePreviewTable.Cell]>
+    private let rows: ArraySlice<LivePreviewTable.Row>
     private let start: Int
     private let theme: ResolvedThemeSnapshot
     private let idealWidths: [CGFloat]
+    private let bitmapCache: NSCache<NSImage, NSImage>?
     private var columnEnds: [CGFloat] = []
     private var rowEnds: [CGFloat] = []
 
-    fileprivate init(rows: ArraySlice<[LivePreviewTable.Cell]>, start: Int, idealWidths: [CGFloat], theme: ResolvedThemeSnapshot) {
+    fileprivate init(rows: ArraySlice<LivePreviewTable.Row>, start: Int, idealWidths: [CGFloat],
+                     theme: ResolvedThemeSnapshot, bitmapCache: NSCache<NSImage, NSImage>?) {
         self.rows = rows
         self.start = start
         self.idealWidths = idealWidths
         self.theme = theme
+        self.bitmapCache = bitmapCache
         super.init(data: nil, ofType: nil)
     }
 
@@ -164,8 +209,8 @@ final class LivePreviewTableSection: NSTextAttachment {
 
     func sourceOffset(at point: CGPoint) -> Int {
         let row = rows.startIndex + (rowEnds.firstIndex(where: { point.y < $0 }) ?? rows.count - 1)
-        let column = columnEnds.firstIndex(where: { point.x < $0 }) ?? rows[row].count - 1
-        return rows[row][column].offset - start
+        let column = columnEnds.firstIndex(where: { point.x < $0 }) ?? rows[row].cells.count - 1
+        return rows[row].start - start + rows[row].cells[column].offset
     }
 
     override func attachmentBounds(
@@ -179,6 +224,20 @@ final class LivePreviewTableSection: NSTextAttachment {
         let width = max(1, floor(min(1800, line.width) - 1))
         if image?.size.width != width { layout(width: width) }
         return CGRect(origin: .zero, size: image?.size ?? .zero)
+    }
+
+    /// TextKit can keep sections alive after they scroll away. Give AppKit a
+    /// cacheable copy only while the document cache has room for its bitmap.
+    override func image(for bounds: CGRect, attributes: [NSAttributedString.Key: Any],
+                        location: any NSTextLocation, textContainer: NSTextContainer?) -> NSImage? {
+        guard let bitmapCache, let image else { return image }
+        let area = image.size.width * image.size.height
+        guard area <= 512 * 1024 else { return image } // Draw heavily wrapped sections directly.
+        if let cached = bitmapCache.object(forKey: image) { return cached }
+        guard let bitmap = image.copy() as? NSImage else { return image }
+        bitmap.cacheMode = .default
+        bitmapCache.setObject(bitmap, forKey: image, cost: Int(area) * 16) // RGBA at 2×.
+        return bitmap
     }
 
     private func layout(width: CGFloat) {
@@ -207,7 +266,7 @@ final class LivePreviewTableSection: NSTextAttachment {
         rowEnds.removeAll(keepingCapacity: true)
         for row in rows {
             var height = ceil(theme.typography.fontSize * 1.2)
-            for (column, cell) in row.enumerated() {
+            for (column, cell) in row.cells.enumerated() {
                 let left = column == 0 ? 0 : columnEnds[column - 1]
                 let available = max(1, columnEnds[column] - left - 2 * inset)
                 let size = NSSize(width: available, height: .greatestFiniteMagnitude)
@@ -233,8 +292,7 @@ final class LivePreviewTableSection: NSTextAttachment {
             for (text, frame) in labels where frame.intersects(clip) { text.draw(with: frame, options: options) }
             return true
         }
-        // Avoid backing bitmaps for unusually tall wrapped sections.
-        if width * y > 512 * 1024 { rendered.cacheMode = .never }
+        rendered.cacheMode = .never
         image = rendered
     }
 }

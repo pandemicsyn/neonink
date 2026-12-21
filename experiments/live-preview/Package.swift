@@ -10,7 +10,7 @@ let package = Package(
             name: "LivePreview",
             dependencies: [.product(name: "NeonInkCore", package: "NeonInk")],
             path: ".",
-            exclude: ["README.md", "run", "bench.py"]
+            exclude: ["README.md", "run", "bench.py", "bench_tables.py"]
         )
     ]
 )

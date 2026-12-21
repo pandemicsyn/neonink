@@ -132,11 +132,10 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
             if let oldTable { refresh(oldTable) }
             if let newTable { refresh(newTable) }
             if let anchor, let oldTable {
-                // Estimated heights above the caret can change on the next
-                // viewport pass. Resolve only the block being restored.
+                let tail = tables.tailRange(of: oldTable, in: source, viewportHeight: view.visibleRect.height)
                 if let content = view.textContentStorage,
-                   let start = content.location(content.documentRange.location, offsetBy: oldTable.location),
-                   let end = content.location(start, offsetBy: oldTable.length),
+                   let start = content.location(content.documentRange.location, offsetBy: tail.location),
+                   let end = content.location(start, offsetBy: tail.length),
                    let range = NSTextRange(location: start, end: end) {
                     view.textLayoutManager?.ensureLayout(for: range)
                 }

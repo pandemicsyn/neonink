@@ -20,7 +20,7 @@ TextKit 2 requests display paragraphs on demand. Hidden delimiters use zero-widt
 
 Live previews standalone GitHub-style pipe tables with an explicit header and delimiter row. Outer pipes are optional. Escape a literal pipe as `\|`. Each row needs at least one pipe. The preview respects column alignment, wraps long values and displays link labels and image descriptions as text. Clicking those cells opens their Markdown.
 
-Malformed blocks and rows with extra cells stay as text. Live has no separate size limits for tables. The normal document limits still apply. Large tables can take longer to open or redraw after an edit.
+Malformed blocks and rows with extra cells stay as text. Live has no separate size limits for tables. The app’s 2 MiB document limit still applies. Large tables can take longer to open or redraw after an edit. Very wide tables fit the writing column, so values can wrap to a single character per line.
 
 ## Reading the benchmark
 
@@ -40,22 +40,31 @@ Press **⌘S** to save. Choose **Read** or press **⌘Return** for the full save
 
 ### Measuring the mounted workspace
 
-Run these commands at the repository root. The first workload alternates insertions and deletions, exercising the transition between a clean file and an unsaved draft on each key. The second types 21 characters before deleting them. The third repeats that burst inside a table and measures moving the caret into and out of it. The fourth tests a single table in a note close to 2 MiB.
+Run a sweep from the repository root to compare table sizes. The helper builds the release tests and prints CSV with the median first draw and the median p95 for each action. Give body row counts or `rowsxcolumns`. It defaults to three columns and five fresh processes per shape and workload. Add `--below` to measure exits through the bottom too. Use `--skip-build` if the release tests are already current.
+
+```sh
+python3 experiments/live-preview/bench_tables.py --below 96 256 512 1024 2048 4096 6144 8192 96x12
+```
+
+To run individual workloads, use the commands below. The first workload alternates insertions and deletions, exercising the transition between a clean file and an unsaved draft on each key. The second types 21 characters before deleting them. The third repeats that burst inside a table and measures moving the caret into and out of it. The last two test a single table in a note close to 2 MiB, leaving through the top or bottom.
 
 ```sh
 NEONINK_LIVE_BENCH=1 swift test -c release -Xswiftc -warnings-as-errors --filter AppEditorControllerTests.testLiveWorkspaceTypingBenchmark
 NEONINK_LIVE_BENCH=burst swift test -c release --skip-build --filter AppEditorControllerTests.testLiveWorkspaceTypingBenchmark
 NEONINK_LIVE_BENCH=tables swift test -c release --skip-build --filter AppEditorControllerTests.testLiveWorkspaceTypingBenchmark
 NEONINK_LIVE_BENCH=scale NEONINK_LIVE_TABLE_ROWS=512 swift test -c release --skip-build --filter AppEditorControllerTests.testLiveWorkspaceTypingBenchmark
+NEONINK_LIVE_BENCH=below NEONINK_LIVE_TABLE_ROWS=512 swift test -c release --skip-build --filter AppEditorControllerTests.testLiveWorkspaceTypingBenchmark
 ```
 
 The first three workloads use temporary files near 50 KiB, 500 KiB and 2 MiB. The test mounts the document workspace in a 940 × 650 point panel, switches from Live to Source and checks that edits round-trip. It reports the interval from the open request through the first Live draw separately. This includes file loading, the draft check and editor setup in an already running test process.
 
 The first three workloads measure 120 typing operations per mode across the beginning, middle and last 15% of each note. Each sample includes the AppKit edit, editor session bindings, a forced SwiftUI workspace layout and a TextKit viewport redraw into a bitmap. File open, seeking, delayed draft writes and hardware display presentation fall outside the typing measurement. The individual edit and layout percentiles describe different samples and should not be added.
 
-The table workload replaces some prose at each position with a three-column table. It defaults to four body rows. Set `NEONINK_LIVE_TABLE_ROWS` (at least 4) or `NEONINK_LIVE_TABLE_COLUMNS` (at least 3) to change the shape. The benchmark skips note sizes that cannot fit the three tables. In Live, each file also gets 60 samples of each transition. The test moves the caret to the first data row, changes an ISO value, moves to the paragraph above the table, then enters and leaves again without editing. These measurements include the workspace layout and redraw. They exclude mouse hit testing and scrolling to the table. Add `NEONINK_LIVE_OPEN_ONLY=1` to any workload to measure opening all three notes with no intervening edits.
+The table workload replaces some prose at each position with a three-column table. It defaults to four body rows. Set `NEONINK_LIVE_TABLE_ROWS` (at least 4) or `NEONINK_LIVE_TABLE_COLUMNS` (at least 3) to change the shape. The benchmark skips note sizes that cannot fit the three tables. In Live, each file also gets 60 samples of each transition. The test moves the caret to the first data row, changes an ISO value, moves to the paragraph above the table, then enters and leaves again without editing. These measurements include the workspace layout and redraw. They exclude mouse hit testing and scrolling to the table. Add `NEONINK_LIVE_OPEN_ONLY=1` to a workload to measure only opening the notes.
 
 The `scale` workload holds the note near 2 MiB while a single table at the top grows into the surrounding prose. It numbers the later rows to avoid measuring a table of duplicate strings. The test requires a rendered first data row before every transition. It measures 40 entries, 40 returns to the paragraph above after changing a value, 40 returns without a change and 120 keystrokes in each mode. Where the table is taller than the viewport, it also measures 40 vertical scroll steps of 240 points. These are synchronous offscreen timings. They exclude the OS event queue, draft writes and display presentation.
+
+The `below` workload changes the final ISO value 40 times. The paragraph after the grid matches the short plain text above it. Each sample starts with the last row and the following paragraph visible. It measures moving the caret to that paragraph, restoring the grid above the caret and redrawing. It checks that the paragraph remains visible. Seeking and typing are excluded.
 
 ### Local release measurements
 
@@ -104,3 +113,48 @@ The `scale` workload ran five times per shape in fresh release test processes on
 | 96 × 16 | 4.76 | 6.77 | 6.78 | 6.08 | 20.58 | 4.06 |
 
 A full rebuild used about one 60 Hz frame (16.7 ms) around 256 three-column rows or 96 twelve-column rows. With three columns it approached 50 ms near 1,536 rows. The median first draw grew from 516 ms at 96 rows to 667 ms at 4,096 rows. These are reference points for this workload. Cell content, window width and the direction the caret leaves the table can all change the cost.
+
+### Uncapped tables with row reuse
+
+After a body edit, the editor compares the lines of the table and parses only the changed rows with the original header and delimiter. It uses each cell’s measured width to recompute the column widths. The first render and edits to the header, delimiter or row count still require a full parse. These runs change one ISO value at a time. Leaving below the grid also stabilizes the caret as the table’s height changes.
+
+The same M4 Pro ran five fresh release processes per shape and workload, with the order varied between rounds. Values are in milliseconds. First draw is the median for opening the whole note. Other columns are medians of the run p95s. A dash means the workload was omitted. Exiting above edits the first body row. Exiting below edits the last.
+
+| Body rows × columns | First draw | Type in Live | Type in Source | Scroll | Exit above | Exit below |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 96 × 3 | 541 | 7.66 | 7.41 | 6.56 | 8.83 | 11.85 |
+| 256 × 3 | 558 | 7.58 | 7.46 | 6.99 | 8.56 | 12.02 |
+| 512 × 3 | 576 | 7.43 | 7.80 | 6.82 | 9.08 | 12.26 |
+| 768 × 3 | 576 | 7.40 | 7.23 | 6.70 | 9.31 | 13.47 |
+| 1,024 × 3 | 573 | 7.41 | 7.50 | 6.78 | 9.78 | 14.40 |
+| 1,536 × 3 | 592 | 7.61 | 7.50 | 6.80 | 10.71 | 14.63 |
+| 2,048 × 3 | 618 | 7.51 | 7.32 | 6.75 | 11.15 | 15.71 |
+| 3,072 × 3 | 663 | 7.56 | 7.36 | 6.94 | 12.67 | 18.99 |
+| 4,096 × 3 | 701 | 7.87 | 7.77 | 6.81 | 14.52 | 19.49 |
+| 5,120 × 3 | 740 | 7.62 | 7.60 | 6.98 | 15.91 | 20.85 |
+| 6,144 × 3 | 808 | 7.62 | 7.30 | 7.01 | 17.10 | 23.25 |
+| 7,168 × 3 | 847 | 7.65 | 7.47 | 7.09 | 19.08 | — |
+| 8,192 × 3 | 908 | 7.36 | 7.27 | 6.82 | 19.74 | — |
+| 12,288 × 3 | 1,128 | 7.50 | 7.44 | 6.89 | 26.44 | — |
+| 24,576 × 3 | 1,750 | 7.63 | 7.65 | 6.83 | 44.09 | — |
+| 32,768 × 3 | 2,257 | 7.44 | 7.50 | 7.03 | 55.24 | — |
+| 96 × 12 | 557 | 7.16 | 7.42 | 6.52 | 9.48 | — |
+| 96 × 16 | 576 | 7.17 | 7.38 | 4.86 | 9.92 | — |
+| 96 × 24 | 557 | 7.38 | 7.07 | 3.65 | 9.72 | — |
+| 96 × 32 | 575 | 7.42 | 7.44 | 4.63 | 9.38 | — |
+| 96 × 48 | 583 | 7.40 | 7.08 | 5.87 | 11.28 | — |
+| 96 × 64 | 608 | 7.44 | 7.42 | 6.31 | 12.20 | — |
+
+For three columns, leaving above crossed 16.7 ms between 5,120 and 6,144 body rows. Leaving below crossed between 2,048 and 3,072 rows. At 4,096 rows, the five measurements for leaving above ranged from 14.1 to 31.1 ms with a median of 14.5 ms. The corresponding full rebuild took 126.9 ms. We measured the two implementations in separate batches. The Source measurements also varied with system load.
+
+The 16.7 ms reference is one frame at 60 Hz. At 120 Hz a frame is 8.3 ms. These synchronous measurements exclude display presentation. The thresholds depend on the machine, text and viewport.
+
+For 96 rows and 32 columns, fixed eight-row drawing sections took 17.80 ms to scroll and 17.54 ms to restore after editing. With two-row sections those values fell to 4.63 and 9.38 ms. At 48 columns scrolling fell from 24.60 to 5.87 ms. This changes how much TextKit draws at once. It leaves the appearance, cell count and editable block intact.
+
+### Full scroll memory check
+
+A separate release probe scrolled a 650 × 480 point TextKit view through an entire three-column table in 240-point steps. It sampled the process footprint with `TASK_VM_INFO`, drained autoreleased objects after each draw and allowed the run loop to advance every eight steps. Each row had a unique label in bold, a description and an ISO value.
+
+With a cached bitmap on every attachment, the 4,096-row walk peaked at 2,492 MiB. With a shared bitmap cache it peaked at 131 MiB over the same 567 steps and at 138 MiB for 8,192 rows. The latter two walks each measured 7.6 ms at p95. These are individual checks of a standalone editor view. They measure the whole test process and exclude the surrounding SwiftUI workspace.
+
+The 96 × 32 case also stressed temporary allocations. The mounted test performs its transitions in a tight loop. Its median peak process footprint fell from 4,011 to 769 MiB when drawing sections shrank from eight rows to two. These peaks include test infrastructure and pending redraws. In a separate 940 × 650 point editor view with a run loop pass after each edit cycle and scroll step, 24 edit cycles and 40 scroll steps peaked at 540 MiB with eight-row sections and 148 MiB with two.

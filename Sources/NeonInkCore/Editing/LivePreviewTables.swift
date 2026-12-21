@@ -13,18 +13,22 @@ final class LivePreviewTables {
 
     private let theme: ResolvedThemeSnapshot
     private let previews = NSCache<NSData, LivePreviewTable>()
+    private let bitmaps = NSCache<NSImage, NSImage>()
     private var recent: Region?
+    private var beforeEdit: (location: Int, preview: LivePreviewTable)?
     private(set) var editing: NSRange?
     private(set) var parseCount = 0
 
     init(theme: ResolvedThemeSnapshot) {
         self.theme = theme
         previews.countLimit = 16
-        previews.totalCostLimit = 64 * 1024 * 1024
+        previews.totalCostLimit = 32 * 1024 * 1024
+        bitmaps.totalCostLimit = 32 * 1024 * 1024
     }
 
     func reset() {
         recent = nil
+        beforeEdit = nil
         editing = nil
     }
 
@@ -77,6 +81,7 @@ final class LivePreviewTables {
     /// Track the open source block through temporarily incomplete syntax. An
     /// ordinary keystroke in it performs no parsing, measuring or rendering.
     func didEdit(_ text: NSString, range: NSRange, delta: Int) -> NSRange? {
+        let prior = recent
         recent = nil
         let oldEnd = NSMaxRange(range) - delta
         if var block = editing {
@@ -86,6 +91,9 @@ final class LivePreviewTables {
                 editing = nil
             } else if range.location >= block.location, oldEnd <= NSMaxRange(block),
                       range.location < NSMaxRange(block) || range.location == text.length - delta {
+                if prior?.table == block, let preview = prior?.preview {
+                    beforeEdit = (block.location, preview)
+                }
                 block.length += delta
                 editing = text.paragraphRange(for: block)
                 return nil
@@ -97,6 +105,7 @@ final class LivePreviewTables {
             }
         }
 
+        beforeEdit = nil
         // Undo, paste and programmatic replacements can change a table while
         // the insertion point is elsewhere. Invalidate surviving adjacent rows
         // even when the edit has removed the last pipe in the delimiter.
@@ -110,6 +119,20 @@ final class LivePreviewTables {
             }
         }
         return affected
+    }
+
+    /// Resolve the end of a grid before restoring a visible caret below it.
+    /// Cover the viewport and TextKit's lookahead, plus one partial section.
+    func tailRange(of block: NSRange, in text: NSString, viewportHeight: CGFloat) -> NSRange {
+        let rowHeight = ceil(theme.typography.fontSize * 1.2) + 12
+        let count = Int(ceil(2 * viewportHeight / rowHeight)) + LivePreviewTable.maximumRowsPerAttachment
+        let end = NSMaxRange(block)
+        var start = end
+        for _ in 0..<count {
+            guard start > block.location else { break }
+            start = text.paragraphRange(for: NSRange(location: start - 1, length: 0)).location
+        }
+        return NSRange(location: start, length: end - start)
     }
 
     func paragraph(_ line: String, range: NSRange, text: NSString) -> NSTextParagraph? {
@@ -126,11 +149,13 @@ final class LivePreviewTables {
                 region.preview = cached
             } else {
                 parseCount += 1
-                region.preview = LivePreviewTable(source: source, theme: theme)
+                let previous = beforeEdit?.location == table.location ? beforeEdit?.preview : nil
+                region.preview = LivePreviewTable(source: source, theme: theme, previous: previous, bitmapCache: bitmaps)
                 if let preview = region.preview {
                     previews.setObject(preview, forKey: key, cost: preview.estimatedCost)
                 }
             }
+            beforeEdit = nil
             recent = region
         }
         guard let preview = region.preview else { return nil }
