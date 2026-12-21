@@ -4,7 +4,7 @@
 
 A native Markdown workspace for your Mac. Beautiful to read, effortless to navigate, and built for working alongside AI agents.
 
-[Download the 1.0 beta](https://neonink.app/download) for Apple silicon Macs running macOS 27 or later. [Installation and first review](https://neonink.app/install/)
+[Download Neon Ink 1.0 beta 2](https://neonink.app/download) for Apple silicon Macs running macOS 27 or later. [Installation and first review](https://neonink.app/install/)
 
 [neonink.app](https://neonink.app) · [Product vision](PRODUCT.md) · [Roadmap](ROADMAP.md)
 
@@ -63,7 +63,7 @@ Follow the [removal guide](docs/install.md#remove-neon-ink) to revoke agent acce
 ## Explore the project
 
 - [Feature catalog](docs/features.md) — the full set of ideas for reading, writing, libraries and agent workflows
-- [Roadmap](ROADMAP.md) — the six milestones in beta 1 and the work planned for milestone 7
+- [Roadmap](ROADMAP.md) — what’s in the beta and what’s planned for milestone 7
 - [Themes](docs/themes.md) — appearance settings and custom themes for the first reader build
 - [Keyboard navigation and accessibility](docs/accessibility.md) — reader shortcuts, Review controls and release checks
 - [Research notes](docs/research.md) — Swift renderer comparisons, prototypes and large-file tests

@@ -51,9 +51,9 @@ The **test Mac** needs macOS 27 or later, a fresh account and an MCP client.
    start of the source and a size warning, with no end marker. Switch to
    **Journal**, quit and reopen. Check that both libraries return.
 4. In the shooting plan, select a sentence under **Scout the shore**. In
-   **Review**, choose **Share…**, ask “Where should I stand for the midnight
-   shot?” and choose **Share Comment**. Select another sentence, choose
-   **Private Note**, type a unique reminder and choose **Save Private Note**.
+   **Review**, choose **Comment**, ask “Where should I stand for the midnight
+   shot?” and choose **Save for future sharing**. Select another sentence,
+   choose **Note**, type a unique reminder and choose **Save Private Note**.
    Run the [keyboard and VoiceOver checks](docs/accessibility.md#keyboard-and-voiceover)
    using that shared thread. Discard test drafts without sending them.
 5. [Connect a test client](docs/mcp.md#set-up-access). Grant **Read & Write**
@@ -68,8 +68,8 @@ The **test Mac** needs macOS 27 or later, a fresh account and an MCP client.
 6. Check that the client saw only the shared question. The reply and preview
    should leave **Inbox** empty. Ask the client to save the preview with
    `update_section` and `preview: false`. Open **Inbox** from the menu bar.
-   Expect one submission. In **Review**, choose **Compare**, check the added
-   sentence and **Resolve** the thread. Confirm approval is still separate.
+   Expect one submission. In **Review**, choose **Review Baseline ↔ Current**,
+   check the added sentence and **Resolve** the thread. Confirm approval is still separate.
    Choose **Approve**, then edit and save the plan outside Neon Ink. Check that
    approval clears and the thread stays resolved. Use this edit for the
    [appearance, resizing and motion checks](docs/accessibility.md#appearance-resizing-and-motion).
@@ -189,7 +189,7 @@ publishing. Changes to the signed feed require a new signature.
 
 Only Developer ID betas enable Sparkle. While running, they schedule automatic
 checks at randomized intervals of 60–90 minutes. Sleep and time spent offline
-can delay discovery. Beta 1 retains its six-hour schedule until upgraded.
+can delay discovery. Betas 1 and 2 retain their six-hour schedule until upgraded.
 All signed betas expose
 **Neon Ink → Check for Updates…**. Installation requires confirmation. Local
 DMGs and SwiftPM launches never check. Use a full Git checkout because the

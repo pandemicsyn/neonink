@@ -26,7 +26,7 @@ class FeedTests(unittest.TestCase):
     def test_release_notes_extraction(self):
         repo_notes = Path(__file__).resolve().parents[1] / "docs/releases.md"
         extracted = appcast.extract_release_notes("1.0.0-beta.1", notes_path=repo_notes)
-        self.assertIn("https://neonink.app/install/#try-your-first-review", extracted)
+        self.assertIn("https://neonink.app/install/#privacy-and-updates", extracted)
         self.assertIn("https://neonink.app/mcp/#set-up-access", extracted)
         self.assertNotIn("](install.md", extracted)
 

@@ -2,7 +2,7 @@
 
 Read the [product vision](PRODUCT.md) for the review workflow and the [feature catalog](docs/features.md) for the broader backlog and ideas still awaiting a milestone.
 
-**The first six milestones shipped in 1.0 beta 1.** They cover reading, finding changes, sharing feedback, approving revisions, rich formats and release preparation. Milestone 7 brings everyday navigation and library organization together in one workspace.
+**The first six milestones shipped in 1.0 beta 1.** They cover reading, finding changes, sharing feedback, approving revisions, rich formats and release preparation. [1.0 beta 2](docs/releases.md) adds side-by-side HTML report comparison and improves reading, navigation and review. Milestone 7 brings everyday navigation and library organization together in one workspace.
 
 ## 1. Read across existing libraries
 
@@ -80,7 +80,7 @@ An agent edit during an unsaved human edit leaves both versions recoverable. Ope
 
 ## 7. Navigate and organize your workspace
 
-Open a document wherever you found it, keep related work together and pick up where you left off. This milestone is in progress. The [interface and workflow findings](https://neonink.app/audit/) guide the changes to the existing reader. Checked items below are in the source build. See the [release notes](docs/releases.md) for the downloadable beta.
+Open a document wherever you found it, keep related work together and pick up where you left off. This milestone is in progress. The [interface and workflow findings](https://neonink.app/audit/) guide the changes to the existing reader. Side-by-side report comparison shipped in [1.0 beta 2](docs/releases.md).
 
 - [ ] Open individual Markdown files from Finder without adding their parent folders as libraries.
 - [ ] Add native Mac tabs. Restore the open documents, active tab and reading positions on relaunch.

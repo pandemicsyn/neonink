@@ -252,7 +252,7 @@ struct WhatsNewTests {
         #expect(loaded.canRenderRichMarkdown)
         #expect(loaded.parsedDocument != nil)
         #expect(!loaded.outline.isEmpty)
-        #expect(loaded.sourceText.contains("https://neonink.app/install/#try-your-first-review"))
+        #expect(loaded.sourceText.contains("https://neonink.app/install/#privacy-and-updates"))
         #expect(loaded.sourceText.contains("https://neonink.app/mcp/#set-up-access"))
         #expect(!loaded.sourceText.contains("](install.md"))
     }
