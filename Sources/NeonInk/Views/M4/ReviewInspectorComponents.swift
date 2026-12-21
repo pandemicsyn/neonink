@@ -328,6 +328,13 @@ struct ReviewInlineTextEditor: View {
     @FocusState private var fieldFocused: Bool
     @AccessibilityFocusState(for: .voiceOver) private var voiceOverFocused: Bool
 
+    private var shouldFocus: Bool { isFocused && !isDisabled }
+
+    private func setEditorFocus(_ focused: Bool) {
+        fieldFocused = focused
+        voiceOverFocused = focused
+    }
+
     var body: some View {
         ZStack(alignment: .topLeading) {
             if text.isEmpty {
@@ -365,20 +372,19 @@ struct ReviewInlineTextEditor: View {
                     lineWidth: fieldFocused ? 1.5 : 1
                 )
         )
-        .task(id: isFocused) {
-            guard isFocused else {
-                fieldFocused = false
-                return
+        .task(id: shouldFocus) {
+            if shouldFocus {
+                // Let AppKit remove the button that opened this editor first.
+                await Task.yield()
             }
-            // Let AppKit finish removing the button that opened this editor before
-            // assigning its replacement as the keyboard and VoiceOver target.
-            await Task.yield()
-            guard !Task.isCancelled, isFocused, !isDisabled else { return }
-            fieldFocused = true
-            voiceOverFocused = true
+            // A replacement task or onDisappear owns focus after cancellation.
+            guard !Task.isCancelled else { return }
+            setEditorFocus(shouldFocus)
         }
+        .onDisappear { setEditorFocus(false) }
         .onChange(of: fieldFocused) { _, current in
-            if isFocused != current {
+            // Keep a pending request when AppKit resigns focus during a save.
+            if !isDisabled, isFocused != current {
                 isFocused = current
             }
         }
