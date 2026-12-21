@@ -479,6 +479,38 @@ final class AppEditorControllerTests: XCTestCase {
         }
     }
 
+    func testLiveImageAppearingAboveViewportKeepsTheReadingPosition() async throws {
+        let body = (1...80).map { "Paragraph \($0) with **stars**\n\n" }.joined()
+        let source = "# Night\n\n![Sky](sky.png)\n\n" + body
+        try await withLiveWorkspace(source) { store, view, panel, url in
+            let label = "Paragraph 9 "
+            let imageOffset = (source as NSString).range(of: "![Sky]").location
+            let preview = try XCTUnwrap(view.livePreview)
+            try await scrollToParagraph(label, in: view)
+            let missing = await waitUntil { !preview.isLoadingMedia }
+            XCTAssertTrue(missing)
+            let bitmap = try XCTUnwrap(NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: 300, pixelsHigh: 240, bitsPerSample: 8,
+                samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                bytesPerRow: 0, bitsPerPixel: 0
+            ))
+            let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+            try png.write(to: url.deletingLastPathComponent().appendingPathComponent("sky.png"), options: .atomic)
+            var stable = 0
+            let displayed = await waitUntil {
+                panel.contentView?.layoutSubtreeIfNeeded()
+                guard (preview.glyphRect(at: imageOffset)?.height ?? 0) > 200 else { return false }
+                _ = self.topParagraph(view)
+                stable += 1
+                return stable >= 4
+            }
+            XCTAssertTrue(displayed)
+            XCTAssertTrue(topParagraph(view)?.hasPrefix(label) == true, topParagraph(view) ?? "No viewport")
+            XCTAssertFalse(store.sourceEditor.session.hasUnsavedChanges)
+            XCTAssertEqual(view.string, source)
+        }
+    }
+
     func testSourceAndLiveKeepTheScrolledParagraphAndFlushOnNavigation() async throws {
         let grid = "| Stop | ISO |\n| --- | --- |\n" + (1...40).map { "| Stop \($0) | 800 |\n" }.joined() + "\n"
         let body = (1...110).map { "Paragraph \($0) [link](https://example.com/path/\($0))\n\n" }.joined()

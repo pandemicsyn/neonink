@@ -49,9 +49,11 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
             case .mermaid(let diagramSource):
                 "mermaid\0\(diagramSource)"
             case .image(_, let lineKey, _):
-                "image\0\(lineKey)"
+                Self.imageKey(lineKey)
             }
         }
+
+        static func imageKey(_ line: String) -> String { "image\0\(line)" }
     }
 
     private let document: URL
@@ -66,6 +68,8 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
     private var loading: [String: Task<Void, Never>] = [:]
     private var failed: Set<String> = []
     private var pendingImageRanges: [String: [NSRange]] = [:]
+    private var imageMonitor: LivePreviewImageMonitor?
+    private var observedLines: [String] = []
     private weak var trackedStorage: NSTextStorage?
     private var storageGeneration: UInt64 = 0
     private let images = NSCache<NSString, NSImage>()
@@ -102,11 +106,14 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
         for task in loading.values { task.cancel() }
     }
 
-    /// Leave completed thumbnails available for a quick return from Source.
-    /// A new layout will request any missing assets at their current offsets.
+    /// Diagrams are keyed by their full source. Local files can change during
+    /// a visit to Source, so discard their thumbnails when observation stops.
     func detach() {
         for task in loading.values { task.cancel() }
         loading.removeAll()
+        imageMonitor = nil
+        for line in observedLines { images.removeObject(forKey: RequestPayload.imageKey(line) as NSString) }
+        observedLines.removeAll()
         failed.removeAll()
         pendingImageRanges.removeAll()
         pendingFenceRefresh = nil
@@ -306,6 +313,49 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
         }
     }
 
+    private func observeImage(path: String, line: String) async {
+        if imageMonitor == nil {
+            imageMonitor = LivePreviewImageMonitor(document: document, root: libraryRoot) { [weak self] monitor, lines in
+                guard let self, self.imageMonitor === monitor else { return }
+                for line in lines { self.invalidateImage(line) }
+            }
+        }
+        // Bound path metadata independently of the 16-entry thumbnail cache
+        // and the 64 failed loads. Never evict a decode still in flight.
+        observedLines.removeAll { $0 == line }
+        let old = observedLines.count >= 96 ? observedLines.first { loading[RequestPayload.imageKey($0)] == nil } : nil
+        if let old {
+            observedLines.removeAll { $0 == old }
+            let key = RequestPayload.imageKey(old)
+            images.removeObject(forKey: key as NSString)
+            failed.remove(key)
+        }
+        observedLines.append(line)
+        await imageMonitor?.observe(path, line: line, forgetting: old)
+    }
+
+    private func invalidateImage(_ line: String) {
+        let key = RequestPayload.imageKey(line)
+        loading.removeValue(forKey: key)?.cancel()
+        failed.remove(key)
+        images.removeObject(forKey: key as NSString)
+        pendingImageRanges.removeValue(forKey: line)
+        observedLines.removeAll { $0 == line }
+        guard let text = trackedStorage?.mutableString, !line.isEmpty else { return }
+        // Look up current ranges only on a confirmed file change. No need to
+        // shift the positions of every loaded image on every keystroke.
+        var cursor = 0
+        while cursor < text.length {
+            let match = text.range(of: line, options: .literal, range: NSRange(location: cursor, length: text.length - cursor))
+            guard match.location != NSNotFound else { break }
+            let row = text.paragraphRange(for: match)
+            cursor = NSMaxRange(row)
+            guard !isCode(at: row.location), block(at: row.location) == nil,
+                  text.substring(with: row).trimmingCharacters(in: .whitespacesAndNewlines) == line else { continue }
+            onReady?(row)
+        }
+    }
+
     private func request(_ payload: RequestPayload) {
         let cacheKey = payload.cacheKey
         guard !failed.contains(cacheKey) else { return }
@@ -340,7 +390,9 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
                 } else {
                     image = nil
                 }
-            case .image(let sourcePath, _, _):
+            case .image(let sourcePath, let lineKey, _):
+                await self?.observeImage(path: sourcePath, line: lineKey)
+                guard !Task.isCancelled else { return }
                 if let cg = await Self.loadThumbnail(
                     path: sourcePath,
                     document: document,

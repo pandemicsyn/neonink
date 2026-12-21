@@ -640,6 +640,55 @@ final class LivePreviewMediaTests: XCTestCase {
         XCTAssertNotNil(paragraph?.attributedString.attribute(.attachment, at: 0, effectiveRange: nil))
     }
 
+    func testReplacedDeletedAndLateImagesRefreshOpenParagraphs() async throws {
+        let root = try makeTempDirectory()
+        let image = root.appendingPathComponent("night sky.png")
+        let replacement = root.appendingPathComponent("new.png")
+        let document = root.appendingPathComponent("notes.md")
+        let media = LivePreviewMedia(document: document, libraryRoot: root, theme: .lightDefault)
+        defer { media.detach() }
+        let line = "![Sky](night%20sky.png)\n"
+        let storage = NSTextStorage(string: "Intro\n" + line + "\n```md\n" + line + "```\n")
+        storage.delegate = media
+        media.index(storage.mutableString)
+        var refreshed: [NSRange] = []
+        media.onReady = { refreshed.append($0) }
+        func range() -> NSRange { storage.mutableString.range(of: line) }
+        func width() -> CGFloat? {
+            let paragraph = media.paragraph(line, range: range(), storage: storage, active: NSNotFound)
+            let attachment = paragraph?.attributedString.attribute(.attachment, at: 0, effectiveRange: nil) as? NSTextAttachment
+            return attachment?.image?.size.width
+        }
+        XCTAssertNil(width())
+        try await waitForMedia { !media.isLoading }
+        XCTAssertTrue(refreshed.isEmpty)
+
+        try writePNG(to: image, width: 40, height: 20)
+        try await waitForMedia { !refreshed.isEmpty && width() == 40 }
+        XCTAssertEqual(Set(refreshed), [range()])
+        refreshed.removeAll()
+        storage.replaceCharacters(in: NSRange(location: 0, length: 0), with: "🌌\n")
+        try writePNG(to: replacement, width: 200, height: 30)
+        _ = try FileManager.default.replaceItemAt(image, withItemAt: replacement)
+        try await waitForMedia { !refreshed.isEmpty && width() == 200 }
+        XCTAssertEqual(Set(refreshed), [range()])
+        refreshed.removeAll()
+
+        try FileManager.default.removeItem(at: image)
+        try await waitForMedia { !refreshed.isEmpty }
+        XCTAssertNil(width())
+        try await waitForMedia { !media.isLoading }
+        XCTAssertNil(width())
+        XCTAssertEqual(Set(refreshed), [range()])
+        try writePNG(to: image, width: 100, height: 30)
+        try await waitForMedia { width() == 100 }
+        media.detach()
+        try writePNG(to: image, width: 150, height: 20)
+        media.index(storage.mutableString)
+        XCTAssertNil(width())
+        try await waitForMedia { width() == 150 }
+    }
+
     // MARK: - Test Helpers
 
     private func waitForMedia(_ ready: @MainActor () async -> Bool) async throws {
