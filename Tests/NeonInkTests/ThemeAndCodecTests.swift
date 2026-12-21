@@ -40,8 +40,24 @@ final class ThemeAndCodecTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(report.textContrast, 4.5, "Body text contrast < 4.5 for '\(spec.id)'.")
             XCTAssertGreaterThanOrEqual(report.linkContrast, 4.5, "Link contrast < 4.5 for '\(spec.id)'.")
             XCTAssertGreaterThanOrEqual(report.codeContrast, 4.5, "Code contrast < 4.5 for '\(spec.id)'.")
+            XCTAssertGreaterThanOrEqual(report.listContrast, 4.5, "List and Quick Open · \(spec.id)")
+            XCTAssertGreaterThanOrEqual(report.hoverContrast, 4.5, "Hovered list rows · \(spec.id)")
+            XCTAssertGreaterThanOrEqual(report.selectionContrast, 4.5, "Selected Inbox timestamp · \(spec.id)")
             XCTAssertGreaterThanOrEqual(report.mutedContrast, 3.0, "Muted text contrast < 3.0 for '\(spec.id)'.")
         }
+    }
+
+    func testSelectionContrastAccountsForOpacityAndUsesPrimaryText() throws {
+        let paper = try XCTUnwrap(ThemeCatalog.builtInTheme(id: "paper"))
+        var colors = ThemeCatalog.resolveColors(for: paper)
+        colors.text = try XCTUnwrap(HexColor("#000000"))
+        colors.selection = try XCTUnwrap(HexColor("#000000"))
+        XCTAssertEqual(colors.contrastReport().selectionContrast, 1, accuracy: 0.001)
+        XCTAssertTrue(colors.contrastReport().issues.contains { $0.id == "selection" })
+        colors.selection = try XCTUnwrap(HexColor("#00000000"))
+        let report = colors.contrastReport()
+        XCTAssertGreaterThan(report.selectionContrast, 15)
+        XCTAssertEqual(report.hoverContrast, colors.mutedText.contrastRatio(with: colors.listBackground), accuracy: 0.001)
     }
 
     // MARK: - Low-Contrast Custom Overrides
@@ -73,7 +89,7 @@ final class ThemeAndCodecTests: XCTestCase {
         let report = resolved.contrastReport()
 
         XCTAssertTrue(report.hasWarnings)
-        XCTAssertEqual(Set(report.issues.map(\.id)), ["text", "link", "code", "muted"])
+        XCTAssertEqual(Set(report.issues.map(\.id)), ["text", "link", "code", "muted", "list", "hover", "selection"])
 
         // Verify computed ratios match exact WCAG luminance formula
         XCTAssertEqual(report.textContrast, resolved.text.contrastRatio(with: resolved.readerBackground), accuracy: 0.0001)

@@ -482,7 +482,7 @@ private struct RecentlyChangedRow: View {
             }
             .foregroundStyle(colors.text.swiftUIColor)
             .padding(8)
-            .background(colors.selection.swiftUIColor.opacity(isOpenInReader ? 1 : (isHovered ? 0.25 : 0)), in: RoundedRectangle(cornerRadius: 8))
+            .background(colors.rowBackground(selected: isOpenInReader, hovered: isHovered), in: RoundedRectangle(cornerRadius: 8))
             .overlay { if isKeyboardSelected { RoundedRectangle(cornerRadius: 8).stroke(colors.accent.swiftUIColor) } }
             .contentShape(Rectangle())
         }

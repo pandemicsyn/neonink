@@ -441,18 +441,11 @@ struct ReviewInboxRowView: View {
     }
 
     private var titleForegroundColor: Color {
-        if entry.changeKind == .deleted {
-            return colors.mutedText.swiftUIColor
-        }
-        if entry.isReviewed {
-            return colors.text.swiftUIColor.opacity(0.86)
-        }
-        return colors.text.swiftUIColor
+        entry.changeKind == .deleted && !isOpenInReader ? colors.mutedText.swiftUIColor : colors.text.swiftUIColor
     }
 
     private var rowBackground: Color {
-        if isOpenInReader { return colors.selection.swiftUIColor }
-        return isHovered ? colors.selection.swiftUIColor.opacity(0.24) : .clear
+        colors.rowBackground(selected: isOpenInReader, hovered: isHovered)
     }
 
     private var rowBorderColor: Color {

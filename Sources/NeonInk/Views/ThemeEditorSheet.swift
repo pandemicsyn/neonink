@@ -378,17 +378,16 @@ struct ThemeEditorSheet: View {
             }
 
             ThemeWorkspacePreview(colors: colors, extended: previewExtendedPalette, role: selectedRole)
-            contrastBanner(report: contrastReport)
-
             ScrollView {
+                contrastBanner(report: contrastReport)
                 liveSampleDocument(colors: colors)
+                    .background(colors.windowBackground.swiftUIColor)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(colors.border.swiftUIColor, lineWidth: 1)
+                    )
             }
-            .background(colors.windowBackground.swiftUIColor)
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(colors.border.swiftUIColor, lineWidth: 1)
-            )
         }
         .padding(16)
     }
@@ -439,23 +438,16 @@ struct ThemeEditorSheet: View {
             )
             .accessibilityElement(children: .combine)
         } else {
-            HStack(spacing: 8) {
-                Image(systemName: "checkmark.shield.fill")
-                    .foregroundStyle(.green)
-                Text("Contrast checks passed")
+            VStack(alignment: .leading, spacing: 6) {
+                Label("Contrast checks passed", systemImage: "checkmark.shield.fill")
                     .font(.caption.weight(.medium))
-                Spacer()
-                Text(
-                    String(
-                        format: "Text %.1f:1 · Link %.1f:1 · Code %.1f:1",
-                        report.textContrast,
-                        report.linkContrast,
-                        report.codeContrast
-                    )
-                )
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(.secondary)
+                Text(String(format: "Text %.1f:1 · Link %.1f:1 · Code %.1f:1",
+                            report.textContrast, report.linkContrast, report.codeContrast))
+                Text(String(format: "List %.1f:1 · Hover %.1f:1 · Selected %.1f:1",
+                            report.listContrast, report.hoverContrast, report.selectionContrast))
             }
+            .font(.system(size: 11, design: .monospaced))
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
             .background(

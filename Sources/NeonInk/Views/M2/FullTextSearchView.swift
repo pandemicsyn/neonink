@@ -524,7 +524,7 @@ private struct FullTextSearchResultRow: View {
             }
             .foregroundStyle(colors.text.swiftUIColor)
             .padding(10)
-            .background(colors.selection.swiftUIColor.opacity(isKeyboardSelected ? 1 : (isHovered ? 0.25 : 0)), in: RoundedRectangle(cornerRadius: 8))
+            .background(colors.rowBackground(selected: isKeyboardSelected, hovered: isHovered), in: RoundedRectangle(cornerRadius: 8))
             .overlay { if isKeyboardSelected { RoundedRectangle(cornerRadius: 8).stroke(colors.accent.swiftUIColor, lineWidth: 1.5) } }
             .contentShape(Rectangle())
         }

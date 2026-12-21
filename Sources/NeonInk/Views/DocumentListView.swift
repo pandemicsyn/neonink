@@ -420,7 +420,7 @@ private struct DocumentRowView: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(selected ? colors.selection.swiftUIColor : colors.text.swiftUIColor.opacity(isHovered ? 0.06 : 0),
+            .background(colors.rowBackground(selected: selected, hovered: isHovered),
                         in: RoundedRectangle(cornerRadius: 8))
             .overlay {
                 if isKeyboardFocused { RoundedRectangle(cornerRadius: 8).stroke(colors.accent.swiftUIColor, lineWidth: 1.5) }

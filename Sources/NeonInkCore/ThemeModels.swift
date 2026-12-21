@@ -126,6 +126,16 @@ public struct HexColor: Codable, Hashable, Equatable, Sendable {
         return 0.2126 * r + 0.7152 * g + 0.0722 * b
     }
 
+    /// Composite in sRGB before measuring translucent row fills and text.
+    fileprivate func rendered(over background: HexColor, opacity: Double = 1) -> HexColor {
+        let coverage = alpha * opacity
+        return HexColor(
+            red: red * coverage + background.red * (1 - coverage),
+            green: green * coverage + background.green * (1 - coverage),
+            blue: blue * coverage + background.blue * (1 - coverage)
+        )
+    }
+
     public func contrastRatio(with other: HexColor) -> Double {
         let l1 = max(relativeLuminance, other.relativeLuminance)
         let l2 = min(relativeLuminance, other.relativeLuminance)
@@ -345,6 +355,9 @@ public struct ThemeContrastReport: Equatable, Sendable {
     public let linkContrast: Double
     public let codeContrast: Double
     public let mutedContrast: Double
+    public let listContrast: Double
+    public let hoverContrast: Double
+    public let selectionContrast: Double
     public let issues: [ContrastIssue]
 
     public var hasWarnings: Bool { !issues.isEmpty }
@@ -354,12 +367,18 @@ public struct ThemeContrastReport: Equatable, Sendable {
         linkContrast: Double,
         codeContrast: Double,
         mutedContrast: Double,
+        listContrast: Double,
+        hoverContrast: Double,
+        selectionContrast: Double,
         issues: [ContrastIssue]
     ) {
         self.textContrast = textContrast
         self.linkContrast = linkContrast
         self.codeContrast = codeContrast
         self.mutedContrast = mutedContrast
+        self.listContrast = listContrast
+        self.hoverContrast = hoverContrast
+        self.selectionContrast = selectionContrast
         self.issues = issues
     }
 }
@@ -541,11 +560,30 @@ public struct ThemePaletteColors: Codable, Equatable, Hashable, Sendable {
         return copy
     }
 
+    private static let rowHoverOpacity = 0.25
+
+    public func rowBackground(selected: Bool, hovered: Bool) -> Color {
+        selection.swiftUIColor.opacity(selected ? 1 : (hovered ? Self.rowHoverOpacity : 0))
+    }
+
     public func contrastReport() -> ThemeContrastReport {
         let textContrast = text.contrastRatio(with: readerBackground)
         let linkContrast = link.contrastRatio(with: readerBackground)
         let codeContrast = codeText.contrastRatio(with: codeBackground)
         let mutedContrast = mutedText.contrastRatio(with: readerBackground)
+
+        // Quick Open uses the window surface. The document list, Inbox and
+        // search use the list surface. Selected details use primary text.
+        let list = listBackground.rendered(over: windowBackground)
+        func rowContrast(on surface: HexColor, selected: Bool = false) -> Double {
+            let primary = text.rendered(over: surface).contrastRatio(with: surface)
+            guard !selected else { return primary }
+            return min(primary, mutedText.rendered(over: surface).contrastRatio(with: surface))
+        }
+        let listContrast = min(rowContrast(on: list), rowContrast(on: windowBackground))
+        let hoverContrast = rowContrast(on: selection.rendered(over: list, opacity: Self.rowHoverOpacity))
+        let selectionContrast = min(rowContrast(on: selection.rendered(over: list), selected: true),
+                                    rowContrast(on: selection.rendered(over: windowBackground), selected: true))
 
         var issues: [ContrastIssue] = []
 
@@ -590,11 +628,22 @@ public struct ThemePaletteColors: Codable, Equatable, Hashable, Sendable {
             )
         }
 
+        for (id, label, ratio) in [
+            ("list", "List text", listContrast),
+            ("hover", "Hovered row", hoverContrast),
+            ("selection", "Selected row", selectionContrast)
+        ] where ratio < 4.5 {
+            issues.append(ContrastIssue(id: id, label: label, ratio: ratio, minimumRecommended: 4.5))
+        }
+
         return ThemeContrastReport(
             textContrast: textContrast,
             linkContrast: linkContrast,
             codeContrast: codeContrast,
             mutedContrast: mutedContrast,
+            listContrast: listContrast,
+            hoverContrast: hoverContrast,
+            selectionContrast: selectionContrast,
             issues: issues
         )
     }
