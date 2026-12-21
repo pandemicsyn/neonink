@@ -249,16 +249,26 @@ public final class AppStore {
 
     public var currentDocumentRevision: String?
     public var currentDocumentReviewState: ReviewDocumentState?
-    public var currentDocumentComparison: DocumentChangeComparisonContext?
+    private var loadedDocumentComparison: DocumentChangeComparisonContext?
     // Saving may finish after the reader has moved on to another document.
     var pendingEditorSaves: [DocumentID: EditorSaveReceipt] = [:]
     private var dismissedChangeRevision: String?
+
+    /// Keep an unconfirmed comparison out of the reader, editor, and menus.
+    /// A different file with the same bytes can still need this comparison.
+    public var currentDocumentComparison: DocumentChangeComparisonContext? {
+        get {
+            guard let comparison = loadedDocumentComparison,
+                  comparison.currentRevision != pendingEditorSaves[comparison.documentID]?.revision else { return nil }
+            return comparison
+        }
+        set { loadedDocumentComparison = newValue }
+    }
 
     var readerChangeNotice: DocumentChangeComparisonContext? {
         guard let comparison = currentDocumentComparison,
               comparison.documentID == currentDocumentID,
               comparison.currentRevision == currentDocumentRevision,
-              comparison.currentRevision != pendingEditorSaves[comparison.documentID]?.revision,
               comparison.currentRevision != dismissedChangeRevision else { return nil }
         if let state = currentDocumentReviewState, state.id == comparison.documentID,
            state.currentRevision == comparison.currentRevision, state.isCurrentRevisionRead {
@@ -1130,7 +1140,7 @@ public final class AppStore {
                         deferredReadReceipt = nil
                     }
                 }
-                if let existingComparison = currentDocumentComparison,
+                if let existingComparison = loadedDocumentComparison,
                    existingComparison.documentID == current {
                     currentDocumentComparison = DocumentChangeComparisonContext(
                         documentID: renamedTarget,
@@ -3015,7 +3025,7 @@ public final class AppStore {
         let editorSave = pendingEditorSaves[docID]
         let previousLoadedText = loadedDocument?.sourceText
         let previousLoadedRevision = currentDocumentRevision
-        let existingComparison = currentDocumentComparison
+        let existingComparison = loadedDocumentComparison
 
         activeLoadToken &+= 1
         activeRenderToken &+= 1
@@ -3134,8 +3144,8 @@ public final class AppStore {
                     return
                 }
 
-                // Hide a pending comparison in readerChangeNotice, but don't
-                // destroy it unless the scan confirms both identity and bytes.
+                // Only discard the comparison once the scan confirms both
+                // identity and bytes, even if the reload finishes first.
                 let savedState = editorSave?.revision == loadedRevision ? editorSave?.acknowledgedState : nil
                 if contentChangedWhileOpen { self.dismissedChangeRevision = nil }
                 self.isLoadingDocument = false

@@ -562,6 +562,8 @@ final class AppStoreM4LifecycleTests: XCTestCase {
         XCTAssertEqual(store.pendingEditorSaves[id]?.revision, sha256(final))
         XCTAssertEqual(store.currentDocumentRevision, sha256(final))
         XCTAssertNil(store.readerChangeNotice)
+        XCTAssertNil(store.currentDocumentComparison)
+        XCTAssertFalse(store.canCompareCurrentDocumentChanges)
 
         await store.applySuccessfulSnapshot(
             savedScan, reconciliation: LibraryReconciler.reconcile(previous: earlierScan, current: savedScan),
