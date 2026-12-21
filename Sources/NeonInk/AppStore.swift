@@ -3208,7 +3208,8 @@ public final class AppStore {
     }
 
     public var effectiveRenderWidth: CGFloat {
-        min(max(320, lastReaderContentWidth), activeThemeSnapshot.typography.layoutWidth)
+        // Match the native container even when Review leaves less than 320 pt.
+        min(max(120, lastReaderContentWidth), activeThemeSnapshot.typography.layoutWidth)
     }
 
     public func reRenderPreservingAnchor(contentWidth: CGFloat? = nil) {

@@ -21,6 +21,19 @@ final class ReadingSettingsTests: XCTestCase {
         }
     }
 
+    func testReadingMeasureRespectsNarrowInspectorLayoutsAndCapsWideOnes() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AppStore(persistence: PersistenceStore(fileURL: root.appendingPathComponent("state.json")), autoLaunchRestore: false)
+        let desired = store.activeThemeSnapshot.typography.layoutWidth
+        for width: CGFloat in [250, 340, 780, 1280] {
+            let metrics = SelectableReaderView.Coordinator.columnMetrics(viewportWidth: width, desiredColumnWidth: desired)
+            store.lastReaderContentWidth = metrics.effectiveTextWidth
+            XCTAssertEqual(store.effectiveRenderWidth, min(desired, metrics.effectiveTextWidth))
+        }
+    }
+
     func testReadingAndPreviewPreserveTheSelectedPair() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

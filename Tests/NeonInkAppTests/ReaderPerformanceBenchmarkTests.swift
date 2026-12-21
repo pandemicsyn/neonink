@@ -135,7 +135,7 @@ final class ReaderPerformanceBenchmarkTests: XCTestCase {
         let parsed = try XCTUnwrap(loaded.parsedDocument)
         let didLoad = CACurrentMediaTime()
         let rendered = await MarkdownDocumentRenderer.render(
-            document: parsed, outline: loaded.outline, snapshot: theme, contentWidth: 720
+            document: parsed, outline: loaded.outline, snapshot: theme, contentWidth: theme.typography.layoutWidth
         )
         let didRender = CACurrentMediaTime()
 

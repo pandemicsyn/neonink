@@ -237,7 +237,7 @@ final class ReaderAndHTMLTests: XCTestCase {
         let loaded = try DocumentLoader.load(documentID: .init(libraryID: library.id, relativePath: "List.md"), in: library)
         let document = try XCTUnwrap(loaded.parsedDocument)
         let snapshot = AppearancePreferences.default.snapshot(for: .light)
-        for width: CGFloat in [338, snapshot.typography.layoutWidth] {
+        for width: CGFloat in [300, 338, snapshot.typography.layoutWidth] {
             let rendered = await MarkdownDocumentRenderer.render(document: document, outline: loaded.outline,
                                                                  snapshot: snapshot, contentWidth: width)
             let view = NSTextView(frame: NSRect(x: 0, y: 0, width: width, height: 1000))
