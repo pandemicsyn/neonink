@@ -61,6 +61,30 @@ final class WorkspaceNavigationTests: XCTestCase {
         XCTAssertFalse(results(.all).isElsewhere)
     }
 
+    func testQuickOpenReturnOnlyOpensTheVisibleTargetWithoutExpandingScope() {
+        let first = file("Prints.md")
+        let second = file("Studio/Prints.md")
+        let elsewhere = file("Prints.html", in: studio)
+        func local(_ items: [DocumentItem]) -> QuickOpenMatches {
+            QuickOpenMatches(query: "Prints", scope: .local, library: field.id, libraries: [field, studio],
+                             catalog: [field.id: items, studio.id: [elsewhere]])
+        }
+        let original = local([first, second])
+        let displayed = original.selectedRow(preferred: second.id)?.id
+        XCTAssertEqual(original.activationTarget(displayed: displayed), second.id)
+
+        let refreshed = local([first])
+        XCTAssertNil(refreshed.activationTarget(displayed: displayed))
+        let replacement = refreshed.selectedRow(preferred: second.id)?.id
+        XCTAssertEqual(refreshed.activationTarget(displayed: replacement), first.id)
+
+        let empty = local([])
+        XCTAssertTrue(empty.canExpand)
+        XCTAssertNil(empty.selectedRow(preferred: nil))
+        XCTAssertNil(empty.activationTarget(displayed: nil))
+        XCTAssertNil(empty.activationTarget(displayed: elsewhere.id))
+    }
+
     func testFilterMovesIntoTextSearchAndEscapesBackWithoutOpeningFiles() throws {
         let store = try makeStore()
         store.libraries = [field]

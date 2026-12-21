@@ -11,6 +11,17 @@ struct QuickOpenMatches {
     let isElsewhere: Bool
     let canExpand: Bool
 
+    func selectedRow(preferred: DocumentID?) -> QuickOpenResult? {
+        preferred.flatMap { id in rows.first { $0.id == id } } ?? rows.first
+    }
+
+    /// Only the explicit expansion button may lift a restriction. A disappearing
+    /// item must never redirect Return to a different document mid-keystroke.
+    func activationTarget(displayed: DocumentID?) -> DocumentID? {
+        guard let displayed, rows.contains(where: { $0.id == displayed }) else { return nil }
+        return displayed
+    }
+
     init(query: String, scope: QuickOpenScope, library: UUID?, libraries: [LibraryRecord], catalog: [UUID: [DocumentItem]]) {
         let local = scope == .all ? nil : library
         let first = QuickOpenEngine.search(query: query, libraries: libraries, documentsByLibrary: catalog, scopeLibraryID: local)
@@ -41,7 +52,7 @@ struct QuickOpenSheet: View {
     var body: some View {
         let results = matches
         let rows = results.rows
-        let selected = selection.flatMap { id in rows.first { $0.id == id } } ?? rows.first
+        let selected = results.selectedRow(preferred: selection)
         let colors = store.activeColors
         VStack(spacing: 0) {
             HStack(spacing: 10) {
@@ -50,7 +61,7 @@ struct QuickOpenSheet: View {
                     .textFieldStyle(.plain)
                     .font(.title3)
                     .focused($isSearchFocused)
-                    .onSubmit { activate() }
+                    .onSubmit { activate(selected?.id) }
                     .onKeyPress(keys: [.upArrow, .downArrow]) { key in
                         guard !rows.isEmpty else { return .ignored }
                         let index = rows.firstIndex { $0.id == selected?.id } ?? 0
@@ -143,7 +154,7 @@ struct QuickOpenSheet: View {
                 if let selected {
                     Button("Reveal in Finder") { store.revealInFinder(selected.id) }
                         .keyboardShortcut(.return, modifiers: [.command])
-                    Button("Open") { activate() }.buttonStyle(.borderedProminent)
+                    Button("Open") { activate(selected.id) }.buttonStyle(.borderedProminent)
                 }
             }.padding(14)
         }
@@ -186,12 +197,9 @@ struct QuickOpenSheet: View {
         .help(row.id.relativePath)
     }
 
-    private func activate() {
+    private func activate(_ displayed: DocumentID?) {
         if store.libraries.isEmpty { chooseFolder(); return }
-        let current = matches
-        if current.canExpand { scope = .all; return }
-        let id = selection ?? current.rows.first?.id
-        guard let id, current.rows.contains(where: { $0.id == id }) else { return }
+        guard let id = matches.activationTarget(displayed: displayed) else { return }
         open(id)
     }
 
