@@ -44,11 +44,10 @@ public struct EditorPane: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            editorToolbar
-
-            Rectangle()
-                .fill(colors.border.swiftUIColor)
-                .frame(height: 1)
+            if state.conflict == nil {
+                editorToolbar
+                Divider()
+            }
 
             if let draftRecovery = state.draftRecovery {
                 draftRecoveryBanner(draftRecovery)
@@ -165,107 +164,63 @@ public struct EditorPane: View {
     // MARK: - Top Editor Toolbar
 
     private var editorToolbar: some View {
-        EditorToolbarLayout(
-            horizontalPadding: EditorPaneLayout.toolbarHorizontalPadding
-        ) {
-            documentIdentityBlock
-
+        HStack(spacing: 8) {
+            Button("Undo", systemImage: "arrow.uturn.backward") { undoController.undoManager.undo() }
+                .disabled(!state.isEditable || !undoController.undoManager.canUndo)
+                .help("Undo (⌘Z)")
+            Button("Redo", systemImage: "arrow.uturn.forward") { undoController.undoManager.redo() }
+                .disabled(!state.isEditable || !undoController.undoManager.canRedo)
+                .help("Redo (⇧⌘Z)")
+            Divider().frame(height: 15)
             adaptiveFormattingControls
-
-            Rectangle()
-                .fill(colors.border.swiftUIColor)
-                .accessibilityHidden(true)
-
+            Spacer(minLength: 0)
+            saveStatePill
             primaryActionButtons
+                .labelStyle(.titleAndIcon)
         }
-        .padding(.horizontal, EditorPaneLayout.toolbarHorizontalPadding)
-        .padding(.vertical, 8)
+        .controlSize(.small)
+        .labelStyle(.iconOnly)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
         .background(colors.windowBackground.swiftUIColor)
     }
 
-    private var documentIdentityBlock: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            AdaptiveTitleAndPillLayout(
-                horizontalSpacing: 6,
-                verticalSpacing: 3,
-                minInlineTitleWidth: EditorPaneLayout.minimumInlineTitleWidth
-            ) {
-                Text(state.documentTitle)
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(colors.text.swiftUIColor)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-
-                saveStatePill
-                    .fixedSize()
-            }
-
-            if let relativePath = state.relativePath, !relativePath.isEmpty {
-                Text(relativePath)
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(colors.mutedText.swiftUIColor)
-                    .lineLimit(1)
-                    .truncationMode(.head)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
     private var primaryActionButtons: some View {
-        AdaptiveActionRowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
-            Button {
-                triggerStandardSave()
-            } label: {
-                if state.saveState.isSaving {
-                    HStack(spacing: 5) {
-                        ProgressView()
-                            .controlSize(.small)
-                        Text("Saving…")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .lineLimit(1)
-                    }
-                } else {
-                    Label("Save", systemImage: "square.and.arrow.down")
+        Button {
+            triggerStandardSave()
+        } label: {
+            if state.saveState.isSaving {
+                HStack(spacing: 5) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("Saving…")
                         .font(.system(size: 11.5, weight: .semibold))
                         .lineLimit(1)
                 }
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
-            .tint(colors.accent.swiftUIColor)
-            .fixedSize()
-            .disabled(!state.isStandardSaveEnabled)
-            .keyboardShortcut("s", modifiers: .command)
-            .help(
-                state.conflict != nil
-                    ? "Review the disk conflict below before saving"
-                    : "Save changes (⌘S)"
-            )
-            .accessibilityIdentifier("editor.toolbar.saveButton")
-            .accessibilityLabel("Save")
-            .accessibilityHint(
-                state.conflict != nil
-                    ? "Disabled while a disk conflict requires review"
-                    : "Save the Markdown document to disk"
-            )
-
-            Button {
-                triggerReturnToReader()
-            } label: {
-                Label("Reader", systemImage: "book")
-                    .font(.system(size: 11.5, weight: .medium))
+            } else {
+                Label("Save", systemImage: "square.and.arrow.down")
+                    .font(.system(size: 11.5, weight: .semibold))
                     .lineLimit(1)
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .fixedSize()
-            .disabled(!state.canReturnToReader)
-            .keyboardShortcut(.return, modifiers: .command)
-            .help("Return to the rendered paragraph at your cursor (⌘⏎)")
-            .accessibilityIdentifier("editor.toolbar.returnToReaderButton")
-            .accessibilityLabel("Return to Reader")
-            .accessibilityHint("Switch back to the rendered document at the current paragraph")
         }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.small)
+        .tint(colors.accent.swiftUIColor)
+        .fixedSize()
+        .disabled(!state.isStandardSaveEnabled)
+        .keyboardShortcut("s", modifiers: .command)
+        .help(
+            state.conflict != nil
+                ? "Review the disk conflict below before saving"
+                : "Save changes (⌘S)"
+        )
+        .accessibilityIdentifier("editor.toolbar.saveButton")
+        .accessibilityLabel("Save")
+        .accessibilityHint(
+            state.conflict != nil
+                ? "Disabled while a disk conflict requires review"
+                : "Save the Markdown document to disk"
+        )
     }
 
     private var saveStatePill: some View {
@@ -681,47 +636,16 @@ public struct EditorPane: View {
     private var statusBar: some View {
         let metrics = lineIndexCache.cursorMetrics(for: text, selection: selection)
 
-        return ViewThatFits(in: .horizontal) {
-            HStack(spacing: 12) {
-                statusBarMetrics(metrics: metrics, compactSelection: false, itemSpacing: 12)
-                    .fixedSize()
-
-                Spacer(minLength: 8)
-
-                statusBarKeyHints(spacing: 10)
-                    .fixedSize()
-            }
-
-            HStack(spacing: 6) {
-                statusBarMetrics(metrics: metrics, compactSelection: true, itemSpacing: 6)
-                    .fixedSize()
-
-                Spacer(minLength: 6)
-
-                statusBarKeyHints(spacing: 6)
-                    .fixedSize()
-            }
-
-            VStack(alignment: .leading, spacing: 4) {
-                statusBarMetrics(metrics: metrics, compactSelection: true, itemSpacing: 6)
-
-                AdaptiveActionRowLayout(horizontalSpacing: 8, verticalSpacing: 4) {
-                    statusKeyHint(key: "⌘S", label: "Save")
-                        .fixedSize()
-                    statusKeyHint(key: "⌘⏎", label: "Reader")
-                        .fixedSize()
-                }
-            }
+        return statusBarMetrics(metrics: metrics, compactSelection: false, itemSpacing: 10)
             .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 5)
-        .background(colors.windowBackground.swiftUIColor)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(
-            "Line \(metrics.line), Column \(metrics.column)"
-                + (metrics.selectedCharacterCount > 0 ? ", \(metrics.selectedCharacterCount) characters selected" : "")
-        )
+            .padding(.horizontal, 14)
+            .padding(.vertical, 5)
+            .background(colors.windowBackground.swiftUIColor)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(
+                "Line \(metrics.line), Column \(metrics.column)"
+                    + (metrics.selectedCharacterCount > 0 ? ", \(metrics.selectedCharacterCount) characters selected" : "")
+            )
     }
 
     private func statusBarMetrics(
@@ -746,7 +670,7 @@ public struct EditorPane: View {
                 .lineLimit(1)
             }
 
-            if let lineEnding = state.lineEndingDisplayLabel, !lineEnding.isEmpty {
+            if let lineEnding = state.lineEndingDisplayLabel, !lineEnding.isEmpty, lineEnding != "LF" {
                 Text("·")
                     .foregroundStyle(colors.mutedText.swiftUIColor.opacity(0.6))
                     .accessibilityHidden(true)
@@ -756,36 +680,6 @@ public struct EditorPane: View {
                     .lineLimit(1)
             }
         }
-    }
-
-    private func statusBarKeyHints(spacing: CGFloat) -> some View {
-        HStack(spacing: spacing) {
-            statusKeyHint(key: "⌘S", label: "Save")
-            statusKeyHint(key: "⌘⏎", label: "Reader")
-        }
-    }
-
-    private func statusKeyHint(key: String, label: String) -> some View {
-        HStack(spacing: 4) {
-            Text(key)
-                .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                .foregroundStyle(colors.text.swiftUIColor)
-                .lineLimit(1)
-                .fixedSize()
-                .padding(.horizontal, 4)
-                .padding(.vertical, 1)
-                .editorChromeSurface(
-                    fill: colors.readerBackground.swiftUIColor,
-                    border: colors.border.swiftUIColor,
-                    cornerRadius: 3
-                )
-            Text(label)
-                .font(.system(size: 10.5))
-                .foregroundStyle(colors.mutedText.swiftUIColor)
-                .lineLimit(1)
-                .fixedSize()
-        }
-        .fixedSize()
     }
 
     // MARK: - Action Dispatch

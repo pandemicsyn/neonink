@@ -10,6 +10,12 @@ struct ReaderContainerView: View {
     @State private var isolatedHTMLState: IsolatedHTMLPreviewState = .idle
     @State private var readerContainerWidth: CGFloat = 720
     @State private var passageActionHandlerID: UUID?
+    @State private var deferredRecovery: RecoveryKey?
+
+    private struct RecoveryKey: Equatable {
+        let id: DocumentID
+        let revision: String
+    }
 
     init(store: AppStore, reviewDraftSession: ReviewInspectorDraftSession) {
         self.store = store
@@ -117,25 +123,25 @@ struct ReaderContainerView: View {
                     .frame(height: 1)
             }
 
-            if capabilities.showsRecoverableDraftCue {
+            if capabilities.showsRecoverableDraftCue, let disk = store.loadedDocument,
+               store.currentDocumentComparison != nil || store.sourceEditor.draftAndDiskDiverged {
+                let key = RecoveryKey(id: disk.id, revision: disk.contentRevision)
+                if deferredRecovery != key {
+                    DraftRecoveryBanner(store: store) { deferredRecovery = key }
+                        .background(colors.sidebarBackground.swiftUIColor)
+                    Divider()
+                }
+            } else if capabilities.showsRecoverableDraftCue {
                 ReaderRecoverableDraftBanner(
                     colors: colors,
                     isCompact: isCompactToolbar,
-                    onResumeEditing: {
-                        store.sourceEditor.beginEditing()
-                    }
+                    onResumeEditing: { store.sourceEditor.beginEditing() }
                 )
-                Rectangle()
-                    .fill(colors.border.swiftUIColor)
-                    .frame(height: 1)
-            }
-
-            if !capabilities.shouldDisplayEditorPane,
-               let comparison = store.currentDocumentComparison {
+                Divider()
+            } else if !capabilities.shouldDisplayEditorPane,
+                      let comparison = store.currentDocumentComparison {
                 changesSinceLastReadBanner(comparison: comparison, colors: colors)
-                Rectangle()
-                    .fill(colors.border.swiftUIColor)
-                    .frame(height: 1)
+                Divider()
             }
 
             if !capabilities.shouldDisplayEditorPane, store.isFindPresented {
@@ -229,6 +235,10 @@ struct ReaderContainerView: View {
                     } else {
                         store.jumpFromChangesView(lineNumber: line, utf16Offset: utf16Offset)
                     }
+                },
+                chooseBaseline: {
+                    store.documentReview.dismissComparison()
+                    store.selectInspector(.review)
                 },
                 onClose: {
                     store.documentReview.dismissComparison()
@@ -496,7 +506,7 @@ struct ReaderContainerView: View {
                 Button {
                     store.isDocumentChangesPresented = true
                 } label: {
-                    Label("Compare Changes", systemImage: "doc.text.magnifyingglass")
+                    Label("Last Read ↔ Current", systemImage: "doc.text.magnifyingglass")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(colors.accent.swiftUIColor)
                         .padding(.horizontal, 8)
@@ -1102,6 +1112,7 @@ struct ReaderContainerView: View {
                     previewSaved: store.sourceEditor.isEditing ? { store.sourceEditor.returnToReader() } : nil,
                     captureAnchor: { await store.documentReview.draftAnchor(for: $0) },
                     markOriginal: { store.documentReview.markDraftQuote($0) },
+                    compareLastRead: store.canCompareCurrentDocumentChanges ? { store.isDocumentChangesPresented = true } : nil,
                     onAction: { action in
                         store.documentReview.send(action)
                     }

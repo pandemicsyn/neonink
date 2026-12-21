@@ -499,6 +499,11 @@ final class DocumentReviewControllerTests: XCTestCase {
         let initialBaseline = try XCTUnwrap(controller.state.document?.version.baseline)
         XCTAssertEqual(initialBaseline.revision.revision, v1Rev)
         XCTAssertFalse(initialBaseline.hasChangesSinceBaseline)
+        let current = try XCTUnwrap(controller.state.document)
+        controller.send(.compareWithBaseline(documentID: current.documentID, baselineID: initialBaseline.id,
+                                             currentRevision: current.version.currentRevision))
+        await controller.waitForPendingTasks()
+        XCTAssertNil(controller.comparison, "A known equal baseline needs no sheet")
 
         // Update disk to v2, reconcile, reload, and mark v2 read (advancing M2 last-read).
         _ = try writeUTF8(v2Text, to: "plan.md", in: libraryDir)
@@ -665,9 +670,9 @@ final class DocumentReviewControllerTests: XCTestCase {
             )
         )
         await controller.waitForPendingTasks()
-        let comparison = try XCTUnwrap(controller.comparison)
-        XCTAssertEqual(comparison.priorText, textA)
-        XCTAssertEqual(comparison.currentText, textA)
+        XCTAssertEqual(baseline.revision.revision, docAReverted.version.currentRevision.revision)
+        XCTAssertTrue(baseline.revertedToBaselineContent)
+        XCTAssertNil(controller.comparison)
         XCTAssertTrue(controller.state.document?.version.approval.isInvalidated ?? false)
         controller.dismissComparison()
 

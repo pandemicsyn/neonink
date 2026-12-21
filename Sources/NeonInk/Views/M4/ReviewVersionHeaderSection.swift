@@ -11,6 +11,7 @@ struct ReviewVersionHeaderSection: View {
     let pendingAction: ReviewVersionActionKind?
     let colors: ThemePaletteColors
     let palette: ReviewInspectorPalette
+    var compareLastRead: (() -> Void)?
     let onCompare: () -> Void
     let onSelectBaseline: (ReviewBaselineOption) -> Void
     let onAdvanceBaseline: () -> Void
@@ -230,7 +231,7 @@ struct ReviewVersionHeaderSection: View {
         Button {
             onCompare()
         } label: {
-            Label("Baseline ↔ Current", systemImage: "doc.text.magnifyingglass")
+            Label("Review Baseline ↔ Current", systemImage: "doc.text.magnifyingglass")
                 .font(.caption.weight(.medium))
                 .foregroundStyle(
                     canCompare
@@ -270,11 +271,12 @@ struct ReviewVersionHeaderSection: View {
             if let baseline = document.version.baseline, baseline.revision.revision != document.version.currentRevision.revision {
                 return "\(baseline.label) · \(baseline.revision.displayLabel)"
             }
-            return "Choose baseline"
+            return "Choose Baseline"
         }()
 
         if hasBaselineMenuChoices {
             Menu {
+                if let compareLastRead { Button("Last Read ↔ Current", action: compareLastRead) }
                 ForEach(document.version.baselineOptions) { option in
                     let enabled = ReviewInspectorPresentation.canSelectBaselineOption(
                         option,

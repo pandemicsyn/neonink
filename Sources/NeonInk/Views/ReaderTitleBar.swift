@@ -60,18 +60,20 @@ struct ReaderTitleBar: ToolbarContent {
                 }
                 if !capabilities.isHTMLDocument {
                     ToolbarItem(placement: .primaryAction) {
-                        if capabilities.shouldDisplayEditorPane {
-                            Button("Read", systemImage: "book") { store.sourceEditor.returnToReader() }
-                                .labelStyle(.titleAndIcon)
-                                .help("Return to Reader (⌥⌘E)").disabled(!capabilities.canReturnToReader)
-                        } else {
-                            Button("Edit", systemImage: "pencil") { store.sourceEditor.beginEditing() }
-                                .labelStyle(.titleAndIcon)
-                                .disabled(!capabilities.canStartEditing)
-                                .help(ReaderWorkspaceCopy.editButtonHelp(capabilities: capabilities))
-                                .accessibilityLabel(ReaderWorkspaceCopy.editButtonAccessibilityLabel(capabilities: capabilities))
-                                .accessibilityIdentifier("reader.toolbar.editButton")
+                        Picker("Document mode", selection: Binding(
+                            get: { capabilities.shouldDisplayEditorPane },
+                            set: { editing in
+                                if editing { store.sourceEditor.beginEditing() } else { store.sourceEditor.returnToReader() }
+                            }
+                        )) {
+                            Text("Read").tag(false)
+                            Text("Edit").tag(true)
                         }
+                        .pickerStyle(.segmented)
+                        .labelsHidden().fixedSize()
+                        .disabled(capabilities.shouldDisplayEditorPane ? !capabilities.canReturnToReader : !capabilities.canStartEditing)
+                        .help(capabilities.shouldDisplayEditorPane ? "Return to Reader (⌥⌘E)" : ReaderWorkspaceCopy.editButtonHelp(capabilities: capabilities))
+                        .accessibilityIdentifier("reader.toolbar.editButton")
                     }
                 }
                 ToolbarItem(placement: .primaryAction) {
@@ -106,9 +108,6 @@ struct ReaderTitleBar: ToolbarContent {
                     if !store.isDistractionFree || titleHovered || titleFocused {
                         Text(location).font(.caption).foregroundStyle(.secondary).truncationMode(.middle)
                     }
-                }
-                if let pane = store.sourceEditor.paneState, store.sourceEditor.isEditing, pane.saveState.hasUnsavedChanges {
-                    Text(pane.saveState.statusLabel).font(.callout.weight(.medium))
                 }
                 Image(systemName: "chevron.down").font(.caption).foregroundStyle(.secondary)
             }
@@ -173,9 +172,7 @@ private struct DocumentMenu: View {
             if !store.sourceEditor.isEditing {
                 Button(store.showSourceView ? "Show Rendered Reader" : "Show Source View") { dismiss(); store.toggleSourceView() }
                     .disabled(!store.canToggleSourceView)
-                if store.canCompareCurrentDocumentChanges {
-                    Button("Last Read ↔ Current") { dismiss(); store.isDocumentChangesPresented = true }
-                }
+                ComparisonDestinations(store: store) { dismiss() }
             }
             Button(store.isDistractionFree ? "Exit Focus" : "Enter Focus") { dismiss(); store.isDistractionFree.toggle() }
         }.padding(16).frame(width: 350, alignment: .leading)

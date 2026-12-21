@@ -22,7 +22,7 @@ final class EditorConflictLayoutTests: XCTestCase {
         XCTAssertEqual(EditorConflictLayout(containerWidth: 0).tier, .regular)
     }
 
-    func testNarrowLayoutAt360UsesCompactChromeAndBoundedChips() throws {
+    func testNarrowLayoutAt360UsesCompactChromeAndBoundedChips() {
         let layout = EditorConflictLayout(containerWidth: 360)
 
         XCTAssertTrue(layout.usesTwoRowHeader)
@@ -30,30 +30,18 @@ final class EditorConflictLayoutTests: XCTestCase {
         XCTAssertFalse(layout.showsPaneRoleBadges)
         XCTAssertFalse(layout.showsPaneLineMetrics)
         XCTAssertTrue(layout.usesIconOnlyPaneCopyButtons)
-        XCTAssertFalse(layout.showsHunkStripGuidance)
-        XCTAssertTrue(layout.usesTwoRowHunkChip)
-        XCTAssertTrue(layout.usesIconOnlyHunkCopyButton)
-        XCTAssertEqual(layout.hunkMergeButtonTitle, "Merge")
         XCTAssertTrue(layout.usesTwoRowDiffCardHeader)
         XCTAssertEqual(layout.diffCardCopyButtonTitle, "")
-        XCTAssertEqual(layout.diffCardMergeButtonTitle, "Merge")
+        XCTAssertEqual(layout.diffCardMergeButtonTitle, "Use Disk Change")
         XCTAssertTrue(layout.stacksIncompleteDiffBanner)
         XCTAssertEqual(layout.incompleteDiffBannerLineLimit, 4)
         XCTAssertTrue(layout.usesTwoRowFooter)
         XCTAssertEqual(layout.reviewConfirmationLineLimit, 3)
-        XCTAssertEqual(layout.useDiskButtonTitle, "Use Disk…")
-        XCTAssertEqual(layout.saveReviewedButtonTitle, "Save Reviewed")
-
-        let singleChipWidth = try XCTUnwrap(layout.compactHunkChipWidth(hunkCount: 1))
-        XCTAssertEqual(singleChipWidth, 340)
-        XCTAssertLessThanOrEqual(singleChipWidth + layout.hunkStripHorizontalPadding * 2, 360)
-
-        let multiChipWidth = try XCTUnwrap(layout.compactHunkChipWidth(hunkCount: 3))
-        XCTAssertLessThan(multiChipWidth, singleChipWidth)
-        XCTAssertGreaterThanOrEqual(multiChipWidth, 220)
+        XCTAssertEqual(layout.useDiskButtonTitle, "Discard Draft and Use Disk…")
+        XCTAssertEqual(layout.saveReviewedButtonTitle, "Save Reviewed Draft")
     }
 
-    func testCompactLayoutAt460KeepsFullRecoveryLabelsAndCompactMetrics() throws {
+    func testCompactLayoutAt460KeepsFullRecoveryLabelsAndCompactMetrics() {
         let layout = EditorConflictLayout(containerWidth: 460)
 
         XCTAssertTrue(layout.usesTwoRowHeader)
@@ -62,22 +50,14 @@ final class EditorConflictLayoutTests: XCTestCase {
         XCTAssertTrue(layout.showsPaneLineMetrics)
         XCTAssertTrue(layout.usesCompactCursorMetric)
         XCTAssertTrue(layout.usesIconOnlyPaneCopyButtons)
-        XCTAssertFalse(layout.showsHunkStripGuidance)
-        XCTAssertTrue(layout.usesTwoRowHunkChip)
-        XCTAssertFalse(layout.usesIconOnlyHunkCopyButton)
-        XCTAssertEqual(layout.hunkMergeButtonTitle, "Merge into Draft")
         XCTAssertTrue(layout.usesTwoRowDiffCardHeader)
         XCTAssertEqual(layout.diffCardCopyButtonTitle, "Copy")
-        XCTAssertEqual(layout.diffCardMergeButtonTitle, "Merge into Draft")
+        XCTAssertEqual(layout.diffCardMergeButtonTitle, "Use Disk Change")
         XCTAssertEqual(layout.incompleteDiffBannerLineLimit, 4)
         XCTAssertTrue(layout.usesTwoRowFooter)
         XCTAssertEqual(layout.reviewConfirmationLineLimit, 2)
-        XCTAssertEqual(layout.useDiskButtonTitle, "Use Disk Version…")
+        XCTAssertEqual(layout.useDiskButtonTitle, "Discard Draft and Use Disk…")
         XCTAssertEqual(layout.saveReviewedButtonTitle, "Save Reviewed Draft")
-
-        let singleChipWidth = try XCTUnwrap(layout.compactHunkChipWidth(hunkCount: 1))
-        XCTAssertEqual(singleChipWidth, 436)
-        XCTAssertLessThanOrEqual(singleChipWidth + layout.hunkStripHorizontalPadding * 2, 460)
     }
 
     func testMediumLayoutAt690PreventsPaneCopyWrapAndFooterClip() {
@@ -91,17 +71,14 @@ final class EditorConflictLayoutTests: XCTestCase {
         XCTAssertFalse(layout.usesIconOnlyPaneCopyButtons)
         XCTAssertEqual(layout.draftCopyButtonTitle, "Copy")
         XCTAssertEqual(layout.diskCopyButtonTitle, "Copy")
-        XCTAssertTrue(layout.showsHunkStripGuidance)
-        XCTAssertFalse(layout.usesTwoRowHunkChip)
-        XCTAssertNil(layout.compactHunkChipWidth(hunkCount: 1))
         XCTAssertFalse(layout.usesTwoRowDiffCardHeader)
         XCTAssertEqual(layout.diffCardCopyButtonTitle, "Copy")
-        XCTAssertEqual(layout.diffCardMergeButtonTitle, "Merge into Draft")
+        XCTAssertEqual(layout.diffCardMergeButtonTitle, "Use Disk Change")
         XCTAssertFalse(layout.stacksIncompleteDiffBanner)
         XCTAssertEqual(layout.incompleteDiffBannerLineLimit, 3)
         XCTAssertTrue(layout.usesTwoRowFooter)
         XCTAssertEqual(layout.reviewConfirmationLineLimit, 2)
-        XCTAssertEqual(layout.useDiskButtonTitle, "Use Disk Version…")
+        XCTAssertEqual(layout.useDiskButtonTitle, "Discard Draft and Use Disk…")
         XCTAssertEqual(layout.saveReviewedButtonTitle, "Save Reviewed Draft")
     }
 
@@ -116,24 +93,33 @@ final class EditorConflictLayoutTests: XCTestCase {
         XCTAssertFalse(layout.usesIconOnlyPaneCopyButtons)
         XCTAssertEqual(layout.draftCopyButtonTitle, "Copy Draft")
         XCTAssertEqual(layout.diskCopyButtonTitle, "Copy On Disk")
-        XCTAssertTrue(layout.showsHunkStripGuidance)
-        XCTAssertFalse(layout.usesTwoRowHunkChip)
-        XCTAssertNil(layout.compactHunkChipWidth(hunkCount: 1))
         XCTAssertFalse(layout.usesTwoRowDiffCardHeader)
         XCTAssertEqual(layout.diffCardCopyButtonTitle, "Copy On Disk")
-        XCTAssertEqual(layout.diffCardMergeButtonTitle, "Merge into Draft")
+        XCTAssertEqual(layout.diffCardMergeButtonTitle, "Use Disk Change")
         XCTAssertFalse(layout.stacksIncompleteDiffBanner)
         XCTAssertEqual(layout.incompleteDiffBannerLineLimit, 3)
         XCTAssertFalse(layout.usesTwoRowFooter)
         XCTAssertEqual(layout.reviewConfirmationLineLimit, 2)
-        XCTAssertEqual(layout.useDiskButtonTitle, "Use Disk Version…")
+        XCTAssertEqual(layout.useDiskButtonTitle, "Discard Draft and Use Disk…")
         XCTAssertEqual(layout.saveReviewedButtonTitle, "Save Reviewed Draft")
     }
 
+    func testChangeCursorWrapsAndClampsAfterMerge() {
+        var cursor = ChangeCursor()
+        for expected in [1, 2, 0] {
+            cursor.index = cursor.stepping(1, count: 3)
+            XCTAssertEqual(cursor.index, expected)
+        }
+        cursor.index = cursor.stepping(-1, count: 3)
+        XCTAssertEqual(cursor.index, 2)
+        XCTAssertEqual(cursor.clamped(to: 2), 1)
+        XCTAssertEqual(cursor.stepping(-1, count: 0), 0)
+    }
+
     func testDisplayModePreservesFullTitlesAndProvidesCompactLabels() {
-        XCTAssertEqual(EditorConflictDisplayMode.sideBySideMerge.title, "Side-by-Side Merge")
-        XCTAssertEqual(EditorConflictDisplayMode.sideBySideDiff.title, "Side-by-Side Diff")
-        XCTAssertEqual(EditorConflictDisplayMode.sideBySideMerge.compactTitle, "Merge")
+        XCTAssertEqual(EditorConflictDisplayMode.sideBySideMerge.title, "Edit Draft")
+        XCTAssertEqual(EditorConflictDisplayMode.sideBySideDiff.title, "Diff")
+        XCTAssertEqual(EditorConflictDisplayMode.sideBySideMerge.compactTitle, "Edit Draft")
         XCTAssertEqual(EditorConflictDisplayMode.sideBySideDiff.compactTitle, "Diff")
     }
 

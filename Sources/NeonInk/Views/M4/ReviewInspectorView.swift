@@ -15,6 +15,7 @@ public struct ReviewInspectorView: View {
     private let draftSession: ReviewInspectorDraftSession
     private let onAction: (ReviewInspectorAction) -> Void
     private let previewSaved: (() -> Void)?
+    private let compareLastRead: (() -> Void)?
 
     private let captureAnchor: ((ReviewSelectionContext) async -> TextQuoteAnchor?)?
     private let markOriginal: ((TextQuoteAnchor?) -> Void)?
@@ -30,6 +31,7 @@ public struct ReviewInspectorView: View {
         previewSaved: (() -> Void)? = nil,
         captureAnchor: ((ReviewSelectionContext) async -> TextQuoteAnchor?)? = nil,
         markOriginal: ((TextQuoteAnchor?) -> Void)? = nil,
+        compareLastRead: (() -> Void)? = nil,
         onAction: @escaping (ReviewInspectorAction) -> Void
     ) {
         self.colors = colors
@@ -37,6 +39,7 @@ public struct ReviewInspectorView: View {
         self.draftSession = draftSession
         self.onAction = onAction
         self.previewSaved = previewSaved
+        self.compareLastRead = compareLastRead
         self.captureAnchor = captureAnchor
         self.markOriginal = markOriginal
     }
@@ -186,6 +189,7 @@ public struct ReviewInspectorView: View {
                     pendingAction: bucket.pendingVersionAction,
                     colors: colors,
                     palette: palette,
+                    compareLastRead: compareLastRead,
                     onCompare: {
                         onAction(
                             .compareWithBaseline(

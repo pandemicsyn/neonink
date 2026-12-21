@@ -113,10 +113,11 @@ public struct EditorConflictView: View {
     @State private var undoController: EditorUndoController
     private let onCommandHandled: ((Int) -> Void)?
 
-    @State private var displayMode: EditorConflictDisplayMode = .sideBySideMerge
+    @State private var displayMode: EditorConflictDisplayMode = .sideBySideDiff
+    @State private var cursor = ChangeCursor()
+    @State private var appliedChange: (title: String, text: String)?
     @State private var hasConfirmedReview = false
     @State private var isUseDiskConfirmationPresented = false
-    @State private var isHunkStripExpanded = true
     @State private var copiedFeedbackLabel: String?
     @State private var copiedFeedbackToken = 0
     @State private var diffScheduler = EditorConflictDiffScheduler()
@@ -157,7 +158,7 @@ public struct EditorConflictView: View {
     }
 
     private static let reviewConfirmationLabel =
-        "I’ve reviewed the differences between my draft and the file on disk"
+        "I reviewed these changes"
 
     private var colors: ThemePaletteColors {
         themeSnapshot.colors
@@ -172,7 +173,8 @@ public struct EditorConflictView: View {
     }
 
     private var canSaveReviewedDraft: Bool {
-        hasConfirmedReview && !isSaving && onSaveAfterReview != nil
+        hasConfirmedReview && !isSaving && onSaveAfterReview != nil &&
+            diffScheduler.isSnapshotFresh(draftText: draftText, diskText: conflict.diskText)
     }
 
     public var body: some View {
@@ -203,31 +205,31 @@ public struct EditorConflictView: View {
             Group {
                 switch displayMode {
                 case .sideBySideMerge:
-                    sideBySideMergeWorkspace(
-                        displayedDiff: displayedDiff,
-                        isDiffFresh: isDiffFresh,
-                        isDiskFresh: isDiskFresh,
-                        layout: layout
-                    )
+                    sideBySideMergeWorkspace(layout: layout)
                 case .sideBySideDiff:
                     VStack(spacing: 0) {
                         if isEditable {
-                            HStack {
-                                Spacer()
+                            HStack(spacing: 8) {
+                                if let appliedChange {
+                                    let count = displayedDiff?.result.hunks.count ?? 0
+                                    Text(isDiffFresh ? "Used disk change · \(appliedChange.title) · \(count) remaining" : "Used disk change · Updating…")
+                                        .lineLimit(1).truncationMode(.middle)
+                                }
+                                Spacer(minLength: 0)
                                 Button("Undo", systemImage: "arrow.uturn.backward") {
+                                    diffScheduler.requestImmediateNextDiff()
                                     undoController.undoManager.undo()
                                 }
                                 .keyboardShortcut("z", modifiers: .command)
                                 .disabled(!undoController.undoManager.canUndo)
                                 Button("Redo", systemImage: "arrow.uturn.forward") {
+                                    diffScheduler.requestImmediateNextDiff()
                                     undoController.undoManager.redo()
                                 }
                                 .keyboardShortcut("z", modifiers: [.command, .shift])
                                 .disabled(!undoController.undoManager.canRedo)
-                            }
-                            .disabled(isSaving)
-                            .controlSize(.small)
-                            .padding(6)
+                            }.disabled(isSaving).font(.callout).controlSize(.small)
+                                .padding(.horizontal, 12).padding(.vertical, 5)
                         }
                         sideBySideDiffWorkspace(
                             displayedDiff: displayedDiff,
@@ -249,6 +251,12 @@ public struct EditorConflictView: View {
         .background(colors.readerBackground.swiftUIColor)
         .onAppear {
             bindDetachedUndoHandler()
+            // Diff can be the first surface mounted after recovering a draft.
+            // Create the very same TextKit buffer Edit Draft will attach later.
+            let view = undoController.ensureTextView(accessibilityLabel: "Draft", themeSnapshot: themeSnapshot)
+            view.isEditable = isEditable
+            undoController.resetIfNeeded(documentID: documentID, undoResetRevision: undoResetRevision,
+                                         text: draftText, selection: selection)
         }
         .onDisappear {
             undoController.onDetachedUndoRedo = nil
@@ -264,6 +272,10 @@ public struct EditorConflictView: View {
             }
         }
         .onChange(of: diffTrigger, initial: true) { _, diffTrigger in
+            hasConfirmedReview = false
+            if let appliedChange, !EditorTextComparison.isExactUTF8Equal(appliedChange.text, draftText) {
+                self.appliedChange = nil
+            }
             diffScheduler.schedule(
                 documentID: diffTrigger.documentID,
                 draftText: diffTrigger.draftText,
@@ -279,6 +291,10 @@ public struct EditorConflictView: View {
         .onChange(of: conflict) { _, _ in
             // Require fresh review whenever the disk revision changes again.
             hasConfirmedReview = false
+            isUseDiskConfirmationPresented = false
+            appliedChange = nil
+            cursor = ChangeCursor()
+            displayMode = .sideBySideDiff
         }
         .onChange(of: documentID) { _, newDocumentID in
             hasConfirmedReview = false
@@ -302,7 +318,7 @@ public struct EditorConflictView: View {
             isPresented: $isUseDiskConfirmationPresented,
             titleVisibility: .visible
         ) {
-            Button("Use Disk Version", role: .destructive) {
+            Button("Discard Draft and Use Disk", role: .destructive) {
                 onUseDiskVersion?()
             }
             Button("Cancel", role: .cancel) {}
@@ -551,46 +567,11 @@ public struct EditorConflictView: View {
 
     // MARK: - Side-by-Side Merge Workspace
 
-    private func sideBySideMergeWorkspace(
-        displayedDiff: EditorConflictDiffSnapshot?,
-        isDiffFresh: Bool,
-        isDiskFresh: Bool,
-        layout: EditorConflictLayout
-    ) -> some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 0) {
-                draftColumn(layout: layout)
-                    .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
-
-                Rectangle()
-                    .fill(colors.border.swiftUIColor)
-                    .frame(width: 1)
-
-                diskColumn(layout: layout)
-                    .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            if let displayedDiff {
-                if displayedDiff.canMergeHunks {
-                    Rectangle()
-                        .fill(colors.border.swiftUIColor)
-                        .frame(height: 1)
-
-                    mergeHunkStrip(
-                        snapshot: displayedDiff,
-                        isFresh: isDiffFresh,
-                        isDiskFresh: isDiskFresh,
-                        layout: layout
-                    )
-                } else if let guidance = displayedDiff.incompleteComparisonGuidance {
-                    Rectangle()
-                        .fill(colors.border.swiftUIColor)
-                        .frame(height: 1)
-
-                    incompleteComparisonStrip(guidance: guidance, layout: layout)
-                }
-            }
+    private func sideBySideMergeWorkspace(layout: EditorConflictLayout) -> some View {
+        HStack(spacing: 0) {
+            draftColumn(layout: layout).frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+            Divider()
+            diskColumn(layout: layout).frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
@@ -779,247 +760,6 @@ public struct EditorConflictView: View {
         .accessibilityLabel(accessibilityLabel)
     }
 
-    private func mergeHunkStrip(
-        snapshot: EditorConflictDiffSnapshot,
-        isFresh: Bool,
-        isDiskFresh: Bool,
-        layout: EditorConflictLayout
-    ) -> some View {
-        let hunks = snapshot.result.hunks
-        return VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Button {
-                    isHunkStripExpanded.toggle()
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: isHunkStripExpanded ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 10, weight: .semibold))
-                        Text("Changed Sections (\(hunks.count))")
-                            .font(.system(size: 11, weight: .semibold))
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
-                    .foregroundStyle(colors.text.swiftUIColor)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(isHunkStripExpanded ? "Collapse changed sections" : "Expand changed sections")
-
-                if layout.showsHunkStripGuidance {
-                    Text(isFresh ? layout.hunkStripGuidanceText : "Updating differences…")
-                        .font(.system(size: 11))
-                        .foregroundStyle(colors.mutedText.swiftUIColor)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-
-                Spacer(minLength: 4)
-            }
-            .padding(.horizontal, layout.hunkStripHorizontalPadding)
-            .padding(.vertical, 6)
-            .background(colors.windowBackground.swiftUIColor)
-
-            if isHunkStripExpanded {
-                ScrollView(.horizontal, showsIndicators: hunks.count > 1 || !layout.usesTwoRowHunkChip) {
-                    HStack(spacing: 8) {
-                        ForEach(hunks) { hunk in
-                            hunkQuickMergeChip(
-                                hunk: hunk,
-                                snapshot: snapshot,
-                                isFresh: isFresh,
-                                isDiskFresh: isDiskFresh,
-                                hunkCount: hunks.count,
-                                layout: layout
-                            )
-                        }
-                    }
-                    .padding(.horizontal, layout.hunkStripHorizontalPadding)
-                    .padding(.bottom, 8)
-                }
-                .background(colors.windowBackground.swiftUIColor)
-            }
-        }
-    }
-
-    private func hunkQuickMergeChip(
-        hunk: DiffHunk,
-        snapshot: EditorConflictDiffSnapshot,
-        isFresh: Bool,
-        isDiskFresh: Bool,
-        hunkCount: Int,
-        layout: EditorConflictLayout
-    ) -> some View {
-        let diskSnippet = EditorConflictMerger.diskCopyText(for: hunk)
-        let title = hunk.sectionHeading ?? "Change \(hunk.index + 1)"
-
-        return Group {
-            if layout.usesTwoRowHunkChip {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(title)
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(colors.text.swiftUIColor)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-
-                    HStack(spacing: 6) {
-                        Text(hunk.headerRangeLabel)
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(colors.mutedText.swiftUIColor)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-
-                        Spacer(minLength: 6)
-
-                        if !diskSnippet.isEmpty {
-                            hunkChipCopyButton(
-                                hunkIndex: hunk.index,
-                                iconOnly: layout.usesIconOnlyHunkCopyButton,
-                                isEnabled: isDiskFresh
-                            ) {
-                                copyToPasteboard(diskSnippet, label: "Copied disk change \(hunk.index + 1)")
-                            }
-                        }
-
-                        if isEditable && snapshot.canMergeHunks {
-                            hunkChipMergeButton(
-                                title: layout.hunkMergeButtonTitle,
-                                hunkIndex: hunk.index,
-                                isFresh: isFresh
-                            ) {
-                                applyDiskHunk(hunk, from: snapshot)
-                            }
-                        }
-                    }
-                }
-            } else {
-                HStack(spacing: 8) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(title)
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(colors.text.swiftUIColor)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-
-                        Text(hunk.headerRangeLabel)
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(colors.mutedText.swiftUIColor)
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
-                    .frame(maxWidth: layout.tier == .medium ? 260 : 340, alignment: .leading)
-
-                    if !diskSnippet.isEmpty {
-                        hunkChipCopyButton(
-                            hunkIndex: hunk.index,
-                            iconOnly: false,
-                            isEnabled: isDiskFresh
-                        ) {
-                            copyToPasteboard(diskSnippet, label: "Copied disk change \(hunk.index + 1)")
-                        }
-                    }
-
-                    if isEditable && snapshot.canMergeHunks {
-                        hunkChipMergeButton(
-                            title: layout.hunkMergeButtonTitle,
-                            hunkIndex: hunk.index,
-                            isFresh: isFresh
-                        ) {
-                            applyDiskHunk(hunk, from: snapshot)
-                        }
-                    }
-                }
-            }
-        }
-        .padding(.horizontal, layout.usesTwoRowHunkChip ? 9 : 10)
-        .padding(.vertical, 6)
-        .frame(width: layout.compactHunkChipWidth(hunkCount: hunkCount), alignment: .leading)
-        .editorChromeSurface(
-            fill: colors.readerBackground.swiftUIColor,
-            border: colors.border.swiftUIColor,
-            cornerRadius: 7
-        )
-    }
-
-    private func hunkChipCopyButton(
-        hunkIndex: Int,
-        iconOnly: Bool,
-        isEnabled: Bool,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            if iconOnly {
-                Image(systemName: "doc.on.doc")
-                    .font(.system(size: 10.5, weight: .medium))
-                    .frame(minWidth: 18, minHeight: 15)
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 3)
-            } else {
-                Text("Copy")
-                    .font(.system(size: 10.5, weight: .medium))
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-            }
-        }
-        .buttonStyle(EditorChromeButtonStyle.neutral(colors: colors))
-        .disabled(!isEnabled)
-        .fixedSize(horizontal: true, vertical: false)
-        .layoutPriority(1)
-        .help("Copy the on-disk lines from this section to the clipboard")
-        .accessibilityLabel("Copy on-disk text for change \(hunkIndex + 1)")
-    }
-
-    private func hunkChipMergeButton(
-        title: String,
-        hunkIndex: Int,
-        isFresh: Bool,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 10.5, weight: .semibold))
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-        }
-        .buttonStyle(EditorChromeButtonStyle.tinted(tint: colors.accent.swiftUIColor))
-        .disabled(!isFresh)
-        .fixedSize(horizontal: true, vertical: false)
-        .layoutPriority(1)
-        .help(
-            isFresh
-                ? "Apply the on-disk lines for this section into your draft (undoable)"
-                : "Updating differences…"
-        )
-        .accessibilityLabel("Merge on-disk change \(hunkIndex + 1) into your draft")
-    }
-
-    private func incompleteComparisonStrip(
-        guidance: String,
-        layout: EditorConflictLayout
-    ) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "info.circle")
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(colors.mutedText.swiftUIColor)
-                .accessibilityHidden(true)
-
-            Text(guidance)
-                .font(.system(size: 11))
-                .foregroundStyle(colors.mutedText.swiftUIColor)
-                .lineLimit(layout.usesTwoRowHeader ? 3 : 2)
-                .fixedSize(horizontal: false, vertical: true)
-
-            Spacer(minLength: 4)
-        }
-        .padding(.horizontal, layout.hunkStripHorizontalPadding)
-        .padding(.vertical, 7)
-        .background(colors.windowBackground.swiftUIColor)
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("editor.conflict.incompleteComparisonNotice")
-    }
-
     // MARK: - Side-by-Side Diff Workspace
 
     @ViewBuilder
@@ -1034,7 +774,7 @@ public struct EditorConflictView: View {
             if !result.summary.hasChanges {
                 VStack(spacing: 10) {
                     Spacer()
-                    Image(systemName: "checkmark.circle")
+                    Image(systemName: "equal.circle")
                         .font(.system(size: 30, weight: .light))
                         .foregroundStyle(colors.accent.swiftUIColor)
                         .accessibilityHidden(true)
@@ -1068,13 +808,13 @@ public struct EditorConflictView: View {
                     Text(
                         snapshot.incompleteComparisonGuidance
                             ?? result.fallbackMessage
-                            ?? "Compare and edit the full source side by side in Side-by-Side Merge."
+                            ?? "Compare and edit the full source side by side in Edit Draft."
                     )
                     .font(.system(size: 12))
                     .foregroundStyle(colors.mutedText.swiftUIColor)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 420)
-                    Button("Open Side-by-Side Merge") {
+                    Button("Edit Draft") {
                         displayMode = .sideBySideMerge
                     }
                     .buttonStyle(.bordered)
@@ -1084,22 +824,43 @@ public struct EditorConflictView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(24)
             } else {
-                ScrollView(.vertical) {
-                    LazyVStack(alignment: .leading, spacing: layout.usesTwoRowDiffCardHeader ? 10 : 14) {
-                        if let guidance = snapshot.incompleteComparisonGuidance {
-                            incompleteDiffBanner(guidance: guidance, layout: layout)
+                ScrollViewReader { proxy in
+                    VStack(spacing: 0) {
+                        ChangeNavigator(hunks: result.hunks, cursor: $cursor,
+                                        scroll: { proxy.scrollTo($0, anchor: .center) }, focusFirst: true)
+                            .padding(.horizontal, 14).padding(.vertical, 4)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        HStack(spacing: 0) {
+                            Text("Your draft").frame(maxWidth: .infinity, alignment: .leading)
+                            Text("On disk").frame(maxWidth: .infinity, alignment: .leading)
+                        }.font(.callout.weight(.medium)).padding(.horizontal, 20).padding(.vertical, 5)
+                        Divider()
+                        ScrollView(.vertical) {
+                            LazyVStack(alignment: .leading, spacing: 10) {
+                                if let guidance = snapshot.incompleteComparisonGuidance {
+                                    incompleteDiffBanner(guidance: guidance, layout: layout)
+                                }
+                                ForEach(result.hunks) { hunk in
+                                    conflictDiffHunkCard(
+                                        hunk: hunk,
+                                        snapshot: snapshot,
+                                        isFresh: isDiffFresh,
+                                        isDiskFresh: isDiskFresh,
+                                        layout: layout
+                                    )
+                                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(
+                                        hunk.id == result.hunks[cursor.clamped(to: result.hunks.count)].id
+                                            ? colors.accent.swiftUIColor.opacity(0.7) : Color.clear
+                                    ))
+                                    .id(hunk.id)
+                                }
+                            }.padding(layout.diffWorkspacePadding)
                         }
-                        ForEach(result.hunks) { hunk in
-                            conflictDiffHunkCard(
-                                hunk: hunk,
-                                snapshot: snapshot,
-                                isFresh: isDiffFresh,
-                                isDiskFresh: isDiskFresh,
-                                layout: layout
-                            )
+                        .onChange(of: result.hunks.count) {
+                            cursor.index = cursor.clamped(to: result.hunks.count)
+                            proxy.scrollTo(result.hunks[cursor.index].id, anchor: .center)
                         }
                     }
-                    .padding(layout.diffWorkspacePadding)
                 }
             }
         } else {
@@ -1135,12 +896,12 @@ public struct EditorConflictView: View {
 
                     HStack {
                         Spacer(minLength: 0)
-                        Button(layout.tier == .narrow ? "Merge View" : "Side-by-Side Merge") {
+                        Button("Edit Draft") {
                             displayMode = .sideBySideMerge
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
-                        .accessibilityLabel("Open Side-by-Side Merge")
+                        .accessibilityLabel("Edit Draft")
                     }
                 }
             } else {
@@ -1158,7 +919,7 @@ public struct EditorConflictView: View {
 
                     Spacer(minLength: 8)
 
-                    Button("Side-by-Side Merge") {
+                    Button("Edit Draft") {
                         displayMode = .sideBySideMerge
                     }
                     .buttonStyle(.bordered)
@@ -1191,105 +952,17 @@ public struct EditorConflictView: View {
         let canCopyDisk = snapshot.canMergeHunks && !diskCopy.isEmpty
 
         return VStack(spacing: 0) {
-            Group {
-                if layout.usesTwoRowDiffCardHeader {
-                    VStack(alignment: .leading, spacing: 5) {
-                        if let heading = hunk.sectionHeading, !heading.isEmpty {
-                            Text(heading)
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(colors.text.swiftUIColor)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                        }
-
-                        HStack(spacing: 6) {
-                            Text(hunk.headerRangeLabel)
-                                .font(.system(size: layout.tier == .narrow ? 10.5 : 11, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(colors.mutedText.swiftUIColor)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-
-                            Spacer(minLength: 6)
-
-                            diffCardActionButtons(
-                                hunk: hunk,
-                                snapshot: snapshot,
-                                diskCopy: diskCopy,
-                                canCopyDisk: canCopyDisk,
-                                canMerge: canMerge,
-                                isFresh: isFresh,
-                                isDiskFresh: isDiskFresh,
-                                layout: layout
-                            )
-                        }
-                    }
-                } else {
-                    HStack(spacing: 8) {
-                        Text(hunk.headerRangeLabel)
-                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(colors.mutedText.swiftUIColor)
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-
-                        if let heading = hunk.sectionHeading, !heading.isEmpty {
-                            Text(heading)
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(colors.text.swiftUIColor)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                        }
-
-                        Spacer(minLength: 8)
-
-                        diffCardActionButtons(
-                            hunk: hunk,
-                            snapshot: snapshot,
-                            diskCopy: diskCopy,
-                            canCopyDisk: canCopyDisk,
-                            canMerge: canMerge,
-                            isFresh: isFresh,
-                            isDiskFresh: isDiskFresh,
-                            layout: layout
-                        )
-                    }
-                }
+            HStack(spacing: 6) {
+                Text(hunk.changeTitle).font(.callout.weight(.semibold)).lineLimit(1)
+                ChangeRangeDetails(hunk: hunk)
+                Spacer(minLength: 0)
+                diffCardActionButtons(hunk: hunk, snapshot: snapshot, diskCopy: diskCopy,
+                                      canCopyDisk: canCopyDisk, canMerge: canMerge, isFresh: isFresh,
+                                      isDiskFresh: isDiskFresh, layout: layout)
             }
-            .padding(.horizontal, layout.usesTwoRowDiffCardHeader ? 10 : 12)
-            .padding(.vertical, 7)
+            .padding(.horizontal, 10).padding(.vertical, 7)
             .background(colors.tableHeaderBackground.swiftUIColor)
-
-            Rectangle()
-                .fill(colors.border.swiftUIColor)
-                .frame(height: 1)
-
-            // Column headers: Your draft vs On disk
-            HStack(spacing: 0) {
-                Text("Your draft")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(colors.mutedText.swiftUIColor)
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, layout.diffColumnHeaderHorizontalPadding)
-                    .padding(.vertical, 4)
-
-                Rectangle()
-                    .fill(colors.border.swiftUIColor)
-                    .frame(width: 1)
-
-                Text("On disk")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(colors.mutedText.swiftUIColor)
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, layout.diffColumnHeaderHorizontalPadding)
-                    .padding(.vertical, 4)
-            }
-            .background(colors.windowBackground.swiftUIColor.opacity(0.6))
-
-            Rectangle()
-                .fill(colors.border.swiftUIColor)
-                .frame(height: 1)
-
+            Divider()
             ForEach(rows) { row in
                 HStack(alignment: .top, spacing: 0) {
                     diffSplitCell(line: row.draftLine, isDraftSide: true, layout: layout)
@@ -1369,7 +1042,7 @@ public struct EditorConflictView: View {
                     ? "Apply the on-disk lines for this section into your draft (undoable)"
                     : "Updating differences…"
             )
-            .accessibilityLabel("Merge on-disk change \(hunk.index + 1) into your draft")
+            .accessibilityLabel("Use disk change \(hunk.index + 1) into your draft")
         }
     }
 
@@ -1429,31 +1102,31 @@ public struct EditorConflictView: View {
     // MARK: - Explicit Resolution Footer
 
     private func resolutionFooterBar(layout: EditorConflictLayout) -> some View {
-        Group {
-            if layout.usesTwoRowFooter {
-                VStack(alignment: .leading, spacing: 8) {
-                    reviewConfirmationToggle(layout: layout)
-
-                    HStack(spacing: layout.tier == .narrow ? 8 : 10) {
-                        Spacer(minLength: 0)
-                        resolutionActionButtons(layout: layout)
-                    }
+        let save = HStack(spacing: 8) {
+            reviewConfirmationToggle(layout: layout)
+            Spacer(minLength: 0)
+            saveReviewedButton(layout: layout)
+        }
+        return VStack(alignment: .leading, spacing: 6) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 16) {
+                    discardDraftButton(layout: layout)
+                    Divider().frame(height: 18)
+                    save.fixedSize()
                 }
-            } else {
-                HStack(alignment: .center, spacing: 14) {
-                    reviewConfirmationToggle(layout: layout)
-
-                    Spacer(minLength: 8)
-
-                    HStack(spacing: 10) {
-                        resolutionActionButtons(layout: layout)
-                    }
+                VStack(alignment: .leading, spacing: 8) {
+                    save
+                    discardDraftButton(layout: layout)
                 }
             }
-        }
-        .padding(.horizontal, layout.footerHorizontalPadding)
-        .padding(.vertical, layout.footerVerticalPadding)
-        .background(colors.windowBackground.swiftUIColor)
+            if !hasConfirmedReview {
+                Text("Confirm your review to save over the file on disk.").font(.caption).foregroundStyle(.secondary)
+            } else if !canSaveReviewedDraft && !isSaving {
+                Text("Waiting for the current comparison…").font(.caption).foregroundStyle(.secondary)
+            }
+        }.padding(.horizontal, layout.footerHorizontalPadding).padding(.vertical, layout.footerVerticalPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(colors.windowBackground.swiftUIColor)
     }
 
     private func reviewConfirmationToggle(layout: EditorConflictLayout) -> some View {
@@ -1471,8 +1144,7 @@ public struct EditorConflictView: View {
         .accessibilityHint("Required before saving your draft over the changed file on disk")
     }
 
-    @ViewBuilder
-    private func resolutionActionButtons(layout: EditorConflictLayout) -> some View {
+    private func discardDraftButton(layout: EditorConflictLayout) -> some View {
         Button(role: .destructive) {
             isUseDiskConfirmationPresented = true
         } label: {
@@ -1487,10 +1159,13 @@ public struct EditorConflictView: View {
         .fixedSize(horizontal: true, vertical: false)
         .help("Discard your unsaved draft after confirmation and load the version on disk")
         .accessibilityIdentifier("editor.conflict.useDiskButton")
-        .accessibilityLabel("Use Disk Version")
+        .accessibilityLabel("Discard Draft and Use Disk")
         .accessibilityHint("Asks for confirmation before replacing your draft with the file on disk")
+    }
 
+    private func saveReviewedButton(layout: EditorConflictLayout) -> some View {
         Button {
+            guard canSaveReviewedDraft else { return }
             onSaveAfterReview?()
         } label: {
             if isSaving {
@@ -1551,6 +1226,9 @@ public struct EditorConflictView: View {
             documentID: documentID,
             undoResetRevision: undoResetRevision
         ) else { return }
+        cursor.index = hunk.index
+        appliedChange = (hunk.changeTitle, merged)
+        hasConfirmedReview = false
         diffScheduler.requestImmediateNextDiff()
         draftText = merged
         selection = clampedSelection

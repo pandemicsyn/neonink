@@ -17,6 +17,7 @@ Press **⌘K** to find a document by name or path. Use the arrow keys to select 
 | Edit Markdown or return to the reader | ⌥⌘E |
 | Show or hide the inspector | ⌥⌘O |
 | Open Backlinks or Review | ⌥⌘B or ⌥⌘R |
+| Previous or next change in a comparison | ⌥⌘[ or ⌥⌘] |
 | Save a private highlight | ⇧⌘H |
 | Start a private note on the selection | ⌥⌘N |
 | Submit the focused review draft | ⇧⌘Return |

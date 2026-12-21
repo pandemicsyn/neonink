@@ -176,6 +176,12 @@ public final class DocumentReviewController {
             }
 
         case .compareWithBaseline(let documentID, let baselineID, let currentRevision):
+            if let document = state.document, document.documentID == documentID,
+               document.version.currentRevision == currentRevision, let pinned = document.version.baseline,
+               baselineID == nil || baselineID == pinned.id, pinned.revision.revision == currentRevision.revision {
+                store?.selectInspector(.review)
+                return
+            }
             launchUnkeyedAction { [weak self] in
                 await self?.performCompareWithBaseline(baselineID: baselineID,
                                                        documentKey: documentID,
@@ -1046,7 +1052,7 @@ public final class DocumentReviewController {
                 format: context.loaded.format,
                 priorText: priorText,
                 currentText: result.currentText,
-                priorLabel: "\(DocumentReviewFormatting.baselineLabel(for: baseline.trigger)) (\(priorShort))",
+                priorLabel: "Review Baseline (\(priorShort))",
                 currentLabel: "Current Revision (\(currentShort))"
             )
             clearVersionFailureIfPresent(documentKey: documentKey)

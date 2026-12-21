@@ -233,6 +233,14 @@ public final class AppEditorController {
     }
 
     private var readerRecoverableDraftDocumentID: DocumentID?
+    private var probedDraftBase: (id: DocumentID, revision: String)?
+
+    var draftAndDiskDiverged: Bool {
+        guard hasRecoverableDraft, let current = store?.loadedDocument else { return false }
+        if session.isOpen, session.documentID == current.id, session.hasActiveConflict { return true }
+        return probedDraftBase?.id == current.id && probedDraftBase?.revision != current.contentRevision
+    }
+
     private var pendingCloseCount: Int = 0
     private var activeExternalRenameCount: Int = 0
     private var isReturningToReader: Bool = false
@@ -575,7 +583,7 @@ public final class AppEditorController {
     // MARK: - Editing Actions
 
     /// Opens the currently loaded eligible Markdown document in `MarkdownEditorSession`.
-    public func beginEditing() {
+    public func beginEditing(recoverForComparison: Bool = false) {
         guard let store else { return }
 
         if let currentDocID = store.currentDocumentID,
@@ -731,6 +739,9 @@ public final class AppEditorController {
                 controller.suppressedFallbackRename = nil
                 controller.readerRecoverableDraftDocumentID = nil
                 controller.isEditing = true
+                if recoverForComparison {
+                    controller.recoverDraft(compareWith: loadedDocument)
+                }
             case .rejected(let rejection):
                 controller.activeLibraryRootPath = nil
                 controller.activeDocumentFilesystemIdentity = nil
@@ -959,10 +970,22 @@ public final class AppEditorController {
         }
     }
 
-    private func recoverDraft() {
+    private func recoverDraft(compareWith disk: LoadedDocument? = nil) {
         guard session.hasRecoverableDraft else { return }
-        startDraftAction(requiresIdleSave: true) { controller, _ in
-            _ = await controller.session.recoverDraft()
+        startDraftAction(requiresIdleSave: true) { controller, generation in
+            let result = await controller.session.recoverDraft()
+            // A divergent disk revision opens the conflict workspace automatically.
+            // If this draft started after the last read, still show the requested pair.
+            guard case .recovered(hasConflict: false) = result, let disk,
+                  controller.controllerGeneration == generation, controller.isEditing,
+                  let store = controller.store, store.currentDocumentID == disk.id,
+                  store.loadedDocument?.contentRevision == disk.contentRevision,
+                  controller.session.baseRevision == disk.contentRevision else { return }
+            store.documentReview.comparison = ReviewBaselineSheet(
+                title: disk.id.fileName, relativePath: disk.id.relativePath, format: disk.format,
+                priorText: controller.session.text, currentText: disk.sourceText,
+                priorLabel: "Draft", currentLabel: "Disk (\(disk.contentRevision.prefix(8)))"
+            )
         }
     }
 
@@ -1563,7 +1586,7 @@ public final class AppEditorController {
         }
     }
 
-    func waitForDraftProbeForTesting() async {
+    func waitForDraftProbe() async {
         await awaitSettled(.draftProbe)
     }
 
@@ -1617,16 +1640,19 @@ public final class AppEditorController {
                 return
             }
 
+            controller.probedDraftBase = nil
             switch outcome {
             case .found(let draft, _):
                 if draft.documentID == targetDocID {
                     controller.readerRecoverableDraftDocumentID = targetDocID
+                    controller.probedDraftBase = (targetDocID, draft.baseRevision)
                 } else if controller.readerRecoverableDraftDocumentID == targetDocID {
                     controller.readerRecoverableDraftDocumentID = nil
                 }
             case .foundRenamed(let draft, _, _):
                 if draft.documentID.libraryID == targetDocID.libraryID {
                     controller.readerRecoverableDraftDocumentID = targetDocID
+                    controller.probedDraftBase = (targetDocID, draft.baseRevision)
                 } else if controller.readerRecoverableDraftDocumentID == targetDocID {
                     controller.readerRecoverableDraftDocumentID = nil
                 }

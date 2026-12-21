@@ -3109,6 +3109,14 @@ public final class AppStore {
 
         markReadTask = Task { [weak self] in
             guard let self else { return }
+            // Reading a recovery prompt is not acceptance of either version.
+            if self.loadedDocument?.format == .markdown {
+                await self.sourceEditor.waitForDraftProbe()
+                guard !Task.isCancelled, self.activeLoadToken == token,
+                      self.currentDocumentID == docID, self.currentDocumentRevision == receipt.revision,
+                      !self.sourceEditor.draftAndDiskDiverged,
+                      !(self.currentDocumentComparison != nil && self.sourceEditor.hasRecoverableDraft) else { return }
+            }
             do {
                 let result = try await reviewInboxStore.markRead(
                     documentID: docID,

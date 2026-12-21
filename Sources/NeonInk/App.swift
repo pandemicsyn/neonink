@@ -269,6 +269,7 @@ struct NeonInkApp: App {
 }
 
 struct NeonInkCommands: Commands {
+    @FocusedValue(\.changeNavigation) private var changes
     let store: AppStore
     let coordinator: AppSceneCoordinator
     let checkForUpdates: () -> Void
@@ -415,7 +416,12 @@ struct NeonInkCommands: Commands {
             }
             .keyboardShortcut("r", modifiers: [.command, .shift])
 
-            Button("Compare Changes Since Last Read") {
+            Button("Previous Change") { changes?.previous() }
+                .keyboardShortcut("[", modifiers: [.option, .command]).disabled(changes == nil)
+            Button("Next Change") { changes?.next() }
+                .keyboardShortcut("]", modifiers: [.option, .command]).disabled(changes == nil)
+
+            Button("Last Read ↔ Current") {
                 openMainReaderWindow()
                 store.isDocumentChangesPresented = true
             }
@@ -482,6 +488,12 @@ struct NeonInkCommands: Commands {
                     ? !(store.sourceEditor.paneState?.canReturnToReader ?? true)
                     : (!store.sourceEditor.canBeginEditing || store.loadedDocument?.format == .html)
             )
+
+            if store.sourceEditor.isEditing {
+                Button("Return to Reader") { store.sourceEditor.returnToReader() }
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .disabled(!(store.sourceEditor.paneState?.canReturnToReader ?? true))
+            }
 
             Button(store.showSourceView ? "Show Rendered Reader" : "Show Source View") {
                 openMainReaderWindow()
@@ -905,6 +917,10 @@ struct MainContentView: View {
                     themeSnapshot: store.activeThemeSnapshot,
                     onJumpToCurrentLine: { line, utf16Offset in
                         store.jumpFromChangesView(lineNumber: line, utf16Offset: utf16Offset)
+                    },
+                    chooseBaseline: {
+                        store.isDocumentChangesPresented = false
+                        store.selectInspector(.review)
                     },
                     onClose: {
                         store.isDocumentChangesPresented = false

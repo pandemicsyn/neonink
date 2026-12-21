@@ -220,16 +220,16 @@ final class EditorUndoLifecycleTests: XCTestCase {
         host.rootView = makePane(conflict: conflict)
         host.layoutSubtreeIfNeeded()
 
-        let conflictTextView = try XCTUnwrap(findEditableSourceTextView(in: host))
-        XCTAssertTrue(conflictTextView === normalTextView, "Conflict mode should reuse the persistent TextKit 2 editor")
-        XCTAssertNotNil(conflictTextView.textLayoutManager)
+        // Diff is the initial conflict view. It keeps the editor detached until Edit Draft.
+        XCTAssertNil(findEditableSourceTextView(in: host))
+        XCTAssertNotNil(normalTextView.textLayoutManager)
         XCTAssertTrue(undoManager.canUndo)
 
         // Undo works right inside Conflict mode and reverts the Normal-mode edit.
         undoManager.undo()
         finishEventTurn()
         XCTAssertEqual(draft, "# Rollout\n\n**Initial** step.\n")
-        XCTAssertEqual(conflictTextView.string, draft)
+        XCTAssertEqual(normalTextView.string, draft)
         XCTAssertTrue(undoManager.canUndo)
         XCTAssertTrue(undoManager.canRedo)
 
