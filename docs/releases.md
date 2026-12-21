@@ -1,9 +1,34 @@
 # Release notes
 
+## 1.0 beta 2
+
+[Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 328
+
+If you already have beta 1, choose **Neon Ink → Check for Updates…**. New to Neon Ink? [Install the app and try a review](install.md) with the sample libraries.
+
+### Catch up on a project
+
+Open **Recently Changed** and turn on **Changed since I read it** to see which files have new edits since your last visit. Press **⇧⌘D** to compare the current document with the version you read.
+
+For an HTML report, **Rendered** puts both versions side by side. Scroll them together or turn off **Link scrolling** to inspect a detail. In narrow windows, switch between versions. Choose **Source** to check changes such as an updated accessibility label.
+
+### Find a passage and keep your place
+
+If a name or path doesn’t match, choose **Search text** to look inside documents with the same query. Quick Open can now show matches from other libraries when the current one has none. Open the document title to jump to a heading, or press **⇧⌘F** to read in Focus. Choose **Comfortable** in [Reading settings](themes.md) for a column that follows your type size.
+
+### Work through feedback
+
+- Choose **Note** for a private thought or **Comment** for a discussion. Press Escape to set a draft aside. **Resume** brings back the text, quote and audience.
+- **Mark Reviewed** leaves the document open. Choose **Undo** to put the submission back or open the next request by name. You can approve the revision separately.
+- When you [navigate with the keyboard or VoiceOver](accessibility.md), you can tell which row is highlighted and which document is open. A distinct icon identifies HTML reports in the document list.
+
+### Check what you share
+
+[Settings → Agents](mcp.md#set-up-access) now walks you through connecting a client. Preview example file paths and the number of shared threads before granting access to a library. Agent access starts off. Find the controls for JavaScript in reports and diagnostic sharing under [Settings → Privacy & Reports](install.md#privacy-and-updates).
+
 ## 1.0 beta 1
 
 The first Neon Ink beta runs on Apple silicon Macs with macOS 27 or later.
-[Download Neon Ink](https://neonink.app/download) or [try a review with the sample libraries](install.md#try-your-first-review).
 
 - **Read files where they live.** Add a folder, find a document by name or path and return to the paragraph you were reading. Edit Markdown in place and compare changes with a previous revision.
 - **Explore reports.** Zoom into Mermaid diagrams, open a 3D model and try the controls in an isolated HTML preview. You can turn off JavaScript in Settings.

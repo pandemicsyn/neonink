@@ -2,7 +2,7 @@
 
 The [product vision](../PRODUCT.md) explains who Neon Ink is for. This catalog covers the reader, review and editing workflows, and longer-term ideas. Check the [roadmap](../ROADMAP.md) for delivery and verification status.
 
-This guide covers the current source build. For the downloadable beta, see the [release notes](releases.md).
+This guide describes [Neon Ink 1.0 beta 2](releases.md) and identifies plans for later releases.
 
 Two workflows should feel equally natural. Open years of existing notes and find a paragraph without setting up an agent. Or ask an agent for a report, review it in Neon Ink and follow the revisions as they arrive.
 
@@ -80,7 +80,7 @@ Diagrams render locally with a bundled copy of Mermaid. The HTML preview JavaScr
 
 ## Rich documents and embeds
 
-| Format | In the source build |
+| Format | In 1.0 beta 2 |
 | --- | --- |
 | Markdown | Native reading and source editing, including tables, tasks and code |
 | HTML | [Interactive, isolated previews](#interactive-html-reports) for standalone reports |
@@ -159,7 +159,7 @@ neonink search "authentication migration"
 ## Priorities
 
 - **Core v1 workflow.** Reading, libraries, themes, full-text search, Quick Open, Markdown editing, HTML reports, Inbox, annotations, shared agent feedback over MCP, revision comparisons and human approval.
-- **Also in the source build.** Backlinks, Mermaid diagrams and STL previews.
-- **Milestone 7.** Everyday navigation, rendered report comparison and library organization.
+- **Also in beta 2.** Backlinks, Mermaid diagrams, STL previews and side-by-side HTML report comparison.
+- **Milestone 7.** Everyday navigation and library organization.
 - **Follow-up candidates.** PDF, structured data and additional embeds.
 - **Longer term.** Knowledge graph, semantic search and iPhone and iPad clients.
