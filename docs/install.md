@@ -14,11 +14,13 @@ Save the [matching SHA-256 checksum](https://neonink.app/download/checksum) besi
 
 ## Open a folder
 
-Choose **Add Library** and select a folder of notes. Neon Ink reads the files in place. Press **⌘K**, type part of a filename or path and press Return to open it. See [keyboard navigation and accessibility](accessibility.md) for more shortcuts.
+Choose **File → Add Library…** and select a folder of notes. The current source build also offers **Choose Folder…** on the welcome screen. Neon Ink reads the files in place. Press **⌘K**, type part of a filename or path and press Return to open it. See [keyboard navigation and accessibility](accessibility.md) for more shortcuts.
 
 To try a review with sample documents, [download NeonInk-Review.zip](https://neonink.app/download/samples) and unzip it. Add **Field Notes** and **Journal** from **Neon Ink Review** as separate libraries. Your **Inbox** stays empty when you add existing files.
 
 ## Try your first review
+
+These steps use [1.0 beta 1](releases.md). In the source build, choose **Comment** and **Save for future sharing** for a question with agent access off, **Note** for a private thought and **Review Baseline ↔ Current** to compare revisions.
 
 1. In **Field Notes**, open **Iceland → Shoot-Plan.md**. Follow **Night watch** to open **Night-Watch.html** and try changing the time. Press **⌘[** to return to the plan.
 2. Select a sentence under **Scout the shore**. Open **Review** (⌥⌘R), choose **Share…**, ask “Where should I stand for the midnight shot?” and choose **Share Comment**. You can do this with agent access off.
@@ -33,8 +35,8 @@ If the preview looks right, ask the agent to save through Neon Ink. Open the sub
 ## Privacy and updates
 
 - Agent access starts off. Every client with the same token can read shared comments in libraries you grant it access to. Private notes and drafts stay outside MCP. [Check what agents can access](mcp.md#what-agents-can-access), including how separate filesystem tools affect privacy.
-- HTML previews block network access and run JavaScript by default, including after edits. You can turn off **Settings → Privacy & Reports → Run JavaScript in all reports**.
-- The beta sends crash reports, errors and rendering diagnostics to Sentry by default. Reports omit document text. To opt out, turn off **Settings → Privacy & Reports → Share diagnostics**.
+- HTML previews block network access and run JavaScript by default, including after edits. In beta 1, turn off **Settings → Appearance → Run JavaScript in HTML Previews**. In the source build, use **Settings → Privacy & Reports → Run JavaScript in all reports**.
+- The beta sends crash reports, errors and rendering diagnostics to Sentry by default. Reports omit document text. To opt out in beta 1, turn off **Settings → Appearance → Send Crash Reports**. In the source build, turn off **Settings → Privacy & Reports → Share diagnostics**.
 - The installed beta checks for updates every six hours and asks before installing. To check now, choose **Neon Ink → Check for Updates…**.
 
 ## Remove Neon Ink
@@ -43,7 +45,7 @@ To remove just one library, save any drafts you need, right-click the library in
 
 To uninstall the app, you can leave your libraries connected.
 
-1. Save any drafts you want to keep. In **Settings → Agents → Advanced**, turn off **Launch at Login** if it’s on.
+1. Save any drafts you want to keep. In **Settings → Agents**, turn off **Launch at Login** if it’s on. In the source build, expand **Advanced** to find it.
 2. If you ever turned on **MCP Server**, choose **Revoke… → Revoke & Turn Off** if available. Turning on the server creates a Keychain token even if no agent connects. Wait for **Copy Token** and **Revoke…** to disappear. If you see a Keychain error, restore Keychain access and retry revocation even if the server says **Off**. Remove the connection and any copied token from your agent’s configuration.
 3. Choose **Neon Ink → Quit Neon Ink**. Closing the reader alone can leave the server running.
 4. Move **Neon Ink.app** from **Applications** to the Trash. Keep your library folders.

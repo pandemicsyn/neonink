@@ -1,5 +1,7 @@
 # Themes
 
+In [beta 1](releases.md), typography and themes share **Settings → Appearance**. In the current source build, reading controls and colors have their own panes.
+
 ## Settings → Reading
 
 Adjust typeface, text size, line spacing and column width while watching the sample. **Comfortable** fits about 70 characters per line at your chosen size. Wide tables, code and images can use more room. **Custom** keeps a fixed width in points. If you already chose a width, Neon Ink keeps it.
