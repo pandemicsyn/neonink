@@ -204,7 +204,6 @@ public final class AppStore {
     public var mcpAccessStoreError: MCPAccessError?
     public var mcpAccessStoreErrorMessage: String?
     public var sharingEditorLibrary: LibraryRecord?
-    public var pendingExclusionsEditorLibraryID: UUID?
 
     public var canResetMCPAccessGrants: Bool {
         mcpAccessStoreError == .invalidGrantState
@@ -1955,24 +1954,6 @@ public final class AppStore {
         exclusionsEditorLibrary = library(for: libraryID)
     }
 
-    /// Defers opening the Exclusions sheet until SwiftUI finishes dismissing the Agent Access sheet.
-    public func transitionFromSharingToExclusions(for libraryID: UUID) {
-        guard library(for: libraryID) != nil else {
-            pendingExclusionsEditorLibraryID = nil
-            sharingEditorLibrary = nil
-            return
-        }
-        pendingExclusionsEditorLibraryID = libraryID
-        sharingEditorLibrary = nil
-    }
-
-    /// Invoked by SwiftUI's `.sheet(item:onDismiss:)` after the Agent Access sheet finishes dismissing.
-    public func handleSharingEditorDidDismiss() {
-        guard let libraryID = pendingExclusionsEditorLibraryID else { return }
-        pendingExclusionsEditorLibraryID = nil
-        openExclusionsEditor(for: libraryID)
-    }
-
     @discardableResult
     public func updateLibraryExclusions(id: UUID, exclusions: [String]) -> Bool {
         guard let index = libraries.firstIndex(where: { $0.id == id }) else { return false }
@@ -2400,9 +2381,6 @@ public final class AppStore {
         if activeSTLPreview?.libraryID == id { activeSTLPreview = nil }
         if sharingEditorLibrary?.id == id {
             sharingEditorLibrary = nil
-        }
-        if pendingExclusionsEditorLibraryID == id {
-            pendingExclusionsEditorLibraryID = nil
         }
         selectedSidebar = candidateSidebar
         if searchScope == .library(id) {

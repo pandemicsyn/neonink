@@ -1,498 +1,311 @@
 import NeonInkCore
 import SwiftUI
 
-/// Themed per-library exclusions editor sheet/panel.
-///
-/// Edits a library's scan/index exclusion rules without modifying any files on disk.
-public struct LibraryExclusionsEditorView: View {
-    private let libraryID: UUID
-    private let libraryName: String
-    private let libraryRootPath: String
-    private let initialExclusions: [String]
-    private let suggestedFolderPaths: [String]
-    private let colors: ThemePaletteColors
-    private let onSave: (UUID, [String]) -> Void
-    private let onCancel: () -> Void
+/// The preview and Add/Update use the same validated rule set. An incomplete edit
+/// never removes the previous rule or lets Save silently drop what is in the field.
+struct ExclusionRuleEditor {
+    var draft: LibraryExclusionsDraft
+    var input = ""
+    var editing: String?
 
-    @State private var draft: LibraryExclusionsDraft
-    @State private var newPatternInput: String = ""
-    @State private var validationMessage: String?
-    @FocusState private var isInputFocused: Bool
+    var hasInput: Bool { !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    var isEditing: Bool { hasInput || editing != nil }
 
-    public init(
-        libraryID: UUID,
-        libraryName: String,
-        libraryRootPath: String,
-        initialExclusions: [String],
-        defaultExclusions: [String] = LibraryRecord.defaultExclusions,
-        suggestedFolderPaths: [String] = [],
-        colors: ThemePaletteColors,
-        onSave: @escaping (UUID, [String]) -> Void,
-        onCancel: @escaping () -> Void
-    ) {
-        self.libraryID = libraryID
-        self.libraryName = libraryName
-        self.libraryRootPath = libraryRootPath
-        self.initialExclusions = initialExclusions
-        self.suggestedFolderPaths = suggestedFolderPaths
-        self.colors = colors
-        self.onSave = onSave
-        self.onCancel = onCancel
-        _draft = State(
-            initialValue: LibraryExclusionsDraft(
-                patterns: initialExclusions,
-                defaultPatterns: defaultExclusions
-            )
-        )
+    var proposal: Result<LibraryExclusionsDraft, LibraryExclusionValidationError> {
+        guard isEditing else { return .success(draft) }
+        var next = draft
+        if let editing { next.removePattern(editing) }
+        let outcome = next.addPatterns(fromBatchInput: input)
+        if let error = outcome.errors.first { return .failure(error) }
+        return .success(next)
     }
 
-    private var hasUnsavedChanges: Bool {
-        draft.hasChanges(comparedTo: initialExclusions)
+    mutating func edit(_ rule: String) {
+        editing = rule
+        input = rule
     }
 
-    private var availableSuggestions: [String] {
-        draft.availableSuggestions(from: suggestedFolderPaths)
+    mutating func clear() {
+        editing = nil
+        input = ""
     }
 
-    public var body: some View {
-        VStack(spacing: 0) {
-            header
-
-            Rectangle()
-                .fill(colors.border.swiftUIColor)
-                .frame(height: 1)
-
-            inputSection
-
-            Rectangle()
-                .fill(colors.border.swiftUIColor)
-                .frame(height: 1)
-
-            if !draft.missingDefaultPatterns.isEmpty {
-                missingDefaultsBanner
-
-                Rectangle()
-                    .fill(colors.border.swiftUIColor)
-                    .frame(height: 1)
-            }
-
-            patternsList
-
-            Rectangle()
-                .fill(colors.border.swiftUIColor)
-                .frame(height: 1)
-
-            footer
-        }
-        .frame(minWidth: 520, idealWidth: 580, minHeight: 460, idealHeight: 540)
-        .background(colors.windowBackground.swiftUIColor)
-        .onAppear {
-            DispatchQueue.main.async {
-                isInputFocused = true
-            }
-        }
-        .onChange(of: newPatternInput) { _, _ in
-            if validationMessage != nil {
-                validationMessage = nil
-            }
-        }
-        .onKeyPress(.escape) {
-            onCancel()
-            return .handled
-        }
-    }
-
-    // MARK: - Header
-
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(alignment: .center, spacing: 8) {
-                Image(systemName: "folder.badge.minus")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(colors.accent.swiftUIColor)
-                    .accessibilityHidden(true)
-
-                Text("Exclusions for “\(libraryName)”")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(colors.text.swiftUIColor)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .accessibilityAddTraits(.isHeader)
-
-                Spacer(minLength: 8)
-
-                Text(draft.patterns.count == 1 ? "1 rule" : "\(draft.patterns.count) rules")
-                    .font(.system(size: 11, weight: .medium, design: .rounded))
-                    .foregroundStyle(colors.mutedText.swiftUIColor)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(
-                        Capsule()
-                            .fill(colors.sidebarBackground.swiftUIColor)
-                    )
-                    .overlay(
-                        Capsule()
-                            .stroke(colors.border.swiftUIColor, lineWidth: 1)
-                    )
-            }
-
-            Text(libraryRootPath)
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(colors.mutedText.swiftUIColor)
-                .lineLimit(1)
-                .truncationMode(.head)
-
-            Text("Excluded folders and patterns are skipped during scanning, search indexing, and inbox checks. Files on disk are never modified.")
-                .font(.system(size: 11.5))
-                .foregroundStyle(colors.mutedText.swiftUIColor)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 13)
-        .background(colors.windowBackground.swiftUIColor)
-    }
-
-    // MARK: - Add Pattern Section
-
-    private var inputSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                HStack(spacing: 6) {
-                    Image(systemName: "plus.circle")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(colors.accent.swiftUIColor)
-                        .accessibilityHidden(true)
-
-                    TextField("Folder name or relative pattern (e.g. drafts, archive, *.generated.html)", text: $newPatternInput)
-                        .textFieldStyle(.plain)
-                        .autocorrectionDisabled(true)
-                        .font(.system(size: 12.5, design: .monospaced))
-                        .foregroundStyle(colors.text.swiftUIColor)
-                        .focused($isInputFocused)
-                        .onSubmit {
-                            submitNewPattern()
-                        }
-                        .accessibilityLabel("New exclusion pattern")
-                        .accessibilityHint("Enter a folder name or relative path to exclude, or separate multiple values with commas")
-
-                    if !newPatternInput.isEmpty {
-                        Button {
-                            newPatternInput = ""
-                            validationMessage = nil
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 12))
-                                .foregroundStyle(colors.mutedText.swiftUIColor)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Clear pattern input")
-                    }
-                }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 7)
-                .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(colors.windowBackground.swiftUIColor)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .stroke(
-                            validationMessage != nil
-                                ? Color.orange.opacity(0.8)
-                                : (isInputFocused ? colors.accent.swiftUIColor.opacity(0.6) : colors.border.swiftUIColor),
-                            lineWidth: 1
-                        )
-                )
-
-                Button {
-                    submitNewPattern()
-                } label: {
-                    M2PrimaryButtonLabel("Add", systemImage: "plus", colors: colors)
-                }
-                .buttonStyle(.plain)
-                .disabled(newPatternInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .opacity(newPatternInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.5 : 1.0)
-                .accessibilityLabel("Add exclusion pattern")
-            }
-
-            if let validationMessage {
-                HStack(spacing: 6) {
-                    Image(systemName: "exclamationmark.circle.fill")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.orange)
-                        .accessibilityHidden(true)
-                    Text(validationMessage)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(colors.text.swiftUIColor)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .accessibilityLabel("Validation error: \(validationMessage)")
-            }
-
-            if !availableSuggestions.isEmpty {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("FOLDERS IN THIS LIBRARY")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .tracking(0.6)
-                        .foregroundStyle(colors.mutedText.swiftUIColor)
-                        .accessibilityAddTraits(.isHeader)
-
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) {
-                            ForEach(availableSuggestions, id: \.self) { folderPath in
-                                Button {
-                                    _ = draft.addPattern(folderPath)
-                                    validationMessage = nil
-                                } label: {
-                                    HStack(spacing: 4) {
-                                        Image(systemName: "plus")
-                                            .font(.system(size: 9, weight: .bold))
-                                        Text(folderPath)
-                                            .font(.system(size: 11, design: .monospaced))
-                                    }
-                                    .foregroundStyle(colors.text.swiftUIColor)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 4)
-                                    .background(
-                                        Capsule()
-                                            .fill(colors.windowBackground.swiftUIColor)
-                                    )
-                                    .overlay(
-                                        Capsule()
-                                            .stroke(colors.border.swiftUIColor, lineWidth: 1)
-                                    )
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("Exclude folder \(folderPath)")
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 11)
-        .background(colors.sidebarBackground.swiftUIColor)
-    }
-
-    private var missingDefaultsBanner: some View {
-        let missingCount = draft.missingDefaultPatterns.count
-        return HStack(spacing: 8) {
-            Image(systemName: "info.circle.fill")
-                .font(.system(size: 12))
-                .foregroundStyle(colors.accent.swiftUIColor)
-                .accessibilityHidden(true)
-
-            Text(
-                missingCount == 1
-                    ? "1 standard exclusion is currently disabled."
-                    : "\(missingCount) standard exclusions are currently disabled."
-            )
-            .font(.system(size: 11.5))
-            .foregroundStyle(colors.text.swiftUIColor)
-
-            Spacer(minLength: 8)
-
-            Button {
-                draft.restoreMissingDefaults()
-                validationMessage = nil
-            } label: {
-                M2SecondaryButtonLabel("Restore Defaults", systemImage: "arrow.counterclockwise", colors: colors)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Restore \(missingCount) standard exclusions")
-            .accessibilityHint("Re-adds standard build and VCS exclusions while keeping your custom rules")
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .background(colors.accent.swiftUIColor.opacity(0.08))
-    }
-
-    // MARK: - Active Patterns List
-
-    @ViewBuilder
-    private var patternsList: some View {
-        if draft.patterns.isEmpty {
-            M2EmptyStateView(
-                systemImage: "checkmark.circle",
-                tint: colors.accent.swiftUIColor,
-                title: "No exclusions configured",
-                message: "Every readable Markdown and HTML document in “\(libraryName)” will be scanned and indexed.",
-                colors: colors,
-                maxMessageWidth: 320
-            ) {
-                Button {
-                    draft.resetToDefaults()
-                } label: {
-                    M2SecondaryButtonLabel("Restore Standard Defaults", systemImage: "arrow.counterclockwise", colors: colors)
-                }
-                .buttonStyle(.plain)
-            }
-            .background(colors.listBackground.swiftUIColor)
-        } else {
-            let defaults = draft.defaultPatternSet
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 4) {
-                    ForEach(draft.patterns, id: \.self) { pattern in
-                        ExclusionPatternRow(
-                            pattern: pattern,
-                            isDefault: defaults.contains(pattern),
-                            colors: colors
-                        ) {
-                            draft.removePattern(pattern)
-                        }
-                    }
-                }
-                .padding(12)
-            }
-            .background(colors.listBackground.swiftUIColor)
-        }
-    }
-
-    // MARK: - Footer
-
-    private var footer: some View {
-        let customCount = draft.customPatterns.count
-
-        return HStack(spacing: 10) {
-            Button {
-                draft.resetToDefaults()
-                validationMessage = nil
-            } label: {
-                M2SecondaryButtonLabel("Reset to Defaults", systemImage: "arrow.counterclockwise", colors: colors)
-            }
-            .buttonStyle(.plain)
-            .disabled(draft.matchesDefaults)
-            .opacity(draft.matchesDefaults ? 0.45 : 1.0)
-            .help("Replace all exclusions with Neon Ink's standard defaults")
-            .accessibilityLabel("Reset exclusions to defaults")
-
-            Text(customCount == 0 ? "Standard defaults" : "\(customCount) custom")
-                .font(.system(size: 11))
-                .foregroundStyle(colors.mutedText.swiftUIColor)
-
-            Spacer(minLength: 8)
-
-            Button {
-                onCancel()
-            } label: {
-                M2SecondaryButtonLabel("Cancel", colors: colors)
-            }
-            .buttonStyle(.plain)
-            .keyboardShortcut(.cancelAction)
-
-            Button {
-                onSave(libraryID, draft.patterns)
-            } label: {
-                M2PrimaryButtonLabel("Save Exclusions", systemImage: "checkmark", colors: colors)
-            }
-            .buttonStyle(.plain)
-            .disabled(!hasUnsavedChanges)
-            .opacity(hasUnsavedChanges ? 1.0 : 0.5)
-            .keyboardShortcut(.return, modifiers: .command)
-            .accessibilityLabel("Save Exclusions")
-            .accessibilityHint("Save exclusion changes and rescan \(libraryName)")
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 11)
-        .background(colors.sidebarBackground.swiftUIColor)
-    }
-
-    // MARK: - Actions
-
-    private func submitNewPattern() {
-        let outcome = draft.addPatterns(fromBatchInput: newPatternInput)
-        if let firstError = outcome.errors.first {
-            validationMessage = firstError.errorDescription
-            if !outcome.added.isEmpty {
-                newPatternInput = ""
-            }
-        } else {
-            validationMessage = nil
-            newPatternInput = ""
-        }
+    mutating func apply() {
+        guard case .success(let next) = proposal else { return }
+        draft = next
+        clear()
     }
 }
 
-private struct ExclusionPatternRow: View {
-    let pattern: String
-    let isDefault: Bool
-    let colors: ThemePaletteColors
-    let onRemove: () -> Void
+struct LibraryExclusionsEditorView: View {
+    let store: AppStore
+    let library: LibraryRecord
+    let onCancel: () -> Void
 
-    @State private var isHovered: Bool = false
+    @State private var rules: ExclusionRuleEditor
+    @State private var showDefaults = false
+    @State private var inventory: ExclusionInventory?
+    @State private var result: (Query, ExclusionInventory.Impact)?
+    @State private var failed: Query?
+    @State private var retry = 0
+    @State private var confirmBroaderScope = false
+    @State private var saveError: String?
+    @FocusState private var isInputFocused: Bool
+
+    init(store: AppStore, library: LibraryRecord, onCancel: @escaping () -> Void) {
+        self.store = store
+        self.library = library
+        self.onCancel = onCancel
+        _rules = State(initialValue: ExclusionRuleEditor(draft: LibraryExclusionsDraft(patterns: library.exclusions)))
+    }
+
+    private struct Query: Equatable {
+        let proposed: [String]
+        let retry: Int
+    }
+
+    private var query: Query? {
+        guard case .success(let proposal) = rules.proposal else { return nil }
+        return Query(proposed: proposal.patterns, retry: retry)
+    }
+
+    private var impact: ExclusionInventory.Impact? {
+        guard let result, result.0 == query else { return nil }
+        return result.1
+    }
+
+    private var registrationUnchanged: Bool {
+        guard let current = store.library(for: library.id) else { return false }
+        return LibraryScopeID(current) == LibraryScopeID(library)
+    }
+
+    private var canSave: Bool {
+        guard registrationUnchanged, !rules.isEditing, rules.draft.hasChanges(comparedTo: library.exclusions) else { return false }
+        // A missing drive must not stop someone from adding restrictions.
+        if failed == query { return Set(library.exclusions).isSubset(of: Set(rules.draft.patterns)) }
+        return impact != nil
+    }
 
     var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: isDefault ? "folder.badge.minus" : "slider.horizontal.3")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(isDefault ? colors.mutedText.swiftUIColor : colors.accent.swiftUIColor)
-                .frame(width: 16)
-                .accessibilityHidden(true)
-
-            Text(pattern)
-                .font(.system(size: 12.5, weight: isDefault ? .regular : .medium, design: .monospaced))
-                .foregroundStyle(colors.text.swiftUIColor)
-                .lineLimit(1)
-                .truncationMode(.middle)
-
-            Spacer(minLength: 6)
-
-            Text(isDefault ? "Default" : "Custom")
-                .font(.system(size: 9.5, weight: .semibold))
-                .foregroundStyle(isDefault ? colors.mutedText.swiftUIColor : colors.accent.swiftUIColor)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background(
-                    Capsule()
-                        .fill(
-                            isDefault
-                                ? colors.windowBackground.swiftUIColor
-                                : colors.accent.swiftUIColor.opacity(0.14)
-                        )
-                )
-                .overlay(
-                    Capsule()
-                        .stroke(
-                            isDefault
-                                ? colors.border.swiftUIColor
-                                : colors.accent.swiftUIColor.opacity(0.35),
-                            lineWidth: 1
-                        )
-                )
-
-            Button(action: onRemove) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(colors.mutedText.swiftUIColor)
-                    .frame(width: 22, height: 22)
-                    .background(
-                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .fill(isHovered ? colors.windowBackground.swiftUIColor : Color.clear)
-                    )
-                    .contentShape(Rectangle())
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 5) {
+                Label("Exclusions for \(library.displayName)", systemImage: "folder.badge.minus")
+                    .font(.title3.bold()).lineLimit(2)
+                Text("Paths start at \(library.rootPath)").font(.callout)
+                    .foregroundStyle(.secondary).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }.padding(18)
+            Divider()
+            inputSection.padding(18)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    preview
+                    patternList
+                }
+                .padding(.horizontal, 18).padding(.bottom, 16)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .buttonStyle(.plain)
-            .help("Remove exclusion “\(pattern)”")
-            .accessibilityLabel("Remove exclusion \(pattern)")
+            Divider()
+            footer
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(isHovered ? colors.selection.swiftUIColor.opacity(0.45) : colors.windowBackground.swiftUIColor.opacity(0.75))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .stroke(colors.border.swiftUIColor.opacity(0.75), lineWidth: 1)
-        )
-        .onHover { hovering in
-            isHovered = hovering
+        .frame(minWidth: 584, idealWidth: 640, minHeight: 508, idealHeight: 594)
+        .task(id: query) { await updatePreview(query) }
+        .onAppear { isInputFocused = true }
+        .alert("Allow a wider scope?", isPresented: $confirmBroaderScope) {
+            Button("Save Exclusions") { save() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Removing a rule can make current and future files available to scanning, search, Inbox checks and agents with access to this library. Files on disk stay unchanged.")
         }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(pattern), \(isDefault ? "default exclusion" : "custom exclusion")")
-        .accessibilityAction(named: "Remove") {
-            onRemove()
+        .alert("Couldn’t Save Exclusions", isPresented: Binding(
+            get: { saveError != nil }, set: { if !$0 { saveError = nil } }
+        )) { Button("OK", role: .cancel) {} } message: { Text(saveError ?? "") }
+    }
+
+    private var inputSection: some View {
+        let suggestions = rules.draft.availableSuggestions(from: store.suggestedExclusionFolders(for: library.id))
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("Folder name or pattern").font(.headline)
+            HStack {
+                TextField("Folder name or pattern", text: $rules.input)
+                    .labelsHidden().textFieldStyle(.roundedBorder).focused($isInputFocused)
+                    .accessibilityLabel("Folder name or pattern")
+                    .onSubmit { rules.apply() }
+                if rules.isEditing {
+                    Button(rules.editing != nil ? "Cancel Edit" : "Clear") {
+                        rules.clear()
+                        isInputFocused = true
+                    }.buttonStyle(.link)
+                }
+                Button(rules.editing == nil ? "Add Rule" : "Update Rule") {
+                    rules.apply()
+                    isInputFocused = true
+                }.buttonStyle(.borderedProminent)
+                    .disabled(!rules.hasInput || query == nil)
+            }
+            Text("Try drafts, Iceland/Lagoon.md or *.generated.html. Separate rules with commas.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if case .failure(let error) = rules.proposal {
+                Label(error.localizedDescription, systemImage: "exclamationmark.circle")
+                    .font(.callout).foregroundStyle(.orange)
+            }
+            if !suggestions.isEmpty {
+                ScrollView(.horizontal) {
+                    HStack(spacing: 8) {
+                        ForEach(suggestions, id: \.self) { path in
+                            Button(path, systemImage: "plus") {
+                                _ = rules.draft.addPattern(path)
+                            }.controlSize(.small).accessibilityLabel("Exclude folder \(path)")
+                        }
+                    }.padding(.vertical, 2)
+                }.disabled(rules.isEditing)
+            }
+        }
+    }
+
+    private var preview: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            if !registrationUnchanged {
+                Label("The library changed. Reopen Exclusions to review its current rules.", systemImage: "exclamationmark.triangle")
+            } else if query == nil {
+                Text("Finish the rule to preview its effect.")
+            } else if failed == query {
+                Label("Couldn’t verify this folder. Only new restrictions can be saved.", systemImage: "exclamationmark.triangle")
+                Button("Try Again") { retry += 1 }
+            } else if let impact {
+                Text(rules.hasInput ? "Preview including the rule above" : "Local preview").font(.headline)
+                if impact.newlyExcluded.count == 0 && impact.newlyIncluded.count == 0
+                    && impact.additionalAgentExclusions.count == 0 && impact.additionalAgentInclusions.count == 0 {
+                    Text(query?.proposed == library.exclusions
+                        ? "\(impact.remaining) documents included"
+                        : "No current documents would change.")
+                }
+                if impact.remaining == 0 && impact.newlyExcluded.count > 0 {
+                    Label("Every current document would be excluded.", systemImage: "exclamationmark.triangle")
+                        .fontWeight(.medium)
+                }
+                change("Newly excluded", impact.newlyExcluded)
+                change("Newly included", impact.newlyIncluded)
+                change("Additional files hidden from agents", impact.additionalAgentExclusions)
+                change("Additional files visible to agents", impact.additionalAgentInclusions)
+                if impact.couldBroadenAccess {
+                    Label("Removing a rule can expose current or future files to agents with permission.",
+                          systemImage: "exclamationmark.triangle").fontWeight(.medium)
+                }
+            } else {
+                ProgressView("Checking paths locally…").controlSize(.small)
+            }
+            Text("Exclusions apply to scanning, search, Inbox checks and agent access. Files stay on disk.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(14).frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary.opacity(0.45), in: .rect(cornerRadius: 10))
+        .accessibilityElement(children: .contain)
+    }
+
+    @ViewBuilder
+    private func change(_ summary: String, _ change: ExclusionInventory.Change) -> some View {
+        if change.count > 0 {
+            Text("\(summary) · \(change.count)").fontWeight(.medium)
+            ForEach(change.sample, id: \.self) { path in
+                Text(path).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private var patternList: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Custom rules").font(.headline)
+            if rules.draft.customPatterns.isEmpty {
+                Text("No custom rules").foregroundStyle(.secondary)
+            }
+            rows(rules.draft.customPatterns)
+            Divider()
+            DisclosureGroup("Default rules (\(rules.draft.activeDefaultPatterns.count))", isExpanded: $showDefaults) {
+                rows(rules.draft.activeDefaultPatterns)
+            }
+            if !rules.draft.missingDefaultPatterns.isEmpty {
+                HStack {
+                    Text("\(rules.draft.missingDefaultPatterns.count) defaults removed")
+                    Spacer()
+                    Button("Restore Missing Defaults") { rules.draft.restoreMissingDefaults() }
+                        .disabled(rules.isEditing)
+                }
+            }
+        }
+    }
+
+    private func rows(_ patterns: [String]) -> some View {
+        ForEach(patterns, id: \.self) { pattern in
+            HStack {
+                Text(pattern).font(.system(.body, design: .monospaced))
+                    .lineLimit(2).truncationMode(.middle).help(pattern)
+                Spacer(minLength: 10)
+                Button("Edit", systemImage: "pencil") {
+                    rules.edit(pattern)
+                    isInputFocused = true
+                }.accessibilityLabel("Edit rule \(pattern)")
+                Button("Remove", systemImage: "minus.circle") {
+                    rules.draft.removePattern(pattern)
+                }.accessibilityLabel("Remove rule \(pattern)")
+            }.padding(.vertical, 3).labelStyle(.iconOnly).buttonStyle(.borderless)
+                .disabled(rules.isEditing)
+        }
+    }
+
+    private var footer: some View {
+        HStack(spacing: 12) {
+            Button("Reset to Defaults") { rules.draft.resetToDefaults() }
+                .disabled(rules.isEditing || rules.draft.matchesDefaults)
+            Spacer()
+            Button("Cancel", action: onCancel).keyboardShortcut(.cancelAction)
+            Button("Save Exclusions") {
+                if impact?.couldBroadenAccess == true { confirmBroaderScope = true }
+                else { save() }
+            }.buttonStyle(.borderedProminent).disabled(!canSave)
+                .keyboardShortcut(.return, modifiers: .command)
+        }.padding(16)
+    }
+
+    private func updatePreview(_ key: Query?) async {
+        guard let key else { return }
+        do {
+            if rules.hasInput { try await Task.sleep(for: .milliseconds(160)) }
+            var scan = library
+            scan.exclusions = ExclusionInventory.scanRules(saved: library.exclusions, proposed: key.proposed)
+            let files: ExclusionInventory
+            if let inventory, inventory.scope == LibraryScopeID(scan) {
+                files = inventory
+            } else {
+                files = try await ExclusionInventory.load(scan)
+                guard !Task.isCancelled, query == key else { return }
+                inventory = files
+            }
+            let next = try await files.impact(saved: library.exclusions, proposed: key.proposed)
+            guard !Task.isCancelled, query == key else { return }
+            result = (key, next)
+            failed = nil
+        } catch {
+            guard !Task.isCancelled, query == key else { return }
+            result = nil
+            failed = key
+        }
+    }
+
+    private func save() {
+        guard canSave else { return }
+        if impact?.couldBroadenAccess == true {
+            guard let inventory, let identity = LibraryRootIdentity.capture(at: library.rootURL),
+                  inventory.identity.matches(identity) else {
+                saveError = "The folder changed. Reopen Exclusions and verify it before allowing more access."
+                return
+            }
+        }
+        if store.updateLibraryExclusions(id: library.id, exclusions: rules.draft.patterns) {
+            onCancel()
+        } else {
+            saveError = store.statusBanner?.message ?? "Check the folder and try again."
         }
     }
 }

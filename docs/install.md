@@ -43,7 +43,7 @@ To remove just one library, save any drafts you need, right-click the library in
 
 To uninstall the app, you can leave your libraries connected.
 
-1. Save any drafts you want to keep. In **Settings → Agents**, turn off **Launch at Login** if it’s on.
+1. Save any drafts you want to keep. In **Settings → Agents → Advanced**, turn off **Launch at Login** if it’s on.
 2. If you ever turned on **MCP Server**, choose **Revoke… → Revoke & Turn Off** if available. Turning on the server creates a Keychain token even if no agent connects. Wait for **Copy Token** and **Revoke…** to disappear. If you see a Keychain error, restore Keychain access and retry revocation even if the server says **Off**. Remove the connection and any copied token from your agent’s configuration.
 3. Choose **Neon Ink → Quit Neon Ink**. Closing the reader alone can leave the server running.
 4. Move **Neon Ink.app** from **Applications** to the Trash. Keep your library folders.

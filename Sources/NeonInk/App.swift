@@ -865,51 +865,15 @@ struct MainContentView: View {
             }
         }
         .sheet(item: $store.exclusionsEditorLibrary) { library in
-            LibraryExclusionsEditorView(
-                libraryID: library.id,
-                libraryName: library.displayName,
-                libraryRootPath: library.rootPath,
-                initialExclusions: library.exclusions,
-                suggestedFolderPaths: store.suggestedExclusionFolders(for: library.id),
-                colors: store.activeColors,
-                onSave: { libraryID, updatedExclusions in
-                    store.updateLibraryExclusions(id: libraryID, exclusions: updatedExclusions)
-                },
-                onCancel: {
-                    store.exclusionsEditorLibrary = nil
-                }
-            )
+            LibraryExclusionsEditorView(store: store, library: library) {
+                store.exclusionsEditorLibrary = nil
+            }
             .preferredColorScheme(store.preferredSwiftUIColorScheme)
         }
-        .sheet(
-            item: $store.sharingEditorLibrary,
-            onDismiss: {
-                store.handleSharingEditorDidDismiss()
+        .sheet(item: $store.sharingEditorLibrary) { library in
+            LibrarySharingSettingsView(store: store, library: library) {
+                store.sharingEditorLibrary = nil
             }
-        ) { library in
-            let liveLibrary = store.library(for: library.id) ?? library
-            LibrarySharingSettingsView(
-                library: liveLibrary,
-                grantStatus: store.mcpGrantStatus(for: liveLibrary.id),
-                isOffline: store.offlineLibraryIDs.contains(liveLibrary.id),
-                storeError: store.mcpAccessStoreError,
-                storeErrorMessage: store.mcpAccessStoreErrorMessage,
-                colors: store.activeColors,
-                onSave: { libraryID, level in
-                    if store.setMCPAccessLevel(level, for: libraryID) {
-                        store.sharingEditorLibrary = nil
-                    }
-                },
-                onOpenExclusions: { libraryID in
-                    store.transitionFromSharingToExclusions(for: libraryID)
-                },
-                onResetAllGrants: {
-                    _ = store.resetAllMCPAccessGrants()
-                },
-                onCancel: {
-                    store.sharingEditorLibrary = nil
-                }
-            )
             .preferredColorScheme(store.preferredSwiftUIColorScheme)
         }
         .sheet(isPresented: $store.isDocumentChangesPresented) {

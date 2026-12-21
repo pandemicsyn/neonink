@@ -767,12 +767,21 @@ enum MCPFileAccess {
         exclusions: [String],
         pathPrefix: String? = nil,
         formatFilter: DocumentFormat? = nil,
+        // Only the local grant sheet requests excluded names. Never return them in client results.
+        localPreviewExcluded: ((String) -> Void)? = nil,
         hooks: TestHooks = TestHooks()
     ) throws -> [DiscoveredFile] {
         try verifyPinnedRootUnchanged(pinnedRoot, hooks: hooks)
 
         let normalizedExclusions = LibraryFileSystem.normalizedExclusions(exclusions)
         var discovered: [DiscoveredFile] = []
+
+        // The grant sheet must not describe a partial discovery as the entire scope.
+        func requireCompletePreview() throws {
+            if localPreviewExcluded != nil {
+                throw MCPReadError.libraryUnavailable(libraryID: pinnedRoot.libraryID)
+            }
+        }
 
         func walk(directoryFD: Int32, relativeDir: String) throws {
             guard try verifyDirectoryDescriptorWithinRoot(
@@ -782,19 +791,27 @@ enum MCPFileAccess {
                 normalizedExclusions: normalizedExclusions,
                 hooks: hooks
             ) else {
+                try requireCompletePreview()
                 return
             }
 
             let dupFD = Darwin.fcntl(directoryFD, F_DUPFD_CLOEXEC, 0)
-            guard dupFD >= 0 else { return }
+            guard dupFD >= 0 else { try requireCompletePreview(); return }
 
             guard let dirStream = Darwin.fdopendir(dupFD) else {
                 _ = Darwin.close(dupFD)
+                try requireCompletePreview()
                 return
             }
             defer { _ = Darwin.closedir(dirStream) }
 
-            while let entryPtr = Darwin.readdir(dirStream) {
+            while true {
+                if localPreviewExcluded != nil { try Task.checkCancellation() }
+                errno = 0
+                guard let entryPtr = Darwin.readdir(dirStream) else {
+                    if errno != 0 { try requireCompletePreview() }
+                    break
+                }
                 let name = withUnsafePointer(to: &entryPtr.pointee.d_name) { ptr -> String in
                     let capacity = MemoryLayout.size(ofValue: entryPtr.pointee.d_name)
                     return ptr.withMemoryRebound(to: CChar.self, capacity: capacity) {
@@ -817,6 +834,7 @@ enum MCPFileAccess {
 
                 var st = stat()
                 guard Darwin.fstatat(directoryFD, name, &st, AT_SYMLINK_NOFOLLOW) == 0 else {
+                    if errno != ENOENT { try requireCompletePreview() }
                     continue
                 }
 
@@ -831,9 +849,11 @@ enum MCPFileAccess {
                         normalizedExclusions: normalizedExclusions,
                         isCaseSensitiveVolume: pinnedRoot.isCaseSensitiveVolume,
                         isDirectory: true
-                    ) || isPackageDirectoryName(name) {
+                    ) {
+                        localPreviewExcluded?(relPath + "/")
                         continue
                     }
+                    if isPackageDirectoryName(name) { continue }
 
                     // Prune subtrees that cannot possibly match `pathPrefix`.
                     if let pathPrefix, !pathPrefix.isEmpty {
@@ -849,12 +869,16 @@ enum MCPFileAccess {
                         name,
                         O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
                     )
-                    guard childFD >= 0 else { continue }
+                    guard childFD >= 0 else {
+                        if errno != ENOENT { try requireCompletePreview() }
+                        continue
+                    }
                     defer { _ = Darwin.close(childFD) }
 
                     var childStat = stat()
                     guard Darwin.fstat(childFD, &childStat) == 0,
                           (childStat.st_mode & S_IFMT) == S_IFDIR else {
+                        try requireCompletePreview()
                         continue
                     }
 
@@ -867,6 +891,7 @@ enum MCPFileAccess {
                         normalizedExclusions: normalizedExclusions,
                         hooks: hooks
                     ) else {
+                        try requireCompletePreview()
                         continue
                     }
 
@@ -888,6 +913,9 @@ enum MCPFileAccess {
                     isCaseSensitiveVolume: pinnedRoot.isCaseSensitiveVolume,
                     isDirectory: false
                 ) {
+                    if localPreviewExcluded != nil, DocumentFormat.from(fileExtension: (name as NSString).pathExtension) != nil {
+                        localPreviewExcluded?(relPath)
+                    }
                     continue
                 }
 
@@ -908,6 +936,7 @@ enum MCPFileAccess {
                     normalizedExclusions: normalizedExclusions,
                     hooks: hooks
                 ) else {
+                    try requireCompletePreview()
                     return
                 }
 
