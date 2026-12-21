@@ -34,6 +34,7 @@ public struct DocumentChangesView: View {
     public let onClose: (() -> Void)?
 
     @State private var cursor = ChangeCursor()
+    @State private var showReportSource = false
     public let chooseBaseline: (() -> Void)?
     @State private var displayStyle: DocumentChangesDisplayStyle
     @State private var diffResult: DocumentDiffResult?
@@ -145,7 +146,14 @@ public struct DocumentChangesView: View {
                         .frame(height: 1)
                 }
 
-                contentArea(for: result)
+                if format == .html, !showReportSource, result.summary.hasChanges {
+                    ReportComparisonView(priorText: priorText, currentText: currentText, priorLabel: priorLabel,
+                                         currentLabel: currentLabel, sourceCount: result.summary.totalHunks) {
+                        showReportSource = true
+                    }.id(diffTaskKey)
+                } else {
+                    contentArea(for: result)
+                }
             } else {
                 computingState
             }
@@ -208,8 +216,18 @@ public struct DocumentChangesView: View {
 
         let controls = HStack(spacing: 10) {
             if let result = diffResult, result.summary.hasChanges {
-                summaryBadges(summary: result.summary)
-                if !result.hunks.isEmpty { stylePicker }
+                if format == .html {
+                    Picker("Compare reports", selection: $showReportSource) {
+                        Text("Rendered").tag(false)
+                        Text("Source").tag(true)
+                    }.labelsHidden().pickerStyle(.segmented).fixedSize()
+                    if showReportSource {
+                        Text(ReportComparisonView.sourceLabel(count: result.summary.totalHunks)).font(.callout)
+                    }
+                } else {
+                    summaryBadges(summary: result.summary)
+                }
+                if !result.hunks.isEmpty, format != .html || showReportSource { stylePicker }
             }
         }
         .fixedSize()
@@ -871,7 +889,7 @@ public struct DocumentChangesView: View {
 
 // MARK: - Supporting Internal Types
 
-private struct DiffInputKey: Equatable {
+private struct DiffInputKey: Hashable {
     let priorHash: Int
     let priorLength: Int
     let currentHash: Int
