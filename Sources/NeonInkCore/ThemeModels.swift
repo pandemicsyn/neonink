@@ -126,6 +126,16 @@ public struct HexColor: Codable, Hashable, Equatable, Sendable {
         return 0.2126 * r + 0.7152 * g + 0.0722 * b
     }
 
+    /// Composite in sRGB before measuring translucent row fills and text.
+    fileprivate func rendered(over background: HexColor, opacity: Double = 1) -> HexColor {
+        let coverage = alpha * opacity
+        return HexColor(
+            red: red * coverage + background.red * (1 - coverage),
+            green: green * coverage + background.green * (1 - coverage),
+            blue: blue * coverage + background.blue * (1 - coverage)
+        )
+    }
+
     public func contrastRatio(with other: HexColor) -> Double {
         let l1 = max(relativeLuminance, other.relativeLuminance)
         let l2 = min(relativeLuminance, other.relativeLuminance)
@@ -345,6 +355,9 @@ public struct ThemeContrastReport: Equatable, Sendable {
     public let linkContrast: Double
     public let codeContrast: Double
     public let mutedContrast: Double
+    public let listContrast: Double
+    public let hoverContrast: Double
+    public let selectionContrast: Double
     public let issues: [ContrastIssue]
 
     public var hasWarnings: Bool { !issues.isEmpty }
@@ -354,12 +367,18 @@ public struct ThemeContrastReport: Equatable, Sendable {
         linkContrast: Double,
         codeContrast: Double,
         mutedContrast: Double,
+        listContrast: Double,
+        hoverContrast: Double,
+        selectionContrast: Double,
         issues: [ContrastIssue]
     ) {
         self.textContrast = textContrast
         self.linkContrast = linkContrast
         self.codeContrast = codeContrast
         self.mutedContrast = mutedContrast
+        self.listContrast = listContrast
+        self.hoverContrast = hoverContrast
+        self.selectionContrast = selectionContrast
         self.issues = issues
     }
 }
@@ -541,11 +560,30 @@ public struct ThemePaletteColors: Codable, Equatable, Hashable, Sendable {
         return copy
     }
 
+    private static let rowHoverOpacity = 0.25
+
+    public func rowBackground(selected: Bool, hovered: Bool) -> Color {
+        selection.swiftUIColor.opacity(selected ? 1 : (hovered ? Self.rowHoverOpacity : 0))
+    }
+
     public func contrastReport() -> ThemeContrastReport {
         let textContrast = text.contrastRatio(with: readerBackground)
         let linkContrast = link.contrastRatio(with: readerBackground)
         let codeContrast = codeText.contrastRatio(with: codeBackground)
         let mutedContrast = mutedText.contrastRatio(with: readerBackground)
+
+        // Quick Open uses the window surface. The document list, Inbox and
+        // search use the list surface. Selected details use primary text.
+        let list = listBackground.rendered(over: windowBackground)
+        func rowContrast(on surface: HexColor, selected: Bool = false) -> Double {
+            let primary = text.rendered(over: surface).contrastRatio(with: surface)
+            guard !selected else { return primary }
+            return min(primary, mutedText.rendered(over: surface).contrastRatio(with: surface))
+        }
+        let listContrast = min(rowContrast(on: list), rowContrast(on: windowBackground))
+        let hoverContrast = rowContrast(on: selection.rendered(over: list, opacity: Self.rowHoverOpacity))
+        let selectionContrast = min(rowContrast(on: selection.rendered(over: list), selected: true),
+                                    rowContrast(on: selection.rendered(over: windowBackground), selected: true))
 
         var issues: [ContrastIssue] = []
 
@@ -590,11 +628,22 @@ public struct ThemePaletteColors: Codable, Equatable, Hashable, Sendable {
             )
         }
 
+        for (id, label, ratio) in [
+            ("list", "List text", listContrast),
+            ("hover", "Hovered row", hoverContrast),
+            ("selection", "Selected row", selectionContrast)
+        ] where ratio < 4.5 {
+            issues.append(ContrastIssue(id: id, label: label, ratio: ratio, minimumRecommended: 4.5))
+        }
+
         return ThemeContrastReport(
             textContrast: textContrast,
             linkContrast: linkContrast,
             codeContrast: codeContrast,
             mutedContrast: mutedContrast,
+            listContrast: listContrast,
+            hoverContrast: hoverContrast,
+            selectionContrast: selectionContrast,
             issues: issues
         )
     }
@@ -684,30 +733,56 @@ public enum ReadingTypeface: String, Codable, CaseIterable, Identifiable, Sendab
     }
 }
 
+public enum ReadingMeasure: String, Codable, Equatable, Hashable, Sendable {
+    case comfortable
+    case custom
+}
+
 public struct ReadingTypographySettings: Codable, Equatable, Hashable, Sendable {
     public var typeface: ReadingTypeface
     public var fontSize: Double
     public var lineSpacingMultiple: Double
+    /// Remember the point setting even while Comfortable is selected.
     public var columnWidth: Double
+    public var measure: ReadingMeasure
 
     public init(
         typeface: ReadingTypeface = .systemSans,
         fontSize: Double = 16,
         lineSpacingMultiple: Double = 1.5,
-        columnWidth: Double = 720
+        columnWidth: Double? = nil,
+        measure: ReadingMeasure? = nil
     ) {
         self.typeface = typeface
         self.fontSize = fontSize
         self.lineSpacingMultiple = lineSpacingMultiple
-        self.columnWidth = columnWidth
+        self.columnWidth = columnWidth ?? 720
+        self.measure = measure ?? (columnWidth == nil ? .comfortable : .custom)
     }
 
-    public static let `default` = ReadingTypographySettings(
-        typeface: .systemSans,
-        fontSize: 16,
-        lineSpacingMultiple: 1.5,
-        columnWidth: 720
-    )
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        typeface = try container.decode(ReadingTypeface.self, forKey: .typeface)
+        fontSize = try container.decode(Double.self, forKey: .fontSize)
+        lineSpacingMultiple = try container.decode(Double.self, forKey: .lineSpacingMultiple)
+        columnWidth = try container.decode(Double.self, forKey: .columnWidth)
+        // Older installations only stored a point width. Leave their exact measure intact.
+        measure = try container.decodeIfPresent(ReadingMeasure.self, forKey: .measure) ?? .custom
+    }
+
+    public var proseWidth: CGFloat {
+        guard measure == .comfortable else { return CGFloat(columnWidth) }
+        // Measure running text with the actual font, rather than assuming one em per character.
+        let sample = "The last light left the valley as we packed the camera and walked home."
+        let font = typeface.nsFont(size: CGFloat(fontSize))
+        return ceil((sample as NSString).size(withAttributes: [.font: font]).width * 70 / CGFloat(sample.count))
+    }
+
+    public var layoutWidth: CGFloat {
+        measure == .custom ? CGFloat(columnWidth) : ceil(proseWidth * 1.16)
+    }
+
+    public static let `default` = ReadingTypographySettings()
 }
 
 // MARK: - AppearancePreferences & ResolvedThemeSnapshot

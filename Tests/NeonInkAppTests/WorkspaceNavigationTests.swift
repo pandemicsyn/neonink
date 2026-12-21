@@ -1,0 +1,214 @@
+import Foundation
+@testable import NeonInk
+import NeonInkCore
+import XCTest
+
+@MainActor
+final class WorkspaceNavigationTests: XCTestCase {
+    private let field = LibraryRecord(displayName: "Field Notes", rootPath: "/Field")
+    private let studio = LibraryRecord(displayName: "Studio", rootPath: "/Studio")
+
+    private func file(_ path: String, in library: LibraryRecord? = nil) -> DocumentItem {
+        let id = DocumentID(libraryID: (library ?? field).id, relativePath: path)
+        return DocumentItem(id: id, title: "A repeated heading", fileName: id.fileName, relativePath: path,
+                            directoryPath: id.directoryPath, format: id.format, fileSize: 0, modifiedAt: nil)
+    }
+
+    private func makeStore() throws -> AppStore {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        return AppStore(persistence: PersistenceStore(fileURL: folder.appendingPathComponent("state.json")), autoLaunchRestore: false)
+    }
+
+    func testIdentityKeepsDistinctAncestorWithRepeatedTailsAndSameStem() throws {
+        let trips = ["Northern Iceland", "Southern Iceland", "East Greenland", "West Greenland"]
+        let files = trips.map { file("Expeditions/2027/\($0)/Internal/Field team/Photography/Equipment.md") }
+        let store = try makeStore()
+        store.libraries = [field]
+        store.documentsByLibrary[field.id] = Array(files.prefix(3))
+        store.documentsByLibrary[field.id]?.append(files[3])
+        for (trip, item) in zip(trips, files) {
+            XCTAssertEqual(store.documentLocations.location(item.id), trip)
+            XCTAssertEqual(store.displayLocation(item.id), "\(trip) · Field Notes")
+        }
+        store.listFilterQuery = "Northern"
+        XCTAssertEqual(store.visibleDocuments.map(\.id), [files[0].id])
+        XCTAssertTrue(store.displayLocation(files[0].id).contains("Northern Iceland"))
+
+        let html = file("Exposure.html")
+        let markdown = file("Exposure.md")
+        store.documentsByLibrary[field.id] = [html, markdown]
+        XCTAssertNotEqual(store.documentLocations.title(html.id), store.documentLocations.title(markdown.id))
+        XCTAssertTrue(store.documentLocations.subtitle(html.id).contains("HTML report"))
+        store.documentsByLibrary[field.id] = [html]
+        XCTAssertEqual(store.documentLocations.subtitle(html.id), "HTML report")
+        XCTAssertEqual(store.documentLocations.title(html.id), "Exposure")
+        XCTAssertEqual(store.documentLocations.subtitle(file("Iceland/Aurora.md").id), "Iceland")
+    }
+
+    func testQuickOpenOnlyCrossesImplicitScope() {
+        let other = file("Prints.md", in: studio)
+        func results(_ scope: QuickOpenScope) -> QuickOpenMatches {
+            QuickOpenMatches(query: "Prints", scope: scope, library: field.id, libraries: [field, studio],
+                             catalog: [field.id: [file("Aurora.md")], studio.id: [other]])
+        }
+        XCTAssertTrue(results(.automatic).isElsewhere)
+        XCTAssertEqual(results(.automatic).sharedLibraryID, studio.id)
+        XCTAssertNil(results(.local).sharedLibraryID)
+        let mixed = QuickOpenMatches(query: "Prints", scope: .all, library: field.id, libraries: [field, studio],
+                                     catalog: [field.id: [file("Prints.md")], studio.id: [other]])
+        XCTAssertNil(mixed.sharedLibraryID)
+        XCTAssertEqual(results(.automatic).rows.map(\.id), [other.id])
+        XCTAssertTrue(results(.local).rows.isEmpty)
+        XCTAssertTrue(results(.local).canExpand)
+        XCTAssertEqual(results(.all).rows.map(\.id), [other.id])
+        XCTAssertFalse(results(.all).isElsewhere)
+    }
+
+    func testQuickOpenReturnOnlyOpensTheVisibleTargetWithoutExpandingScope() {
+        let first = file("Prints.md")
+        let second = file("Studio/Prints.md")
+        let elsewhere = file("Prints.html", in: studio)
+        func local(_ items: [DocumentItem]) -> QuickOpenMatches {
+            QuickOpenMatches(query: "Prints", scope: .local, library: field.id, libraries: [field, studio],
+                             catalog: [field.id: items, studio.id: [elsewhere]])
+        }
+        let original = local([first, second])
+        let displayed = original.selectedRow(preferred: second.id)?.id
+        XCTAssertEqual(original.activationTarget(displayed: displayed), second.id)
+
+        let refreshed = local([first])
+        XCTAssertNil(refreshed.activationTarget(displayed: displayed))
+        let replacement = refreshed.selectedRow(preferred: second.id)?.id
+        XCTAssertEqual(refreshed.activationTarget(displayed: replacement), first.id)
+
+        let empty = local([])
+        XCTAssertTrue(empty.canExpand)
+        XCTAssertNil(empty.selectedRow(preferred: nil))
+        XCTAssertNil(empty.activationTarget(displayed: nil))
+        XCTAssertNil(empty.activationTarget(displayed: elsewhere.id))
+    }
+
+    func testFilterMovesIntoTextSearchAndEscapesBackWithoutOpeningFiles() throws {
+        let store = try makeStore()
+        store.libraries = [field]
+        store.selectedSidebar = .folder(libraryID: field.id, relativePath: "Iceland")
+        store.listFilterQuery = "green light"
+        store.searchFilteredText()
+        XCTAssertEqual(store.searchQuery, "green light")
+        XCTAssertEqual(store.searchScope, .library(field.id))
+        store.dismissSearch()
+        XCTAssertEqual(store.middlePane, .search)
+        XCTAssertEqual(store.searchQuery, "")
+        store.dismissSearch()
+        XCTAssertEqual(store.middlePane, .documents)
+        XCTAssertEqual(store.listFilterQuery, "green light")
+        for pane in [WorkspaceMiddlePane.reviewInbox, .recentlyChanged] {
+            store.middlePane = pane
+            store.selectSearch()
+            store.selectSearch()
+            store.dismissSearch()
+            XCTAssertEqual(store.middlePane, pane)
+        }
+        XCTAssertNil(store.currentDocumentID)
+    }
+
+    func testPassageUsesSectionAndUnicodeSafeSnippetInsteadOfFirstOccurrence() {
+        let text = "A green light.\n\n🌌 Another green light over the ridge." as NSString
+        let snippet = "…Another green light over the ridge."
+        let highlight = (snippet as NSString).range(of: "green light")
+        let result = SearchResultRowItem(documentID: file("Aurora.md").id, title: "Aurora", libraryName: "Field Notes",
+                                         snippet: snippet, highlights: [.init(location: highlight.location, length: highlight.length)])
+        XCTAssertEqual(SearchPassage.match(result, in: text, from: 15), text.range(of: "green light", options: .backwards))
+        XCTAssertNil(SearchPassage.match(result, in: "different", from: 100))
+    }
+
+    func testFocusRestoresParagraphAndPinnedInspectorSurvivesLaunch() throws {
+        let store = try makeStore()
+        XCTAssertFalse(store.showOutline)
+        store.currentDocumentID = file("Aurora.md").id
+        store.currentLiveAnchor = ReadingAnchor(characterOffset: 305, scrollFraction: 0.42)
+        store.selectInspector(.backlinks, pin: true)
+        store.backlinkNavigation.filter = "Exposure"
+        store.backlinkNavigation.selectedID = "reference-two"
+        store.expandedLibraryIDs = [field.id]
+        store.expandedFolderIDs = ["Iceland"]
+        store.isDistractionFree = true
+        store.currentLiveAnchor = ReadingAnchor(characterOffset: 72, scrollFraction: 0.1)
+        store.isDistractionFree = false
+        XCTAssertEqual(store.currentLiveAnchor.characterOffset, 305)
+        XCTAssertEqual(store.selectedInspectorTab, .backlinks)
+        XCTAssertEqual(store.backlinkNavigation.filter, "Exposure")
+        XCTAssertEqual(store.backlinkNavigation.selectedID, "reference-two")
+        XCTAssertEqual(store.expandedLibraryIDs, [field.id])
+        XCTAssertEqual(store.expandedFolderIDs, ["Iceland"])
+        store.currentDocumentID = file("Lagoon.md").id
+        XCTAssertTrue(store.backlinkNavigation.filter.isEmpty)
+        XCTAssertNil(store.backlinkNavigation.selectedID)
+        store.saveImmediately()
+        let resumed = AppStore(persistence: store.persistence, autoLaunchRestore: false)
+        XCTAssertTrue(resumed.showOutline)
+        XCTAssertEqual(resumed.selectedInspectorTab, .backlinks)
+        resumed.hideInspector()
+        resumed.saveImmediately()
+        XCTAssertNil(resumed.persistence.load().pinnedInspector)
+    }
+
+    func testInboxAnnouncementUsesTheCurrentReturnTargetAfterFocusMoves() throws {
+        let store = try makeStore()
+        let reviewed = ReviewInboxRowItem(
+            documentID: file("Prints.md").id, title: "Print selection", libraryName: field.displayName,
+            readState: .unread, reviewState: .reviewed, isReviewRequested: true
+        )
+        let pending = ["Exposure.html", "Aurora.md"].map { name in
+            ReviewInboxRowItem(documentID: file(name).id, title: name, libraryName: field.displayName,
+                               readState: .unread, reviewState: .needsReview, isReviewRequested: true)
+        }
+        store.reviewInboxEntries = [reviewed] + pending
+        store.middlePane = .reviewInbox
+        let visible = store.visibleInbox
+        XCTAssertEqual(visible.count, 2)
+        for (index, target) in visible.enumerated() {
+            store.inboxCursor.index = index
+            XCTAssertEqual(store.inboxDecisionAnnouncement(for: reviewed),
+                           "Prints.md reviewed in Inbox. Return opens \(target.title).")
+            store.currentDocumentID = target.documentID
+            XCTAssertNil(store.nextInboxTarget)
+            XCTAssertEqual(store.inboxDecisionAnnouncement(for: reviewed), "Prints.md reviewed in Inbox.")
+            store.currentDocumentID = nil
+        }
+        store.isDistractionFree = true
+        XCTAssertEqual(store.inboxDecisionAnnouncement(for: reviewed), "Prints.md reviewed in Inbox.")
+        store.isDistractionFree = false
+        store.middlePane = .documents
+        XCTAssertEqual(store.inboxDecisionAnnouncement(for: reviewed), "Prints.md reviewed in Inbox.")
+        store.reviewInboxEntries = pending
+        XCTAssertNil(store.inboxDecisionAnnouncement(for: reviewed))
+    }
+
+    func testQueueMovingFocusRetainsTheOpenFileAndOnlyNamesARealNextItem() throws {
+        let store = try makeStore()
+        let rows = ["Prints.md", "Exposure.html", "Aurora.md"].map { path in
+            ReviewInboxRowItem(documentID: file(path).id, title: path, libraryName: field.displayName,
+                               readState: .read, reviewState: .needsReview, isReviewRequested: true)
+        }
+        store.currentDocumentID = rows[0].documentID
+        store.reviewInboxEntries = rows
+        store.inboxCursor.update(rows)
+        store.inboxCursor.index = 1
+        store.inboxCursor.update([rows[2], rows[0], rows[1]])
+        XCTAssertEqual(store.inboxCursor.index, 2)
+        store.inboxCursor.update(Array(rows.dropFirst()))
+        store.reviewInboxEntries = Array(rows.dropFirst())
+        XCTAssertEqual(store.inboxCursor.index, 0)
+        XCTAssertEqual(store.inboxCursor.rows[0].documentID, rows[1].documentID)
+        XCTAssertEqual(store.currentDocumentID, rows[0].documentID)
+        XCTAssertEqual(store.nextInboxTarget?.documentID, store.visibleInbox[0].documentID)
+        store.inboxCursor.update([rows[2]])
+        XCTAssertEqual(store.inboxCursor.index, 0)
+        XCTAssertEqual(store.inboxCursor.rows[0].documentID, rows[2].documentID)
+        store.reviewInboxEntries = []
+        XCTAssertNil(store.nextInboxTarget)
+    }
+}

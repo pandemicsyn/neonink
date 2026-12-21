@@ -33,6 +33,10 @@ public struct DocumentChangesView: View {
     public let onJumpToCurrentLine: ((Int, Int?) -> Void)?
     public let onClose: (() -> Void)?
 
+    @State private var cursor = ChangeCursor()
+    @State private var showReportSource = false
+    public let pair: DocumentComparisonPair
+    public let alternateComparison: (title: String, open: () -> Void)?
     @State private var displayStyle: DocumentChangesDisplayStyle
     @State private var diffResult: DocumentDiffResult?
     @State private var computedInputKey: DiffInputKey?
@@ -53,6 +57,8 @@ public struct DocumentChangesView: View {
         initialStyle: DocumentChangesDisplayStyle = .unified,
         precomputedDiff: DocumentDiffResult? = nil,
         onJumpToCurrentLine: ((Int, Int?) -> Void)? = nil,
+        pair: DocumentComparisonPair = .lastRead,
+        alternateComparison: (title: String, open: () -> Void)? = nil,
         onClose: (() -> Void)? = nil
     ) {
         self.title = title
@@ -66,6 +72,8 @@ public struct DocumentChangesView: View {
         self.limits = limits
         self.onJumpToCurrentLine = onJumpToCurrentLine
         self.onClose = onClose
+        self.pair = pair
+        self.alternateComparison = alternateComparison
         self._displayStyle = State(initialValue: initialStyle)
 
         let initialKey = DiffInputKey(
@@ -141,7 +149,14 @@ public struct DocumentChangesView: View {
                         .frame(height: 1)
                 }
 
-                contentArea(for: result)
+                if format == .html, !showReportSource, result.summary.hasChanges {
+                    ReportComparisonView(priorText: priorText, currentText: currentText, priorLabel: priorLabel,
+                                         currentLabel: currentLabel, sourceCount: result.summary.totalHunks) {
+                        showReportSource = true
+                    }.id(diffTaskKey)
+                } else {
+                    contentArea(for: result)
+                }
             } else {
                 computingState
             }
@@ -203,10 +218,20 @@ public struct DocumentChangesView: View {
         }
 
         let controls = HStack(spacing: 10) {
-            if let result = diffResult {
-                summaryBadges(summary: result.summary)
+            if let result = diffResult, result.summary.hasChanges {
+                if format == .html {
+                    Picker("Compare reports", selection: $showReportSource) {
+                        Text("Rendered").tag(false)
+                        Text("Source").tag(true)
+                    }.labelsHidden().pickerStyle(.segmented).fixedSize()
+                    if showReportSource {
+                        Text(ReportComparisonView.sourceLabel(count: result.summary.totalHunks)).font(.callout)
+                    }
+                } else {
+                    summaryBadges(summary: result.summary)
+                }
+                if !result.hunks.isEmpty, format != .html || showReportSource { stylePicker }
             }
-            stylePicker
         }
         .fixedSize()
 
@@ -359,17 +384,34 @@ public struct DocumentChangesView: View {
         } else {
             ScrollViewReader { proxy in
                 VStack(spacing: 0) {
-                    if !result.summary.changedSections.isEmpty {
-                        changedSectionsStrip(result: result, proxy: proxy)
-                        Rectangle()
-                            .fill(colors.border.swiftUIColor)
-                            .frame(height: 1)
+                    HStack {
+                        ChangeNavigator(hunks: result.hunks, cursor: $cursor) { id in
+                            proxy.scrollTo(id, anchor: .center)
+                        }
+                        Spacer()
+                        if let onJumpToCurrentLine {
+                            Button(format == .html ? "Show in Source" : "Show in Reader", systemImage: "arrow.up.right.square") {
+                                let hunk = result.hunks[cursor.clamped(to: result.hunks.count)]
+                                onJumpToCurrentLine(hunk.jumpTargetCurrentLineNumber, hunk.jumpTargetCurrentUTF16Offset)
+                            }.controlSize(.small)
+                        }
+                    }.padding(.horizontal, 16).padding(.vertical, 8)
+                    if displayStyle == .split {
+                        HStack(spacing: 0) {
+                            Text(priorLabel).frame(maxWidth: .infinity, alignment: .leading)
+                            Text(currentLabel).frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .font(.callout.weight(.medium)).padding(.horizontal, 26).padding(.bottom, 7)
                     }
-
+                    Divider()
                     ScrollView([.vertical]) {
                         LazyVStack(alignment: .leading, spacing: 14) {
                             ForEach(result.hunks) { hunk in
                                 hunkCard(hunk: hunk)
+                                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(
+                                        hunk.id == result.hunks[cursor.clamped(to: result.hunks.count)].id
+                                            ? colors.accent.swiftUIColor.opacity(0.65) : Color.clear
+                                    ))
                                     .id(hunk.id)
                             }
 
@@ -379,80 +421,20 @@ public struct DocumentChangesView: View {
                         }
                         .padding(16)
                     }
-                }
-            }
-        }
-    }
-
-    private func changedSectionsStrip(
-        result: DocumentDiffResult,
-        proxy: ScrollViewProxy
-    ) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                Text("Changed sections:")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(colors.mutedText.swiftUIColor)
-
-                ForEach(result.summary.changedSections, id: \.self) { section in
-                    let targetHunk = result.hunks.first(where: { $0.sectionHeading == section })
-                    Button {
-                        if let targetHunk {
-                            withAnimation(.easeInOut(duration: 0.18)) {
-                                proxy.scrollTo(targetHunk.id, anchor: .top)
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "number")
-                                .font(.system(size: 9, weight: .semibold))
-                                .foregroundStyle(colors.accent.swiftUIColor)
-                                .accessibilityHidden(true)
-                            Text(section)
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(colors.text.swiftUIColor)
-                                .lineLimit(1)
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3.5)
-                        .background(
-                            Capsule(style: .continuous)
-                                .fill(colors.windowBackground.swiftUIColor)
-                        )
-                        .overlay(
-                            Capsule(style: .continuous)
-                                .stroke(colors.border.swiftUIColor, lineWidth: 1)
-                        )
+                    .onChange(of: displayStyle) {
+                        proxy.scrollTo(result.hunks[cursor.clamped(to: result.hunks.count)].id, anchor: .center)
                     }
-                    .buttonStyle(.plain)
-                    .disabled(targetHunk == nil)
-                    .accessibilityLabel("Jump to changed section \(section)")
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 7)
         }
-        .background(colors.windowBackground.swiftUIColor.opacity(0.6))
     }
-
-    // MARK: - Hunk Card
 
     private func hunkCard(hunk: DiffHunk) -> some View {
         VStack(spacing: 0) {
             // Hunk header
             HStack(spacing: 8) {
-                Text(hunk.headerRangeLabel)
-                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(colors.mutedText.swiftUIColor)
-
-                if let heading = hunk.sectionHeading, !heading.isEmpty {
-                    Text(heading)
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(colors.text.swiftUIColor)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-
+                Text(hunk.changeTitle).font(.callout.weight(.semibold)).lineLimit(1)
+                ChangeRangeDetails(hunk: hunk)
                 Spacer(minLength: 8)
 
                 HStack(spacing: 5) {
@@ -469,29 +451,11 @@ public struct DocumentChangesView: View {
                 }
 
                 if let onJumpToCurrentLine {
-                    Button {
-                        onJumpToCurrentLine(
-                            hunk.jumpTargetCurrentLineNumber,
-                            hunk.jumpTargetCurrentUTF16Offset
-                        )
-                    } label: {
-                        HStack(spacing: 3) {
-                            Image(systemName: "arrow.up.right.square")
-                                .font(.system(size: 10.5, weight: .medium))
-                            Text("Jump")
-                                .font(.system(size: 10.5, weight: .semibold))
-                        }
-                        .foregroundStyle(colors.accent.swiftUIColor)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .fill(colors.accent.swiftUIColor.opacity(0.12))
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .help("Jump to line \(hunk.jumpTargetCurrentLineNumber) in reader")
-                    .accessibilityLabel("Jump to line \(hunk.jumpTargetCurrentLineNumber)")
+                    Button(format == .html ? "Show in Source" : "Show in Reader", systemImage: "arrow.up.right.square") {
+                        onJumpToCurrentLine(hunk.jumpTargetCurrentLineNumber, hunk.jumpTargetCurrentUTF16Offset)
+                    }.labelStyle(.iconOnly).buttonStyle(.plain)
+                        .help("Show in Reader · line \(hunk.jumpTargetCurrentLineNumber)")
+                        .accessibilityLabel("Show line \(hunk.jumpTargetCurrentLineNumber) in Reader")
                 }
             }
             .padding(.horizontal, 12)
@@ -594,32 +558,6 @@ public struct DocumentChangesView: View {
     private func splitHunkBody(hunk: DiffHunk) -> some View {
         let rows = buildSplitRows(from: hunk.lines)
         return VStack(spacing: 0) {
-            // Column sub-headers
-            HStack(spacing: 0) {
-                Text(priorLabel)
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(colors.mutedText.swiftUIColor)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-
-                Rectangle()
-                    .fill(colors.border.swiftUIColor)
-                    .frame(width: 1)
-
-                Text(currentLabel)
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(colors.mutedText.swiftUIColor)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-            }
-            .background(colors.windowBackground.swiftUIColor.opacity(0.55))
-
-            Rectangle()
-                .fill(colors.border.swiftUIColor)
-                .frame(height: 1)
-
             ForEach(rows) { row in
                 HStack(alignment: .top, spacing: 0) {
                     splitCell(line: row.left, isLeft: true)
@@ -728,19 +666,17 @@ public struct DocumentChangesView: View {
     private var emptyUnchangedState: some View {
         VStack(spacing: 10) {
             Spacer()
-            Image(systemName: "checkmark.circle")
-                .font(.system(size: 32, weight: .light))
-                .foregroundStyle(colors.accent.swiftUIColor)
-                .accessibilityHidden(true)
-
-            Text("These versions have the same text")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(colors.text.swiftUIColor)
-                .multilineTextAlignment(.center)
+            Image(systemName: "equal.circle").font(.largeTitle).foregroundStyle(.secondary)
+            Text(pair == .reviewBaseline ? "Matches review baseline" : "These versions have the same text")
+                .font(.headline)
+            Text(pair == .draft ? "Your draft matches the file on disk. Approval is unchanged." :
+                "The revision identifiers differ, but the text matches. Approval is unchanged.")
+                .foregroundStyle(.secondary)
+            if let alternateComparison {
+                Button(alternateComparison.title, action: alternateComparison.open)
+            }
             Spacer()
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(24)
+        }.frame(maxWidth: .infinity)
     }
 
     private func lineEndingOnlyState(summary: DocumentChangeSummary) -> some View {
@@ -933,6 +869,7 @@ public struct DocumentChangesView: View {
         }
 
         isComputing = true
+        cursor = ChangeCursor()
         let prior = priorText
         let current = currentText
         let fmt = format
@@ -956,7 +893,7 @@ public struct DocumentChangesView: View {
 
 // MARK: - Supporting Internal Types
 
-private struct DiffInputKey: Equatable {
+private struct DiffInputKey: Hashable {
     let priorHash: Int
     let priorLength: Int
     let currentHash: Int

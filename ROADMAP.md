@@ -2,7 +2,7 @@
 
 Read the [product vision](PRODUCT.md) for the review workflow and the [feature catalog](docs/features.md) for the broader backlog and ideas still awaiting a milestone.
 
-**Six milestones for the 1.0 beta.** The first delivers a standalone reader. The next three cover finding changes, sharing feedback with an agent and approving a revised document. The final two add rich formats and prepare the app for release.
+**The first six milestones shipped in 1.0 beta 1.** They cover reading, finding changes, sharing feedback, approving revisions, rich formats and release preparation. Milestone 7 brings everyday navigation and library organization together in one workspace.
 
 ## 1. Read across existing libraries
 
@@ -78,6 +78,21 @@ An agent edit during an unsaved human edit leaves both versions recoverable. Ope
 
 **Release checks** used a fresh app profile on the same Mac mini. Gatekeeper accepted the downloaded app and disk image. We shared a comment, kept a note private, compared the agent’s revision and verified that a later edit cleared approval. Agent access stayed off after revocation and relaunch. All 14 sample files kept their names and contents through uninstall. A second Mac was unavailable for an independent install.
 
+## 7. Navigate and organize your workspace
+
+Open a document wherever you found it, keep related work together and pick up where you left off. This milestone is in progress. The [interface and workflow findings](https://neonink.app/audit/) guide the changes to the existing reader. Checked items below are in the source build. See the [release notes](docs/releases.md) for the downloadable beta.
+
+- [ ] Open individual Markdown files from Finder without adding their parent folders as libraries.
+- [ ] Add native Mac tabs. Restore the open documents, active tab and reading positions on relaunch.
+- [ ] Open a document at a specific heading from the command line or a deep link. Handle ambiguous or unavailable targets without silently opening the wrong file.
+- [x] Compare two rendered versions of an HTML report side by side. Keep the source diff available and [isolate both previews](Tests/NeonInkAppTests/ReportComparisonTests.swift).
+- [ ] Make frequently used documents easy to reach with favorites and pins.
+- [ ] Organize documents with tags and saved smart collections across libraries. Keep app metadata outside the source folders.
+- [ ] Resolve wiki links within a library and let the reader choose between ambiguous matches.
+- [ ] Preview affected links before renaming a file. Update confirmed references safely and preserve a recovery path if a file changes during the rename.
+
+**Ready when** someone can open a loose Markdown file from Finder, follow a deep link to a heading in a second tab, relaunch and resume both documents. They can find a pinned note through a tag collection, rename it with a preview and follow its updated links. They can compare two rendered reports and check their source without changing approval. Opening a file or following a link never expands agent access.
+
 ## Decisions to revisit
 
-Keep one reader until [measurements](docs/research.md) justify another. Prototype progressive layout if opening large documents interrupts reading. Consider link-aware moves after single-file edits are dependable. Hosted sync, collaborative editing and mobile clients are outside the proposed first release.
+Keep one reader until [measurements](docs/research.md) justify another. Prototype progressive layout if opening large documents interrupts reading. Consider moving documents between folders once link-aware renames are dependable. Hosted sync, collaborative editing and mobile clients remain separate proposals.

@@ -56,480 +56,248 @@ public enum LibrarySharingViewLogic {
     }
 }
 
-/// Themed per-library MCP agent sharing settings sheet.
-///
-/// Allows explicit selection of Off, Read Only, or Read & Write access for a single registered
-/// library while clearly showing exclusions, safeguards, and fail-closed diagnostics.
-public struct LibrarySharingSettingsView: View {
-    private let library: LibraryRecord
-    private let grantStatus: MCPGrantStatus
-    private let isOffline: Bool
-    private let storeError: MCPAccessError?
-    private let storeErrorMessage: String?
-    private let colors: ThemePaletteColors
-    private let onSave: (UUID, MCPAccessLevel) -> Void
-    private let onOpenExclusions: (UUID) -> Void
-    private let onResetAllGrants: () -> Void
-    private let onCancel: () -> Void
+struct LibrarySharingSettingsView: View {
+    let store: AppStore
+    let initialLibrary: LibraryRecord
+    let onCancel: () -> Void
 
     @State private var selectedLevel: MCPAccessLevel
+    @State private var preview: LibraryAccessPreview?
+    @State private var verificationFailed = false
+    @State private var retry = 0
+    @State private var showsPreview = false
+    @State private var editingExclusions: LibraryRecord?
+    @State private var confirmsReset = false
+    @State private var saveError: String?
 
-    public init(
-        library: LibraryRecord,
-        grantStatus: MCPGrantStatus,
-        isOffline: Bool,
-        storeError: MCPAccessError? = nil,
-        storeErrorMessage: String?,
-        colors: ThemePaletteColors,
-        onSave: @escaping (UUID, MCPAccessLevel) -> Void,
-        onOpenExclusions: @escaping (UUID) -> Void,
-        onResetAllGrants: @escaping () -> Void,
-        onCancel: @escaping () -> Void
-    ) {
-        self.library = library
-        self.grantStatus = grantStatus
-        self.isOffline = isOffline
-        self.storeError = storeError
-        self.storeErrorMessage = storeErrorMessage
-        self.colors = colors
-        self.onSave = onSave
-        self.onOpenExclusions = onOpenExclusions
-        self.onResetAllGrants = onResetAllGrants
+    init(store: AppStore, library: LibraryRecord, onCancel: @escaping () -> Void) {
+        self.store = store
+        initialLibrary = library
         self.onCancel = onCancel
-        _selectedLevel = State(
-            initialValue: LibrarySharingViewLogic.syncedSelectedLevel(
-                grantStatus: grantStatus,
-                isOffline: isOffline,
-                storeErrorMessage: storeErrorMessage
-            )
+        _selectedLevel = State(initialValue: LibrarySharingViewLogic.syncedSelectedLevel(
+            grantStatus: store.mcpGrantStatus(for: library.id),
+            isOffline: store.offlineLibraryIDs.contains(library.id),
+            storeErrorMessage: store.mcpAccessStoreErrorMessage
+        ))
+    }
+
+    private var library: LibraryRecord { store.library(for: initialLibrary.id) ?? initialLibrary }
+    private var status: MCPGrantStatus { store.mcpGrantStatus(for: library.id) }
+    private var isOffline: Bool { store.offlineLibraryIDs.contains(library.id) }
+    private var serving: Bool { store.agentServer.isRunning && !store.agentServer.isPaused && store.agentServer.enabled }
+    private var current: MCPAccessLevel {
+        LibrarySharingViewLogic.syncedSelectedLevel(
+            grantStatus: status, isOffline: isOffline, storeErrorMessage: store.mcpAccessStoreErrorMessage
         )
     }
 
-    private var folderUnavailable: Bool {
-        LibrarySharingViewLogic.folderUnavailable(grantStatus: grantStatus, isOffline: isOffline)
+    private struct Request: Hashable {
+        let scope: LibraryScopeID
+        let unavailable: Bool
+        let retry: Int
     }
 
-    private var canResetGrants: Bool {
-        LibrarySharingViewLogic.canResetGrants(storeError: storeError, storeErrorMessage: storeErrorMessage)
+    private var request: Request {
+        Request(scope: LibraryScopeID(library),
+                unavailable: store.library(for: library.id) == nil || store.mcpAccessStoreError != nil
+                    || LibrarySharingViewLogic.folderUnavailable(grantStatus: status, isOffline: isOffline)
+                    || library.pendingReviewReset != nil || editingExclusions != nil,
+                retry: retry)
+    }
+
+    private var verified: LibraryAccessPreview? {
+        guard !request.unavailable, let preview, preview.scope == request.scope else { return nil }
+        return preview
     }
 
     private var canSave: Bool {
-        LibrarySharingViewLogic.canSave(
-            selectedLevel: selectedLevel,
-            grantStatus: grantStatus,
-            isOffline: isOffline,
-            storeErrorMessage: storeErrorMessage
+        guard selectedLevel == .off || verified != nil else { return false }
+        return LibrarySharingViewLogic.canSave(
+            selectedLevel: selectedLevel, grantStatus: status, isOffline: isOffline,
+            storeErrorMessage: store.mcpAccessStoreErrorMessage
         )
     }
 
-    private func syncSelectedLevel() {
-        selectedLevel = LibrarySharingViewLogic.syncedSelectedLevel(
-            grantStatus: grantStatus,
-            isOffline: isOffline,
-            storeErrorMessage: storeErrorMessage
-        )
-    }
-
-    public var body: some View {
-        VStack(spacing: 0) {
-            header
-
-            Rectangle()
-                .fill(colors.border.swiftUIColor)
-                .frame(height: 1)
-
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 5) {
+                Label("Agent access for \(library.displayName)", systemImage: "hand.raised")
+                    .font(.title3.bold()).lineLimit(2)
+                Text(library.rootPath).font(.callout).foregroundStyle(.secondary)
+                    .lineLimit(2).truncationMode(.middle).textSelection(.enabled)
+            }.padding(18)
+            Divider()
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    if let storeErrorMessage {
-                        storeErrorBanner(message: storeErrorMessage)
-                    } else if grantStatus.isBlocked || folderUnavailable {
-                        blockedStatusBanner
-                    }
-
-                    VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 16) {
+                    warnings
+                    Picker("Access for this library", selection: $selectedLevel) {
                         ForEach(MCPAccessLevel.allCases, id: \.self) { level in
-                            accessLevelCard(level)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(level.displayName).fontWeight(.medium)
+                                Text(description(for: level)).font(.callout).foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .padding(.vertical, 5)
+                            .accessibilityLabel("\(level.displayName). \(description(for: level))")
+                            .tag(level)
+                            .disabled(level != .off && request.unavailable)
                         }
                     }
-
-                    safeguardsCard
+                    .pickerStyle(.radioGroup).labelsHidden()
+                    .disabled(store.mcpAccessStoreError != nil)
+                    Divider()
+                    VStack(alignment: .leading, spacing: 5) {
+                        Label("Always private", systemImage: "lock").font(.headline)
+                        Text("Private notes, highlights, drafts and approvals stay on this Mac. Only you can approve revisions or resolve threads. Other filesystem tools have separate access.")
+                            .fixedSize(horizontal: false, vertical: true)
+                            .foregroundStyle(.secondary)
+                    }
+                    scopeSection
                 }
-                .padding(16)
+                .padding(18)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .background(colors.listBackground.swiftUIColor)
-
-            Rectangle()
-                .fill(colors.border.swiftUIColor)
-                .frame(height: 1)
-
+            Divider()
             footer
         }
-        .frame(minWidth: 520, idealWidth: 560, minHeight: 460, idealHeight: 520)
-        .background(colors.windowBackground.swiftUIColor)
-        .onChange(of: library.id) { _, _ in
-            syncSelectedLevel()
+        .frame(minWidth: 580, idealWidth: 646, minHeight: 502, idealHeight: 570)
+        .task(id: request) { await verify(request) }
+        .onChange(of: current) { _, value in selectedLevel = value }
+        .onChange(of: store.mcpAccessStoreError) { _, _ in selectedLevel = .off }
+        .onChange(of: isOffline) { _, offline in if offline { selectedLevel = .off } }
+        .sheet(item: $editingExclusions, onDismiss: {
+            store.refreshMCPAccessState()
+            invalidatePreview()
+        }) { snapshot in
+            LibraryExclusionsEditorView(store: store, library: snapshot) { editingExclusions = nil }
         }
-        .onChange(of: grantStatus) { _, _ in
-            syncSelectedLevel()
-        }
-        .onChange(of: isOffline) { _, newOffline in
-            if newOffline {
-                syncSelectedLevel()
+        .alert("Reset Sharing Settings?", isPresented: $confirmsReset) {
+            Button("Reset Sharing", role: .destructive) {
+                if !store.resetAllMCPAccessGrants() { reportError() }
             }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("All libraries will become private. You can share them again individually.")
         }
-        .onChange(of: storeErrorMessage) { _, _ in
-            syncSelectedLevel()
-        }
-        .onChange(of: storeError) { _, _ in
-            syncSelectedLevel()
-        }
-        .onKeyPress(.escape) {
-            onCancel()
-            return .handled
+        .alert("Changes Couldn’t Be Saved", isPresented: Binding(
+            get: { saveError != nil }, set: { if !$0 { saveError = nil } }
+        )) { Button("OK", role: .cancel) {} } message: { Text(saveError ?? "") }
+    }
+
+    private func description(for level: MCPAccessLevel) -> String {
+        switch level {
+        case .off: "Agents cannot see this library through Neon Ink."
+        case .readOnly: "Search and read included documents, shared comments and their quotes."
+        case .readWrite: "Also create and edit files, reply to shared comments and request review."
         }
     }
 
-    // MARK: - Header
-
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(alignment: .center, spacing: 8) {
-                Image(systemName: "lock.shield")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(colors.accent.swiftUIColor)
-                    .accessibilityHidden(true)
-
-                Text("Agent Access for “\(library.displayName)”")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(colors.text.swiftUIColor)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .accessibilityAddTraits(.isHeader)
-
-                Spacer(minLength: 8)
-
-                statusBadge
+    @ViewBuilder
+    private var warnings: some View {
+        if let message = store.mcpAccessStoreErrorMessage {
+            Label("\(message) All libraries stay private.", systemImage: "exclamationmark.triangle")
+            if store.canResetMCPAccessGrants {
+                Button("Reset Sharing…") { confirmsReset = true }
             }
-
-            Text(library.rootPath)
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(colors.mutedText.swiftUIColor)
-                .lineLimit(1)
-                .truncationMode(.head)
-
-            Text("Control whether local MCP agents can read or revise Markdown and HTML files and access explicitly shared comments in this library.")
-                .font(.system(size: 11.5))
-                .foregroundStyle(colors.mutedText.swiftUIColor)
+        } else if status.isBlocked || isOffline || library.pendingReviewReset != nil {
+            Label("Access is blocked. Reconnect the original folder or turn off its saved permission.",
+                  systemImage: "exclamationmark.triangle")
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 13)
-        .background(colors.windowBackground.swiftUIColor)
     }
 
-    private var statusBadge: some View {
-        let label: String
-        let isWarning: Bool
-        let isActive: Bool
-
-        if storeErrorMessage != nil || grantStatus.isBlocked {
-            label = "Blocked"
-            isWarning = true
-            isActive = false
-        } else {
-            label = grantStatus.effectiveLevel.displayName
-            isWarning = false
-            isActive = grantStatus.effectiveLevel != .off
-        }
-
-        let foreground: Color = isWarning
-            ? .orange
-            : (isActive ? colors.accent.swiftUIColor : colors.mutedText.swiftUIColor)
-        let background: Color = isWarning
-            ? Color.orange.opacity(0.14)
-            : (isActive ? colors.accent.swiftUIColor.opacity(0.14) : colors.sidebarBackground.swiftUIColor)
-        let stroke: Color = isWarning
-            ? Color.orange.opacity(0.45)
-            : (isActive ? colors.accent.swiftUIColor.opacity(0.35) : colors.border.swiftUIColor)
-
-        return Text(label)
-            .font(.system(size: 10.5, weight: .semibold))
-            .foregroundStyle(foreground)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 2)
-            .background(Capsule().fill(background))
-            .overlay(Capsule().stroke(stroke, lineWidth: 1))
-    }
-
-    // MARK: - Warning Banners
-
-    private func storeErrorBanner(message: String) -> some View {
-        let title: String = canResetGrants
-            ? "Sharing configuration needs reset"
-            : "Library state is unavailable or invalid"
-        let detail: String = canResetGrants
-            ? "\(message) All libraries are currently private to MCP agents."
-            : "\(message) All libraries remain private to MCP agents until library state is valid."
-
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .top, spacing: 8) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.orange)
-                    .accessibilityHidden(true)
-
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(title)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(colors.text.swiftUIColor)
-
-                    Text(detail)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(colors.mutedText.swiftUIColor)
-                        .fixedSize(horizontal: false, vertical: true)
+    private var scopeSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Button(showsPreview ? "Hide local preview" : "Preview files and comments",
+                       systemImage: "folder.badge.questionmark") { showsPreview.toggle() }
+                    .buttonStyle(.link).disabled(verified == nil)
+                Spacer()
+                Button("Exclusions… (\(library.exclusions.count))") {
+                    preview = nil
+                    editingExclusions = library
                 }
+                .disabled(request.unavailable)
             }
-
-            if canResetGrants {
-                HStack {
-                    Spacer()
-                    Button {
-                        onResetAllGrants()
-                    } label: {
-                        M2SecondaryButtonLabel(
-                            "Reset Sharing Settings",
-                            systemImage: "arrow.counterclockwise",
-                            colors: colors,
-                            tint: .orange
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Reset Sharing Settings")
-                    .accessibilityHint("Clears the invalid agent sharing file so all libraries start private")
+            if let verified {
+                Text("\(verified.documentCount) documents · \(verified.sharedThreadCount) shared threads")
+                    .font(.callout).foregroundStyle(.secondary)
+                if showsPreview {
+                    samples("Included", paths: verified.included)
+                    samples("Excluded files and folders", paths: verified.excluded)
+                    samples("Documents with shared comments", paths: verified.sharedThreadPaths)
+                    Text("Sample paths only. Hidden folders and symbolic links stay out. Previewing changes no permissions.")
+                        .font(.callout).foregroundStyle(.secondary)
                 }
+            } else if verificationFailed {
+                Label("Couldn’t verify the folder or comments. New access is blocked.", systemImage: "exclamationmark.triangle")
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("Check Again") { invalidatePreview() }
+            } else if !request.unavailable {
+                ProgressView("Checking this folder locally…").controlSize(.small)
             }
         }
-        .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Color.orange.opacity(0.1))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(Color.orange.opacity(0.4), lineWidth: 1)
-        )
+        .padding(12).background(.quaternary.opacity(0.45), in: .rect(cornerRadius: 10))
     }
 
-    private var blockedStatusBanner: some View {
-        let title: String
-        let detail: String
-
-        switch grantStatus {
-        case .invalidatedRootMismatch(let configured):
-            title = "Agent access paused because the folder changed"
-            detail = "Previously set to \(configured.displayName), but the directory identity or path changed on disk. Neon Ink blocked agent access automatically. Turn sharing Off or save a new choice to verify the current folder."
-        case .inactiveRootUnavailable(let configured):
-            title = "Agent access paused while folder is unavailable"
-            detail = "Previously set to \(configured.displayName). MCP agents cannot access this library while it is offline. Reconnecting the folder will also turn agent access off."
-        case .off, .active:
-            title = "Folder is currently unavailable"
-            detail = "Reconnect or restore this folder before enabling agent access."
-        }
-
-        return HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.orange)
-                .accessibilityHidden(true)
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(colors.text.swiftUIColor)
-
-                Text(detail)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(colors.mutedText.swiftUIColor)
+    private func samples(_ title: String, paths: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.headline)
+            if paths.isEmpty { Text("None found").foregroundStyle(.secondary) }
+            ForEach(paths, id: \.self) { path in
+                Text(path).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             }
-        }
-        .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Color.orange.opacity(0.1))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(Color.orange.opacity(0.4), lineWidth: 1)
-        )
+        }.padding(.vertical, 4)
     }
-
-    // MARK: - Option Cards
-
-    private func accessLevelCard(_ level: MCPAccessLevel) -> some View {
-        let isSelected = (selectedLevel == level)
-        let isDisabled = (storeErrorMessage != nil) || (folderUnavailable && level != .off)
-
-        return Button {
-            selectedLevel = level
-        } label: {
-            HStack(alignment: .top, spacing: 10) {
-                Image(systemName: isSelected ? "largecircle.fill.circle" : "circle")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(isSelected ? colors.accent.swiftUIColor : colors.mutedText.swiftUIColor)
-                    .padding(.top, 1)
-                    .accessibilityHidden(true)
-
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 6) {
-                        Image(systemName: iconName(for: level))
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(isSelected ? colors.accent.swiftUIColor : colors.mutedText.swiftUIColor)
-                            .accessibilityHidden(true)
-
-                        Text(level.displayName)
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(colors.text.swiftUIColor)
-
-                        if level == .off {
-                            Text("Default")
-                                .font(.system(size: 9.5, weight: .semibold))
-                                .foregroundStyle(colors.mutedText.swiftUIColor)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 1)
-                                .background(
-                                    Capsule()
-                                        .fill(colors.sidebarBackground.swiftUIColor)
-                                )
-                                .overlay(
-                                    Capsule()
-                                        .stroke(colors.border.swiftUIColor, lineWidth: 1)
-                                )
-                        }
-
-                        Spacer(minLength: 4)
-                    }
-
-                    Text(level.summaryDescription)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(colors.mutedText.swiftUIColor)
-                        .multilineTextAlignment(.leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(
-                        isSelected
-                            ? colors.selection.swiftUIColor
-                            : colors.windowBackground.swiftUIColor.opacity(0.85)
-                    )
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .stroke(
-                        isSelected ? colors.accent.swiftUIColor.opacity(0.55) : colors.border.swiftUIColor,
-                        lineWidth: isSelected ? 1.5 : 1
-                    )
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(isDisabled)
-        .opacity(isDisabled ? 0.5 : 1.0)
-        .accessibilityLabel("\(level.displayName): \(level.summaryDescription)")
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-
-    private func iconName(for level: MCPAccessLevel) -> String {
-        switch level {
-        case .off: return "lock.fill"
-        case .readOnly: return "eye"
-        case .readWrite: return "pencil.and.outline"
-        }
-    }
-
-    // MARK: - Safeguards
-
-    private var safeguardsCard: some View {
-        let exclusionCount = library.exclusions.count
-
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Image(systemName: "folder.badge.minus")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(colors.accent.swiftUIColor)
-                    .accessibilityHidden(true)
-
-                Text(
-                    exclusionCount == 1
-                        ? "1 exclusion rule is enforced automatically for MCP agents."
-                        : "\(exclusionCount) exclusion rules are enforced automatically for MCP agents."
-                )
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(colors.text.swiftUIColor)
-
-                Spacer(minLength: 8)
-
-                Button {
-                    onOpenExclusions(library.id)
-                } label: {
-                    M2SecondaryButtonLabel("Manage Exclusions…", colors: colors)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Manage Exclusions for \(library.displayName)")
-            }
-
-            Text("Neon Ink shares only non-excluded Markdown and HTML files in this folder and explicitly shared comments. Private notes, highlights, drafts, reading positions, and approvals remain local. Only people can approve revisions or resolve threads. Removing or reconnecting this library turns agent access off. Agents with their own file access can still read or edit files independently.")
-                .font(.system(size: 11))
-                .foregroundStyle(colors.mutedText.swiftUIColor)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(colors.sidebarBackground.swiftUIColor.opacity(0.75))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(colors.border.swiftUIColor, lineWidth: 1)
-        )
-    }
-
-    // MARK: - Footer
 
     private var footer: some View {
-        HStack(spacing: 10) {
-            Text("Rechecked on every MCP request")
-                .font(.system(size: 11))
-                .foregroundStyle(colors.mutedText.swiftUIColor)
-
-            Spacer(minLength: 8)
-
-            Button {
-                onCancel()
-            } label: {
-                M2SecondaryButtonLabel("Cancel", colors: colors)
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                if status.isBlocked && selectedLevel == .off {
+                    Text("Remove saved \(status.configuredLevel.displayName) access")
+                } else {
+                    Text(current == selectedLevel ? "No change · \(current.displayName)" : "\(current.displayName) → \(selectedLevel.displayName)")
+                }
+                if !serving {
+                    Text("Server \(store.agentServer.statusText.lowercased()) · No live access")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
             }
-            .buttonStyle(.plain)
-            .keyboardShortcut(.cancelAction)
+            Spacer()
+            Button("Cancel", action: onCancel).keyboardShortcut(.cancelAction)
+            Button(selectedLevel == .off ? "Turn Off Access" : "Save \(selectedLevel.displayName)") {
+                guard canSave else { return }
+                if store.setMCPAccessLevel(selectedLevel, for: library.id, preview: verified) {
+                    onCancel()
+                } else {
+                    invalidatePreview()
+                    reportError()
+                }
+            }.keyboardShortcut(.defaultAction).disabled(!canSave)
+        }.padding(16)
+    }
 
-            Button {
-                onSave(library.id, selectedLevel)
-            } label: {
-                M2PrimaryButtonLabel("Save Access", systemImage: "checkmark", colors: colors)
-            }
-            .buttonStyle(.plain)
-            .disabled(!canSave)
-            .opacity(canSave ? 1.0 : 0.5)
-            .keyboardShortcut(.return, modifiers: .command)
-            .accessibilityLabel("Save Agent Access")
-            .accessibilityHint("Save agent access level \(selectedLevel.displayName) for \(library.displayName)")
+    private func reportError() {
+        saveError = store.statusBanner?.kind == .warning ? store.statusBanner?.message : "Check the folder and try again."
+    }
+
+    private func invalidatePreview() {
+        preview = nil
+        retry += 1
+    }
+
+    private func verify(_ key: Request) async {
+        preview = nil
+        verificationFailed = false
+        guard !key.unavailable else { return }
+        do {
+            let loaded = try await LibraryAccessPreview.load(library, comments: store.sharedCommentStore)
+            guard !Task.isCancelled, request == key else { return }
+            preview = loaded
+        } catch {
+            guard !Task.isCancelled, request == key else { return }
+            verificationFailed = true
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 11)
-        .background(colors.sidebarBackground.swiftUIColor)
     }
 }

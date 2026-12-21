@@ -17,7 +17,14 @@ public struct FullTextSearchView: View {
     private let onRequestRebuildIndex: (() -> Void)?
     private let onDismiss: (() -> Void)?
 
-    @State private var keyboardSelectedIndex: Int = 0
+    @Environment(AppStore.self) private var store: AppStore?
+    @State private var localIndex = 0
+    @State private var preview: SearchResultRowItem?
+    private var keyboardSelectedIndex: Int {
+        get { store?.searchCursor ?? localIndex }
+        nonmutating set { if let store { store.searchCursor = newValue } else { localIndex = newValue } }
+    }
+
     @FocusState private var isQueryFocused: Bool
 
     public init(
@@ -66,7 +73,6 @@ public struct FullTextSearchView: View {
 
     public var body: some View {
         let currentResults = results
-        let duplicates = FullTextSearchPresentation.duplicateFileNames(in: currentResults)
 
         VStack(spacing: 0) {
             header
@@ -83,7 +89,7 @@ public struct FullTextSearchView: View {
                     .frame(height: 1)
             }
 
-            contentArea(results: currentResults, duplicates: duplicates)
+            contentArea(results: currentResults)
 
             Rectangle()
                 .fill(colors.border.swiftUIColor)
@@ -93,10 +99,25 @@ public struct FullTextSearchView: View {
         }
         .background(colors.listBackground.swiftUIColor)
         .onAppear {
-            keyboardSelectedIndex = 0
             DispatchQueue.main.async {
                 isQueryFocused = true
             }
+        }
+        .sheet(item: $preview) { result in
+            VStack(alignment: .leading, spacing: 16) {
+                Text(result.fileName).font(.title2.weight(.semibold))
+                Text("\(result.libraryName) › \(result.relativePath)").foregroundStyle(.secondary)
+                if let heading = result.matchedHeading { Text(heading).font(.headline) }
+                Text(SearchPassage.excerpt(result, compact: false)).textSelection(.enabled)
+                HStack {
+                    Button("Cancel") { preview = nil }.keyboardShortcut(.cancelAction)
+                    Spacer()
+                    Button("Jump to Match") {
+                        preview = nil
+                        onOpenResult(result)
+                    }.keyboardShortcut(.defaultAction)
+                }
+            }.padding(24).frame(width: 510)
         }
         .onChange(of: query) { _, _ in
             keyboardSelectedIndex = 0
@@ -148,7 +169,7 @@ public struct FullTextSearchView: View {
                     .foregroundStyle(colors.accent.swiftUIColor)
                     .accessibilityHidden(true)
 
-                Text("Search Content")
+                Text("Search text")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(colors.text.swiftUIColor)
                     .accessibilityAddTraits(.isHeader)
@@ -190,7 +211,7 @@ public struct FullTextSearchView: View {
                     .foregroundStyle(colors.accent.swiftUIColor)
                     .accessibilityHidden(true)
 
-                TextField("Search titles, headings, and document text…", text: $query)
+                TextField("Search text…", text: $query)
                     .textFieldStyle(.plain)
                     .autocorrectionDisabled(true)
                     .font(.system(size: 13))
@@ -267,7 +288,7 @@ public struct FullTextSearchView: View {
     // MARK: - Content Area
 
     @ViewBuilder
-    private func contentArea(results: [SearchResultRowItem], duplicates: Set<String>) -> some View {
+    private func contentArea(results: [SearchResultRowItem]) -> some View {
         if let emptyKind = emptyStateKind {
             emptyStateView(for: emptyKind)
         } else {
@@ -278,14 +299,13 @@ public struct FullTextSearchView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 5) {
                         ForEach(Array(results.enumerated()), id: \.element.id) { index, item in
-                            let isDuplicate = item.isDuplicateFileName || duplicates.contains(item.fileName.lowercased())
-
+                            let library = isAllScope ? store?.libraryLabel(for: item.documentID.libraryID) ?? item.libraryName : nil
+                            let location = store?.documentLocations.location(item.documentID, library: library) ?? item.documentID.directoryPath
                             FullTextSearchResultRow(
                                 item: item,
                                 isKeyboardSelected: index == safeIndex,
                                 isOpenInReader: selectedDocumentID == item.documentID,
-                                emphasizeDisambiguation: isAllScope || isDuplicate,
-                                isDuplicateFileName: isDuplicate,
+                                location: location,
                                 colors: colors
                             ) {
                                 keyboardSelectedIndex = index
@@ -313,16 +333,18 @@ public struct FullTextSearchView: View {
                 systemImage: "folder.badge.plus",
                 tint: colors.accent.swiftUIColor,
                 title: "No libraries connected",
-                message: "Add a local folder to index and search Markdown notes and HTML reports.",
+                message: "Choose a folder to search its notes and reports.",
                 colors: colors
-            )
+            ) {
+                if let store { Button("Choose Folder…") { store.presentAddLibraryPanel() }.buttonStyle(.borderedProminent) }
+            }
 
         case .idle:
             M2EmptyStateView(
                 systemImage: "text.magnifyingglass",
                 tint: colors.accent.swiftUIColor,
                 title: "Search inside your documents",
-                message: "Find phrases across titles, headings, and body text in \(scopedLibrary?.displayName ?? "all connected libraries"). Use Quick Open (⌘K) to jump by filename.",
+                message: "Find phrases in titles, headings and paragraphs in \(scopedLibrary?.displayName ?? "all connected libraries").",
                 colors: colors
             )
 
@@ -434,10 +456,16 @@ public struct FullTextSearchView: View {
 
     private var footer: some View {
         HStack(spacing: 12) {
-            M2KeyHint(key: "↑↓", label: "Navigate", colors: colors)
-            M2KeyHint(key: "⏎", label: "Open", colors: colors)
-            M2KeyHint(key: "Esc", label: query.isEmpty ? "Close" : "Clear", colors: colors)
-            Spacer(minLength: 4)
+            if let index = M2KeyboardNavigation.clampedIndex(keyboardSelectedIndex, count: results.count) {
+                Button("Preview") { preview = results[index] }.keyboardShortcut(.space, modifiers: [.command, .shift])
+                Spacer(minLength: 0)
+                Button("Jump to Match") { onOpenResult(results[index]) }
+                    .help("Jump to Match (Return)")
+            } else {
+                Text(query.isEmpty ? "Esc to return to \(store?.searchOrigin.displayName ?? "Documents")" : "Esc to clear")
+                    .font(.callout).foregroundStyle(colors.mutedText.swiftUIColor)
+                Spacer()
+            }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
@@ -451,8 +479,7 @@ private struct FullTextSearchResultRow: View {
     let item: SearchResultRowItem
     let isKeyboardSelected: Bool
     let isOpenInReader: Bool
-    let emphasizeDisambiguation: Bool
-    let isDuplicateFileName: Bool
+    let location: String
     let colors: ThemePaletteColors
     let onSelect: () -> Void
 
@@ -479,152 +506,77 @@ private struct FullTextSearchResultRow: View {
 
     var body: some View {
         Button(action: onSelect) {
-            VStack(alignment: .leading, spacing: 6) {
-                // Title + match count + format badge
-                HStack(alignment: .center, spacing: 6) {
-                    Image(systemName: M2FormatIcons.systemImage(for: item.format))
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(
-                            isKeyboardSelected || isOpenInReader
-                                ? colors.accent.swiftUIColor
-                                : (item.format == .html ? colors.link.swiftUIColor : colors.mutedText.swiftUIColor)
-                        )
-                        .frame(width: 15)
-                        .accessibilityHidden(true)
-
-                    Text(item.title)
-                        .font(.system(size: 13, weight: isKeyboardSelected ? .semibold : .medium))
-                        .foregroundStyle(colors.text.swiftUIColor)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-
-                    Spacer(minLength: 4)
-
-                    if item.matchCount > 1 {
-                        Text("\(item.matchCount) matches")
-                            .font(.system(size: 10, weight: .medium, design: .rounded))
-                            .foregroundStyle(colors.mutedText.swiftUIColor)
-                            .fixedSize()
+            VStack(alignment: .leading, spacing: 5) {
+                HStack {
+                    if item.format == .html { ReportIcon() }
+                    Text(item.fileName).font(.headline).lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 2)
+                    if isOpenInReader {
+                        Label("Open", systemImage: "doc").font(.caption.weight(.semibold)).fixedSize()
                     }
-
-                    M2FormatBadge(format: item.format, colors: colors)
                 }
-
-                // Matched section heading (when present)
-                if let heading = item.matchedHeading, !heading.isEmpty {
-                    HStack(spacing: 4) {
-                        Image(systemName: "number")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(colors.accent.swiftUIColor)
-                            .accessibilityHidden(true)
-
-                        Text(heading)
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(colors.text.swiftUIColor.opacity(0.88))
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
-                    .padding(.leading, 21)
+                if !location.isEmpty {
+                    Text(location).font(.caption).lineLimit(1)
+                        .foregroundStyle(isKeyboardSelected ? colors.text.swiftUIColor : colors.mutedText.swiftUIColor)
                 }
-
-                // Highlighted snippet
-                if !item.snippet.isEmpty {
-                    highlightedSnippetText
-                        .font(.system(size: 11.5))
-                        .lineSpacing(2)
-                        .lineLimit(3)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.leading, 21)
-                }
-
-                // Library + path disambiguation
-                HStack(alignment: .center, spacing: 6) {
-                    M2LibraryBadge(
-                        name: item.libraryName,
-                        emphasized: emphasizeDisambiguation,
-                        colors: colors
-                    )
-
-                    if !emphasizeDisambiguation {
-                        Text("·")
-                            .font(.system(size: 10))
-                            .foregroundStyle(colors.mutedText.swiftUIColor)
-                            .accessibilityHidden(true)
-                    }
-
-                    Text(item.relativePath)
-                        .font(.system(size: 11, weight: isDuplicateFileName ? .semibold : .regular))
-                        .foregroundStyle(
-                            emphasizeDisambiguation
-                                ? colors.text.swiftUIColor.opacity(0.82)
-                                : colors.mutedText.swiftUIColor
-                        )
-                        .lineLimit(1)
-                        .truncationMode(.head)
-                }
-                .padding(.leading, 21)
+                Text(SearchPassage.excerpt(item, compact: true))
+                    .font(.callout).lineLimit(2).multilineTextAlignment(.leading)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(rowBackground)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .stroke(rowBorderColor, lineWidth: 1)
-            )
+            .foregroundStyle(colors.text.swiftUIColor)
+            .padding(10)
+            .background(colors.rowBackground(selected: isKeyboardSelected, hovered: isHovered), in: RoundedRectangle(cornerRadius: 8))
+            .overlay { if isKeyboardSelected { RoundedRectangle(cornerRadius: 8).stroke(colors.accent.swiftUIColor, lineWidth: 1.5) } }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .onHover { hovering in
-            isHovered = hovering
-        }
+        .buttonStyle(.plain).onHover { isHovered = $0 }
         .accessibilityLabel(accessibilitySummary)
-        .accessibilityHint("Press Return or click to open document at this match")
+        .accessibilityValue(isOpenInReader ? "Open" : "")
+        .accessibilityHint("Jump to this match")
         .accessibilityAddTraits(isKeyboardSelected ? .isSelected : [])
     }
+}
 
-    private var highlightedSnippetText: Text {
-        var combined = AttributedString()
-        for segment in item.snippetSegments() {
-            var part = AttributedString(segment.text)
-            if segment.isHighlighted {
-                part.foregroundColor = colors.accent.swiftUIColor
-                part.backgroundColor = colors.accent.swiftUIColor.opacity(0.14)
-                part.inlinePresentationIntent = .stronglyEmphasized
-            } else {
-                part.foregroundColor = colors.mutedText.swiftUIColor
+extension WorkspaceMiddlePane {
+    var displayName: String {
+        switch self {
+        case .documents: "Documents"
+        case .search: "Search"
+        case .recentlyChanged: "Recently Changed"
+        case .reviewInbox: "Inbox"
+        }
+    }
+}
+
+enum SearchPassage {
+    static func match(_ result: SearchResultRowItem, in text: NSString, from start: Int) -> NSRange? {
+        let segments = result.snippetSegments()
+        guard let token = segments.first(where: \.isHighlighted)?.text, !token.isEmpty else { return nil }
+        let low = max(0, min(text.length, start))
+        var scope = NSRange(location: low, length: text.length - low)
+        let options: NSString.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
+        let phrase = result.snippet.trimmingCharacters(in: CharacterSet(charactersIn: "…").union(.whitespacesAndNewlines))
+        let exact = text.range(of: phrase, options: options, range: scope)
+        if exact.location != NSNotFound { scope = exact }
+        let match = text.range(of: token, options: options, range: scope)
+        return match.location == NSNotFound ? nil : match
+    }
+
+    static func excerpt(_ result: SearchResultRowItem, compact: Bool) -> AttributedString {
+        let segments = result.snippetSegments()
+        var text = AttributedString()
+        var reachedMatch = false
+        for segment in segments {
+            var fragment = segment.text
+            if compact, !reachedMatch, !segment.isHighlighted, fragment.count > 25 {
+                fragment = "…" + fragment.suffix(25)
             }
-            combined.append(part)
+            var part = AttributedString(fragment)
+            if segment.isHighlighted {
+                reachedMatch = true
+                part.inlinePresentationIntent = .stronglyEmphasized
+            }
+            text.append(part)
         }
-        return Text(combined)
-    }
-
-    private var rowBackground: Color {
-        if isKeyboardSelected {
-            return colors.selection.swiftUIColor
-        }
-        if isOpenInReader {
-            return colors.selection.swiftUIColor.opacity(0.55)
-        }
-        if isHovered {
-            return colors.selection.swiftUIColor.opacity(0.4)
-        }
-        return Color.clear
-    }
-
-    private var rowBorderColor: Color {
-        if isKeyboardSelected {
-            return colors.accent.swiftUIColor.opacity(0.5)
-        }
-        if isOpenInReader {
-            return colors.border.swiftUIColor
-        }
-        if isHovered {
-            return colors.border.swiftUIColor.opacity(0.8)
-        }
-        return Color.clear
+        return text
     }
 }

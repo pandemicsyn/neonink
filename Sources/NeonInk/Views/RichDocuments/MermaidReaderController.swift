@@ -125,6 +125,8 @@ final class MermaidReaderController {
 
     private(set) var generation: UInt64 = 0
     private(set) var slots: [Slot] = []
+    var diagramViewer: ((DiagramWindowOrigin) -> MermaidDiagramZoomWindowController)?
+    private var headings: [RenderedHeading] = []
     private(set) var zoomWindowController: MermaidDiagramZoomWindowController?
 
     init(
@@ -193,6 +195,7 @@ final class MermaidReaderController {
         if isReflow {
             let previousKey = syncKey
             syncKey = newKey
+            headings = renderedDocument.headings
             for i in diagrams.indices {
                 slots[i].descriptor = diagrams[i]
                 if previousKey?.renderedIdentity != newKey.renderedIdentity {
@@ -220,6 +223,7 @@ final class MermaidReaderController {
         clear()
         self.snapshotService = resolvedService
         syncKey = newKey
+        headings = renderedDocument.headings
         slots = diagrams.map { Slot(descriptor: $0) }
         syncOverlayFrames()
         enqueueSchedule()
@@ -243,7 +247,10 @@ final class MermaidReaderController {
     func clear() {
         guard syncKey != nil || !slots.isEmpty || !activeTasks.isEmpty else { return }
         invalidateWork()
-        closeZoomWindow()
+        if zoomWindowController?.showInDocument != nil {
+            zoomWindowController = nil
+        } else { closeZoomWindow() }
+        headings.removeAll()
         let hadOverlays = textView?.accessibleOverlayViews.isEmpty == false
         for i in slots.indices {
             slots[i].overlayView?.removeFromSuperview()
@@ -293,9 +300,14 @@ final class MermaidReaderController {
 
     func openZoomViewer(for diagramID: String) {
         guard let slot = slot(for: diagramID) else { return }
-        let zoom = zoomWindowController ?? MermaidDiagramZoomWindowController()
+        let origin = syncKey?.docID.map { id in
+            DiagramWindowOrigin(document: id, revision: syncKey?.revision, diagramID: diagramID,
+                                ordinal: slot.descriptor.index + 1, source: slot.descriptor.source,
+                                section: headings.last(where: { $0.range.location < slot.descriptor.range.location })?.outline.title)
+        }
+        let zoom = origin.flatMap { diagramViewer?($0) } ?? zoomWindowController ?? MermaidDiagramZoomWindowController()
         zoomWindowController = zoom
-        configureZoom(zoom, for: slot)
+        configureZoom(zoom, for: slot, origin: origin)
         zoom.present(relativeTo: textView?.window)
     }
 
@@ -736,11 +748,12 @@ final class MermaidReaderController {
         )
     }
 
-    private func configureZoom(_ zoom: MermaidDiagramZoomWindowController, for slot: Slot) {
+    private func configureZoom(_ zoom: MermaidDiagramZoomWindowController, for slot: Slot, origin: DiagramWindowOrigin?) {
         guard let theme = syncKey?.theme else { return }
         zoom.configure(
             diagramID: slot.descriptor.id,
-            title: "Mermaid Diagram \(slot.descriptor.index + 1)",
+            title: origin?.title ?? "Diagram \(slot.descriptor.index + 1)",
+            subtitle: origin?.subtitle,
             source: slot.descriptor.source,
             image: slot.state.renderedImage,
             themeSnapshot: theme,

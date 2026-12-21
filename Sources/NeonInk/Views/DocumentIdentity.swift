@@ -1,0 +1,131 @@
+import AppKit
+import NeonInkCore
+import SwiftUI
+
+/// Compute once per catalog change. Filtering must never hide the part of a
+/// location that distinguishes two documents, even when only one matches.
+struct DocumentLocations {
+    private var distinct: [DocumentID: String] = [:]
+    private var needsExtension: Set<DocumentID> = []
+
+    init(_ catalog: [UUID: [DocumentItem]] = [:]) {
+        for items in catalog.values {
+            let groups = Dictionary(grouping: items) { Self.stem($0.id).lowercased() }
+            for group in groups.values where group.count > 1 {
+                let ids = group.map(\.id)
+                let parts = ids.map { $0.directoryPath.split(separator: "/").map(String.init) }
+                // Compare from the leaf. Omit the shared tail (e.g. Field team /
+                // Photography) and put the first distinguishing folder up front.
+                var counts: [[String: Int]] = []
+                for path in parts {
+                    var suffix = ""
+                    for (depth, component) in path.reversed().enumerated() {
+                        if counts.count == depth { counts.append([:]) }
+                        suffix = component.lowercased() + "/" + suffix
+                        counts[depth][suffix, default: 0] += 1
+                    }
+                }
+                // Elide only the shared tail. Keep at least one folder on each
+                // path so a shorter path remains distinct from a nested copy.
+                let shortest = parts.map(\.count).min() ?? 0
+                let commonTail = counts.prefix(max(0, shortest - 1)).prefix { $0.count == 1 }.count
+                let directoryCounts = Dictionary(grouping: ids, by: { $0.directoryPath.lowercased() })
+                for (index, id) in ids.enumerated() {
+                    let path = parts[index]
+                    var suffix = ""
+                    for (depth, component) in path.reversed().enumerated() {
+                        suffix = component.lowercased() + "/" + suffix
+                        if counts[depth][suffix] == 1 {
+                            distinct[id] = path.suffix(depth + 1).dropLast(commonTail).joined(separator: " › ")
+                            break
+                        }
+                    }
+                    if distinct[id] == nil {
+                        distinct[id] = path.isEmpty ? "Library root" : path.dropLast(commonTail).joined(separator: " › ")
+                        if directoryCounts[id.directoryPath.lowercased(), default: []].count > 1 {
+                            needsExtension.insert(id)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    static func stem(_ id: DocumentID) -> String {
+        let name = (id.fileName as NSString).deletingPathExtension
+        return name.isEmpty ? id.fileName : name
+    }
+
+    func title(_ id: DocumentID) -> String {
+        needsExtension.contains(id) ? id.fileName : Self.stem(id)
+    }
+
+    func location(_ id: DocumentID, library: String? = nil) -> String {
+        if let unique = distinct[id], let library { return "\(unique) · \(library)" }
+        let parent = distinct[id] ?? id.directoryPath.split(separator: "/").last.map(String.init)
+        return [library, parent].compactMap { $0 }.joined(separator: " › ")
+    }
+
+    func subtitle(_ id: DocumentID, library: String? = nil) -> String {
+        let path = location(id, library: library)
+        if id.format == .html {
+            if path.isEmpty || (library == nil && distinct[id] == nil) { return "HTML report" }
+            return path + " · HTML report"
+        }
+        return path.isEmpty ? "Markdown document" : path
+    }
+}
+
+extension AppStore {
+    /// Two folders may have identical display names. Never let their aliases
+    /// stand in for each other in a cross-library picker or a review decision.
+    func libraryLabel(for id: UUID) -> String {
+        guard let library = library(for: id) else { return "Library" }
+        let name = library.displayName
+        let others = libraries.filter { $0.id != id && $0.displayName.caseInsensitiveCompare(name) == .orderedSame }
+        guard !others.isEmpty else { return name }
+        let parts = library.rootURL.pathComponents
+        for count in 1...max(parts.count, 1) {
+            let suffix = parts.suffix(count)
+            if !others.contains(where: { $0.rootURL.pathComponents.suffix(count).elementsEqual(suffix) }) {
+                return suffix.joined(separator: "/")
+            }
+        }
+        return library.rootPath
+    }
+
+    func displayLocation(_ id: DocumentID) -> String {
+        documentLocations.location(id, library: libraryLabel(for: id.libraryID))
+    }
+
+    func revealInFinder(_ id: DocumentID) {
+        guard let library = library(for: id.libraryID),
+              !offlineLibraryIDs.contains(id.libraryID),
+              documentsByLibrary[id.libraryID]?.contains(where: { $0.id == id }) == true else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([library.rootURL.appendingPathComponent(id.relativePath)])
+    }
+}
+
+struct ReportIcon: View {
+    var body: some View {
+        Image(systemName: "chart.bar.xaxis")
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(.secondary)
+            .accessibilityHidden(true)
+    }
+}
+
+struct MatchedName: View {
+    let name: String
+    let query: String
+
+    var body: some View {
+        var text = AttributedString(name)
+        for token in query.split(whereSeparator: \.isWhitespace) {
+            if let range = text.range(of: String(token), options: [.caseInsensitive, .diacriticInsensitive]) {
+                text[range].inlinePresentationIntent = .stronglyEmphasized
+            }
+        }
+        return Text(text)
+    }
+}

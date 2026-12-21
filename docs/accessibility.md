@@ -1,6 +1,8 @@
 # Keyboard navigation and accessibility
 
-Press **⌘K** to find a document by name or path. Use the arrow keys to select a match and Return to open it. Escape closes Quick Open without changing documents.
+These shortcuts describe the current source build. [Beta 1](releases.md) has a smaller set of commands.
+
+Press **⌘K** to find a document by name or path. Use the arrow keys to select a match and Return to open it. Escape closes Quick Open without changing documents. If a search starts in your current library and has no match there, **Elsewhere** lists matching files from other libraries. Choosing a specific library keeps the results there until you expand the search. The complete path appears below the list. Press **⌘Return** to reveal that file in Finder.
 
 ## Reader shortcuts
 
@@ -17,16 +19,22 @@ Press **⌘K** to find a document by name or path. Use the arrow keys to select 
 | Edit Markdown or return to the reader | ⌥⌘E |
 | Show or hide the inspector | ⌥⌘O |
 | Open Backlinks or Review | ⌥⌘B or ⌥⌘R |
+| Previous or next change in a comparison | ⌥⌘[ or ⌥⌘] |
+| Save a private highlight | ⇧⌘H |
 | Start a private note on the selection | ⌥⌘N |
 | Submit the focused review draft | ⇧⌘Return |
 | Compare changes since last read, when available | ⇧⌘D |
-| Toggle distraction-free reading | ⇧⌘F |
+| Enter or exit Focus | ⇧⌘F |
 
 In Documents, type part of a name or path. Use **↑** and **↓** to move the highlight and **Return** to open that row. VoiceOver announces the highlighted document and its position in the results. “Currently open” identifies the document in the reader until you press Return. Escape clears the filter. The pane shortcuts bring the lists back when you’re reading in distraction-free mode.
 
-In Inbox and Recently Changed, use **↑** and **↓** to select a row and **Return** to open it. When a button or menu has focus, press **⇧⌘I** or **⇧⌘R** again to return to the list.
+If no names or paths match, choose **Search text** to look for the same phrase in document contents. Escape clears the query first, then returns to your previous pane. Open the document title to jump to a heading or reveal the file in Finder. Choose **Navigate → Show Outline** to keep the headings beside the document.
 
-To annotate a passage, select text and press **⌥⌘N**. Check the quoted passage before submitting. A private note stays on this Mac. Choose **Share…** explicitly to start a shared discussion. Escape dismisses an open confirmation or an unchanged editor. It preserves a draft with unsent text. Reading a document, reviewing an Inbox entry and approving a revision are separate actions.
+In Inbox and Recently Changed, use **↑** and **↓** to select a row and **Return** to open it. When a button or menu has focus, press **⇧⌘I** or **⇧⌘R** again to return to the list. The outline shows where Return will go. The **Open** label stays with the file you’re reading. **Changed since I read it** filters Recently Changed to files with a known earlier read. A first scan creates no review requests.
+
+**Mark Reviewed** keeps the current document open. Use **Undo** in the reader to return it to the queue, or open the named next request. If you mark an unopened submission reviewed from its context menu or VoiceOver actions, **Undo** appears at the bottom of the Inbox. VoiceOver names the reviewed file. If Return would open another request, VoiceOver names it too. Tab to **Undo** and press Space to restore the submission. It stays unread, and keyboard focus returns to the Inbox list.
+
+To annotate a passage, select text and press **⌥⌘N**. Check the quoted passage before submitting. A private note stays on this Mac. Choose **Comment** to draft a shared discussion. Escape dismisses an open confirmation or collapses a typed note or comment. **Resume** restores the draft, audience and quote. Choose **Keep Original Quote** or **Use New Selection** to resolve a changed selection. Reading a document, reviewing an Inbox entry and approving a revision are separate actions.
 
 ## Check a release build
 

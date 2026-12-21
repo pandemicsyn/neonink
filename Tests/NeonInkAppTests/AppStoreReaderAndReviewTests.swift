@@ -115,6 +115,39 @@ final class AppStoreReaderAndReviewTests: XCTestCase {
         return sources
     }
 
+    func testShowDiagramInDocumentResolvesTheOriginalFileAndContent() async throws {
+        let workspace = try makeTempDirectory(prefix: "DiagramJump")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Guides", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let fence = String(repeating: "\u{0060}", count: 3)
+        let markdown = "# Exposure\n\n\(fence)mermaid\nflowchart LR\nA --> B\n\(fence)\n"
+        _ = try writeUTF8(markdown, to: "Photo.md", in: root)
+        _ = try writeUTF8(markdown.replacingOccurrences(of: "Exposure", with: "Another"), to: "Other.md", in: root)
+        let library = LibraryRecord(displayName: "Guides", rootPath: root.path)
+        let photo = DocumentID(libraryID: library.id, relativePath: "Photo.md")
+        let other = DocumentID(libraryID: library.id, relativePath: "Other.md")
+        let (store, _, _) = try makeStore(appSupportDir: workspace.appendingPathComponent("Support"), libraries: [library])
+        store.openDocument(photo)
+        await flushDocumentWork(store)
+        let first = try XCTUnwrap(store.renderedDocument?.mermaidDiagrams.first)
+        let origin = DiagramWindowOrigin(document: photo, revision: store.currentDocumentRevision,
+                                         diagramID: first.id, ordinal: 1, source: first.source, section: "Exposure")
+        for _ in 0..<2 {
+            store.openDocument(other)
+            await flushDocumentWork(store)
+            XCTAssertEqual(store.currentDocumentID, other)
+            await store.showDiagramInDocument(origin)
+            XCTAssertEqual(store.currentDocumentID, photo)
+            XCTAssertEqual(store.pendingScrollTarget, .diagram(first.id))
+        }
+        let another = DiagramWindowOrigin(document: other, revision: nil, diagramID: first.id, ordinal: 1, source: first.source, section: nil)
+        XCTAssertEqual(another.title, "Diagram 1")
+        let a = store.diagramWindows.viewer(for: origin, show: {})
+        let b = store.diagramWindows.viewer(for: another, show: {})
+        XCTAssertFalse(a === b)
+    }
+
     // MARK: - B2 (P0): Exact Revision Read Replay
 
     func testB2OpenModifiedDocumentBeforeReconciliationReplaysExactRevisionReadAndRetainsDiffSource() async throws {
@@ -805,6 +838,38 @@ final class AppStoreReaderAndReviewTests: XCTestCase {
     }
 
     // MARK: - Relative URLs
+
+    func testImplicitLinkAsksBeforeOpeningAndNeverSubstitutesAnotherTarget() async throws {
+        let workspace = try makeTempDirectory(prefix: "LinkChoice")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let folder = workspace.appendingPathComponent("Library")
+        try writeUTF8("# Start\n\n[Plan](Plan#status)", to: "Start.md", in: folder)
+        let preferred = try writeUTF8("# First\n\n## Status", to: "Plan.md", in: folder)
+        try writeUTF8("# Second\n\n## Status", to: "Plan.markdown", in: folder)
+        let library = LibraryRecord(displayName: "Field Notes", rootPath: folder.path)
+        let (store, _, _) = try makeStore(appSupportDir: workspace.appendingPathComponent("Profile"), libraries: [library])
+        let start = DocumentID(libraryID: library.id, relativePath: "Start.md")
+        store.openDocument(start)
+        await flushDocumentWork(store)
+        store.handleLinkTap(rawHref: "Plan#status")
+        let stale = try XCTUnwrap(store.pendingLinkChoice)
+        XCTAssertEqual(stale.candidates.map(\.relativePath), ["Plan.md", "Plan.markdown"])
+        XCTAssertEqual(stale.fragment, "status")
+        XCTAssertEqual(store.currentDocumentID, start)
+        try FileManager.default.removeItem(at: preferred)
+        store.followLink(stale.candidates[0], from: stale)
+        await flushDocumentWork(store)
+        XCTAssertEqual(store.currentDocumentID, start)
+        XCTAssertNil(store.pendingLinkChoice)
+        try writeUTF8("# First", to: "Plan.md", in: folder)
+        store.handleLinkTap(rawHref: "Plan#status")
+        let choice = try XCTUnwrap(store.pendingLinkChoice)
+        store.followLink(choice.candidates[1], from: choice)
+        await flushDocumentWork(store)
+        XCTAssertEqual(store.currentDocumentID?.relativePath, "Plan.markdown")
+        XCTAssertEqual(store.loadedDocument?.sourceText, "# Second\n\n## Status")
+        XCTAssertTrue(store.canGoBack)
+    }
 
     func testRelativeAssetAndLinkResolutionHandlesNonCanonicalPathsAndQueries() throws {
         let workspace = try makeTempDirectory(prefix: "RelativeURLs")

@@ -4,21 +4,23 @@ import SwiftUI
 
 struct ReaderContainerView: View {
     @Bindable var store: AppStore
+    @Environment(\.openWindow) private var openWindow
     let reviewDraftSession: ReviewInspectorDraftSession
     @FocusState private var isFindFieldFocused: Bool
     @AppStorage(HTMLPreviewPreferences.javaScriptEnabledKey) private var runsPreviewScripts = HTMLPreviewPreferences.defaultJavaScriptEnabled
     @State private var isolatedHTMLState: IsolatedHTMLPreviewState = .idle
     @State private var readerContainerWidth: CGFloat = 720
     @State private var passageActionHandlerID: UUID?
+    @State private var deferredRecovery: RecoveryKey?
+
+    private struct RecoveryKey: Equatable {
+        let id: DocumentID
+        let revision: String
+    }
 
     init(store: AppStore, reviewDraftSession: ReviewInspectorDraftSession) {
         self.store = store
         self.reviewDraftSession = reviewDraftSession
-    }
-
-    private var currentLibrary: LibraryRecord? {
-        guard let docID = store.currentDocumentID else { return nil }
-        return store.library(for: docID.libraryID)
     }
 
     private var shouldShowInspectorPanel: Bool {
@@ -74,30 +76,6 @@ struct ReaderContainerView: View {
         runsPreviewScripts ? "JavaScript On" : "JavaScript Off"
     }
 
-    private var previewHelp: String {
-        "Read-only HTML preview. \(previewStatus). Network access is blocked. Change JavaScript in Settings → Appearance."
-    }
-
-    private var sourceToggleHelpText: String {
-        guard let loaded = store.loadedDocument else {
-            return "Show Source View (⌥⌘U)"
-        }
-        if loaded.forcesSourceFallback {
-            return "Source preview only — rendered view is unavailable for this file"
-        }
-        if loaded.format == .html {
-            return store.showSourceView ? "Show Isolated HTML Preview (⌥⌘U)" : "Show Source View (⌥⌘U)"
-        }
-        return store.showSourceView ? "Show Rendered Reader (⌥⌘U)" : "Show Source View (⌥⌘U)"
-    }
-
-    private var sourceToggleAccessibilityHint: String {
-        if store.loadedDocument?.forcesSourceFallback == true {
-            return "Rendered view is disabled for this file; showing bounded source preview"
-        }
-        return "Toggle between rendered document and raw source text"
-    }
-
     var body: some View {
         let colors = store.activeColors
         let capabilities = makeWorkspaceCapabilities()
@@ -105,16 +83,21 @@ struct ReaderContainerView: View {
         let isCompactToolbar = self.isCompactToolbar
 
         VStack(spacing: 0) {
-            toolbar(
-                colors: colors,
-                capabilities: capabilities,
-                reviewSummary: reviewSummary,
-                isCompactToolbar: isCompactToolbar
-            )
-
-            Rectangle()
-                .fill(colors.border.swiftUIColor)
-                .frame(height: 1)
+            if let receipt = store.readerReviewReceipt {
+                HStack {
+                    Label("Reviewed in Inbox · \(receipt.fileName)", systemImage: "checkmark.circle")
+                        .lineLimit(1).truncationMode(.middle)
+                    InboxUndoButton(receipt: receipt, reopen: store.reopenInboxEntryReview)
+                    Spacer(minLength: 4)
+                    if store.isReviewInboxSelected, let next = store.nextInboxTarget {
+                        Button("Open next · \(next.title)") {
+                            guard store.nextInboxTarget?.id == next.id else { return }
+                            store.openDocument(next.documentID, keepMiddlePane: true)
+                        }.lineLimit(1).help(next.relativePath)
+                    }
+                }.padding(10).background(colors.sidebarBackground.swiftUIColor)
+                Divider()
+            }
 
             if let preview = store.livePreviewOverride {
                 livePreviewBanner(preview: preview, colors: colors)
@@ -139,25 +122,25 @@ struct ReaderContainerView: View {
                     .frame(height: 1)
             }
 
-            if capabilities.showsRecoverableDraftCue {
+            if capabilities.showsRecoverableDraftCue, let disk = store.loadedDocument,
+               store.currentDocumentComparison != nil || store.sourceEditor.draftAndDiskDiverged {
+                let key = RecoveryKey(id: disk.id, revision: disk.contentRevision)
+                if deferredRecovery != key {
+                    DraftRecoveryBanner(store: store) { deferredRecovery = key }
+                        .background(colors.sidebarBackground.swiftUIColor)
+                    Divider()
+                }
+            } else if capabilities.showsRecoverableDraftCue {
                 ReaderRecoverableDraftBanner(
                     colors: colors,
                     isCompact: isCompactToolbar,
-                    onResumeEditing: {
-                        store.sourceEditor.beginEditing()
-                    }
+                    onResumeEditing: { store.sourceEditor.beginEditing() }
                 )
-                Rectangle()
-                    .fill(colors.border.swiftUIColor)
-                    .frame(height: 1)
-            }
-
-            if !capabilities.shouldDisplayEditorPane,
-               let comparison = store.currentDocumentComparison {
+                Divider()
+            } else if !capabilities.shouldDisplayEditorPane,
+                      let comparison = store.currentDocumentComparison {
                 changesSinceLastReadBanner(comparison: comparison, colors: colors)
-                Rectangle()
-                    .fill(colors.border.swiftUIColor)
-                    .frame(height: 1)
+                Divider()
             }
 
             if !capabilities.shouldDisplayEditorPane, store.isFindPresented {
@@ -176,6 +159,16 @@ struct ReaderContainerView: View {
                         readerBody(colors: colors)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
+                        if store.documentReview.undoableHighlight != nil {
+                            HStack {
+                                Label("Private highlight saved", systemImage: "highlighter")
+                                Button("Undo") { store.documentReview.undoHighlight() }
+                                    .accessibilityLabel("Undo highlight")
+                                Spacer()
+                                Button("Dismiss", systemImage: "xmark") { store.documentReview.dismissHighlightReceipt() }
+                                    .labelStyle(.iconOnly).buttonStyle(.plain)
+                            }.controlSize(.small).font(.callout).padding(.horizontal, 14).padding(.vertical, 6)
+                        }
                         if capabilities.showsPassageCaptureBar {
                             Rectangle()
                                 .fill(colors.border.swiftUIColor)
@@ -185,7 +178,7 @@ struct ReaderContainerView: View {
                                 previewText: store.passageSelection.selectionSummary.previewText,
                                 isCompact: isCompactToolbar,
                                 colors: colors,
-                                onCapturePassage: captureCurrentPassageForReview
+                                onAction: { store.passageSelection.requestSelectionAction($0) }
                             )
                         }
                     }
@@ -203,48 +196,15 @@ struct ReaderContainerView: View {
             }
         }
         .background(colors.readerBackground.swiftUIColor)
+        .toolbar {
+            ReaderTitleBar(store: store, capabilities: capabilities, summary: reviewSummary, previewStatus: isViewingIsolatedHTML ? previewStatus : nil)
+        }
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.size.width
         } action: { newWidth in
             if abs(newWidth - readerContainerWidth) >= 1 {
                 readerContainerWidth = newWidth
             }
-        }
-        .sheet(
-            item: Binding(
-                get: { store.documentReview.comparison },
-                set: { newValue in
-                    if newValue == nil {
-                        store.documentReview.dismissComparison()
-                    }
-                }
-            )
-        ) { comparison in
-            DocumentChangesView(
-                title: comparison.title,
-                relativePath: comparison.relativePath,
-                format: comparison.format,
-                priorText: comparison.priorText,
-                currentText: comparison.currentText,
-                priorLabel: comparison.priorLabel,
-                currentLabel: comparison.currentLabel,
-                themeSnapshot: store.activeThemeSnapshot,
-                onJumpToCurrentLine: { line, utf16Offset in
-                    store.documentReview.dismissComparison()
-                    if store.sourceEditor.isEditing {
-                        if let utf16Offset {
-                            store.sourceEditor.selection = EditorSelection(location: utf16Offset, length: 0)
-                        }
-                    } else {
-                        store.jumpFromChangesView(lineNumber: line, utf16Offset: utf16Offset)
-                    }
-                },
-                onClose: {
-                    store.documentReview.dismissComparison()
-                }
-            )
-            .frame(minWidth: 760, idealWidth: 920, minHeight: 540, idealHeight: 680)
-            .preferredColorScheme(store.preferredSwiftUIColorScheme)
         }
         .onChange(of: store.isFindPresented) { _, presented in
             if presented {
@@ -302,408 +262,6 @@ struct ReaderContainerView: View {
         .onChange(of: store.documentReview.state.operations) { _, _ in
             reviewDraftSession.reconcile(with: store.documentReview.state)
         }
-    }
-
-    // MARK: - Top Toolbar
-
-    private func toolbar(
-        colors: ThemePaletteColors,
-        capabilities: ReaderWorkspaceCapabilities,
-        reviewSummary: ReaderWorkspaceReviewSummary,
-        isCompactToolbar: Bool
-    ) -> some View {
-        let attentionTint = colors.windowBackground.warningText.swiftUIColor
-
-        return HStack(spacing: 10) {
-            HStack(spacing: 4) {
-                toolbarIconButton(
-                    systemImage: "chevron.left",
-                    isActive: false,
-                    isToggle: false,
-                    isDisabled: !store.canGoBack,
-                    help: "Back (⌘[)",
-                    accessibilityLabel: "Back",
-                    accessibilityHint: "Return to the previous document in history",
-                    colors: colors
-                ) {
-                    store.goBack()
-                }
-
-                toolbarIconButton(
-                    systemImage: "chevron.right",
-                    isActive: false,
-                    isToggle: false,
-                    isDisabled: !store.canGoForward,
-                    help: "Forward (⌘])",
-                    accessibilityLabel: "Forward",
-                    accessibilityHint: "Move forward in document history",
-                    colors: colors
-                ) {
-                    store.goForward()
-                }
-            }
-
-            breadcrumb(
-                colors: colors,
-                capabilities: capabilities,
-                isCompactToolbar: isCompactToolbar
-            )
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            HStack(spacing: 4) {
-                if capabilities.showsReaderOnlyToolbarControls {
-                    toolbarActionButton(
-                        title: isCompactToolbar ? nil : "Edit",
-                        systemImage: "pencil",
-                        isActive: false,
-                        isToggle: false,
-                        isDisabled: !capabilities.canStartEditing,
-                        showsDot: capabilities.showsRecoverableDraftCue,
-                        dotTint: colors.accent.swiftUIColor,
-                        badgeCount: nil,
-                        help: ReaderWorkspaceCopy.editButtonHelp(capabilities: capabilities),
-                        accessibilityLabel: ReaderWorkspaceCopy.editButtonAccessibilityLabel(
-                            capabilities: capabilities
-                        ),
-                        accessibilityHint: ReaderWorkspaceCopy.editButtonAccessibilityHint(
-                            capabilities: capabilities
-                        ),
-                        colors: colors
-                    ) {
-                        store.sourceEditor.beginEditing()
-                    }
-                    .accessibilityIdentifier("reader.toolbar.editButton")
-
-                    toolbarIconButton(
-                        systemImage: "doc.text.magnifyingglass",
-                        isActive: store.isDocumentChangesPresented,
-                        isToggle: true,
-                        isDisabled: !store.canCompareCurrentDocumentChanges,
-                        help: "Compare Changes Since Last Read (⇧⌘D)",
-                        accessibilityLabel: "Compare Changes Since Last Read",
-                        accessibilityHint: "Inspect differences between your last-read revision and the current revision",
-                        colors: colors
-                    ) {
-                        store.isDocumentChangesPresented = true
-                    }
-
-                    toolbarIconButton(
-                        systemImage: "magnifyingglass",
-                        isActive: store.isFindPresented,
-                        isToggle: true,
-                        isDisabled: !capabilities.canFindInDocument,
-                        help: "Find in Document (⌘F)",
-                        accessibilityLabel: "Find in Document",
-                        accessibilityHint: "Search text in the current document",
-                        colors: colors
-                    ) {
-                        if store.isFindPresented {
-                            store.closeFind()
-                        } else {
-                            store.openFind()
-                        }
-                    }
-
-                    toolbarIconButton(
-                        systemImage: "chevron.left.forwardslash.chevron.right",
-                        isActive: store.showSourceView,
-                        isToggle: true,
-                        isDisabled: !capabilities.canToggleSourceView(
-                            storeCanToggleSourceView: store.canToggleSourceView
-                        ),
-                        help: sourceToggleHelpText,
-                        accessibilityLabel: store.showSourceView ? "Rendered View" : "Source View",
-                        accessibilityHint: sourceToggleAccessibilityHint,
-                        colors: colors
-                    ) {
-                        store.toggleSourceView()
-                    }
-                }
-
-                toolbarIconButton(
-                    systemImage: "list.bullet.indent",
-                    isActive: store.showOutline && !store.isDistractionFree && store.selectedInspectorTab == .outline,
-                    isToggle: true,
-                    isDisabled: store.currentDocumentID == nil || store.isDistractionFree,
-                    help: store.showOutline && store.selectedInspectorTab == .outline ? "Hide Outline (⌥⌘O)" : "Show Outline (⌥⌘O)",
-                    accessibilityLabel: "Document Outline",
-                    accessibilityHint: "Show or hide the document heading outline inspector",
-                    colors: colors
-                ) {
-                    if store.showOutline && store.selectedInspectorTab == .outline {
-                        store.showOutline = false
-                    } else {
-                        store.selectedInspectorTab = .outline
-                        store.showOutline = true
-                    }
-                }
-
-                toolbarIconButton(
-                    systemImage: "link",
-                    isActive: store.showOutline && !store.isDistractionFree && store.selectedInspectorTab == .backlinks,
-                    isToggle: true,
-                    isDisabled: store.currentDocumentID == nil || store.isDistractionFree,
-                    help: store.showOutline && store.selectedInspectorTab == .backlinks ? "Hide Backlinks (⌥⌘B)" : "Show Backlinks (⌥⌘B)",
-                    accessibilityLabel: "Document Backlinks, \(store.backlinksCount)",
-                    accessibilityHint: "Show or hide documents linking to the current note",
-                    colors: colors
-                ) {
-                    if store.showOutline && store.selectedInspectorTab == .backlinks {
-                        store.showOutline = false
-                    } else {
-                        store.selectedInspectorTab = .backlinks
-                        store.showOutline = true
-                        store.refreshBacklinksForCurrentDocument()
-                    }
-                }
-
-                toolbarActionButton(
-                    title: isCompactToolbar ? nil : "Review",
-                    systemImage: "text.bubble",
-                    isActive: capabilities.isReviewInspectorVisible,
-                    isToggle: true,
-                    isDisabled: store.currentDocumentID == nil || store.isDistractionFree,
-                    showsDot: reviewSummary.hasAttentionNeeded,
-                    dotTint: attentionTint,
-                    badgeCount: (!isCompactToolbar && reviewSummary.itemCount > 0) ? reviewSummary.itemCount : nil,
-                    help: ReaderWorkspaceCopy.reviewButtonHelp(
-                        isActive: capabilities.isReviewInspectorVisible,
-                        summary: reviewSummary
-                    ),
-                    accessibilityLabel: ReaderWorkspaceCopy.reviewAccessibilityLabel(summary: reviewSummary),
-                    accessibilityHint: "Show or hide private notes, shared comments, and revision approval",
-                    colors: colors
-                ) {
-                    if store.showOutline && store.selectedInspectorTab == .review {
-                        store.showOutline = false
-                    } else {
-                        store.selectedInspectorTab = .review
-                        store.showOutline = true
-                    }
-                }
-                .accessibilityIdentifier("reader.toolbar.reviewButton")
-
-                toolbarIconButton(
-                    systemImage: store.isDistractionFree
-                        ? "arrow.down.right.and.arrow.up.left"
-                        : "arrow.up.left.and.arrow.down.right",
-                    isActive: store.isDistractionFree,
-                    isToggle: true,
-                    isDisabled: false,
-                    help: store.isDistractionFree ? "Exit Distraction-Free Mode (⇧⌘F)" : "Distraction-Free Mode (⇧⌘F)",
-                    accessibilityLabel: store.isDistractionFree ? "Exit Distraction-Free Mode" : "Distraction-Free Mode",
-                    accessibilityHint: "Hide navigation panes for focused reading",
-                    colors: colors
-                ) {
-                    store.isDistractionFree.toggle()
-                }
-
-                toolbarIconButton(
-                    systemImage: "paintpalette",
-                    isActive: store.isAppearanceSettingsVisible,
-                    isToggle: true,
-                    isDisabled: false,
-                    help: "Appearance & Themes (⌘,)",
-                    accessibilityLabel: "Appearance and Themes",
-                    accessibilityHint: "Open theme and typography preferences",
-                    colors: colors
-                ) {
-                    store.requestsAppearanceSettings = true
-                }
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(colors.windowBackground.swiftUIColor)
-    }
-
-    @ViewBuilder
-    private func breadcrumb(
-        colors: ThemePaletteColors,
-        capabilities: ReaderWorkspaceCapabilities,
-        isCompactToolbar: Bool
-    ) -> some View {
-        if let docID = store.currentDocumentID {
-            let libraryName = currentLibrary?.displayName ?? "Library"
-
-            HStack(spacing: 6) {
-                Text(libraryName)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(colors.text.swiftUIColor)
-                    .lineLimit(1)
-
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(colors.mutedText.swiftUIColor)
-                    .accessibilityHidden(true)
-
-                if capabilities.shouldDisplayEditorPane {
-                    Text("Editing Markdown")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(colors.mutedText.swiftUIColor)
-                        .lineLimit(1)
-                } else {
-                    Text(docID.relativePath)
-                        .font(.system(size: 12, weight: .regular))
-                        .foregroundStyle(colors.mutedText.swiftUIColor)
-                        .lineLimit(1)
-                        .truncationMode(.head)
-
-                    if isViewingIsolatedHTML {
-                        HStack(spacing: 4) {
-                            Image(systemName: "lock.shield.fill")
-                                .font(.system(size: 10, weight: .semibold))
-                            Text(isCompactToolbar ? previewStatus : "Isolated HTML · \(previewStatus)")
-                                .font(.system(size: 10, weight: .semibold))
-                                .lineLimit(1)
-                        }
-                        .foregroundStyle(colors.accent.swiftUIColor)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(
-                            Capsule()
-                                .fill(colors.accent.swiftUIColor.opacity(0.14))
-                        )
-                        .overlay(
-                            Capsule()
-                                .stroke(colors.accent.swiftUIColor.opacity(0.35), lineWidth: 1)
-                        )
-                        .fixedSize()
-                        .help(previewHelp)
-                    }
-                }
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel("Document path: \(libraryName), \(docID.relativePath)")
-            .accessibilityValue(isViewingIsolatedHTML ? previewHelp : "")
-        } else {
-            Text("Reader")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(colors.mutedText.swiftUIColor)
-        }
-    }
-
-    private func toolbarActionButton(
-        title: String?,
-        systemImage: String,
-        isActive: Bool,
-        isToggle: Bool,
-        isDisabled: Bool,
-        showsDot: Bool,
-        dotTint: Color,
-        badgeCount: Int?,
-        help: String,
-        accessibilityLabel: String,
-        accessibilityHint: String,
-        colors: ThemePaletteColors,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            HStack(spacing: 4) {
-                ZStack(alignment: .topTrailing) {
-                    Image(systemName: systemImage)
-                        .font(.system(size: 12, weight: .medium))
-
-                    if showsDot {
-                        Circle()
-                            .fill(dotTint)
-                            .frame(width: 5, height: 5)
-                            .offset(x: 3, y: -2)
-                            .accessibilityHidden(true)
-                    }
-                }
-
-                if let title {
-                    Text(title)
-                        .font(.system(size: 11.5, weight: isActive ? .semibold : .medium))
-                        .lineLimit(1)
-                }
-
-                if let badgeCount {
-                    Text("\(badgeCount)")
-                        .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 1)
-                        .background(
-                            Capsule()
-                                .fill(
-                                    isActive
-                                        ? colors.accent.swiftUIColor.opacity(0.16)
-                                        : colors.readerBackground.swiftUIColor.opacity(0.8)
-                                )
-                        )
-                }
-            }
-            .foregroundStyle(
-                isDisabled
-                    ? colors.mutedText.swiftUIColor.opacity(0.4)
-                    : (isActive ? colors.accent.swiftUIColor : colors.text.swiftUIColor)
-            )
-            .padding(.horizontal, title == nil ? 0 : 7)
-            .frame(minWidth: 26, minHeight: 24)
-            .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(isActive ? colors.selection.swiftUIColor : Color.clear)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .stroke(
-                        isActive ? colors.accent.swiftUIColor.opacity(0.45) : Color.clear,
-                        lineWidth: 1
-                    )
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .fixedSize()
-        .disabled(isDisabled)
-        .help(help)
-        .accessibilityLabel(accessibilityLabel)
-        .accessibilityHint(accessibilityHint)
-        .accessibilityValue(isToggle ? (isActive ? "On" : "Off") : "")
-        .accessibilityAddTraits((isToggle && isActive) ? .isSelected : [])
-    }
-
-    private func toolbarIconButton(
-        systemImage: String,
-        isActive: Bool,
-        isToggle: Bool,
-        isDisabled: Bool,
-        help: String,
-        accessibilityLabel: String,
-        accessibilityHint: String,
-        colors: ThemePaletteColors,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Image(systemName: systemImage)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(
-                    isDisabled
-                        ? colors.mutedText.swiftUIColor.opacity(0.4)
-                        : (isActive ? colors.accent.swiftUIColor : colors.text.swiftUIColor)
-                )
-                .frame(width: 26, height: 24)
-                .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(isActive ? colors.selection.swiftUIColor : Color.clear)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .stroke(
-                            isActive ? colors.accent.swiftUIColor.opacity(0.45) : Color.clear,
-                            lineWidth: 1
-                        )
-                )
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(isDisabled)
-        .help(help)
-        .accessibilityLabel(accessibilityLabel)
-        .accessibilityHint(accessibilityHint)
-        .accessibilityValue(isToggle ? (isActive ? "On" : "Off") : "")
-        .accessibilityAddTraits((isToggle && isActive) ? .isSelected : [])
     }
 
     // MARK: - Banners
@@ -907,7 +465,7 @@ struct ReaderContainerView: View {
                 Button {
                     store.isDocumentChangesPresented = true
                 } label: {
-                    Label("Compare Changes", systemImage: "doc.text.magnifyingglass")
+                    Label("Last Read ↔ Current", systemImage: "doc.text.magnifyingglass")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(colors.accent.swiftUIColor)
                         .padding(.horizontal, 8)
@@ -1253,12 +811,13 @@ struct ReaderContainerView: View {
     @MainActor
     static func openPrivateNoteComposerIfEligible(
         in draftSession: ReviewInspectorDraftSession,
-        state: ReviewInspectorState
+        state: ReviewInspectorState,
+        audience: ReviewAnnotationAudience = .privateNote
     ) -> PrivateComposerOpenOutcome {
         guard let document = state.document else {
             return .awaitingSelection
         }
-        guard document.canCreatePrivateNote else {
+        guard audience == .privateNote ? document.canCreatePrivateNote : document.canCreateSharedComment else {
             return .unavailable
         }
         guard let selection = state.activeSelectionForCurrentDocument,
@@ -1275,14 +834,19 @@ struct ReaderContainerView: View {
 
         var updated = draftSession.draftStore
         let existingComposer = updated.bucket(for: document.documentID).composer
-        if existingComposer.isExpanded && existingComposer.hasUnsentText {
+        if existingComposer.hasUnsentText {
+            if !existingComposer.isExpanded {
+                updated.resumeComposer(for: document.documentID)
+                draftSession.draftStore = updated
+                draftSession.requestedPrivateNoteFocus = document.documentID
+            }
             return .alreadyOpenWithUnsentDraft
         }
 
         updated.openComposer(
             for: document.documentID,
             selection: selection,
-            audience: .privateNote
+            audience: audience
         )
         if updated != draftSession.draftStore {
             draftSession.draftStore = updated
@@ -1299,30 +863,14 @@ struct ReaderContainerView: View {
     ) {
         guard !store.sourceEditor.isEditing,
               case .selectionActionRequested(let intent, _) = event,
-              intent == .privateNote else {
-            return
-        }
-        if openPrivateNoteComposerIfEligible(
-            in: draftSession,
-            state: store.documentReview.state
-        ) == .awaitingSelection {
+              intent != .highlight else { return }
+        let audience: ReviewAnnotationAudience = intent == .sharedComment ? .sharedComment : .privateNote
+        if openPrivateNoteComposerIfEligible(in: draftSession, state: store.documentReview.state, audience: audience) == .awaitingSelection {
             Task { @MainActor [weak store, weak draftSession] in
                 guard let store, let draftSession, !store.sourceEditor.isEditing else { return }
-                _ = openPrivateNoteComposerIfEligible(
-                    in: draftSession,
-                    state: store.documentReview.state
-                )
+                _ = openPrivateNoteComposerIfEligible(in: draftSession, state: store.documentReview.state, audience: audience)
             }
         }
-    }
-
-    func captureCurrentPassageForReview() {
-        guard makeWorkspaceCapabilities().canCapturePassageForReview else { return }
-        NeonInkCommands.performAnnotateSelectionInReviewCommand(on: store)
-        _ = Self.openPrivateNoteComposerIfEligible(
-            in: reviewDraftSession,
-            state: store.documentReview.state
-        )
     }
 
     // MARK: - Reader Body
@@ -1422,6 +970,13 @@ struct ReaderContainerView: View {
                 passageSelectionController: store.passageSelection,
                 mermaidSnapshotService: freshRenderedDocument?.mermaidDiagrams.isEmpty == false
                     ? MermaidReaderController.defaultService(for: store.persistence.fileURL) : nil,
+                diagramViewer: { [weak store, openWindow] origin in
+                    guard let store else { return MermaidDiagramZoomWindowController() }
+                    return store.diagramWindows.viewer(for: origin) { [weak store] in
+                        openWindow(id: NeonInkSceneID.mainWindow)
+                        Task { @MainActor in await store?.showDiagramInDocument(origin) }
+                    }
+                },
                 onContentWidthChange: { width in
                     store.reRenderPreservingAnchor(contentWidth: width)
                 },
@@ -1451,117 +1006,17 @@ struct ReaderContainerView: View {
         }
     }
 
+    @ViewBuilder
     private func emptyReaderState(colors: ThemePaletteColors) -> some View {
-        VStack(spacing: 20) {
-            Spacer()
-
-            VStack(spacing: 8) {
-                Image(systemName: "book.pages")
-                    .font(.system(size: 38, weight: .ultraLight))
-                    .foregroundStyle(colors.accent.swiftUIColor)
-                    .accessibilityHidden(true)
-
-                Text("Select a document to read")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(colors.text.swiftUIColor)
-
-                Text("Choose a note from the list, or jump straight to any file with Quick Open.")
-                    .font(.system(size: 13))
-                    .foregroundStyle(colors.mutedText.swiftUIColor)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: 360)
+        if store.libraries.isEmpty || store.isSearchSelected {
+            Color.clear
+        } else {
+            ContentUnavailableView {
+                Label("Select a document", systemImage: "doc.text")
+            } actions: {
+                Button("Quick Open…") { store.quickOpen() }
             }
-
-            VStack(alignment: .leading, spacing: 8) {
-                shortcutRow(keys: "⌘K", label: "Quick Open by filename", colors: colors)
-                shortcutRow(keys: "⌥⌘F", label: "Full-text search across libraries", colors: colors)
-                shortcutRow(keys: "⇧⌘I", label: "Inbox", colors: colors)
-                shortcutRow(keys: "⌘F", label: "Find in current document", colors: colors)
-                shortcutRow(keys: "⌥⌘E", label: "Edit Markdown document", colors: colors)
-                shortcutRow(keys: "⌥⌘R", label: "Review notes & comments", colors: colors)
-                shortcutRow(keys: "⌘,", label: "Appearance & Themes", colors: colors)
-                shortcutRow(keys: "⇧⌘F", label: "Toggle Distraction-Free Mode", colors: colors)
-            }
-            .padding(16)
-            .frame(width: 310)
-            .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(colors.windowBackground.swiftUIColor)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .stroke(colors.border.swiftUIColor, lineWidth: 1)
-            )
-
-            HStack(spacing: 10) {
-                Button {
-                    store.isQuickOpenPresented = true
-                } label: {
-                    Label("Quick Open", systemImage: "magnifyingglass")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(colors.windowBackground.swiftUIColor)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 7)
-                        .background(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(colors.accent.swiftUIColor)
-                        )
-                }
-                .buttonStyle(.plain)
-                .disabled(store.libraries.isEmpty)
-                .opacity(store.libraries.isEmpty ? 0.5 : 1)
-
-                Button {
-                    store.presentAddLibraryPanel()
-                } label: {
-                    Label("Add Library", systemImage: "folder.badge.plus")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(colors.text.swiftUIColor)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 7)
-                        .background(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(colors.windowBackground.swiftUIColor)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .stroke(colors.border.swiftUIColor, lineWidth: 1)
-                        )
-                }
-                .buttonStyle(.plain)
-            }
-
-            Spacer()
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(24)
-    }
-
-    private func shortcutRow(keys: String, label: String, colors: ThemePaletteColors) -> some View {
-        HStack(spacing: 12) {
-            Text(keys)
-                .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                .foregroundStyle(colors.text.swiftUIColor)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-                .frame(minWidth: 56, alignment: .center)
-                .background(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(colors.codeBackground.swiftUIColor)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .stroke(colors.border.swiftUIColor, lineWidth: 1)
-                )
-
-            Text(label)
-                .font(.system(size: 12))
-                .foregroundStyle(colors.mutedText.swiftUIColor)
-
-            Spacer(minLength: 0)
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(label), shortcut \(keys)")
     }
 
     // MARK: - Right Inspector (Outline + Backlinks + Review)
@@ -1571,32 +1026,18 @@ struct ReaderContainerView: View {
         reviewSummary summary: ReaderWorkspaceReviewSummary
     ) -> some View {
         let headings = (store.showSourceView ? [] : (store.loadedDocument?.outline ?? []))
-        let backlinkCount = store.backlinksCount
 
         return VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 4) {
-                inspectorTabButton(
-                    tab: .outline,
-                    count: headings.count,
-                    hasAttention: false,
-                    accessibilityLabel: "\(ReaderInspectorTab.outline.displayName), \(headings.count)",
-                    colors: colors
-                )
-                inspectorTabButton(
-                    tab: .backlinks,
-                    count: backlinkCount,
-                    hasAttention: false,
-                    accessibilityLabel: "\(ReaderInspectorTab.backlinks.displayName), \(backlinkCount)",
-                    colors: colors
-                )
-                inspectorTabButton(
-                    tab: .review,
-                    count: summary.itemCount,
-                    hasAttention: summary.hasAttentionNeeded,
-                    accessibilityLabel: ReaderWorkspaceCopy.reviewAccessibilityLabel(summary: summary),
-                    colors: colors
-                )
+            Picker("Inspector", selection: Binding(
+                get: { store.selectedInspectorTab },
+                set: { store.selectInspector($0, pin: true) }
+            )) {
+                ForEach(ReaderInspectorTab.allCases) { tab in
+                    Text(tab.displayName).tag(tab)
+                }
             }
+            .pickerStyle(.segmented).labelsHidden()
+            .accessibilityLabel("Inspector")
             .padding(.horizontal, 8)
             .padding(.vertical, 7)
             .background(colors.sidebarBackground.swiftUIColor)
@@ -1616,6 +1057,7 @@ struct ReaderContainerView: View {
                     },
                     state: store.backlinksState,
                     selectedSourceDocumentID: nil,
+                    location: { store.displayLocation($0) },
                     colors: colors,
                     onOpenBacklink: { mention in
                         store.openBacklink(mention)
@@ -1633,6 +1075,10 @@ struct ReaderContainerView: View {
                     colors: colors,
                     state: store.documentReview.state,
                     draftSession: reviewDraftSession,
+                    previewSaved: store.sourceEditor.isEditing ? { store.sourceEditor.returnToReader() } : nil,
+                    captureAnchor: { await store.documentReview.draftAnchor(for: $0) },
+                    markOriginal: { store.documentReview.markDraftQuote($0) },
+                    compareLastRead: store.canCompareCurrentDocumentChanges ? { store.isDocumentChangesPresented = true } : nil,
                     onAction: { action in
                         store.documentReview.send(action)
                     }
@@ -1640,72 +1086,6 @@ struct ReaderContainerView: View {
             }
         }
         .background(colors.sidebarBackground.swiftUIColor)
-    }
-
-    private func inspectorTabButton(
-        tab: ReaderInspectorTab,
-        count: Int,
-        hasAttention: Bool,
-        accessibilityLabel: String,
-        colors: ThemePaletteColors
-    ) -> some View {
-        let isSelected = (store.selectedInspectorTab == tab)
-
-        return Button {
-            store.selectedInspectorTab = tab
-            if tab == .backlinks {
-                store.refreshBacklinksForCurrentDocument()
-            }
-        } label: {
-            HStack(spacing: 4) {
-                Text(tab.displayName)
-                    .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
-                    .foregroundStyle(isSelected ? colors.accent.swiftUIColor : colors.mutedText.swiftUIColor)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.9)
-
-                Text("\(count)")
-                    .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                    .foregroundStyle(
-                        hasAttention
-                            ? colors.windowBackground.warningText.swiftUIColor
-                            : (isSelected ? colors.accent.swiftUIColor : colors.mutedText.swiftUIColor)
-                    )
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 1)
-                    .background(
-                        Capsule()
-                            .fill(
-                                hasAttention
-                                    ? colors.windowBackground.warningText.swiftUIColor.opacity(0.16)
-                                    : (
-                                        isSelected
-                                            ? colors.accent.swiftUIColor.opacity(0.16)
-                                            : colors.windowBackground.swiftUIColor.opacity(0.7)
-                                    )
-                            )
-                    )
-                    .fixedSize()
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, 4)
-            .padding(.vertical, 4)
-            .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(isSelected ? colors.selection.swiftUIColor : Color.clear)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .stroke(
-                        isSelected ? colors.accent.swiftUIColor.opacity(0.45) : Color.clear,
-                        lineWidth: 1
-                    )
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(accessibilityLabel)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     @ViewBuilder

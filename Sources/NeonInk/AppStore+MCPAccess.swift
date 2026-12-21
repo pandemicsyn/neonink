@@ -17,7 +17,6 @@ public extension AppStore {
     }
 
     func openSharingSettings(for libraryID: UUID) {
-        pendingExclusionsEditorLibraryID = nil
         refreshMCPAccessState()
         sharingEditorLibrary = library(for: libraryID)
     }
@@ -34,7 +33,7 @@ public extension AppStore {
     ///   persisted library registration matches the intended in-memory `LibraryRecord` (root path,
     ///   display name, and exclusions) before writing `<stateDir>/MCP/access.json`.
     @discardableResult
-    func setMCPAccessLevel(_ level: MCPAccessLevel, for libraryID: UUID) -> Bool {
+    func setMCPAccessLevel(_ level: MCPAccessLevel, for libraryID: UUID, preview: LibraryAccessPreview? = nil) -> Bool {
         guard let targetIndex = libraries.firstIndex(where: { $0.id == libraryID }) else {
             return false
         }
@@ -58,6 +57,11 @@ public extension AppStore {
                 context: .mcpGrant
             ) {
             case .allowed(let candidateIdentity, let replacedRoot):
+                if let preview, !preview.matches(targetLibrary, liveIdentity: candidateIdentity) {
+                    refreshMCPAccessState()
+                    showBanner("This folder or its exclusions changed. Review the updated scope before sharing.", kind: .warning)
+                    return false
+                }
                 didReplaceRoot = replacedRoot
                 if replacedRoot {
                     libraries[targetIndex].rootIdentity = candidateIdentity

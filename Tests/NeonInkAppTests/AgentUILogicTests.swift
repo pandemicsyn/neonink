@@ -155,46 +155,30 @@ final class AgentUILogicTests: XCTestCase {
         let libA = LibraryRecord(displayName: "Notes", rootPath: "/tmp/notes")
         let libB = LibraryRecord(displayName: "Project", rootPath: "/tmp/project")
 
+        func scope(_ statuses: [UUID: MCPGrantStatus], serving: Bool = true,
+                   offline: Set<UUID> = [], error: String? = nil) -> AgentServicePresentation.SharingScope {
+            AgentServicePresentation.sharingScope(
+                libraries: [libA, libB], grantStatuses: statuses, offlineLibraryIDs: offline,
+                storeErrorMessage: error, serving: serving
+            )
+        }
+        XCTAssertEqual(scope([:]).label, "0 libraries shared")
+        let grants: [UUID: MCPGrantStatus] = [libA.id: .active(.readOnly), libB.id: .active(.readWrite)]
+        XCTAssertEqual(scope(grants).label, "2 libraries shared")
+        XCTAssertEqual(scope(grants, offline: [libA.id]).label, "1 library shared")
+        XCTAssertEqual(scope(grants, error: "unavailable").accessibleCount, 0)
+        XCTAssertEqual(scope(grants, serving: false).accessibleCount, 0)
+        XCTAssertTrue(scope(grants, serving: false).detail.contains("2 saved permissions"))
+        XCTAssertEqual(scope([libA.id: .invalidatedRootMismatch(configuredLevel: .readOnly)]).accessibleCount, 0)
         XCTAssertEqual(
-            AgentServicePresentation.sharedLibrariesSummary(
-                libraries: [],
-                grantStatuses: [:],
-                offlineLibraryIDs: [],
-                storeErrorMessage: nil
-            ),
-            "No libraries connected"
+            AgentServicePresentation.libraryStatusBadge(grantStatus: .active(.readOnly), isOffline: false,
+                                                        storeErrorMessage: nil, serving: false),
+            .init(label: "Inactive · Read Only", tone: .neutral)
         )
-
-        XCTAssertEqual(
-            AgentServicePresentation.sharedLibrariesSummary(
-                libraries: [libA, libB],
-                grantStatuses: [libA.id: .off, libB.id: .off],
-                offlineLibraryIDs: [],
-                storeErrorMessage: nil
-            ),
-            "All libraries private"
-        )
-
-        XCTAssertEqual(
-            AgentServicePresentation.sharedLibrariesSummary(
-                libraries: [libA, libB],
-                grantStatuses: [libA.id: .active(.readOnly), libB.id: .off],
-                offlineLibraryIDs: [],
-                storeErrorMessage: nil
-            ),
-            "1 of 2 libraries shared"
-        )
-
-        XCTAssertEqual(
-            AgentServicePresentation.sharedLibrariesSummary(
-                libraries: [libA, libB],
-                grantStatuses: [libA.id: .active(.readOnly), libB.id: .active(.readWrite)],
-                offlineLibraryIDs: [libA.id],
-                storeErrorMessage: nil
-            ),
-            "1 of 2 libraries shared"
-        )
-
+        for client in MCPClientConfiguration.allCases {
+            XCTAssertFalse(AgentServicePresentation.setupStep(for: client).isEmpty)
+            XCTAssertTrue(client.snippet(port: 7483).contains(MCPClientConfiguration.tokenEnvironmentVariable))
+        }
         XCTAssertEqual(
             AgentServicePresentation.libraryStatusBadge(
                 grantStatus: .off,
@@ -311,6 +295,14 @@ final class AgentUILogicTests: XCTestCase {
         XCTAssertTrue(AppLifecyclePolicy.shouldReopenMainWindow(hasVisibleWindows: false))
         XCTAssertFalse(AppLifecyclePolicy.shouldReopenMainWindow(hasVisibleWindows: true))
 
+        for tab in NeonInkSettingsTab.allCases {
+            XCTAssertEqual(NeonInkSettingsTab.fromLaunchArgument(tab.title), tab)
+            XCTAssertTrue(tab.matches(tab.title))
+            XCTAssertTrue(tab.matches("  "))
+        }
+        XCTAssertEqual(NeonInkSettingsTab.allCases.filter { $0.matches("HTML JavaScript") }, [.privacy])
+        XCTAssertEqual(NeonInkSettingsTab.allCases.filter { $0.matches("font size") }, [.reading])
+        XCTAssertEqual(NeonInkSettingsTab.allCases.filter { $0.matches("mcp") }, [.agents])
         XCTAssertNil(AppLifecyclePolicy.parseInitialSettingsTab(arguments: ["NeonInk"]))
         XCTAssertNil(AppLifecyclePolicy.parseInitialSettingsTab(arguments: ["NeonInk", "--open-settings"]))
         XCTAssertNil(AppLifecyclePolicy.parseInitialSettingsTab(arguments: ["NeonInk", "--open-settings", "unknown"]))
@@ -346,7 +338,7 @@ final class AgentUILogicTests: XCTestCase {
 
     func testAppSceneCoordinatorStartsServiceOnceAndRoutesScenes() async {
         let coordinator = AppSceneCoordinator()
-        XCTAssertEqual(coordinator.selectedSettingsTab, .appearance)
+        XCTAssertEqual(coordinator.selectedSettingsTab, .reading)
         XCTAssertFalse(coordinator.openMainWindow())
 
         var openedMainCount = 0

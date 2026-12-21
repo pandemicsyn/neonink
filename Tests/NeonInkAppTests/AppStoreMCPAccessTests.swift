@@ -629,7 +629,100 @@ final class AppStoreMCPAccessTests: XCTestCase {
         XCTAssertEqual(store.statusBanner?.kind, .info)
     }
 
-    func testSharingSheetSelectionSyncAndDeferredExclusionsSheetTransition() async throws {
+    func testAccessPreviewListsOnlyPermittedPathsAndThreadsWithoutGranting() async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Notes")
+        let body = "Blue hour"
+        try writeUTF8(body, to: "Iceland/Aurora.md", in: root)
+        try writeUTF8("report", to: "Night.html", in: root)
+        try writeUTF8(body, to: "vendor/private.md", in: root)
+        try writeUTF8("hidden", to: ".hidden.md", in: root)
+        let outside = try writeUTF8("outside", to: "outside.md", in: workspace)
+        try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("alias.md"), withDestinationURL: outside)
+        let before = try directorySnapshot(at: root)
+        let (store, _) = try makeStore(appSupportDir: workspace.appendingPathComponent("State"))
+        defer { store.shutdownMonitoring() }
+        let library = try XCTUnwrap(store.addLibrary(url: root))
+        await store.lastMonitoringTask?.value
+        let id = DocumentID(libraryID: library.id, relativePath: "Iceland/Aurora.md")
+        let hiddenID = DocumentID(libraryID: library.id, relativePath: "vendor/private.md")
+        let anchor = try XCTUnwrap(TextQuoteAnchor.capture(in: body, range: NSRange(location: 0, length: 4),
+                                                           surface: .markdownSource,
+                                                           revision: DocumentRevisionHasher.sha256Hex(data: Data(body.utf8))))
+        _ = try await store.sharedCommentStore.startThread(documentID: id, anchor: anchor, body: "One")
+        _ = try await store.sharedCommentStore.startThread(documentID: hiddenID, anchor: anchor, body: "Two")
+        _ = try await store.privateNoteStore.createNote(documentID: id, anchor: anchor, body: "Personal")
+        let preview = try await LibraryAccessPreview.load(library, comments: store.sharedCommentStore)
+        XCTAssertEqual(preview.included, ["Iceland/Aurora.md", "Night.html"])
+        XCTAssertEqual(preview.excluded, ["vendor/"])
+        XCTAssertEqual(preview.sharedThreadCount, 1)
+        XCTAssertEqual(preview.sharedThreadPaths, ["Iceland/Aurora.md"])
+        XCTAssertFalse(store.agentServer.enabled)
+        XCTAssertEqual(store.mcpGrantStatus(for: library.id), .off)
+        XCTAssertEqual(try directorySnapshot(at: root), before)
+
+        try FileManager.default.moveItem(at: root, to: workspace.appendingPathComponent("Original"))
+        try writeUTF8("replacement", to: "Iceland/Aurora.md", in: root)
+        XCTAssertFalse(store.setMCPAccessLevel(.readWrite, for: library.id, preview: preview))
+        XCTAssertEqual(store.mcpGrantStatus(for: library.id), .off)
+        do {
+            _ = try await LibraryAccessPreview.load(library, comments: store.sharedCommentStore)
+            XCTFail("The original preview must not follow a replacement folder.")
+        } catch { XCTAssertTrue(error is MCPReadError) }
+    }
+
+    func testRuleEditsAreAtomicAndClearRestoresAnEditedRule() {
+        var rules = ExclusionRuleEditor(draft: LibraryExclusionsDraft(patterns: ["vendor", "archive"]))
+        rules.edit("archive")
+        rules.input = "Iceland/Drafts, ../other"
+        rules.apply()
+        XCTAssertEqual(rules.draft.patterns, ["vendor", "archive"])
+        XCTAssertTrue(rules.isEditing)
+        rules.clear()
+        XCTAssertEqual(try rules.proposal.get().patterns, ["vendor", "archive"])
+        rules.edit("archive")
+        rules.input = "Iceland/Drafts, *.generated.html"
+        rules.apply()
+        XCTAssertFalse(rules.isEditing)
+        XCTAssertEqual(rules.draft.patterns, ["vendor", "Iceland/Drafts", "*.generated.html"])
+    }
+
+    func testExclusionPreviewCoversNoMatchesOneFolderEveryDocumentAndBroaderScope() async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Notes")
+        try writeUTF8("one", to: "Iceland/Aurora.md", in: root)
+        try writeUTF8("two", to: "Iceland/Lagoon.md", in: root)
+        try writeUTF8("three", to: "Report.html", in: root)
+        try writeUTF8("four", to: "vendor/old.md", in: root)
+        let original = try directorySnapshot(at: root)
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path, exclusions: ["vendor", "unused"])
+        let current = try await ExclusionInventory.load(library)
+        let none = try await current.impact(saved: library.exclusions, proposed: library.exclusions + ["nothing"])
+        XCTAssertEqual(none.newlyExcluded.count, 0)
+        XCTAssertFalse(none.couldBroadenAccess)
+        let folder = try await current.impact(saved: library.exclusions, proposed: library.exclusions + ["Iceland"])
+        XCTAssertEqual(folder.newlyExcluded.sample, ["Iceland/Aurora.md", "Iceland/Lagoon.md"])
+        XCTAssertEqual(folder.remaining, 1)
+        let all = try await current.impact(saved: library.exclusions, proposed: library.exclusions + ["*"])
+        XCTAssertEqual(all.newlyExcluded.count, 3)
+        XCTAssertEqual(all.remaining, 0)
+        var changed = library
+        changed.exclusions = ExclusionInventory.scanRules(saved: library.exclusions, proposed: ["unused"])
+        let expanded = try await ExclusionInventory.load(changed)
+        let gained = try await expanded.impact(saved: library.exclusions, proposed: ["unused"])
+        XCTAssertTrue(gained.couldBroadenAccess)
+        XCTAssertEqual(gained.newlyIncluded.sample, ["vendor/old.md"])
+        changed.exclusions = ["vendor"]
+        let alsoExpanded = try await ExclusionInventory.load(changed)
+        let future = try await alsoExpanded.impact(saved: library.exclusions, proposed: ["vendor"])
+        XCTAssertTrue(future.couldBroadenAccess)
+        XCTAssertEqual(future.newlyIncluded.count, 0)
+        XCTAssertEqual(try directorySnapshot(at: root), original)
+    }
+
+    func testSharingSheetSelectionSyncAndNestedExclusionsPreserveTheScopeBoundary() async throws {
         let workspace = try makeTempDirectory(prefix: "AppStoreMCPSharingUI")
         defer { try? FileManager.default.removeItem(at: workspace) }
 
@@ -719,34 +812,26 @@ final class AppStoreMCPAccessTests: XCTestCase {
             )
         )
 
-        // Finding 4: Transitioning from Agent Access to Exclusions defers presentation until dismissal completes.
+        // Exclusions now opens inside Agent Access. Editing it must not dismiss the
+        // underlying permission choice or allow a grant using the previous preview.
         store.openSharingSettings(for: lib.id)
         XCTAssertEqual(store.sharingEditorLibrary?.id, lib.id)
         XCTAssertNil(store.exclusionsEditorLibrary)
-
-        store.transitionFromSharingToExclusions(for: lib.id)
-        XCTAssertNil(store.sharingEditorLibrary, "Sharing sheet must dismiss first.")
-        XCTAssertNil(store.exclusionsEditorLibrary, "Exclusions sheet must not present in the same turn as dismissal.")
-        XCTAssertEqual(store.pendingExclusionsEditorLibraryID, lib.id)
-
-        store.handleSharingEditorDidDismiss()
-        XCTAssertNil(store.pendingExclusionsEditorLibraryID)
-        XCTAssertEqual(store.exclusionsEditorLibrary?.id, lib.id)
-
-        // Dismissing sharing normally (Cancel) does not open exclusions.
-        store.exclusionsEditorLibrary = nil
-        store.openSharingSettings(for: lib.id)
-        store.sharingEditorLibrary = nil
-        store.handleSharingEditorDidDismiss()
-        XCTAssertNil(store.exclusionsEditorLibrary)
-
-        // Removing the library before dismissal finishes cancels the pending exclusions transition.
-        store.openSharingSettings(for: lib.id)
-        store.transitionFromSharingToExclusions(for: lib.id)
+        let registered = try XCTUnwrap(store.library(for: lib.id))
+        let preview = try await LibraryAccessPreview.load(registered, comments: store.sharedCommentStore)
+        XCTAssertEqual(preview.included, ["plan.md"])
+        XCTAssertTrue(store.updateLibraryExclusions(id: lib.id, exclusions: registered.exclusions + ["plan.md"]))
+        XCTAssertEqual(store.sharingEditorLibrary?.id, lib.id)
+        XCTAssertFalse(store.setMCPAccessLevel(.readWrite, for: lib.id, preview: preview))
+        XCTAssertEqual(store.mcpGrantStatus(for: lib.id), .off)
+        let refreshed = try XCTUnwrap(store.library(for: lib.id))
+        let updated = try await LibraryAccessPreview.load(refreshed, comments: store.sharedCommentStore)
+        XCTAssertEqual(updated.excluded, ["plan.md"])
+        XCTAssertTrue(store.setMCPAccessLevel(.readOnly, for: lib.id, preview: updated))
+        XCTAssertEqual(store.mcpGrantStatus(for: lib.id), .active(.readOnly))
         store.removeLibrary(id: lib.id)
         await store.lastRemoveLibraryTask?.value
-        XCTAssertNil(store.pendingExclusionsEditorLibraryID)
-        store.handleSharingEditorDidDismiss()
+        XCTAssertNil(store.sharingEditorLibrary)
         XCTAssertNil(store.exclusionsEditorLibrary)
     }
 }

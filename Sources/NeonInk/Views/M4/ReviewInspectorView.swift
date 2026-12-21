@@ -14,7 +14,12 @@ public struct ReviewInspectorView: View {
     private let state: ReviewInspectorState
     private let draftSession: ReviewInspectorDraftSession
     private let onAction: (ReviewInspectorAction) -> Void
+    private let previewSaved: (() -> Void)?
+    private let compareLastRead: (() -> Void)?
 
+    private let captureAnchor: ((ReviewSelectionContext) async -> TextQuoteAnchor?)?
+    private let markOriginal: ((TextQuoteAnchor?) -> Void)?
+    @State private var conversion: ReviewComposerDraft?
     @State private var filter: ReviewInspectorFilter = .all
     @State private var showResolvedThreads = false
     @State private var activeEditor: ReviewEditorFocus?
@@ -23,12 +28,20 @@ public struct ReviewInspectorView: View {
         colors: ThemePaletteColors,
         state: ReviewInspectorState,
         draftSession: ReviewInspectorDraftSession,
+        previewSaved: (() -> Void)? = nil,
+        captureAnchor: ((ReviewSelectionContext) async -> TextQuoteAnchor?)? = nil,
+        markOriginal: ((TextQuoteAnchor?) -> Void)? = nil,
+        compareLastRead: (() -> Void)? = nil,
         onAction: @escaping (ReviewInspectorAction) -> Void
     ) {
         self.colors = colors
         self.state = state
         self.draftSession = draftSession
         self.onAction = onAction
+        self.previewSaved = previewSaved
+        self.compareLastRead = compareLastRead
+        self.captureAnchor = captureAnchor
+        self.markOriginal = markOriginal
     }
 
     private var draftStore: ReviewInspectorDraftStore {
@@ -54,9 +67,19 @@ public struct ReviewInspectorView: View {
         }
         .background(colors.sidebarBackground.swiftUIColor)
         .onChange(of: state.document?.documentID) {
+            conversion = nil
             showResolvedThreads = false
             activeEditor = nil
             filter = .all
+        }
+        .sheet(isPresented: Binding(get: { conversion != nil }, set: { if !$0 { conversion = nil } })) {
+            if let document = state.document, let draft = conversion,
+               draft.capturedSelection?.documentID == document.documentID {
+                // The exact anchor can finish loading just after the sheet was requested.
+                let current = draftStore.bucket(for: document.documentID).composer
+                let samePassage = draft.capturedSelection == current.capturedSelection && draft.body.utf8.elementsEqual(current.body.utf8)
+                reviewConversion(draft.anchor == nil && samePassage ? current : draft, for: document)
+            }
         }
         .onKeyPress(.escape) {
             handleEscapeKey()
@@ -66,41 +89,26 @@ public struct ReviewInspectorView: View {
     // MARK: - Top Title Bar
 
     private var inspectorTitleBar: some View {
-        HStack(spacing: 6) {
-            Text("REVIEW")
-                .font(.caption2.weight(.semibold))
-                .tracking(0.6)
-                .foregroundStyle(colors.mutedText.swiftUIColor)
-                .accessibilityAddTraits(.isHeader)
-
-            Spacer(minLength: 4)
-
-            if state.isLoading {
-                ProgressView()
-                    .controlSize(.mini)
-                    .accessibilityLabel("Refreshing review state")
-            }
-
+        VStack(alignment: .leading, spacing: 4) {
             if let document = state.document {
-                if document.format == .html {
-                    Text(document.format.badgeLabel)
-                        .font(.caption2.weight(.semibold).monospaced())
-                        .foregroundStyle(colors.link.swiftUIColor)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(
-                            Capsule()
-                                .fill(colors.link.swiftUIColor.opacity(0.14))
-                        )
-                        .accessibilityLabel("HTML report")
+                HStack(spacing: 6) {
+                    if document.format == .html { ReportIcon() }
+                    Text("Review \(document.fileName)").font(.headline).lineLimit(2).truncationMode(.middle)
+                        .accessibilityAddTraits(.isHeader).help(document.fileName)
+                    Spacer(minLength: 2)
+                    if state.isLoading { ProgressView().controlSize(.mini) }
                 }
-
-                Text(document.version.currentRevision.displayLabel)
-                    .font(.caption2.monospaced())
-                    .foregroundStyle(colors.mutedText.swiftUIColor)
-                    .lineLimit(1)
-                    .accessibilityLabel("Current revision \(document.version.currentRevision.displayLabel)")
-            }
+                if !document.location.isEmpty {
+                    Text(document.location).font(.callout).foregroundStyle(colors.mutedText.swiftUIColor)
+                        .lineLimit(2).truncationMode(.middle).help(document.location)
+                }
+                if let previewSaved {
+                    Label("Saved version · \(document.version.currentRevision.displayLabel)", systemImage: "doc")
+                        .font(.callout)
+                    Button("Preview Saved Version", action: previewSaved)
+                        .help("Return to the saved version before making a review decision. Your draft is preserved.")
+                }
+            } else { Text("Review").font(.headline) }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
@@ -115,61 +123,6 @@ public struct ReviewInspectorView: View {
         let partition = ReviewInspectorPresentation.partition(document: document, filter: effectiveFilter)
 
         return VStack(alignment: .leading, spacing: 0) {
-            ReviewVersionHeaderSection(
-                document: document,
-                operations: state.operations,
-                pendingVersionOperationID: bucket.pendingVersionOperationID,
-                pendingAction: bucket.pendingVersionAction,
-                colors: colors,
-                palette: palette,
-                onCompare: {
-                    onAction(
-                        .compareWithBaseline(
-                            documentID: document.documentID,
-                            baselineID: document.version.baseline?.id,
-                            currentRevision: document.version.currentRevision
-                        )
-                    )
-                },
-                onSelectBaseline: { option in
-                    if let action = draftStore.prepareSelectBaselineAction(option: option, state: state) {
-                        onAction(action)
-                    }
-                },
-                onAdvanceBaseline: {
-                    if let action = draftStore.prepareAdvanceBaselineAction(state: state) {
-                        onAction(action)
-                    }
-                },
-                onApprove: {
-                    if let action = draftStore.prepareApproveCurrentRevisionAction(state: state) {
-                        onAction(action)
-                    }
-                },
-                onRevokeApproval: {
-                    if let action = draftStore.prepareRevokeApprovalAction(state: state) {
-                        onAction(action)
-                    }
-                },
-                onMarkRead: {
-                    if let action = draftStore.prepareMarkReadAction(state: state) {
-                        onAction(action)
-                    }
-                },
-                onMarkInboxReviewed: {
-                    if let action = draftStore.prepareMarkInboxReviewedAction(state: state) {
-                        onAction(action)
-                    }
-                },
-                onReopenInboxReview: {
-                    if let action = draftStore.prepareReopenInboxReviewAction(state: state) {
-                        onAction(action)
-                    }
-                }
-            )
-
-            hairlineDivider
-
             ForEach(state.storageWarnings.indices, id: \.self) { index in
                 ReviewInlineBanner(
                     systemImage: "exclamationmark.triangle.fill",
@@ -229,6 +182,63 @@ public struct ReviewInspectorView: View {
                 activeFilter: effectiveFilter,
                 activeFailure: activeFailure
             )
+            hairlineDivider
+            if previewSaved == nil {
+                ReviewVersionHeaderSection(
+                    document: document,
+                    compact: bucket.composer.isExpanded || state.activeSelectionForCurrentDocument != nil,
+                    operations: state.operations,
+                    pendingVersionOperationID: bucket.pendingVersionOperationID,
+                    pendingAction: bucket.pendingVersionAction,
+                    colors: colors,
+                    palette: palette,
+                    compareLastRead: compareLastRead,
+                    onCompare: {
+                        onAction(
+                            .compareWithBaseline(
+                                documentID: document.documentID,
+                                baselineID: document.version.baseline?.id,
+                                currentRevision: document.version.currentRevision
+                            )
+                        )
+                    },
+                    onSelectBaseline: { option in
+                        if let action = draftStore.prepareSelectBaselineAction(option: option, state: state) {
+                            onAction(action)
+                        }
+                    },
+                    onAdvanceBaseline: {
+                        if let action = draftStore.prepareAdvanceBaselineAction(state: state) {
+                            onAction(action)
+                        }
+                    },
+                    onApprove: {
+                        if let action = draftStore.prepareApproveCurrentRevisionAction(state: state) {
+                            onAction(action)
+                        }
+                    },
+                    onRevokeApproval: {
+                        if let action = draftStore.prepareRevokeApprovalAction(state: state) {
+                            onAction(action)
+                        }
+                    },
+                    onMarkRead: {
+                        if let action = draftStore.prepareMarkReadAction(state: state) {
+                            onAction(action)
+                        }
+                    },
+                    onMarkInboxReviewed: {
+                        if let action = draftStore.prepareMarkInboxReviewedAction(state: state) {
+                            onAction(action)
+                        }
+                    },
+                    onReopenInboxReview: {
+                        if let action = draftStore.prepareReopenInboxReviewAction(state: state) {
+                            onAction(action)
+                        }
+                    }
+                )
+            }
         }
     }
 
@@ -242,18 +252,51 @@ public struct ReviewInspectorView: View {
     ) -> some View {
         let activeSelection = state.activeSelectionForCurrentDocument
 
+        if !bucket.composer.isExpanded, bucket.discardedComposer != nil, !bucket.composer.hasUnsentText {
+            HStack {
+                Text("Draft discarded")
+                Spacer()
+                Button("Undo Discard") {
+                    draftStore.undoDiscard(for: document.documentID)
+                    activeEditor = .composer
+                }
+            }
+            .font(.callout).controlSize(.small).padding(10)
+        }
         if bucket.composer.isExpanded {
             ReviewDraftContent {
                 composerPanel(document: document, draft: draftStore.bucket(for: document.documentID).composer,
                               activeSelection: activeSelection, failure: composerFailure)
             }
+            .task(id: bucket.composer.capturedSelection) {
+                guard let selection = bucket.composer.capturedSelection, bucket.composer.anchor == nil,
+                      let anchor = await captureAnchor?(selection), !Task.isCancelled else { return }
+                draftStore.rememberAnchor(anchor, for: selection)
+            }
+            .onChange(of: bucket.composer.capturedSelection == activeSelection ? nil : bucket.composer.anchor, initial: true) {
+                markOriginal?(bucket.composer.capturedSelection == activeSelection ? nil : bucket.composer.anchor)
+            }
+            .onDisappear { markOriginal?(nil) }
             .task(id: draftSession.requestedPrivateNoteFocus) {
                 guard !Task.isCancelled, draftSession.requestedPrivateNoteFocus == document.documentID else { return }
                 draftSession.requestedPrivateNoteFocus = nil
-                if draftStore.bucket(for: document.documentID).composer.audience == .privateNote {
-                    activeEditor = .composer
-                }
+                activeEditor = .composer
             }
+        } else if bucket.composer.hasUnsentText {
+            VStack(alignment: .leading, spacing: 6) {
+                Label(bucket.composer.audience == .privateNote ? "Private draft" : "Comment draft",
+                      systemImage: bucket.composer.audience == .privateNote ? "lock" : "person.2")
+                    .font(.callout.weight(.medium))
+                Text(bucket.composer.capturedQuote ?? "").lineLimit(1).font(.caption)
+                HStack {
+                    Button("Resume") {
+                        draftStore.resumeComposer(for: document.documentID)
+                        activeEditor = .composer
+                    }
+                    Spacer()
+                    Button("Discard Draft", role: .destructive) { draftStore.discardComposer(for: document.documentID) }
+                }.controlSize(.small)
+            }.padding(12)
         } else if let selection = activeSelection {
             compactSelectionStrip(document: document, selection: selection)
         } else if !document.items.isEmpty {
@@ -305,62 +348,16 @@ public struct ReviewInspectorView: View {
             .accessibilityElement(children: .combine)
             .accessibilityLabel("Selected passage: \(preview)")
 
-            HStack(spacing: 8) {
-                Button {
-                    draftStore.openComposer(
-                        for: document.documentID,
-                        selection: selection,
-                        audience: .privateNote
-                    )
+            PassageActions(canNote: document.canCreatePrivateNote, canComment: document.canCreateSharedComment) { intent in
+                if intent == .highlight {
+                    onAction(.createAnnotation(.init(operationID: UUID(), documentID: document.documentID,
+                                                     revision: selection.revision, selectionID: selection.selectionID,
+                                                     audience: .privateNote, body: "")))
+                } else {
+                    draftStore.openComposer(for: document.documentID, selection: selection,
+                                            audience: intent == .privateNote ? .privateNote : .sharedComment)
                     activeEditor = .composer
-                } label: {
-                    Label("Private Note", systemImage: "lock.fill")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(colors.text.swiftUIColor)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(colors.windowBackground.swiftUIColor)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .stroke(colors.border.swiftUIColor, lineWidth: 1)
-                        )
                 }
-                .buttonStyle(.plain)
-                .disabled(!document.canCreatePrivateNote)
-                .help("Start a private note or highlight (never shared with agents)")
-                .accessibilityHint("Opens private note composer on the current selection")
-
-                Button {
-                    draftStore.openComposer(
-                        for: document.documentID,
-                        selection: selection,
-                        audience: .sharedComment
-                    )
-                    activeEditor = .composer
-                } label: {
-                    Label("Share…", systemImage: "bubble.left.and.text.bubble.right")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(
-                            document.canCreateSharedComment
-                                ? colors.accent.swiftUIColor
-                                : colors.mutedText.swiftUIColor.opacity(0.5)
-                        )
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                }
-                .buttonStyle(.plain)
-                .disabled(!document.canCreateSharedComment)
-                .help(
-                    document.canCreateSharedComment
-                        ? "Write a comment explicitly shared with authorized agents"
-                        : (document.sharedAudienceNotice ?? "Shared comments are unavailable for this document")
-                )
-                .accessibilityHint("Opens shared comment composer for agent review")
-
-                Spacer(minLength: 0)
             }
         }
         .padding(.horizontal, 12)
@@ -379,12 +376,9 @@ public struct ReviewInspectorView: View {
             operations: state.operations
         )
         let canSubmit = draftStore.canSubmitComposer(state: state)
-        let submitTitle = draftStore.composerSubmitTitle(for: document.documentID)
-        let quoteText = ReviewInspectorPresentation.boundedQuote(
-            draft.capturedQuote ?? "",
-            maxCharacters: 180
-        )
-        let locationText = draft.capturedLocationLabel
+        let submitTitle = draft.audience == .privateNote
+            ? draftStore.composerSubmitTitle(for: document.documentID)
+            : document.agentAccessEnabled ? "Share with Agents" : "Save for future sharing"
 
         let bodyBinding = Binding<String>(
             get: { draft.body },
@@ -400,7 +394,10 @@ public struct ReviewInspectorView: View {
                     canCreateSharedComment: document.canCreateSharedComment,
                     isDisabled: isInFlight
                 ) { chosen in
-                    draftStore.setComposerAudience(chosen, for: document.documentID)
+                    if !draftStore.setComposerAudience(chosen, for: document.documentID),
+                       chosen == .sharedComment, draft.hasUnsentText {
+                        conversion = draft
+                    }
                 }
 
                 Spacer(minLength: 4)
@@ -422,8 +419,8 @@ public struct ReviewInspectorView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(isInFlight)
-                .help("Cancel annotation draft")
-                .accessibilityLabel("Cancel annotation draft")
+                .help("Collapse draft")
+                .accessibilityLabel("Collapse draft")
             }
 
             // Explicit Audience Clarity Caption
@@ -448,57 +445,8 @@ public struct ReviewInspectorView: View {
             }
             .accessibilityElement(children: .combine)
 
-            // Quoted Passage Preview
-            if !quoteText.isEmpty {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(quoteText)
-                        .font(.caption)
-                        .foregroundStyle(colors.blockquoteText.swiftUIColor)
-                        .lineLimit(3)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    if let locationText, !locationText.isEmpty {
-                        Text(locationText)
-                            .font(.caption2)
-                            .foregroundStyle(colors.mutedText.swiftUIColor)
-                            .lineLimit(1)
-                    }
-                }
-                .padding(.leading, 9)
-                .overlay(alignment: .leading) {
-                    RoundedRectangle(cornerRadius: 1)
-                        .fill(draft.audience == .privateNote ? colors.blockquoteBar.swiftUIColor : colors.accent.swiftUIColor)
-                        .frame(width: 2)
-                        .accessibilityHidden(true)
-                }
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel("Quoted passage: \(quoteText)")
-            }
-
-            if let activeSelection, activeSelection != draft.capturedSelection {
-                Text("Selection changed. Your draft still quotes the passage above.")
-                    .font(.caption2)
-                    .foregroundStyle(palette.warning)
-                    .fixedSize(horizontal: false, vertical: true)
-                Button("Use current selection") {
-                    draftStore.useCurrentSelection(state: state)
-                }
+            quoteComparison(draft, selection: activeSelection, document: document)
                 .disabled(isInFlight)
-                .help(ReviewInspectorPresentation.boundedQuote(activeSelection.quote))
-                .controlSize(.small)
-            } else if activeSelection == nil {
-                HStack(spacing: 5) {
-                    Image(systemName: "exclamationmark.triangle")
-                        .font(.caption2)
-                        .foregroundStyle(palette.warning)
-                        .accessibilityHidden(true)
-
-                    Text("Select a passage in this document to attach your draft.")
-                        .font(.caption2)
-                        .foregroundStyle(palette.warning)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
 
             // Multi-line Note / Comment Input
             ReviewInlineTextEditor(
@@ -535,36 +483,101 @@ public struct ReviewInspectorView: View {
                 }
             }
 
-            // Explicit Submit / Cancel Row
-            HStack(spacing: 8) {
-                Button("Cancel") {
-                    draftStore.cancelComposer(for: document.documentID, operations: state.operations)
-                    if activeEditor == .composer {
-                        activeEditor = nil
+            VStack(alignment: .leading, spacing: 6) {
+                Label(draft.audience == .privateNote ? "Private to you" : "Visible when library access is on",
+                      systemImage: draft.audience == .privateNote ? "lock.fill" : "person.2.fill")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(colors.text.swiftUIColor)
+                HStack {
+                    if draft.hasUnsentText {
+                        Button("Discard Draft", role: .destructive) {
+                            draftStore.discardComposer(for: document.documentID)
+                            activeEditor = nil
+                            if let failure { onAction(.dismissError(failureID: failure.id)) }
+                        }.buttonStyle(.plain).font(.caption).disabled(isInFlight)
                     }
-                    if let failure {
-                        onAction(.dismissError(failureID: failure.id))
-                    }
+                    Spacer(minLength: 2)
+                    submitComposerButton(
+                        title: submitTitle,
+                        audience: draft.audience,
+                        isInFlight: isInFlight,
+                        canSubmit: canSubmit,
+                        bindSubmitShortcut: activeEditor == .composer
+                    )
                 }
-                .buttonStyle(.plain)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(colors.mutedText.swiftUIColor)
-                .disabled(isInFlight)
-
-                Spacer(minLength: 4)
-
-                submitComposerButton(
-                    title: submitTitle,
-                    audience: draft.audience,
-                    isInFlight: isInFlight,
-                    canSubmit: canSubmit,
-                    bindSubmitShortcut: activeEditor == .composer
-                )
             }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
         .background(colors.windowBackground.swiftUIColor.opacity(0.4))
+    }
+
+    private func reviewConversion(_ draft: ReviewComposerDraft, for document: ReviewDocumentContext) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Label("Review before sharing", systemImage: "lock.open").font(.headline)
+            Text("Authorized agents can read a saved comment when this library allows access. Changing the audience leaves your draft unsent.")
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Quoted passage").font(.caption.weight(.semibold))
+                    if let anchor = draft.anchor {
+                        Text(anchor.quote)
+                    } else {
+                        Text("The full passage is unavailable. Keep this draft private and select the passage again.")
+                            .foregroundStyle(.secondary)
+                    }
+                    Divider()
+                    Text("Private draft").font(.caption.weight(.semibold))
+                    Text(draft.body)
+                }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+            }.frame(maxHeight: 240)
+            HStack {
+                Button("Keep Private") { conversion = nil }.keyboardShortcut(.cancelAction)
+                Spacer()
+                Button("Change to Comment") {
+                    draftStore.setComposerAudience(.sharedComment, for: document.documentID, reviewedDraft: draft)
+                    conversion = nil
+                }
+                .disabled(!document.canCreateSharedComment || draft.anchor == nil ||
+                    draft.capturedSelection?.revision != document.version.currentRevision ||
+                    draftStore.bucket(for: document.documentID).composer != draft)
+            }
+        }.padding(20).frame(width: 430)
+    }
+
+    @ViewBuilder
+    private func quoteComparison(_ draft: ReviewComposerDraft, selection: ReviewSelectionContext?,
+                                 document: ReviewDocumentContext) -> some View {
+        let changed = selection != draft.capturedSelection
+        let canKeep = draft.anchor != nil && draft.capturedSelection?.revision == document.version.currentRevision
+        VStack(alignment: .leading, spacing: 6) {
+            excerpt(changed ? "Original" : "Selection", text: draft.capturedQuote ?? "",
+                    attached: !changed || draft.keepOriginal && canKeep)
+            if changed {
+                if let selection {
+                    excerpt("New selection", text: selection.quote, attached: false)
+                }
+                if !canKeep {
+                    Text("Select the passage again to attach this draft.").font(.caption).foregroundStyle(palette.warning)
+                }
+                if !draft.keepOriginal || !canKeep {
+                    Button("Keep Original Quote") { draftStore.keepOriginalQuote(in: state) }.disabled(!canKeep)
+                }
+                if selection != nil {
+                    Button("Use New Selection") { draftStore.useCurrentSelection(state: state) }
+                }
+            }
+        }.controlSize(.small)
+    }
+
+    private func excerpt(_ title: String, text: String, attached: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Label(attached ? "\(title) · Attached" : title, systemImage: attached ? "paperclip" : "text.cursor")
+                .font(.caption.weight(.semibold))
+            Text(ReviewInspectorPresentation.boundedQuote(text, maxCharacters: 180))
+                .font(.callout).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+        }
+        .foregroundStyle(colors.blockquoteText.swiftUIColor)
+        .accessibilityElement(children: .combine)
     }
 
     @ViewBuilder
@@ -759,7 +772,9 @@ public struct ReviewInspectorView: View {
         activeFilter: ReviewInspectorFilter,
         activeFailure: ReviewInspectorFailure?
     ) -> some View {
-        if partition.isEmpty {
+        if partition.isEmpty, bucket.composer.isExpanded || state.activeSelectionForCurrentDocument != nil {
+            Spacer(minLength: 0)
+        } else if partition.isEmpty {
             annotationsEmptyState(document: document, activeFilter: activeFilter)
         } else {
             ScrollView {

@@ -131,6 +131,11 @@ private struct STLMetalRepresentable: NSViewRepresentable {
     func makeNSView(context: Context) -> STLMetalCanvasView {
         let view = STLMetalCanvasView(frame: .zero, pipeline: pipeline, appearance: appearance, camera: camera)
         sync(view)
+        // Focus the mounted camera once so the first arrow press rotates the model.
+        DispatchQueue.main.async { [weak view] in
+            guard let view, let window = view.window else { return }
+            window.makeFirstResponder(view)
+        }
         return view
     }
 
@@ -260,9 +265,7 @@ final class STLMetalCanvasView: MTKView, MTKViewDelegate {
         case .uploading: return "Loading 3D model"
         case .failed(let error): return error.localizedDescription
         case .ready:
-            let yaw = Int((camera.yaw * 180 / .pi).rounded())
-            let pitch = Int((camera.pitch * 180 / .pi).rounded())
-            return "\(Int((camera.zoom * 100).rounded()))% zoom, yaw \(yaw)°, pitch \(pitch)°"
+            return camera.descriptionForReader
         }
     }
 

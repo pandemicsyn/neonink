@@ -106,7 +106,7 @@ struct NeonInkApp: App {
 
         let parsedInitialSettingsTab = AppLifecyclePolicy.parseInitialSettingsTab(arguments: args)
         let createdCoordinator = AppSceneCoordinator(
-            selectedSettingsTab: parsedInitialSettingsTab ?? .appearance
+            selectedSettingsTab: parsedInitialSettingsTab ?? .reading
         )
         let createdReviewDraftSession = ReviewInspectorDraftSession()
         let createdQuitCoordinator = ReaderWorkspaceQuitCoordinator()
@@ -146,6 +146,7 @@ struct NeonInkApp: App {
             .preferredColorScheme(store.preferredSwiftUIColorScheme)
         }
         .defaultSize(width: 1240, height: 800)
+        .windowToolbarStyle(.unified(showsTitle: false))
         .commands {
             NeonInkCommands(
                 store: store,
@@ -268,6 +269,7 @@ struct NeonInkApp: App {
 }
 
 struct NeonInkCommands: Commands {
+    @FocusedValue(\.changeNavigation) private var changes
     let store: AppStore
     let coordinator: AppSceneCoordinator
     let checkForUpdates: () -> Void
@@ -302,11 +304,11 @@ struct NeonInkCommands: Commands {
 
             Button("Quick Open…") {
                 openMainReaderWindow()
-                store.isQuickOpenPresented = true
+                store.quickOpen()
             }
             .keyboardShortcut("k", modifiers: .command)
 
-            Button("Search Libraries…") {
+            Button("Search Text…") {
                 coordinator.showPane(.search, in: store)
                 openMainReaderWindow()
             }
@@ -355,6 +357,14 @@ struct NeonInkCommands: Commands {
             }
             .keyboardShortcut("g", modifiers: [.command, .shift])
             .disabled(store.findMatches.isEmpty || store.sourceEditor.isEditing)
+        }
+
+        CommandMenu("Library") {
+            if let id = store.selectedSidebar.libraryID, let library = store.library(for: id) {
+                LibraryActions(store: store, library: library)
+            } else {
+                Button("Choose a Library in the Sidebar") {}.disabled(true)
+            }
         }
 
         CommandMenu("Navigate") {
@@ -406,7 +416,12 @@ struct NeonInkCommands: Commands {
             }
             .keyboardShortcut("r", modifiers: [.command, .shift])
 
-            Button("Compare Changes Since Last Read") {
+            Button("Previous Change") { changes?.previous() }
+                .keyboardShortcut("[", modifiers: [.option, .command]).disabled(changes == nil)
+            Button("Next Change") { changes?.next() }
+                .keyboardShortcut("]", modifiers: [.option, .command]).disabled(changes == nil)
+
+            Button("Last Read ↔ Current") {
                 openMainReaderWindow()
                 store.isDocumentChangesPresented = true
             }
@@ -420,6 +435,12 @@ struct NeonInkCommands: Commands {
                 Self.performToggleInspectorCommand(on: store)
             }
             .keyboardShortcut("o", modifiers: [.command, .option])
+
+            Button("Show Outline") {
+                openMainReaderWindow()
+                store.selectInspector(.outline, pin: true)
+            }
+            .disabled(store.currentDocumentID == nil)
 
             Button("Show Backlinks") {
                 openMainReaderWindow()
@@ -435,7 +456,12 @@ struct NeonInkCommands: Commands {
             .keyboardShortcut("r", modifiers: [.command, .option])
             .disabled(store.currentDocumentID == nil)
 
-            Button("Annotate Selection in Review") {
+            Button("Highlight Selection") { store.passageSelection.requestSelectionAction(.highlight) }
+                .keyboardShortcut("h", modifiers: [.command, .shift])
+                .disabled(store.currentDocumentID == nil || store.sourceEditor.isEditing || !store.passageSelection.hasActionableSelection)
+            Button("Comment on Selection…") { store.passageSelection.requestSelectionAction(.sharedComment) }
+                .disabled(store.currentDocumentID == nil || store.sourceEditor.isEditing || !store.passageSelection.hasActionableSelection)
+            Button("Add Private Note…") {
                 openMainReaderWindow()
                 Self.performAnnotateSelectionInReviewCommand(on: store)
             }
@@ -463,44 +489,54 @@ struct NeonInkCommands: Commands {
                     : (!store.sourceEditor.canBeginEditing || store.loadedDocument?.format == .html)
             )
 
+            if store.sourceEditor.isEditing {
+                Button("Return to Reader") { store.sourceEditor.returnToReader() }
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .disabled(!(store.sourceEditor.paneState?.canReturnToReader ?? true))
+            }
+
             Button(store.showSourceView ? "Show Rendered Reader" : "Show Source View") {
                 openMainReaderWindow()
                 store.toggleSourceView()
             }
             .keyboardShortcut("u", modifiers: [.command, .option])
             .disabled(!store.canToggleSourceView || store.sourceEditor.isEditing)
+        }
 
-            Button(store.isDistractionFree ? "Exit Distraction-Free Mode" : "Distraction-Free Mode") {
+        CommandGroup(after: .help) {
+            Button("Keyboard Shortcuts") {
+                openMainReaderWindow()
+                store.showsKeyboardHelp = true
+            }
+        }
+
+        CommandGroup(after: .toolbar) {
+            Button(store.isDistractionFree ? "Exit Focus" : "Enter Focus") {
                 openMainReaderWindow()
                 store.isDistractionFree.toggle()
             }
             .keyboardShortcut("f", modifiers: [.command, .shift])
+            .disabled(store.currentDocumentID == nil)
         }
     }
 
     @MainActor
     static func performToggleInspectorCommand(on store: AppStore) {
-        if store.isDistractionFree {
-            store.isDistractionFree = false
-            store.showOutline = true
+        if store.isDistractionFree || !store.showOutline {
+            store.selectInspector(store.selectedInspectorTab, pin: true)
         } else {
-            store.showOutline.toggle()
+            store.hideInspector()
         }
     }
 
     @MainActor
     static func performShowBacklinksCommand(on store: AppStore) {
-        store.isDistractionFree = false
-        store.showOutline = true
-        store.selectedInspectorTab = .backlinks
-        store.refreshBacklinksForCurrentDocument()
+        store.selectInspector(.backlinks, pin: true)
     }
 
     @MainActor
     static func performShowReviewCommand(on store: AppStore) {
-        store.isDistractionFree = false
-        store.showOutline = true
-        store.selectedInspectorTab = .review
+        store.selectInspector(.review, pin: true)
     }
 
     @MainActor
@@ -552,6 +588,16 @@ extension View {
 final class DocumentListSelection<Row> {
     var index = 0
     @ObservationIgnored var rows: [Row] = []
+    @ObservationIgnored var hasInitialSelection = false
+}
+
+extension DocumentListSelection where Row: Equatable {
+    func update(_ newRows: [Row], sameIdentity: (Row, Row) -> Bool = (==)) {
+        let former = rows.indices.contains(index) ? rows[index] : nil
+        rows = newRows
+        index = former.flatMap { previous in newRows.firstIndex { sameIdentity($0, previous) } }
+            ?? M2KeyboardNavigation.clampedIndex(index, count: newRows.count) ?? 0
+    }
 }
 
 /// Return and the arrow keys belong to the list only when it has focus itself.
@@ -560,6 +606,7 @@ struct DocumentListKeyHandler<Row: Equatable>: ViewModifier {
     let pane: WorkspaceMiddlePane
     let rows: [Row]
     let selection: DocumentListSelection<Row>
+    var sameIdentity: (Row, Row) -> Bool = (==)
     let open: (Row) -> Bool
     @FocusState private var isListFocused: Bool
     @FocusState private var isControlFocused: Bool
@@ -570,7 +617,7 @@ struct DocumentListKeyHandler<Row: Equatable>: ViewModifier {
             .focusable()
             .paneFocus(pane, $isListFocused)
             .onChange(of: rows, initial: true) { _, currentRows in
-                selection.rows = currentRows
+                selection.update(currentRows, sameIdentity: sameIdentity)
             }
             .onKeyPress(keys: [.upArrow, .downArrow, .return]) { press in
                 // SwiftUI routes these events down the focused path. While AppKit
@@ -625,11 +672,10 @@ struct MainContentView: View {
         let colors = store.activeColors
 
         Group {
-            if store.isDistractionFree {
-                ReaderContainerView(
-                    store: store,
-                    reviewDraftSession: reviewDraftSession
-                )
+            if store.libraries.isEmpty && !store.isSearchSelected && store.currentDocumentID == nil {
+                WelcomeView(store: store)
+            } else if store.isDistractionFree {
+                ReaderContainerView(store: store, reviewDraftSession: reviewDraftSession)
             } else {
                 NavigationSplitView(columnVisibility: $columns.visibility) {
                     SidebarView(store: store)
@@ -657,7 +703,8 @@ struct MainContentView: View {
                                 store.rebuildSearchIndex()
                             },
                             onDismiss: {
-                                store.middlePane = .documents
+                                store.dismissSearch()
+                                coordinator.requestedPaneFocus = store.middlePane
                             }
                         )
                         .navigationSplitViewColumnWidth(min: 260, ideal: 320, max: 440)
@@ -701,7 +748,7 @@ struct MainContentView: View {
 
                     case .recentlyChanged:
                         RecentlyChangedView(
-                            items: store.visibleRecentlyChangedItems,
+                            items: store.recentFeed,
                             duplicateFileNames: store.recentlyChangedDuplicateFileNames,
                             libraries: store.searchLibraryOptions,
                             scope: Binding(
@@ -749,11 +796,18 @@ struct MainContentView: View {
                 }
             }
         }
+        .modifier(LibraryPrompts(store: store))
+        .environment(store)
+        .environment(coordinator)
         .background(colors.windowBackground.swiftUIColor)
         .onAppear {
             onEnsureDelegateConfigured()
             coordinator.registerMainWindow { [openWindow] in
                 openWindow(id: NeonInkSceneID.mainWindow)
+            }
+            if store.requestsPrivacySettings {
+                presentSettings(tab: .privacy)
+                store.requestsPrivacySettings = false
             }
             if store.requestsAppearanceSettings {
                 presentSettings(tab: .appearance)
@@ -765,6 +819,11 @@ struct MainContentView: View {
                 }
             }
         }
+        .onChange(of: store.requestsPrivacySettings) { _, isPresented in
+            guard isPresented else { return }
+            presentSettings(tab: .privacy)
+            store.requestsPrivacySettings = false
+        }
         .onChange(of: store.requestsAppearanceSettings) { _, isPresented in
             guard isPresented else { return }
             presentSettings(tab: .appearance)
@@ -775,8 +834,20 @@ struct MainContentView: View {
                 store.updateSystemColorScheme(newValue == .dark ? .dark : .light)
             }
         }
-        .sheet(isPresented: $store.isQuickOpenPresented) {
+        .sheet(isPresented: $store.showsKeyboardHelp) {
+            KeyboardHelp()
+        }
+        .sheet(isPresented: $store.isQuickOpenPresented, onDismiss: {
+            if store.chooseFolderAfterQuickOpen {
+                store.chooseFolderAfterQuickOpen = false
+                store.presentAddLibraryPanel()
+            }
+        }) {
             QuickOpenSheet(store: store)
+                .preferredColorScheme(store.preferredSwiftUIColorScheme)
+        }
+        .sheet(item: $store.pendingLinkChoice) { choice in
+            LinkChoiceView(store: store, choice: choice)
                 .preferredColorScheme(store.preferredSwiftUIColorScheme)
         }
         .sheet(item: $store.activeSTLPreview) { request in
@@ -798,76 +869,18 @@ struct MainContentView: View {
             }
         }
         .sheet(item: $store.exclusionsEditorLibrary) { library in
-            LibraryExclusionsEditorView(
-                libraryID: library.id,
-                libraryName: library.displayName,
-                libraryRootPath: library.rootPath,
-                initialExclusions: library.exclusions,
-                suggestedFolderPaths: store.suggestedExclusionFolders(for: library.id),
-                colors: store.activeColors,
-                onSave: { libraryID, updatedExclusions in
-                    store.updateLibraryExclusions(id: libraryID, exclusions: updatedExclusions)
-                },
-                onCancel: {
-                    store.exclusionsEditorLibrary = nil
-                }
-            )
+            LibraryExclusionsEditorView(store: store, library: library) {
+                store.exclusionsEditorLibrary = nil
+            }
             .preferredColorScheme(store.preferredSwiftUIColorScheme)
         }
-        .sheet(
-            item: $store.sharingEditorLibrary,
-            onDismiss: {
-                store.handleSharingEditorDidDismiss()
+        .sheet(item: $store.sharingEditorLibrary) { library in
+            LibrarySharingSettingsView(store: store, library: library) {
+                store.sharingEditorLibrary = nil
             }
-        ) { library in
-            let liveLibrary = store.library(for: library.id) ?? library
-            LibrarySharingSettingsView(
-                library: liveLibrary,
-                grantStatus: store.mcpGrantStatus(for: liveLibrary.id),
-                isOffline: store.offlineLibraryIDs.contains(liveLibrary.id),
-                storeError: store.mcpAccessStoreError,
-                storeErrorMessage: store.mcpAccessStoreErrorMessage,
-                colors: store.activeColors,
-                onSave: { libraryID, level in
-                    if store.setMCPAccessLevel(level, for: libraryID) {
-                        store.sharingEditorLibrary = nil
-                    }
-                },
-                onOpenExclusions: { libraryID in
-                    store.transitionFromSharingToExclusions(for: libraryID)
-                },
-                onResetAllGrants: {
-                    _ = store.resetAllMCPAccessGrants()
-                },
-                onCancel: {
-                    store.sharingEditorLibrary = nil
-                }
-            )
             .preferredColorScheme(store.preferredSwiftUIColorScheme)
         }
-        .sheet(isPresented: $store.isDocumentChangesPresented) {
-            if let comparison = store.currentDocumentComparison,
-               let priorText = comparison.priorText {
-                DocumentChangesView(
-                    title: comparison.title,
-                    relativePath: comparison.relativePath,
-                    format: comparison.format,
-                    priorText: priorText,
-                    currentText: comparison.currentText,
-                    priorLabel: "Last Read (\(comparison.priorRevisionShortLabel))",
-                    currentLabel: "Current (\(comparison.currentRevisionShortLabel))",
-                    themeSnapshot: store.activeThemeSnapshot,
-                    onJumpToCurrentLine: { line, utf16Offset in
-                        store.jumpFromChangesView(lineNumber: line, utf16Offset: utf16Offset)
-                    },
-                    onClose: {
-                        store.isDocumentChangesPresented = false
-                    }
-                )
-                .frame(minWidth: 760, idealWidth: 920, minHeight: 540, idealHeight: 680)
-                .preferredColorScheme(store.preferredSwiftUIColorScheme)
-            }
-        }
+        .modifier(ComparisonSheets(store: store))
         .frame(minWidth: 920, minHeight: 600)
     }
 

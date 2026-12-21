@@ -39,6 +39,14 @@ final class NeonInkLayoutManager: NSLayoutManager {
 }
 
 final class NeonInkTextView: NSTextView {
+    weak var passageActions: PassageSelectionController?
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let menu = super.menu(for: event) ?? NSMenu()
+        passageActions?.appendSelectionActions(to: menu)
+        return menu
+    }
+
     var onLinkTap: ((String) -> Void)?
     var onFirstResponderChange: ((Bool) -> Void)?
     var accessibleOverlayViews: [NSView] = []
@@ -125,6 +133,7 @@ struct SelectableReaderView: NSViewRepresentable {
     let scrollRequestRevision: Int
     let passageSelectionController: PassageSelectionController?
     let mermaidSnapshotService: MermaidSnapshotService?
+    let diagramViewer: ((DiagramWindowOrigin) -> MermaidDiagramZoomWindowController)?
     let onContentWidthChange: (CGFloat) -> Void
     let onReadingPositionChange: (Int, Double) -> Void
     let onLinkTap: (String) -> Void
@@ -146,6 +155,7 @@ struct SelectableReaderView: NSViewRepresentable {
         scrollRequestRevision: Int,
         passageSelectionController: PassageSelectionController? = nil,
         mermaidSnapshotService: MermaidSnapshotService? = nil,
+        diagramViewer: ((DiagramWindowOrigin) -> MermaidDiagramZoomWindowController)? = nil,
         onContentWidthChange: @escaping (CGFloat) -> Void,
         onReadingPositionChange: @escaping (Int, Double) -> Void,
         onLinkTap: @escaping (String) -> Void
@@ -166,6 +176,7 @@ struct SelectableReaderView: NSViewRepresentable {
         self.scrollRequestRevision = scrollRequestRevision
         self.passageSelectionController = passageSelectionController
         self.mermaidSnapshotService = mermaidSnapshotService
+        self.diagramViewer = diagramViewer
         self.onContentWidthChange = onContentWidthChange
         self.onReadingPositionChange = onReadingPositionChange
         self.onLinkTap = onLinkTap
@@ -508,8 +519,9 @@ struct SelectableReaderView: NSViewRepresentable {
                 work()
             }
             mermaidController = controller
+            controller.diagramViewer = view.diagramViewer
 
-            let width = lastReportedWidth > 0 ? lastReportedWidth : CGFloat(view.themeSnapshot.typography.columnWidth)
+            let width = lastReportedWidth > 0 ? lastReportedWidth : view.themeSnapshot.typography.layoutWidth
             controller.sync(
                 documentID: view.documentID,
                 documentURL: view.documentURL,
@@ -537,16 +549,18 @@ struct SelectableReaderView: NSViewRepresentable {
                     self?.handleScrollBoundsChange()
                 }
             }
+            // A non-overlay scroller changes the clip width without resizing the
+            // enclosing scroll view. Recenter before calculating diagram cache keys.
             frameObserver = NotificationCenter.default.addObserver(
                 forName: NSView.frameDidChangeNotification,
-                object: scrollView,
+                object: scrollView.contentView,
                 queue: .main
             ) { [weak self] _ in
                 MainActor.assumeIsolated {
                     self?.updateColumnInsets()
                 }
             }
-            scrollView.postsFrameChangedNotifications = true
+            scrollView.contentView.postsFrameChangedNotifications = true
         }
 
         func teardownObservers() {
@@ -574,6 +588,7 @@ struct SelectableReaderView: NSViewRepresentable {
                 previous.detachAdapter(self)
             }
             passageController = controller
+            textView?.passageActions = controller
             preservedSelection = nil
             currentPassageHighlights = []
             activePassageGeneration = 0
@@ -802,7 +817,7 @@ struct SelectableReaderView: NSViewRepresentable {
             let viewportWidth = scrollView.contentSize.width
             guard viewportWidth > 80 else { return }
 
-            let desiredColumnWidth = CGFloat(parent.themeSnapshot.typography.columnWidth)
+            let desiredColumnWidth = parent.themeSnapshot.typography.layoutWidth
             let metrics = Self.columnMetrics(
                 viewportWidth: viewportWidth,
                 desiredColumnWidth: desiredColumnWidth
@@ -820,7 +835,7 @@ struct SelectableReaderView: NSViewRepresentable {
                     self.parent.onContentWidthChange(effectiveTextWidth)
                 }
             }
-            mermaidController?.handleViewportChanged()
+            if !isApplyingTextStorageUpdate { mermaidController?.handleViewportChanged() }
         }
 
         func reapplyTemporaryHighlights() {
@@ -902,6 +917,15 @@ struct SelectableReaderView: NSViewRepresentable {
                 } else {
                     targetOffset = min(max(0, anchor.characterOffset), max(0, totalLength - 1))
                 }
+            case .diagram(let id):
+                guard let diagram = parent.effectiveRenderedDocument?.mermaidDiagrams.first(where: { $0.id == id }) else { return }
+                textView.window?.makeKeyAndOrderFront(nil)
+                textView.window?.makeFirstResponder(textView)
+                textView.scrollRangeToVisible(diagram.attachmentRange)
+                mermaidController?.handleViewportChanged()
+                textView.showFindIndicator(for: diagram.attachmentRange)
+                AccessibilityNotification.Announcement("Diagram \(diagram.index + 1) in \(parent.documentID?.fileName ?? "the document")").post()
+                return
             case .headingSlug(let slug):
                 if let heading = parent.effectiveRenderedDocument?.heading(forSlug: slug) {
                     targetOffset = min(max(0, heading.range.location), max(0, totalLength - 1))

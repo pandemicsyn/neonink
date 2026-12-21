@@ -716,7 +716,7 @@ enum MCPFileAccess {
         fd: Int32,
         expectedRelativeDir: String,
         pinnedRoot: PinnedRoot,
-        normalizedExclusions: [String],
+        isExcluded: (String, Bool) -> Bool,
         hooks: TestHooks
     ) throws -> Bool {
         try verifyPinnedRootUnchanged(pinnedRoot, hooks: hooks)
@@ -740,12 +740,7 @@ enum MCPFileAccess {
             return false
         }
 
-        if isPathExcluded(
-            relativePath: realRelDir,
-            normalizedExclusions: normalizedExclusions,
-            isCaseSensitiveVolume: pinnedRoot.isCaseSensitiveVolume,
-            isDirectory: true
-        ) || isPackageDirectory(atRealPath: realDirPath)
+        if isExcluded(realRelDir, true) || isPackageDirectory(atRealPath: realDirPath)
             || hasPackageAncestorOnDisk(
                 realRelativePath: realRelDir,
                 pinnedRootRealPath: pinnedRoot.realPath,
@@ -759,6 +754,12 @@ enum MCPFileAccess {
 
     // MARK: - Pinned Directory Enumeration
 
+    /// Both previews require a complete scan. Only the grant sheet displays skipped names.
+    enum LocalPreview {
+        case agentAccess(excluded: (String) -> Void)
+        case exclusionInventory
+    }
+
     /// Recursively enumerates valid, non-excluded, non-symlink regular Markdown and HTML files
     /// directly under `pinnedRoot`, failing closed if the root moves or any opened directory
     /// descriptor moves outside the authorized root or into an excluded path.
@@ -767,6 +768,7 @@ enum MCPFileAccess {
         exclusions: [String],
         pathPrefix: String? = nil,
         formatFilter: DocumentFormat? = nil,
+        localPreview: LocalPreview? = nil,
         hooks: TestHooks = TestHooks()
     ) throws -> [DiscoveredFile] {
         try verifyPinnedRootUnchanged(pinnedRoot, hooks: hooks)
@@ -774,27 +776,55 @@ enum MCPFileAccess {
         let normalizedExclusions = LibraryFileSystem.normalizedExclusions(exclusions)
         var discovered: [DiscoveredFile] = []
 
+        // Inventory includes everything the local catalog can see. On a case-insensitive
+        // volume the impact calculation reports additional agent exclusions separately.
+        func isExcluded(_ path: String, isDirectory: Bool) -> Bool {
+            if case .exclusionInventory = localPreview {
+                return LibraryFileSystem.isPathExcluded(
+                    relativePath: path, normalizedExclusions: normalizedExclusions, isDirectory: isDirectory
+                )
+            }
+            return isPathExcluded(
+                relativePath: path, normalizedExclusions: normalizedExclusions,
+                isCaseSensitiveVolume: pinnedRoot.isCaseSensitiveVolume, isDirectory: isDirectory
+            )
+        }
+
+        func requireCompletePreview() throws {
+            if localPreview != nil {
+                throw MCPReadError.libraryUnavailable(libraryID: pinnedRoot.libraryID)
+            }
+        }
+
         func walk(directoryFD: Int32, relativeDir: String) throws {
             guard try verifyDirectoryDescriptorWithinRoot(
                 fd: directoryFD,
                 expectedRelativeDir: relativeDir,
                 pinnedRoot: pinnedRoot,
-                normalizedExclusions: normalizedExclusions,
+                isExcluded: isExcluded,
                 hooks: hooks
             ) else {
+                try requireCompletePreview()
                 return
             }
 
             let dupFD = Darwin.fcntl(directoryFD, F_DUPFD_CLOEXEC, 0)
-            guard dupFD >= 0 else { return }
+            guard dupFD >= 0 else { try requireCompletePreview(); return }
 
             guard let dirStream = Darwin.fdopendir(dupFD) else {
                 _ = Darwin.close(dupFD)
+                try requireCompletePreview()
                 return
             }
             defer { _ = Darwin.closedir(dirStream) }
 
-            while let entryPtr = Darwin.readdir(dirStream) {
+            while true {
+                if localPreview != nil { try Task.checkCancellation() }
+                errno = 0
+                guard let entryPtr = Darwin.readdir(dirStream) else {
+                    if errno != 0 { try requireCompletePreview() }
+                    break
+                }
                 let name = withUnsafePointer(to: &entryPtr.pointee.d_name) { ptr -> String in
                     let capacity = MemoryLayout.size(ofValue: entryPtr.pointee.d_name)
                     return ptr.withMemoryRebound(to: CChar.self, capacity: capacity) {
@@ -817,6 +847,10 @@ enum MCPFileAccess {
 
                 var st = stat()
                 guard Darwin.fstatat(directoryFD, name, &st, AT_SYMLINK_NOFOLLOW) == 0 else {
+                    if errno != ENOENT { try requireCompletePreview() }
+                    continue
+                }
+                if case .exclusionInventory = localPreview, st.st_flags & UInt32(UF_HIDDEN) != 0 {
                     continue
                 }
 
@@ -826,14 +860,11 @@ enum MCPFileAccess {
                 }
 
                 if fileType == S_IFDIR {
-                    if isPathExcluded(
-                        relativePath: relPath,
-                        normalizedExclusions: normalizedExclusions,
-                        isCaseSensitiveVolume: pinnedRoot.isCaseSensitiveVolume,
-                        isDirectory: true
-                    ) || isPackageDirectoryName(name) {
+                    if isExcluded(relPath, isDirectory: true) {
+                        if case .agentAccess(let excluded) = localPreview { excluded(relPath + "/") }
                         continue
                     }
+                    if isPackageDirectoryName(name) { continue }
 
                     // Prune subtrees that cannot possibly match `pathPrefix`.
                     if let pathPrefix, !pathPrefix.isEmpty {
@@ -849,12 +880,16 @@ enum MCPFileAccess {
                         name,
                         O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
                     )
-                    guard childFD >= 0 else { continue }
+                    guard childFD >= 0 else {
+                        if errno != ENOENT { try requireCompletePreview() }
+                        continue
+                    }
                     defer { _ = Darwin.close(childFD) }
 
                     var childStat = stat()
                     guard Darwin.fstat(childFD, &childStat) == 0,
                           (childStat.st_mode & S_IFMT) == S_IFDIR else {
+                        try requireCompletePreview()
                         continue
                     }
 
@@ -864,9 +899,10 @@ enum MCPFileAccess {
                         fd: childFD,
                         expectedRelativeDir: relPath,
                         pinnedRoot: pinnedRoot,
-                        normalizedExclusions: normalizedExclusions,
+                        isExcluded: isExcluded,
                         hooks: hooks
                     ) else {
+                        try requireCompletePreview()
                         continue
                     }
 
@@ -882,12 +918,11 @@ enum MCPFileAccess {
                     continue
                 }
 
-                if isPathExcluded(
-                    relativePath: relPath,
-                    normalizedExclusions: normalizedExclusions,
-                    isCaseSensitiveVolume: pinnedRoot.isCaseSensitiveVolume,
-                    isDirectory: false
-                ) {
+                if isExcluded(relPath, isDirectory: false) {
+                    if case .agentAccess(let excluded) = localPreview,
+                       DocumentFormat.from(fileExtension: (name as NSString).pathExtension) != nil {
+                        excluded(relPath)
+                    }
                     continue
                 }
 
@@ -905,9 +940,10 @@ enum MCPFileAccess {
                     fd: directoryFD,
                     expectedRelativeDir: relativeDir,
                     pinnedRoot: pinnedRoot,
-                    normalizedExclusions: normalizedExclusions,
+                    isExcluded: isExcluded,
                     hooks: hooks
                 ) else {
+                    try requireCompletePreview()
                     return
                 }
 

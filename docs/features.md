@@ -2,26 +2,31 @@
 
 The [product vision](../PRODUCT.md) explains who Neon Ink is for. This catalog covers the reader, review and editing workflows, and longer-term ideas. Check the [roadmap](../ROADMAP.md) for delivery and verification status.
 
+This guide covers the current source build. For the downloadable beta, see the [release notes](releases.md).
+
 Two workflows should feel equally natural. Open years of existing notes and find a paragraph without setting up an agent. Or ask an agent for a report, review it in Neon Ink and follow the revisions as they arrive.
 
 ## Reading
 
-- Choose a typeface, text size, line spacing and reading column width in **Settings → Appearance**. Switch to distraction-free mode (`⇧⌘F`) to hide the sidebar and window controls.
+- Choose a typeface, text size, line spacing and reading width in **Settings → Reading**. **Comfortable** aims for 70 characters per line and leaves extra space for wide blocks. **Custom** remembers an exact point width. You can also switch widths from the document title. Use Focus (`⇧⌘F`) to hide the navigation and inspector panes.
 - Pair independent light and dark themes, including the warm sepia Parchment theme. Preview, customize, import and export [themes](themes.md).
-- Navigate with the heading outline (`⌥⌘O`), back and forward history (`⌘[` and `⌘]`), Find (`⌘F`) and keyboard navigation, plus source view (`⌥⌘U`) for oversized files.
+- Jump to headings from the document title or choose **Navigate → Show Outline**. Toggle the inspector with `⌥⌘O`. Navigate with back and forward history (`⌘[` and `⌘]`), Find (`⌘F`) and keyboard navigation, plus source view (`⌥⌘U`) for oversized files.
 - Restore each library’s last document and reading position across launches and external edits, with native text selection across blocks and VoiceOver support.
-- **Future ideas.** Collapsible sections, tabs, split views, pinned documents, one-click code copy, expandable wide tables and image or diagram zoom.
+- **Planned for [milestone 7](../ROADMAP.md#7-navigate-and-organize-your-workspace).** Open individual Markdown files from Finder and restore native tabs and reading positions on relaunch.
+- **Future ideas.** Collapsible sections, split views, one-click code copy, expandable wide tables and image zoom.
 
 ## Libraries and discovery
 
 - Add folders in place (`⇧⌘O`) to browse a whole repository, a project’s documentation folder or a personal notes collection. Right-click a library in the sidebar to choose **Rename…**, **Move Up**, **Move Down**, **Exclusions…**, **Reconnect Folder…** or **Remove from Neon Ink…**.
 - Removing a library asks for confirmation after any active, saving or pending editor changes in that library finish or close. It leaves the source folder and files on disk intact, revokes any agent access grant and permanently clears Neon Ink’s local drafts, private notes, shared comments, review baselines, revision approvals, queued Inbox submissions and index entries for that library.
 - Reconnecting a moved or offline library via **Reconnect Folder…** or **Reconnect** turns off any active agent access grant. When a library has local drafts, private notes, shared comments, review baselines, revision approvals or active editor or review work, reconnecting requires the original folder (add a different folder separately with **Add Library**).
-- Set per-library exclusions to skip folders or relative patterns during scanning, search indexing, Inbox checks and agent access without modifying files on disk.
+- Open **Exclusions…** to preview which documents a folder name or pattern would hide from scanning, search, Inbox checks and agents. Paths start at the library folder. Use **Add Rule** or **Update Rule** before saving. Custom rules appear first. Expand **Default rules** to inspect the built-in exclusions. Removing rules can make current and future files visible. Cancel leaves your settings unchanged, and saving never edits source files.
 - Watch for external changes and remember each library’s last open document and reading position.
-- Search one library or all libraries with full-text search (`⌥⌘F`) and Quick Open (`⌘K`), showing the library and relative path to distinguish identically named notes.
-- Follow relative Markdown links and inspect backlinks (`⌥⌘B`) in the local index.
-- **Future ideas.** Favorites, recents, pins, nested tags such as `#projects/neonink`, YAML frontmatter filters, smart collections, wiki links, broken-link and unlinked-mention discovery, drag-to-move with link-update previews, templates, daily notes and global quick capture.
+- Use **Filter names and paths** for the current list, **Search text** (`⌥⌘F`) for passages and **Find** (`⌘F`) for the open document. **Quick Open** (`⌘K`) shows the full path of the selected file. HTML reports have a chart icon.
+- If a link omits the extension and both the .md and .markdown files exist, choose the intended file before opening it.
+- Follow relative Markdown links and inspect references in **Backlinks** (`⌥⌘B`) in the local index. Each reference shows the surrounding passage or its heading. Select a reference to open it, then use Back to return to your paragraph.
+- **Planned for milestone 7.** Favorites, pins, tags, smart collections, wiki links and file renaming with a preview of link updates.
+- **Future ideas.** Recents, nested tags such as `#projects/neonink`, YAML frontmatter filters, broken-link and unlinked-mention discovery, drag-to-move with link-update previews, templates, daily notes and global quick capture.
 
 ## Inbox and review
 
@@ -29,17 +34,19 @@ Your **Inbox** (`⇧⌘I`) is dedicated to agent submissions for Markdown plans 
 
 - **Track pending submissions.** Neon Ink keeps one pending entry per document in your **Inbox**. Follow-up review requests can add an optional title, note, agent label or session reference without creating duplicate items. If you edit a pending submission yourself, the entry stays in your **Inbox** labeled **Modified since submission**.
 - **Follow all edits in Recently Changed.** Open **Recently Changed** in the sidebar to browse edits from any source across your libraries, sorted by modification time.
-- **Inspect changes since your last read.** Press `⇧⌘D` (**Compare Changes Since Last Read**) or click **Compare Changes** in the reader banner to compare the current file against the last version you read in **Unified** or **Split** view and click **Jump** on a changed section.
-- **Compare against the pinned review baseline.** Opening the **Review** inspector (`⌥⌘R`), opening a pending **Inbox** submission or leaving a comment pins that version as your review baseline separately from last-read tracking so later revisions stay comparable. Click **Compare** in the **Review** inspector to view **Unified** or **Split** diffs against the pinned version, click **Jump** to move to a changed line, or choose **Set Current (…) as Baseline** from the baseline menu to advance it explicitly.
-- **Keep review decisions separate.** Opening a document marks it read, clicking **Mark Reviewed** clears your **Inbox**, resolving a comment closes a thread and clicking **Approve** signs off on that exact version. Only you can click **Approve** or **Revoke** in Neon Ink. Approval is bound to the exact revision (content hash and generation), so any later edit requires fresh approval while resolved threads stay resolved.
-- **Future ideas.** Visual side-by-side comparison of earlier and current rendered HTML report previews (current comparison shows unified or split source diffs for both Markdown and HTML).
+- **Inspect changes since your last read.** Press ⇧⌘D or choose **Last Read ↔ Current**. In Unified or Split, use ⌥⌘[ and ⌥⌘] to move between changes, or choose a heading from the list. **Show in Reader** opens that passage. Open the info button for the patch range.
+- **Compare against the pinned review baseline.** Opening the **Review** inspector (`⌥⌘R`), opening a pending **Inbox** submission or leaving a comment pins that version as your review baseline separately from last-read tracking so later revisions stay comparable. Use **Review Baseline ↔ Current** to compare. Matching revisions are labeled inline, independently of approval. When two different revisions compare equal, open another available comparison from that result. To move the baseline, choose **Set Current (…) as Baseline** from the baseline menu to advance it explicitly.
+- **Keep review decisions separate.** Opening a submission leaves it in your **Inbox**. **Mark Reviewed** removes that request from the queue and offers **Undo**. You can then open the next named request. Resolving a comment closes a thread. **Approve** signs off on the exact saved revision. Only you can click **Approve** or **Revoke** in Neon Ink. Approval is bound to the exact revision (content hash and generation), so any later edit requires fresh approval while resolved threads stay resolved.
+- **Compare HTML reports.** Start with **Rendered** for equal-sized previews of both revisions. At narrow widths, switch between versions. Turn off **Link scrolling** to inspect them independently. The source-change count opens **Source**, including nonvisual edits such as accessible labels. Previews use the saved standalone HTML and the global script setting. They cannot fetch the network or look up adjacent files in today’s library.
 
 ## Annotations and feedback
 
 Passage annotations and shared feedback work in rendered Markdown and isolated HTML previews.
 
-- **Annotate a selected passage.** Select text in a Markdown document or HTML report, then click **Annotate in Review** (`⌥⌘N`) or open the **Review** inspector (`⌥⌘R`) to attach a note or comment to that passage. Press ⇧⌘Return in the composer to submit. Selecting other text leaves the draft on its original passage until you click **Use current selection**. Unsent comments survive closing the window and are lost when you quit Neon Ink.
-- **Keep notes private by default.** The composer defaults to **Private**, saving a highlight or personal note on your Mac that agents can never read, even when a library has read-write access. Switch to **Shared** to start a comment thread. For feedback, authorized agents see only the explicitly shared quote, its anchored revision, thread resolution state and thread messages. Surrounding context, character ranges, private notes, drafts and approval state stay local.
+- **Mark a passage.** Select text in Markdown or HTML. Choose **Highlight** (⇧⌘H) to save a private highlight immediately. Use **Undo** to remove it. Choose **Note** (⌥⌘N) for a private draft or **Comment** for agent feedback. These actions are also on the selection’s context menu.
+- **Protect a draft.** Escape or × collapses a typed draft. **Resume** brings it back. If you select another passage, choose **Keep Original Quote** or **Use New Selection**. When Neon Ink cannot verify a quote, select it again. **Discard Draft** has a session-only Undo. Unsent drafts survive closing the window until you quit.
+- **Review before sharing.** Converting a typed private note requires reviewing its quote and message first. Use ⇧⌘Return to submit. **Save for future sharing** saves a comment that authorized agents can read if you later enable library access. Saving a comment never turns access on.
+- **Keep notes private by default.** Highlights and notes stay on your Mac, even when a library has read-write access. Choose **Comment** to start a thread. For feedback, authorized agents see only the explicitly shared quote, its anchored revision, thread resolution state and thread messages. Surrounding context, character ranges, private notes, drafts and approval state stay local.
 - **Keep decisions human-only.** Starting a thread, choosing what to share, editing or deleting private notes, resolving or reopening threads, reattaching moved anchors and approving revisions happen only in Neon Ink. Agents can read shared threads with `get_comments` and post replies with `reply_to_comment`.
 - **Follow passages across revisions.** Anchors track quoted passages across Markdown edits and regenerated HTML reports. If a passage disappears or matches more than once, Neon Ink flags the annotation as **Missing** or **Ambiguous** so you can select the updated passage and reattach it.
 - **Recover a discussion after switching branches.** If a deleted file returns to the same path with the same contents, private notes can reappear automatically. Shared threads stay hidden from agents. To share them again, open **Review**, choose **Restore Shared Comments…** and confirm **Restore and Share**. The file needs fresh approval.
@@ -49,7 +56,7 @@ Passage annotations and shared feedback work in rendered Markdown and isolated H
 
 ## Interactive HTML reports
 
-Open a standalone HTML report to use its charts and filters. JavaScript runs automatically, including when a report is updated. To read reports without running their scripts, turn off **Settings → Appearance → Run JavaScript in HTML Previews**. The change also applies to the open preview.
+Open a standalone HTML report to use its charts and filters. JavaScript runs automatically, including when a report is updated. To read reports without running their scripts, turn off **Settings → Privacy & Reports → Run JavaScript in all reports**. You can also open **Privacy & Reports** from the lock in the report toolbar. This setting applies to open reports and both sides of a report comparison.
 
 Reports stay read-only and network access stays blocked. You can select text, add private notes and share comments with either setting. Text inside a web component’s shadow tree can’t be annotated. Choose **Approve** in Review to approve the current revision.
 
@@ -67,7 +74,7 @@ flowchart LR
 ```
 ````
 
-Click the diagram or choose **Zoom** to pan, magnify or go full screen. **Fit** brings the whole diagram back into view. Choose **Source** to inspect the original text or **Copy** to reuse it. If a diagram can’t render, its source stays selectable and **Retry** runs the renderer again.
+Click the diagram or choose **Zoom** to pan, magnify or go full screen. The viewer names the section and file. **Show in Document** returns to that diagram even after switching documents. **Fit** brings the whole diagram back into view. Choose **Source** to inspect the original text or **Copy** to reuse it. If a diagram can’t render, its source stays selectable and **Retry** runs the renderer again.
 
 Diagrams render locally with a bundled copy of Mermaid. The HTML preview JavaScript setting applies only to standalone reports. Neon Ink caches rendered images on your Mac, outside your library.
 
@@ -105,7 +112,7 @@ Embedded HTML follows the same isolation and script settings as a standalone rep
 
 ## STL models
 
-Choose **File → Open STL Model…** or follow a local link such as `[Inspect the hook](models/hook.stl)` in a Markdown document. The sheet opens on a thumbnail. Switch to **3D View** and drag to orbit, scroll or pinch to zoom, and double-click to reset. With the model focused, the arrow keys rotate, `+` and `−` zoom, and `0` resets the view.
+Choose **File → Open STL Model…** or follow a local link such as `[Inspect the hook](models/hook.stl)` in a Markdown document. The sheet opens in **Preview**. Switch to **3D** and drag to orbit, scroll or pinch to zoom, and double-click to reset. With the model focused, the arrow keys rotate, `+` and `−` zoom, and `0` resets the view. **Show in Document** returns to the link. For a standalone file, choose **Done**.
 
 STL files store numbers without units. Choose the units used at export to label the dimensions. The choice does not rescale the model or change the file.
 
@@ -118,7 +125,7 @@ Neon Ink pairs the reader with a native TextKit 2 Markdown source editor. HTML r
 - **Edit Markdown and return to your place.** Click **Edit** or press `⌥⌘E` to open the source editor with native undo, a formatting toolbar and Markdown shortcuts (`⌘B` bold, `⌘I` italic, `⌘E` inline code, `⇧⌘K` link, `⌥⌘1` to `⌥⌘6` headings, `⌥⌘0` plain paragraph). Save with `⌘S` and jump back to the rendered paragraph at your cursor with `⌘⏎`.
 - **Preserve untouched bytes.** Atomic, revision-checked saves keep UTF-8 BOMs, line endings (LF, CRLF, CR or mixed), trailing newlines and untouched lines byte-for-byte. Opening and closing a document without edits leaves its bytes unchanged.
 - **Recover unsaved drafts.** Unsaved edits are stored in a local draft store outside your library folders and flushed across document switches, renames, window closes and quits. When a saved draft exists, a reader banner offers **Review Draft** to open the editor, where a recovery banner lets you confirm **Recover Draft…** or **Discard Draft…**.
-- **Reconcile disk conflicts side by side.** If an agent or external editor saves the file on disk while you have unsaved edits, `⌘S` stops so newer disk changes are never overwritten silently. Neon Ink opens **Your draft** beside **On disk** in **Side-by-Side Merge** and **Side-by-Side Diff** views so you can merge individual changed sections into your draft, confirm you reviewed the differences before clicking **Save Reviewed Draft**, or switch to **Use Disk Version…** after confirmation.
+- **Reconcile disk conflicts.** If both your saved draft and the file have changed, choose **Compare Draft with Disk** or **Later**. Deferring preserves the draft and reading status. **Diff** opens at the first change. Use **Use Disk Change** on individual changes, undo a merge, or switch to **Edit Draft**. Review the result and check the confirmation before **Save Reviewed Draft**. A new disk change requires a fresh review. **Discard Draft and Use Disk…** requires separate confirmation.
 - **Future ideas.** Live inline formatting, focus and typewriter modes, slash commands, automatic list continuation, interactive checkboxes, table editing, link and filename completion, pasted image management, frontmatter editing, local revision history and HTML or PDF export.
 
 ## Agent tools
@@ -141,7 +148,7 @@ For example, a future tool could open a proposal directly at “Alternatives” 
 
 ## Mac integration
 
-Explore Finder Quick Look, a Share extension, Spotlight, Apple Shortcuts, Services, menu bar capture, deep links and a command-line interface. Example commands for the proposed CLI follow.
+Milestone 7 includes opening documents at specific headings through deep links and a command-line interface. Finder Quick Look, a Share extension, Spotlight, Apple Shortcuts, Services and menu bar capture remain ideas for later. The proposed CLI could support commands like these.
 
 ```sh
 neonink open ./plan.md --heading "Implementation"
@@ -153,5 +160,6 @@ neonink search "authentication migration"
 
 - **Core v1 workflow.** Reading, libraries, themes, full-text search, Quick Open, Markdown editing, HTML reports, Inbox, annotations, shared agent feedback over MCP, revision comparisons and human approval.
 - **Also in the source build.** Backlinks, Mermaid diagrams and STL previews.
-- **Follow-up candidates.** Tabs, CLI, deep links, tags, smart collections, PDF, structured data and additional embeds.
+- **Milestone 7.** Everyday navigation, rendered report comparison and library organization.
+- **Follow-up candidates.** PDF, structured data and additional embeds.
 - **Longer term.** Knowledge graph, semantic search and iPhone and iPad clients.

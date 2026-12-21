@@ -8,6 +8,7 @@ import SwiftUI
 /// click targets, context menus, and VoiceOver actions never conflict.
 struct ReviewInboxRowView: View {
     let entry: ReviewInboxRowItem
+    var location: String = ""
     let isKeyboardSelected: Bool
     let isOpenInReader: Bool
     let emphasizeDisambiguation: Bool
@@ -22,7 +23,6 @@ struct ReviewInboxRowView: View {
     let onReopenReview: () -> Void
 
     @State private var isHovered: Bool = false
-    @State private var isReviewActionHovered: Bool = false
     @State private var isConversationActionHovered: Bool = false
     @State private var copiedFeedbackLabel: String?
     @State private var copyFeedbackTask: Task<Void, Never>?
@@ -35,12 +35,11 @@ struct ReviewInboxRowView: View {
             Button(action: onOpen) {
                 VStack(alignment: .leading, spacing: 4) {
                     titleLine
-                    fileAndLibraryLine
-
-                    if hasContextBlock {
-                        contextBlock
-                            .padding(.top, 1)
+                    if let reason = entry.submissionMessage ?? structuralDetailText ?? entry.changeSummary {
+                        Text(verbatim: reason).font(.callout)
+                            .lineLimit(2).multilineTextAlignment(.leading).padding(.leading, contentIndent)
                     }
+                    fileAndLibraryLine
 
                     if entry.isModifiedSinceSubmission {
                         modifiedSinceSubmissionNotice
@@ -58,11 +57,11 @@ struct ReviewInboxRowView: View {
                     ? "Open document to read this submission without marking it reviewed"
                     : "This file was removed from disk"
             )
-            .accessibilityAddTraits(isKeyboardSelected ? .isSelected : [])
+            .accessibilityAddTraits(isOpenInReader ? .isSelected : [])
 
-            // Sibling action bar: never nested inside the open-document button.
-            actionBar
-                .padding(.leading, contentIndent)
+            if let action = entry.conversationAction {
+                conversationActionButton(for: action).padding(.leading, contentIndent)
+            }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 9)
@@ -112,76 +111,37 @@ struct ReviewInboxRowView: View {
             statusIndicator
                 .frame(width: 14, alignment: .center)
 
-            Text(verbatim: entry.titlePreview)
-                .font(.system(size: 13, weight: titleFontWeight))
-                .foregroundStyle(titleForegroundColor)
+            Text(verbatim: entry.title)
+                .font(.body.weight(titleFontWeight)).foregroundStyle(titleForegroundColor)
                 .strikethrough(entry.changeKind == .deleted, color: colors.mutedText.swiftUIColor)
-                .lineLimit(1)
-                .truncationMode(.tail)
+                .multilineTextAlignment(.leading).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .help(entry.title)
-
-            Spacer(minLength: 6)
-
-            if let timestamp = entry.activityTimestamp {
-                Text(verbatim: ReviewInboxPresentation.compactTimestamp(timestamp, relativeTo: referenceDate))
-                    .font(.system(size: 10.5, weight: .regular))
-                    .foregroundStyle(colors.mutedText.swiftUIColor)
-                    .lineLimit(1)
-                    .fixedSize()
-                    .layoutPriority(1)
-                    .help(timestampHelpText(for: timestamp))
-            }
         }
     }
 
     private var fileAndLibraryLine: some View {
-        HStack(alignment: .center, spacing: 5) {
-            Image(systemName: M2FormatIcons.systemImage(for: entry.format))
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(
-                    isOpenInReader || isKeyboardSelected
-                        ? colors.accent.swiftUIColor
-                        : (entry.format == .html ? colors.link.swiftUIColor : colors.mutedText.swiftUIColor)
-                )
-                .frame(width: 12, alignment: .center)
-                .accessibilityHidden(true)
-
-            M2LibraryBadge(
-                name: entry.libraryName,
-                emphasized: emphasizeDisambiguation,
-                colors: colors
-            )
-            .truncationMode(.tail)
-            .layoutPriority(0)
-
-            if !emphasizeDisambiguation {
-                Text("·")
-                    .font(.system(size: 10))
-                    .foregroundStyle(colors.mutedText.swiftUIColor)
-                    .accessibilityHidden(true)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 4) {
+                if entry.format == .html { ReportIcon() }
+                Text(verbatim: "\(location) › \(entry.fileName)").lineLimit(2).truncationMode(.middle)
+                Spacer(minLength: 0)
+                if isOpenInReader { Text("Open").fontWeight(.semibold) }
             }
-
-            Text(verbatim: entry.relativePath)
-                .font(.system(size: 11, weight: isDuplicateFileName ? .medium : .regular))
-                .foregroundStyle(
-                    emphasizeDisambiguation
-                        ? colors.text.swiftUIColor.opacity(0.8)
-                        : colors.mutedText.swiftUIColor
-                )
-                .lineLimit(1)
-                .truncationMode(.head)
-                .layoutPriority(1)
-
-            if entry.format == .html {
-                M2FormatBadge(format: .html, colors: colors, showMarkdownBadge: false)
-                    .layoutPriority(1)
+            HStack {
+                if let sender = entry.agentName {
+                    Text(verbatim: "From \(sender)").lineLimit(1).help("Sender-provided name · \(sender)")
+                }
+                Spacer(minLength: 2)
+                if let timestamp = entry.activityTimestamp {
+                    Text(verbatim: ReviewInboxPresentation.compactTimestamp(timestamp, relativeTo: referenceDate))
+                        .fixedSize().help(timestampHelpText(for: timestamp))
+                }
             }
         }
+        .font(.caption)
+        .foregroundStyle(isOpenInReader ? colors.text.swiftUIColor : colors.mutedText.swiftUIColor)
         .padding(.leading, contentIndent)
-    }
-
-    private var hasContextBlock: Bool {
-        entry.agentName != nil || entry.submissionMessage != nil || structuralDetailText != nil
     }
 
     private var structuralDetailText: String? {
@@ -193,40 +153,6 @@ struct ReviewInboxRowView: View {
             return "Removed from disk"
         }
         return nil
-    }
-
-    private var contextBlock: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            if let agentName = entry.agentName {
-                Text(verbatim: entry.agentNamePreview ?? agentName)
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(colors.mutedText.swiftUIColor)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .help("Self-reported agent: \(agentName)")
-            }
-
-            if let message = entry.submissionMessage {
-                Text(verbatim: entry.submissionMessagePreview ?? message)
-                    .font(.system(size: 11.5, weight: .regular))
-                    .foregroundStyle(colors.text.swiftUIColor.opacity(0.78))
-                    .lineLimit(2)
-                    .truncationMode(.tail)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .help(message)
-            } else if let detail = structuralDetailText {
-                Text(verbatim: detail)
-                    .font(.system(size: 11, weight: .regular))
-                    .foregroundStyle(
-                        entry.changeKind == .deleted
-                            ? Color.orange
-                            : colors.mutedText.swiftUIColor
-                    )
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-        }
-        .padding(.leading, contentIndent)
     }
 
     private var modifiedSinceSubmissionNotice: some View {
@@ -256,59 +182,6 @@ struct ReviewInboxRowView: View {
     }
 
     // MARK: - Action Bar (Narrow-Width Safe via ViewThatFits)
-
-    @ViewBuilder
-    private var actionBar: some View {
-        if let action = entry.conversationAction {
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .center, spacing: 6) {
-                    conversationActionButton(for: action)
-                        .fixedSize()
-
-                    Spacer(minLength: 4)
-
-                    reviewActionButton
-                        .fixedSize()
-                }
-
-                VStack(alignment: .leading, spacing: 5) {
-                    conversationActionButton(for: action)
-                        .fixedSize()
-
-                    HStack(spacing: 6) {
-                        quietReadReviewHint
-                        Spacer(minLength: 4)
-                        reviewActionButton
-                            .fixedSize()
-                    }
-                }
-            }
-        } else {
-            HStack(alignment: .center, spacing: 6) {
-                quietReadReviewHint
-                Spacer(minLength: 4)
-                reviewActionButton
-                    .fixedSize()
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var quietReadReviewHint: some View {
-        if entry.isReadPendingReview {
-            Text("Read")
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(colors.mutedText.swiftUIColor)
-                .help("Opened and read at this revision; still awaiting Mark Reviewed")
-                .accessibilityHidden(true)
-        } else if entry.isReviewed {
-            Text("Reviewed")
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(colors.mutedText.swiftUIColor.opacity(0.8))
-                .help("Marked reviewed in Inbox (separate from formal document approval)")
-                .accessibilityHidden(true)
-        }
-    }
 
     private func conversationActionButton(for action: ReviewInboxConversationAction) -> some View {
         let presentation = resolvedConversationPresentation(for: action)
@@ -364,95 +237,6 @@ struct ReviewInboxRowView: View {
         .accessibilityValue(copiedFeedbackLabel ?? "")
     }
 
-    @ViewBuilder
-    private var reviewActionButton: some View {
-        switch entry.reviewState {
-        case .needsReview:
-            Button(action: onMarkReviewed) {
-                HStack(spacing: 4) {
-                    Image(systemName: "checkmark.circle")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .accessibilityHidden(true)
-
-                    Text("Mark Reviewed")
-                        .font(.system(size: 11, weight: .semibold))
-                        .lineLimit(1)
-                }
-                .foregroundStyle(colors.accent.swiftUIColor)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3.5)
-                .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(
-                            colors.accent.swiftUIColor.opacity(
-                                isReviewActionHovered ? 0.19 : 0.11
-                            )
-                        )
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .stroke(
-                            colors.accent.swiftUIColor.opacity(
-                                isReviewActionHovered ? 0.55 : 0.34
-                            ),
-                            lineWidth: 1
-                        )
-                )
-                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-            }
-            .buttonStyle(.plain)
-            .onHover { hovering in
-                isReviewActionHovered = hovering
-            }
-            .help("Mark this submission reviewed in your Inbox (does not approve the document)")
-            .accessibilityLabel("Mark \(entry.title) as reviewed in Inbox")
-            .accessibilityHint("Clears this submission from Needs Review without approving the document or changing read status")
-
-        case .reviewed:
-            Button(action: onReopenReview) {
-                HStack(spacing: 4) {
-                    Image(systemName: "arrow.uturn.backward.circle")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .accessibilityHidden(true)
-
-                    Text("Reopen Review")
-                        .font(.system(size: 11, weight: .medium))
-                        .lineLimit(1)
-                }
-                .foregroundStyle(
-                    isReviewActionHovered
-                        ? colors.text.swiftUIColor
-                        : colors.mutedText.swiftUIColor
-                )
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3.5)
-                .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(
-                            isReviewActionHovered
-                                ? colors.windowBackground.swiftUIColor
-                                : colors.windowBackground.swiftUIColor.opacity(0.65)
-                        )
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .stroke(
-                            colors.border.swiftUIColor.opacity(isReviewActionHovered ? 1.0 : 0.8),
-                            lineWidth: 1
-                        )
-                )
-                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-            }
-            .buttonStyle(.plain)
-            .onHover { hovering in
-                isReviewActionHovered = hovering
-            }
-            .help("Return this submission to Needs Review without erasing reading history")
-            .accessibilityLabel("Reopen review for \(entry.title)")
-            .accessibilityHint("Returns this submission to Needs Review while preserving whether it was read")
-        }
-    }
-
     // MARK: - Context Menu
 
     @ViewBuilder
@@ -465,6 +249,10 @@ struct ReviewInboxRowView: View {
             }
         }
 
+        if let agent = entry.agentName {
+            Text("Sender-provided name · \(agent)")
+        }
+        Text("\(entry.libraryName) › \(entry.relativePath)")
         if entry.needsReview {
             Button {
                 onMarkReviewed()
@@ -653,26 +441,11 @@ struct ReviewInboxRowView: View {
     }
 
     private var titleForegroundColor: Color {
-        if entry.changeKind == .deleted {
-            return colors.mutedText.swiftUIColor
-        }
-        if entry.isReviewed {
-            return colors.text.swiftUIColor.opacity(0.86)
-        }
-        return colors.text.swiftUIColor
+        entry.changeKind == .deleted && !isOpenInReader ? colors.mutedText.swiftUIColor : colors.text.swiftUIColor
     }
 
     private var rowBackground: Color {
-        if isKeyboardSelected {
-            return colors.selection.swiftUIColor
-        }
-        if isOpenInReader {
-            return colors.selection.swiftUIColor.opacity(0.55)
-        }
-        if isHovered {
-            return colors.selection.swiftUIColor.opacity(0.35)
-        }
-        return Color.clear
+        colors.rowBackground(selected: isOpenInReader, hovered: isHovered)
     }
 
     private var rowBorderColor: Color {

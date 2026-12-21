@@ -5,11 +5,8 @@ import SwiftUI
 struct SidebarView: View {
     @Bindable var store: AppStore
 
-    @State private var expandedLibraryIDs: Set<UUID> = []
-    @State private var expandedFolderIDs: Set<String> = []
-    @State private var renamingLibrary: LibraryRecord?
-    @State private var renameDraft: String = ""
-    @State private var libraryPendingRemoval: LibraryRecord?
+    @State private var hoveredLibrary: UUID?
+    @FocusState private var focusedLibrary: UUID?
 
     private var totalDocumentCount: Int {
         store.libraries.reduce(0) { partial, lib in
@@ -19,20 +16,7 @@ struct SidebarView: View {
 
     var body: some View {
         let colors = store.activeColors
-        let pendingRemovalState = libraryPendingRemoval.map { library in
-            Self.removalConfirmationState(
-                for: library,
-                blocker: store.libraryRemovalBlocker(for: library.id)
-            )
-        }
-
         VStack(spacing: 0) {
-            header(colors: colors)
-
-            Rectangle()
-                .fill(colors.border.swiftUIColor)
-                .frame(height: 1)
-
             ScrollView {
                 VStack(alignment: .leading, spacing: 4) {
                     allLibrariesRow(colors: colors)
@@ -44,7 +28,13 @@ struct SidebarView: View {
 
                     recentlyChangedRow(colors: colors)
 
-                    sectionHeader("LIBRARIES", colors: colors)
+                    HStack {
+                        sectionHeader("Libraries", colors: colors)
+                        Spacer()
+                        Button { store.presentAddLibraryPanel() } label: { Image(systemName: "plus") }
+                            .buttonStyle(.plain).help("Add Library Folder (⇧⌘O)")
+                            .accessibilityLabel("Add Library")
+                    }.padding(.trailing, 8)
                         .padding(.top, 12)
                         .padding(.bottom, 2)
 
@@ -72,45 +62,6 @@ struct SidebarView: View {
             footer(colors: colors)
         }
         .background(colors.sidebarBackground.swiftUIColor)
-        .alert(
-            "Rename Library",
-            isPresented: Binding(
-                get: { renamingLibrary != nil },
-                set: { if !$0 { renamingLibrary = nil } }
-            ),
-            presenting: renamingLibrary
-        ) { library in
-            TextField("Library name", text: $renameDraft)
-            Button("Cancel", role: .cancel) {
-                renamingLibrary = nil
-            }
-            Button("Rename") {
-                store.renameLibrary(id: library.id, to: renameDraft)
-                renamingLibrary = nil
-            }
-            .disabled(renameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        } message: { library in
-            Text("Choose a display name for “\(library.displayName)”. This does not rename the folder on disk.")
-        }
-        .alert(
-            "Remove Library from Neon Ink?",
-            isPresented: Binding(
-                get: { libraryPendingRemoval != nil },
-                set: { if !$0 { libraryPendingRemoval = nil } }
-            ),
-            presenting: pendingRemovalState
-        ) { confirmation in
-            Button("Cancel", role: .cancel) {
-                libraryPendingRemoval = nil
-            }
-            Button("Remove", role: .destructive) {
-                store.removeLibrary(id: confirmation.library.id)
-                libraryPendingRemoval = nil
-            }
-            .disabled(confirmation.isRemoveDisabled)
-        } message: { confirmation in
-            Text(confirmation.message)
-        }
     }
 
     struct RemovalConfirmationState: Equatable, Sendable {
@@ -149,52 +100,6 @@ struct SidebarView: View {
 
     // MARK: - Header & Footer
 
-    private func header(colors: ThemePaletteColors) -> some View {
-        HStack(spacing: 8) {
-            HStack(spacing: 6) {
-                Image(systemName: "book.pages.fill")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(colors.accent.swiftUIColor)
-                    .accessibilityHidden(true)
-
-                Text("Neon Ink")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(colors.text.swiftUIColor)
-                    .lineLimit(1)
-            }
-
-            Spacer(minLength: 4)
-
-            Button {
-                store.presentAddLibraryPanel()
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "plus")
-                        .font(.system(size: 11, weight: .semibold))
-                    Text("Add Library")
-                        .font(.system(size: 11, weight: .medium))
-                }
-                .foregroundStyle(colors.text.swiftUIColor)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(colors.windowBackground.swiftUIColor)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .stroke(colors.border.swiftUIColor, lineWidth: 1)
-                )
-            }
-            .buttonStyle(.plain)
-            .help("Add Library Folder (⇧⌘O)")
-            .accessibilityLabel("Add Library")
-            .accessibilityHint("Choose a local folder. Agent access starts off.")
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-    }
-
     private func footer(colors: ThemePaletteColors) -> some View {
         HStack(spacing: 8) {
             Button {
@@ -214,14 +119,14 @@ struct SidebarView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("Open Appearance & Themes (⌘,)")
-            .accessibilityLabel("Appearance and Themes")
-            .accessibilityHint("Customize reading themes, palette, and typography")
+            .help("Choose themes in Appearance")
+            .accessibilityLabel("Appearance")
+            .accessibilityHint("Choose light and dark themes or customize the palette")
 
             Spacer(minLength: 4)
 
             Button {
-                store.isQuickOpenPresented = true
+                store.quickOpen()
             } label: {
                 Text("⌘K")
                     .font(.system(size: 11, weight: .medium, design: .monospaced))
@@ -294,7 +199,7 @@ struct SidebarView: View {
                     .frame(width: 16)
                     .accessibilityHidden(true)
 
-                Text("Search")
+                Text("Search text")
                     .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
                     .foregroundStyle(colors.text.swiftUIColor)
                     .lineLimit(1)
@@ -308,7 +213,7 @@ struct SidebarView: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 6)
         }
-        .accessibilityLabel("Search Content")
+        .accessibilityLabel("Search text")
         .accessibilityHint("Full-text search across titles, headings, and document prose (⌥⌘F)")
     }
 
@@ -417,7 +322,7 @@ struct SidebarView: View {
         let isScanning = store.scanningLibraryIDs.contains(library.id)
         let folders = store.folderTreesByLibrary[library.id] ?? []
         let hasFolders = !folders.isEmpty
-        let isExpanded = expandedLibraryIDs.contains(library.id)
+        let isExpanded = store.expandedLibraryIDs.contains(library.id)
         let docCount = store.documentsByLibrary[library.id]?.count ?? 0
         let grantStatus = store.mcpGrantStatus(for: library.id)
         let sharingAccessibilitySuffix: String = {
@@ -432,204 +337,129 @@ struct SidebarView: View {
         }()
 
         VStack(alignment: .leading, spacing: 2) {
-            SidebarSelectableRow(
-                isSelected: isSelected,
-                colors: colors,
-                action: { store.selectSidebar(.library(library.id)) }
-            ) {
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack(spacing: 6) {
-                        if hasFolders {
-                            Button {
-                                toggleLibraryExpanded(library.id)
-                            } label: {
-                                Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(colors.mutedText.swiftUIColor)
-                                    .frame(width: 14, height: 16)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(isExpanded ? "Collapse \(library.displayName)" : "Expand \(library.displayName)")
-                            .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
-                        } else {
-                            Color.clear
-                                .frame(width: 14, height: 16)
-                        }
-
-                        if isOffline {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(.orange)
-                                .frame(width: 16)
-                                .accessibilityHidden(true)
-                        } else {
-                            Image(systemName: isSelected ? "folder.fill" : "folder")
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(isSelected ? colors.accent.swiftUIColor : colors.mutedText.swiftUIColor)
-                                .frame(width: 16)
-                                .accessibilityHidden(true)
-                        }
-
-                        Text(library.displayName)
-                            .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
-                            .foregroundStyle(colors.text.swiftUIColor)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-
-                        Spacer(minLength: 4)
-
-                        if grantStatus != .off && !isOffline {
-                            sharingIndicatorBadge(for: library, status: grantStatus, colors: colors)
-                        }
-
-                        if isOffline {
-                            Text("Offline")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(.orange)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(
-                                    Capsule()
-                                        .fill(Color.orange.opacity(0.14))
-                                )
-                                .overlay(
-                                    Capsule()
-                                        .stroke(Color.orange.opacity(0.45), lineWidth: 1)
-                                )
-                        } else if isScanning {
-                            ProgressView()
-                                .controlSize(.mini)
-                                .accessibilityLabel("Scanning \(library.displayName)")
-                        } else {
-                            countBadge(docCount, isSelected: isSelected, colors: colors)
-                        }
-                    }
-
-                    if isOffline {
+            HStack(spacing: 2) {
+                SidebarSelectableRow(
+                    isSelected: isSelected,
+                    colors: colors,
+                    action: { store.selectSidebar(.library(library.id)) }
+                ) {
+                    VStack(alignment: .leading, spacing: 5) {
                         HStack(spacing: 6) {
-                            Spacer().frame(width: 20)
-                            Button {
-                                store.presentReconnectPanel(for: library.id)
-                            } label: {
-                                Label("Reconnect", systemImage: "arrow.triangle.2.circlepath")
-                                    .font(.system(size: 11, weight: .medium))
+                            if hasFolders {
+                                Button {
+                                    toggleLibraryExpanded(library.id)
+                                } label: {
+                                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(colors.mutedText.swiftUIColor)
+                                        .frame(width: 14, height: 16)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(isExpanded ? "Collapse \(library.displayName)" : "Expand \(library.displayName)")
+                                .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+                            } else {
+                                Color.clear
+                                    .frame(width: 14, height: 16)
+                            }
+
+                            if isOffline {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .font(.system(size: 12, weight: .semibold))
                                     .foregroundStyle(.orange)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 3)
+                                    .frame(width: 16)
+                                    .accessibilityHidden(true)
+                            } else {
+                                Image(systemName: isSelected ? "folder.fill" : "folder")
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(isSelected ? colors.accent.swiftUIColor : colors.mutedText.swiftUIColor)
+                                    .frame(width: 16)
+                                    .accessibilityHidden(true)
+                            }
+
+                            Text(library.displayName)
+                                .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
+                                .foregroundStyle(colors.text.swiftUIColor)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+
+                            Spacer(minLength: 4)
+
+                            if grantStatus != .off && !isOffline {
+                                sharingIndicatorBadge(for: library, status: grantStatus, colors: colors)
+                            }
+
+                            if isOffline {
+                                Text("Offline")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(.orange)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
                                     .background(
-                                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                            .fill(Color.orange.opacity(0.12))
+                                        Capsule()
+                                            .fill(Color.orange.opacity(0.14))
                                     )
                                     .overlay(
-                                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                            .stroke(Color.orange.opacity(0.4), lineWidth: 1)
+                                        Capsule()
+                                            .stroke(Color.orange.opacity(0.45), lineWidth: 1)
                                     )
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Reconnect \(library.displayName)")
-                            .accessibilityHint("Select the moved or reconnected folder on disk")
-                        }
-                    }
-                }
-                .padding(.horizontal, 6)
-                .padding(.vertical, 6)
-            }
-            .accessibilityLabel(
-                (isOffline
-                    ? "\(library.displayName), Offline library"
-                    : "\(library.displayName), \(docCount) documents")
-                    + sharingAccessibilitySuffix
-            )
-            .accessibilityHint("Select to browse documents in \(library.displayName)")
-            .contextMenu {
-                Button {
-                    renameDraft = library.displayName
-                    renamingLibrary = library
-                } label: {
-                    Label("Rename…", systemImage: "pencil")
-                }
-
-                Button {
-                    store.moveLibrary(id: library.id, offset: -1)
-                } label: {
-                    Label("Move Up", systemImage: "arrow.up")
-                }
-                .disabled(index == 0)
-
-                Button {
-                    store.moveLibrary(id: library.id, offset: 1)
-                } label: {
-                    Label("Move Down", systemImage: "arrow.down")
-                }
-                .disabled(index >= totalCount - 1)
-
-                Divider()
-
-                Button {
-                    store.openExclusionsEditor(for: library.id)
-                } label: {
-                    Label("Exclusions…", systemImage: "folder.badge.minus")
-                }
-
-                Menu {
-                    ForEach(MCPAccessLevel.allCases, id: \.self) { level in
-                        Button {
-                            store.setMCPAccessLevel(level, for: library.id)
-                        } label: {
-                            if grantStatus.effectiveLevel == level && !grantStatus.isBlocked && store.mcpAccessStoreErrorMessage == nil {
-                                Label(level.displayName, systemImage: "checkmark")
+                            } else if isScanning {
+                                ProgressView()
+                                    .controlSize(.mini)
+                                    .accessibilityLabel("Scanning \(library.displayName)")
                             } else {
-                                Text(level.displayName)
+                                countBadge(docCount, isSelected: isSelected, colors: colors)
                             }
                         }
-                        .disabled(store.mcpAccessStoreErrorMessage != nil || (isOffline && level != .off))
-                    }
 
-                    Divider()
-
-                    if store.canResetMCPAccessGrants {
-                        Button {
-                            _ = store.resetAllMCPAccessGrants()
-                        } label: {
-                            Label("Reset Sharing Settings", systemImage: "arrow.counterclockwise")
+                        if isOffline {
+                            HStack(spacing: 6) {
+                                Spacer().frame(width: 20)
+                                Button {
+                                    store.presentReconnectPanel(for: library.id)
+                                } label: {
+                                    Label("Reconnect", systemImage: "arrow.triangle.2.circlepath")
+                                        .font(.system(size: 11, weight: .medium))
+                                        .foregroundStyle(.orange)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                                .fill(Color.orange.opacity(0.12))
+                                        )
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                                .stroke(Color.orange.opacity(0.4), lineWidth: 1)
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Reconnect \(library.displayName)")
+                                .accessibilityHint("Select the moved or reconnected folder on disk")
+                            }
                         }
                     }
-
-                    Button {
-                        store.openSharingSettings(for: library.id)
-                    } label: {
-                        Label("Agent Access Settings…", systemImage: "slider.horizontal.3")
-                    }
-                } label: {
-                    Label("Agent Access", systemImage: "lock.shield")
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 6)
                 }
-
-                Button {
-                    store.presentReconnectPanel(for: library.id)
-                } label: {
-                    Label("Reconnect Folder…", systemImage: "folder.badge.gearshape")
+                .accessibilityLabel(
+                    (isOffline
+                        ? "\(library.displayName), Offline library"
+                        : "\(library.displayName), \(docCount) documents")
+                        + sharingAccessibilitySuffix
+                )
+                .accessibilityHint("Select to browse documents in \(library.displayName)")
+                .focused($focusedLibrary, equals: library.id)
+                .contextMenu { LibraryActions(store: store, library: library) }
+                if isSelected || hoveredLibrary == library.id || focusedLibrary == library.id {
+                    Menu { LibraryActions(store: store, library: library) } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                        .help("Manage \(library.displayName)").accessibilityLabel("Manage \(library.displayName)")
                 }
-
-                Button {
-                    store.scanLibrary(id: library.id)
-                } label: {
-                    Label("Refresh", systemImage: "arrow.clockwise")
-                }
-
-                Button {
-                    NSWorkspace.shared.activateFileViewerSelecting([library.rootURL])
-                } label: {
-                    Label("Reveal in Finder", systemImage: "finder")
-                }
-
-                Divider()
-
-                Button(role: .destructive) {
-                    libraryPendingRemoval = library
-                } label: {
-                    Label("Remove from Neon Ink…", systemImage: "trash")
-                }
+            }
+            .onHover { hovering in
+                if hovering { hoveredLibrary = library.id }
+                else if hoveredLibrary == library.id { hoveredLibrary = nil }
             }
 
             if hasFolders && isExpanded {
@@ -638,7 +468,7 @@ struct SidebarView: View {
                         node: folder,
                         depth: 1,
                         store: store,
-                        expandedFolderIDs: $expandedFolderIDs,
+                        expandedFolderIDs: $store.expandedFolderIDs,
                         colors: colors
                     )
                 }
@@ -647,10 +477,10 @@ struct SidebarView: View {
     }
 
     private func toggleLibraryExpanded(_ id: UUID) {
-        if expandedLibraryIDs.contains(id) {
-            expandedLibraryIDs.remove(id)
+        if store.expandedLibraryIDs.contains(id) {
+            store.expandedLibraryIDs.remove(id)
         } else {
-            expandedLibraryIDs.insert(id)
+            store.expandedLibraryIDs.insert(id)
         }
     }
 
@@ -865,5 +695,88 @@ private struct SidebarSelectableRow<Content: View>: View {
             return colors.selection.swiftUIColor.opacity(0.45)
         }
         return Color.clear
+    }
+}
+
+struct LibraryActions: View {
+    let store: AppStore
+    let library: LibraryRecord
+
+    var body: some View {
+        let status = store.mcpGrantStatus(for: library.id)
+        let index = store.libraries.firstIndex { $0.id == library.id }
+        let offline = store.offlineLibraryIDs.contains(library.id)
+        Section(store.libraryLabel(for: library.id)) {
+            Text(status.isBlocked ? "Agent access paused" : (status.effectiveLevel == .off ? "Private on this Mac" : "Agents · \(status.effectiveLevel.displayName)"))
+            Button("Reveal in Finder", systemImage: "folder") {
+                NSWorkspace.shared.activateFileViewerSelecting([library.rootURL])
+            }.disabled(offline)
+            Button("Rename…", systemImage: "pencil") {
+                store.renameDraft = library.displayName
+                store.renamingLibrary = library
+            }
+        }
+        Divider()
+        Button("Exclusions…", systemImage: "folder.badge.minus") { store.openExclusionsEditor(for: library.id) }
+        Button("Agent Access…", systemImage: "lock.shield") { store.openSharingSettings(for: library.id) }
+        if offline || status.isBlocked {
+            Button("Reconnect Folder…", systemImage: "folder.badge.gearshape") { store.presentReconnectPanel(for: library.id) }
+        }
+        Button("Refresh", systemImage: "arrow.clockwise") { store.scanLibrary(id: library.id) }
+        Divider()
+        Button("Move Up", systemImage: "arrow.up") { store.moveLibrary(id: library.id, offset: -1) }.disabled(index == 0)
+        Button("Move Down", systemImage: "arrow.down") { store.moveLibrary(id: library.id, offset: 1) }.disabled(index == store.libraries.count - 1)
+        Divider()
+        Button("Remove from Neon Ink…", systemImage: "trash", role: .destructive) { store.libraryPendingRemoval = library }
+    }
+}
+
+struct LibraryPrompts: ViewModifier {
+    @Bindable var store: AppStore
+
+    func body(content: Content) -> some View {
+        let pendingRemovalState = store.libraryPendingRemoval.map {
+            SidebarView.removalConfirmationState(for: $0, blocker: store.libraryRemovalBlocker(for: $0.id))
+        }
+        return content
+            .alert(
+                "Rename Library",
+                isPresented: Binding(
+                    get: { store.renamingLibrary != nil },
+                    set: { if !$0 { store.renamingLibrary = nil } }
+                ),
+                presenting: store.renamingLibrary
+            ) { library in
+                TextField("Library name", text: $store.renameDraft)
+                Button("Cancel", role: .cancel) {
+                    store.renamingLibrary = nil
+                }
+                Button("Rename") {
+                    store.renameLibrary(id: library.id, to: store.renameDraft)
+                    store.renamingLibrary = nil
+                }
+                .disabled(store.renameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            } message: { library in
+                Text("Choose a display name for “\(library.displayName)”. This does not rename the folder on disk.")
+            }
+            .alert(
+                "Remove Library from Neon Ink?",
+                isPresented: Binding(
+                    get: { store.libraryPendingRemoval != nil },
+                    set: { if !$0 { store.libraryPendingRemoval = nil } }
+                ),
+                presenting: pendingRemovalState
+            ) { confirmation in
+                Button("Cancel", role: .cancel) {
+                    store.libraryPendingRemoval = nil
+                }
+                Button("Remove", role: .destructive) {
+                    store.removeLibrary(id: confirmation.library.id)
+                    store.libraryPendingRemoval = nil
+                }
+                .disabled(confirmation.isRemoveDisabled)
+            } message: { confirmation in
+                Text(confirmation.message)
+            }
     }
 }

@@ -9,6 +9,8 @@ struct AgentSettingsView: View {
     @State private var portDraft: String
     @State private var selectedClient: MCPClientConfiguration = .codex
 
+    @State private var showConnection = false
+    @State private var showAdvanced = false
     @State private var copiedEndpoint = false
     @State private var copiedSnippet = false
     @State private var tokenCopyFeedback: TokenCopyFeedback?
@@ -18,9 +20,6 @@ struct AgentSettingsView: View {
     @State private var isRevokeConfirmationPresented = false
 
     @State private var editingSharingLibrary: LibraryRecord?
-    @State private var editingExclusionsLibrary: LibraryRecord?
-    @State private var pendingExclusionsLibraryID: UUID?
-    @State private var sharingSaveError: String?
     @State private var confirmResetSharing = false
 
     private enum TokenCopyFeedback: Equatable {
@@ -75,11 +74,29 @@ struct AgentSettingsView: View {
                         errorBanner(message: errorMessage)
                     }
 
-                    serverSection
-                    tokenSection
-                    clientSetupSection
                     libraryPermissionsSection
-                    activitySection
+                    Divider()
+                    DisclosureGroup(isExpanded: $showConnection) {
+                        clientSetupSection.padding(.top, 8)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Connect a client").font(.headline)
+                            Text(connectionStatus).font(.callout).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    Divider()
+                    DisclosureGroup(isExpanded: $showAdvanced) {
+                        VStack(spacing: 14) {
+                            serverSection
+                            activitySection
+                        }.padding(.top, 8)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Advanced").font(.headline)
+                            Text("Port, transport, launch at login and activity").font(.callout).foregroundStyle(.secondary)
+                        }
+                    }
                 }
                 .padding(20)
             }
@@ -94,11 +111,11 @@ struct AgentSettingsView: View {
         }
         .onChange(of: store.libraries.map(\.id)) { _, ids in
             if let id = editingSharingLibrary?.id, !ids.contains(id) { editingSharingLibrary = nil }
-            if let id = pendingExclusionsLibraryID, !ids.contains(id) { pendingExclusionsLibraryID = nil }
-            if let id = editingExclusionsLibrary?.id, !ids.contains(id) { editingExclusionsLibrary = nil }
         }
         .onChange(of: agentServer.port) { _, newPort in
             portDraft = String(newPort)
+            copiedEndpoint = false
+            copiedSnippet = false
         }
         .onDisappear {
             feedbackResetTask?.cancel()
@@ -140,94 +157,44 @@ struct AgentSettingsView: View {
         } message: {
             Text("All libraries will become private. You can share them again individually.")
         }
-        .sheet(
-            item: $editingSharingLibrary,
-            onDismiss: {
-                if let nextLibraryID = pendingExclusionsLibraryID {
-                    pendingExclusionsLibraryID = nil
-                    editingExclusionsLibrary = store.library(for: nextLibraryID)
-                }
-            }
-        ) { library in
-            let liveLibrary = store.library(for: library.id) ?? library
-            LibrarySharingSettingsView(
-                library: liveLibrary,
-                grantStatus: store.mcpGrantStatus(for: liveLibrary.id),
-                isOffline: store.offlineLibraryIDs.contains(liveLibrary.id),
-                storeError: store.mcpAccessStoreError,
-                storeErrorMessage: store.mcpAccessStoreErrorMessage,
-                colors: store.activeColors,
-                onSave: { libraryID, level in
-                    if store.setMCPAccessLevel(level, for: libraryID) {
-                        editingSharingLibrary = nil
-                    } else {
-                        showSaveError()
-                    }
-                },
-                onOpenExclusions: { libraryID in
-                    pendingExclusionsLibraryID = libraryID
-                    editingSharingLibrary = nil
-                },
-                onResetAllGrants: {
-                    if !store.resetAllMCPAccessGrants() { showSaveError() }
-                },
-                onCancel: {
-                    editingSharingLibrary = nil
-                }
-            )
-            .alert("Changes Couldn’t Be Saved", isPresented: saveErrorVisible) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text(sharingSaveError ?? "")
+        .sheet(item: $editingSharingLibrary) { library in
+            LibrarySharingSettingsView(store: store, library: library) {
+                editingSharingLibrary = nil
             }
         }
-        .sheet(item: $editingExclusionsLibrary) { library in
-            let liveLibrary = store.library(for: library.id) ?? library
-            LibraryExclusionsEditorView(
-                libraryID: liveLibrary.id,
-                libraryName: liveLibrary.displayName,
-                libraryRootPath: liveLibrary.rootPath,
-                initialExclusions: liveLibrary.exclusions,
-                suggestedFolderPaths: store.suggestedExclusionFolders(for: liveLibrary.id),
-                colors: store.activeColors,
-                onSave: { libraryID, updatedExclusions in
-                    if store.updateLibraryExclusions(id: libraryID, exclusions: updatedExclusions) {
-                        editingExclusionsLibrary = nil
-                    } else {
-                        showSaveError()
-                    }
-                },
-                onCancel: {
-                    editingExclusionsLibrary = nil
-                }
-            )
-            .alert("Changes Couldn’t Be Saved", isPresented: saveErrorVisible) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text(sharingSaveError ?? "")
-            }
-        }
-    }
-
-    private func showSaveError() {
-        sharingSaveError = store.statusBanner?.kind == .warning
-            ? store.statusBanner?.message : "Check the library and try again."
-    }
-
-    private var saveErrorVisible: Binding<Bool> {
-        Binding(get: { sharingSaveError != nil }, set: { if !$0 { sharingSaveError = nil } })
     }
 
     // MARK: - Top Bar
 
+    private var serving: Bool {
+        agentServer.enabled && agentServer.isRunning && !agentServer.isPaused
+    }
+
+    private var connectionStatus: String {
+        if !agentServer.hasToken { return tokenStatusSummary }
+        if agentServer.isPaused { return "Resume the server before connecting a client." }
+        if !serving { return "Turn on the local server to connect. Your saved permissions will apply." }
+        return "Choose a client and configure it with the token from Keychain."
+    }
+
     private var topBar: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Agents")
-                    .font(.title2.weight(.semibold))
-                Text("Share selected libraries with agents on this Mac.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+        let scope = AgentServicePresentation.sharingScope(
+            libraries: store.libraries,
+            grantStatuses: store.mcpGrantStatusesByLibrary,
+            offlineLibraryIDs: store.offlineLibraryIDs,
+            storeErrorMessage: store.mcpAccessStoreErrorMessage,
+            serving: serving
+        )
+        return HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Agents").font(.title2.bold())
+                HStack(spacing: 7) {
+                    Circle().fill(toneColor(for: statusTone))
+                        .frame(width: 8, height: 8).accessibilityHidden(true)
+                    Text("Server \(agentServer.statusText.lowercased()) · \(scope.label)").font(.headline)
+                }
+                Text(scope.detail)
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
 
             Spacer(minLength: 12)
@@ -322,21 +289,7 @@ struct AgentSettingsView: View {
     private var serverSection: some View {
         settingsCard {
             VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .center, spacing: 8) {
-                    Circle()
-                        .fill(toneColor(for: statusTone))
-                        .frame(width: 8, height: 8)
-                        .accessibilityHidden(true)
-
-                    Text("MCP Server")
-                        .font(.headline)
-
-                    Text(agentServer.statusText)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-
-                    Spacer(minLength: 8)
-                }
+                Text("Streamable HTTP · MCP \(MCPServerConfiguration.protocolVersion)").font(.headline)
 
                 // Endpoint row
                 HStack(alignment: .center, spacing: 12) {
@@ -572,7 +525,7 @@ struct AgentSettingsView: View {
                 }
 
                 if agentServer.hasToken {
-                    Text("Copy the token into NEON_INK_MCP_TOKEN. Neon Ink clears it from the clipboard after one minute.")
+                    Text("Keep the token private. Neon Ink clears it from the clipboard after one minute.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -596,41 +549,27 @@ struct AgentSettingsView: View {
     private var clientSetupSection: some View {
         let snippet = selectedClient.snippet(port: agentServer.port)
 
-        return settingsCard {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .center, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Client Setup")
-                            .font(.headline)
-                        Text("Use MCP \(MCPServerConfiguration.protocolVersion) over Streamable HTTP.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
+        return VStack(alignment: .leading, spacing: 12) {
+            Picker("MCP Client", selection: $selectedClient) {
+                ForEach(MCPClientConfiguration.allCases, id: \.self) { client in
+                    Text(client.title).tag(client)
+                }
+            }.pickerStyle(.segmented).labelsHidden().accessibilityLabel("MCP Client")
+                .onChange(of: selectedClient) { _, _ in copiedSnippet = false }
 
-                    Spacer(minLength: 8)
-
-                    Button {
+            Text(AgentServicePresentation.setupStep(for: selectedClient))
+                .fixedSize(horizontal: false, vertical: true)
+            tokenSection
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Example · no token included").font(.headline)
+                    Spacer()
+                    Button(copiedSnippet ? "Copied" : "Copy Example",
+                           systemImage: copiedSnippet ? "checkmark" : "doc.on.doc") {
                         copySnippet(snippet)
-                    } label: {
-                        Label(
-                            copiedSnippet ? "Copied" : "Copy Snippet",
-                            systemImage: copiedSnippet ? "checkmark" : "doc.on.doc"
-                        )
                     }
-                    .controlSize(.small)
-                    .buttonStyle(.bordered)
-                    .accessibilityLabel("Copy \(selectedClient.title) Configuration Snippet")
+                    .accessibilityLabel("Copy \(selectedClient.title) Configuration Example")
                 }
-
-                Picker("MCP Client", selection: $selectedClient) {
-                    ForEach(MCPClientConfiguration.allCases, id: \.self) { client in
-                        Text(client.title).tag(client)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .accessibilityLabel("MCP Client")
-
                 ScrollView(.horizontal, showsIndicators: true) {
                     Text(snippet)
                         .font(.system(size: 11.5, design: .monospaced))
@@ -648,12 +587,8 @@ struct AgentSettingsView: View {
                         .strokeBorder(Color.primary.opacity(0.10), lineWidth: 1)
                 )
 
-                if let setupNote = selectedClient.setupNote {
-                    Text(setupNote)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                Text("After reconnecting, ask the client to run list_libraries. Verify the names and permissions above. With no grants, the list should be empty.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -661,23 +596,10 @@ struct AgentSettingsView: View {
     // MARK: - Per-Library Permissions
 
     private var libraryPermissionsSection: some View {
-        let summary = AgentServicePresentation.sharedLibrariesSummary(
-            libraries: store.libraries,
-            grantStatuses: store.mcpGrantStatusesByLibrary,
-            offlineLibraryIDs: store.offlineLibraryIDs,
-            storeErrorMessage: store.mcpAccessStoreErrorMessage
-        )
-
         return settingsCard {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .center, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Library Access")
-                            .font(.headline)
-                        Text(summary)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
+                    Text("Library access").font(.headline)
 
                     Spacer(minLength: 8)
 
@@ -760,7 +682,8 @@ struct AgentSettingsView: View {
         let badge = AgentServicePresentation.libraryStatusBadge(
             grantStatus: grantStatus,
             isOffline: isOffline,
-            storeErrorMessage: store.mcpAccessStoreErrorMessage
+            storeErrorMessage: store.mcpAccessStoreErrorMessage,
+            serving: serving
         )
 
         return HStack(spacing: 10) {
@@ -770,28 +693,13 @@ struct AgentSettingsView: View {
                 .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(library.displayName)
-                        .font(.subheadline.weight(.medium))
-                        .lineLimit(1)
-
-                    if !library.exclusions.isEmpty {
-                        Text(
-                            library.exclusions.count == 1
-                                ? "1 exclusion"
-                                : "\(library.exclusions.count) exclusions"
-                        )
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                    }
+                Text(library.displayName).fontWeight(.medium).lineLimit(1)
+                if store.libraries.contains(where: { $0.id != library.id && $0.displayName == library.displayName }) {
+                    Text(library.rootPath)
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 }
-
-                Text(library.rootPath)
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.head)
             }
+            .help(library.rootPath)
 
             Spacer(minLength: 8)
 

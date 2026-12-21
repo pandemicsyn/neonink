@@ -71,6 +71,75 @@ final class ReviewInspectorTests: XCTestCase {
         XCTAssertEqual(request.body, "Private question")
     }
 
+    func testPrivateDraftNeedsExactReviewAndIsRecoverableAfterCollapseOrDiscard() throws {
+        let doc = makeDocument()
+        let id = doc.documentID
+        let selection = makeSelection()
+        var store = ReviewInspectorDraftStore()
+        store.openComposer(for: id, selection: selection)
+        store.updateComposerBody("Private", for: id)
+        let first = store.bucket(for: id).composer
+        XCTAssertFalse(store.setComposerAudience(.sharedComment, for: id))
+        store.cancelComposer(for: id)
+        XCTAssertFalse(store.bucket(for: id).composer.isExpanded)
+        store.openComposer(for: id, selection: makeSelection(id: "moved"), audience: .sharedComment)
+        XCTAssertEqual(store.bucket(for: id).composer, first)
+        store.updateComposerBody("New text", for: id)
+        XCTAssertFalse(store.setComposerAudience(.sharedComment, for: id, reviewedDraft: first))
+        let unverified = store.bucket(for: id).composer
+        XCTAssertFalse(store.setComposerAudience(.sharedComment, for: id, reviewedDraft: unverified))
+        let anchor = try XCTUnwrap(TextQuoteAnchor.capture(
+            in: selection.quote, range: NSRange(location: 0, length: selection.quote.utf16.count),
+            surface: .renderedMarkdown, revision: selection.revision.revision
+        ))
+        store.rememberAnchor(anchor, for: selection)
+        let final = store.bucket(for: id).composer
+        XCTAssertTrue(store.setComposerAudience(.sharedComment, for: id, reviewedDraft: final))
+        store.discardComposer(for: id)
+        XCTAssertFalse(store.bucket(for: id).composer.hasUnsentText)
+        store.undoDiscard(for: "another")
+        XCTAssertFalse(store.bucket(for: "another").composer.hasUnsentText)
+        store.undoDiscard(for: id)
+        let recovered = store.bucket(for: id).composer
+        XCTAssertEqual(recovered.body, "New text")
+        XCTAssertEqual(recovered.audience, .sharedComment)
+        XCTAssertEqual(recovered.capturedSelection, selection)
+        XCTAssertNil(store.bucket(for: id).discardedComposer)
+    }
+
+    func testKeepOriginalRequiresExactAnchoredRevisionAndExplicitChoice() throws {
+        let doc = makeDocument()
+        let selection = makeSelection(quote: "a unique quote")
+        let revision = Self.rev1.revision
+        let range = NSRange(location: 0, length: selection.quote.utf16.count)
+        let anchor = try XCTUnwrap(TextQuoteAnchor.capture(in: selection.quote, range: range, surface: .renderedMarkdown, revision: revision))
+        var store = ReviewInspectorDraftStore()
+        store.openComposer(for: doc.documentID, selection: selection)
+        store.updateComposerBody("Check", for: doc.documentID)
+        let state = ReviewInspectorState(document: doc, currentSelection: makeSelection(id: "moved"))
+        store.keepOriginalQuote(in: state)
+        XCTAssertFalse(store.canSubmitComposer(state: state))
+        store.rememberAnchor(anchor, for: selection)
+        XCTAssertFalse(store.canSubmitComposer(state: state))
+        store.keepOriginalQuote(in: state)
+        XCTAssertTrue(store.canSubmitComposer(state: state))
+        let stale = makeDocument(version: .init(currentRevision: Self.rev1Reverted))
+        XCTAssertFalse(store.canSubmitComposer(state: .init(document: stale)))
+        guard case .createAnnotation(let request) = store.prepareCreateAnnotationAction(state: state) else {
+            return XCTFail("Original quote should be verifiable")
+        }
+        XCTAssertEqual(request.originalAnchor, anchor)
+        XCTAssertEqual(request.selectionID, selection.selectionID)
+        XCTAssertTrue(DocumentReviewAnchorEngine.verifiesOriginalQuote(anchor, in: selection.quote, revision: revision))
+        XCTAssertFalse(DocumentReviewAnchorEngine.verifiesOriginalQuote(anchor, in: selection.quote, revision: "new"))
+        let padding = String(repeating: "a", count: 600)
+        let passage = padding + selection.quote + padding
+        let duplicate = passage + passage
+        let ambiguous = try XCTUnwrap(TextQuoteAnchor.capture(in: duplicate, range: (duplicate as NSString).range(of: selection.quote),
+                                                              surface: .renderedMarkdown, revision: revision))
+        XCTAssertFalse(DocumentReviewAnchorEngine.verifiesOriginalQuote(ambiguous, in: duplicate, revision: revision))
+    }
+
     func testComposerDefaultsToPrivateAndAllowsHighlightOnly() {
         let doc = makeDocument()
         let selection = makeSelection()

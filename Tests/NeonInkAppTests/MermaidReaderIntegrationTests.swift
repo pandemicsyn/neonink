@@ -525,6 +525,8 @@ final class MermaidReaderIntegrationTests: XCTestCase {
         controller.openZoomViewer(for: "mermaid-0")
         let zoom = try XCTUnwrap(controller.zoomWindowController)
         XCTAssertEqual(zoom.activeDiagramID, "mermaid-0")
+        XCTAssertEqual(zoom.window?.title, "Top")
+        XCTAssertEqual(zoom.window?.subtitle, "note.md · Diagram 1")
         XCTAssertEqual(zoom.window?.appearance?.name, .aqua)
 
         zoom.applyTheme(AppearancePreferences.default.snapshot(for: .dark))

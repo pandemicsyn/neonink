@@ -11,6 +11,9 @@ public struct SearchRecord: Sendable, Equatable {
     public let headings: [String]
     public let body: String
     public let outboundLinks: [String]
+    var candidates: [SearchLinkCandidate] = []
+    var references: [String: [IndexedLinkReference]] = [:]
+    var resolvedHrefs: [String: String] = [:]
 
     public var documentID: DocumentID {
         DocumentID(libraryID: libraryID, relativePath: relativePath)
@@ -36,6 +39,7 @@ public struct SearchRecord: Sendable, Equatable {
 }
 
 public struct SearchResult: Sendable, Equatable, Hashable {
+    var references: [IndexedLinkReference] = []
     public let libraryID: UUID
     public let relativePath: String
     public let revision: String
@@ -434,14 +438,27 @@ public actor SearchIndex {
         allowedLibraryIDs: Set<UUID>
     ) throws -> [SearchResult] {
         guard allowedLibraryIDs.contains(libraryID) else { return [] }
-        return try results(
+        var matches: [SearchResult] = []
+        let decoder = JSONDecoder()
+        try database.run(
             """
-            SELECT d.library, d.path, d.revision, d.title
+            SELECT d.path, d.revision, d.title, c.excerpts
             FROM documents d JOIN links l ON l.source = d.id
-            WHERE d.library = ? AND l.target = ? ORDER BY d.path
+            LEFT JOIN link_candidates c ON c.source = l.source AND c.candidate_target = l.target AND c.resolved = 1
+            WHERE d.library = ? AND l.target = ? ORDER BY d.path, c.raw_href
             """,
-            bindings: [.text(libraryID.uuidString), .text(relativePath)]
-        )
+            [libraryID.uuidString, relativePath]
+        ) { statement in
+            let path = SearchDatabase.text(statement, 0)
+            if matches.last?.relativePath != path {
+                matches.append(SearchResult(libraryID: libraryID, relativePath: path,
+                                            revision: SearchDatabase.text(statement, 1), title: SearchDatabase.text(statement, 2)))
+            }
+            if let references = try? decoder.decode([IndexedLinkReference].self, from: Data(SearchDatabase.text(statement, 3).utf8)) {
+                matches[matches.count - 1].references.append(contentsOf: references)
+            }
+        }
+        return matches
     }
 
     /// Returns backlinks only when `libraryID` is both connected and allowed.
@@ -547,11 +564,22 @@ public actor SearchIndex {
         try erase(libraryID, relativePath)
     }
 
-    func replaceInTransaction(
-        _ record: SearchRecord,
-        linkCandidates: [SearchLinkCandidate]
-    ) throws {
-        try replace(record, linkCandidates: linkCandidates)
+    func replaceInTransaction(_ record: SearchRecord) throws {
+        try replace(record)
+    }
+
+    /// Existing indexes acquire a nullable excerpt column. Refresh only referring
+    /// files created by the previous version, as part of the ordinary scan.
+    func needsLinkExcerpts(in library: UUID, path: String? = nil) throws -> Set<String> {
+        var sources = Set<String>()
+        try database.run(
+            """
+            SELECT DISTINCT d.path FROM link_candidates c JOIN documents d ON d.id = c.source
+            WHERE c.excerpts IS NULL AND d.library = ?
+            """ + (path == nil ? "" : " AND d.path = ?"),
+            [library.uuidString] + (path.map { [$0] } ?? [])
+        ) { sources.insert(SearchDatabase.text($0, 0)) }
+        return sources
     }
 
     /// Re-evaluates stored outbound link candidates for unchanged referring documents in `library`
@@ -614,13 +642,18 @@ public actor SearchIndex {
             var seenTargets = Set<String>()
 
             if !rawHrefs.isEmpty {
+                try database.run("UPDATE link_candidates SET resolved = 0 WHERE source = ?", bindings: [.int64(rowID)])
                 for rawHref in rawHrefs {
                     if let target = SearchLinkResolver.resolveLocalLink(
                         href: rawHref,
                         from: sourceDocID,
                         in: library
-                    ), seenTargets.insert(target).inserted {
-                        resolvedTargets.append(target)
+                    ) {
+                        try database.run(
+                            "UPDATE link_candidates SET resolved = 1 WHERE source = ? AND candidate_target = ? AND raw_href = ?",
+                            bindings: [.int64(rowID), .text(target), .text(rawHref)]
+                        )
+                        if seenTargets.insert(target).inserted { resolvedTargets.append(target) }
                     }
                 }
             } else {
@@ -662,10 +695,7 @@ public actor SearchIndex {
         )
     }
 
-    private func replace(
-        _ record: SearchRecord,
-        linkCandidates: [SearchLinkCandidate] = []
-    ) throws {
+    private func replace(_ record: SearchRecord) throws {
         try erase(record.libraryID, record.relativePath)
         try database.run(
             "INSERT INTO documents(library, path, revision, title) VALUES (?, ?, ?, ?)",
@@ -687,13 +717,17 @@ public actor SearchIndex {
                 bindings: [.int64(rowID), .text(target)]
             )
         }
-        for candidate in linkCandidates {
+        let encoder = JSONEncoder()
+        for candidate in record.candidates {
+            let excerpts = try encoder.encode(record.references[candidate.rawHref] ?? [])
             try database.run(
                 """
-                INSERT INTO link_candidates(source, candidate_target, raw_href)
-                VALUES (?, ?, ?) ON CONFLICT DO NOTHING
+                INSERT INTO link_candidates(source, candidate_target, raw_href, excerpts, resolved)
+                VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING
                 """,
-                bindings: [.int64(rowID), .text(candidate.candidateTarget), .text(candidate.rawHref)]
+                bindings: [.int64(rowID), .text(candidate.candidateTarget), .text(candidate.rawHref),
+                           .text(String(decoding: excerpts, as: UTF8.self)),
+                           .int64(record.resolvedHrefs[candidate.rawHref] == candidate.candidateTarget ? 1 : 0)]
             )
         }
     }
@@ -792,10 +826,35 @@ public actor SearchIndex {
                     source INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
                     candidate_target TEXT NOT NULL,
                     raw_href TEXT NOT NULL,
+                    excerpts TEXT,
+                    resolved INTEGER NOT NULL DEFAULT 0,
                     PRIMARY KEY(source, candidate_target, raw_href)
                 ) WITHOUT ROWID
                 """
             )
+            var hasExcerpts = false
+            try db.run("PRAGMA table_info(link_candidates)") { row in
+                if SearchDatabase.text(row, 1) == "excerpts" { hasExcerpts = true }
+            }
+            if !hasExcerpts {
+                try db.run("ALTER TABLE link_candidates ADD COLUMN excerpts TEXT")
+                try db.run("ALTER TABLE link_candidates ADD COLUMN resolved INTEGER NOT NULL DEFAULT 0")
+            }
+            // Earlier builds associated links inside HTML headings with the previous
+            // section. A NULL excerpt schedules just those reports for their next sync.
+            var version: Int64 = 0
+            try db.run("PRAGMA user_version") { version = SearchDatabase.int64($0, 0) }
+            if version == 0 {
+                if hasExcerpts {
+                    try db.run(
+                        """
+                        UPDATE link_candidates SET excerpts = NULL
+                        WHERE source IN (SELECT id FROM documents WHERE path LIKE '%.html' OR path LIKE '%.htm')
+                        """
+                    )
+                }
+                try db.run("PRAGMA user_version = 1")
+            }
             try db.run("CREATE INDEX IF NOT EXISTS link_candidates_by_target ON link_candidates(candidate_target)")
         }
 

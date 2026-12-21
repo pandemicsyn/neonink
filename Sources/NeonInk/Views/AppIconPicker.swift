@@ -48,13 +48,13 @@ struct AppIconPicker: View {
                             if let image = icon.image {
                                 Image(nsImage: image)
                                     .resizable()
-                                    .frame(width: 80, height: 80)
-                                    .frame(maxWidth: .infinity)
+                                    .frame(width: 56, height: 56)
+                                    .padding(5)
                                     .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 12))
                                     .overlay {
                                         if active {
                                             RoundedRectangle(cornerRadius: 12)
-                                                .strokeBorder(Color.accentColor, lineWidth: 3)
+                                                .strokeBorder(Color.accentColor, lineWidth: 2)
                                         }
                                     }
                             }

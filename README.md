@@ -30,11 +30,11 @@ swift run NeonInk
 
 ## Start with your own notes
 
-Choose **Add Library** and pick a folder. Add a personal notebook, an entire Git repository or just one project’s docs. Edit Markdown in Neon Ink or keep using Finder, Git and your favorite editor. Removing a library leaves your source files intact and deletes its local review data and drafts.
+Use **Choose Folder…** on the welcome screen or **File → Add Library…**. Add a personal notebook, an entire Git repository or just one project’s docs. Edit Markdown in Neon Ink or keep using Finder, Git and your favorite editor. Removing a library leaves your source files intact and deletes its local review data and drafts.
 
 - **Find the right document.** Search the text of one library or all of them, use Quick Open for filenames or follow backlinks to related notes.
-- **Edit Markdown safely.** Use the native source editor with undo, Markdown shortcuts and a jump back to the rendered paragraph. Untouched source and line endings stay intact, unsaved edits remain recoverable and external changes open side by side so you can compare and merge them. HTML reports stay read-only.
-- **Explore interactive reports.** Use self-contained charts and filters in isolated HTML previews. JavaScript runs by default, including when a report changes. Turn it off in **Settings → Appearance → Run JavaScript in HTML Previews**.
+- **Edit Markdown safely.** Use the native source editor with undo, Markdown shortcuts and a jump back to the rendered paragraph. Untouched source and line endings stay intact, unsaved edits remain recoverable and a conflict opens in Diff so you can compare and merge individual changes. HTML reports stay read-only.
+- **Explore interactive reports.** Use self-contained charts and filters in isolated HTML previews. JavaScript runs by default, including when a report changes. Turn it off in **Settings → Privacy & Reports → Run JavaScript in all reports**.
 - **Read Mermaid diagrams in place.** Keep reading while a diagram loads, zoom in to trace a connection or switch to the original source.
 - **Annotate in context.** Keep private notes and highlights on Markdown passages and HTML report selections, stored outside your library folders.
 - **Catch up on changes.** Use **Recently Changed** to browse edits from any source across your libraries and compare changes since your last read. Your own edits stay out of your **Inbox**.
@@ -63,7 +63,7 @@ Follow the [removal guide](docs/install.md#remove-neon-ink) to revoke agent acce
 ## Explore the project
 
 - [Feature catalog](docs/features.md) — the full set of ideas for reading, writing, libraries and agent workflows
-- [Roadmap](ROADMAP.md) — six milestones for the 1.0 beta and the checks behind them
+- [Roadmap](ROADMAP.md) — the six milestones in beta 1 and the work planned for milestone 7
 - [Themes](docs/themes.md) — appearance settings and custom themes for the first reader build
 - [Keyboard navigation and accessibility](docs/accessibility.md) — reader shortcuts, Review controls and release checks
 - [Research notes](docs/research.md) — Swift renderer comparisons, prototypes and large-file tests

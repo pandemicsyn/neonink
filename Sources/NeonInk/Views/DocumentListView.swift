@@ -5,7 +5,11 @@ import SwiftUI
 struct DocumentListView: View {
     @Bindable var store: AppStore
     @FocusState private var isFilterFocused: Bool
-    @State private var keyboardSelection: DocumentID?
+    @Environment(AppSceneCoordinator.self) private var coordinator: AppSceneCoordinator?
+    private var keyboardSelection: DocumentID? {
+        get { store.documentsCursor }
+        nonmutating set { store.documentsCursor = newValue }
+    }
 
     private var scopeTitle: String {
         switch store.selectedSidebar {
@@ -62,8 +66,7 @@ struct DocumentListView: View {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 4) {
                             ForEach(documents) { item in
-                                let libraryName = store.library(for: item.libraryID)?.displayName ?? "Library"
-                                let isDuplicate = duplicates.contains(item.fileName.lowercased())
+                                let libraryName = store.libraryLabel(for: item.libraryID)
 
                                 DocumentRowView(
                                     item: item,
@@ -71,11 +74,13 @@ struct DocumentListView: View {
                                     isOpen: store.currentDocumentID == item.id,
                                     isKeyboardFocused: selectedID == item.id,
                                     isAccessibilitySelected: accessibilityID == item.id,
-                                    emphasizeDisambiguation: isAllLibraries || isDuplicate,
-                                    isDuplicateFileName: isDuplicate,
+                                    locations: store.documentLocations,
+                                    showLibrary: isAllLibraries,
+                                    query: store.listFilterQuery,
                                     colors: colors
                                 ) {
                                     isFilterFocused = false
+                                    keyboardSelection = item.id
                                     store.openDocument(item.id)
                                 }
                                 .id(item.id)
@@ -83,17 +88,28 @@ struct DocumentListView: View {
                         }
                         .padding(10)
                     }
-                    .onChange(of: selectedID, initial: true) { _, id in
+                    .onChange(of: selectedID ?? store.currentDocumentID, initial: true) { _, id in
                         if let id { proxy.scrollTo(id) }
                     }
                 }
             }
         }
         .background(colors.listBackground.swiftUIColor)
+        .onChange(of: documents.first?.id, initial: true) { _, first in
+            if let first, store.focusFirstResultIn == first.libraryID {
+                store.focusFirstResultIn = nil
+                keyboardSelection = first
+                isFilterFocused = true
+            }
+        }
         .onChange(of: isFilterFocused) { _, focused in
-            if focused {
+            if focused && keyboardSelection == nil {
                 keyboardSelection = store.listFilterQuery.isEmpty ? store.currentDocumentID : nil
             }
+        }
+        .onChange(of: documents.map(\.id)) { old, new in
+            guard let current = keyboardSelection, !new.contains(current), let index = old.firstIndex(of: current) else { return }
+            keyboardSelection = new.isEmpty ? nil : new[min(index, new.count - 1)]
         }
         .onChange(of: store.listFilterQuery) { _, _ in
             keyboardSelection = nil
@@ -135,28 +151,10 @@ struct DocumentListView: View {
     private func header(documents: [DocumentItem], selectedIndex: Int?, duplicates: Set<String>, colors: ThemePaletteColors) -> some View {
         let count = documents.count
         return VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                VStack(alignment: .leading, spacing: 2) {
-                    if let scopeSubtitle {
-                        Text(scopeSubtitle)
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(colors.mutedText.swiftUIColor)
-                            .lineLimit(1)
-                    }
-                    Text(scopeTitle)
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(colors.text.swiftUIColor)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .accessibilityAddTraits(.isHeader)
-                }
-
-                Spacer(minLength: 4)
-
-                Text(count == 1 ? "1 document" : "\(count) documents")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(colors.mutedText.swiftUIColor)
-                    .fixedSize()
+            if store.selectedSidebar == .allLibraries || scopeSubtitle != nil {
+                Text(scopeTitle)
+                    .font(.headline).lineLimit(1).truncationMode(.middle)
+                    .accessibilityAddTraits(.isHeader)
             }
 
             HStack(spacing: 6) {
@@ -165,7 +163,7 @@ struct DocumentListView: View {
                     .foregroundStyle(colors.mutedText.swiftUIColor)
                     .accessibilityHidden(true)
 
-                TextField("Filter documents…", text: $store.listFilterQuery)
+                TextField("Filter names and paths", text: $store.listFilterQuery)
                     .textFieldStyle(.plain)
                     .autocorrectionDisabled(true)
                     .font(.system(size: 12))
@@ -200,7 +198,7 @@ struct DocumentListView: View {
                         else { store.listFilterQuery = "" }
                         return .handled
                     }
-                    .accessibilityLabel("Filter documents")
+                    .accessibilityLabel("Filter names and paths")
                     .accessibilityHint("Type to filter visible documents by name, path, or library")
 
                 if !store.listFilterQuery.isEmpty {
@@ -338,7 +336,7 @@ struct DocumentListView: View {
 
             Text(
                 hasFilter
-                    ? "Try a different filter term or clear the filter."
+                    ? "No names or paths match in \(scopeTitle)."
                     : "This scope does not contain any Markdown or HTML documents."
             )
             .font(.system(size: 12))
@@ -347,6 +345,14 @@ struct DocumentListView: View {
             .frame(maxWidth: 220)
 
             if hasFilter {
+                Button("Search text for “\(store.listFilterQuery)”") {
+                    store.searchFilteredText()
+                    coordinator?.requestedPaneFocus = .search
+                }
+                .buttonStyle(.borderedProminent)
+                .lineLimit(2)
+                .truncationMode(.middle)
+
                 Button {
                     store.listFilterQuery = ""
                 } label: {
@@ -380,158 +386,53 @@ private struct DocumentRowView: View {
     let isOpen: Bool
     let isKeyboardFocused: Bool
     let isAccessibilitySelected: Bool
-    let emphasizeDisambiguation: Bool
-    let isDuplicateFileName: Bool
+    let locations: DocumentLocations
+    let showLibrary: Bool
+    let query: String
     let colors: ThemePaletteColors
     let onSelect: () -> Void
-
     @State private var isHovered = false
 
-    private var formatIconName: String {
-        switch item.format {
-        case .markdown: return "doc.text"
-        case .html: return "globe"
-        }
-    }
-
-    private var showDistinctFileName: Bool {
-        let baseName = (item.fileName as NSString).deletingPathExtension
-        return baseName.caseInsensitiveCompare(item.title) != .orderedSame
-    }
-
     var body: some View {
+        let selected = isAccessibilitySelected
+        let detail = locations.subtitle(item.id, library: showLibrary ? libraryName : nil)
         Button(action: onSelect) {
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(alignment: .center, spacing: 6) {
-                    Image(systemName: formatIconName)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(
-                            isOpen
-                                ? colors.accent.swiftUIColor
-                                : (item.format == .html ? colors.link.swiftUIColor : colors.mutedText.swiftUIColor)
-                        )
-                        .frame(width: 15)
-                        .accessibilityHidden(true)
-
-                    Text(item.title)
-                        .font(.system(size: 13, weight: isOpen ? .semibold : .medium))
-                        .foregroundStyle(colors.text.swiftUIColor)
+            HStack(spacing: 9) {
+                if item.format == .html { ReportIcon() }
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        MatchedName(name: locations.title(item.id), query: query)
+                            .font(.body.weight(.semibold))
+                            .lineLimit(1).truncationMode(.middle)
+                        Spacer(minLength: 0)
+                        if isOpen {
+                            Text("Open").font(.caption.weight(.semibold)).fixedSize()
+                        }
+                    }
+                    MatchedName(name: detail, query: query)
+                        .font(.callout)
+                        .foregroundStyle(selected ? colors.text.swiftUIColor : colors.mutedText.swiftUIColor)
                         .lineLimit(1)
                         .truncationMode(.tail)
-
-                    Spacer(minLength: 4)
-
-                    if item.format == .html {
-                        Text("HTML")
-                            .font(.system(size: 9, weight: .bold, design: .monospaced))
-                            .foregroundStyle(colors.link.swiftUIColor)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 2)
-                            .background(
-                                Capsule()
-                                    .fill(colors.link.swiftUIColor.opacity(0.14))
-                            )
-                            .overlay(
-                                Capsule()
-                                    .stroke(colors.link.swiftUIColor.opacity(0.35), lineWidth: 1)
-                            )
-                    }
                 }
-
-                if showDistinctFileName {
-                    Text(item.fileName)
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(colors.mutedText.swiftUIColor)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .padding(.leading, 21)
-                }
-
-                HStack(alignment: .center, spacing: 6) {
-                    Text(libraryName)
-                        .font(.system(size: 10, weight: emphasizeDisambiguation ? .semibold : .medium))
-                        .foregroundStyle(
-                            emphasizeDisambiguation
-                                ? colors.accent.swiftUIColor
-                                : colors.mutedText.swiftUIColor
-                        )
-                        .padding(.horizontal, emphasizeDisambiguation ? 6 : 0)
-                        .padding(.vertical, emphasizeDisambiguation ? 2 : 0)
-                        .background(
-                            Capsule()
-                                .fill(
-                                    emphasizeDisambiguation
-                                        ? colors.accent.swiftUIColor.opacity(0.14)
-                                        : Color.clear
-                                )
-                        )
-                        .overlay(
-                            Capsule()
-                                .stroke(
-                                    emphasizeDisambiguation
-                                        ? colors.accent.swiftUIColor.opacity(0.35)
-                                        : Color.clear,
-                                    lineWidth: 1
-                                )
-                        )
-                        .lineLimit(1)
-
-                    if !emphasizeDisambiguation {
-                        Text("·")
-                            .font(.system(size: 10))
-                            .foregroundStyle(colors.mutedText.swiftUIColor)
-                            .accessibilityHidden(true)
-                    }
-
-                    Text(item.relativePath)
-                        .font(.system(size: 11, weight: isDuplicateFileName ? .medium : .regular))
-                        .foregroundStyle(
-                            emphasizeDisambiguation
-                                ? colors.text.swiftUIColor.opacity(0.82)
-                                : colors.mutedText.swiftUIColor
-                        )
-                        .lineLimit(1)
-                        .truncationMode(.head)
-                }
-                .padding(.leading, 21)
             }
+            .foregroundStyle(colors.text.swiftUIColor)
             .padding(.horizontal, 10)
-            .padding(.vertical, 8)
+            .padding(.vertical, 7)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(rowBackground)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .stroke(
-                        (isOpen || isKeyboardFocused)
-                            ? colors.accent.swiftUIColor.opacity(isKeyboardFocused ? 0.75 : 0.45)
-                            : colors.border.swiftUIColor.opacity(isHovered ? 0.8 : 0.0),
-                        lineWidth: isKeyboardFocused ? 1.5 : 1
-                    )
-            )
+            .background(colors.rowBackground(selected: selected, hovered: isHovered),
+                        in: RoundedRectangle(cornerRadius: 8))
+            .overlay {
+                if isKeyboardFocused { RoundedRectangle(cornerRadius: 8).stroke(colors.accent.swiftUIColor, lineWidth: 1.5) }
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onHover { hovering in
-            isHovered = hovering
-        }
-        .accessibilityLabel(
-            "\(item.title), \(item.format == .html ? "HTML report" : "Markdown document"), in \(libraryName), path \(item.relativePath)"
-        )
+        .onHover { isHovered = $0 }
+        .help("\(libraryName) › \(item.relativePath)")
+        .accessibilityLabel("\(item.fileName), \(item.format == .html ? "HTML report" : "Markdown document"), in \(libraryName), path \(item.relativePath)")
         .accessibilityHint("Open document in the reader")
         .accessibilityValue(isOpen ? "Currently open" : "")
         .accessibilityAddTraits(isAccessibilitySelected ? .isSelected : [])
-    }
-
-    private var rowBackground: Color {
-        if isOpen || isKeyboardFocused {
-            return colors.selection.swiftUIColor
-        }
-        if isHovered {
-            return colors.selection.swiftUIColor.opacity(0.45)
-        }
-        return Color.clear
     }
 }

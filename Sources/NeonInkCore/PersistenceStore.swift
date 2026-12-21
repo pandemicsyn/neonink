@@ -14,6 +14,7 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
     public var libraries: [LibraryRecord]
     public var selectedSidebar: SidebarSelection
     public var currentDocument: DocumentID?
+    public var pinnedInspector: String?
     public var appearance: AppearancePreferences
     /// Persisted cold-start library revision baselines stored strictly outside user libraries.
     public var libraryBaselines: [UUID: LibraryBaseline]
@@ -23,6 +24,7 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
         libraries: [LibraryRecord] = [],
         selectedSidebar: SidebarSelection = .allLibraries,
         currentDocument: DocumentID? = nil,
+        pinnedInspector: String? = nil,
         appearance: AppearancePreferences = .default,
         libraryBaselines: [UUID: LibraryBaseline] = [:]
     ) {
@@ -30,6 +32,7 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
         self.libraries = libraries
         self.selectedSidebar = selectedSidebar
         self.currentDocument = currentDocument
+        self.pinnedInspector = pinnedInspector
         self.appearance = appearance
         self.libraryBaselines = libraryBaselines
     }
@@ -39,6 +42,7 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
         case libraries
         case selectedSidebar
         case currentDocument
+        case pinnedInspector
         case appearance
         case libraryBaselines
     }
@@ -49,6 +53,7 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
         self.libraries = try container.decodeIfPresent([LibraryRecord].self, forKey: .libraries) ?? []
         self.selectedSidebar = try container.decodeIfPresent(SidebarSelection.self, forKey: .selectedSidebar) ?? .allLibraries
         self.currentDocument = try container.decodeIfPresent(DocumentID.self, forKey: .currentDocument)
+        self.pinnedInspector = try container.decodeIfPresent(String.self, forKey: .pinnedInspector)
         self.appearance = try container.decodeIfPresent(AppearancePreferences.self, forKey: .appearance) ?? .default
 
         if let rawBaselines = try container.decodeIfPresent([String: LibraryBaseline].self, forKey: .libraryBaselines) {
@@ -73,6 +78,7 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
         try container.encode(libraries, forKey: .libraries)
         try container.encode(selectedSidebar, forKey: .selectedSidebar)
         try container.encodeIfPresent(currentDocument, forKey: .currentDocument)
+        try container.encodeIfPresent(pinnedInspector, forKey: .pinnedInspector)
         try container.encode(appearance, forKey: .appearance)
 
         if !libraryBaselines.isEmpty {

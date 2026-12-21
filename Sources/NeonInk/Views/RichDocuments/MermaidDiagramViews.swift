@@ -159,6 +159,8 @@ final class MermaidDiagramZoomWindowController: NSWindowController, NSWindowDele
         var zoomPercent = 100
     }
 
+    var showInDocument: (() -> Void)?
+    var onClosed: (() -> Void)?
     private(set) var state = ZoomState()
     var activeDiagramID: String? { state.diagramID }
     var isShowingSource: Bool { state.isShowingSource }
@@ -242,6 +244,9 @@ final class MermaidDiagramZoomWindowController: NSWindowController, NSWindowDele
         configurationGeneration &+= 1
         canvasView.actionGeneration = configurationGeneration
         state = ZoomState()
+        showInDocument = nil
+        onClosed?()
+        onClosed = nil
         canvasView.image = nil
         refreshContent()
     }
@@ -249,6 +254,7 @@ final class MermaidDiagramZoomWindowController: NSWindowController, NSWindowDele
     func configure(
         diagramID: String,
         title: String,
+        subtitle: String? = nil,
         source: String,
         image: NSImage?,
         themeSnapshot: ResolvedThemeSnapshot,
@@ -264,7 +270,10 @@ final class MermaidDiagramZoomWindowController: NSWindowController, NSWindowDele
             isShowingSource: initiallyShowSource || image == nil
         )
         window?.title = title
-        canvasView.setAccessibilityLabel(title)
+        window?.subtitle = subtitle ?? ""
+        let name = subtitle.map { "\(title) — \($0)" } ?? title
+        window?.setAccessibilityLabel(name)
+        canvasView.setAccessibilityLabel(name)
         imageScrollView.isHidden = state.isShowingSource
         updateCanvasImage(image)
         applyTheme(themeSnapshot)
@@ -299,6 +308,9 @@ final class MermaidDiagramZoomWindowController: NSWindowController, NSWindowDele
         }
         imageScrollView.isHidden = state.isShowingSource || state.image == nil
         window.makeKeyAndOrderFront(nil)
+        if !window.subtitle.isEmpty {
+            NSApp.changeWindowsItem(window, title: "\(window.title) — \(window.subtitle)", filename: false)
+        }
         contentHost.layoutSubtreeIfNeeded()
         if !state.isShowingSource, state.image != nil {
             fitDiagramToWindow()
@@ -491,7 +503,7 @@ private struct MermaidZoomWindowBody: View {
     @State private var copied = false
     @State private var isCompactToolbar = false
 
-    private nonisolated static let compactToolbarThreshold: CGFloat = 620
+    private nonisolated static let compactToolbarThreshold: CGFloat = 800
 
     var body: some View {
         let showSource = state.isShowingSource || state.image == nil
@@ -579,6 +591,10 @@ private struct MermaidZoomWindowBody: View {
     @ViewBuilder
     private func trailingToolbarButtons(showSource: Bool, compact: Bool) -> some View {
         let buttons = HStack(spacing: 6) {
+            if let show = controller?.showInDocument {
+                Button("Show in Document", systemImage: "arrow.up.backward.square", action: show)
+                    .help("Show in Document").accessibilityLabel("Show in Document")
+            }
             Button(
                 showSource ? "Diagram" : "Source",
                 systemImage: "chevron.left.forwardslash.chevron.right"

@@ -345,6 +345,16 @@ enum DocumentReviewAnchorEngine {
         return .captured(bestAnchor)
     }
 
+    static func verifiesOriginalQuote(_ anchor: TextQuoteAnchor, in text: String, revision: String) -> Bool {
+        guard anchor.anchoredRevision == revision,
+              case .attached(let range) = anchor.resolve(in: text, revision: revision, ignoringRangeHint: true),
+              range == anchor.utf16Range,
+              let fresh = TextQuoteAnchor.capture(in: text, range: range, surface: anchor.surface, revision: revision)
+        else { return false }
+        return fresh.quote.utf16.elementsEqual(anchor.quote.utf16)
+            && anchor.prefix.hasSuffix(fresh.prefix) && anchor.suffix.hasPrefix(fresh.suffix)
+    }
+
     /// Resolves all annotations for a single document off `@MainActor`.
     static func resolveBatchOffMain(
         inputs: [AnnotationResolutionInput],

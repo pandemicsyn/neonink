@@ -92,6 +92,12 @@ struct STLMetalCamera: Equatable, Hashable, Sendable {
         self.zoom = Self.clamp(zoom, Self.minZoom, Self.maxZoom, fallback: Self.defaultZoom)
     }
 
+    var descriptionForReader: String {
+        let horizontal = Int((yaw * 180 / .pi).rounded())
+        let vertical = Int((pitch * 180 / .pi).rounded())
+        return "\(Int((zoom * 100).rounded()))% zoom, yaw \(horizontal)°, pitch \(vertical)°"
+    }
+
     mutating func reset() { self = .default }
 
     mutating func orbit(deltaYaw: Float, deltaPitch: Float) {

@@ -4,11 +4,14 @@ import SwiftUI
 
 struct ReviewVersionHeaderSection: View {
     let document: ReviewDocumentContext
+    let compact: Bool
+    @State private var expanded = false
     let operations: ReviewInspectorOperationState
     let pendingVersionOperationID: UUID?
     let pendingAction: ReviewVersionActionKind?
     let colors: ThemePaletteColors
     let palette: ReviewInspectorPalette
+    var compareLastRead: (() -> Void)?
     let onCompare: () -> Void
     let onSelectBaseline: (ReviewBaselineOption) -> Void
     let onAdvanceBaseline: () -> Void
@@ -58,15 +61,30 @@ struct ReviewVersionHeaderSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
-            approvalRow
-            baselineAndCompareRow
-            if document.version.showsReadingOrInboxRow {
-                readingAndInboxRow
-            }
+            if compact {
+                DisclosureGroup("Revision \(document.version.currentRevision.displayLabel) · \(approvalTitle)", isExpanded: $expanded) {
+                    versionDetails
+                }
+                .font(.callout)
+            } else { versionDetails }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
         .background(colors.windowBackground.swiftUIColor.opacity(0.45))
+    }
+
+    private var versionDetails: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if document.version.showsReadingOrInboxRow { readingAndInboxRow }
+            baselineAndCompareRow
+            Divider()
+            Text("\(document.fileName) · \(document.version.currentRevision.displayLabel)")
+                .font(.callout.weight(.medium)).lineLimit(2).truncationMode(.middle)
+            if !document.location.isEmpty {
+                Text(document.location).font(.caption).lineLimit(2).foregroundStyle(colors.mutedText.swiftUIColor)
+            }
+            approvalRow
+        }
     }
 
     private var approvalRow: some View {
@@ -169,36 +187,47 @@ struct ReviewVersionHeaderSection: View {
                         pendingVersionOperationID: pendingVersionOperationID
                     )
                 )
-                .accessibilityLabel("Approve revision \(document.version.currentRevision.displayLabel)")
+                .accessibilityLabel("Approve \(document.fileName), \(document.location), revision \(document.version.currentRevision.displayLabel)")
                 .accessibilityHint("Records explicit human approval for this exact revision only")
             }
         }
     }
 
+    @ViewBuilder
     private var baselineAndCompareRow: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 6) {
-                    baselinePickerMenu
-                    Spacer(minLength: 6)
-                    compareButton
-                }
-
-                VStack(alignment: .leading, spacing: 6) {
-                    baselinePickerMenu
-                    compareButton
-                }
-            }
-
-            if let detail = baselineStatusCaption {
-                Text(detail)
-                    .font(.caption2)
-                    .foregroundStyle(
-                        document.version.baseline?.hasChangesSinceBaseline == true
-                            ? colors.text.swiftUIColor.opacity(0.82)
-                            : colors.mutedText.swiftUIColor
-                    )
+        if let baseline = document.version.baseline, baseline.revision.revision == document.version.currentRevision.revision {
+            Label("Matches review baseline", systemImage: "equal.circle").font(.callout)
+            if baseline.revertedToBaselineContent {
+                Text("The text matches a previous revision. This revision has its own approval status.")
+                    .font(.caption).foregroundStyle(colors.mutedText.swiftUIColor)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+            baselinePickerMenu
+        } else {
+            VStack(alignment: .leading, spacing: 4) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) {
+                        baselinePickerMenu
+                        Spacer(minLength: 6)
+                        compareButton
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        baselinePickerMenu
+                        compareButton
+                    }
+                }
+
+                if let detail = baselineStatusCaption {
+                    Text(detail)
+                        .font(.caption2)
+                        .foregroundStyle(
+                            document.version.baseline?.hasChangesSinceBaseline == true
+                                ? colors.text.swiftUIColor.opacity(0.82)
+                                : colors.mutedText.swiftUIColor
+                        )
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
     }
@@ -207,7 +236,7 @@ struct ReviewVersionHeaderSection: View {
         Button {
             onCompare()
         } label: {
-            Label("Compare", systemImage: "doc.text.magnifyingglass")
+            Label("Review Baseline ↔ Current", systemImage: "doc.text.magnifyingglass")
                 .font(.caption.weight(.medium))
                 .foregroundStyle(
                     canCompare
@@ -244,14 +273,15 @@ struct ReviewVersionHeaderSection: View {
     @ViewBuilder
     private var baselinePickerMenu: some View {
         let labelTitle: String = {
-            if let baseline = document.version.baseline {
+            if let baseline = document.version.baseline, baseline.revision.revision != document.version.currentRevision.revision {
                 return "\(baseline.label) · \(baseline.revision.displayLabel)"
             }
-            return "Choose baseline"
+            return "Choose Baseline"
         }()
 
         if hasBaselineMenuChoices {
             Menu {
+                if let compareLastRead { Button("Last Read ↔ Current", action: compareLastRead) }
                 ForEach(document.version.baselineOptions) { option in
                     let enabled = ReviewInspectorPresentation.canSelectBaselineOption(
                         option,
@@ -404,7 +434,7 @@ struct ReviewVersionHeaderSection: View {
         case .approved:
             return "checkmark.seal.fill"
         case .notApproved:
-            return "checkmark.circle"
+            return "circle"
         case .invalidatedByChange, .staleRevision:
             return "exclamationmark.triangle.fill"
         case .unavailable:

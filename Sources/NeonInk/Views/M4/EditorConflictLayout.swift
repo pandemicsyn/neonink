@@ -5,28 +5,21 @@ import Foundation
 
 /// Presentation layout for `EditorConflictView`.
 public enum EditorConflictDisplayMode: String, CaseIterable, Identifiable, Sendable {
-    case sideBySideMerge
     case sideBySideDiff
+    case sideBySideMerge
 
     public var id: String { rawValue }
 
     public var title: String {
         switch self {
         case .sideBySideMerge:
-            return "Side-by-Side Merge"
-        case .sideBySideDiff:
-            return "Side-by-Side Diff"
-        }
-    }
-
-    var compactTitle: String {
-        switch self {
-        case .sideBySideMerge:
-            return "Merge"
+            return "Edit Draft"
         case .sideBySideDiff:
             return "Diff"
         }
     }
+
+    var compactTitle: String { title }
 }
 
 // MARK: - Adaptive Conflict Layout
@@ -135,47 +128,6 @@ struct EditorConflictLayout: Equatable, Sendable {
         }
     }
 
-    // MARK: - Changed Sections Strip
-
-    var showsHunkStripGuidance: Bool {
-        tier == .medium || tier == .regular
-    }
-
-    var hunkStripGuidanceText: String {
-        switch tier {
-        case .medium:
-            return "Copy or merge disk changes into your draft."
-        default:
-            return "Copy or merge individual disk changes into your draft, or edit directly on the left."
-        }
-    }
-
-    var usesTwoRowHunkChip: Bool {
-        tier == .narrow || tier == .compact
-    }
-
-    var usesIconOnlyHunkCopyButton: Bool {
-        tier == .narrow
-    }
-
-    var hunkMergeButtonTitle: String {
-        tier == .narrow ? "Merge" : "Merge into Draft"
-    }
-
-    var hunkStripHorizontalPadding: CGFloat {
-        tier == .narrow ? 10 : 12
-    }
-
-    func compactHunkChipWidth(hunkCount: Int) -> CGFloat? {
-        guard usesTwoRowHunkChip, containerWidth > 0 else { return nil }
-        let horizontalInset = hunkStripHorizontalPadding * 2
-        if hunkCount <= 1 {
-            return max(220, containerWidth - horizontalInset)
-        }
-        let maxMultiWidth: CGFloat = tier == .narrow ? 300 : 340
-        return min(maxMultiWidth, max(220, containerWidth - horizontalInset - 18))
-    }
-
     // MARK: - Diff Workspace
 
     var diffWorkspacePadding: CGFloat {
@@ -199,9 +151,7 @@ struct EditorConflictLayout: Equatable, Sendable {
         }
     }
 
-    var diffCardMergeButtonTitle: String {
-        tier == .narrow ? "Merge" : "Merge into Draft"
-    }
+    var diffCardMergeButtonTitle: String { "Use Disk Change" }
 
     var diffLineNumberWidth: CGFloat {
         switch tier {
@@ -267,11 +217,7 @@ struct EditorConflictLayout: Equatable, Sendable {
         tier == .narrow ? 11.5 : 12
     }
 
-    var useDiskButtonTitle: String {
-        tier == .narrow ? "Use Disk…" : "Use Disk Version…"
-    }
+    var useDiskButtonTitle: String { "Discard Draft and Use Disk…" }
 
-    var saveReviewedButtonTitle: String {
-        tier == .narrow ? "Save Reviewed" : "Save Reviewed Draft"
-    }
+    var saveReviewedButtonTitle: String { "Save Reviewed Draft" }
 }

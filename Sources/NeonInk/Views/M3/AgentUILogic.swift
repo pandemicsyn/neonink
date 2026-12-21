@@ -7,31 +7,55 @@ enum NeonInkSceneID {
 }
 
 enum NeonInkSettingsTab: String, CaseIterable, Hashable, Sendable {
+    case general
+    case reading
     case appearance
+    case privacy
     case agents
 
     var title: String {
         switch self {
-        case .appearance: return "Appearance"
-        case .agents: return "Agents"
+        case .general: "General"
+        case .reading: "Reading"
+        case .appearance: "Appearance"
+        case .privacy: "Privacy & Reports"
+        case .agents: "Agents"
         }
     }
 
     var systemImage: String {
         switch self {
-        case .appearance: return "paintpalette"
-        case .agents: return "dot.radiowaves.left.and.right"
+        case .general: "slider.horizontal.3"
+        case .reading: "book"
+        case .appearance: "paintpalette"
+        case .privacy: "hand.raised"
+        case .agents: "dot.radiowaves.left.and.right"
         }
+    }
+
+    private var keywords: String {
+        switch self {
+        case .general: "Dock app icon"
+        case .reading: "font typography typeface text size line spacing measure column width"
+        case .appearance: "themes light dark system colors palette import export"
+        case .privacy: "Sentry share diagnostics crashes errors render timings JavaScript HTML previews scripts"
+        case .agents: "MCP server token port connect access permissions libraries sharing exclusions"
+        }
+    }
+
+    func matches(_ query: String) -> Bool {
+        let terms = "\(title) \(keywords)"
+        return query.split(whereSeparator: \.isWhitespace).allSatisfy { terms.localizedStandardContains(String($0)) }
     }
 
     static func fromLaunchArgument(_ value: String) -> Self? {
         switch value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "appearance", "themes":
-            return .appearance
-        case "agents", "agent", "mcp":
-            return .agents
-        default:
-            return nil
+        case "general", "icon": .general
+        case "reading", "typography": .reading
+        case "appearance", "themes": .appearance
+        case "privacy", "reports", "privacy & reports": .privacy
+        case "agents", "agent", "mcp": .agents
+        default: nil
         }
     }
 }
@@ -178,36 +202,56 @@ enum AgentServicePresentation {
         return clamped > 0 ? "Inbox (\(clamped))" : "Inbox"
     }
 
-    static func sharedLibrariesSummary(
+    struct SharingScope: Equatable {
+        let accessibleCount: Int
+        let detail: String
+
+        var label: String {
+            accessibleCount == 1 ? "1 library shared" : "\(accessibleCount) libraries shared"
+        }
+    }
+
+    static func sharingScope(
         libraries: [LibraryRecord],
         grantStatuses: [UUID: MCPGrantStatus],
         offlineLibraryIDs: Set<UUID>,
-        storeErrorMessage: String?
-    ) -> String {
-        if libraries.isEmpty {
-            return "No libraries connected"
+        storeErrorMessage: String?,
+        serving: Bool
+    ) -> SharingScope {
+        guard storeErrorMessage == nil else {
+            return SharingScope(accessibleCount: 0, detail: "Library access is blocked until sharing settings are repaired.")
         }
-        if storeErrorMessage != nil {
-            return "All libraries private (configuration needs attention)"
-        }
-        let sharedCount = libraries.filter { library in
-            guard !offlineLibraryIDs.contains(library.id) else {
-                return false
-            }
-            let status = grantStatuses[library.id] ?? .off
-            return status.effectiveLevel != .off
+        let count = libraries.filter {
+            !offlineLibraryIDs.contains($0.id) && (grantStatuses[$0.id] ?? .off).effectiveLevel != .off
         }.count
-
-        if sharedCount == 0 {
-            return "All libraries private"
+        let detail: String
+        if count == 0 {
+            detail = "New libraries start private. Starting the server grants no new access."
+        } else if serving {
+            detail = "Every client with the token has the access shown below."
+        } else {
+            detail = count == 1
+                ? "One saved permission takes effect when the server runs."
+                : "\(count) saved permissions take effect when the server runs."
         }
-        return "\(sharedCount) of \(libraries.count) \(libraries.count == 1 ? "library" : "libraries") shared"
+        return SharingScope(accessibleCount: serving ? count : 0, detail: detail)
+    }
+
+    static func setupStep(for client: MCPClientConfiguration) -> String {
+        switch client {
+        case .codex: "Add the example to your Codex configuration. Set NEON_INK_MCP_TOKEN in the environment that starts Codex."
+        case .claudeCode: "Add the example to your Claude Code MCP configuration. Set NEON_INK_MCP_TOKEN before starting Claude Code."
+        case .claudeDesktop: "\(client.setupNote ?? "") Keep the configuration file private. It stores your token."
+        case .cursor: "Add the example to your Cursor MCP configuration. Start Cursor with NEON_INK_MCP_TOKEN set."
+        case .generic: "Configure the local endpoint and bearer header in your client. Provide NEON_INK_MCP_TOKEN through its secret settings."
+        }
     }
 
     static func libraryStatusBadge(
         grantStatus: MCPGrantStatus,
         isOffline: Bool,
-        storeErrorMessage: String?
+        storeErrorMessage: String?,
+        serving: Bool = true
     ) -> LibraryBadge {
         if storeErrorMessage != nil || grantStatus.isBlocked {
             return LibraryBadge(label: "Blocked", tone: .warning)
@@ -216,6 +260,9 @@ enum AgentServicePresentation {
             return LibraryBadge(label: "Offline", tone: .warning)
         }
         let level = grantStatus.effectiveLevel
+        if level != .off && !serving {
+            return LibraryBadge(label: "Inactive · \(level.displayName)", tone: .neutral)
+        }
         return LibraryBadge(
             label: level.displayName,
             tone: level == .off ? .neutral : .active
@@ -343,7 +390,7 @@ final class AppSceneCoordinator {
     private var terminationCleanupTask: Task<Void, Never>?
     private var terminationTimeoutTask: Task<Void, Never>?
 
-    init(selectedSettingsTab: NeonInkSettingsTab = .appearance) {
+    init(selectedSettingsTab: NeonInkSettingsTab = .reading) {
         self.selectedSettingsTab = selectedSettingsTab
     }
 

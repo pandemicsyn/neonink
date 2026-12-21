@@ -326,7 +326,7 @@ final class EditorNavigationSafetyTests: XCTestCase {
 
         let closeFailed = await waitUntil { editor.hasUnpersistedBuffer }
         XCTAssertTrue(closeFailed)
-        await editor.waitForDraftProbeForTesting()
+        await editor.waitForDraftProbe()
         XCTAssertEqual(editor.unpersistedBufferDocumentID, docA)
         XCTAssertFalse(editor.isEditing)
         XCTAssertFalse(editor.hasRecoverableDraft)
@@ -358,7 +358,7 @@ final class EditorNavigationSafetyTests: XCTestCase {
         await openAndLoad(docB, in: store)
         let failedAgain = await waitUntil { !editor.isEditing && editor.hasUnpersistedBuffer }
         XCTAssertTrue(failedAgain)
-        await editor.waitForDraftProbeForTesting()
+        await editor.waitForDraftProbe()
         XCTAssertFalse(editor.hasRecoverableDraft)
 
         XCTAssertTrue(editor.recoverUnpersistedBuffer())
@@ -380,7 +380,7 @@ final class EditorNavigationSafetyTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: fileA, encoding: .utf8), unsavedText)
 
         await openAndLoad(docB, in: store)
-        await editor.waitForDraftProbeForTesting()
+        await editor.waitForDraftProbe()
         XCTAssertFalse(editor.hasRecoverableDraft)
         editor.beginEditing()
         let openedB = await waitUntil { editor.isEditing && editor.paneState?.relativePath == "b.md" }
@@ -466,7 +466,7 @@ final class EditorNavigationSafetyTests: XCTestCase {
         await openAndLoad(docB, in: store)
         let closeFailed = await waitUntil { editor.hasUnpersistedBuffer }
         XCTAssertTrue(closeFailed)
-        await editor.waitForDraftProbeForTesting()
+        await editor.waitForDraftProbe()
         XCTAssertFalse(editor.hasRecoverableDraft)
 
         // Fix the drafts directory, then begin editing Doc B -> Doc A's draft flushes and Doc B opens.
@@ -533,7 +533,7 @@ final class EditorNavigationSafetyTests: XCTestCase {
         await openAndLoad(docB, in: store)
         let closeFailed = await waitUntil { editor.hasUnpersistedBuffer }
         XCTAssertTrue(closeFailed)
-        await editor.waitForDraftProbeForTesting()
+        await editor.waitForDraftProbe()
         XCTAssertEqual(editor.unpersistedBufferDocumentID, docA)
         XCTAssertFalse(editor.isEditing)
         XCTAssertFalse(editor.hasRecoverableDraft)
@@ -550,7 +550,7 @@ final class EditorNavigationSafetyTests: XCTestCase {
         // Restore Drafts permissions: re-probing Doc B surfaces its real matching draft while Doc A stays safe.
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: draftsDirURL.path)
         editor.documentDidLoad()
-        await editor.waitForDraftProbeForTesting()
+        await editor.waitForDraftProbe()
         XCTAssertTrue(editor.hasRecoverableDraft)
         XCTAssertTrue(editor.hasUnpersistedBuffer)
         XCTAssertEqual(editor.unpersistedBufferDocumentID, docA)
@@ -609,7 +609,7 @@ final class EditorNavigationSafetyTests: XCTestCase {
 
         // Reader mode must fail closed and not advertise a corrupt record as a recoverable draft.
         await openAndLoad(docB, in: store)
-        await editor.waitForDraftProbeForTesting()
+        await editor.waitForDraftProbe()
         XCTAssertFalse(editor.isEditing)
         XCTAssertFalse(editor.hasRecoverableDraft)
 
@@ -628,7 +628,7 @@ final class EditorNavigationSafetyTests: XCTestCase {
         XCTAssertTrue(returnedToReader)
         let flushedReturn = await editor.flushPendingDraft()
         XCTAssertTrue(flushedReturn)
-        await editor.waitForDraftProbeForTesting()
+        await editor.waitForDraftProbe()
         XCTAssertFalse(editor.hasRecoverableDraft)
         XCTAssertTrue(FileManager.default.fileExists(atPath: corruptDraftURL.path))
 
@@ -660,7 +660,7 @@ final class EditorNavigationSafetyTests: XCTestCase {
 
         // Now that a real matching draft exists, reader mode advertises it.
         await openAndLoad(docB, in: store)
-        await editor.waitForDraftProbeForTesting()
+        await editor.waitForDraftProbe()
         XCTAssertTrue(editor.hasRecoverableDraft)
     }
 }

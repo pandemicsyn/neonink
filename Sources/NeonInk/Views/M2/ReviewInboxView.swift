@@ -7,6 +7,14 @@ enum ReviewInboxOfflineState: Equatable, Sendable {
     case allLibrariesOffline(singleLibraryID: UUID?, singleLibraryName: String?)
 }
 
+extension DocumentListSelection where Row == ReviewInboxRowItem {
+    func nextInboxTarget(in visible: [Row], excluding openDocument: DocumentID?) -> Row? {
+        guard visible.indices.contains(index) else { return nil }
+        let target = visible[index]
+        return target.canOpenDocument && target.documentID != openDocument ? target : nil
+    }
+}
+
 /// Themed Inbox presentation component tracking per-revision reading and Inbox review independently.
 ///
 /// Only submissions enter Inbox: successful changed MCP writes automatically submit, and explicit
@@ -38,7 +46,9 @@ public struct ReviewInboxView: View {
     private let onCopyToPasteboard: (String) -> Void
     private let referenceDate: Date?
 
-    @State private var keyboardSelection = DocumentListSelection<ReviewInboxRowItem>()
+    @Environment(AppStore.self) private var store: AppStore?
+    @State private var localCursor = DocumentListSelection<ReviewInboxRowItem>()
+    private var keyboardSelection: DocumentListSelection<ReviewInboxRowItem> { store?.inboxCursor ?? localCursor }
     @State private var isRefreshHovered: Bool = false
 
     public init(
@@ -212,19 +222,17 @@ public struct ReviewInboxView: View {
                 .fill(colors.border.swiftUIColor)
                 .frame(height: 1)
 
-            filterBar(counts: currentCounts)
-
-            if let scopeBinding, libraries.count > 1 {
-                Rectangle()
-                    .fill(colors.border.swiftUIColor)
-                    .frame(height: 1)
-
-                libraryScopeBar(scopeBinding: scopeBinding)
+            HStack(spacing: 6) {
+                filterBar
+                if let scopeBinding, libraries.count > 1 {
+                    libraryScopeBar(scopeBinding: scopeBinding)
+                }
             }
-
-            Rectangle()
-                .fill(colors.border.swiftUIColor)
-                .frame(height: 1)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(colors.sidebarBackground.swiftUIColor)
+            Divider()
 
             if let errorMessage, !errorMessage.isEmpty {
                 errorBanner(message: errorMessage)
@@ -248,11 +256,14 @@ public struct ReviewInboxView: View {
                 emptyKind: emptyKind
             )
 
-            Rectangle()
-                .fill(colors.border.swiftUIColor)
-                .frame(height: 1)
-
-            footer
+            let receipt = store?.inboxReviewReceipt
+            let target = keyboardSelection.nextInboxTarget(in: currentVisible, excluding: selectedDocumentID)
+            if receipt != nil || target != nil {
+                Rectangle()
+                    .fill(colors.border.swiftUIColor)
+                    .frame(height: 1)
+                footer(receipt: receipt, target: target)
+            }
         }
         .background(colors.listBackground.swiftUIColor)
         .accessibilityElement(children: .contain)
@@ -262,7 +273,8 @@ public struct ReviewInboxView: View {
         .modifier(DocumentListKeyHandler(
             pane: .reviewInbox,
             rows: currentOfflineState == nil && emptyKind == nil ? currentVisible : [],
-            selection: keyboardSelection
+            selection: keyboardSelection,
+            sameIdentity: { $0.documentID == $1.documentID }
         ) { entry in
             guard entry.canOpenDocument else { return false }
             onOpenDocument(entry)
@@ -290,7 +302,7 @@ public struct ReviewInboxView: View {
                         .foregroundStyle(colors.accent.swiftUIColor)
                         .accessibilityHidden(true)
 
-                    Text("Inbox")
+                    Text("Needs review · \(counts.needsReview)")
                         .lineLimit(1)
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(colors.text.swiftUIColor)
@@ -357,7 +369,7 @@ public struct ReviewInboxView: View {
             }
 
             if counts.needsReview > 0 {
-                Text(pendingSummaryText(counts: counts))
+                Text("\(counts.unreadNeedsReview) unopened")
                     .font(.system(size: 11))
                     .foregroundStyle(colors.mutedText.swiftUIColor)
                     .lineLimit(1)
@@ -371,29 +383,16 @@ public struct ReviewInboxView: View {
         .background(colors.windowBackground.swiftUIColor)
     }
 
-    private func pendingSummaryText(counts: ReviewInboxPresentationCounts) -> String {
-        if counts.unreadNeedsReview > 0 && counts.readNeedsReview > 0 {
-            return "\(counts.unreadNeedsReview) unread · \(counts.readNeedsReview) read pending"
-        }
-        if counts.unreadNeedsReview > 0 {
-            return "\(counts.unreadNeedsReview) unread"
-        }
-        return "\(counts.readNeedsReview) read pending"
-    }
-
-    private func filterBar(counts: ReviewInboxPresentationCounts) -> some View {
+    private var filterBar: some View {
         Picker("Filter Inbox", selection: $filter) {
-            Text("Needs Review (\(counts.needsReview))").tag(ReviewInboxPresentationFilter.needsReview)
-            Text("Unread (\(counts.unread))").tag(ReviewInboxPresentationFilter.unread)
-            Text("Read Pending (\(counts.readNeedsReview))").tag(ReviewInboxPresentationFilter.readPending)
-            Text("Reviewed (\(counts.reviewed))").tag(ReviewInboxPresentationFilter.reviewed)
-            Text("All (\(counts.total))").tag(ReviewInboxPresentationFilter.all)
+            Text("Needs Review").tag(ReviewInboxPresentationFilter.needsReview)
+            Text("Unread").tag(ReviewInboxPresentationFilter.unread)
+            Text("Read Pending").tag(ReviewInboxPresentationFilter.readPending)
+            Text("Reviewed").tag(ReviewInboxPresentationFilter.reviewed)
+            Text("All").tag(ReviewInboxPresentationFilter.all)
         }
         .labelsHidden()
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(colors.sidebarBackground.swiftUIColor)
+        .fixedSize(horizontal: true, vertical: false)
         .help("Filter Inbox submissions by review and read state")
         .accessibilityLabel("Filter Inbox submissions")
     }
@@ -407,10 +406,7 @@ public struct ReviewInboxView: View {
             }
         }
         .labelsHidden()
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(colors.sidebarBackground.swiftUIColor)
+        .frame(maxWidth: .infinity, alignment: .trailing)
         .help("Limit Inbox to submissions in one library")
         .accessibilityLabel("Filter Inbox by library")
     }
@@ -588,6 +584,7 @@ public struct ReviewInboxView: View {
 
                         ReviewInboxRowView(
                             entry: entry,
+                            location: store?.displayLocation(entry.documentID) ?? entry.libraryName,
                             isKeyboardSelected: index == safeIndex,
                             isOpenInReader: selectedDocumentID == entry.documentID,
                             emphasizeDisambiguation: showLibraryDisambiguation || isDuplicate,
@@ -613,7 +610,7 @@ public struct ReviewInboxView: View {
                 }
                 .padding(10)
             }
-            .onChange(of: keyboardSelection.index) { _, newIndex in
+            .onChange(of: keyboardSelection.index, initial: true) { _, newIndex in
                 if visible.indices.contains(newIndex) {
                     proxy.scrollTo(visible[newIndex].id, anchor: .center)
                 }
@@ -773,14 +770,47 @@ public struct ReviewInboxView: View {
 
     // MARK: - Footer
 
-    private var footer: some View {
-        HStack(spacing: 12) {
-            M2KeyHint(key: "↑↓", label: "Navigate", colors: colors)
-            M2KeyHint(key: "⏎", label: "Open", colors: colors)
-            Spacer(minLength: 4)
+    private func footer(receipt: ReviewInboxRowItem?, target: ReviewInboxRowItem?) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let receipt {
+                let path = "\(receipt.libraryName) › \(receipt.relativePath)"
+                HStack(spacing: 8) {
+                    Text("Reviewed · \(receipt.isDuplicateFileName ? path : receipt.fileName)")
+                        .lineLimit(1).truncationMode(.middle)
+                        .help(path)
+                    Spacer(minLength: 4)
+                    InboxUndoButton(receipt: receipt, reopen: onReopenReview)
+                }
+            }
+            if let target {
+                Text("Return opens \(target.title)").font(.callout).lineLimit(2)
+                    .help("\(target.libraryName) › \(target.relativePath)")
+            }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .foregroundStyle(colors.text.swiftUIColor)
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
         .background(colors.sidebarBackground.swiftUIColor)
+    }
+}
+
+struct InboxUndoButton: View {
+    let receipt: ReviewInboxRowItem
+    let reopen: (ReviewInboxRowItem) -> Void
+    @Environment(AppStore.self) private var store: AppStore?
+    @Environment(AppSceneCoordinator.self) private var coordinator: AppSceneCoordinator?
+
+    var body: some View {
+        Button("Undo") {
+            // Hand focus back before removing the button, so macOS doesn't select the sidebar.
+            if let store, store.isReviewInboxSelected, !store.isDistractionFree {
+                coordinator?.requestedPaneFocus = .reviewInbox
+            }
+            reopen(receipt)
+        }
+        .fixedSize()
+        .accessibilityLabel("Undo Mark Reviewed for \(receipt.libraryName) › \(receipt.relativePath)")
+        .help("Reopen Review for \(receipt.fileName). Approval stays unchanged.")
     }
 }

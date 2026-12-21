@@ -275,7 +275,40 @@ final class DocumentReviewControllerTests: XCTestCase {
         XCTAssertLessThanOrEqual(selection.quote.utf16.count, PassageSelectionSummary.maxPreviewUTF16Length)
         XCTAssertEqual(selection.sectionHeading, "Rollout")
 
+        let quoted = await controller.draftAnchor(for: selection)
+        let complete = try XCTUnwrap(quoted)
+        XCTAssertEqual(complete.quote, longRolloutParagraph)
+        var draftStore = ReviewInspectorDraftStore()
+        draftStore.openComposer(for: docContext.documentID, selection: selection)
+        draftStore.updateComposerBody("Review this first", for: docContext.documentID)
+        draftStore.rememberAnchor(complete, for: selection)
+        let draft = draftStore.bucket(for: docContext.documentID).composer
+        XCTAssertTrue(draftStore.setComposerAudience(.sharedComment, for: docContext.documentID, reviewedDraft: draft))
+        guard case .createAnnotation(let request) = draftStore.prepareCreateAnnotationAction(state: controller.state) else {
+            return XCTFail("Expected an explicit shared-comment action")
+        }
+        XCTAssertEqual(request.expectedSelectionAnchor?.quote, longRolloutParagraph)
+
+        // One-click highlights bypass composer state, retain the full quote and can be undone.
+        let menu = NSMenu()
+        store.passageSelection.appendSelectionActions(to: menu)
+        XCTAssertEqual(menu.items.map(\.title), ["Highlight", "Note…", "Comment…"])
+        let original = await controller.draftAnchor(for: selection)
+        XCTAssertEqual(original?.quote, longRolloutParagraph)
+        XCTAssertTrue(store.passageSelection.requestSelectionAction(.highlight))
+        await controller.waitForPendingTasks()
+        let highlight = try XCTUnwrap(controller.undoableHighlight)
+        XCTAssertEqual(highlight.kind, .privateNote)
+        XCTAssertTrue(controller.state.document?.items.contains(where: { $0.id == highlight }) == true)
+        controller.undoHighlight()
+        await controller.waitForPendingTasks()
+        XCTAssertNil(controller.undoableHighlight)
+        XCTAssertFalse(controller.state.document?.items.contains(where: { $0.id == highlight }) == true)
+
         // 1. Create a shared comment -> must capture the FULL real quote (> 240 chars) in SharedCommentStore only.
+        // Simulate an accidental second selection followed by Keep Original Quote.
+        textView.setSelectedRange((renderedString as NSString).range(of: "Keep private reminder"))
+        XCTAssertNotEqual(selection, controller.state.currentSelection)
         let shareOp = UUID()
         controller.send(
             .createAnnotation(
@@ -284,6 +317,7 @@ final class DocumentReviewControllerTests: XCTestCase {
                     documentID: docContext.documentID,
                     revision: docContext.version.currentRevision,
                     selectionID: selection.selectionID,
+                    originalAnchor: original,
                     audience: .sharedComment,
                     body: "How do we roll back if the migration fails?"
                 )
@@ -467,7 +501,7 @@ final class DocumentReviewControllerTests: XCTestCase {
         let (store, _) = try makeStore(appSupportDir: appSupportDir, libraries: [library])
         let snap1 = try await reconcileLibrary(library, into: store)
 
-        store.selectedInspectorTab = .review
+        store.selectInspector(.review)
         store.openDocument(docID, recordHistory: false, userInitiated: true)
         await flushDocumentWork(store)
 
@@ -479,6 +513,11 @@ final class DocumentReviewControllerTests: XCTestCase {
         let initialBaseline = try XCTUnwrap(controller.state.document?.version.baseline)
         XCTAssertEqual(initialBaseline.revision.revision, v1Rev)
         XCTAssertFalse(initialBaseline.hasChangesSinceBaseline)
+        let current = try XCTUnwrap(controller.state.document)
+        controller.send(.compareWithBaseline(documentID: current.documentID, baselineID: initialBaseline.id,
+                                             currentRevision: current.version.currentRevision))
+        await controller.waitForPendingTasks()
+        XCTAssertNil(controller.comparison, "A known equal baseline needs no sheet")
 
         // Update disk to v2, reconcile, reload, and mark v2 read (advancing M2 last-read).
         _ = try writeUTF8(v2Text, to: "plan.md", in: libraryDir)
@@ -534,6 +573,37 @@ final class DocumentReviewControllerTests: XCTestCase {
 
         controller.dismissComparison()
         XCTAssertNil(controller.comparison)
+
+        // Equal text in an independently retained revision offers a direct switch.
+        // Dismissing a sheet must not silently change the requested pair.
+        let savedLastRead = store.currentDocumentComparison
+        func retain(_ prior: String, text: String) -> DocumentChangeComparisonContext {
+            DocumentChangeComparisonContext(documentID: docID, title: "Plan", relativePath: docID.relativePath,
+                                            format: .markdown, priorRevision: prior, currentRevision: v2Rev,
+                                            priorText: text, currentText: v2Text, priorCapturedAt: nil,
+                                            unavailableReason: nil, detectedWhileOpen: true)
+        }
+        store.currentDocumentComparison = retain(v1Rev, text: v1Text)
+        XCTAssertNil(ComparisonSwitch(from: .reviewBaseline, store: store))
+        XCTAssertNil(ComparisonSwitch(from: .lastRead, store: store))
+        store.currentDocumentComparison = retain("independent-revision", text: v2Text)
+        let toLastRead = try XCTUnwrap(ComparisonSwitch(from: .reviewBaseline, store: store))
+        XCTAssertEqual(toLastRead.title, "Last Read ↔ Current")
+        toLastRead.open(in: store)
+        XCTAssertTrue(store.isDocumentChangesPresented)
+        store.isDocumentChangesPresented = false
+        let toReview = try XCTUnwrap(ComparisonSwitch(from: .lastRead, store: store))
+        XCTAssertEqual(toReview.title, "Review Baseline ↔ Current")
+        toReview.open(in: store)
+        await controller.waitForPendingTasks()
+        XCTAssertEqual(controller.comparison?.pair, .reviewBaseline)
+        XCTAssertEqual(controller.comparison?.priorText, v1Text)
+        XCTAssertEqual(controller.state.document?.version.approval, docV2.version.approval)
+        controller.dismissComparison()
+        store.currentDocumentComparison = retain("newer-revision", text: v1Text)
+        toLastRead.open(in: store)
+        XCTAssertFalse(store.isDocumentChangesPresented)
+        store.currentDocumentComparison = savedLastRead
 
         // Explicit advance updates baseline to v2.
         let advanceOp = UUID()
@@ -645,9 +715,9 @@ final class DocumentReviewControllerTests: XCTestCase {
             )
         )
         await controller.waitForPendingTasks()
-        let comparison = try XCTUnwrap(controller.comparison)
-        XCTAssertEqual(comparison.priorText, textA)
-        XCTAssertEqual(comparison.currentText, textA)
+        XCTAssertEqual(baseline.revision.revision, docAReverted.version.currentRevision.revision)
+        XCTAssertTrue(baseline.revertedToBaselineContent)
+        XCTAssertNil(controller.comparison)
         XCTAssertTrue(controller.state.document?.version.approval.isInvalidated ?? false)
         controller.dismissComparison()
 

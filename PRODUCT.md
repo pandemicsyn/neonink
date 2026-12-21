@@ -28,7 +28,7 @@ This workflow runs in the current source build on macOS 27 or later through the 
 2. It writes a Markdown migration plan and an HTML benchmark report through Neon Ink, or writes them directly to that folder and requests review.
 3. Your **Inbox** shows the two agent submissions. You open the plan and read the supporting report.
 4. You select the rollout paragraph and ask, “How do we roll back if the migration fails?” You share that comment and keep a separate highlight private.
-5. The agent reads the shared feedback, replies in the thread and revises the plan. If you edited the plan in the meantime, the agent must reread the current revision before writing, and any unsaved draft opens beside the saved file so neither edit is lost.
+5. The agent reads the shared feedback, replies in the thread and revises the plan. If you edited the plan in the meantime, the agent must reread the current revision before writing, and you can compare an unsaved draft with the saved file without losing either edit.
 6. You compare the revision with the one you commented on, check the rollback steps and resolve the thread.
 7. You approve that revision. Any later edit clears that approval, and a new agent submission returns the document to your **Inbox**.
 

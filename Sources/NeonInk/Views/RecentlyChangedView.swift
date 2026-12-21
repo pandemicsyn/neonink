@@ -17,7 +17,9 @@ struct RecentlyChangedView: View {
     private let onReconnectLibrary: (UUID) -> Void
     private let onRefresh: () -> Void
 
-    @State private var keyboardSelection = DocumentListSelection<RecentlyChangedRowItem>()
+    @Environment(AppStore.self) private var store: AppStore?
+    @State private var localCursor = DocumentListSelection<RecentlyChangedRowItem>()
+    private var keyboardSelection: DocumentListSelection<RecentlyChangedRowItem> { store?.recentCursor ?? localCursor }
 
     init(
         items: [RecentlyChangedRowItem],
@@ -70,7 +72,8 @@ struct RecentlyChangedView: View {
             scope: scope,
             visibleItems: items,
             scanningLibraryIDs: scanningLibraryIDs,
-            isLoading: isLoading
+            isLoading: isLoading,
+            showOnlyChangesSinceReading: store?.showOnlyChangesSinceReading == true
         )
     }
 
@@ -93,6 +96,12 @@ struct RecentlyChangedView: View {
                     .frame(height: 1)
             }
 
+            if let store, !libraries.isEmpty {
+                Toggle("Changed since I read it", isOn: Bindable(store).showOnlyChangesSinceReading)
+                    .toggleStyle(.checkbox)
+                    .help("Only previously read files with newer revisions. A first scan creates no review requests.")
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(12)
+            }
             contentArea(items: currentItems, emptyKind: currentEmptyKind)
 
             Rectangle()
@@ -109,13 +118,17 @@ struct RecentlyChangedView: View {
         .modifier(DocumentListKeyHandler(
             pane: .recentlyChanged,
             rows: currentEmptyKind == nil ? currentItems : [],
-            selection: keyboardSelection
+            selection: keyboardSelection,
+            sameIdentity: { $0.documentID == $1.documentID }
         ) { item in
             onOpenDocument(item)
             return true
         })
         .onAppear {
-            syncKeyboardSelection(with: currentItems)
+            if !keyboardSelection.hasInitialSelection && !currentItems.isEmpty {
+                syncKeyboardSelection(with: currentItems)
+                keyboardSelection.hasInitialSelection = true
+            }
         }
         .onChange(of: scope) { _, _ in
             keyboardSelection.index = 0
@@ -124,7 +137,12 @@ struct RecentlyChangedView: View {
             syncKeyboardSelection(with: currentItems)
         }
         .onChange(of: currentItems.count) { _, newCount in
-            keyboardSelection.index = M2KeyboardNavigation.clampedIndex(keyboardSelection.index, count: newCount) ?? 0
+            if !keyboardSelection.hasInitialSelection && newCount > 0 {
+                syncKeyboardSelection(with: currentItems)
+                keyboardSelection.hasInitialSelection = true
+            } else {
+                keyboardSelection.index = M2KeyboardNavigation.clampedIndex(keyboardSelection.index, count: newCount) ?? 0
+            }
         }
     }
 
@@ -233,6 +251,18 @@ struct RecentlyChangedView: View {
         }
     }
 
+    static func sameDay(_ first: Date?, _ second: Date?) -> Bool {
+        guard let first, let second else { return first == second }
+        return Calendar.current.isDate(first, inSameDayAs: second)
+    }
+
+    static func dayLabel(_ date: Date?, relativeTo now: Date) -> String {
+        guard let date else { return "Unknown date" }
+        if sameDay(date, now) { return "Today" }
+        if sameDay(date, Calendar.current.date(byAdding: .day, value: -1, to: now)) { return "Yesterday" }
+        return date.formatted(date: .abbreviated, time: .omitted)
+    }
+
     private func rowsList(
         items: [RecentlyChangedRowItem],
         now: Date
@@ -244,21 +274,21 @@ struct RecentlyChangedView: View {
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 5) {
-                    ForEach(items) { item in
-                        let isDuplicate = duplicateFileNames.contains(item.fileName.lowercased())
-
+                    ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                        if index == 0 || !Self.sameDay(items[index - 1].modifiedAt, item.modifiedAt) {
+                            Text(Self.dayLabel(item.modifiedAt, relativeTo: now))
+                                .font(.callout.weight(.semibold)).foregroundStyle(colors.mutedText.swiftUIColor)
+                                .padding(.top, 6).padding(.leading, 8).accessibilityAddTraits(.isHeader)
+                        }
+                        let library = isAllLibrariesScope ? store?.libraryLabel(for: item.id.libraryID) ?? item.libraryName : nil
                         RecentlyChangedRow(
                             item: item,
-                            referenceDate: now,
                             isKeyboardSelected: item.id == keyboardSelectedID,
                             isOpenInReader: selectedDocumentID == item.documentID,
-                            emphasizeDisambiguation: isAllLibrariesScope || isDuplicate,
-                            isDuplicateFileName: isDuplicate,
+                            location: store?.documentLocations.subtitle(item.id, library: library) ?? item.relativePath,
                             colors: colors
                         ) {
-                            if let clickedIndex = items.firstIndex(where: { $0.id == item.id }) {
-                                keyboardSelection.index = clickedIndex
-                            }
+                            keyboardSelection.index = index
                             onOpenDocument(item)
                         }
                         .id(item.id)
@@ -266,7 +296,7 @@ struct RecentlyChangedView: View {
                 }
                 .padding(10)
             }
-            .onChange(of: keyboardSelection.index) { _, newIndex in
+            .onChange(of: keyboardSelection.index, initial: true) { _, newIndex in
                 if items.indices.contains(newIndex) {
                     proxy.scrollTo(items[newIndex].id, anchor: .center)
                 }
@@ -363,6 +393,10 @@ struct RecentlyChangedView: View {
                 colors: colors
             )
 
+        case .noNewChanges:
+            ContentUnavailableView("No new changes", systemImage: "checkmark.circle",
+                                   description: Text("Only files you’ve read can appear here. A first scan adds no review requests."))
+
         case .noDocuments(let scopedLibraryName, let canBroadenToAllLibraries):
             M2EmptyStateView(
                 systemImage: "clock",
@@ -403,19 +437,13 @@ struct RecentlyChangedView: View {
 
 private struct RecentlyChangedRow: View {
     let item: RecentlyChangedRowItem
-    let referenceDate: Date
     let isKeyboardSelected: Bool
     let isOpenInReader: Bool
-    let emphasizeDisambiguation: Bool
-    let isDuplicateFileName: Bool
+    let location: String
     let colors: ThemePaletteColors
     let onSelect: () -> Void
 
     @State private var isHovered: Bool = false
-
-    private var shortTimestamp: String? {
-        RecentlyChangedPresentation.formattedTimestamp(for: item.modifiedAt, relativeTo: referenceDate)
-    }
 
     private var fullTimestamp: String? {
         RecentlyChangedPresentation.fullTimestampDescription(for: item.modifiedAt)
@@ -436,110 +464,31 @@ private struct RecentlyChangedRow: View {
 
     var body: some View {
         Button(action: onSelect) {
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(alignment: .center, spacing: 6) {
-                    Image(systemName: M2FormatIcons.systemImage(for: item.format))
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(
-                            isOpenInReader || isKeyboardSelected
-                                ? colors.accent.swiftUIColor
-                                : (item.format == .html ? colors.link.swiftUIColor : colors.mutedText.swiftUIColor)
-                        )
-                        .frame(width: 15)
-                        .accessibilityHidden(true)
-
-                    Text(item.title)
-                        .font(.system(size: 13, weight: isOpenInReader || isKeyboardSelected ? .semibold : .medium))
-                        .foregroundStyle(colors.text.swiftUIColor)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-
-                    Spacer(minLength: 4)
-
-                    M2FormatBadge(format: item.format, colors: colors, showMarkdownBadge: false)
-
-                    if let shortTimestamp {
-                        Text(shortTimestamp)
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(colors.mutedText.swiftUIColor)
-                            .lineLimit(1)
-                            .fixedSize()
-                            .help(fullTimestamp.map { "Modified \($0)" } ?? "")
-                            .accessibilityHidden(true)
-                    }
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                if item.format == .html { ReportIcon() }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(item.fileName).font(.headline).lineLimit(1).truncationMode(.middle)
+                    Text(location).font(.callout).lineLimit(1)
+                        .foregroundStyle(isOpenInReader ? colors.text.swiftUIColor : colors.mutedText.swiftUIColor)
                 }
-
-                HStack(alignment: .center, spacing: 6) {
-                    M2LibraryBadge(
-                        name: item.libraryName,
-                        emphasized: emphasizeDisambiguation,
-                        colors: colors
-                    )
-
-                    if !emphasizeDisambiguation {
-                        Text("·")
-                            .font(.system(size: 10))
-                            .foregroundStyle(colors.mutedText.swiftUIColor)
-                            .accessibilityHidden(true)
+                Spacer(minLength: 0)
+                VStack(alignment: .trailing, spacing: 4) {
+                    if let date = item.modifiedAt {
+                        Text(date, format: .dateTime.hour().minute()).monospacedDigit().font(.callout)
+                            .help(fullTimestamp ?? "")
                     }
-
-                    Text(item.relativePath)
-                        .font(.system(size: 11, weight: isDuplicateFileName ? .semibold : .regular))
-                        .foregroundStyle(
-                            emphasizeDisambiguation
-                                ? colors.text.swiftUIColor.opacity(0.82)
-                                : colors.mutedText.swiftUIColor
-                        )
-                        .lineLimit(1)
-                        .truncationMode(.head)
-                }
-                .padding(.leading, 21)
+                    if isOpenInReader { Text("Open").font(.caption.weight(.medium)) }
+                }.fixedSize().frame(minWidth: 62, alignment: .trailing)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(rowBackground)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .stroke(rowBorderColor, lineWidth: 1)
-            )
+            .foregroundStyle(colors.text.swiftUIColor)
+            .padding(8)
+            .background(colors.rowBackground(selected: isOpenInReader, hovered: isHovered), in: RoundedRectangle(cornerRadius: 8))
+            .overlay { if isKeyboardSelected { RoundedRectangle(cornerRadius: 8).stroke(colors.accent.swiftUIColor) } }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .onHover { hovering in
-            isHovered = hovering
-        }
-        .accessibilityLabel(accessibilitySummary)
-        .accessibilityHint("Open document in the reader")
+        .buttonStyle(.plain).onHover { isHovered = $0 }
+        .accessibilityLabel(accessibilitySummary).accessibilityValue(isOpenInReader ? "Open" : "")
         .accessibilityAddTraits(isKeyboardSelected ? .isSelected : [])
-    }
-
-    private var rowBackground: Color {
-        if isKeyboardSelected {
-            return colors.selection.swiftUIColor
-        }
-        if isOpenInReader {
-            return colors.selection.swiftUIColor.opacity(0.55)
-        }
-        if isHovered {
-            return colors.selection.swiftUIColor.opacity(0.4)
-        }
-        return Color.clear
-    }
-
-    private var rowBorderColor: Color {
-        if isKeyboardSelected {
-            return colors.accent.swiftUIColor.opacity(0.5)
-        }
-        if isOpenInReader {
-            return colors.border.swiftUIColor
-        }
-        if isHovered {
-            return colors.border.swiftUIColor.opacity(0.8)
-        }
-        return Color.clear
+        .help([item.relativePath, fullTimestamp].compactMap { $0 }.joined(separator: " · "))
     }
 }

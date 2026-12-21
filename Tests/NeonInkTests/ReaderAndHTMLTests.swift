@@ -142,6 +142,128 @@ final class ReaderAndHTMLTests: XCTestCase {
 
     // MARK: - Rich Markdown Rendering (Standard & Extended Palettes)
 
+    func testComfortableMeasureUsesTheFontAndPreservesLegacyPointWidths() throws {
+        for typeface in ReadingTypeface.allCases {
+            var prior: CGFloat = 0
+            for size in [13.0, 16, 22] {
+                let settings = ReadingTypographySettings(typeface: typeface, fontSize: size)
+                let sample = "Walk along the northern shore to see the last blue light over the bay."
+                let width = (sample as NSString).size(withAttributes: [.font: typeface.nsFont(size: size)]).width
+                let capacity = Double(sample.count) * settings.proseWidth / width
+                XCTAssertEqual(capacity, 70, accuracy: 5)
+                XCTAssertGreaterThan(settings.layoutWidth, settings.proseWidth)
+                XCTAssertGreaterThan(settings.proseWidth, prior)
+                prior = settings.proseWidth
+            }
+        }
+        var custom = ReadingTypographySettings(columnWidth: 816)
+        var stored = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(custom)) as? [String: Any])
+        stored.removeValue(forKey: "measure")
+        let legacy = try JSONDecoder().decode(ReadingTypographySettings.self, from: JSONSerialization.data(withJSONObject: stored))
+        XCTAssertEqual(legacy.measure, .custom)
+        XCTAssertEqual(legacy.layoutWidth, 816)
+        custom.measure = .comfortable
+        var restored = try JSONDecoder().decode(ReadingTypographySettings.self, from: JSONEncoder().encode(custom))
+        restored.measure = .custom
+        XCTAssertEqual(restored, legacy)
+    }
+
+    func testProseAndCompactTablesKeepLinksAndNativeAlignment() async throws {
+        let root = try makeTempDirectory(prefix: "Prose")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let markdown = """
+        # Aurora [notes](Notes.md)
+
+        A short paragraph with a [link](Notes.md).
+
+        | Lens | Aperture | Time |
+        | :--- | :---: | ---: |
+        | 20 mm | f/1.8 | 3 sec |
+        | 35 mm | f/2.0 | 5 sec |
+        """
+        _ = try writeUTF8(markdown, to: "Camera.md", in: root)
+        _ = try writeUTF8("# Notes", to: "Notes.md", in: root)
+        let library = LibraryRecord(displayName: "Iceland", rootPath: root.path)
+        let loaded = try DocumentLoader.load(documentID: .init(libraryID: library.id, relativePath: "Camera.md"), in: library)
+        let document = try XCTUnwrap(loaded.parsedDocument)
+        for appearance in [ThemeAppearance.light, .dark] {
+            for extended in [false, true] {
+                let prefs = AppearancePreferences(useExtendedLightPalette: extended, useExtendedDarkPalette: extended)
+                let snapshot = prefs.snapshot(for: appearance)
+                let rendered = await MarkdownDocumentRenderer.render(document: document, outline: loaded.outline, snapshot: snapshot,
+                                                                     contentWidth: snapshot.typography.layoutWidth)
+                let attr = rendered.attributedString
+                func index(_ value: String) throws -> Int {
+                    let position = (attr.string as NSString).range(of: value).location
+                    return try XCTUnwrap(position == NSNotFound ? nil : position)
+                }
+                let headingColor = try attr.attribute(.foregroundColor, at: index("Aurora"), effectiveRange: nil) as? NSColor
+                XCTAssertEqual(headingColor, extended ? snapshot.colors.heading1.nsColor : snapshot.colors.text.nsColor)
+                for link in ["notes", "link"] {
+                    let offset = try index(link)
+                    XCTAssertNotNil(attr.attribute(.link, at: offset, effectiveRange: nil))
+                    XCTAssertEqual(attr.attribute(.foregroundColor, at: offset, effectiveRange: nil) as? NSColor,
+                                   extended ? snapshot.colors.link.nsColor : snapshot.colors.accent.nsColor)
+                }
+                let prose = try XCTUnwrap(attr.attribute(.paragraphStyle, at: index("A short"), effectiveRange: nil) as? NSParagraphStyle)
+                XCTAssertGreaterThan(prose.headIndent, 0)
+                XCTAssertEqual(prose.headIndent, -prose.tailIndent, accuracy: 0.01)
+                for (cell, alignment) in [("20 mm", NSTextAlignment.left), ("f/1.8", .center), ("3 sec", .right)] {
+                    let style = try XCTUnwrap(attr.attribute(.paragraphStyle, at: index(cell), effectiveRange: nil) as? NSParagraphStyle)
+                    XCTAssertEqual(style.alignment, alignment)
+                    let block = try XCTUnwrap(style.textBlocks.first as? NSTextTableBlock)
+                    XCTAssertEqual(block.width(for: .border, edge: .minX), 0)
+                    XCTAssertGreaterThan(block.width(for: .border, edge: .maxY), 0)
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func testCompactTableUsesAvailableSpaceWithTheReviewInspectorOpen() async throws {
+        let root = try makeTempDirectory(prefix: "ReadingTable")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let markdown = """
+        Packing list
+
+        | Equipment | Quantity | Location | Notes |
+        | --- | ---: | --- | --- |
+        | Wide angle lens | 2 | Cabin | Check focus before boarding |
+        | Tripod | 3 | Studio | Spare in the van |
+        | Battery pack | 10 | Cabin | Keep warm |
+        """
+        _ = try writeUTF8(markdown, to: "List.md", in: root)
+        let library = LibraryRecord(displayName: "Field Notes", rootPath: root.path)
+        let loaded = try DocumentLoader.load(documentID: .init(libraryID: library.id, relativePath: "List.md"), in: library)
+        let document = try XCTUnwrap(loaded.parsedDocument)
+        let snapshot = AppearancePreferences.default.snapshot(for: .light)
+        for width: CGFloat in [300, 338, snapshot.typography.layoutWidth] {
+            let rendered = await MarkdownDocumentRenderer.render(document: document, outline: loaded.outline,
+                                                                 snapshot: snapshot, contentWidth: width)
+            let view = NSTextView(frame: NSRect(x: 0, y: 0, width: width, height: 1000))
+            let container = try XCTUnwrap(view.textContainer)
+            container.lineFragmentPadding = 0
+            view.textStorage?.setAttributedString(rendered.attributedString)
+            let manager = try XCTUnwrap(view.layoutManager)
+            manager.ensureLayout(for: container)
+            let string = view.string as NSString
+            func bounds(_ word: String) throws -> NSRect {
+                let match = string.range(of: word)
+                let range = try XCTUnwrap(match.location == NSNotFound ? nil : match)
+                let glyphs = manager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+                let box = manager.boundingRect(forGlyphRange: glyphs, in: container)
+                var line = NSRange()
+                _ = manager.lineFragmentRect(forGlyphAt: glyphs.location, effectiveRange: &line)
+                XCTAssertGreaterThanOrEqual(NSMaxRange(line), NSMaxRange(glyphs), "\(word) broke mid-word at \(width) pt")
+                XCTAssertLessThanOrEqual(box.maxX, width + 1)
+                return box
+            }
+            let start = try bounds("Packing").minX
+            XCTAssertEqual(try bounds("Equipment").minX, start, accuracy: 6)
+            for word in ["Quantity", "Location", "Notes", "Battery", "boarding"] { _ = try bounds(word) }
+        }
+    }
+
     func testMarkdownRenderingCoversAllElementsLocalImageAndLinkStyling() async throws {
         let root = try makeTempDirectory(prefix: "RichMarkdown")
         defer { try? FileManager.default.removeItem(at: root) }

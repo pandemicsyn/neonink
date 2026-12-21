@@ -660,6 +660,61 @@ final class MCPReadSecurityTests: XCTestCase {
         }
     }
 
+    func testExclusionInventoryRejectsMovedRootAndInterruptedSubtreeInsteadOfReturningPartialCounts() throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        for moveRoot in [true, false] {
+            let root = workspace.appendingPathComponent(moveRoot ? "First" : "Second")
+            let folder = root.appendingPathComponent("Reports")
+            let original = moveRoot ? root : folder
+            let moved = workspace.appendingPathComponent(moveRoot ? "OriginalRoot" : "OriginalReports")
+            try writeUTF8("# Notes", to: "readme.md", in: root)
+            try writeUTF8("<p>Original</p>", to: "Reports/old.html", in: root)
+            let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+            let hooks = MCPFileAccess.TestHooks(afterOpenDirectory: { relativePath in
+                guard relativePath == "Reports" else { return }
+                do {
+                    try FileManager.default.moveItem(at: original, to: moved)
+                    try FileManager.default.createDirectory(at: original, withIntermediateDirectories: true)
+                    try Data("new".utf8).write(to: original.appendingPathComponent("replacement.md"))
+                } catch { XCTFail("Could not prepare the replacement folder: \(error)") }
+            })
+            XCTAssertThrowsError(try ExclusionInventory.load(library, hooks: hooks)) { error in
+                XCTAssertEqual(error as? MCPReadError, .libraryUnavailable(libraryID: library.id))
+            }
+            XCTAssertTrue(FileManager.default.fileExists(atPath: moved.path))
+        }
+    }
+
+    func testExclusionInventoryPreservesLocalCaseRulesAndSkipsHiddenPackagesAndSymlinks() async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Library")
+        try writeUTF8("One", to: "Reports/Plan.md", in: root)
+        try writeUTF8("Two", to: "Report.html", in: root)
+        try writeUTF8("Hidden", to: ".hidden/secret.md", in: root)
+        try writeUTF8("Package", to: "Notes.app/private.md", in: root)
+        try writeUTF8("Retained", to: "private/draft.md", in: root)
+        let other = try writeUTF8("Outside", to: "external.md", in: workspace)
+        try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("alias.md"), withDestinationURL: other)
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path, exclusions: ["private", "reports", "report.html"])
+        let catalog = try LibraryFileSystem.scanLibrary(library).get().map(\.relativePath).sorted()
+        XCTAssertEqual(catalog, ["Report.html", "Reports/Plan.md"])
+        let inventory = try await ExclusionInventory.load(library)
+        let impact = try await inventory.impact(saved: library.exclusions, proposed: library.exclusions + ["*"])
+        XCTAssertEqual(impact.newlyExcluded.sample, catalog)
+
+        let pinned = try MCPFileAccess.openPinnedRoot(for: library)
+        defer { pinned.close() }
+        let agentFiles = try MCPFileAccess.discoverDocuments(under: pinned, exclusions: library.exclusions)
+        XCTAssertEqual(agentFiles.map(\.relativePath), pinned.isCaseSensitiveVolume ? catalog : [])
+        let baseline = LibraryRecord(displayName: "Notes", rootPath: root.path, exclusions: ["private"])
+        let before = try await ExclusionInventory.load(baseline)
+        let edit = try await before.impact(saved: baseline.exclusions, proposed: library.exclusions)
+        XCTAssertEqual(edit.remaining, 2)
+        XCTAssertEqual(edit.additionalAgentExclusions.sample, pinned.isCaseSensitiveVolume ? [] : catalog)
+    }
+
     func testDirectoryDiscoveryFailsClosedWhenSubdirectoryOrRootMovesBeyondRoot() throws {
         let workspace = try makeTempDirectory(prefix: "MCPDirEscape")
         defer { try? FileManager.default.removeItem(at: workspace) }

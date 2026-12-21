@@ -466,6 +466,76 @@ final class AppEditorControllerTests: XCTestCase {
 
     // MARK: - Conflict Detection & Explicit Reviewed Choices
 
+    func testShowInReaderUsesTheComparedRevisionWithoutEditingOrDroppingTheDraft() async throws {
+        let workspace = try makeTempDirectory(prefix: "ShowSavedChange")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Notes")
+        let support = workspace.appendingPathComponent("Support")
+        try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        let original = "# Plan\n\nA paragraph on disk.\n\nReview this saved change.\n"
+        let url = try writeUTF8(original, to: "plan.md", in: root)
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let (store, _, _) = try makeStore(appSupportDir: support, libraries: [library])
+        let id = DocumentID(libraryID: library.id, relativePath: "plan.md")
+        let editor = store.sourceEditor
+        await openAndLoad(id, in: store)
+        editor.beginEditing()
+        let opened = await waitUntil { editor.isEditing }
+        XCTAssertTrue(opened)
+        editor.text = "Draft"
+        store.jumpFromChangesView(lineNumber: 5, utf16Offset: nil, comparedText: "A previous revision")
+        XCTAssertTrue(editor.isEditing)
+        XCTAssertEqual(editor.text, "Draft")
+        store.jumpFromChangesView(lineNumber: 5, utf16Offset: nil, comparedText: original)
+        let flushed = await editor.flushPendingDraft()
+        XCTAssertTrue(flushed)
+        XCTAssertFalse(editor.isEditing)
+        XCTAssertTrue(editor.hasRecoverableDraft)
+        let saved = await store.editorDraftStore.loadDraft(for: id)
+        XCTAssertEqual(saved?.editedText, "Draft")
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), original)
+    }
+
+    func testRecoveryOpensDiffInOneStepAndLeavesBothVersionsIntact() async throws {
+        let workspace = try makeTempDirectory(prefix: "CompareDraft")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Notes", isDirectory: true)
+        let support = workspace.appendingPathComponent("Support", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        let url = try writeUTF8("# Plan\n\nInitial.\n", to: "plan.md", in: root)
+        _ = try writeUTF8("# Another\n", to: "another.md", in: root)
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let (store, _, _) = try makeStore(appSupportDir: support, libraries: [library])
+        let id = DocumentID(libraryID: library.id, relativePath: "plan.md")
+        let editor = store.sourceEditor
+        await openAndLoad(id, in: store)
+        editor.beginEditing()
+        let opened = await waitUntil { editor.isEditing }
+        XCTAssertTrue(opened)
+        let draft = "# Plan\n\nDraft only 🎒.\n"
+        editor.text = draft
+        editor.documentWillChange()
+        await openAndLoad(.init(libraryID: library.id, relativePath: "another.md"), in: store)
+        let flushed = await editor.flushPendingDraft()
+        XCTAssertTrue(flushed)
+        let disk = "# Plan\n\nDisk version.\n"
+        _ = try writeUTF8(disk, to: "plan.md", in: root)
+        await openAndLoad(id, in: store)
+        await editor.waitForDraftProbe()
+        XCTAssertTrue(editor.draftAndDiskDiverged)
+        editor.beginEditing(recoverForComparison: true)
+        let compared = await waitUntil { editor.paneState?.conflict != nil }
+        XCTAssertTrue(compared)
+        XCTAssertEqual(editor.text, draft)
+        XCTAssertEqual(editor.paneState?.conflict?.diskText, disk)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), disk)
+        editor.returnToReader()
+        let closed = await waitUntil { !editor.isEditing && editor.hasRecoverableDraft }
+        XCTAssertTrue(closed)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), disk)
+    }
+
     func testExternalEditConflictRequiresExplicitReviewAndSupportsBothChoices() async throws {
         let workspace = try makeTempDirectory(prefix: "EditorConflict")
         defer { try? FileManager.default.removeItem(at: workspace) }

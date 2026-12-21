@@ -50,6 +50,7 @@ public enum RecentlyChangedEmptyStateKind: Equatable, Sendable {
     case loading
     case scopedLibraryOffline(libraryID: UUID, libraryName: String, hasOtherConnectedLibraries: Bool)
     case allLibrariesOffline
+    case noNewChanges
     case noDocuments(scopedLibraryName: String?, canBroadenToAllLibraries: Bool)
 }
 
@@ -333,7 +334,8 @@ public enum RecentlyChangedPresentation {
         scope: FullTextSearchScope,
         visibleItems: [RecentlyChangedRowItem],
         scanningLibraryIDs: Set<UUID>,
-        isLoading: Bool = false
+        isLoading: Bool = false,
+        showOnlyChangesSinceReading: Bool = false
     ) -> RecentlyChangedEmptyStateKind? {
         if libraries.isEmpty {
             return .noLibraries
@@ -363,6 +365,7 @@ public enum RecentlyChangedPresentation {
             if isLoading {
                 return .loading
             }
+            if showOnlyChangesSinceReading { return .noNewChanges }
             let canBroaden = libraries.contains { $0.id != libID && !$0.isOffline }
             return .noDocuments(
                 scopedLibraryName: scopedLibrary.displayName,
@@ -387,7 +390,7 @@ public enum RecentlyChangedPresentation {
             return .loading
         }
 
-        return .noDocuments(scopedLibraryName: nil, canBroadenToAllLibraries: false)
+        return showOnlyChangesSinceReading ? .noNewChanges : .noDocuments(scopedLibraryName: nil, canBroadenToAllLibraries: false)
     }
 
     public static func formattedTimestamp(

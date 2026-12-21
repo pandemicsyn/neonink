@@ -11,26 +11,6 @@ final class EditorPaneLayoutTests: XCTestCase {
         AppearancePreferences.default.snapshot(for: .light)
     }
 
-    func testToolbarLayoutTransitionsAcrossWideCompactAndUltraCompactWidths() {
-        XCTAssertEqual(EditorPaneLayout.toolbarLayout(for: 960), .wide)
-        XCTAssertEqual(EditorPaneLayout.toolbarLayout(for: 690), .wide)
-        XCTAssertEqual(EditorPaneLayout.toolbarLayout(for: EditorPaneLayout.wideToolbarThreshold), .wide)
-
-        XCTAssertEqual(EditorPaneLayout.toolbarLayout(for: EditorPaneLayout.wideToolbarThreshold - 1), .compactTwoRow)
-        XCTAssertEqual(EditorPaneLayout.toolbarLayout(for: 460), .compactTwoRow)
-        XCTAssertEqual(EditorPaneLayout.toolbarLayout(for: 360), .compactTwoRow)
-        XCTAssertEqual(EditorPaneLayout.toolbarLayout(for: EditorPaneLayout.ultraCompactToolbarThreshold), .compactTwoRow)
-
-        XCTAssertEqual(
-            EditorPaneLayout.toolbarLayout(for: EditorPaneLayout.ultraCompactToolbarThreshold - 1),
-            .ultraCompactStacked
-        )
-        XCTAssertEqual(EditorPaneLayout.toolbarLayout(for: 240), .ultraCompactStacked)
-
-        XCTAssertEqual(EditorPaneLayout.toolbarLayout(for: 0), .wide)
-        XCTAssertEqual(EditorPaneLayout.toolbarLayout(for: .infinity), .wide)
-    }
-
     func testRecoveryBannerLayoutTransitionsAtCompactWidths() {
         XCTAssertEqual(EditorPaneLayout.recoveryBannerLayout(for: 960), .inline)
         XCTAssertEqual(EditorPaneLayout.recoveryBannerLayout(for: 690), .inline)
@@ -46,13 +26,6 @@ final class EditorPaneLayoutTests: XCTestCase {
 
         XCTAssertEqual(EditorPaneLayout.recoveryBannerLayout(for: 0), .inline)
         XCTAssertEqual(EditorPaneLayout.recoveryBannerLayout(for: .infinity), .inline)
-    }
-
-    func testTitleAndPillInlinePolicyPreservesPillWithoutCrushingTitle() {
-        XCTAssertTrue(EditorPaneLayout.shouldKeepTitleAndPillInline(availableWidth: 336, pillWidth: 110))
-        XCTAssertTrue(EditorPaneLayout.shouldKeepTitleAndPillInline(availableWidth: 220, pillWidth: 110))
-        XCTAssertFalse(EditorPaneLayout.shouldKeepTitleAndPillInline(availableWidth: 160, pillWidth: 110))
-        XCTAssertTrue(EditorPaneLayout.shouldKeepTitleAndPillInline(availableWidth: 0, pillWidth: 110))
     }
 
     func testEditorPaneLaysOutCleanlyAcrossResponsiveBreakpoints() throws {

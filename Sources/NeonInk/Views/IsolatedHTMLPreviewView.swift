@@ -277,6 +277,9 @@ private struct IsolatedHTMLWebViewRepresentable: NSViewRepresentable {
         container.appearance = appearance
         let config = HTMLIsolation.makeIsolatedWebViewConfiguration(javaScriptPolicy: policy)
         let webView = IsolatedHTMLWebView(frame: container.bounds, configuration: config)
+        webView.appendSelectionActions = { [weak coordinator = context.coordinator] menu in
+            coordinator?.parent.passageSelectionController?.appendSelectionActions(to: menu)
+        }
         webView.autoresizingMask = [.width, .height]
         webView.appearance = appearance
         Self.applyAccessibility(to: webView, documentURL: documentURL, policy: policy)
