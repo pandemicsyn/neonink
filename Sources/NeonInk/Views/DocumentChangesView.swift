@@ -387,7 +387,7 @@ public struct DocumentChangesView: View {
                         }
                         Spacer()
                         if let onJumpToCurrentLine {
-                            Button("Show in Reader", systemImage: "arrow.up.right.square") {
+                            Button(format == .html ? "Show in Source" : "Show in Reader", systemImage: "arrow.up.right.square") {
                                 let hunk = result.hunks[cursor.clamped(to: result.hunks.count)]
                                 onJumpToCurrentLine(hunk.jumpTargetCurrentLineNumber, hunk.jumpTargetCurrentUTF16Offset)
                             }.controlSize(.small)
@@ -448,7 +448,7 @@ public struct DocumentChangesView: View {
                 }
 
                 if let onJumpToCurrentLine {
-                    Button("Show in Reader", systemImage: "arrow.up.right.square") {
+                    Button(format == .html ? "Show in Source" : "Show in Reader", systemImage: "arrow.up.right.square") {
                         onJumpToCurrentLine(hunk.jumpTargetCurrentLineNumber, hunk.jumpTargetCurrentUTF16Offset)
                     }.labelStyle(.iconOnly).buttonStyle(.plain)
                         .help("Show in Reader · line \(hunk.jumpTargetCurrentLineNumber)")

@@ -3141,19 +3141,28 @@ public final class AppStore {
         }
     }
 
-    public func jumpFromChangesView(lineNumber: Int, utf16Offset: Int?) {
+    public func jumpFromChangesView(lineNumber: Int, utf16Offset: Int?, comparedText: String? = nil) {
         isDocumentChangesPresented = false
-        guard let loaded = loadedDocument else { return }
+        guard let loaded = loadedDocument, loaded.id == currentDocumentID else { return }
+        guard comparedText.map({ SourceTextCodec.utf8BytesEqual(loaded.sourceText, $0) }) ?? true else {
+            showBanner("The saved file changed. Reopen the comparison to jump to this change.", kind: .warning)
+            return
+        }
 
+        let sourceOffset = utf16Offset ?? offsetForLine(lineNumber, in: loaded.sourceText)
+        if sourceEditor.isEditing {
+            sourceEditor.showSavedChange(loaded, offset: sourceOffset)
+            return
+        }
+        // A markup hunk has no reliable DOM coordinate. Show its exact line in the source reader.
+        if isViewingIsolatedHTML { _ = setShowSourceView(true) }
         if showSourceView || presentationMode.isSourceMode {
-            let targetOffset = utf16Offset ?? offsetForLine(lineNumber, in: loaded.sourceText)
-            pendingScrollTarget = .characterOffset(targetOffset)
+            pendingScrollTarget = .characterOffset(sourceOffset)
             scrollRequestRevision += 1
             return
         }
 
         if let rendered = renderedDocument {
-            let sourceOffset = utf16Offset ?? offsetForLine(lineNumber, in: loaded.sourceText)
             let sourceSnapshot = AnchorDocumentSnapshot.source(text: loaded.sourceText, format: loaded.format)
             let sourceContext = ReadingAnchorRemapper.captureContext(
                 atUTF16Offset: sourceOffset,

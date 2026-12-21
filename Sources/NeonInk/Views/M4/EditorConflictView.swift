@@ -530,39 +530,15 @@ public struct EditorConflictView: View {
     }
 
     private func modePicker(layout: EditorConflictLayout) -> some View {
-        HStack(spacing: 2) {
+        Picker("Conflict view", selection: $displayMode) {
             ForEach(EditorConflictDisplayMode.allCases) { mode in
-                let isSelected = (displayMode == mode)
-                let label = layout.usesCompactModePickerLabels ? mode.compactTitle : mode.title
-                Button {
-                    displayMode = mode
-                } label: {
-                    Text(label)
-                        .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
-                        .foregroundStyle(isSelected ? colors.accent.swiftUIColor : colors.mutedText.swiftUIColor)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .padding(.horizontal, layout.usesCompactModePickerLabels ? 7 : 8)
-                        .padding(.vertical, 4)
-                        .background(
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .fill(isSelected ? colors.selection.swiftUIColor : Color.clear)
-                        )
-                }
-                .buttonStyle(.plain)
-                .help(mode.title)
-                .accessibilityLabel(mode.title)
-                .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+                Text(mode.title).tag(mode)
             }
         }
-        .padding(2)
-        .editorChromeSurface(
-            fill: colors.readerBackground.swiftUIColor,
-            border: colors.border.swiftUIColor,
-            cornerRadius: 7
-        )
-        .fixedSize(horizontal: true, vertical: false)
-        .layoutPriority(2)
+        .pickerStyle(.segmented).labelsHidden()
+        .controlSize(layout.usesCompactModePickerLabels ? .small : .regular)
+        .fixedSize().layoutPriority(2)
+        .accessibilityIdentifier("editor.conflict.mode")
     }
 
     // MARK: - Side-by-Side Merge Workspace

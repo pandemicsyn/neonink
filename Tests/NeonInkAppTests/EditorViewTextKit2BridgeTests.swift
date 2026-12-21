@@ -888,7 +888,19 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
         let conflictHost = NSHostingView(rootView: conflictPane)
         conflictHost.frame = NSRect(x: 0, y: 0, width: 1000, height: 640)
         conflictHost.layoutSubtreeIfNeeded()
-
+        XCTAssertTrue(findSourceTextViews(in: conflictHost).isEmpty, "Conflicts start in Diff.")
+        func picker(in view: NSView) -> NSSegmentedControl? {
+            if let control = view as? NSSegmentedControl { return control }
+            for child in view.subviews {
+                if let control = picker(in: child) { return control }
+            }
+            return nil
+        }
+        let mode = try XCTUnwrap(picker(in: conflictHost))
+        XCTAssertEqual(mode.selectedSegment, 0)
+        mode.selectedSegment = 1
+        XCTAssertTrue(mode.sendAction(mode.action, to: mode.target))
+        conflictHost.layoutSubtreeIfNeeded()
         let conflictTextViews = findSourceTextViews(in: conflictHost)
         XCTAssertEqual(conflictTextViews.count, 2)
         let draftViews = conflictTextViews.filter { $0.isEditable }

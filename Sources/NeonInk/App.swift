@@ -889,7 +889,7 @@ struct MainContentView: View {
                     currentLabel: "Current (\(comparison.currentRevisionShortLabel))",
                     themeSnapshot: store.activeThemeSnapshot,
                     onJumpToCurrentLine: { line, utf16Offset in
-                        store.jumpFromChangesView(lineNumber: line, utf16Offset: utf16Offset)
+                        store.jumpFromChangesView(lineNumber: line, utf16Offset: utf16Offset, comparedText: comparison.currentText)
                     },
                     chooseBaseline: {
                         store.isDocumentChangesPresented = false

@@ -254,6 +254,7 @@ public final class AppEditorController {
     @ObservationIgnored private var openingDocumentID: DocumentID?
     @ObservationIgnored private var pendingRenameTargetID: DocumentID?
     @ObservationIgnored private var pendingReaderJump: PendingReaderJump?
+    @ObservationIgnored private var savedComparisonJump: PendingReaderJump?
     @ObservationIgnored private var activeLibraryRootPath: String?
     @ObservationIgnored private var activeDocumentFilesystemIdentity: FilesystemIdentity?
     @ObservationIgnored private var suppressedFallbackRename: SuppressedFallbackRename?
@@ -820,8 +821,17 @@ public final class AppEditorController {
             return
         }
 
+        let comparison = savedComparisonJump
+        if let comparison {
+            guard comparison.documentID == request.documentID,
+                  comparison.expectedRevision == store.currentDocumentRevision,
+                  comparison.expectedDocumentURL == store.loadedDocument?.fileURL else {
+                store.showBanner("The saved file changed. Reopen the comparison to jump to this change.", kind: .warning)
+                return
+            }
+        }
         let sourceText = session.text
-        let expectedRevision = session.comparedDiskRevision
+        let expectedRevision = comparison?.expectedRevision ?? session.comparedDiskRevision
             ?? session.baseRevision
             ?? store.currentDocumentRevision
         let expectedDocumentURL = (store.loadedDocument?.id == request.documentID)
@@ -837,7 +847,7 @@ public final class AppEditorController {
             _ = store.setShowSourceView(false)
         }
 
-        let target = PassageParagraphJumpTarget(
+        let target = comparison?.target ?? PassageParagraphJumpTarget(
             sourceText: sourceText,
             sourceUTF16Offset: request.sourceUTF16Offset
         )
@@ -858,7 +868,16 @@ public final class AppEditorController {
         )
     }
 
-    private func returnToReader(sourceUTF16Offset: Int?) {
+    /// A comparison's offsets address the saved revision, independent of the draft cursor.
+    func showSavedChange(_ loaded: LoadedDocument, offset: Int) {
+        guard isEditing, session.documentID == loaded.id else { return }
+        let jump = PendingReaderJump(documentID: loaded.id,
+                                     target: PassageParagraphJumpTarget(sourceText: loaded.sourceText, sourceUTF16Offset: offset),
+                                     expectedRevision: loaded.contentRevision, expectedDocumentURL: loaded.fileURL)
+        returnToReader(sourceUTF16Offset: nil, savedChange: jump)
+    }
+
+    private func returnToReader(sourceUTF16Offset: Int?, savedChange: PendingReaderJump? = nil) {
         guard !isReturningToReader else { return }
 
         if !isEditing {
@@ -873,6 +892,7 @@ public final class AppEditorController {
             return
         }
 
+        savedComparisonJump = savedChange
         isReturningToReader = true
         if let libraryID = session.documentID?.libraryID {
             recentDraftQueueLibraryIDs.insert(libraryID)
@@ -883,6 +903,7 @@ public final class AppEditorController {
             documentID: session.documentID,
             onFinish: { controller in
                 controller.isReturningToReader = false
+                controller.savedComparisonJump = nil
             }
         ) { controller, _ in
             _ = await controller.session.returnToReader(sourceUTF16Offset: sourceUTF16Offset)
@@ -1069,6 +1090,7 @@ public final class AppEditorController {
         cancelReturnTask: Bool,
         onClosedBanner: String? = nil
     ) {
+        savedComparisonJump = nil
         let closingDocID = session.documentID ?? openingDocumentID
         let shouldCloseSession = session.isOpen || openingDocumentID != nil || pendingCloseTask.isRunning
 

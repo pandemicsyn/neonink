@@ -229,13 +229,7 @@ struct ReaderContainerView: View {
                 themeSnapshot: store.activeThemeSnapshot,
                 onJumpToCurrentLine: { line, utf16Offset in
                     store.documentReview.dismissComparison()
-                    if store.sourceEditor.isEditing {
-                        if let utf16Offset {
-                            store.sourceEditor.selection = EditorSelection(location: utf16Offset, length: 0)
-                        }
-                    } else {
-                        store.jumpFromChangesView(lineNumber: line, utf16Offset: utf16Offset)
-                    }
+                    store.jumpFromChangesView(lineNumber: line, utf16Offset: utf16Offset, comparedText: comparison.currentText)
                 },
                 chooseBaseline: {
                     store.documentReview.dismissComparison()
