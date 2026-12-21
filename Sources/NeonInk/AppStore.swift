@@ -242,7 +242,6 @@ public final class AppStore {
             if currentDocumentID != oldValue {
                 backlinkNavigation.reset()
                 pendingLinkChoice = nil
-                pendingEditorSaveRevision = nil
                 dismissedChangeRevision = nil
             }
         }
@@ -251,16 +250,15 @@ public final class AppStore {
     public var currentDocumentRevision: String?
     public var currentDocumentReviewState: ReviewDocumentState?
     public var currentDocumentComparison: DocumentChangeComparisonContext?
-    /// The watcher and the save callback can each start the winning reload.
-    /// Consume this only after inspecting the bytes the reader actually loaded.
-    var pendingEditorSaveRevision: String?
+    // Saving may finish after the reader has moved on to another document.
+    var pendingEditorSaves: [DocumentID: EditorSaveReceipt] = [:]
     private var dismissedChangeRevision: String?
 
     var readerChangeNotice: DocumentChangeComparisonContext? {
         guard let comparison = currentDocumentComparison,
               comparison.documentID == currentDocumentID,
               comparison.currentRevision == currentDocumentRevision,
-              comparison.currentRevision != pendingEditorSaveRevision,
+              comparison.currentRevision != pendingEditorSaves[comparison.documentID]?.revision,
               comparison.currentRevision != dismissedChangeRevision else { return nil }
         if let state = currentDocumentReviewState, state.id == comparison.documentID,
            state.currentRevision == comparison.currentRevision, state.isCurrentRevisionRead {
@@ -841,6 +839,7 @@ public final class AppStore {
         }
         humanSaveRescanTasks.removeAll()
         humanSavePendingDirtyPaths.removeAll()
+        pendingEditorSaves.removeAll()
         for task in cleanReplacementResetTasks.values {
             task.cancel()
         }
@@ -969,6 +968,7 @@ public final class AppStore {
     /// Unloads any active document belonging to `libraryID` without clearing `currentDocumentID`,
     /// `lastDocumentPath`, or reading positions.
     func resetLoadedDocumentPipelinePreservingSelection(for libraryID: UUID) {
+        pendingEditorSaves = pendingEditorSaves.filter { $0.key.libraryID != libraryID }
         guard loadedDocument?.id.libraryID == libraryID
             || (isLoadingDocument && currentDocumentID?.libraryID == libraryID) else {
             return
@@ -980,7 +980,6 @@ public final class AppStore {
         documentReview.reset()
         activeLoadToken &+= 1
         activeRenderToken &+= 1
-        pendingEditorSaveRevision = nil
         dismissedChangeRevision = nil
         pendingViewReceipt = nil
         deferredReadReceipt = nil
@@ -1204,6 +1203,11 @@ public final class AppStore {
         mcpRescanScheduledLibraryIDs.remove(libraryID)
         _ = await consumePendingMCPReviewRequests(forLibraryID: libraryID)
         guard snapshotRootIsCurrent() else { return }
+
+        if reviewSummary != nil, !pendingEditorSaves.isEmpty {
+            await acknowledgeEditorSaves(in: snapshot)
+            guard snapshotRootIsCurrent() else { return }
+        }
 
         // Replay an exact-revision deferred read receipt once the reconciled snapshot contains that revision.
         if let activeDocID = currentDocumentID,
@@ -2497,6 +2501,7 @@ public final class AppStore {
         mcpCatchUpRescanAttemptsByLibrary.removeValue(forKey: id)
         humanSaveRescanTasks.removeValue(forKey: id)?.cancel()
         humanSavePendingDirtyPaths.removeValue(forKey: id)
+        pendingEditorSaves = pendingEditorSaves.filter { $0.key.libraryID != id }
         clearBlockedMismatchedRootState(for: id)
         cleanReplacementResetState.removeValue(forKey: id)
         cleanReplacementResetTasks.removeValue(forKey: id)?.cancel()
@@ -2805,7 +2810,6 @@ public final class AppStore {
         isRenderingDocument = false
 
         currentDocumentID = docID
-        pendingEditorSaveRevision = nil
         dismissedChangeRevision = nil
         if keepMiddlePane, middlePane == .reviewInbox, userInitiated, reviewInboxEntries.contains(where: { $0.documentID == docID }) {
             selectInspector(.review)
@@ -3002,6 +3006,8 @@ public final class AppStore {
             isLoadingDocument = true
         }
 
+        // Reconciliation can acknowledge a save while this load is still in flight.
+        let editorSaveRevision = pendingEditorSaves[docID]?.revision
         let previousLoadedText = loadedDocument?.sourceText
         let previousLoadedRevision = currentDocumentRevision
         let existingComparison = currentDocumentComparison
@@ -3123,8 +3129,7 @@ public final class AppStore {
                     return
                 }
 
-                let isEditorSave = self.pendingEditorSaveRevision == loadedRevision
-                self.pendingEditorSaveRevision = nil
+                let isEditorSave = editorSaveRevision == loadedRevision
                 if contentChangedWhileOpen { self.dismissedChangeRevision = nil }
                 self.isLoadingDocument = false
                 self.loadedDocument = loaded
@@ -3137,10 +3142,7 @@ public final class AppStore {
                 self.presentationState.applyLoadedDocument(loaded)
                 self.sourceEditor.documentDidLoad()
 
-                // The author already read the exact bytes they saved. A different edit
-                // racing the reload stays unread. The normal read path also handles
-                // a review store that has not reconciled the new revision yet.
-                if isEditorSave { self.markCurrentDocumentRead() }
+                // Only a matching editor receipt can advance read state on a passive reload.
                 self.pendingViewReceipt = PendingViewReceipt(
                     token: loadToken,
                     documentID: docID,

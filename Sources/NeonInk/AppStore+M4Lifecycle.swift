@@ -2,15 +2,72 @@ import Foundation
 import NeonInkCore
 
 @MainActor
-public extension AppStore {
+extension AppStore {
+    struct EditorSaveReceipt {
+        // Two atomic writes can have identical content but different file identities.
+        let token = UUID()
+        let revision: String
+        let data: Data
+        let identity: FilesystemIdentity?
+
+        init(revision: String, data: Data, identity: FilesystemIdentity? = nil) {
+            self.revision = revision
+            self.data = data
+            self.identity = identity
+        }
+
+        func matches(_ document: DocumentSnapshot?) -> Bool {
+            document?.revision == revision && (identity == nil || identity == document?.filesystemIdentity)
+        }
+    }
+
+    private func discardEditorSave(_ saved: EditorSaveReceipt, for id: DocumentID) {
+        guard pendingEditorSaves[id]?.token == saved.token else { return }
+        pendingEditorSaves.removeValue(forKey: id)
+    }
+
+    /// Match the exact saved bytes against the monitor and the durable review
+    /// store. An earlier scan can land between two saves, even after navigation.
+    @discardableResult
+    func acknowledgeEditorSaves(in snapshot: LibrarySnapshot) async -> Bool {
+        guard let reviewInboxStore else { return false }
+        var didApply = false
+        for (id, saved) in pendingEditorSaves where id.libraryID == snapshot.libraryID {
+            guard saved.matches(snapshot.documents[id]),
+                  pendingEditorSaves[id]?.token == saved.token else { continue }
+            do {
+                let result = try await reviewInboxStore.markRead(
+                    documentID: id,
+                    expectedRevision: saved.revision,
+                    sourceText: String(data: saved.data, encoding: .utf8)
+                )
+                guard case .applied = result else { continue }
+                didApply = true
+                discardEditorSave(saved, for: id)
+                if currentDocumentID == id, currentDocumentRevision == saved.revision {
+                    currentDocumentComparison = nil
+                }
+            } catch {
+                discardEditorSave(saved, for: id)
+                CrashReporting.record(error, operation: "review_store.mark_read")
+                showBanner("Could not mark “\(id.fileName)” read: \(error.localizedDescription)", kind: .warning)
+            }
+        }
+        return didApply
+    }
+
     /// Reloads the active reader (preserving reading position) and triggers a background library
     /// rescan after a human Markdown save without creating or reopening an Inbox entry.
-    func reloadAfterHumanSave(_ documentID: DocumentID, savedRevision: String? = nil) {
+    public func reloadAfterHumanSave(_ documentID: DocumentID) {
+        reloadAfterHumanSave(documentID, saved: nil)
+    }
+
+    func reloadAfterHumanSave(_ documentID: DocumentID, saved: EditorSaveReceipt?) {
         let libraryID = documentID.libraryID
         guard library(for: libraryID) != nil else { return }
 
+        if let saved { pendingEditorSaves[documentID] = saved }
         if currentDocumentID == documentID {
-            pendingEditorSaveRevision = savedRevision
             reloadCurrentDocumentPreservingAnchor(for: documentID, expectedRevision: nil)
         }
 
@@ -56,14 +113,18 @@ public extension AppStore {
                     return
                 }
 
+                let requested = self.pendingEditorSaves.filter {
+                    $0.key.libraryID == libraryID && dirtyPaths.contains($0.key.relativePath)
+                }
+                let result: Result<LibraryScanOutcome, LibraryScanError>
                 if isMonitored {
-                    _ = await self.changeMonitor.rescan(
+                    result = await self.changeMonitor.rescan(
                         libraryID: currentLib.id,
                         forceFullHash: false,
                         dirtyRelativePaths: dirtyPaths
                     )
                 } else {
-                    _ = await self.changeMonitor.startMonitoring(
+                    result = await self.changeMonitor.startMonitoring(
                         currentLib,
                         baseline: self.libraryBaselines[currentLib.id] ?? savedBaseline
                     )
@@ -74,6 +135,21 @@ public extension AppStore {
                     return
                 }
                 guard !Task.isCancelled else { return }
+                guard case .success(let outcome) = result, self.reviewInboxStore != nil else {
+                    // No reconciliation will consume these bytes on a failed scan.
+                    for (id, saved) in requested { self.discardEditorSave(saved, for: id) }
+                    continue
+                }
+                // Only this post-save scan can disprove a receipt. An arbitrary
+                // watcher event may have captured the file before the save.
+                for (id, saved) in requested where !saved.matches(outcome.snapshot.documents[id]) {
+                    self.discardEditorSave(saved, for: id)
+                }
+                // An unchanged rescan emits no event when the watcher won the race.
+                if outcome.reconciliation?.hasChanges == false,
+                   await self.acknowledgeEditorSaves(in: outcome.snapshot) {
+                    await self.refreshReviewInboxFromStore()
+                }
             }
         }
     }

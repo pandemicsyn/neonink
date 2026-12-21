@@ -502,7 +502,7 @@ final class AppStoreM4LifecycleTests: XCTestCase {
 
         // Simulate human save writing v2 directly to disk and invoking reloadAfterHumanSave.
         _ = try writeUTF8(v2, to: "plan.md", in: libRoot)
-        store.reloadAfterHumanSave(docID, savedRevision: sha256(v2))
+        store.reloadAfterHumanSave(docID, saved: .init(revision: sha256(v2), data: Data(v2.utf8)))
         await store.humanSaveRescanTasks[library.id]?.value
         await flushDocumentWork(store)
 
@@ -527,6 +527,56 @@ final class AppStoreM4LifecycleTests: XCTestCase {
         XCTAssertFalse(approvalAfterSave.isApproved, "Human save must invalidate prior approval.")
     }
 
+    func testIntermediateWatcherSnapshotDoesNotAcknowledgeOrForgetANewerSave() async throws {
+        let workspace = try makeTempDirectory(prefix: "M4IntermediateScan")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Docs", isDirectory: true)
+        let library = LibraryRecord(displayName: "Docs", rootPath: root.path)
+        let id = DocumentID(libraryID: library.id, relativePath: "plan.md")
+        try writeUTF8("# Plan\n", to: id.relativePath, in: root)
+        let (store, _, inbox) = try makeStore(appSupportDir: workspace.appendingPathComponent("State"), libraries: [library])
+        defer { store.shutdownMonitoring() }
+        let baseline = try await scanSnapshot(for: library)
+        await store.applySuccessfulSnapshot(baseline, reconciliation: nil, isInitialBaseline: true)
+        store.openDocument(id, userInitiated: true)
+        await flushDocumentWork(store)
+
+        let intermediate = "# Plan\n\nDraft.\n"
+        let final = "# Plan\r\n\r\nFinal.\r\n"
+        try writeUTF8(intermediate, to: id.relativePath, in: root)
+        let earlierScan = try await scanSnapshot(for: library)
+        try writeUTF8(final, to: id.relativePath, in: root)
+        let savedScan = try await scanSnapshot(for: library)
+        // The editor completed its second write before the first scan was delivered.
+        store.pendingEditorSaves[id] = .init(
+            revision: sha256(final), data: Data(final.utf8), identity: savedScan.documents[id]?.filesystemIdentity
+        )
+        await store.applySuccessfulSnapshot(
+            earlierScan, reconciliation: LibraryReconciler.reconcile(previous: baseline, current: earlierScan),
+            isInitialBaseline: false
+        )
+        await flushDocumentWork(store)
+        let earlierState = await inbox.documentState(for: id)
+        XCTAssertEqual(earlierState?.currentRevision, sha256(intermediate))
+        XCTAssertEqual(earlierState?.isCurrentRevisionRead, false)
+        XCTAssertEqual(store.pendingEditorSaves[id]?.revision, sha256(final))
+        XCTAssertEqual(store.currentDocumentRevision, sha256(final))
+        XCTAssertNil(store.readerChangeNotice)
+
+        await store.applySuccessfulSnapshot(
+            savedScan, reconciliation: LibraryReconciler.reconcile(previous: earlierScan, current: savedScan),
+            isInitialBaseline: false
+        )
+        await flushDocumentWork(store)
+        let savedState = await inbox.documentState(for: id)
+        let prior = await inbox.retainedLastReadSource(for: id)
+        XCTAssertEqual(savedState?.isCurrentRevisionRead, true)
+        XCTAssertEqual(prior?.text, final)
+        XCTAssertNil(store.pendingEditorSaves[id])
+        XCTAssertNil(store.readerChangeNotice)
+        XCTAssertFalse(store.changedSinceReading.contains(id))
+    }
+
     func testExternalEditOvertakingEditorSaveStaysUnread() async throws {
         let workspace = try makeTempDirectory(prefix: "SaveRace")
         defer { try? FileManager.default.removeItem(at: workspace) }
@@ -545,7 +595,7 @@ final class AppStoreM4LifecycleTests: XCTestCase {
         await flushDocumentWork(store)
         _ = try writeUTF8(saved, to: "plan.md", in: root)
         _ = try writeUTF8(other, to: "plan.md", in: root)
-        store.reloadAfterHumanSave(id, savedRevision: sha256(saved))
+        store.reloadAfterHumanSave(id, saved: .init(revision: sha256(saved), data: Data(saved.utf8)))
         await store.humanSaveRescanTasks[library.id]?.value
         let settled = await waitUntil {
             let state = await inbox.documentState(for: id)
@@ -557,6 +607,37 @@ final class AppStoreM4LifecycleTests: XCTestCase {
         XCTAssertEqual(state?.isCurrentRevisionRead, false)
         XCTAssertEqual(store.readerChangeNotice?.currentText, other)
         XCTAssertEqual(store.readerChangeNotice?.priorText, original)
+        XCTAssertNil(store.pendingEditorSaves[id])
+    }
+
+    func testSaveReceiptDoesNotMarkAnIdenticalReplacementFileRead() async throws {
+        let workspace = try makeTempDirectory(prefix: "SaveReplacement")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Lib", isDirectory: true)
+        let library = LibraryRecord(displayName: "Docs", rootPath: root.path)
+        let id = DocumentID(libraryID: library.id, relativePath: "plan.md")
+        let (store, _, inbox) = try makeStore(appSupportDir: workspace.appendingPathComponent("State"), libraries: [library])
+        defer { store.shutdownMonitoring() }
+        try writeUTF8("# Original\n", to: id.relativePath, in: root)
+        let baseline = try await scanSnapshot(for: library)
+        await store.applySuccessfulSnapshot(baseline, reconciliation: nil, isInitialBaseline: true)
+
+        let text = "# Saved\n"
+        try writeUTF8(text, to: id.relativePath, in: root)
+        let saved = try await scanSnapshot(for: library)
+        let identity = try XCTUnwrap(saved.documents[id]?.filesystemIdentity)
+        try writeUTF8(text, to: id.relativePath, in: root)
+        let replacement = try await scanSnapshot(for: library)
+        XCTAssertNotEqual(identity, replacement.documents[id]?.filesystemIdentity)
+        store.reloadAfterHumanSave(id, saved: .init(revision: sha256(text), data: Data(text.utf8), identity: identity))
+        await store.humanSaveRescanTasks[library.id]?.value
+        let settled = await waitUntil {
+            await inbox.documentState(for: id)?.currentRevision == self.sha256(text)
+        }
+        XCTAssertTrue(settled)
+        let state = await inbox.documentState(for: id)
+        XCTAssertEqual(state?.isCurrentRevisionRead, false)
+        XCTAssertNil(store.pendingEditorSaves[id])
     }
 
     // MARK: - 5. Library Removal, Launch Pruning & MCP Feedback Wiring
