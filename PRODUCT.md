@@ -22,7 +22,7 @@ This is the starting experience in the current reader. A first scan should never
 
 ### Review a document an agent wrote
 
-This workflow runs in the current source build on macOS 27 or later through the optional local Model Context Protocol (MCP) server. You can edit Markdown right in Neon Ink and explore interactive HTML reports in a read-only preview. The JavaScript setting applies to every report, including revisions.
+This workflow runs in the current source build on macOS 27 or later through the optional local Model Context Protocol (MCP) server. You can edit Markdown right in Neon Ink and preview HTML files in read-only mode. The JavaScript setting applies to every HTML file, including revisions.
 
 1. You grant an agent access to one project library.
 2. It writes a Markdown migration plan and an HTML benchmark report through Neon Ink, or writes them directly to that folder and requests review.
