@@ -63,8 +63,11 @@ To publish locally from `site/`, sign in with `pnpm exec cf auth login` and run 
 
 ### GitHub Actions publishing
 
-The [Site workflow](../.github/workflows/site.yml) builds pull requests without giving them deployment credentials. On `main`, changes to the site, synced guides, theme catalog or workflow publish the same build to [neonink.app](https://neonink.app/) with `pnpm exec cf deploy ./dist`. To republish without a commit, choose **Actions → Site → Run workflow** and select `main`. Manual runs on other refs only build.
+The [Site workflow](../.github/workflows/site.yml) builds every pull request without deployment credentials. On `main`, changes to the site, synced guides, theme catalog or workflow publish that same build to [neonink.app](https://neonink.app/) with `pnpm exec cf deploy ./dist`. To republish without a commit, choose **Actions → Site → Run workflow** and select `main`. Manual runs on other refs only build.
 
-In **Settings → Secrets and variables → Actions**, add `CLOUDFLARE_API_TOKEN` as a repository secret. Use a Cloudflare Workers deployment token scoped to the target account and the `neonink.app` zone. If the token can access several accounts, set `CLOUDFLARE_ACCOUNT_ID` as a second secret.
+The publish job runs in the `production` GitHub environment, which only protected branches can use. In **Settings → Environments → production**, set two environment secrets:
 
-Without a token, pushes to `main` still build and show a warning in the workflow summary. A manual publish on `main` fails so the person requesting it knows the live site is unchanged.
+- `CLOUDFLARE_API_TOKEN`: an account-owned API token with **Workers › Individual Workers › `neonink-site` › Editor** and **Zone › `neonink.app` › Workers Routes › Write**. Workers Routes Write lets the deploy keep the `neonink.app` Custom Domain attached. It needs no other permissions.
+- `CLOUDFLARE_ACCOUNT_ID`: the account that owns `neonink-site`. A per-Worker token cannot list accounts, so `cf` needs the ID.
+
+If either secret is missing, the publish job fails and the live site stays unchanged.

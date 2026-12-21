@@ -12,8 +12,8 @@ export default defineConfig({
 			notFoundHandling: '404-page',
 		},
 		domains: ['neonink.app'],
-		// Pull request previews get a workers.dev URL; production stays on neonink.app only.
-		previewUrls: true,
+		// The site has no deploy previews, so versions get no workers.dev preview URL.
+		previewUrls: false,
 		observability: {
 			enabled: true,
 		},
