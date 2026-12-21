@@ -1364,6 +1364,7 @@ public final class AppStore {
     }
 
     public func saveImmediately() {
+        sourceEditor.readingPosition.flush()
         do {
             try persistCurrentState()
         } catch {
@@ -2740,10 +2741,16 @@ public final class AppStore {
     func presentDefaultMarkdownMode() async {
         guard let target = pendingLivePreviewID, loadedDocument?.id == target,
               currentDocumentID == target, !isPresentingWhatsNew else { return }
-        let token = activeLoadToken
-        await sourceEditor.waitForDraftProbe()
-        guard !Task.isCancelled, token == activeLoadToken, pendingLivePreviewID == target,
-              loadedDocument?.id == target, currentDocumentID == target else { return }
+        // A reload of the same note does not restart the SwiftUI task keyed
+        // by document ID. Finish the new revision's probe before consuming it.
+        while true {
+            let token = activeLoadToken
+            await sourceEditor.waitForDraftProbe()
+            guard !Task.isCancelled, pendingLivePreviewID == target,
+                  loadedDocument?.id == target, currentDocumentID == target, !isPresentingWhatsNew else { return }
+            if token == activeLoadToken { break }
+            await documentLoadTask?.value
+        }
         pendingLivePreviewID = nil
         guard sourceEditor.canBeginEditing, !sourceEditor.isEditing, !showSourceView,
               !sourceEditor.hasRecoverableDraft, !sourceEditor.hasUnpersistedBuffer,
@@ -2757,15 +2764,19 @@ public final class AppStore {
         let source = EditorSourceNormalizer.normalizeToLF(document.sourceText)
         let ns = source as NSString
         let offset = UTF16TextUtilities.snapToInsertionBoundary(anchor.characterOffset, in: ns)
-        if !anchor.snippet.isEmpty {
-            let exact = NSRange(location: offset, length: anchor.snippet.utf16.count)
-            if offset <= ns.length - exact.length, ns.substring(with: exact) == anchor.snippet {
-                return EditorSelection(location: offset)
-            }
-            let match = ns.range(of: anchor.snippet, options: .literal)
-            if match.location != NSNotFound { return EditorSelection(location: match.location) }
+        if anchor.coordinateSpace == .editor || anchor.headingPath.isEmpty, !anchor.snippet.isEmpty,
+           let match = EditorSourceChange.nearest(anchor.snippet, in: ns, to: offset) {
+            return EditorSelection(location: UTF16TextUtilities.snapToInsertionBoundary(match, in: ns))
         }
-        return EditorSelection(location: offset)
+        if anchor.coordinateSpace == .editor || anchor.snippet.isEmpty && anchor.headingPath.isEmpty {
+            return EditorSelection(location: offset)
+        }
+
+        // Older releases recorded positions in the saved, rendered document.
+        // Keep matches inside the original section, even for repeated prose.
+        let snapshot = AnchorDocumentSnapshot.markdownSource(source)
+        let remapped = ReadingAnchorRemapper.remap(anchor: anchor, to: snapshot)
+        return EditorSelection(location: remapped.utf16Offset)
     }
 
     public func openDocument(
@@ -3039,6 +3050,7 @@ public final class AppStore {
 
         let hadLoadedDocument = (loadedDocument != nil)
         let priorRemap: PendingReloadAnchorRemap? = {
+            guard !sourceEditor.isEditing, currentLiveAnchor.coordinateSpace != .editor else { return nil }
             if presentationMode == .richMarkdown, let rendered = renderedDocument {
                 let priorSnapshot = AnchorDocumentSnapshot.renderedMarkdown(rendered)
                 let context = ReadingAnchorRemapper.captureContext(for: currentLiveAnchor, in: priorSnapshot)
@@ -3411,7 +3423,8 @@ public final class AppStore {
             return
         }
         let priorRemap: PendingReloadAnchorRemap?
-        if !showSourceView, let rendered = renderedDocument {
+        if !showSourceView, !sourceEditor.isEditing, currentLiveAnchor.coordinateSpace != .editor,
+           let rendered = renderedDocument {
             let priorSnapshot = AnchorDocumentSnapshot.renderedMarkdown(rendered)
             let context = ReadingAnchorRemapper.captureContext(for: currentLiveAnchor, in: priorSnapshot)
             priorRemap = PendingReloadAnchorRemap(priorContext: context, priorSnapshot: priorSnapshot)
@@ -3488,7 +3501,7 @@ public final class AppStore {
             self.isRenderingDocument = false
 
             if !self.showSourceView {
-                if let pendingRemap {
+                if let pendingRemap, !self.sourceEditor.isEditing, self.currentLiveAnchor.coordinateSpace != .editor {
                     let targetSnapshot = AnchorDocumentSnapshot.renderedMarkdown(rendered)
                     let remapped = ReadingAnchorRemapper.remap(
                         context: pendingRemap.priorContext,
@@ -3536,11 +3549,13 @@ public final class AppStore {
         let range = NSRange(location: start, length: min(80, text.length - start))
         let snippet = sourceEditor.session.hasUnsavedChanges ? "" : UTF16TextUtilities.safeSubstring(in: text, range: range)
         currentLiveAnchor = ReadingAnchor(snippet: snippet, characterOffset: start, scrollFraction: scrollFraction)
+        currentLiveAnchor.coordinateSpace = .editor
         persistCurrentAnchor(for: id)
     }
 
     public func reportReadingPosition(characterOffset: Int, scrollFraction: Double) {
-        guard let docID = currentDocumentID else { return }
+        guard let docID = currentDocumentID, !sourceEditor.isEditing else { return }
+        if pendingLivePreviewID == docID, currentLiveAnchor.coordinateSpace == .editor { return }
         if presentationMode == .richMarkdown, let rendered = renderedDocument {
             let anchor = rendered.makeReadingAnchor(atCharacterOffset: characterOffset, scrollFraction: scrollFraction)
             currentLiveAnchor = anchor
@@ -3621,7 +3636,12 @@ public final class AppStore {
                 return
             }
             activeHeadingID = heading.id
-            sourceEditor.selection = EditorSelection(location: target.utf16Range.location)
+            let selection = EditorSelection(location: target.utf16Range.location)
+            if sourceEditor.selection == selection {
+                sourceEditor.readingPosition.reveal(selection)
+            } else {
+                sourceEditor.selection = selection
+            }
             return
         }
         if showSourceView {
@@ -3676,6 +3696,7 @@ public final class AppStore {
     public var canGoForward: Bool { !forwardHistory.isEmpty }
 
     public func goBack() {
+        sourceEditor.readingPosition.flush()
         guard let target = backHistory.popLast() else { return }
         if let current = currentDocumentID {
             forwardHistory.append(NavigationEntry(documentID: current, anchor: currentLiveAnchor))
@@ -3684,6 +3705,7 @@ public final class AppStore {
     }
 
     public func goForward() {
+        sourceEditor.readingPosition.flush()
         guard let target = forwardHistory.popLast() else { return }
         if let current = currentDocumentID {
             backHistory.append(NavigationEntry(documentID: current, anchor: currentLiveAnchor))

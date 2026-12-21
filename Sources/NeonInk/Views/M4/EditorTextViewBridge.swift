@@ -39,8 +39,7 @@ public final class MarkdownSourceTextView: NSTextView {
     var onOpenLink: ((String) -> Void)?
 
     func setPresentation(_ document: LivePreviewDocument?, theme: ResolvedThemeSnapshot) {
-        let selection = selectedRange()
-        let wasLive = livePreview != nil
+        let position = MarkdownViewport.capture(in: self)
         livePreview?.detach()
         if let document {
             if cachedPreview?.document != document || cachedPreview?.theme != theme {
@@ -55,9 +54,7 @@ public final class MarkdownSourceTextView: NSTextView {
         setAccessibilityHelp(document == nil
             ? "Edit Markdown source. Press Command-S to save or Command-Return to return to the rendered paragraph."
             : "Edit Markdown in Live Preview. Move the caret to reveal formatting, or Command-click a link. Press Command-S to save.")
-        if wasLive != (document != nil), window?.firstResponder === self {
-            scrollRangeToVisible(selection)
-        }
+        position?.restore(in: self)
     }
 
     override public func becomeFirstResponder() -> Bool {
@@ -68,7 +65,7 @@ public final class MarkdownSourceTextView: NSTextView {
 
     override public func resignFirstResponder() -> Bool {
         let accepted = super.resignFirstResponder()
-        if accepted { livePreview?.selectionDidChange(focused: false) }
+        if accepted { livePreview?.selectionDidChange(focused: enclosingScrollView?.isFindBarVisible == true) }
         return accepted
     }
 
@@ -207,9 +204,15 @@ public final class MarkdownSourceTextView: NSTextView {
     public func replaceDocumentTextWithoutUndo(
         _ rawText: String,
         selection: EditorSelection,
-        clearUndoStack: Bool = true
+        clearUndoStack: Bool = true,
+        preservingViewport: Bool = false
     ) {
         let normalized = EditorSourceNormalizer.normalizeToLF(rawText)
+        var position = preservingViewport ? MarkdownViewport.capture(in: self) : nil
+        if let offset = position?.offset {
+            position?.offset = EditorSourceChange(from: string, to: normalized).offset(offset)
+        }
+        defer { position?.restore(in: self) }
         let attributed = NSAttributedString(string: normalized, attributes: editorTypingAttributes)
 
         if let storage = textStorage {
@@ -743,6 +746,7 @@ public final class EditorUndoController {
         guard lastDocumentID != documentID || lastUndoResetRevision != undoResetRevision else {
             return
         }
+        let sameDocument = lastDocumentID == documentID
         lastDocumentID = documentID
         lastUndoResetRevision = undoResetRevision
 
@@ -767,7 +771,8 @@ public final class EditorUndoController {
         view.replaceDocumentTextWithoutUndo(
             normalized,
             selection: selection,
-            clearUndoStack: true
+            clearUndoStack: true,
+            preservingViewport: sameDocument
         )
         recordSynchronizedText(normalized)
     }
@@ -1085,7 +1090,8 @@ public struct EditorTextViewBridge: NSViewRepresentable {
                 textView.replaceDocumentTextWithoutUndo(
                     normalizedIncoming,
                     selection: incomingSelection,
-                    clearUndoStack: true
+                    clearUndoStack: true,
+                    preservingViewport: !isDocumentSwitch
                 )
                 undoController.recordSynchronizedText(normalizedIncoming)
                 return
@@ -1242,7 +1248,10 @@ public struct EditorTextViewBridge: NSViewRepresentable {
         }
 
         public func textViewDidChangeSelection(_ notification: Notification) {
-            textView?.livePreview?.selectionDidChange(focused: textView?.window?.firstResponder === textView)
+            if let textView {
+                let reveal = textView.window?.firstResponder === textView || textView.enclosingScrollView?.isFindBarVisible == true
+                textView.livePreview?.selectionDidChange(focused: reveal)
+            }
             guard !isApplyingProgrammaticUpdate,
                   !editorUndoManager.isUndoing,
                   !editorUndoManager.isRedoing,

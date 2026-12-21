@@ -378,6 +378,210 @@ final class AppEditorControllerTests: XCTestCase {
         print("Scroll \(rows) rows p95 \(samples.sorted()[37]) ms (\(samples.count) samples)")
     }
 
+    private func withLiveWorkspace(
+        _ source: String,
+        check: @MainActor (AppStore, MarkdownSourceTextView, NSPanel, URL) async throws -> Void
+    ) async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Notes", isDirectory: true)
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let id = DocumentID(libraryID: library.id, relativePath: "note.md")
+        let url = try writeUTF8(source, to: id.relativePath, in: root)
+        let (store, _, _) = try makeStore(appSupportDir: workspace, libraries: [library])
+        let host = NSHostingView(rootView: ReaderContainerView(store: store, reviewDraftSession: ReviewInspectorDraftSession()))
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 900, height: 640),
+                            styleMask: .borderless, backing: .buffered, defer: false)
+        panel.contentView = host
+        defer {
+            panel.orderOut(nil)
+            panel.contentView = nil
+        }
+        panel.setFrameOrigin(NSPoint(x: -4000, y: -4000))
+        panel.orderBack(nil)
+        store.openDocument(id)
+        await flushDocumentWork(store)
+        let ready = await waitUntil {
+            host.layoutSubtreeIfNeeded()
+            return store.sourceEditor.mode == .live && sourceView(host)?.livePreview != nil
+        }
+        XCTAssertTrue(ready)
+        try await check(store, XCTUnwrap(sourceView(host)), panel, url)
+        store.sourceEditor.selectMode(.read)
+        _ = await store.sourceEditor.flushPendingDraft()
+    }
+
+    private func topParagraph(_ view: MarkdownSourceTextView) -> String? {
+        view.textLayoutManager?.textViewportLayoutController.layoutViewport()
+        guard let position = MarkdownViewport.capture(in: view) else { return nil }
+        let text = view.string as NSString
+        var offset = position.offset
+        while offset < text.length, text.character(at: offset) == 10 { offset += 1 }
+        let line = text.paragraphRange(for: NSRange(location: offset, length: 0))
+        return text.substring(with: line)
+    }
+
+    private func scrollToParagraph(_ label: String, in view: MarkdownSourceTextView) async throws {
+        let location = (view.string as NSString).range(of: label).location
+        XCTAssertNotEqual(location, NSNotFound)
+        // Resolve offscreen height estimates before the assertion. A first
+        // scroll into an unlaid out table can move again on the next pass.
+        let manager = try XCTUnwrap(view.textLayoutManager)
+        manager.ensureLayout(for: manager.documentRange)
+        var stable = 0
+        let positioned = await waitUntil {
+            if topParagraph(view)?.hasPrefix(label) == true {
+                stable += 1
+                return stable >= 4
+            }
+            stable = 0
+            view.scrollRangeToVisible(NSRange(location: location, length: 0))
+            view.textLayoutManager?.textViewportLayoutController.layoutViewport()
+            guard let frame = view.livePreview?.glyphRect(at: location) else { return false }
+            view.scroll(NSPoint(x: 0, y: frame.minY - 12))
+            return false
+        }
+        XCTAssertTrue(positioned)
+    }
+
+    func testCleanReloadMapsSelectionsAcrossSharedPrefixesAndComposedCharacters() {
+        let old = "Line 1\nLine 3 🌊\nLine 4"
+        let new = "Line 1\nLine 2 🐚\nLine 3 🌊\nLine 4"
+        let selected = EditorSelection((old as NSString).range(of: "Line 3 🌊"))
+        let change = EditorSourceChange(from: old, to: new)
+        XCTAssertEqual(change.remap(selected).nsRange, (new as NSString).range(of: "Line 3 🌊"))
+        let caret = EditorSelection(location: selected.endLocation)
+        XCTAssertEqual(change.remap(caret).location, NSMaxRange((new as NSString).range(of: "Line 3 🌊")))
+        XCTAssertEqual(EditorSourceChange(from: old, to: "").remap(selected), EditorSelection())
+    }
+
+    func testLiveExternalReloadKeepsViewportAndSelectedText() async throws {
+        let body = (1...160).map { "Paragraph \($0) see [the guide](https://example.com/path/\($0)/guide) and **more**.\n\n" }.joined()
+        let original = "# Trip\n\n" + body
+        try await withLiveWorkspace(original) { store, view, panel, url in
+            let label = "Paragraph 100 "
+            panel.makeFirstResponder(view)
+            view.setSelectedRange((view.string as NSString).range(of: "Paragraph 101 "))
+            try await scrollToParagraph(label, in: view)
+            XCTAssertTrue(topParagraph(view)?.hasPrefix(label) == true)
+            let id = try XCTUnwrap(store.currentDocumentID)
+            let revised = "# Trip\n\n" + String(repeating: "A new stop 🌊\n\n", count: 40) + body
+            try Data(revised.utf8).write(to: url, options: .atomic)
+            store.reloadCurrentDocumentPreservingAnchor(for: id, expectedRevision: nil)
+            await flushDocumentWork(store)
+            let loaded = await waitUntil {
+                panel.contentView?.layoutSubtreeIfNeeded()
+                return view.string == revised && topParagraph(view)?.hasPrefix(label) == true
+            }
+            XCTAssertTrue(loaded, topParagraph(view) ?? "No viewport")
+            XCTAssertEqual((view.string as NSString).substring(with: view.selectedRange()), "Paragraph 101 ")
+            XCTAssertFalse(store.sourceEditor.session.hasUnsavedChanges)
+        }
+    }
+
+    func testSourceAndLiveKeepTheScrolledParagraphAndFlushOnNavigation() async throws {
+        let grid = "| Stop | ISO |\n| --- | --- |\n" + (1...40).map { "| Stop \($0) | 800 |\n" }.joined() + "\n"
+        let body = (1...110).map { "Paragraph \($0) [link](https://example.com/path/\($0))\n\n" }.joined()
+        try await withLiveWorkspace(grid + grid + grid + body) { store, view, panel, _ in
+            let label = "Paragraph 50 "
+            try await scrollToParagraph(label, in: view)
+            let recorded = await waitUntil {
+                store.currentLiveAnchor.coordinateSpace == .editor && store.currentLiveAnchor.snippet.hasPrefix(label)
+            }
+            XCTAssertTrue(recorded, "No end-of-gesture event is required.")
+            let anchor = store.currentLiveAnchor
+            store.reRenderPreservingAnchor(contentWidth: 510)
+            await flushDocumentWork(store)
+            XCTAssertEqual(store.currentLiveAnchor, anchor)
+            for mode in [MarkdownWorkspaceMode.source, .live] {
+                store.sourceEditor.selectMode(mode)
+                let restored = await waitUntil {
+                    panel.contentView?.layoutSubtreeIfNeeded()
+                    return (view.livePreview != nil) == (mode == .live) && topParagraph(view)?.hasPrefix(label) == true
+                }
+                XCTAssertTrue(restored, topParagraph(view) ?? "No viewport")
+                XCTAssertEqual(view.selectedRange().location, 0)
+            }
+            try await scrollToParagraph("Paragraph 75 ", in: view)
+            store.saveImmediately()
+            let document = try XCTUnwrap(store.loadedDocument)
+            let location = try XCTUnwrap(store.initialEditorSelection(for: document)).location
+            XCTAssertEqual(location, (document.sourceText as NSString).range(of: "Paragraph 75 ").location)
+            view.setSelectedRange(NSRange(location: location + 10, length: 0))
+            panel.makeFirstResponder(view)
+            try await scrollToParagraph("Paragraph 75 ", in: view)
+            view.insertText("new ", replacementRange: view.selectedRange())
+            store.sourceEditor.save()
+            let saved = await store.sourceEditor.flushPendingDraft()
+            XCTAssertTrue(saved)
+            await flushDocumentWork(store)
+            let refreshed = try XCTUnwrap(store.loadedDocument)
+            XCTAssertTrue(refreshed.sourceText.contains("Paragraph new 75 "))
+            XCTAssertEqual(store.initialEditorSelection(for: refreshed)?.location, location)
+        }
+    }
+
+    func testReadingPositionsInRepeatedAndFormattedProseKeepTheirSection() async throws {
+        let source = (1...80).map {
+            "## Step \($0)\n\n**Status** done for item, see [the full guide](https://example.com/long/path/\($0)/index.html).\n\nNo open questions remain here today.\n\n"
+        }.joined()
+        try await withLiveWorkspace(source) { store, _, _, _ in
+            store.sourceEditor.selectMode(.read)
+            let ready = await waitUntil { !store.sourceEditor.isEditing }
+            XCTAssertTrue(ready)
+            await flushDocumentWork(store)
+            let text = try XCTUnwrap(store.renderedDocument?.attributedString.string) as NSString
+            let start = text.range(of: "Step 60").location
+            let document = try XCTUnwrap(store.loadedDocument)
+            for needle in ["No open questions", "Status"] {
+                let match = text.range(of: needle, range: NSRange(location: start, length: text.length - start))
+                store.reportReadingPosition(characterOffset: match.location, scrollFraction: 0.75)
+                let target = try XCTUnwrap(store.initialEditorSelection(for: document)).location
+                XCTAssertGreaterThanOrEqual(target, (source as NSString).range(of: "## Step 60").location)
+                XCTAssertLessThan(target, (source as NSString).range(of: "## Step 61").location)
+            }
+        }
+    }
+
+    func testRepeatedOutlineJumpsAndFindWithFocusInSearchField() async throws {
+        let source = "| Lens | Note |\n|---|---|\n| wide | alpha |\n| tele | needle |\n\nSee [details](hidden.md)\n\n"
+            + (1...80).map { "## Step \($0)\n\nDescription\n\n" }.joined()
+        try await withLiveWorkspace(source) { store, view, panel, _ in
+            panel.makeFirstResponder(view)
+            store.sourceEditor.find(.showFindPanel)
+            let ready = await waitUntil { view.enclosingScrollView?.isFindBarVisible == true }
+            XCTAssertTrue(ready)
+            XCTAssertFalse(panel.firstResponder === view)
+            for match in ["needle", "hidden.md"] {
+                let result = (source as NSString).range(of: match)
+                view.setSelectedRange(result)
+                let frame = try XCTUnwrap(view.livePreview?.glyphRect(at: result.location))
+                XCTAssertGreaterThan(frame.width, 0)
+                XCTAssertGreaterThan(frame.height, 5)
+            }
+            let heading = try XCTUnwrap(store.loadedDocument?.outline.first { $0.title == "Step 60" })
+            for mode in [MarkdownWorkspaceMode.live, .source] {
+                store.sourceEditor.selectMode(mode)
+                let switched = await waitUntil {
+                    panel.contentView?.layoutSubtreeIfNeeded()
+                    return (view.livePreview != nil) == (mode == .live)
+                }
+                XCTAssertTrue(switched)
+                for _ in 0..<2 {
+                    view.scroll(.zero)
+                    XCTAssertEqual(view.visibleRect.minY, 0, accuracy: 1)
+                    store.jumpToHeading(heading)
+                    let jumped = await waitUntil {
+                        panel.contentView?.layoutSubtreeIfNeeded()
+                        return view.visibleRect.minY > 0
+                    }
+                    XCTAssertTrue(jumped)
+                    XCTAssertEqual(view.selectedRange().location, (source as NSString).range(of: "## Step 60").location)
+                }
+            }
+        }
+    }
+
     func testLiveTableClickEditUndoAndSavePreserveMarkdown() async throws {
         let workspace = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: workspace) }

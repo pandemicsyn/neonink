@@ -14,8 +14,7 @@ public struct EditorPane: View {
     public let actions: EditorPaneActions
     private let previewDocument: LivePreviewDocument?
     private let onOpenLink: ((String) -> Void)?
-    private let findRequest: AppEditorController.FindRequest?
-    private let onReadingPosition: ((Int, Double) -> Void)?
+    private let controller: AppEditorController?
 
     @State private var pendingCommand: EditorCommandRequest?
     @State private var nextCommandID: Int = 1
@@ -31,8 +30,7 @@ public struct EditorPane: View {
         actions: EditorPaneActions,
         previewDocument: LivePreviewDocument? = nil,
         onOpenLink: ((String) -> Void)? = nil,
-        findRequest: AppEditorController.FindRequest? = nil,
-        onReadingPosition: ((Int, Double) -> Void)? = nil
+        controller: AppEditorController? = nil
     ) {
         self._text = text
         self._selection = selection
@@ -41,8 +39,7 @@ public struct EditorPane: View {
         self.actions = actions
         self.previewDocument = previewDocument
         self.onOpenLink = onOpenLink
-        self.findRequest = findRequest
-        self.onReadingPosition = onReadingPosition
+        self.controller = controller
     }
 
     private var colors: ThemePaletteColors {
@@ -121,6 +118,8 @@ public struct EditorPane: View {
                     onReturnToReaderShortcut: triggerReturnToReader
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .onAppear { controller?.readingPosition.attach(undoController.textView) }
+                .onDisappear { controller?.readingPosition.detach(undoController.textView) }
 
                 Rectangle()
                     .fill(colors.border.swiftUIColor)
@@ -131,15 +130,10 @@ public struct EditorPane: View {
         }
         .background(colors.readerBackground.swiftUIColor)
         .onReceive(NotificationCenter.default.publisher(for: NSScrollView.didEndLiveScrollNotification)) { event in
-            guard let onReadingPosition, state.conflict == nil, let view = undoController.textView,
-                  let scroll = event.object as? NSScrollView, view.enclosingScrollView === scroll else { return }
-            let visible = view.visibleRect
-            let point = NSPoint(x: view.textContainerOrigin.x + 1, y: visible.minY + 24)
-            let offset = view.characterIndexForInsertion(at: point)
-            guard offset != NSNotFound else { return }
-            onReadingPosition(offset, visible.minY / max(1, view.frame.height - visible.height))
+            guard let scroll = event.object as? NSScrollView, scroll === undoController.textView?.enclosingScrollView else { return }
+            controller?.readingPosition.flush()
         }
-        .onChange(of: findRequest) { _, request in
+        .onChange(of: controller?.findRequest) { _, request in
             guard let request, let view = undoController.textView, state.conflict == nil else { return }
             let sender = NSMenuItem()
             sender.tag = Int(request.action.rawValue)

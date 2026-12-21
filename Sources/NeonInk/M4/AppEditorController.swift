@@ -291,6 +291,7 @@ public final class AppEditorController {
 
     @ObservationIgnored private weak var store: AppStore?
     @ObservationIgnored let session: MarkdownEditorSession
+    @ObservationIgnored let readingPosition: EditorReadingPosition
 
     @ObservationIgnored private var controllerGeneration: UInt64 = 0
     @ObservationIgnored private var openingDocumentID: DocumentID?
@@ -329,6 +330,7 @@ public final class AppEditorController {
 
     init(store: AppStore, session: MarkdownEditorSession) {
         self.store = store
+        self.readingPosition = EditorReadingPosition(store: store)
         self.session = session
         configureSessionCallbacks()
     }
@@ -347,6 +349,8 @@ public final class AppEditorController {
     /// Called synchronously when `AppStore` is about to switch away from or clear the active document.
     /// Flushes any dirty draft durably and exits editing without losing edits.
     public func documentWillChange() {
+        readingPosition.flush()
+        readingPosition.attach(nil)
         draftProbeTask.cancel()
         readerRecoverableDraftDocumentID = nil
         if pendingReaderJump != nil {
@@ -814,6 +818,7 @@ public final class AppEditorController {
     /// Returns `true` when every draft write persisted without error.
     @discardableResult
     public func flushPendingDraft() async -> Bool {
+        readingPosition.flush()
         let allFlushed = await settleTasks(
             forLibraryID: nil,
             includeRefresh: false,
@@ -945,6 +950,7 @@ public final class AppEditorController {
             return
         }
 
+        readingPosition.flush()
         savedComparisonJump = savedChange
         isReturningToReader = true
         if let libraryID = session.documentID?.libraryID {

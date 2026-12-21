@@ -918,8 +918,7 @@ struct ReaderContainerView: View {
                 actions: store.sourceEditor.paneActions,
                 previewDocument: store.sourceEditor.livePreviewDocument,
                 onOpenLink: { store.handleLinkTap(rawHref: $0) },
-                findRequest: store.sourceEditor.findRequest,
-                onReadingPosition: store.reportEditorReadingPosition
+                controller: store.sourceEditor
             )
         } else {
             ReaderAurora(accent: colors.accent.swiftUIColor, label: "Preparing Markdown editor") {
