@@ -2,6 +2,10 @@
 
 Open [the interactive briefing](index.html) locally in a browser. The file includes the artwork, shader and all three soundtracks so you can send it around on its own. This is a design study. It uses sample content, simulates the folder picker and leaves the native app and your files alone.
 
+## Copy audit
+
+Open **Copy audit** in the [interactive briefing](index.html#copy-audit) or [read the full review on GitHub](copy-audit.md). Search 102 app entries and 30 Astro landing page entries by wording, source file, area or priority. Start with **First** for decisions involving unsaved work, agent access and approval. **Keep** marks wording worth preserving. The mockups remain design experiments.
+
 ## Walk through the study
 
 1. **Onboarding.** Press Play music and switch tracks while the same sky moves. Try Return, the arrow keys and Skip to sample. Preview the same paragraph in different palettes, then choose a folder or explore a sample note.
