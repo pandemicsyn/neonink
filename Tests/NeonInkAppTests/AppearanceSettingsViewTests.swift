@@ -17,7 +17,7 @@ final class AppearanceSettingsViewTests: XCTestCase {
         XCTAssertEqual(Set(matches), Set(AppIcon.allCases))
     }
 
-    func testDirectChoicesOverrideSystemAndRestoreTheOppositeThemeWhenFollowingMacOS() throws {
+    func testDirectChoicesOverrideSystemAndRestoreTheOppositeThemeWhenFollowingMacOS() {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let persistence = PersistenceStore(fileURL: root.appendingPathComponent("state.json"))
