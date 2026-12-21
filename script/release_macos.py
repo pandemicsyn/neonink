@@ -167,6 +167,7 @@ def build_app(stage, version, commit, identity):
     icons = ROOT / ICONS_DIR
     for name in APP_ICONS:
         shutil.copy2(icons / name, resources / name)
+    shutil.copy2(ROOT / appcast.RELEASE_NOTES, resources / "releases.md")
     licenses = resources / "Licenses"
     licenses.mkdir()
     shutil.copy2("LICENSE", licenses)
@@ -264,6 +265,7 @@ def verify_installer(dmg, dsym, version, build, commit, identity="-"):
                 mermaid / "mermaid-bootstrap.html",
                 mermaid / "mermaid.min.js",
                 contents / "Frameworks/Sparkle.framework/Sparkle",
+                resources / "releases.md",
                 *(resources / name for name in APP_ICONS),
                 licenses / "LICENSE",
                 licenses / "MarkdownKit-LICENSE",
@@ -317,6 +319,7 @@ def main():
         check_sparkle_tools()
         if args.draft:
             check_sentry_cli()
+            appcast.extract_release_notes(args.version, notes_path=ROOT / appcast.RELEASE_NOTES)
         check_source(commit, tag if args.draft else None)
         appcast.check_key()
     suffix = "" if args.draft else "-notarized" if args.notarize else "-local"
@@ -348,15 +351,21 @@ def main():
     print(dmg, flush=True)
     if args.draft:
         check_source(commit, tag)
-        feed = appcast.create(dmg, args.version, build, platform.machine())
+        notes_path = ROOT / appcast.RELEASE_NOTES
+        release_notes = appcast.extract_release_notes(args.version, notes_path=notes_path)
+        feed = appcast.create(dmg, args.version, build, platform.machine(), notes_path=notes_path)
         samples = Path(read("bash", "demo/prepare-review"))
         check_source(commit)
         samples, = promote_artifacts(output, samples)
         # SENTRY_DSN names the project. Upload only after the final image and feed pass.
         run("sentry", "debug-files", "upload", dsym, "--type", "dsym", "--wait")
+        github_notes = (
+            f"{release_notes}\n\n---\n"
+            f"macOS {appcast.MINIMUM_MACOS} or later · {platform.machine()} · {commit}"
+        )
         run("gh", "release", "create", tag, dmg, checksum, feed, samples, "--repo", REPO,
             "--draft", "--prerelease", "--target", commit, "--title", f"Neon Ink {args.version}",
-            "--notes", f"macOS {appcast.MINIMUM_MACOS} or later · {platform.machine()} · {commit}")
+            "--notes", github_notes)
 
 
 if __name__ == "__main__":

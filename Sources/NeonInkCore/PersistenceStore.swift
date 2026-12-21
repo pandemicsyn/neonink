@@ -18,6 +18,10 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
     public var appearance: AppearancePreferences
     /// Persisted cold-start library revision baselines stored strictly outside user libraries.
     public var libraryBaselines: [UUID: LibraryBaseline]
+    /// Latest app version that launched with this state file.
+    public var lastSeenAppVersion: String?
+    /// App version awaiting a one-time sidebar What's New prompt (cleared when opened or dismissed).
+    public var pendingWhatsNewVersion: String?
 
     public init(
         schemaVersion: Int = AppStateSnapshot.currentSchemaVersion,
@@ -26,7 +30,9 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
         currentDocument: DocumentID? = nil,
         pinnedInspector: String? = nil,
         appearance: AppearancePreferences = .default,
-        libraryBaselines: [UUID: LibraryBaseline] = [:]
+        libraryBaselines: [UUID: LibraryBaseline] = [:],
+        lastSeenAppVersion: String? = nil,
+        pendingWhatsNewVersion: String? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.libraries = libraries
@@ -35,6 +41,8 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
         self.pinnedInspector = pinnedInspector
         self.appearance = appearance
         self.libraryBaselines = libraryBaselines
+        self.lastSeenAppVersion = lastSeenAppVersion
+        self.pendingWhatsNewVersion = pendingWhatsNewVersion
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -45,6 +53,8 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
         case pinnedInspector
         case appearance
         case libraryBaselines
+        case lastSeenAppVersion
+        case pendingWhatsNewVersion
     }
 
     public init(from decoder: Decoder) throws {
@@ -55,6 +65,8 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
         self.currentDocument = try container.decodeIfPresent(DocumentID.self, forKey: .currentDocument)
         self.pinnedInspector = try container.decodeIfPresent(String.self, forKey: .pinnedInspector)
         self.appearance = try container.decodeIfPresent(AppearancePreferences.self, forKey: .appearance) ?? .default
+        self.lastSeenAppVersion = try container.decodeIfPresent(String.self, forKey: .lastSeenAppVersion)
+        self.pendingWhatsNewVersion = try container.decodeIfPresent(String.self, forKey: .pendingWhatsNewVersion)
 
         if let rawBaselines = try container.decodeIfPresent([String: LibraryBaseline].self, forKey: .libraryBaselines) {
             var decoded: [UUID: LibraryBaseline] = [:]
@@ -80,6 +92,8 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
         try container.encodeIfPresent(currentDocument, forKey: .currentDocument)
         try container.encodeIfPresent(pinnedInspector, forKey: .pinnedInspector)
         try container.encode(appearance, forKey: .appearance)
+        try container.encodeIfPresent(lastSeenAppVersion, forKey: .lastSeenAppVersion)
+        try container.encodeIfPresent(pendingWhatsNewVersion, forKey: .pendingWhatsNewVersion)
 
         if !libraryBaselines.isEmpty {
             var stringKeyed: [String: LibraryBaseline] = [:]

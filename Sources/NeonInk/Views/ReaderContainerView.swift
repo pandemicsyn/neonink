@@ -77,12 +77,135 @@ struct ReaderContainerView: View {
     }
 
     var body: some View {
+        if store.isPresentingWhatsNew {
+            whatsNewContainer(colors: store.activeColors)
+                .background(store.activeColors.readerBackground.swiftUIColor)
+        } else {
+            workspace
+        }
+    }
+
+    private func whatsNewContainer(colors: ThemePaletteColors) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                HStack(spacing: 6) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(colors.accent.swiftUIColor)
+                        .accessibilityHidden(true)
+
+                    Text("What’s New")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(colors.text.swiftUIColor)
+                        .lineLimit(1)
+
+                    if let versionLabel = store.whatsNewVersionDisplayLabel {
+                        Text(versionLabel)
+                            .font(.system(size: 11, weight: .medium, design: .rounded))
+                            .foregroundStyle(colors.mutedText.swiftUIColor)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(
+                                Capsule()
+                                    .fill(colors.readerBackground.swiftUIColor.opacity(0.85))
+                            )
+                            .overlay(
+                                Capsule()
+                                    .stroke(colors.border.swiftUIColor, lineWidth: 1)
+                            )
+                    }
+                }
+
+                Spacer(minLength: 8)
+
+                Button {
+                    store.closeWhatsNew()
+                } label: {
+                    Label(
+                        store.currentDocumentID == nil ? "Close" : "Back to Document",
+                        systemImage: store.currentDocumentID == nil ? "xmark" : "arrow.uturn.backward"
+                    )
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(colors.text.swiftUIColor)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(colors.readerBackground.swiftUIColor)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .stroke(colors.border.swiftUIColor, lineWidth: 1)
+                    )
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut(.escape, modifiers: [])
+                .help(store.currentDocumentID == nil ? "Close What’s New" : "Return to your document at the same reading position")
+                .accessibilityLabel(store.currentDocumentID == nil ? "Close What’s New" : "Back to Document")
+                .accessibilityIdentifier("reader.whatsNew.close")
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(colors.windowBackground.swiftUIColor)
+
+            Rectangle()
+                .fill(colors.border.swiftUIColor)
+                .frame(height: 1)
+
+            if let loaded = store.whatsNewDocument {
+                let freshRendered = store.currentRenderedWhatsNewDocument(for: loaded)
+                SelectableReaderView(
+                    documentID: loaded.id,
+                    documentURL: loaded.fileURL,
+                    renderedDocument: freshRendered,
+                    renderedDocumentBinding: store.whatsNewRenderedDocumentBinding,
+                    sourceText: loaded.sourceText,
+                    sourceRevision: loaded.contentRevision,
+                    documentFormat: .markdown,
+                    isSourceMode: loaded.forcesSourceFallback,
+                    themeSnapshot: store.activeThemeSnapshot,
+                    findMatches: [],
+                    activeFindMatchIndex: 0,
+                    findRevision: 0,
+                    scrollTarget: nil,
+                    scrollRequestRevision: 0,
+                    passageSelectionController: nil,
+                    mermaidSnapshotService: nil,
+                    onContentWidthChange: { width in
+                        if abs(width - store.lastReaderContentWidth) > 8 {
+                            store.reRenderPreservingAnchor(contentWidth: width)
+                        }
+                    },
+                    onReadingPositionChange: { _, _ in },
+                    onLinkTap: { target in
+                        store.handleWhatsNewLinkTap(target)
+                    }
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                VStack(spacing: 10) {
+                    Image(systemName: "doc.text")
+                        .font(.system(size: 28, weight: .light))
+                        .foregroundStyle(colors.mutedText.swiftUIColor)
+                        .accessibilityHidden(true)
+
+                    Text(store.whatsNewErrorMessage ?? "Loading release notes…")
+                        .font(.system(size: 13))
+                        .foregroundStyle(colors.mutedText.swiftUIColor)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(24)
+            }
+        }
+    }
+
+    private var workspace: some View {
         let colors = store.activeColors
         let capabilities = makeWorkspaceCapabilities()
         let reviewSummary = makeReviewSummary()
         let isCompactToolbar = self.isCompactToolbar
 
-        VStack(spacing: 0) {
+        return VStack(spacing: 0) {
             if let receipt = store.readerReviewReceipt {
                 HStack {
                     Label("Reviewed in Inbox · \(receipt.fileName)", systemImage: "checkmark.circle")

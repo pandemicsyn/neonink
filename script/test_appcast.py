@@ -19,6 +19,36 @@ class FeedTests(unittest.TestCase):
         manifest = json.loads(subprocess.check_output(["swift", "package", "dump-package"], cwd=root))
         versions = [p["version"] for p in manifest["platforms"] if p["platformName"] == "macos"]
         self.assertEqual(versions, [appcast.MINIMUM_MACOS])
+        interval = appcast.settings("arm64")["SUScheduledCheckInterval"]
+        self.assertGreaterEqual(interval, 3600)
+        self.assertLessEqual(interval, 5400)
+
+    def test_release_notes_extraction(self):
+        repo_notes = Path(__file__).resolve().parents[1] / "docs/releases.md"
+        extracted = appcast.extract_release_notes("1.0.0-beta.1", notes_path=repo_notes)
+        self.assertIn("https://neonink.app/install/#privacy-and-updates", extracted)
+        self.assertIn("https://neonink.app/mcp/#set-up-access", extracted)
+        self.assertNotIn("](install.md", extracted)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            notes = Path(tmp) / "releases.md"
+            notes.write_text(
+                "# Release notes\n\n"
+                "## 1.0 beta 2\n\n"
+                "### Highlights\n\n"
+                "- Added `What's New` with <safe> escaping & [guide](install.md#updates).\n"
+                "- Keeps *your place* in **long notes**.\n\n"
+                "See [roadmap](../ROADMAP.md).\n\n"
+                "## 1.0 beta 1\n\n"
+                "Older beta summary.\n",
+                encoding="utf-8",
+            )
+            beta2 = appcast.extract_release_notes("1.0.0-beta.2", notes_path=notes)
+            self.assertNotIn("Older beta summary.", beta2)
+            self.assertIn("https://neonink.app/install/#updates", beta2)
+            self.assertIn("https://neonink.app/roadmap/", beta2)
+            with self.assertRaisesRegex(SystemExit, "1.0.0-beta.3"):
+                appcast.extract_release_notes("1.0.0-beta.3", notes_path=notes)
 
     def test_roundtrip_and_publication_guards(self):
         signer = (appcast.TOOLS / "sign_update").resolve()
@@ -34,6 +64,17 @@ class FeedTests(unittest.TestCase):
             os.chdir(tmp)
             public = Path("site/public")
             public.mkdir(parents=True)
+            docs = Path("docs")
+            docs.mkdir(parents=True)
+            (docs / "releases.md").write_text(
+                "# Release notes\n\n"
+                "## 1.0 beta 2\n\n"
+                "Newer beta notes.\n\n"
+                "## 1.0 beta 1\n\n"
+                "First beta summary.\n\n"
+                "- **Reader highlights.** See [install guide](install.md#updates).\n",
+                encoding="utf-8",
+            )
             dmg = Path("NeonInk-1.0.0-beta.1-arm64.dmg")
             dmg.write_bytes(b"test image")
             feed = appcast.create(dmg, "1.0.0-beta.1", "42", "arm64")
@@ -41,6 +82,12 @@ class FeedTests(unittest.TestCase):
             self.assertEqual(item.findtext(appcast.SU + "channel"), "beta")
             self.assertEqual(item.findtext(appcast.SU + "minimumSystemVersion"), appcast.MINIMUM_MACOS)
             self.assertEqual(item.findtext(appcast.SU + "fullReleaseNotesLink"), "https://neonink.app/releases/")
+            description = item.findtext("description")
+            self.assertEqual(item.find("description").get(appcast.SU + "format"), "markdown")
+            self.assertIn("First beta summary.", description)
+            self.assertIn("**Reader highlights.**", description)
+            self.assertIn("https://neonink.app/install/#updates", description)
+            self.assertNotIn("Newer beta notes.", description)
             base = item.find("enclosure").get("url").removesuffix(dmg.name)
             checksum = dmg.with_suffix(".dmg.sha256")
             checksum.write_text(f"{hashlib.sha256(dmg.read_bytes()).hexdigest()}  {dmg.name}\n")
@@ -80,6 +127,6 @@ class FeedTests(unittest.TestCase):
             self.assertEqual((public / "updates" / feed.name).read_bytes(), feed.read_bytes())
             with self.assertRaises(SystemExit):
                 stage()
-            feed.write_bytes(feed.read_bytes().replace(b"Neon Ink", b"Other"))
+            feed.write_bytes(feed.read_bytes().replace(b"First beta summary.", b"Tampered notes."))
             with self.assertRaises(subprocess.CalledProcessError):
                 stage()

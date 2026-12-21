@@ -55,6 +55,24 @@ struct SidebarView: View {
                 .padding(.bottom, 12)
             }
 
+            if store.availableUpdate != nil || store.shouldShowWhatsNewSidebarEntry {
+                Rectangle()
+                    .fill(colors.border.swiftUIColor)
+                    .frame(height: 1)
+
+                VStack(spacing: 6) {
+                    if let availableUpdate = store.availableUpdate {
+                        updateAvailableRow(update: availableUpdate, colors: colors)
+                    }
+
+                    if store.shouldShowWhatsNewSidebarEntry {
+                        whatsNewRow(colors: colors)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+            }
+
             Rectangle()
                 .fill(colors.border.swiftUIColor)
                 .frame(height: 1)
@@ -99,6 +117,115 @@ struct SidebarView: View {
     }
 
     // MARK: - Header & Footer
+
+    private func updateAvailableRow(
+        update: AvailableUpdateReminder,
+        colors: ThemePaletteColors
+    ) -> some View {
+        let version = update.displayVersionLabel
+        return Button {
+            store.openAvailableUpdate()
+        } label: {
+            HStack(spacing: 7) {
+                Image(systemName: "arrow.down.circle")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(colors.accent.swiftUIColor)
+                    .frame(width: 16)
+                    .accessibilityHidden(true)
+
+                Text(update.sidebarTitle)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(colors.text.swiftUIColor)
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                if !version.isEmpty {
+                    Text(version)
+                        .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                        .foregroundStyle(colors.mutedText.swiftUIColor)
+                        .lineLimit(1)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(colors.accent.swiftUIColor.opacity(0.08))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .stroke(colors.accent.swiftUIColor.opacity(0.24), lineWidth: 1)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(version.isEmpty ? "Open Sparkle to review and install the update" : "Open Sparkle to review Neon Ink \(version)")
+        .accessibilityLabel(version.isEmpty ? "Update available" : "Update available, \(version)")
+        .accessibilityHint("Open Sparkle to view release notes and install")
+        .accessibilityIdentifier("sidebar.updateAvailable")
+    }
+
+    private func whatsNewRow(colors: ThemePaletteColors) -> some View {
+        let version = store.whatsNewVersionDisplayLabel ?? ""
+        return HStack(spacing: 6) {
+            Button {
+                store.openWhatsNew()
+            } label: {
+                HStack(spacing: 7) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(colors.accent.swiftUIColor)
+                        .frame(width: 16)
+                        .accessibilityHidden(true)
+
+                    Text("What’s New")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(colors.text.swiftUIColor)
+                        .lineLimit(1)
+
+                    Spacer(minLength: 4)
+
+                    if !version.isEmpty {
+                        Text(version)
+                            .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                            .foregroundStyle(colors.mutedText.swiftUIColor)
+                            .lineLimit(1)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(version.isEmpty ? "Read release notes in the Markdown reader" : "Read what changed in Neon Ink \(version)")
+            .accessibilityLabel(version.isEmpty ? "What’s New" : "What’s New in \(version)")
+            .accessibilityHint("Open release notes in the Markdown reader")
+            .accessibilityIdentifier("sidebar.whatsNew")
+
+            Button {
+                store.dismissWhatsNewSidebarEntry()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(colors.mutedText.swiftUIColor)
+                    .frame(width: 18, height: 18)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Dismiss What’s New for this version")
+            .accessibilityLabel("Dismiss What’s New")
+            .accessibilityIdentifier("sidebar.whatsNew.dismiss")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(colors.windowBackground.swiftUIColor)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .stroke(colors.border.swiftUIColor, lineWidth: 1)
+        )
+    }
 
     private func footer(colors: ThemePaletteColors) -> some View {
         HStack(spacing: 8) {

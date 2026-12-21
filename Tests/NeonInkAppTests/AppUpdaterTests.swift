@@ -1,0 +1,388 @@
+import Foundation
+@testable import NeonInk
+import NeonInkCore
+import Sparkle
+import Testing
+
+@Suite("BetaUpdateSchedulePolicy")
+struct BetaUpdateSchedulePolicyTests {
+    private func makeIsolatedDefaults() -> (UserDefaults, String) {
+        let suiteName = "app.neonink.tests.updater.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        return (defaults, suiteName)
+    }
+
+    @Test
+    func `Identifies signed beta builds only when feed URL and beta version are present`() {
+        #expect(BetaUpdateSchedulePolicy.isSignedBetaBuild(infoDictionary: [
+            "SUFeedURL": "https://neonink.app/updates/appcast-arm64.xml",
+            "NeonInkVersion": "1.0.0-beta.2"
+        ]))
+        #expect(!BetaUpdateSchedulePolicy.isSignedBetaBuild(infoDictionary: [
+            "NeonInkVersion": "1.0.0-beta.2"
+        ]))
+        #expect(!BetaUpdateSchedulePolicy.isSignedBetaBuild(infoDictionary: [
+            "SUFeedURL": "https://neonink.app/updates/appcast-arm64.xml",
+            "NeonInkVersion": "1.0.0"
+        ]))
+        #expect(!BetaUpdateSchedulePolicy.isSignedBetaBuild(infoDictionary: [
+            "SUFeedURL": "   ",
+            "NeonInkVersion": "1.0.0-beta.2"
+        ]))
+    }
+
+    @Test
+    func `Random intervals stay within 60-90 minutes and respect Sparkle minimum`() {
+        let minVal = BetaUpdateSchedulePolicy.nextInterval(randomFraction: { -0.5 })
+        let midVal = BetaUpdateSchedulePolicy.nextInterval(randomFraction: { 0.5 })
+        let maxVal = BetaUpdateSchedulePolicy.nextInterval(randomFraction: { 1.5 })
+
+        #expect(minVal == 3_600)
+        #expect(midVal == 4_500)
+        #expect(maxVal == 5_400)
+        #expect(minVal >= BetaUpdateSchedulePolicy.sparkleMinimumInterval)
+
+        for _ in 0..<50 {
+            let sample = BetaUpdateSchedulePolicy.nextInterval()
+            #expect(sample >= 3_600)
+            #expect(sample <= 5_400)
+        }
+    }
+
+    @Test
+    func `Applies and re-randomizes managed intervals while preserving user overrides`() {
+        let (defaults, suiteName) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        var applied: [TimeInterval] = []
+        let first = BetaUpdateSchedulePolicy.applyRandomizedIntervalIfEligible(
+            isSignedBeta: true,
+            automaticChecksEnabled: true,
+            defaults: defaults,
+            applyInterval: { interval in
+                applied.append(interval)
+                defaults.set(interval, forKey: BetaUpdateSchedulePolicy.scheduledCheckIntervalKey)
+            },
+            randomFraction: { 0.25 }
+        )
+        #expect(first == 4_050)
+        #expect(applied == [4_050])
+
+        // Re-randomizing succeeds because stored value still matches managed value.
+        let second = BetaUpdateSchedulePolicy.applyRandomizedIntervalIfEligible(
+            isSignedBeta: true,
+            automaticChecksEnabled: true,
+            defaults: defaults,
+            applyInterval: { interval in
+                applied.append(interval)
+                defaults.set(interval, forKey: BetaUpdateSchedulePolicy.scheduledCheckIntervalKey)
+            },
+            randomFraction: { 0.75 }
+        )
+        #expect(second == 4_950)
+        #expect(applied == [4_050, 4_950])
+
+        // Explicit user customization stops randomization.
+        defaults.set(86_400, forKey: BetaUpdateSchedulePolicy.scheduledCheckIntervalKey)
+        #expect(BetaUpdateSchedulePolicy.isIntervalUserCustomized(defaults: defaults))
+        let blocked = BetaUpdateSchedulePolicy.applyRandomizedIntervalIfEligible(
+            isSignedBeta: true,
+            automaticChecksEnabled: true,
+            defaults: defaults,
+            applyInterval: { applied.append($0) },
+            randomFraction: { 0.1 }
+        )
+        #expect(blocked == nil)
+        #expect(applied == [4_050, 4_950])
+        #expect(defaults.double(forKey: BetaUpdateSchedulePolicy.scheduledCheckIntervalKey) == 86_400)
+    }
+
+    @Test
+    func `Respects disabled automatic checks and cleans up managed beta interval on non-beta`() {
+        let (defaults, suiteName) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        var appliedCount = 0
+        let disabledResult = BetaUpdateSchedulePolicy.applyRandomizedIntervalIfEligible(
+            isSignedBeta: true,
+            automaticChecksEnabled: false,
+            defaults: defaults,
+            applyInterval: { _ in appliedCount += 1 },
+            randomFraction: { 0.5 }
+        )
+        #expect(disabledResult == nil)
+        #expect(appliedCount == 0)
+
+        // Seed a managed beta interval, then launch a non-beta build.
+        _ = BetaUpdateSchedulePolicy.applyRandomizedIntervalIfEligible(
+            isSignedBeta: true,
+            automaticChecksEnabled: true,
+            defaults: defaults,
+            applyInterval: { defaults.set($0, forKey: BetaUpdateSchedulePolicy.scheduledCheckIntervalKey) },
+            randomFraction: { 0.5 }
+        )
+        #expect(defaults.object(forKey: BetaUpdateSchedulePolicy.scheduledCheckIntervalKey) != nil)
+
+        let nonBeta = BetaUpdateSchedulePolicy.applyRandomizedIntervalIfEligible(
+            isSignedBeta: false,
+            automaticChecksEnabled: true,
+            defaults: defaults,
+            applyInterval: { _ in appliedCount += 1 },
+            randomFraction: { 0.5 }
+        )
+        #expect(nonBeta == nil)
+        #expect(defaults.object(forKey: BetaUpdateSchedulePolicy.scheduledCheckIntervalKey) == nil)
+        #expect(defaults.object(forKey: BetaUpdateSchedulePolicy.managedIntervalKey) == nil)
+    }
+
+    @Test
+    func `Only re-randomizes after completed update checks without transport errors`() {
+        #expect(BetaUpdateSchedulePolicy.shouldRandomizeAfterCycle(updateCheck: .updatesInBackground, error: nil))
+        #expect(BetaUpdateSchedulePolicy.shouldRandomizeAfterCycle(updateCheck: .updates, error: nil))
+        #expect(!BetaUpdateSchedulePolicy.shouldRandomizeAfterCycle(updateCheck: .updateInformation, error: nil))
+
+        let noUpdateError = NSError(
+            domain: SUSparkleErrorDomain,
+            code: Int(SUError.noUpdateError.rawValue)
+        )
+        #expect(BetaUpdateSchedulePolicy.shouldRandomizeAfterCycle(updateCheck: .updatesInBackground, error: noUpdateError))
+
+        let appcastError = NSError(
+            domain: SUSparkleErrorDomain,
+            code: Int(SUError.appcastError.rawValue)
+        )
+        #expect(!BetaUpdateSchedulePolicy.shouldRandomizeAfterCycle(updateCheck: .updatesInBackground, error: appcastError))
+    }
+}
+
+@Suite("GentleUpdateReminders")
+struct GentleUpdateReminderTests {
+    @Test
+    func `Defers ordinary scheduled updates to gentle UI and lets Sparkle handle critical updates immediately`() {
+        #expect(!GentleUpdateReminderPolicy.shouldSparkleHandleScheduledUpdate(isCriticalUpdate: false))
+        #expect(GentleUpdateReminderPolicy.shouldSparkleHandleScheduledUpdate(isCriticalUpdate: true))
+
+        let gentle = GentleUpdateReminderPolicy.nextReminder(
+            handleShowingUpdate: false,
+            version: "1.0.0-beta.2",
+            build: "310"
+        )
+        #expect(gentle == AvailableUpdateReminder(version: "1.0.0-beta.2", build: "310"))
+        #expect(gentle?.displayVersionLabel == "1.0 beta 2")
+        #expect(gentle?.sidebarTitle == "Update available")
+        #expect(gentle?.menuBarTitle == "Update Available (1.0 beta 2)…")
+
+        let direct = GentleUpdateReminderPolicy.nextReminder(
+            handleShowingUpdate: true,
+            version: "1.0.0-beta.2",
+            build: "310"
+        )
+        #expect(direct == nil)
+    }
+
+    @Test
+    @MainActor
+    func `Opening an available update triggers Sparkle without disturbing current document or reading anchor`() throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("neonink-update-reminder-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let stateURL = tmp.appendingPathComponent("state.json")
+        let store = AppStore(persistence: PersistenceStore(fileURL: stateURL), autoLaunchRestore: false)
+        let libraryID = UUID()
+        let docID = DocumentID(libraryID: libraryID, relativePath: "notes/plan.md")
+        store.currentDocumentID = docID
+        store.currentLiveAnchor = ReadingAnchor(characterOffset: 420, scrollFraction: 0.42)
+
+        let delegate = NeonInkAppDelegate()
+        #expect(delegate.supportsGentleScheduledUpdateReminders)
+
+        var sparkleOpenCount = 0
+        delegate.onAvailableUpdateChange = { reminder in
+            store.availableUpdate = reminder
+        }
+        store.onOpenAvailableUpdate = {
+            sparkleOpenCount += 1
+        }
+
+        store.availableUpdate = AvailableUpdateReminder(version: "1.0.0-beta.2", build: "310")
+        store.openAvailableUpdate()
+
+        #expect(sparkleOpenCount == 1)
+        #expect(store.currentDocumentID == docID)
+        #expect(store.currentLiveAnchor == ReadingAnchor(characterOffset: 420, scrollFraction: 0.42))
+
+        delegate.standardUserDriverWillFinishUpdateSession()
+        #expect(store.availableUpdate == nil)
+    }
+}
+
+@Suite("WhatsNewReleaseNotesAndPrompt")
+struct WhatsNewTests {
+    @Test
+    func `Compares release versions and formats display labels`() {
+        let beta1 = ReleaseVersion(parsing: "1.0.0-beta.1")
+        let beta2 = ReleaseVersion(parsing: "1.0.0-beta.2")
+        let rc1 = ReleaseVersion(parsing: "1.0.0-rc.1")
+        let stable = ReleaseVersion(parsing: "1.0.0")
+        let patch = ReleaseVersion(parsing: "1.0.1-beta.1")
+
+        #expect(beta1 != nil)
+        #expect(beta2 != nil)
+        #expect(rc1 != nil)
+        #expect(stable != nil)
+        #expect(patch != nil)
+        #expect(beta1! < beta2!)
+        #expect(beta2! < rc1!)
+        #expect(rc1! < stable!)
+        #expect(stable! < patch!)
+        #expect(beta1?.displayLabel == "1.0 beta 1")
+        #expect(stable?.displayLabel == "1.0")
+        #expect(patch?.displayLabel == "1.0.1 beta 1")
+    }
+
+    @Test
+    func `Loads repo release notes with rewritten neonink.app doc links`() throws {
+        let url = try #require(WhatsNewReleaseNotes.resolveSourceURL())
+        let loaded = try WhatsNewReleaseNotes.loadDocument(from: url)
+
+        #expect(loaded.id == WhatsNewReleaseNotes.documentID)
+        #expect(loaded.canRenderRichMarkdown)
+        #expect(loaded.parsedDocument != nil)
+        #expect(!loaded.outline.isEmpty)
+        #expect(loaded.sourceText.contains("https://neonink.app/install/#privacy-and-updates"))
+        #expect(loaded.sourceText.contains("https://neonink.app/mcp/#set-up-access"))
+        #expect(!loaded.sourceText.contains("](install.md"))
+    }
+
+    @Test
+    @MainActor
+    func `Shows sidebar entry once per upgrade and survives relaunch until opened or dismissed`() throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("neonink-whats-new-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let stateURL = tmp.appendingPathComponent("state.json")
+        let persistence = PersistenceStore(fileURL: stateURL)
+
+        // 1. Fresh install on 1.0.0-beta.1: no sidebar prompt.
+        let freshStore = AppStore(
+            persistence: persistence,
+            autoLaunchRestore: false,
+            currentAppVersion: "1.0.0-beta.1"
+        )
+        #expect(!freshStore.shouldShowWhatsNewSidebarEntry)
+        freshStore.saveImmediately()
+
+        // 2. Upgrade to 1.0.0-beta.2: shows dismissible sidebar entry.
+        let upgradedStore = AppStore(
+            persistence: persistence,
+            autoLaunchRestore: false,
+            currentAppVersion: "1.0.0-beta.2"
+        )
+        #expect(upgradedStore.shouldShowWhatsNewSidebarEntry)
+        #expect(upgradedStore.whatsNewVersionDisplayLabel == "1.0 beta 2")
+        upgradedStore.saveImmediately()
+
+        // 3. Relaunch on 1.0.0-beta.2 before opening/dismissing: still shows entry.
+        let relaunchedBeforeDismiss = AppStore(
+            persistence: persistence,
+            autoLaunchRestore: false,
+            currentAppVersion: "1.0.0-beta.2"
+        )
+        #expect(relaunchedBeforeDismiss.shouldShowWhatsNewSidebarEntry)
+
+        // 4. Dismiss clears it permanently for 1.0.0-beta.2.
+        relaunchedBeforeDismiss.dismissWhatsNewSidebarEntry()
+        #expect(!relaunchedBeforeDismiss.shouldShowWhatsNewSidebarEntry)
+
+        let relaunchedAfterDismiss = AppStore(
+            persistence: persistence,
+            autoLaunchRestore: false,
+            currentAppVersion: "1.0.0-beta.2"
+        )
+        #expect(!relaunchedAfterDismiss.shouldShowWhatsNewSidebarEntry)
+
+        // 5. Subsequent upgrade to 1.0.0-beta.3 shows it again; downgrade does not.
+        let beta3Store = AppStore(
+            persistence: persistence,
+            autoLaunchRestore: false,
+            currentAppVersion: "1.0.0-beta.3"
+        )
+        #expect(beta3Store.shouldShowWhatsNewSidebarEntry)
+        beta3Store.saveImmediately()
+
+        let downgradedStore = AppStore(
+            persistence: persistence,
+            autoLaunchRestore: false,
+            currentAppVersion: "1.0.0-beta.2"
+        )
+        #expect(!downgradedStore.shouldShowWhatsNewSidebarEntry)
+    }
+
+    @Test
+    @MainActor
+    func `Opening and closing What's New renders Markdown, preserves reading position, and never writes to user libraries`() async throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("neonink-whats-new-reader-\(UUID().uuidString)", isDirectory: true)
+        let libraryDir = tmp.appendingPathComponent("Notes", isDirectory: true)
+        try FileManager.default.createDirectory(at: libraryDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let noteURL = libraryDir.appendingPathComponent("plan.md")
+        try "# Plan\n\nKeep reading this paragraph.\n".write(to: noteURL, atomically: true, encoding: .utf8)
+        let beforeEntries = try FileManager.default.contentsOfDirectory(atPath: libraryDir.path).sorted()
+
+        let stateURL = tmp.appendingPathComponent("state.json")
+        let persistence = PersistenceStore(fileURL: stateURL)
+        try persistence.save(AppStateSnapshot(lastSeenAppVersion: "1.0.0-beta.1"))
+
+        let store = AppStore(
+            persistence: persistence,
+            autoLaunchRestore: false,
+            currentAppVersion: "1.0.0-beta.2"
+        )
+        #expect(store.shouldShowWhatsNewSidebarEntry)
+
+        let library = try #require(store.addLibrary(url: libraryDir))
+        let docID = DocumentID(libraryID: library.id, relativePath: "plan.md")
+        let expectedAnchor = ReadingAnchor(characterOffset: 128, scrollFraction: 0.65)
+        store.currentDocumentID = docID
+        store.currentLiveAnchor = expectedAnchor
+
+        store.openWhatsNew()
+        await store.whatsNewRenderTask?.value
+
+        #expect(store.isPresentingWhatsNew)
+        #expect(!store.shouldShowWhatsNewSidebarEntry)
+        #expect(store.whatsNewDocument != nil)
+        #expect(store.whatsNewRenderedDocument != nil)
+        #expect(store.currentDocumentID == docID)
+        #expect(store.currentLiveAnchor == expectedAnchor)
+
+        let revisionBeforeClose = store.scrollRequestRevision
+        store.closeWhatsNew()
+
+        #expect(!store.isPresentingWhatsNew)
+        #expect(store.currentDocumentID == docID)
+        #expect(store.currentLiveAnchor == expectedAnchor)
+        #expect(store.pendingScrollTarget == .anchor(expectedAnchor))
+        #expect(store.scrollRequestRevision == revisionBeforeClose + 1)
+
+        let emptyDir = tmp.appendingPathComponent("Empty", isDirectory: true)
+        try FileManager.default.createDirectory(at: emptyDir, withIntermediateDirectories: true)
+        let empty = try #require(store.addLibrary(url: emptyDir))
+        store.selectSidebar(.library(library.id))
+        store.openWhatsNew()
+        store.selectSidebar(.library(empty.id))
+        #expect(!store.isPresentingWhatsNew)
+        #expect(store.currentDocumentID == nil)
+
+        // Confirm no files were created or modified in the user library folder.
+        let afterEntries = try FileManager.default.contentsOfDirectory(atPath: libraryDir.path).sorted()
+        #expect(afterEntries == beforeEntries)
+    }
+}

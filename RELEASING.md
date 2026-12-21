@@ -147,13 +147,13 @@ Local artifacts remain under
 ## Publish a beta
 
 Verify the downloaded files, run the [second Mac checklist](#check-a-downloaded-beta-on-a-second-mac)
-and confirm the target commit and architecture. Prepare [release notes](docs/releases.md)
-for the site and a short, version-specific summary for GitHub. Publish the tested
+and confirm the target commit and architecture. Verify that the GitHub draft and Sparkle feed include the matching section
+from [release notes](docs/releases.md). Publish the tested
 draft in place so the installer, checksum and feed keep their original bytes.
 
 ```sh
 gh release edit v1.0.0-beta.1 --repo pandemicsyn/neonink \
-  --notes-file /path/to/beta-notes.md --prerelease --latest=false --draft=false
+  --prerelease --latest=false --draft=false
 ```
 
 Finish by [staging the feed and download links](#sparkle-updates) and
@@ -182,7 +182,15 @@ every trace sampled. Production samples 10% of traces.
 
 ## Sparkle updates
 
-Only Developer ID betas enable Sparkle. They check every six hours and expose
+Before building a beta, add its highlights to [release notes](docs/releases.md)
+under a heading such as `## 1.0 beta 2`. Keep each entry focused on what the
+reader can do. Check the version and highlights in the generated feed before
+publishing. Changes to the signed feed require a new signature.
+
+Only Developer ID betas enable Sparkle. While running, they schedule automatic
+checks at randomized intervals of 60–90 minutes. Sleep and time spent offline
+can delay discovery. Betas 1 and 2 retain their six-hour schedule until upgraded.
+All signed betas expose
 **Neon Ink → Check for Updates…**. Installation requires confirmation. Local
 DMGs and SwiftPM launches never check. Use a full Git checkout because the
 commit count is the build number. Each new beta needs a higher count.
@@ -217,8 +225,18 @@ curl -fsSL https://neonink.app/download/checksum | cmp - "$dir"/*.dmg.sha256
 curl -fsSL https://neonink.app/download/samples | cmp - "$dir"/NeonInk-Review.zip
 ```
 
-Test Check for Updates from an older installed beta on another Mac. Verify that
-the new build reopens with the existing library and reports no further updates.
+Test an upgrade from an older installed beta on another Mac.
+
+1. Choose **Check for Updates…** and confirm the version and highlights match
+   the release. Cancel once to verify that installation requires confirmation.
+2. Install and check that the existing library reopens. Open **What’s New**
+   from the sidebar, return to the same paragraph and relaunch. The sidebar
+   prompt should stay dismissed and **Help → What’s New** should still work.
+3. Check again and confirm the new build reports no further updates.
+4. When testing from a build that supports reminders, also let a scheduled
+   check find an ordinary update while reading. Verify the sidebar and menu
+   bar offer the update without interrupting reading. Open the offer from
+   each location in separate runs and check for a single Sparkle dialog.
 
 ### Restoring a signing Mac
 
