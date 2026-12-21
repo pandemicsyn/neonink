@@ -2,6 +2,8 @@ import AppKit
 import Foundation
 @testable import NeonInk
 import NeonInkCore
+import QuartzCore
+import SwiftUI
 import XCTest
 
 @MainActor
@@ -93,6 +95,241 @@ final class AppEditorControllerTests: XCTestCase {
         store.openDocument(docID, recordHistory: false, userInitiated: true)
         await flushDocumentWork(store)
         store.sourceEditor.documentDidLoad()
+    }
+
+    // MARK: - Live Preview
+
+    private func sourceView(_ view: NSView) -> MarkdownSourceTextView? {
+        if let editor = view as? MarkdownSourceTextView { return editor }
+        for item in view.subviews {
+            if let editor = sourceView(item) { return editor }
+        }
+        return nil
+    }
+
+    /// Opt in with NEONINK_LIVE_BENCH=1 and a release test build. Includes
+    /// the mounted workspace, MarkdownEditorSession bindings and native layout.
+    func testLiveWorkspaceTypingBenchmark() async throws {
+        let workload = ProcessInfo.processInfo.environment["NEONINK_LIVE_BENCH"]
+        guard workload == "1" || workload == "burst" else {
+            throw XCTSkip("Opt-in Live Preview release benchmark.")
+        }
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Notes", isDirectory: true)
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let (store, _, _) = try makeStore(appSupportDir: workspace, libraries: [library])
+        let host = NSHostingView(rootView: ReaderContainerView(store: store, reviewDraftSession: ReviewInspectorDraftSession()))
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 940, height: 650), styleMask: .borderless,
+                            backing: .buffered, defer: false)
+        panel.contentView = host
+        defer { panel.contentView = nil }
+        let paragraph = String(repeating: "A *quiet* **night** at the café. See [the plan](plan.md) before leaving. ", count: 8) + "\n\n"
+        for size in [50, 500, 2048] {
+            let id = DocumentID(libraryID: library.id, relativePath: "\(size).md")
+            let source = String(repeating: paragraph, count: size * 1024 / paragraph.utf8.count)
+            let length = source.utf16.count
+            try writeUTF8(source, to: id.relativePath, in: root)
+            let opened = CACurrentMediaTime()
+            store.openDocument(id)
+            let visible = await waitUntil(timeout: 20) {
+                host.layoutSubtreeIfNeeded()
+                return store.sourceEditor.mode == .live && store.sourceEditor.session.documentID == id
+                    && sourceView(host)?.textStorage?.length == length
+            }
+            guard visible else { return XCTFail("Editor failed to appear") }
+            let view = try XCTUnwrap(sourceView(host))
+            panel.makeFirstResponder(view)
+            let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.visibleRect))
+            func display() {
+                host.layoutSubtreeIfNeeded()
+                view.textLayoutManager?.textViewportLayoutController.layoutViewport()
+                view.cacheDisplay(in: view.visibleRect, to: bitmap)
+            }
+            display()
+            print("Open \(size) KiB to first Live draw \((CACurrentMediaTime() - opened) * 1000) ms")
+            await flushDocumentWork(store)
+            for mode in [MarkdownWorkspaceMode.live, .source] {
+                store.sourceEditor.selectMode(mode)
+                let ready = await waitUntil {
+                    host.layoutSubtreeIfNeeded()
+                    return (view.livePreview != nil) == (mode == .live)
+                }
+                XCTAssertTrue(ready)
+                var times = [Double]()
+                var edits = [Double]()
+                var layouts = [Double]()
+                for fraction in [0.0, 0.5, 0.85] {
+                    let line = Int(Double(source.utf8.count / paragraph.utf8.count) * fraction)
+                    let selection = NSRange(location: line * paragraph.utf16.count + 2, length: 0)
+                    view.setSelectedRange(selection)
+                    view.scrollRangeToVisible(selection)
+                    display()
+                    for step in 0..<42 {
+                        autoreleasepool {
+                            let start = CACurrentMediaTime()
+                            if workload == "burst" ? (step < 21) : step.isMultiple(of: 2) {
+                                view.insertText("x", replacementRange: view.selectedRange())
+                            } else {
+                                view.deleteBackward(nil)
+                            }
+                            let edited = CACurrentMediaTime()
+                            host.layoutSubtreeIfNeeded()
+                            let laidOut = CACurrentMediaTime()
+                            view.textLayoutManager?.textViewportLayoutController.layoutViewport()
+                            view.cacheDisplay(in: view.visibleRect, to: bitmap)
+                            if step >= 2 {
+                                times.append((CACurrentMediaTime() - start) * 1000)
+                                edits.append((edited - start) * 1000)
+                                layouts.append((laidOut - edited) * 1000)
+                            }
+                        }
+                    }
+                    XCTAssertEqual(view.selectedRange(), selection)
+                    XCTAssertEqual(store.sourceEditor.text, source)
+                }
+                times.sort()
+                print("Editor \(size) KiB \(mode) p50 \(times[60]) ms p95 \(times[113]) ms (\(times.count) samples)"
+                    + " · edit p95 \(edits.sorted()[113]) ms · layout p95 \(layouts.sorted()[113]) ms")
+            }
+        }
+        store.sourceEditor.returnToReader()
+        _ = await store.sourceEditor.flushPendingDraft()
+    }
+
+    func testWorkspaceOpensInLiveAndSwitchesSourceWithoutReplacingTheEditor() async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Notes", isDirectory: true)
+        let url = try writeUTF8("# Trip\r\n\r\n- [ ] Pack\r\n## Route\r\nWalk [back](#trip)", to: "Trips/plan.md", in: root)
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let (store, _, _) = try makeStore(appSupportDir: workspace, libraries: [library])
+        let id = DocumentID(libraryID: library.id, relativePath: "Trips/plan.md")
+        let editor = store.sourceEditor
+        let host = NSHostingView(rootView: ReaderContainerView(store: store, reviewDraftSession: ReviewInspectorDraftSession()))
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 940, height: 650), styleMask: .borderless,
+                            backing: .buffered, defer: false)
+        panel.contentView = host
+        defer { panel.contentView = nil }
+
+        store.openDocument(id)
+        await flushDocumentWork(store)
+        let appeared = await waitUntil {
+            host.layoutSubtreeIfNeeded()
+            return editor.mode == .live && sourceView(host)?.livePreview != nil
+        }
+        XCTAssertTrue(appeared)
+        let view = try XCTUnwrap(sourceView(host))
+        XCTAssertEqual(editor.livePreviewDocument?.libraryRoot.standardizedFileURL.path, root.standardizedFileURL.path)
+        XCTAssertEqual(view.string, "# Trip\n\n- [ ] Pack\n## Route\nWalk [back](#trip)")
+        XCTAssertFalse(view.isRichText)
+        XCTAssertNotNil(view.textLayoutManager)
+        XCTAssertFalse(editor.session.hasUnsavedChanges)
+        store.reportEditorReadingPosition(characterOffset: 8, scrollFraction: 0.4)
+        XCTAssertEqual(store.initialEditorSelection(for: try XCTUnwrap(store.loadedDocument))?.location, 8)
+        editor.find(.showFindPanel)
+        let findReady = await waitUntil {
+            host.layoutSubtreeIfNeeded()
+            return view.enclosingScrollView?.isFindBarVisible == true
+        }
+        XCTAssertTrue(findReady)
+        panel.makeFirstResponder(view)
+        let boxOffset = (view.string as NSString).range(of: "- [ ]").location
+        let rect = try XCTUnwrap(view.livePreview?.glyphRect(at: boxOffset))
+        XCTAssertTrue(view.livePreview?.handleClick(at: NSPoint(x: rect.midX, y: rect.midY)) == true)
+        let changed = await waitUntil { editor.text.contains("- [x] Pack") }
+        XCTAssertTrue(changed)
+        XCTAssertEqual(view.selectedRange().location, (editor.text as NSString).range(of: "Pack").location)
+        store.reportEditorReadingPosition(characterOffset: 8, scrollFraction: 0.4)
+        XCTAssertTrue(store.currentLiveAnchor.snippet.isEmpty)
+        XCTAssertEqual(editor.paneState?.saveState, .dirty)
+        let selection = editor.selection
+        let revision = editor.paneState?.undoResetRevision
+        let preview = try XCTUnwrap(view.livePreview)
+        editor.selectMode(.source)
+        let switched = await waitUntil {
+            host.layoutSubtreeIfNeeded()
+            return view.livePreview == nil
+        }
+        XCTAssertTrue(switched)
+        XCTAssertTrue(sourceView(host) === view)
+        XCTAssertEqual(view.selectedRange(), selection.nsRange)
+        XCTAssertEqual(editor.paneState?.undoResetRevision, revision)
+        XCTAssertEqual(view.string, editor.text)
+        let undo = try XCTUnwrap(view.undoManager)
+        XCTAssertTrue(undo.canUndo)
+        undo.undo()
+        XCTAssertTrue(editor.text.contains("- [ ] Pack"))
+        editor.selectMode(.live)
+        let liveAgain = await waitUntil {
+            host.layoutSubtreeIfNeeded()
+            return view.livePreview != nil
+        }
+        XCTAssertTrue(liveAgain)
+        XCTAssertTrue(view.livePreview === preview, "Returning to Live should reuse cached diagrams.")
+        XCTAssertTrue(undo.canRedo)
+        undo.redo()
+        XCTAssertTrue(editor.text.contains("- [x] Pack"))
+        store.jumpToHeading(try XCTUnwrap(store.loadedDocument?.outline.last))
+        XCTAssertEqual(editor.selection.location, (editor.text as NSString).range(of: "## Route").location)
+        let linkOffset = (view.string as NSString).range(of: "back").location + 1
+        let link = try XCTUnwrap(preview.glyphRect(at: linkOffset))
+        XCTAssertTrue(preview.handleClick(at: NSPoint(x: link.midX, y: link.midY), openLink: view.onOpenLink))
+        XCTAssertEqual(editor.selection.location, 0)
+        XCTAssertEqual(editor.mode, .live)
+        editor.save()
+        let flushed = await editor.flushPendingDraft()
+        XCTAssertTrue(flushed)
+        await flushDocumentWork(store)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "# Trip\r\n\r\n- [x] Pack\r\n## Route\r\nWalk [back](#trip)")
+        XCTAssertEqual(editor.mode, .live)
+        editor.selectMode(.read)
+        _ = await editor.flushPendingDraft()
+        await store.presentDefaultMarkdownMode()
+        XCTAssertEqual(editor.mode, .read, "An explicit choice must survive a workspace remount.")
+    }
+
+    func testDefaultModeRespectsReaderDestinationsAndNewDocumentsResetToLive() async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Notes", isDirectory: true)
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let first = DocumentID(libraryID: library.id, relativePath: "a.md")
+        let second = DocumentID(libraryID: library.id, relativePath: "b.md")
+        _ = try writeUTF8("# One\n\nFirst", to: first.relativePath, in: root)
+        _ = try writeUTF8("# Two\n\nSecond", to: second.relativePath, in: root)
+        let (store, _, _) = try makeStore(appSupportDir: workspace, libraries: [library])
+        let editor = store.sourceEditor
+        store.openDocument(first, targetSlug: "one")
+        await flushDocumentWork(store)
+        await store.presentDefaultMarkdownMode()
+        XCTAssertEqual(editor.mode, .read)
+        editor.selectMode(.source)
+        let opened = await waitUntil { editor.mode == .source }
+        XCTAssertTrue(opened)
+        XCTAssertNil(editor.livePreviewDocument)
+        editor.text = "# One\n\nunsaved"
+        await openAndLoad(second, in: store)
+        await store.presentDefaultMarkdownMode()
+        let live = await waitUntil { editor.mode == .live }
+        XCTAssertTrue(live)
+        XCTAssertEqual(editor.text, "# Two\n\nSecond")
+        editor.text += " draft"
+        store.openSearchResult(SearchResultRowItem(
+            documentID: second, title: "Two", libraryName: "Notes", snippet: "Second",
+            highlights: [.init(location: 0, length: 6)]
+        ))
+        await flushDocumentWork(store)
+        await editor.waitForDraftProbe()
+        await store.presentDefaultMarkdownMode()
+        XCTAssertEqual(editor.mode, .read)
+        XCTAssertEqual(store.findMatches.count, 1)
+        XCTAssertTrue(editor.hasRecoverableDraft)
+        await openAndLoad(first, in: store)
+        await store.presentDefaultMarkdownMode()
+        XCTAssertTrue(editor.hasRecoverableDraft)
+        XCTAssertEqual(editor.mode, .read)
+        _ = await editor.flushPendingDraft()
     }
 
     // MARK: - Eligibility & Safety Gating

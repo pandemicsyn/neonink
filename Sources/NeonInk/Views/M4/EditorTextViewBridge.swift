@@ -34,6 +34,52 @@ public final class MarkdownSourceTextView: NSTextView {
     /// Invoked on `Cmd+Return` when this text view is first responder and not in IME composition.
     public var onReturnToReaderShortcut: (() -> Void)?
 
+    private(set) var livePreview: MarkdownLivePreview?
+    private var cachedPreview: (document: LivePreviewDocument, theme: ResolvedThemeSnapshot, preview: MarkdownLivePreview)?
+    var onOpenLink: ((String) -> Void)?
+
+    func setPresentation(_ document: LivePreviewDocument?, theme: ResolvedThemeSnapshot) {
+        let selection = selectedRange()
+        let wasLive = livePreview != nil
+        livePreview?.detach()
+        if let document {
+            if cachedPreview?.document != document || cachedPreview?.theme != theme {
+                cachedPreview = (document, theme, MarkdownLivePreview(document: document, theme: theme))
+            }
+            livePreview = cachedPreview?.preview
+        } else {
+            livePreview = nil
+        }
+        applyThemeSnapshot(theme)
+        livePreview?.attach(to: self)
+        setAccessibilityHelp(document == nil
+            ? "Edit Markdown source. Press Command-S to save or Command-Return to return to the rendered paragraph."
+            : "Edit Markdown in Live Preview. Move the caret to reveal formatting, or Command-click a link. Press Command-S to save.")
+        if wasLive != (document != nil), window?.firstResponder === self {
+            scrollRangeToVisible(selection)
+        }
+    }
+
+    override public func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted { livePreview?.selectionDidChange() }
+        return accepted
+    }
+
+    override public func resignFirstResponder() -> Bool {
+        let accepted = super.resignFirstResponder()
+        if accepted { livePreview?.selectionDidChange(focused: false) }
+        return accepted
+    }
+
+    override public func mouseDown(with event: NSEvent) {
+        let flags = event.modifierFlags.intersection([.shift, .control, .option, .command])
+        if event.clickCount == 1, flags.isEmpty || (flags == .command && onOpenLink != nil),
+           livePreview?.handleClick(at: convert(event.locationInWindow, from: nil),
+                                    openLink: flags == .command ? onOpenLink : nil) == true { return }
+        super.mouseDown(with: event)
+    }
+
     /// Active plain-text attributes matching the current `ResolvedThemeSnapshot`.
     public private(set) var editorTypingAttributes: [NSAttributedString.Key: Any] = [:]
 
@@ -66,7 +112,7 @@ public final class MarkdownSourceTextView: NSTextView {
         usesFontPanel = false
         usesRuler = false
         usesInspectorBar = false
-        usesFindBar = false
+        usesFindBar = true
 
         // Disable all smart substitutions and automatic text mutations.
         isAutomaticQuoteSubstitutionEnabled = false
@@ -128,7 +174,7 @@ public final class MarkdownSourceTextView: NSTextView {
             .backgroundColor: colors.selection.nsColor
         ]
 
-        let attributes = Self.makeSourceAttributes(for: snapshot)
+        let attributes = livePreview == nil ? Self.makeSourceAttributes(for: snapshot) : MarkdownLivePreview.bodyAttributes(for: snapshot)
         editorTypingAttributes = attributes
         typingAttributes = attributes
 
@@ -447,6 +493,7 @@ public final class MarkdownSourceTextView: NSTextView {
 public final class EditorUndoController {
     /// Per-editor `UndoManager` isolated from unrelated controls in the window.
     public let undoManager = UndoManager()
+    let lineIndexCache = EditorLineIndexCache()
 
     /// Persistent TextKit 2 source text view reused across normal and conflict bridges.
     public private(set) var textView: MarkdownSourceTextView?
@@ -468,6 +515,7 @@ public final class EditorUndoController {
     private var undoObservers: [NSObjectProtocol] = []
     private var storageObserver: NSObjectProtocol?
     private weak var observedTextStorage: NSTextStorage?
+    private var lastEdit: (range: NSRange, delta: Int)?
 
     public init() {
         installUndoObservers()
@@ -511,8 +559,7 @@ public final class EditorUndoController {
               !textView.hasMarkedText() else {
             return
         }
-        var updatedText = textView.string
-        updatedText.makeContiguousUTF8()
+        let updatedText = textAfterEditing(in: textView)
         let updatedSelection = EditorSelection(textView.selectedRange())
         recordSynchronizedText(updatedText)
         onDetachedUndoRedo?(updatedText, updatedSelection)
@@ -541,6 +588,7 @@ public final class EditorUndoController {
                     return
                 }
                 self.textStorageMutationGeneration &+= 1
+                self.lastEdit = (observed.editedRange, observed.changeInLength)
             }
         }
     }
@@ -600,12 +648,43 @@ public final class EditorUndoController {
             scrollView.documentView = nil
         }
         textView?.delegate = nil
+        textView?.onOpenLink = nil
         textView?.onSaveShortcut = nil
         textView?.onReturnToReaderShortcut = nil
         activeCoordinator = nil
     }
 
+    /// AppKit backs large notes with a non-contiguous NSString. Reading it
+    /// one scalar at a time for every key press dominates the cost of typing.
+    /// Apply a single verified storage edit to the existing UTF-8 snapshot.
+    /// Multi-step edits (including IME composition) use a fresh snapshot.
+    func textAfterEditing(in view: MarkdownSourceTextView) -> String {
+        guard let storage = view.textStorage, storage === observedTextStorage else { return view.string }
+        let text = storage.mutableString
+        if let edit = lastEdit, let previous = lastSynchronizedText,
+           lastSynchronizedMutationGeneration &+ 1 == textStorageMutationGeneration,
+           edit.range.location != NSNotFound, NSMaxRange(edit.range) <= text.length,
+           edit.range.length >= edit.delta, previous.utf16.count + edit.delta == text.length {
+            let oldRange = NSRange(location: edit.range.location, length: edit.range.length - edit.delta)
+            if let bounds = Range(oldRange, in: previous) {
+                let replacement = text.substring(with: edit.range)
+                var updated = previous
+                updated.replaceSubrange(bounds, with: replacement)
+                lineIndexCache.applyEdit(to: previous, range: oldRange, replacement: replacement, result: updated)
+                return updated
+            }
+        }
+
+        guard text.length > 0 else { return "" }
+        let units = [unichar](unsafeUninitializedCapacity: text.length) { buffer, count in
+            text.getCharacters(buffer.baseAddress!, range: NSRange(location: 0, length: text.length))
+            count = text.length
+        }
+        return String(decoding: units, as: UTF16.self)
+    }
+
     func recordSynchronizedText(_ text: String) {
+        lastEdit = nil
         lastSynchronizedText = text
         lastSynchronizedMutationGeneration = textStorageMutationGeneration
     }
@@ -704,6 +783,8 @@ public struct EditorTextViewBridge: NSViewRepresentable {
     public let undoResetRevision: Int
     public let isEditable: Bool
     public let themeSnapshot: ResolvedThemeSnapshot
+    public let previewDocument: LivePreviewDocument?
+    public let onOpenLink: ((String) -> Void)?
     public let centerColumnWidth: Bool
     public let accessibilityLabel: String
     public let pendingCommand: EditorCommandRequest?
@@ -719,6 +800,8 @@ public struct EditorTextViewBridge: NSViewRepresentable {
         undoResetRevision: Int = 0,
         isEditable: Bool = true,
         themeSnapshot: ResolvedThemeSnapshot,
+        previewDocument: LivePreviewDocument? = nil,
+        onOpenLink: ((String) -> Void)? = nil,
         centerColumnWidth: Bool = true,
         accessibilityLabel: String = "Markdown source editor",
         pendingCommand: EditorCommandRequest? = nil,
@@ -733,6 +816,8 @@ public struct EditorTextViewBridge: NSViewRepresentable {
         self.undoResetRevision = undoResetRevision
         self.isEditable = isEditable
         self.themeSnapshot = themeSnapshot
+        self.previewDocument = previewDocument
+        self.onOpenLink = onOpenLink
         self.centerColumnWidth = centerColumnWidth
         self.accessibilityLabel = accessibilityLabel
         self.pendingCommand = pendingCommand
@@ -767,6 +852,7 @@ public struct EditorTextViewBridge: NSViewRepresentable {
         )
         textView.appearance = appearance
 
+        textView.onOpenLink = { [weak coordinator] href in coordinator?.parent.onOpenLink?(href) }
         textView.onSaveShortcut = { [weak coordinator] in
             coordinator?.syncTextAndSelectionToParentIfNeeded()
             coordinator?.parent.onSaveShortcut()
@@ -788,6 +874,7 @@ public struct EditorTextViewBridge: NSViewRepresentable {
             themeSnapshot: themeSnapshot
         )
         coordinator.updateColumnInsets()
+        if selection.location > 0 { textView.scrollRangeToVisible(textView.selectedRange()) }
 
         return scrollView
     }
@@ -816,16 +903,7 @@ public struct EditorTextViewBridge: NSViewRepresentable {
             textView.setAccessibilityLabel(accessibilityLabel)
         }
 
-        let styleSignature = StyleSignature(
-            colors: themeSnapshot.colors,
-            fontSize: themeSnapshot.typography.fontSize,
-            lineSpacingMultiple: themeSnapshot.typography.lineSpacingMultiple
-        )
-        if coordinator.undoController.lastStyleSignature != styleSignature {
-            coordinator.undoController.lastStyleSignature = styleSignature
-            textView.applyThemeSnapshot(themeSnapshot, restyleStorage: true)
-        }
-
+        coordinator.syncPresentation(themeSnapshot)
         coordinator.updateColumnInsets()
         coordinator.syncExternalStateIfNeeded(
             incomingText: text,
@@ -841,9 +919,8 @@ public struct EditorTextViewBridge: NSViewRepresentable {
     }
 
     struct StyleSignature: Equatable {
-        let colors: ThemePaletteColors
-        let fontSize: Double
-        let lineSpacingMultiple: Double
+        let theme: ResolvedThemeSnapshot
+        let preview: LivePreviewDocument?
     }
 
     @MainActor
@@ -903,6 +980,14 @@ public struct EditorTextViewBridge: NSViewRepresentable {
             }
         }
 
+        func syncPresentation(_ theme: ResolvedThemeSnapshot) {
+            guard let textView, !textView.hasMarkedText() else { return }
+            let signature = StyleSignature(theme: theme, preview: parent.previewDocument)
+            guard undoController.lastStyleSignature != signature else { return }
+            undoController.lastStyleSignature = signature
+            textView.setPresentation(parent.previewDocument, theme: theme)
+        }
+
         func syncInitialContent(
             text: String,
             selection: EditorSelection,
@@ -912,12 +997,7 @@ public struct EditorTextViewBridge: NSViewRepresentable {
         ) {
             guard let textView else { return }
 
-            let styleSignature = StyleSignature(
-                colors: themeSnapshot.colors,
-                fontSize: themeSnapshot.typography.fontSize,
-                lineSpacingMultiple: themeSnapshot.typography.lineSpacingMultiple
-            )
-
+            syncPresentation(themeSnapshot)
             let requiresFullReset = undoController.lastDocumentID != documentID
                 || undoController.lastUndoResetRevision != undoResetRevision
 
@@ -927,7 +1007,6 @@ public struct EditorTextViewBridge: NSViewRepresentable {
 
                 undoController.lastDocumentID = documentID
                 undoController.lastUndoResetRevision = undoResetRevision
-                undoController.lastStyleSignature = styleSignature
 
                 var normalized = EditorSourceNormalizer.normalizeToLF(text)
                 normalized.makeContiguousUTF8()
@@ -942,11 +1021,6 @@ public struct EditorTextViewBridge: NSViewRepresentable {
 
             // Re-mounting the same document with the same undo revision (e.g. Normal ↔ Conflict
             // or Merge ↔ Diff): keep the existing text storage and undo stack intact.
-            if undoController.lastStyleSignature != styleSignature {
-                undoController.lastStyleSignature = styleSignature
-                textView.applyThemeSnapshot(themeSnapshot, restyleStorage: true)
-            }
-
             syncExternalStateIfNeeded(
                 incomingText: text,
                 incomingSelection: selection,
@@ -1081,7 +1155,7 @@ public struct EditorTextViewBridge: NSViewRepresentable {
 
             let horizontalPadding: CGFloat
             if parent.centerColumnWidth {
-                let desiredColumnWidth = CGFloat(parent.themeSnapshot.typography.columnWidth)
+                let desiredColumnWidth = CGFloat(parent.themeSnapshot.typography.layoutWidth)
                 horizontalPadding = max(28, floor((viewportWidth - desiredColumnWidth) / 2))
             } else {
                 horizontalPadding = 16
@@ -1152,8 +1226,7 @@ public struct EditorTextViewBridge: NSViewRepresentable {
                 return
             }
 
-            var updatedText = textView.string
-            updatedText.makeContiguousUTF8()
+            let updatedText = undoController.textAfterEditing(in: textView)
             undoController.recordSynchronizedText(updatedText)
 
             if !EditorTextComparison.isExactUTF8Equal(parent.text, updatedText) {
@@ -1169,6 +1242,7 @@ public struct EditorTextViewBridge: NSViewRepresentable {
         }
 
         public func textViewDidChangeSelection(_ notification: Notification) {
+            textView?.livePreview?.selectionDidChange(focused: textView?.window?.firstResponder === textView)
             guard !isApplyingProgrammaticUpdate,
                   !editorUndoManager.isUndoing,
                   !editorUndoManager.isRedoing,
@@ -1246,11 +1320,7 @@ struct EditorReadOnlySourceView: NSViewRepresentable {
                 textView.setAccessibilityLabel(accessibilityLabel)
             }
 
-            let styleSignature = EditorTextViewBridge.StyleSignature(
-                colors: themeSnapshot.colors,
-                fontSize: themeSnapshot.typography.fontSize,
-                lineSpacingMultiple: themeSnapshot.typography.lineSpacingMultiple
-            )
+            let styleSignature = EditorTextViewBridge.StyleSignature(theme: themeSnapshot, preview: nil)
             let styleChanged = lastStyleSignature != styleSignature
 
             if let lastRawText, EditorTextComparison.isFastSameString(lastRawText, text) {

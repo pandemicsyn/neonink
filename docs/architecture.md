@@ -104,6 +104,10 @@ Any subsequent observed content change advances `revisionGeneration` and invalid
 
 ## Editing, conflict resolution and agent writes
 
+In the Live Preview test build, the visible workspace opens eligible Markdown in **Live** after checking for recovery drafts. Inbox reviews, targeted heading links, search passages and recovery prompts open in **Read**. The normal document loader and reader remain responsible for saved revisions, search destinations and review. An explicit return to Read survives reloading the same document.
+
+**Live** and **Source** share a text view and an undo manager. `MarkdownLivePreview` supplies display-only TextKit 2 paragraphs with the same UTF-16 length as the source. Moving the caret invalidates the paragraphs it leaves and enters. A task click replaces only the bracket contents as an undoable text edit. Local images resolve within the document’s library, and fenced Mermaid previews use the network-isolated renderer. Failed previews keep their source visible. Conflict comparison always works on plain Markdown. See the [standalone checks and release benchmark](../experiments/live-preview/README.md).
+
 The MCP interface exposes library and document discovery, search, outlines, document and section reads, backlinks and shared comments. Outlines return opaque section identifiers scoped to the document revision. Reads return the current SHA-256 revision and context to distinguish repeated headings.
 
 Write tools (`create_document`, `update_section`, `replace_report`) default to preview mode and commit only when `preview` is set to `false`. For a section update, the shared package verifies the target remains inside a writable root, rereads the file, preserves all bytes outside the selected range, acquires the per-document `MCPWriteFileLock` (`NSLock` plus kernel `flock` under `MCP/locks/`), rechecks endpoint lifetime and revision, and replaces the file atomically. On conflict, the server returns the current revision and requires a fresh read. Atomic replacement alone cannot prevent a race with an uncoordinated external writer.

@@ -477,22 +477,22 @@ struct NeonInkCommands: Commands {
             Divider()
             Button("Find in Document…") {
                 openMainReaderWindow()
-                store.openFind()
+                if store.sourceEditor.isEditing { store.sourceEditor.find(.showFindPanel) } else { store.openFind() }
             }
             .keyboardShortcut("f", modifiers: .command)
-            .disabled(store.loadedDocument == nil || store.sourceEditor.isEditing)
+            .disabled(store.loadedDocument == nil || store.sourceEditor.paneState?.conflict != nil)
 
             Button("Find Next") {
-                store.nextFindMatch()
+                if store.sourceEditor.isEditing { store.sourceEditor.find(.next) } else { store.nextFindMatch() }
             }
             .keyboardShortcut("g", modifiers: .command)
-            .disabled(store.findMatches.isEmpty || store.sourceEditor.isEditing)
+            .disabled(store.sourceEditor.isEditing ? store.sourceEditor.paneState?.conflict != nil : store.findMatches.isEmpty)
 
             Button("Find Previous") {
-                store.previousFindMatch()
+                if store.sourceEditor.isEditing { store.sourceEditor.find(.previous) } else { store.previousFindMatch() }
             }
             .keyboardShortcut("g", modifiers: [.command, .shift])
-            .disabled(store.findMatches.isEmpty || store.sourceEditor.isEditing)
+            .disabled(store.sourceEditor.isEditing ? store.sourceEditor.paneState?.conflict != nil : store.findMatches.isEmpty)
         }
 
         CommandMenu("Library") {
@@ -610,7 +610,7 @@ struct NeonInkCommands: Commands {
 
             Divider()
 
-            Button(store.sourceEditor.isEditing ? "Return to Reader" : "Edit Markdown") {
+            Button(store.sourceEditor.isEditing ? "Return to Reader" : "Edit in Live Preview") {
                 openMainReaderWindow()
                 if store.sourceEditor.isEditing {
                     store.sourceEditor.returnToReader()
@@ -631,12 +631,20 @@ struct NeonInkCommands: Commands {
                     .disabled(!(store.sourceEditor.paneState?.canReturnToReader ?? true))
             }
 
-            Button(store.showSourceView ? "Show Rendered Reader" : "Show Source View") {
-                openMainReaderWindow()
-                store.toggleSourceView()
+            if store.sourceEditor.isEditing {
+                Button(store.sourceEditor.mode == .live ? "Edit Markdown Source" : "Edit in Live Preview") {
+                    store.sourceEditor.selectMode(store.sourceEditor.mode == .live ? .source : .live)
+                }
+                .keyboardShortcut("u", modifiers: [.command, .option])
+                .disabled(store.sourceEditor.paneState?.conflict != nil)
+            } else {
+                Button(store.showSourceView ? "Show Rendered Reader" : "Show Source View") {
+                    openMainReaderWindow()
+                    store.toggleSourceView()
+                }
+                .keyboardShortcut("u", modifiers: [.command, .option])
+                .disabled(!store.canToggleSourceView)
             }
-            .keyboardShortcut("u", modifiers: [.command, .option])
-            .disabled(!store.canToggleSourceView || store.sourceEditor.isEditing)
         }
 
         CommandGroup(after: .help) {

@@ -51,28 +51,30 @@ struct ReaderTitleBar: ToolbarContent {
                             }
                     }
                 }
-                if !capabilities.shouldDisplayEditorPane {
-                    ToolbarItem(placement: .automatic) {
-                        Button("Find in Document", systemImage: "magnifyingglass") {
-                            if store.isFindPresented { store.closeFind() } else { store.openFind() }
-                        }.disabled(!capabilities.canFindInDocument).help("Find in Document (⌘F)")
+                ToolbarItem(placement: .automatic) {
+                    Button("Find in Document", systemImage: "magnifyingglass") {
+                        if capabilities.shouldDisplayEditorPane { store.sourceEditor.find(.showFindPanel) }
+                        else if store.isFindPresented { store.closeFind() }
+                        else { store.openFind() }
                     }
+                    .disabled(!capabilities.canFindInDocument)
+                    .help("Find in Document (⌘F)")
                 }
                 if !capabilities.isHTMLDocument {
                     ToolbarItem(placement: .primaryAction) {
                         Picker("Document mode", selection: Binding(
-                            get: { capabilities.shouldDisplayEditorPane },
-                            set: { editing in
-                                if editing { store.sourceEditor.beginEditing() } else { store.sourceEditor.returnToReader() }
-                            }
+                            get: { store.sourceEditor.mode },
+                            set: { store.sourceEditor.selectMode($0) }
                         )) {
-                            Text("Read").tag(false)
-                            Text("Edit").tag(true)
+                            Text("Read").tag(MarkdownWorkspaceMode.read)
+                            Text("Live").tag(MarkdownWorkspaceMode.live)
+                                .disabled(capabilities.hasEditorConflict)
+                            Text("Source").tag(MarkdownWorkspaceMode.source)
                         }
                         .pickerStyle(.segmented)
                         .labelsHidden().fixedSize()
                         .disabled(capabilities.shouldDisplayEditorPane ? !capabilities.canReturnToReader : !capabilities.canStartEditing)
-                        .help(capabilities.shouldDisplayEditorPane ? "Return to Reader (⌥⌘E)" : ReaderWorkspaceCopy.editButtonHelp(capabilities: capabilities))
+                        .help(ReaderWorkspaceCopy.documentModeHelp(capabilities: capabilities))
                         .accessibilityIdentifier("reader.toolbar.editButton")
                     }
                 }
@@ -130,7 +132,8 @@ private struct DocumentMenu: View {
     @Environment(\.dismiss) private var dismiss
 
     private var headings: [OutlineHeading] {
-        guard !store.showSourceView, !store.sourceEditor.isEditing, let document = store.loadedDocument, document.id == id else { return [] }
+        guard !store.showSourceView || store.sourceEditor.isEditing,
+              let document = store.loadedDocument, document.id == id else { return [] }
         return document.outline
     }
 
@@ -201,7 +204,7 @@ struct KeyboardHelp: View {
             Text("Keyboard Shortcuts").font(.title2.bold())
             ForEach([
                 ("Quick Open", "⌘K"), ("Search text", "⌥⌘F"), ("Inbox", "⇧⌘I"),
-                ("Find in Document", "⌘F"), ("Edit or Read", "⌥⌘E"), ("Show or Hide Inspector", "⌥⌘O"),
+                ("Find in Document", "⌘F"), ("Live Preview or Read", "⌥⌘E"), ("Toggle Source", "⌥⌘U"), ("Show or Hide Inspector", "⌥⌘O"),
                 ("Show Backlinks", "⌥⌘B"), ("Show Review", "⌥⌘R"), ("Enter or Exit Focus", "⇧⌘F")
             ], id: \.0) { row in
                 HStack { Text(row.0); Spacer(); Text(row.1).monospaced() }

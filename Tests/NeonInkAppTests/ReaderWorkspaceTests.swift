@@ -65,7 +65,7 @@ final class ReaderWorkspaceTests: XCTestCase {
         XCTAssertFalse(capabilities.showsRecoverableDraftCue)
         XCTAssertTrue(capabilities.showsPassageCaptureBar)
         XCTAssertEqual(
-            ReaderWorkspaceCopy.editButtonHelp(capabilities: capabilities),
+            ReaderWorkspaceCopy.documentModeHelp(capabilities: capabilities),
             "HTML reports are read-only"
         )
     }
@@ -83,7 +83,8 @@ final class ReaderWorkspaceTests: XCTestCase {
             showInspector: true,
             isReviewTabSelected: true,
             hasActionableSelection: true,
-            hasActiveReviewSelection: false
+            hasActiveReviewSelection: false,
+            hasEditorConflict: true
         )
 
         XCTAssertTrue(editingWithConflict.shouldDisplayEditorPane)
@@ -93,6 +94,9 @@ final class ReaderWorkspaceTests: XCTestCase {
         XCTAssertFalse(editingWithConflict.showsRecoverableDraftCue)
         XCTAssertFalse(editingWithConflict.showsPassageCaptureBar)
         XCTAssertFalse(editingWithConflict.canFindInDocument)
+        var normalEditor = editingWithConflict
+        normalEditor.hasEditorConflict = false
+        XCTAssertTrue(normalEditor.canFindInDocument)
         XCTAssertFalse(editingWithConflict.canToggleSourceView(storeCanToggleSourceView: true))
     }
 
@@ -116,7 +120,7 @@ final class ReaderWorkspaceTests: XCTestCase {
         XCTAssertTrue(readerWithSelectionAndClosedReview.showsRecoverableDraftCue)
         XCTAssertTrue(readerWithSelectionAndClosedReview.showsPassageCaptureBar)
         XCTAssertTrue(
-            ReaderWorkspaceCopy.editButtonHelp(capabilities: readerWithSelectionAndClosedReview)
+            ReaderWorkspaceCopy.documentModeHelp(capabilities: readerWithSelectionAndClosedReview)
                 .contains("Unsaved draft available")
         )
 

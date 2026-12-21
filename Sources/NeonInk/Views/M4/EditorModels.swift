@@ -258,7 +258,11 @@ public enum EditorSourceNormalizer {
 
     /// Returns true if `text` contains any CR (`0x0D`) byte, including CRLF (`\r\n`) sequences.
     public static func containsNonLFLineEndings(_ text: String) -> Bool {
-        text.utf8.contains(0x0D)
+        if let found = text.utf8.withContiguousStorageIfAvailable({ bytes in
+            guard let start = bytes.baseAddress else { return false }
+            return memchr(start, 0x0D, bytes.count) != nil
+        }) { return found }
+        return text.utf8.contains(0x0D)
     }
 }
 

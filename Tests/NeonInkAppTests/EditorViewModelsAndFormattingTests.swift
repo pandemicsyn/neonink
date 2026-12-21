@@ -896,6 +896,22 @@ final class EditorViewModelsAndFormattingTests: XCTestCase {
 
     // MARK: - Line & Cursor Metrics
 
+    func testIncrementalLineOffsetsMatchFullRebuildAcrossUnicodeAndNewlines() {
+        let text = "🚀\nA\n\ne\u{0301}Z\n"
+        let original = EditorLineIndex(text: text)
+        let positions = text.indices.map { $0.utf16Offset(in: text) } + [text.utf16.count]
+        for start in positions {
+            for end in positions where end >= start {
+                let range = NSRange(location: start, length: end - start)
+                for replacement in ["", "\n", "\n\n", "café", "🌙\n\n航海\n"] {
+                    let updated = (text as NSString).replacingCharacters(in: range, with: replacement)
+                    let incremental = EditorLineIndex(updating: original, range: range, replacement: replacement)
+                    XCTAssertEqual(incremental, EditorLineIndex(text: updated))
+                }
+            }
+        }
+    }
+
     func testLineIndexComputesLineColumnAndEmojiSelection() {
         let text = "Line 1\nHi 🚀 there\nLine 3"
         let index = EditorLineIndex(text: text)

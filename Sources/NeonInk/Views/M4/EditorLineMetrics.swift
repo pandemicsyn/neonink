@@ -45,6 +45,40 @@ public struct EditorLineIndex: Equatable, Sendable {
         lineStarts.count
     }
 
+    /// Offsets immediately after a removed newline disappear, including the
+    /// start of the following line when the edit joins two paragraphs.
+    init(updating index: EditorLineIndex, range: NSRange, replacement: String) {
+        var starts = index.lineStarts
+        var offset = range.location
+        var inserted: [Int] = []
+        for unit in replacement.utf16 {
+            offset += 1
+            if unit == 0x0A { inserted.append(offset) }
+        }
+        let delta = offset - NSMaxRange(range)
+        let start = index.lineNumber(at: range.location) + 1
+        let end = index.lineNumber(at: NSMaxRange(range)) + 1
+        if delta != 0 {
+            for i in end..<starts.count { starts[i] += delta }
+        }
+        if start != end || !inserted.isEmpty {
+            starts.replaceSubrange(start..<end, with: inserted)
+        }
+        lineStarts = starts
+        utf16Length = index.utf16Length + delta
+    }
+
+    private func lineNumber(at offset: Int) -> Int {
+        var low = 0
+        var high = lineStarts.count - 1
+        while low <= high {
+            let mid = low + (high - low) / 2
+            if lineStarts[mid] <= offset { low = mid + 1 }
+            else { high = mid - 1 }
+        }
+        return max(0, high)
+    }
+
     /// Computes 1-based line, 1-based grapheme column, and selected grapheme count
     /// using only the indexed line start and the active line/selection slice.
     public func cursorMetrics(in text: String, selection: EditorSelection) -> EditorCursorMetrics {
@@ -54,19 +88,7 @@ public struct EditorLineIndex: Equatable, Sendable {
             in: nsString
         )
 
-        var low = 0
-        var high = lineStarts.count - 1
-        var lineIndex = 0
-        while low <= high {
-            let mid = low + (high - low) / 2
-            if lineStarts[mid] <= safeSelection.location {
-                lineIndex = mid
-                low = mid + 1
-            } else {
-                high = mid - 1
-            }
-        }
-
+        let lineIndex = lineNumber(at: safeSelection.location)
         let lineStart = lineStarts[lineIndex]
         let columnPrefixLength = max(0, safeSelection.location - lineStart)
         let column = columnPrefixLength > 0
@@ -132,6 +154,14 @@ final class EditorLineIndexCache {
         cachedSelection = selection
         cachedMetrics = metrics
         return metrics
+    }
+
+    func applyEdit(to previous: String, range: NSRange, replacement: String, result: String) {
+        guard let cachedText, let cachedIndex, Self.sharesContiguousUTF8Buffer(cachedText, previous) else { return }
+        self.cachedIndex = EditorLineIndex(updating: cachedIndex, range: range, replacement: replacement)
+        self.cachedText = result
+        cachedSelection = nil
+        cachedMetrics = nil
     }
 
     func lineIndex(for text: String) -> EditorLineIndex {

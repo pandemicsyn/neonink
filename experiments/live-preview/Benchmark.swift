@@ -38,6 +38,9 @@ func benchmark(_ args: [String]) throws {
         FileHandle.standardError.write(Data((message + "\n").utf8))
         exit(1)
     }
+    func checkResult(_ value: Bool, _ message: String = "Unexpected preview or source", line: Int = #line) {
+        if !value { fail("Check failed at Benchmark.swift:\(line). \(message)") }
+    }
     guard hasInk() else { fail("Blank first viewport. Use a nonempty fixture.") }
     func measure(_ action: () -> Void) -> Double {
         autoreleasepool {
@@ -49,11 +52,11 @@ func benchmark(_ args: [String]) throws {
     }
     func waitForMedia() {
         let deadline = Date().addingTimeInterval(15)
-        while editor.media.isLoading && Date() < deadline {
+        while editor.live.isLoadingMedia && Date() < deadline {
             RunLoop.current.run(until: Date().addingTimeInterval(0.005))
             draw()
         }
-        guard !editor.media.isLoading else { fail("Preview render timed out.") }
+        guard !editor.live.isLoadingMedia else { fail("Preview render timed out.") }
     }
     if check {
         func pixels() -> Data {
@@ -70,52 +73,53 @@ func benchmark(_ args: [String]) throws {
         let ready = (CACurrentMediaTime() - start) * 1000
         let title = pixels()
         let caret = (source as NSString).range(of: "six").location
-        precondition(!displayedLine(at: caret).contains("**") && displayedLine(at: 0).hasPrefix("#"))
+        checkResult(!displayedLine(at: caret).contains("**") && displayedLine(at: 0).hasPrefix("#"),
+                    "Selection \(view.selectedRange()), title \(displayedLine(at: 0)), body \(displayedLine(at: caret))")
         view.setSelectedRange(NSRange(location: caret, length: 0))
         let prose = pixels()
-        precondition(title != prose, "Stale paragraph after caret move")
-        precondition(displayedLine(at: caret).contains("**six**") && !displayedLine(at: 0).hasPrefix("#"))
+        checkResult(title != prose, "Stale paragraph after caret move")
+        checkResult(displayedLine(at: caret).contains("**six**") && !displayedLine(at: 0).hasPrefix("#"))
         editor.setPreview(false)
-        precondition(pixels() != prose)
+        checkResult(pixels() != prose)
         editor.setPreview(true)
         let restored = pixels()
-        precondition(restored == prose && view.selectedRange().location == caret && displayedLine(at: caret).contains("**six**"))
+        checkResult(restored == prose && view.selectedRange().location == caret && displayedLine(at: caret).contains("**six**"))
         view.insertText("🌊 ", replacementRange: view.selectedRange())
-        precondition(view.string.contains("**🌊 six**") && pixels() != prose)
+        checkResult(view.string.contains("**🌊 six**") && pixels() != prose)
         view.undoManager!.undo()
         draw()
-        precondition(view.string == source && displayedLine(at: caret).contains("**six**") && pixels() == prose)
+        checkResult(view.string == source && displayedLine(at: caret).contains("**six**") && pixels() == prose)
         let photo = (source as NSString).range(of: "![").location
         let diagram = (source as NSString).range(of: "```mermaid").location
         let checkBox = (source as NSString).range(of: "- [ ]").location
         func click(_ offset: Int) {
-            let rect = view.glyphRect(at: offset)
+            let rect = editor.live.glyphRect(at: offset)!
             let point = NSPoint(x: offset == checkBox ? rect.midX : view.visibleRect.midX, y: rect.midY)
-            let handled = view.handleClick?(point) ?? false
-            precondition(handled)
+            let handled = editor.live.handleClick(at: point)
+            checkResult(handled)
             draw()
         }
-        precondition(displayedLine(at: photo).hasPrefix("\u{fffc}"))
-        precondition(displayedLine(at: diagram).hasPrefix("\u{fffc}"))
+        checkResult(displayedLine(at: photo).hasPrefix("\u{fffc}"))
+        checkResult(displayedLine(at: diagram).hasPrefix("\u{fffc}"))
         click(checkBox)
-        precondition(view.string.contains("- [x] Pack"))
+        checkResult(view.string.contains("- [x] Pack"))
         view.undoManager!.undo()
         draw()
-        precondition(view.string == source && displayedLine(at: checkBox).hasPrefix("☐"))
+        checkResult(view.string == source && displayedLine(at: checkBox).hasPrefix("☐"))
         click(checkBox)
         click(checkBox)
-        precondition(view.string == source)
+        checkResult(view.string == source)
         click(photo)
-        precondition(displayedLine(at: photo).hasPrefix("!["))
+        checkResult(displayedLine(at: photo).hasPrefix("!["))
         click(diagram)
-        precondition(displayedLine(at: diagram).hasPrefix("```mermaid"))
+        checkResult(displayedLine(at: diagram).hasPrefix("```mermaid"))
         view.setSelectedRange(NSRange(location: caret, length: 0))
         draw()
-        precondition(displayedLine(at: diagram).hasPrefix("\u{fffc}"))
-        let wideHeight = view.glyphRect(at: photo).height
+        checkResult(displayedLine(at: diagram).hasPrefix("\u{fffc}"))
+        let wideHeight = editor.live.glyphRect(at: photo)!.height
         panel.setContentSize(NSSize(width: 510, height: 700))
         draw()
-        precondition(view.glyphRect(at: photo).height < wideHeight && view.glyphRect(at: checkBox).minY < 600)
+        checkResult(editor.live.glyphRect(at: photo)!.height < wideHeight && editor.live.glyphRect(at: checkBox)!.minY < 600)
         panel.setContentSize(NSSize(width: 780, height: 700))
         draw()
         // Include the photo and the cached diagram in every timed redraw.
@@ -124,8 +128,8 @@ func benchmark(_ args: [String]) throws {
             edits.append(measure { view.insertText("x", replacementRange: view.selectedRange()) })
             edits.append(measure { view.deleteBackward(nil) })
         }
-        precondition(view.string == source && editor.media.renderCount == 1)
-        precondition(displayedLine(at: photo).hasPrefix("\u{fffc}") && displayedLine(at: diagram).hasPrefix("\u{fffc}"))
+        checkResult(view.string == source && editor.live.diagramRenderCount == 1)
+        checkResult(displayedLine(at: photo).hasPrefix("\u{fffc}") && displayedLine(at: diagram).hasPrefix("\u{fffc}"))
         click(diagram)
         let stop = (source as NSString).range(of: "Waterfalls")
         view.setSelectedRange(stop)
@@ -135,32 +139,33 @@ func benchmark(_ args: [String]) throws {
         draw()
         waitForMedia()
         let update = (CACurrentMediaTime() - changed) * 1000
-        precondition(editor.media.renderCount == 2 && displayedLine(at: diagram).hasPrefix("\u{fffc}"))
-        precondition(pixels() != prose)
+        checkResult(editor.live.diagramRenderCount == 2 && displayedLine(at: diagram).hasPrefix("\u{fffc}"))
+        checkResult(pixels() != prose)
         view.undoManager!.undo()
         draw()
-        precondition(view.string == source)
+        checkResult(view.string == source)
         print(String(format: "Aurora sample (ms)  first prose %.2f  both previews %.2f  edit p95 %.2f  changed diagram %.2f",
                      first, ready, p95(edits), update))
         let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }
         view.selectAll(nil)
         draw()
-        precondition(view.writeSelection(to: pasteboard, types: view.writablePasteboardTypes))
-        precondition(pasteboard.string(forType: .string) == source, "Display characters leaked into copied Markdown")
+        checkResult(view.writeSelection(to: pasteboard, types: view.writablePasteboardTypes))
+        checkResult(pasteboard.string(forType: .string) == source, "Display characters leaked into copied Markdown")
         view.setSelectedRange(NSRange(location: view.textStorage!.length, length: 0))
         draw()
-        precondition(displayedLine(at: view.textStorage!.length - 1).contains("**Source**"))
+        checkResult(displayedLine(at: view.textStorage!.length - 1).contains("**Source**"))
         view.insertText("\n**more**", replacementRange: view.selectedRange())
         draw()
-        precondition(displayedLine(at: view.selectedRange().location - 1).hasPrefix("**more**"))
+        checkResult(displayedLine(at: view.selectedRange().location - 1).hasPrefix("**more**"))
         view.insertText("\n- [] test", replacementRange: view.selectedRange())
         draw()
         let compact = view.textStorage!.length - "- [] test".utf16.count
-        precondition(displayedLine(at: compact).hasPrefix("☐"))
-        let marker = view.glyphRect(at: compact)
-        precondition(view.handleClick?(NSPoint(x: marker.midX, y: marker.midY)) == true)
-        precondition(view.string.hasSuffix("- [x] test"))
+        checkResult(displayedLine(at: compact).hasPrefix("☐"))
+        let marker = editor.live.glyphRect(at: compact)!
+        checkResult(editor.live.handleClick(at: NSPoint(x: marker.midX, y: marker.midY)))
+        checkResult(view.string.hasSuffix("- [x] test"))
+        checkResult(view.selectedRange().location == compact + "- [x] ".utf16.count)
         print("Passed reveal, source, undo, copy, Unicode, image, diagram, resize and task checks")
         return
     }
@@ -216,15 +221,15 @@ func benchmark(_ args: [String]) throws {
         for _ in 0..<20 {
             typing.append(measure { view.insertText("x", replacementRange: view.selectedRange()) })
         }
-        precondition(view.selectedRange().location == anchor + 20)
+        checkResult(view.selectedRange().location == anchor + 20)
         checkCaret()
         for _ in 0..<20 {
             typing.append(measure { view.deleteBackward(nil) })
         }
-        precondition(view.selectedRange().location == anchor)
+        checkResult(view.selectedRange().location == anchor)
         checkCaret()
     }
-    precondition(view.string == source)
+    checkResult(view.string == source)
     func p95(_ samples: [Double]) -> Double {
         samples.sorted()[Int(ceil(0.95 * Double(samples.count))) - 1]
     }
@@ -235,7 +240,7 @@ func benchmark(_ args: [String]) throws {
             task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
         }
     }
-    precondition(result == KERN_SUCCESS)
+    checkResult(result == KERN_SUCCESS)
     let report = [
         "open": first, "edit": p95(typing), "move": p95(moving), "scroll": p95(scrolling),
         "firstMax": typing[0], "laterMax": typing.dropFirst().max()!,

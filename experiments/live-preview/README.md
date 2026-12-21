@@ -1,6 +1,6 @@
 # Live Preview experiment
 
-Run from the repository root on macOS with the project’s Swift toolchain. The launcher builds a separate Swift package under `.build/live-preview`. It uses the local NeonInkCore package for asset resolution and isolated Mermaid rendering. The first build resolves the repository’s pinned dependencies.
+Run from the repository root on macOS with the project’s Swift toolchain. The launcher builds a separate Swift package under `.build/live-preview`. It runs the same TextKit 2 display code as the app, including local asset resolution and isolated Mermaid rendering. The first build resolves the repository’s pinned dependencies.
 
 ```sh
 experiments/live-preview/run                 # Try the sample
@@ -13,9 +13,9 @@ experiments/live-preview/run --bench         # Compare plain and live on synthet
 
 - Checkboxes toggle between `- [ ]` and `- [x]` with native undo. This experiment also accepts `- []` as shorthand for an unchecked task. Use the spaced form for compatibility with the Neon Ink reader.
 - An image on its own line, like `![Aurora](sky.png)`, loads from the document directory or a subdirectory. Remote images and paths outside that directory stay as source.
-- A standalone Mermaid block starts with three backticks followed by `mermaid` and ends with three backticks. Source stays visible during rendering and when rendering fails. The application caches up to 16 images and diagrams in memory.
+- A standalone Mermaid block starts with three backticks followed by `mermaid` and ends with three backticks. Source stays visible during rendering and when rendering fails. The in-memory cache limits previews to 16 items and a 64 MiB cost budget.
 
-TextKit 2 requests display paragraphs on demand. Hidden delimiters use zero-width characters in display copies so UTF-16 offsets still match the original Markdown. The prototype recognizes simple headings, bullets, tasks, bold, italics, inline code and links. It has a small line-based parser. Nested, escaped and other fenced content can render incorrectly. Revealing syntax can reflow a line.
+TextKit 2 requests display paragraphs on demand. Hidden delimiters use zero-width characters in display copies so UTF-16 offsets still match the original Markdown. Live recognizes simple headings, bullets, tasks, bold, italics, strikethrough, inline code and links. Ordinary code fences stay literal. Nested or escaped inline syntax may display imperfectly. Tables remain Markdown. Revealing syntax can reflow a line.
 
 ## Reading the benchmark
 
@@ -27,21 +27,21 @@ Both modes use the same editable text view. Plain disables the display delegate.
 
 Each operation includes layout and a bitmap redraw in a 780 × 700 point panel. These numbers measure synchronous work. They exclude hardware input, display presentation, Neon Ink’s reader and its editing session services.
 
-## Local results
+## In the app
 
-Measured on an M4 Pro running macOS 27.2.1 and Swift 6.4.4. All timings are in milliseconds.
+On the test branch, open an editable Markdown note from Documents or Quick Open. **Live** is the default for a normal open. Click a task box to change its Markdown, or Command-click a link to follow it. Images can resolve elsewhere inside the same library. Use **⌥⌘U** to switch between Live and Source without losing undo history. **⌘F** searches the current text in either mode.
 
-The built-in sample (`--check`) measures text and media separately. Across five fresh processes after warmup, the median first prose draw took 24.60 ms. Both the aurora and route were visible at 392.02 ms. With both previews visible, the median edit p95 was 2.66 ms across 120 insertions and deletions per run. The check verifies that prose edits reuse the diagram. Changing a stop and leaving the block took a median 33.14 ms to show the updated route, including the asynchronous wait.
+Press **⌘S** to save. Choose **Read** or press **⌘Return** for the full saved rendering, passage selection and review. Unsaved edits remain in a recovery draft. Press **⌥⌘E** in Read to edit with Live Preview. Inbox reviews, search passages, direct heading links and recovery prompts start in Read. HTML and forced source fallbacks retain their existing read-only behavior.
 
-The default `--bench` workload measures mixed Markdown without media.
+### Measuring the mounted workspace
 
-| Size | Mode | Open | Edit p95 | Move p95 | Scroll p95 | Peak MiB |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
-| 50 KiB | Plain | 24.88 | 2.07 | 0.89 | 1.71 | 22.61 |
-| 50 KiB | Live | 29.93 | 2.60 | 1.88 | 2.20 | 24.99 |
-| 500 KiB | Plain | 23.52 | 1.78 | 0.70 | 1.55 | 23.97 |
-| 500 KiB | Live | 30.13 | 2.23 | 1.84 | 2.23 | 26.34 |
-| 2 MiB | Plain | 26.80 | 1.84 | 0.71 | 1.62 | 28.99 |
-| 2 MiB | Live | 39.80 | 2.24 | 1.84 | 1.91 | 31.31 |
+Run these commands at the repository root. The first workload alternates insertions and deletions, exercising the transition between a clean file and an unsaved draft on each key. The second types 21 characters before deleting them.
 
-The largest recurring difference was the cost of moving the caret between lines. Peak edit latency varied across runs. Both modes occasionally exceeded 6.94 ms, the duration of a 144 Hz frame. This benchmark cannot show whether any particular frame missed presentation.
+```sh
+NEONINK_LIVE_BENCH=1 swift test -c release -Xswiftc -warnings-as-errors --filter AppEditorControllerTests.testLiveWorkspaceTypingBenchmark
+NEONINK_LIVE_BENCH=burst swift test -c release --skip-build --filter AppEditorControllerTests.testLiveWorkspaceTypingBenchmark
+```
+
+Both workloads use temporary files near 50 KiB, 500 KiB and 2 MiB. The test mounts the document workspace in a 940 × 650 point panel, switches from Live to Source and checks that edits round-trip. It reports the interval from the open request through the first Live draw separately. This includes file loading, the draft check and editor setup in an already running test process.
+
+The typing test measures 120 operations per mode across the beginning, middle and last 15% of each note. Each sample includes the AppKit edit, editor session bindings, a forced SwiftUI workspace layout and a TextKit viewport redraw into a bitmap. File open, seeking, delayed draft writes and hardware display presentation fall outside the typing measurement. The individual edit and layout percentiles describe different samples and should not be added.
