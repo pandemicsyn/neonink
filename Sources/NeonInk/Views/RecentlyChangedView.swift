@@ -72,7 +72,8 @@ struct RecentlyChangedView: View {
             scope: scope,
             visibleItems: items,
             scanningLibraryIDs: scanningLibraryIDs,
-            isLoading: isLoading
+            isLoading: isLoading,
+            showOnlyChangesSinceReading: store?.showOnlyChangesSinceReading == true
         )
     }
 
@@ -101,12 +102,7 @@ struct RecentlyChangedView: View {
                     .help("Only previously read files with newer revisions. A first scan creates no review requests.")
                     .frame(maxWidth: .infinity, alignment: .leading).padding(12)
             }
-            if currentItems.isEmpty && store?.showOnlyChangesSinceReading == true && !isBusyInScope {
-                ContentUnavailableView("No new changes", systemImage: "checkmark.circle",
-                                       description: Text("Only files you’ve read can appear here. A first scan adds no review requests."))
-            } else {
-                contentArea(items: currentItems, emptyKind: currentEmptyKind)
-            }
+            contentArea(items: currentItems, emptyKind: currentEmptyKind)
 
             Rectangle()
                 .fill(colors.border.swiftUIColor)
@@ -396,6 +392,10 @@ struct RecentlyChangedView: View {
                 message: "Reconnect a library folder from the sidebar to browse recently modified documents.",
                 colors: colors
             )
+
+        case .noNewChanges:
+            ContentUnavailableView("No new changes", systemImage: "checkmark.circle",
+                                   description: Text("Only files you’ve read can appear here. A first scan adds no review requests."))
 
         case .noDocuments(let scopedLibraryName, let canBroadenToAllLibraries):
             M2EmptyStateView(

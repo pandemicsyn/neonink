@@ -349,6 +349,28 @@ final class RecentlyChangedTests: XCTestCase {
 
     // MARK: - 2. Empty States & Timestamp Formatting
 
+    func testChangesSinceReadingDoesNotHideReconnectAddLibraryOrProgress() {
+        let connected = SearchLibraryOption(id: UUID(), displayName: "Notes", isOffline: false)
+        let offline = SearchLibraryOption(id: UUID(), displayName: "Archive", isOffline: true)
+        func state(_ libraries: [SearchLibraryOption], scope: FullTextSearchScope = .allLibraries,
+                   scanning: Set<UUID> = [], loading: Bool = false) -> RecentlyChangedEmptyStateKind? {
+            RecentlyChangedPresentation.emptyState(
+                libraries: libraries, scope: scope, visibleItems: [], scanningLibraryIDs: scanning,
+                isLoading: loading, showOnlyChangesSinceReading: true
+            )
+        }
+
+        XCTAssertEqual(state([]), .noLibraries)
+        XCTAssertEqual(state([offline]), .allLibrariesOffline)
+        XCTAssertEqual(state([connected, offline], scope: .library(offline.id)),
+                       .scopedLibraryOffline(libraryID: offline.id, libraryName: "Archive", hasOtherConnectedLibraries: true))
+        for scope in [FullTextSearchScope.allLibraries, .library(connected.id)] {
+            XCTAssertEqual(state([connected], scope: scope, scanning: [connected.id]), .scanning)
+            XCTAssertEqual(state([connected], scope: scope, loading: true), .loading)
+            XCTAssertEqual(state([connected], scope: scope), .noNewChanges)
+        }
+    }
+
     func testEmptyStatesCoverNoLibrariesScanningOfflineAndEmptyScope() {
         let libA = SearchLibraryOption(id: UUID(), displayName: "Notes", isOffline: false)
         let libB = SearchLibraryOption(id: UUID(), displayName: "Docs", isOffline: true)
