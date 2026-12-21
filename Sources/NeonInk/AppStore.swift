@@ -332,7 +332,7 @@ public final class AppStore {
     public var systemColorScheme: ThemeAppearance = .light
     public var livePreviewOverride: ResolvedThemeSnapshot?
 
-    /// Latest measured width of the reader text container (clamped to columnWidth).
+    /// Latest measured width of the reader text container (clamped to the active layout width).
     public var lastReaderContentWidth: CGFloat = 720
 
     /// Monotonically increasing revision when a scroll target or find highlight updates.
@@ -3198,7 +3198,7 @@ public final class AppStore {
     }
 
     public var effectiveRenderWidth: CGFloat {
-        min(max(320, lastReaderContentWidth), CGFloat(activeThemeSnapshot.typography.columnWidth))
+        min(max(320, lastReaderContentWidth), activeThemeSnapshot.typography.layoutWidth)
     }
 
     public func reRenderPreservingAnchor(contentWidth: CGFloat? = nil) {

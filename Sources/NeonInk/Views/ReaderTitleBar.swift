@@ -172,6 +172,15 @@ private struct DocumentMenu: View {
             if !store.sourceEditor.isEditing {
                 Button(store.showSourceView ? "Show Rendered Reader" : "Show Source View") { dismiss(); store.toggleSourceView() }
                     .disabled(!store.canToggleSourceView)
+                if !store.showSourceView, id.format == .markdown {
+                    Picker("Reading width", selection: Binding(
+                        get: { store.appearance.typography.measure },
+                        set: { mode in store.updateTypography { $0.measure = mode } }
+                    )) {
+                        Text("Comfortable").tag(ReadingMeasure.comfortable)
+                        Text("Custom").tag(ReadingMeasure.custom)
+                    }.pickerStyle(.segmented)
+                }
                 ComparisonDestinations(store: store) { dismiss() }
             }
             Button(store.isDistractionFree ? "Exit Focus" : "Enter Focus") { dismiss(); store.isDistractionFree.toggle() }

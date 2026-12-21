@@ -414,8 +414,8 @@ public enum MarkdownDocumentRenderer {
         let baseSize = CGFloat(snapshot.typography.fontSize)
         let lineMultiple = CGFloat(snapshot.typography.lineSpacingMultiple)
 
-        let h1Font = typeface.nsFont(size: baseSize * 1.85, weight: .bold)
-        let h2Font = typeface.nsFont(size: baseSize * 1.48, weight: .bold)
+        let h1Font = typeface.nsFont(size: baseSize * 2.05, weight: .bold)
+        let h2Font = typeface.nsFont(size: baseSize * 1.52, weight: .bold)
         let h3Font = typeface.nsFont(size: baseSize * 1.24, weight: .semibold)
         let bodyFont = typeface.nsFont(size: baseSize, weight: .regular)
         let codeFont = NSFont.monospacedSystemFont(ofSize: max(11, baseSize * 0.88), weight: .regular)
@@ -523,6 +523,8 @@ public enum MarkdownDocumentRenderer {
         let mkTheme = makeMarkdownKitTheme(from: snapshot)
         let mkAppearance: MarkdownAppearance = snapshot.theme.appearance == .dark ? .dark : .light
         let effectiveWidth = max(280, contentWidth)
+        let proseInset = snapshot.typography.measure == .comfortable
+            ? max(0, floor((effectiveWidth - snapshot.typography.proseWidth) / 2)) : 0
 
         let solver = LayoutSolver(
             theme: mkTheme,
@@ -624,7 +626,7 @@ public enum MarkdownDocumentRenderer {
                     mermaidMeta = (source, estimatedHeight, snippet)
                 }
             } else if isTable {
-                // Preserve NSTextTableBlock paragraph styles intact.
+                styleReadingTable(blockAttr, snapshot: snapshot, sideInset: proseInset)
                 blockKind = .table
             } else if node is BlockQuoteNode {
                 styleBlockQuote(
@@ -643,6 +645,14 @@ public enum MarkdownDocumentRenderer {
                 blockKind = .thematicBreak
             } else {
                 blockKind = .paragraph
+            }
+
+            if proseInset > 0 {
+                switch blockKind {
+                case .codeBlock, .table: break
+                default:
+                    if !blockAttr.containsAttachments { insetProse(blockAttr, by: proseInset) }
+                }
             }
 
             // Ensure comfortable breathing room when a non-table block follows a table.
@@ -749,6 +759,59 @@ public enum MarkdownDocumentRenderer {
 
     // MARK: - Block Styling Helpers
 
+    private static func insetProse(_ text: NSMutableAttributedString, by amount: CGFloat) {
+        text.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+            let original = value as? NSParagraphStyle ?? .default
+            guard original.textBlocks.isEmpty, let style = original.mutableCopy() as? NSMutableParagraphStyle else { return }
+            style.firstLineHeadIndent += amount
+            style.headIndent += amount
+            if style.tailIndent <= 0 { style.tailIndent -= amount }
+            text.addAttribute(.paragraphStyle, value: style, range: range)
+        }
+    }
+
+    /// Keep native text-table semantics, selection, and the author's column alignment.
+    /// Only compact tables lose the vertical grid. Large matrices keep the full grid.
+    private static func styleReadingTable(_ text: NSMutableAttributedString, snapshot: ResolvedThemeSnapshot, sideInset: CGFloat) {
+        let all = NSRange(location: 0, length: text.length)
+        var cells: [(NSParagraphStyle, NSTextTableBlock, NSRange)] = []
+        var dense = false
+        text.enumerateAttribute(.paragraphStyle, in: all) { value, range, stop in
+            guard let style = value as? NSParagraphStyle, let block = style.textBlocks.first as? NSTextTableBlock else { return }
+            guard block.table.numberOfColumns <= 4, block.startingRow < 7 else {
+                dense = true
+                stop.pointee = true
+                return
+            }
+            cells.append((style, block, range))
+        }
+        guard !dense else { return }
+        for (original, block, range) in cells {
+            guard let style = original.mutableCopy() as? NSMutableParagraphStyle,
+                  let cell = block.copy() as? NSTextTableBlock else { continue }
+            let header = cell.startingRow == 0
+            let columns = max(cell.table.numberOfColumns, 1)
+            let indent = min(sideInset, max(0, (cell.contentWidth - 72) * CGFloat(columns) / 2))
+            cell.setWidth(0, type: .absoluteValueType, for: .border)
+            cell.setWidth(header ? 1.25 : 0.75, type: .absoluteValueType, for: .border, edge: .maxY)
+            cell.setWidth(5, type: .absoluteValueType, for: .padding)
+            cell.setBorderColor(snapshot.colors.tableBorder.nsColor)
+            cell.backgroundColor = .clear
+            if indent > 0 {
+                cell.setContentWidth(cell.contentWidth - 2 * indent / CGFloat(columns), type: .absoluteValueType)
+                if cell.startingColumn == 0 { cell.setWidth(indent, type: .absoluteValueType, for: .margin, edge: .minX) }
+                if cell.startingColumn == columns - 1 { cell.setWidth(indent, type: .absoluteValueType, for: .margin, edge: .maxX) }
+            }
+            style.textBlocks = [cell]
+            let size = CGFloat(snapshot.typography.fontSize)
+            let font = NSFont.monospacedDigitSystemFont(ofSize: header ? max(12, 0.9 * size) : size,
+                                                        weight: header ? .semibold : .regular)
+            text.addAttributes([.paragraphStyle: style, .font: font,
+                                .foregroundColor: header ? snapshot.colors.mutedText.nsColor : snapshot.colors.text.nsColor],
+                               range: range)
+        }
+    }
+
     private static func styleHeader(
         _ attr: NSMutableAttributedString,
         level: Int,
@@ -770,7 +833,7 @@ public enum MarkdownDocumentRenderer {
             default: headingColor = colors.heading3.nsColor
             }
         } else {
-            headingColor = level == 1 ? colors.accent.nsColor : colors.text.nsColor
+            headingColor = colors.text.nsColor
         }
 
         // Apply heading foreground while preserving links and inline code styling.

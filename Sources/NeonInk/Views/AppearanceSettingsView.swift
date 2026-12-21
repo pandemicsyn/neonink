@@ -515,27 +515,38 @@ struct AppearanceSettingsView: View {
                         .frame(width: 64, alignment: .trailing)
                 }
 
-                // Reading Column Width
-                HStack(spacing: 16) {
-                    Text("Reading Column Width")
-                        .font(.subheadline)
-                        .frame(width: 155, alignment: .leading)
+                Picker("Reading width", selection: Binding(
+                    get: { typography.measure },
+                    set: { mode in store.updateTypography { $0.measure = mode } }
+                )) {
+                    Text("Comfortable").tag(ReadingMeasure.comfortable)
+                    Text("Custom").tag(ReadingMeasure.custom)
+                }.pickerStyle(.segmented)
+                if typography.measure == .comfortable {
+                    Text("About 70 characters per line. Images, code and wide tables can use more space.")
+                        .font(.callout).foregroundStyle(.secondary)
+                } else {
+                    HStack(spacing: 16) {
+                        Text("Reading Column Width")
+                            .font(.subheadline)
+                            .frame(width: 155, alignment: .leading)
 
-                    Slider(
-                        value: Binding(
-                            get: { typography.columnWidth },
-                            set: { newWidth in
-                                store.updateTypography { $0.columnWidth = newWidth }
-                            }
-                        ),
-                        in: 560...960,
-                        step: 20
-                    )
+                        Slider(
+                            value: Binding(
+                                get: { typography.columnWidth },
+                                set: { newWidth in
+                                    store.updateTypography { $0.columnWidth = newWidth }
+                                }
+                            ),
+                            in: 560...960,
+                            step: 20
+                        )
 
-                    Text("\(Int(typography.columnWidth.rounded())) pt")
-                        .font(.system(size: 12, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 64, alignment: .trailing)
+                        Text("\(Int(typography.columnWidth.rounded())) pt")
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 64, alignment: .trailing)
+                    }
                 }
             }
             .padding(14)

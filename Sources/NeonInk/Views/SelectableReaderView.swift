@@ -517,7 +517,7 @@ struct SelectableReaderView: NSViewRepresentable {
             }
             mermaidController = controller
 
-            let width = lastReportedWidth > 0 ? lastReportedWidth : CGFloat(view.themeSnapshot.typography.columnWidth)
+            let width = lastReportedWidth > 0 ? lastReportedWidth : view.themeSnapshot.typography.layoutWidth
             controller.sync(
                 documentID: view.documentID,
                 documentURL: view.documentURL,
@@ -811,7 +811,7 @@ struct SelectableReaderView: NSViewRepresentable {
             let viewportWidth = scrollView.contentSize.width
             guard viewportWidth > 80 else { return }
 
-            let desiredColumnWidth = CGFloat(parent.themeSnapshot.typography.columnWidth)
+            let desiredColumnWidth = parent.themeSnapshot.typography.layoutWidth
             let metrics = Self.columnMetrics(
                 viewportWidth: viewportWidth,
                 desiredColumnWidth: desiredColumnWidth

@@ -684,30 +684,56 @@ public enum ReadingTypeface: String, Codable, CaseIterable, Identifiable, Sendab
     }
 }
 
+public enum ReadingMeasure: String, Codable, Equatable, Hashable, Sendable {
+    case comfortable
+    case custom
+}
+
 public struct ReadingTypographySettings: Codable, Equatable, Hashable, Sendable {
     public var typeface: ReadingTypeface
     public var fontSize: Double
     public var lineSpacingMultiple: Double
+    /// Remember the point setting even while Comfortable is selected.
     public var columnWidth: Double
+    public var measure: ReadingMeasure
 
     public init(
         typeface: ReadingTypeface = .systemSans,
         fontSize: Double = 16,
         lineSpacingMultiple: Double = 1.5,
-        columnWidth: Double = 720
+        columnWidth: Double? = nil,
+        measure: ReadingMeasure? = nil
     ) {
         self.typeface = typeface
         self.fontSize = fontSize
         self.lineSpacingMultiple = lineSpacingMultiple
-        self.columnWidth = columnWidth
+        self.columnWidth = columnWidth ?? 720
+        self.measure = measure ?? (columnWidth == nil ? .comfortable : .custom)
     }
 
-    public static let `default` = ReadingTypographySettings(
-        typeface: .systemSans,
-        fontSize: 16,
-        lineSpacingMultiple: 1.5,
-        columnWidth: 720
-    )
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        typeface = try container.decode(ReadingTypeface.self, forKey: .typeface)
+        fontSize = try container.decode(Double.self, forKey: .fontSize)
+        lineSpacingMultiple = try container.decode(Double.self, forKey: .lineSpacingMultiple)
+        columnWidth = try container.decode(Double.self, forKey: .columnWidth)
+        // Older installations only stored a point width. Leave their exact measure intact.
+        measure = try container.decodeIfPresent(ReadingMeasure.self, forKey: .measure) ?? .custom
+    }
+
+    public var proseWidth: CGFloat {
+        guard measure == .comfortable else { return CGFloat(columnWidth) }
+        // Measure running text with the actual font, rather than assuming one em per character.
+        let sample = "The last light left the valley as we packed the camera and walked home."
+        let font = typeface.nsFont(size: CGFloat(fontSize))
+        return ceil((sample as NSString).size(withAttributes: [.font: font]).width * 70 / CGFloat(sample.count))
+    }
+
+    public var layoutWidth: CGFloat {
+        measure == .custom ? CGFloat(columnWidth) : ceil(proseWidth * 1.16)
+    }
+
+    public static let `default` = ReadingTypographySettings()
 }
 
 // MARK: - AppearancePreferences & ResolvedThemeSnapshot
