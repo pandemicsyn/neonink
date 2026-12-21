@@ -4,7 +4,7 @@ The Neon Ink landing page and product docs, built with [Astro](https://astro.bui
 
 ## Where the content comes from
 
-The landing page lives in `src/pages/index.astro`. Every other page is generated from the repository on each `dev` and `build` by `integrations/repo-docs.mjs`:
+The landing page lives in `src/pages/index.astro`. The guides below are generated from the repository on each `dev` and `build` by `integrations/repo-docs.mjs`.
 
 | Site page | Source |
 | --- | --- |
@@ -16,6 +16,14 @@ The landing page lives in `src/pages/index.astro`. Every other page is generated
 Edit the originals, not the generated copies (they are gitignored). Repo-relative links are rewritten to site routes, and anything not published links to GitHub. Milestone progress on the landing page is counted from the checkboxes in `ROADMAP.md`.
 
 The homepage pairs the Milestone 1 trailer (`public/neon-ink.mp4`) with its Iceland field journal artwork (`src/assets/aurora.png`). The reader previews in `public/readers/<theme-id>.webp` are 1920 × 1239 captures of the same journal in each app theme. Keep the window size and pane positions consistent when updating them because the mobile layout crops to the reading pane. The Appearance screenshot comes from the Milestone 1 pull request.
+
+### Interface audit
+
+The [beta 1 interface audit](https://neonink.app/audit/) is public by direct link and stays out of the site navigation and search. Copy the address while viewing a finding to share that exact comparison.
+
+After Starlight finishes indexing, `pnpm build` extracts the report and its screenshots from a pinned directory on `pr-assets` into `dist/audit/`. A full clone includes the snapshot. For a shallow or single-branch clone, run `git fetch origin pr-assets` before building. Use `pnpm preview` after building to inspect the report locally.
+
+To publish a revision, add the reviewed HTML and its relative image files to `pr-assets` and update `AUDIT` in `integrations/interface-audit.mjs`.
 
 ## Themes
 
