@@ -264,6 +264,39 @@ final class ReaderAndHTMLTests: XCTestCase {
         }
     }
 
+    func testImagePreflightPreservesReferenceImagesAndBlocksOutsideSources() throws {
+        let root = try makeTempDirectory(prefix: "ImagePreflight")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LibraryRecord(displayName: "Trips", rootPath: root.path)
+        let local = try writeUTF8("png", to: "assets/sky.png", in: root)
+        let id = DocumentID(libraryID: library.id, relativePath: "notes/plan.md")
+        let body = """
+        # 夜空
+
+        > ![Local][sky]
+
+        ![Remote][blocked]
+
+        ![Outside][outside]
+
+        [sky]: ../assets/sky.png
+        [blocked]: https://example.com/sky.png
+        [outside]: ../../outside.png
+        """
+        _ = try writeUTF8(body, to: id.relativePath, in: root)
+        let loaded = try DocumentLoader.load(documentID: id, in: library)
+        let document = try XCTUnwrap(loaded.parsedDocument)
+        var images = [ImageNode]()
+        func collect(_ node: MarkdownNode) {
+            if let image = node as? ImageNode { images.append(image) }
+            for child in node.children { collect(child) }
+        }
+        collect(document)
+        XCTAssertEqual(images.map(\.altText), ["Local", "Remote", "Outside"])
+        XCTAssertEqual(images.map(\.source), [local.resolvingSymlinksInPath().absoluteString, nil, nil])
+        XCTAssertEqual(loaded.outline.map(\.title), ["夜空"])
+    }
+
     func testMarkdownRenderingCoversAllElementsLocalImageAndLinkStyling() async throws {
         let root = try makeTempDirectory(prefix: "RichMarkdown")
         defer { try? FileManager.default.removeItem(at: root) }

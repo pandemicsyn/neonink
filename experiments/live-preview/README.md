@@ -45,3 +45,15 @@ NEONINK_LIVE_BENCH=burst swift test -c release --skip-build --filter AppEditorCo
 Both workloads use temporary files near 50 KiB, 500 KiB and 2 MiB. The test mounts the document workspace in a 940 × 650 point panel, switches from Live to Source and checks that edits round-trip. It reports the interval from the open request through the first Live draw separately. This includes file loading, the draft check and editor setup in an already running test process.
 
 The typing test measures 120 operations per mode across the beginning, middle and last 15% of each note. Each sample includes the AppKit edit, editor session bindings, a forced SwiftUI workspace layout and a TextKit viewport redraw into a bitmap. File open, seeking, delayed draft writes and hardware display presentation fall outside the typing measurement. The individual edit and layout percentiles describe different samples and should not be added.
+
+### Local release measurements
+
+Apple M4 Pro, macOS 27.2.1, Swift 6.4.4. Each column shows the median of five fresh test processes. The first Live draw was measured during the burst runs. Typing columns report the 95th percentile for each run before taking the median. The notes contain repeated Unicode prose, emphasis and links. They have no images or diagrams. The standalone `--check` run exercises those separately.
+
+| File | First Live draw | Live burst | Source burst | Live alternating | Source alternating |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 50 KiB | 125 ms | 6.75 ms | 4.25 ms | 7.66 ms | 5.10 ms |
+| 500 KiB | 158 ms | 7.18 ms | 5.01 ms | 8.27 ms | 5.79 ms |
+| 2 MiB | 470 ms | 9.97 ms | 7.98 ms | 10.96 ms | 8.75 ms |
+
+The 50 KiB note opens first and includes workspace initialization. Background load varied during the runs. The 2 MiB Live burst p95 ranged from 8.73 to 10.17 ms. One 2 MiB alternating run reached 17.13 ms at p95.
