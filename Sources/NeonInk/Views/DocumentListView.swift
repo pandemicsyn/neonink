@@ -244,7 +244,7 @@ struct DocumentListView: View {
                 .foregroundStyle(colors.text.swiftUIColor)
                 .multilineTextAlignment(.center)
 
-            Text("Choose a folder of Markdown notes or HTML reports. Adding it leaves your files unchanged and keeps agent access off.")
+            Text("Choose a folder of Markdown or HTML files. Adding it leaves your files unchanged and keeps agent access off.")
                 .font(.system(size: 12))
                 .foregroundStyle(colors.mutedText.swiftUIColor)
                 .multilineTextAlignment(.center)
@@ -398,7 +398,7 @@ private struct DocumentRowView: View {
         let detail = locations.subtitle(item.id, library: showLibrary ? libraryName : nil)
         Button(action: onSelect) {
             HStack(spacing: 9) {
-                if item.format == .html { ReportIcon() }
+                if item.format == .html { HTMLFileIcon() }
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
                         MatchedName(name: locations.title(item.id), query: query)
@@ -430,7 +430,7 @@ private struct DocumentRowView: View {
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }
         .help("\(libraryName) › \(item.relativePath)")
-        .accessibilityLabel("\(item.fileName), \(item.format == .html ? "HTML report" : "Markdown document"), in \(libraryName), path \(item.relativePath)")
+        .accessibilityLabel("\(item.fileName), \(M2FormatIcons.accessibleDescription(for: item.format)), in \(libraryName), path \(item.relativePath)")
         .accessibilityHint("Open document in the reader")
         .accessibilityValue(isOpen ? "Currently open" : "")
         .accessibilityAddTraits(isAccessibilitySelected ? .isSelected : [])

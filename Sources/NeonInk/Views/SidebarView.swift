@@ -428,7 +428,7 @@ struct SidebarView: View {
             Text("No libraries added yet.")
                 .font(.system(size: 12))
                 .foregroundStyle(colors.mutedText.swiftUIColor)
-            Text("Add any local folder to read Markdown and HTML reports without modifying files.")
+            Text("Add any local folder to read Markdown and HTML files without modifying files.")
                 .font(.system(size: 11))
                 .foregroundStyle(colors.mutedText.swiftUIColor.opacity(0.85))
                 .fixedSize(horizontal: false, vertical: true)

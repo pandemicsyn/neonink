@@ -310,8 +310,8 @@ private struct IsolatedHTMLWebViewRepresentable: NSViewRepresentable {
     ) {
         let name = documentURL.lastPathComponent
         let label = name.isEmpty
-            ? "Isolated HTML report preview"
-            : "Isolated HTML report preview: \(name)"
+            ? "Isolated HTML preview"
+            : "Isolated HTML preview: \(name)"
         if webView.accessibilityLabel() != label {
             webView.setAccessibilityLabel(label)
         }
@@ -320,7 +320,7 @@ private struct IsolatedHTMLWebViewRepresentable: NSViewRepresentable {
             webView.setAccessibilityValue(value)
         }
         webView.setAccessibilityHelp(
-            "Read-only isolated HTML report. Select text to annotate in Review."
+            "Read-only isolated HTML file. Select text to annotate in Review."
         )
     }
 

@@ -1,7 +1,7 @@
 import NeonInkCore
 import SwiftUI
 
-/// Polished native Inbox row for a submitted Markdown document or HTML report.
+/// Polished native Inbox row for a submitted Markdown document or HTML file.
 ///
 /// Keeps primary document opening, explicit Inbox review (`Mark Reviewed` / `Reopen Review`),
 /// and optional conversation actions as non-nested sibling controls so macOS hover states,
@@ -123,7 +123,7 @@ struct ReviewInboxRowView: View {
     private var fileAndLibraryLine: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 4) {
-                if entry.format == .html { ReportIcon() }
+                if entry.format == .html { HTMLFileIcon() }
                 Text(verbatim: "\(location) › \(entry.fileName)").lineLimit(2).truncationMode(.middle)
                 Spacer(minLength: 0)
                 if isOpenInReader { Text("Open").fontWeight(.semibold) }

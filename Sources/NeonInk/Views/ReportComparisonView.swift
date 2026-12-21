@@ -3,7 +3,7 @@ import NeonInkCore
 import SwiftUI
 import WebKit
 
-/// A retained revision contains the standalone report, not its adjacent library files.
+/// A retained revision contains the standalone HTML file, not its adjacent library files.
 /// Load its exact text in memory. The synthetic file URL only scopes the existing
 /// WebKit rules. No file is created and neither pane has a library read grant.
 @MainActor
@@ -13,7 +13,7 @@ final class ReportRevisionPreview {
     let documentURL: URL
     let revision: String
     private static let root = FileManager.default.temporaryDirectory
-        .appendingPathComponent("NeonInk-Report-\(UUID().uuidString)", isDirectory: true)
+        .appendingPathComponent("NeonInk-HTML-\(UUID().uuidString)", isDirectory: true)
 
     init(source: String, revision: String, policy: HTMLPreviewJavaScriptPolicy) {
         self.revision = revision
@@ -22,7 +22,7 @@ final class ReportRevisionPreview {
         isolation = IsolatedHTMLPreviewController(navigationLoadHandler: { view, url, _ in
             view.loadHTMLString(source, baseURL: url)
         }, javaScriptPolicy: policy)
-        webView.setAccessibilityLabel("Isolated report · \(revision)")
+        webView.setAccessibilityLabel("Isolated HTML preview · \(revision)")
         webView.allowsBackForwardNavigationGestures = false
         isolation.attach(webView: webView)
     }
@@ -72,7 +72,7 @@ struct ReportComparisonView: View {
                 Divider()
                 if failed {
                     ContentUnavailableView {
-                        Label("Report preview unavailable", systemImage: "exclamationmark.triangle")
+                        Label("HTML preview unavailable", systemImage: "exclamationmark.triangle")
                     } description: {
                         Text("The isolated preview could not load. You can still compare the saved source.")
                     } actions: {

@@ -306,14 +306,14 @@ enum M2FormatIcons {
     static func systemImage(for format: DocumentFormat) -> String {
         switch format {
         case .markdown: return "doc.text"
-        case .html: return "globe"
+        case .html: return "chevron.left.forwardslash.chevron.right"
         }
     }
 
     static func accessibleDescription(for format: DocumentFormat) -> String {
         switch format {
         case .markdown: return "Markdown document"
-        case .html: return "HTML report"
+        case .html: return "HTML file"
         }
     }
 }

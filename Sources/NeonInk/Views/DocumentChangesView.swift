@@ -220,7 +220,7 @@ public struct DocumentChangesView: View {
         let controls = HStack(spacing: 10) {
             if let result = diffResult, result.summary.hasChanges {
                 if format == .html {
-                    Picker("Compare reports", selection: $showReportSource) {
+                    Picker("Compare HTML revisions", selection: $showReportSource) {
                         Text("Rendered").tag(false)
                         Text("Source").tag(true)
                     }.labelsHidden().pickerStyle(.segmented).fixedSize()

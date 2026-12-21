@@ -309,6 +309,10 @@ final class MCPServerProtocolTests: XCTestCase {
                 !writeTools.contains(name),
                 "Unexpected readOnlyHint for tool '\(name)'"
             )
+            if name == "replace_report" || name == "request_review" {
+                let description = try XCTUnwrap(obj["description"]?.stringValue)
+                XCTAssertTrue(description.contains("HTML file"))
+            }
             let expectedDestructive = name == "update_section" || name == "replace_report"
             XCTAssertEqual(
                 annotations["destructiveHint"]?.boolValue,

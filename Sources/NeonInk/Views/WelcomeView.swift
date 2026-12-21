@@ -15,7 +15,7 @@ struct WelcomeView: View {
                 .resizable().frame(width: 92, height: 92).accessibilityHidden(true)
             Text("Open a folder you already use")
                 .font(.largeTitle.weight(.semibold)).accessibilityAddTraits(.isHeader)
-            Text("Read Markdown notes and HTML reports where they live.\nAdding a folder leaves your files unchanged.")
+            Text("Read Markdown and HTML files where they live.\nAdding a folder leaves your files unchanged.")
                 .multilineTextAlignment(.center).lineSpacing(4)
                 .foregroundStyle(colors.mutedText.swiftUIColor)
             Button {
