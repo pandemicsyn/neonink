@@ -840,6 +840,21 @@ public actor SearchIndex {
                 try db.run("ALTER TABLE link_candidates ADD COLUMN excerpts TEXT")
                 try db.run("ALTER TABLE link_candidates ADD COLUMN resolved INTEGER NOT NULL DEFAULT 0")
             }
+            // Earlier builds associated links inside HTML headings with the previous
+            // section. A NULL excerpt schedules just those reports for their next sync.
+            var version: Int64 = 0
+            try db.run("PRAGMA user_version") { version = SearchDatabase.int64($0, 0) }
+            if version == 0 {
+                if hasExcerpts {
+                    try db.run(
+                        """
+                        UPDATE link_candidates SET excerpts = NULL
+                        WHERE source IN (SELECT id FROM documents WHERE path LIKE '%.html' OR path LIKE '%.htm')
+                        """
+                    )
+                }
+                try db.run("PRAGMA user_version = 1")
+            }
             try db.run("CREATE INDEX IF NOT EXISTS link_candidates_by_target ON link_candidates(candidate_target)")
         }
 

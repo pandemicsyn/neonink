@@ -571,7 +571,9 @@ private enum HTMLRecordExtractor {
         var seenCandidates = Set<SearchLinkCandidate>()
         var resolvedHrefs: [String: String] = [:]
 
-        var linkMarks: [(href: String, offset: Int, heading: String?)] = []
+        var references: [String: [IndexedLinkReference]] = [:]
+        var linkMarks: [(href: String, offset: Int)] = []
+        var linkOrder = 0
         var headDepth = 0
         var templateDepth = 0
         var svgDepth = 0
@@ -585,7 +587,9 @@ private enum HTMLRecordExtractor {
         func appendVisibleText(_ text: String) {
             guard isVisible(), !text.isEmpty else { return }
             if activeHeadingLevel != nil {
-                activeHeadingBuffer.append(text)
+                // A wrapped heading is one line of visible text. Record offsets
+                // against this same buffer so excerpts can span source newlines.
+                activeHeadingBuffer.append(text.components(separatedBy: .newlines).joined(separator: " "))
             } else {
                 bodyBuffer.append(text)
             }
@@ -600,9 +604,22 @@ private enum HTMLRecordExtractor {
             }
         }
 
+        // Heading text is indexed separately from body text. Finish the links
+        // in each buffer before switching to the other, in document order.
+        func flushLinks(in text: String, heading: String?) {
+            for mark in linkMarks {
+                references[mark.href, default: []].append(IndexedLinkReference(
+                    order: linkOrder, text: text, offset: mark.offset, heading: heading, slug: nil
+                ))
+                linkOrder += 1
+            }
+            linkMarks.removeAll(keepingCapacity: true)
+        }
+
         func flushActiveHeading() {
             guard let level = activeHeadingLevel else { return }
             let heading = WhitespaceNormalizer.inline(activeHeadingBuffer)
+            flushLinks(in: activeHeadingBuffer, heading: heading.isEmpty ? nil : heading)
             if !heading.isEmpty {
                 headings.append(heading)
                 if level == 1, firstH1 == nil {
@@ -617,7 +634,8 @@ private enum HTMLRecordExtractor {
             let decodedHref = HTMLEntityDecoder.decode(rawHref)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             guard !decodedHref.isEmpty else { return }
-            linkMarks.append((decodedHref, bodyBuffer.utf8.count, headings.last))
+            let offset = activeHeadingLevel == nil ? bodyBuffer.utf8.count : activeHeadingBuffer.utf8.count
+            linkMarks.append((decodedHref, offset))
 
             for candidateTarget in SearchLinkResolver.candidateTargets(
                 forHref: decodedHref,
@@ -720,7 +738,7 @@ private enum HTMLRecordExtractor {
                 case "svg":
                     svgDepth = max(0, svgDepth - 1)
                 default:
-                    if headingLevels[tagName] != nil {
+                    if isVisible(), headingLevels[tagName] != nil {
                         flushActiveHeading()
                     } else if blockBreakTags.contains(tagName) {
                         appendSeparator("\n")
@@ -786,8 +804,9 @@ private enum HTMLRecordExtractor {
                     if let level = headingLevels[tagName] {
                         if isVisible() && !isSelfClosing {
                             flushActiveHeading()
+                            flushLinks(in: bodyBuffer, heading: headings.last)
+                            appendSeparator("\n")
                             activeHeadingLevel = level
-                            activeHeadingBuffer = ""
                         }
                     } else if blockBreakTags.contains(tagName) {
                         appendSeparator("\n")
@@ -804,13 +823,7 @@ private enum HTMLRecordExtractor {
         }
 
         flushActiveHeading()
-
-        var references: [String: [IndexedLinkReference]] = [:]
-        for (order, mark) in linkMarks.enumerated() {
-            references[mark.href, default: []].append(IndexedLinkReference(
-                order: order, text: bodyBuffer, offset: mark.offset, heading: mark.heading, slug: nil
-            ))
-        }
+        flushLinks(in: bodyBuffer, heading: headings.last)
         let title = documentTitle ?? firstH1 ?? fallbackTitle
         let body = WhitespaceNormalizer.block(bodyBuffer)
         return ExtractedDocumentContent(
