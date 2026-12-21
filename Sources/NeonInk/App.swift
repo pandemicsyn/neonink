@@ -450,7 +450,12 @@ struct NeonInkCommands: Commands {
             .keyboardShortcut("r", modifiers: [.command, .option])
             .disabled(store.currentDocumentID == nil)
 
-            Button("Annotate Selection in Review") {
+            Button("Highlight Selection") { store.passageSelection.requestSelectionAction(.highlight) }
+                .keyboardShortcut("h", modifiers: [.command, .shift])
+                .disabled(store.currentDocumentID == nil || store.sourceEditor.isEditing || !store.passageSelection.hasActionableSelection)
+            Button("Comment on Selection…") { store.passageSelection.requestSelectionAction(.sharedComment) }
+                .disabled(store.currentDocumentID == nil || store.sourceEditor.isEditing || !store.passageSelection.hasActionableSelection)
+            Button("Add Private Note…") {
                 openMainReaderWindow()
                 Self.performAnnotateSelectionInReviewCommand(on: store)
             }

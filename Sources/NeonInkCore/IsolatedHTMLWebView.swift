@@ -20,6 +20,9 @@ public final class IsolatedHTMLWebView: WKWebView {
         set { super.allowsLinkPreview = false }
     }
 
+    /// Native reader actions are installed only after removing all WebKit navigation and service items.
+    public var appendSelectionActions: ((NSMenu) -> Void)?
+
     override public func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
         super.willOpenMenu(menu, with: event)
         menu.allowsContextMenuPlugIns = false
@@ -27,6 +30,7 @@ public final class IsolatedHTMLWebView: WKWebView {
         for item in menu.items where !Self.isTextAction(item) {
             menu.removeItem(item)
         }
+        appendSelectionActions?(menu)
     }
 
     private static func isTextAction(_ item: NSMenuItem) -> Bool {

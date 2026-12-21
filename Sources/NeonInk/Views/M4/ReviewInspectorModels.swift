@@ -746,6 +746,7 @@ public struct ReviewCreateAnnotationRequest: Equatable, Hashable, Sendable {
     public let documentID: String
     public let revision: ReviewRevisionToken
     public let selectionID: String
+    public let originalAnchor: TextQuoteAnchor?
     public let audience: ReviewAnnotationAudience
     public let body: String
 
@@ -754,6 +755,7 @@ public struct ReviewCreateAnnotationRequest: Equatable, Hashable, Sendable {
         documentID: String,
         revision: ReviewRevisionToken,
         selectionID: String,
+        originalAnchor: TextQuoteAnchor? = nil,
         audience: ReviewAnnotationAudience,
         body: String
     ) {
@@ -761,6 +763,7 @@ public struct ReviewCreateAnnotationRequest: Equatable, Hashable, Sendable {
         self.documentID = documentID
         self.revision = revision
         self.selectionID = selectionID
+        self.originalAnchor = originalAnchor
         self.audience = audience
         self.body = body
     }

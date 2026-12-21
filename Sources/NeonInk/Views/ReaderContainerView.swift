@@ -154,6 +154,16 @@ struct ReaderContainerView: View {
                         readerBody(colors: colors)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
+                        if store.documentReview.undoableHighlight != nil {
+                            HStack {
+                                Label("Private highlight saved", systemImage: "highlighter")
+                                Button("Undo") { store.documentReview.undoHighlight() }
+                                    .accessibilityLabel("Undo highlight")
+                                Spacer()
+                                Button("Dismiss", systemImage: "xmark") { store.documentReview.dismissHighlightReceipt() }
+                                    .labelStyle(.iconOnly).buttonStyle(.plain)
+                            }.controlSize(.small).font(.callout).padding(.horizontal, 14).padding(.vertical, 6)
+                        }
                         if capabilities.showsPassageCaptureBar {
                             Rectangle()
                                 .fill(colors.border.swiftUIColor)
@@ -163,7 +173,7 @@ struct ReaderContainerView: View {
                                 previewText: store.passageSelection.selectionSummary.previewText,
                                 isCompact: isCompactToolbar,
                                 colors: colors,
-                                onCapturePassage: captureCurrentPassageForReview
+                                onAction: { store.passageSelection.requestSelectionAction($0) }
                             )
                         }
                     }
@@ -832,12 +842,13 @@ struct ReaderContainerView: View {
     @MainActor
     static func openPrivateNoteComposerIfEligible(
         in draftSession: ReviewInspectorDraftSession,
-        state: ReviewInspectorState
+        state: ReviewInspectorState,
+        audience: ReviewAnnotationAudience = .privateNote
     ) -> PrivateComposerOpenOutcome {
         guard let document = state.document else {
             return .awaitingSelection
         }
-        guard document.canCreatePrivateNote else {
+        guard audience == .privateNote ? document.canCreatePrivateNote : document.canCreateSharedComment else {
             return .unavailable
         }
         guard let selection = state.activeSelectionForCurrentDocument,
@@ -854,14 +865,19 @@ struct ReaderContainerView: View {
 
         var updated = draftSession.draftStore
         let existingComposer = updated.bucket(for: document.documentID).composer
-        if existingComposer.isExpanded && existingComposer.hasUnsentText {
+        if existingComposer.hasUnsentText {
+            if !existingComposer.isExpanded {
+                updated.resumeComposer(for: document.documentID)
+                draftSession.draftStore = updated
+                draftSession.requestedPrivateNoteFocus = document.documentID
+            }
             return .alreadyOpenWithUnsentDraft
         }
 
         updated.openComposer(
             for: document.documentID,
             selection: selection,
-            audience: .privateNote
+            audience: audience
         )
         if updated != draftSession.draftStore {
             draftSession.draftStore = updated
@@ -878,30 +894,14 @@ struct ReaderContainerView: View {
     ) {
         guard !store.sourceEditor.isEditing,
               case .selectionActionRequested(let intent, _) = event,
-              intent == .privateNote else {
-            return
-        }
-        if openPrivateNoteComposerIfEligible(
-            in: draftSession,
-            state: store.documentReview.state
-        ) == .awaitingSelection {
+              intent != .highlight else { return }
+        let audience: ReviewAnnotationAudience = intent == .sharedComment ? .sharedComment : .privateNote
+        if openPrivateNoteComposerIfEligible(in: draftSession, state: store.documentReview.state, audience: audience) == .awaitingSelection {
             Task { @MainActor [weak store, weak draftSession] in
                 guard let store, let draftSession, !store.sourceEditor.isEditing else { return }
-                _ = openPrivateNoteComposerIfEligible(
-                    in: draftSession,
-                    state: store.documentReview.state
-                )
+                _ = openPrivateNoteComposerIfEligible(in: draftSession, state: store.documentReview.state, audience: audience)
             }
         }
-    }
-
-    func captureCurrentPassageForReview() {
-        guard makeWorkspaceCapabilities().canCapturePassageForReview else { return }
-        NeonInkCommands.performAnnotateSelectionInReviewCommand(on: store)
-        _ = Self.openPrivateNoteComposerIfEligible(
-            in: reviewDraftSession,
-            state: store.documentReview.state
-        )
     }
 
     // MARK: - Reader Body
@@ -1100,6 +1100,8 @@ struct ReaderContainerView: View {
                     state: store.documentReview.state,
                     draftSession: reviewDraftSession,
                     previewSaved: store.sourceEditor.isEditing ? { store.sourceEditor.returnToReader() } : nil,
+                    captureAnchor: { await store.documentReview.draftAnchor(for: $0) },
+                    markOriginal: { store.documentReview.markDraftQuote($0) },
                     onAction: { action in
                         store.documentReview.send(action)
                     }

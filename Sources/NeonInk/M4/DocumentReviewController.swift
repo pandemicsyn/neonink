@@ -19,6 +19,17 @@ public final class DocumentReviewController {
 
     public private(set) var state: ReviewInspectorState = .empty
     public var comparison: ReviewBaselineSheet?
+    private(set) var undoableHighlight: ReviewAnnotationTarget?
+    @ObservationIgnored private var draftHighlight: PassageHighlight?
+
+    func dismissHighlightReceipt() { undoableHighlight = nil }
+
+    func undoHighlight() {
+        guard let target = undoableHighlight, let key = activeDocumentKey,
+              cachedPrivateNotes.contains(where: { $0.id == target.id && $0.body.isEmpty }) else { return }
+        undoableHighlight = nil
+        send(.deleteAnnotation(operationID: UUID(), documentID: key, target: target))
+    }
 
     // MARK: - Private Coordination State
 
@@ -234,6 +245,7 @@ public final class DocumentReviewController {
             }
 
         case .editPrivateNote(let request):
+            if request.noteID == undoableHighlight?.id { undoableHighlight = nil }
             launchOperation(request.operationID) { [weak self] in
                 await self?.performEditPrivateNote(request)
             }
@@ -262,11 +274,13 @@ public final class DocumentReviewController {
             }
 
         case .reattachAnnotation(let request):
+            if request.target == undoableHighlight { undoableHighlight = nil }
             launchOperation(request.operationID) { [weak self] in
                 await self?.performReattachAnnotation(request)
             }
 
         case .deleteAnnotation(let operationID, let documentID, let target):
+            if target == undoableHighlight { undoableHighlight = nil }
             launchOperation(operationID) { [weak self] in
                 await self?.performDeleteAnnotation(
                     operationID: operationID,
@@ -706,6 +720,8 @@ public final class DocumentReviewController {
     }
 
     private func resetSessionState(cancelActiveRefreshTask: Bool) {
+        undoableHighlight = nil
+        draftHighlight = nil
         sessionGeneration &+= 1
         refreshGeneration &+= 1
         highlightGeneration &+= 1
@@ -803,11 +819,17 @@ public final class DocumentReviewController {
             lastAppliedHighlightPassageGeneration = nil
             scheduleCoalescedRefresh()
 
-        case .selectionActionRequested(_, let summary):
+        case .selectionActionRequested(let intent, let summary):
             updateSelectionFromSummary(summary, store: store)
-            if state.currentSelection != nil {
-                store.showOutline = true
-                store.selectedInspectorTab = .review
+            guard !store.sourceEditor.isEditing, let selection = state.activeSelectionForCurrentDocument else { return }
+            if intent == .highlight {
+                guard state.document?.canCreatePrivateNote == true else { return }
+                send(.createAnnotation(.init(operationID: UUID(), documentID: selection.documentID,
+                                             revision: selection.revision, selectionID: selection.selectionID,
+                                             audience: .privateNote, body: "")))
+            } else {
+                store.isDistractionFree = false
+                store.selectInspector(.review)
             }
 
         case .highlightsApplied, .navigationCompleted, .bridgeDegraded, .bridgeFailed:
@@ -1252,6 +1274,7 @@ public final class DocumentReviewController {
         let anchor: TextQuoteAnchor
         switch await captureVerifiedAnchor(
             selectionID: request.selectionID,
+            original: request.originalAnchor,
             documentID: context.documentID,
             revision: request.revision,
             loaded: context.loaded,
@@ -1339,6 +1362,10 @@ public final class DocumentReviewController {
             selectedAnnotation = createdTarget
             completeOperation(request.operationID)
             await refresh()
+            if session == sessionGeneration, request.audience == .privateNote, trimmedBody.isEmpty,
+               cachedPrivateNotes.contains(where: { $0.id == createdTarget.id && $0.body.isEmpty }) {
+                undoableHighlight = createdTarget
+            }
         } catch {
             guard session == sessionGeneration else { return }
             failOperation(
@@ -1854,8 +1881,33 @@ public final class DocumentReviewController {
 
     // MARK: - On-Demand Selection Snapshot & Anchor Capture
 
+    /// A draft captures its exact anchor once, on explicit composition. Selection
+    /// tracking stays cheap, including on HTML. This snapshot never writes a note.
+    func draftAnchor(for selection: ReviewSelectionContext) async -> TextQuoteAnchor? {
+        guard let store, let docID = activeDocumentID, selection.documentID == activeDocumentKey,
+              let loaded = store.loadedDocument, loaded.id == docID,
+              selection.revision == activeRevisionToken else { return nil }
+        let session = sessionGeneration
+        let result = await captureVerifiedAnchor(selectionID: selection.selectionID, documentID: docID,
+                                                 revision: selection.revision, loaded: loaded,
+                                                 liveRevision: loaded.contentRevision, store: store)
+        guard session == sessionGeneration, case .success(let anchor) = result else { return nil }
+        return anchor
+    }
+
+    func markDraftQuote(_ anchor: TextQuoteAnchor?) {
+        guard let store, let loaded = store.loadedDocument else { return }
+        let surface = DocumentReviewFormatting.expectedPassageSurface(presentationMode: store.presentationMode, format: loaded.format)
+        if let anchor, anchor.anchoredRevision == loaded.contentRevision, let surface,
+           DocumentReviewFormatting.anchorSurface(for: surface) == anchor.surface {
+            draftHighlight = PassageHighlight(id: "draft-original", utf16Range: anchor.utf16Range, role: .activeSelection, isEmphasized: true)
+        } else { draftHighlight = nil }
+        syncHighlightsIfReady(store: store, loaded: loaded, expectedSurface: surface)
+    }
+
     private func captureVerifiedAnchor(
         selectionID: String,
+        original: TextQuoteAnchor? = nil,
         documentID: DocumentID,
         revision: ReviewRevisionToken,
         loaded: LoadedDocument,
@@ -1864,6 +1916,25 @@ public final class DocumentReviewController {
     ) async -> VerificationOutcome<TextQuoteAnchor> {
         guard !loaded.isTruncatedExcerpt else {
             return .failure("Annotations are unavailable for truncated preview excerpts.")
+        }
+
+        if let original {
+            guard revision == activeRevisionToken,
+                  original.anchoredRevision == liveRevision, loaded.id == documentID,
+                  let expected = DocumentReviewFormatting.expectedPassageSurface(presentationMode: store.presentationMode, format: loaded.format),
+                  DocumentReviewFormatting.anchorSurface(for: expected) == original.surface,
+                  case .success(let snapshot) = await store.passageSelection.captureVisibleDocumentText(),
+                  bridgeIdentityMatches(surface: snapshot.surface, documentURL: snapshot.documentURL,
+                                        contentRevision: snapshot.contentRevision, loaded: loaded, expectedSurface: expected)
+            else { return .failure("The original quote is unavailable here. Select the passage again.") }
+            let exact = await Task.detached(priority: .userInitiated) {
+                DocumentReviewAnchorEngine.verifiesOriginalQuote(original, in: snapshot.visibleText, revision: liveRevision)
+            }.value
+            guard exact, store.passageSelection.documentGeneration == snapshot.documentGeneration,
+                  revision == activeRevisionToken else {
+                return .failure("The original quote changed or occurs more than once. Select the exact passage again.")
+            }
+            return .success(original)
         }
 
         guard let tracked = trackedSelections[selectionID],
@@ -2061,6 +2132,7 @@ public final class DocumentReviewController {
     private func buildHighlights() -> [PassageHighlight] {
         var highlights: [PassageHighlight] = []
         highlights.reserveCapacity(cachedPrivateNotes.count + cachedSharedThreads.count)
+        if let draftHighlight { highlights.append(draftHighlight) }
 
         for note in cachedPrivateNotes {
             let target = ReviewAnnotationTarget(id: note.id, kind: .privateNote)

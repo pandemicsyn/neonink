@@ -275,7 +275,26 @@ final class DocumentReviewControllerTests: XCTestCase {
         XCTAssertLessThanOrEqual(selection.quote.utf16.count, PassageSelectionSummary.maxPreviewUTF16Length)
         XCTAssertEqual(selection.sectionHeading, "Rollout")
 
+        // One-click highlights bypass composer state, retain the full quote and can be undone.
+        let menu = NSMenu()
+        store.passageSelection.appendSelectionActions(to: menu)
+        XCTAssertEqual(menu.items.map(\.title), ["Highlight", "Note…", "Comment…"])
+        let original = await controller.draftAnchor(for: selection)
+        XCTAssertEqual(original?.quote, longRolloutParagraph)
+        XCTAssertTrue(store.passageSelection.requestSelectionAction(.highlight))
+        await controller.waitForPendingTasks()
+        let highlight = try XCTUnwrap(controller.undoableHighlight)
+        XCTAssertEqual(highlight.kind, .privateNote)
+        XCTAssertTrue(controller.state.document?.items.contains(where: { $0.id == highlight }) == true)
+        controller.undoHighlight()
+        await controller.waitForPendingTasks()
+        XCTAssertNil(controller.undoableHighlight)
+        XCTAssertFalse(controller.state.document?.items.contains(where: { $0.id == highlight }) == true)
+
         // 1. Create a shared comment -> must capture the FULL real quote (> 240 chars) in SharedCommentStore only.
+        // Simulate an accidental second selection followed by Keep Original Quote.
+        textView.setSelectedRange((renderedString as NSString).range(of: "Keep private reminder"))
+        XCTAssertNotEqual(selection, controller.state.currentSelection)
         let shareOp = UUID()
         controller.send(
             .createAnnotation(
@@ -284,6 +303,7 @@ final class DocumentReviewControllerTests: XCTestCase {
                     documentID: docContext.documentID,
                     revision: docContext.version.currentRevision,
                     selectionID: selection.selectionID,
+                    originalAnchor: original,
                     audience: .sharedComment,
                     body: "How do we roll back if the migration fails?"
                 )
@@ -467,7 +487,7 @@ final class DocumentReviewControllerTests: XCTestCase {
         let (store, _) = try makeStore(appSupportDir: appSupportDir, libraries: [library])
         let snap1 = try await reconcileLibrary(library, into: store)
 
-        store.selectedInspectorTab = .review
+        store.selectInspector(.review)
         store.openDocument(docID, recordHistory: false, userInitiated: true)
         await flushDocumentWork(store)
 

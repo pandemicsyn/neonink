@@ -17,6 +17,7 @@ Press **⌘K** to find a document by name or path. Use the arrow keys to select 
 | Edit Markdown or return to the reader | ⌥⌘E |
 | Show or hide the inspector | ⌥⌘O |
 | Open Backlinks or Review | ⌥⌘B or ⌥⌘R |
+| Save a private highlight | ⇧⌘H |
 | Start a private note on the selection | ⌥⌘N |
 | Submit the focused review draft | ⇧⌘Return |
 | Compare changes since last read, when available | ⇧⌘D |
@@ -28,7 +29,7 @@ To search inside a document from an empty filter, choose **Search text**. Escape
 
 In Inbox and Recently Changed, use **↑** and **↓** to select a row and **Return** to open it. When a button or menu has focus, press **⇧⌘I** or **⇧⌘R** again to return to the list. The outline shows where Return will go. The **Open** label stays with the file you’re reading. Marking an Inbox item reviewed keeps that document open. Use **Undo** to return it to the queue, or choose the named next request. **Changed since I read it** filters Recently Changed to files with a known earlier read. A first scan creates no review requests.
 
-To annotate a passage, select text and press **⌥⌘N**. Check the quoted passage before submitting. A private note stays on this Mac. Choose **Share…** explicitly to start a shared discussion. Escape dismisses an open confirmation or an unchanged editor. It preserves a draft with unsent text. Reading a document, reviewing an Inbox entry and approving a revision are separate actions.
+To annotate a passage, select text and press **⌥⌘N**. Check the quoted passage before submitting. A private note stays on this Mac. Choose **Comment** to draft a shared discussion. Escape dismisses an open confirmation or collapses a typed note or comment. **Resume** restores the draft, audience and quote. Choose **Keep Original Quote** or **Use New Selection** to resolve a changed selection. Reading a document, reviewing an Inbox entry and approving a revision are separate actions.
 
 ## Check a release build
 

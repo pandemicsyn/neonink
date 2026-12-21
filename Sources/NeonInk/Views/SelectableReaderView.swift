@@ -39,6 +39,14 @@ final class NeonInkLayoutManager: NSLayoutManager {
 }
 
 final class NeonInkTextView: NSTextView {
+    weak var passageActions: PassageSelectionController?
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let menu = super.menu(for: event) ?? NSMenu()
+        passageActions?.appendSelectionActions(to: menu)
+        return menu
+    }
+
     var onLinkTap: ((String) -> Void)?
     var onFirstResponderChange: ((Bool) -> Void)?
     var accessibleOverlayViews: [NSView] = []
@@ -574,6 +582,7 @@ struct SelectableReaderView: NSViewRepresentable {
                 previous.detachAdapter(self)
             }
             passageController = controller
+            textView?.passageActions = controller
             preservedSelection = nil
             currentPassageHighlights = []
             activePassageGeneration = 0

@@ -1,4 +1,5 @@
 import Foundation
+import NeonInkCore
 import Observation
 
 // MARK: - Filter & Partitioning
@@ -311,6 +312,8 @@ public struct ReviewComposerDraft: Equatable, Sendable {
     public var audience: ReviewAnnotationAudience
     public var body: String
     public var capturedSelection: ReviewSelectionContext?
+    var anchor: TextQuoteAnchor?
+    var keepOriginal = false
     public var capturedQuote: String?
     public var capturedLocationLabel: String?
     public var pendingOperationID: UUID?
@@ -332,6 +335,8 @@ public struct ReviewComposerDraft: Equatable, Sendable {
     }
 
     fileprivate mutating func capture(_ selection: ReviewSelectionContext) {
+        anchor = nil
+        keepOriginal = false
         capturedSelection = selection
         capturedQuote = selection.quote
         capturedLocationLabel = selection.sectionHeading ?? selection.locationLabel
@@ -411,6 +416,7 @@ public enum ReviewVersionActionKind: Sendable, Equatable {
 /// Per-document draft isolation container.
 public struct ReviewDocumentDraftBucket: Equatable, Sendable {
     public var composer: ReviewComposerDraft
+    var discardedComposer: ReviewComposerDraft?
     public var noteEdits: [UUID: ReviewNoteEditDraft]
     public var replies: [UUID: ReviewReplyDraft]
     public var activeReattach: ReviewReattachDraft?
@@ -438,7 +444,7 @@ public struct ReviewDocumentDraftBucket: Equatable, Sendable {
     }
 
     public var isEmpty: Bool {
-        !composer.isExpanded
+        discardedComposer == nil && !composer.isExpanded
             && composer.audience == .privateNote
             && composer.body.isEmpty
             && composer.pendingOperationID == nil
@@ -504,18 +510,13 @@ public struct ReviewInspectorDraftStore: Equatable, Sendable {
         }
         var current = bucket(for: documentID)
         guard current.composer.pendingOperationID == nil else { return }
-        if !current.composer.isExpanded || !current.composer.hasUnsentText {
+        // A shortcut may reopen a collapsed draft. Never change its audience or
+        // passage merely because the selection moved or a different shortcut ran.
+        if !current.composer.hasUnsentText {
             current.composer.capture(selection)
-        }
-        let preserveExistingPrivateDraft = current.composer.isExpanded
-            && current.composer.audience == .privateNote
-            && current.composer.hasUnsentText
-            && audience == .sharedComment
-        current.composer.isExpanded = true
-        if !preserveExistingPrivateDraft {
             current.composer.audience = audience
         }
-
+        current.composer.isExpanded = true
         storeBucket(current, for: documentID)
     }
 
@@ -527,10 +528,55 @@ public struct ReviewInspectorDraftStore: Equatable, Sendable {
         storeBucket(current, for: selection.documentID)
     }
 
-    public mutating func setComposerAudience(_ audience: ReviewAnnotationAudience, for documentID: String) {
+    @discardableResult
+    public mutating func setComposerAudience(_ audience: ReviewAnnotationAudience, for documentID: String,
+                                             reviewedDraft: ReviewComposerDraft? = nil) -> Bool {
         var current = bucket(for: documentID)
+        guard current.composer.isExpanded, current.composer.pendingOperationID == nil else { return false }
+        if audience == .sharedComment, current.composer.audience == .privateNote,
+           current.composer.hasUnsentText, reviewedDraft != current.composer { return false }
         current.composer.audience = audience
         storeBucket(current, for: documentID)
+        return true
+    }
+
+    mutating func rememberAnchor(_ anchor: TextQuoteAnchor, for selection: ReviewSelectionContext) {
+        var current = bucket(for: selection.documentID)
+        guard current.composer.capturedSelection == selection,
+              anchor.anchoredRevision == selection.revision.revision else { return }
+        current.composer.anchor = anchor
+        storeBucket(current, for: selection.documentID)
+    }
+
+    mutating func keepOriginalQuote(in state: ReviewInspectorState) {
+        guard let document = state.document, var current = buckets[document.documentID],
+              current.composer.pendingOperationID == nil,
+              current.composer.capturedSelection?.revision == document.version.currentRevision,
+              current.composer.anchor != nil else { return }
+        current.composer.keepOriginal = true
+        storeBucket(current, for: document.documentID)
+    }
+
+    mutating func resumeComposer(for id: String) {
+        guard var bucket = buckets[id], bucket.composer.hasUnsentText, bucket.composer.pendingOperationID == nil else { return }
+        bucket.composer.isExpanded = true
+        storeBucket(bucket, for: id)
+    }
+
+    mutating func discardComposer(for id: String) {
+        guard var bucket = buckets[id], bucket.composer.pendingOperationID == nil else { return }
+        if bucket.composer.hasUnsentText { bucket.discardedComposer = bucket.composer }
+        bucket.composer = ReviewComposerDraft()
+        storeBucket(bucket, for: id)
+    }
+
+    mutating func undoDiscard(for id: String) {
+        guard var bucket = buckets[id], var previous = bucket.discardedComposer,
+              !bucket.composer.hasUnsentText, bucket.composer.pendingOperationID == nil else { return }
+        previous.isExpanded = true
+        bucket.composer = previous
+        bucket.discardedComposer = nil
+        storeBucket(bucket, for: id)
     }
 
     public mutating func updateComposerBody(_ body: String, for documentID: String) {
@@ -547,7 +593,11 @@ public struct ReviewInspectorDraftStore: Equatable, Sendable {
         guard !operations.isInFlight(current.composer.pendingOperationID) else {
             return
         }
-        current.composer = ReviewComposerDraft()
+        if current.composer.hasUnsentText {
+            current.composer.isExpanded = false
+        } else {
+            current.composer = ReviewComposerDraft()
+        }
         storeBucket(current, for: documentID)
     }
 
@@ -569,15 +619,12 @@ public struct ReviewInspectorDraftStore: Equatable, Sendable {
     }
 
     public func canSubmitComposer(state: ReviewInspectorState) -> Bool {
-        guard let document = state.document,
-              document.availability.isAvailable,
-              state.activeSelectionForCurrentDocument != nil else {
-            return false
-        }
+        guard let document = state.document, document.availability.isAvailable else { return false }
         let draft = bucket(for: document.documentID).composer
-        guard draft.isExpanded, draft.capturedSelection == state.activeSelectionForCurrentDocument, !state.operations.isInFlight(draft.pendingOperationID) else {
-            return false
-        }
+        guard draft.isExpanded, let quote = draft.capturedSelection,
+              quote.documentID == document.documentID, quote.revision == document.version.currentRevision,
+              quote == state.activeSelectionForCurrentDocument || (draft.keepOriginal && draft.anchor != nil),
+              draft.pendingOperationID == nil else { return false }
         switch draft.audience {
         case .privateNote:
             return document.canCreatePrivateNote
@@ -592,7 +639,7 @@ public struct ReviewInspectorDraftStore: Equatable, Sendable {
     ) -> ReviewInspectorAction? {
         guard canSubmitComposer(state: state),
               let document = state.document,
-              let selection = state.activeSelectionForCurrentDocument else {
+              let selection = bucket(for: document.documentID).composer.capturedSelection else {
             return nil
         }
 
@@ -608,6 +655,7 @@ public struct ReviewInspectorDraftStore: Equatable, Sendable {
                 documentID: document.documentID,
                 revision: document.version.currentRevision,
                 selectionID: selection.selectionID,
+                originalAnchor: current.composer.keepOriginal ? current.composer.anchor : nil,
                 audience: current.composer.audience,
                 body: trimmedBody
             )
@@ -1260,8 +1308,7 @@ public struct ReviewInspectorDraftStore: Equatable, Sendable {
                   !operations.isInFlight(reply.pendingOperationID) else { return nil }
             cancelReply(for: id, documentID: documentID, operations: operations)
         case .composer, nil:
-            guard current.composer.isExpanded, !current.composer.hasUnsentText,
-                  !operations.isInFlight(current.composer.pendingOperationID) else { return nil }
+            guard current.composer.isExpanded, current.composer.pendingOperationID == nil else { return nil }
             cancelComposer(for: documentID, operations: operations)
         }
         return .editor

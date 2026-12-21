@@ -938,7 +938,10 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
         XCTAssertEqual(store.bucket(for: docID), beforeEscape)
         store.updateReplyBody("", threadID: threadID, documentID: docID)
         store.updateComposerBody("Draft", for: docID)
-        XCTAssertNil(store.dismissOnEscape(for: docID, focusedEditor: .composer))
+        XCTAssertEqual(store.dismissOnEscape(for: docID, focusedEditor: .composer), .editor)
+        XCTAssertFalse(store.bucket(for: docID).composer.isExpanded)
+        XCTAssertEqual(store.bucket(for: docID).composer.body, "Draft")
+        store.resumeComposer(for: docID)
         XCTAssertNotNil(store.bucket(for: docID).noteEdits[noteID])
         XCTAssertNotNil(store.bucket(for: docID).replies[threadID])
         store.updateComposerBody("", for: docID)
@@ -969,9 +972,11 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
         store.openReply(for: threadID, documentID: docID)
         store.updateReplyBody("Unsent reply", threadID: threadID, documentID: docID)
 
-        for editor in [ReviewEditorFocus.privateNoteEdit(noteID), .threadReply(threadID), .composer] {
+        for editor in [ReviewEditorFocus.privateNoteEdit(noteID), .threadReply(threadID)] {
             XCTAssertNil(store.dismissOnEscape(for: docID, focusedEditor: editor))
         }
+        XCTAssertEqual(store.dismissOnEscape(for: docID, focusedEditor: .composer), .editor)
+        XCTAssertFalse(store.bucket(for: docID).composer.isExpanded)
         XCTAssertEqual(store.bucket(for: docID).composer.body, "Unsent feedback")
         XCTAssertEqual(store.bucket(for: docID).noteEdits[noteID]?.body, "Edited text")
         XCTAssertEqual(store.bucket(for: docID).replies[threadID]?.body, "Unsent reply")

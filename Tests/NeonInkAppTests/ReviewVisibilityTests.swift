@@ -351,7 +351,7 @@ final class ReviewVisibilityTests: XCTestCase {
         try await fixture.selectPassage("Verify rollback steps")
 
         // Annotate button reveals Review even though state.document is already non-nil.
-        fixture.rootView.captureCurrentPassageForReview()
+        XCTAssertTrue(fixture.store.passageSelection.requestSelectionAction(.privateNote))
 
         let pinned = await fixture.waitForBaselinePin()
         XCTAssertTrue(pinned, "Revealing Review via Annotate button must verify disk and pin baseline.")

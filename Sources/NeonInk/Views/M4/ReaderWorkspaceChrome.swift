@@ -75,7 +75,7 @@ struct ReaderPassageCaptureBar: View {
     let previewText: String
     let isCompact: Bool
     let colors: ThemePaletteColors
-    let onCapturePassage: () -> Void
+    let onAction: (PassageActionIntent) -> Void
 
     var body: some View {
         let boundedPreview = ReaderWorkspaceCopy.boundedSelectionPreview(
@@ -100,35 +100,29 @@ struct ReaderPassageCaptureBar: View {
             .accessibilityElement(children: .combine)
             .accessibilityLabel("Selected passage: \(boundedPreview)")
 
-            Button(action: onCapturePassage) {
-                Label(
-                    isCompact ? "Review" : "Annotate in Review",
-                    systemImage: "text.bubble"
-                )
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(colors.accent.swiftUIColor)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 4)
-                .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(colors.accent.swiftUIColor.opacity(0.14))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .stroke(colors.accent.swiftUIColor.opacity(0.38), lineWidth: 1)
-                )
-            }
-            .buttonStyle(.plain)
-            .fixedSize()
-            .help(ReaderWorkspaceCopy.passageCaptureHelp)
-            .accessibilityIdentifier("reader.passageCapture.button")
-            .accessibilityLabel("Annotate selected passage in Review")
-            .accessibilityHint(ReaderWorkspaceCopy.passageCaptureAccessibilityHint)
+            PassageActions(onAction: onAction)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 6)
         .background(colors.windowBackground.swiftUIColor)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("reader.passageCapture.bar")
+    }
+}
+
+struct PassageActions: View {
+    var canNote = true
+    var canComment = true
+    let onAction: (PassageActionIntent) -> Void
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Button("Highlight", systemImage: "highlighter") { onAction(.highlight) }
+                .disabled(!canNote).help("Save a private highlight (⇧⌘H)")
+            Button("Note", systemImage: "lock") { onAction(.privateNote) }
+                .disabled(!canNote).help("Add a private note (⌥⌘N)")
+            Button("Comment", systemImage: "bubble.left") { onAction(.sharedComment) }
+                .disabled(!canComment).help("Draft a comment for agents")
+        }.controlSize(.small).fixedSize()
     }
 }
