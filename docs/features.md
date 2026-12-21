@@ -51,7 +51,7 @@ Passage annotations and shared feedback work in rendered Markdown and isolated H
 
 ## Interactive HTML reports
 
-Open a standalone HTML report to use its charts and filters. JavaScript runs automatically, including when a report is updated. To read reports without running their scripts, turn off **Settings → Appearance → Run JavaScript in HTML Previews**. The change also applies to the open preview.
+Open a standalone HTML report to use its charts and filters. JavaScript runs automatically, including when a report is updated. To read reports without running their scripts, turn off **Settings → Privacy & Reports → Run JavaScript in all reports**. You can also open **Privacy & Reports** from the lock in the report toolbar. This setting applies to open reports and both sides of a report comparison.
 
 Reports stay read-only and network access stays blocked. You can select text, add private notes and share comments with either setting. Text inside a web component’s shadow tree can’t be annotated. Choose **Approve** in Review to approve the current revision.
 

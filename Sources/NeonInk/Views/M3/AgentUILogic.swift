@@ -7,31 +7,55 @@ enum NeonInkSceneID {
 }
 
 enum NeonInkSettingsTab: String, CaseIterable, Hashable, Sendable {
+    case general
+    case reading
     case appearance
+    case privacy
     case agents
 
     var title: String {
         switch self {
-        case .appearance: return "Appearance"
-        case .agents: return "Agents"
+        case .general: "General"
+        case .reading: "Reading"
+        case .appearance: "Appearance"
+        case .privacy: "Privacy & Reports"
+        case .agents: "Agents"
         }
     }
 
     var systemImage: String {
         switch self {
-        case .appearance: return "paintpalette"
-        case .agents: return "dot.radiowaves.left.and.right"
+        case .general: "slider.horizontal.3"
+        case .reading: "book"
+        case .appearance: "paintpalette"
+        case .privacy: "hand.raised"
+        case .agents: "dot.radiowaves.left.and.right"
         }
+    }
+
+    private var keywords: String {
+        switch self {
+        case .general: "Dock app icon"
+        case .reading: "font typography typeface text size line spacing measure column width"
+        case .appearance: "themes light dark system colors palette import export"
+        case .privacy: "Sentry share diagnostics crashes errors render timings JavaScript HTML previews scripts"
+        case .agents: "MCP server token port connect access permissions libraries sharing exclusions"
+        }
+    }
+
+    func matches(_ query: String) -> Bool {
+        let terms = "\(title) \(keywords)"
+        return query.split(whereSeparator: \.isWhitespace).allSatisfy { terms.localizedStandardContains(String($0)) }
     }
 
     static func fromLaunchArgument(_ value: String) -> Self? {
         switch value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "appearance", "themes":
-            return .appearance
-        case "agents", "agent", "mcp":
-            return .agents
-        default:
-            return nil
+        case "general", "icon": .general
+        case "reading", "typography": .reading
+        case "appearance", "themes": .appearance
+        case "privacy", "reports", "privacy & reports": .privacy
+        case "agents", "agent", "mcp": .agents
+        default: nil
         }
     }
 }
@@ -343,7 +367,7 @@ final class AppSceneCoordinator {
     private var terminationCleanupTask: Task<Void, Never>?
     private var terminationTimeoutTask: Task<Void, Never>?
 
-    init(selectedSettingsTab: NeonInkSettingsTab = .appearance) {
+    init(selectedSettingsTab: NeonInkSettingsTab = .reading) {
         self.selectedSettingsTab = selectedSettingsTab
     }
 

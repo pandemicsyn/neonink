@@ -5,64 +5,35 @@ import UniformTypeIdentifiers
 
 struct AppearanceSettingsView: View {
     let store: AppStore
-    @AppStorage(HTMLPreviewPreferences.javaScriptEnabledKey) private var runsPreviewScripts = HTMLPreviewPreferences.defaultJavaScriptEnabled
-
+    @State private var editingSide: ThemeAppearance?
     @State private var editorMode: ThemeEditorMode?
     @State private var pendingImport: PendingThemeImport?
     @State private var importErrorMessage: String?
     @State private var exportErrorMessage: String?
     @State private var themePendingDeletion: ThemeDefinition?
-    @State private var sendsCrashReports = CrashReporting.isEnabled
+
+    private var side: ThemeAppearance { editingSide ?? store.effectiveAppearance }
 
     var body: some View {
         VStack(spacing: 0) {
             topBar
             Divider()
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    appearanceModeSection
-                    AppIconPicker()
-
-                    if let preview = store.livePreviewOverride {
-                        livePreviewBanner(preview: preview)
+            VStack(alignment: .leading, spacing: 16) {
+                appearanceModeSection
+                Picker("Choose a theme for", selection: Binding(
+                    get: { side }, set: { selection in
+                        store.endLivePreview()
+                        editingSide = selection
                     }
-
-                    // Both Light Mode and Dark Mode rows are ALWAYS visible in every mode
-                    themeRowSection(for: .light)
-                    themeRowSection(for: .dark)
-
-                    Divider()
-                        .padding(.vertical, 2)
-
-                    readingTypographySection
-
-                    Divider()
-                        .padding(.vertical, 2)
-
-                    preferenceRow(
-                        title: "Run JavaScript in HTML Previews",
-                        detail: "Run interactive charts and controls when you open a report or it changes. Network access stays blocked. Opening a report never approves it.",
-                        isOn: $runsPreviewScripts
-                    )
-                    .accessibilityIdentifier("settings.htmlPreview.javaScriptEnabled")
-
-                    Divider()
-                        .padding(.vertical, 2)
-
-                    preferenceRow(
-                        title: "Send Crash Reports",
-                        detail: "Share crashes, errors and render timings with the developer through Sentry. Reports leave out document text and error details, and hide your home folder in file paths.",
-                        isOn: $sendsCrashReports
-                    )
-                    .onChange(of: sendsCrashReports) { _, enabled in
-                        CrashReporting.setEnabled(enabled)
+                )) {
+                    ForEach(ThemeAppearance.allCases, id: \.self) { appearance in
+                        Text("\(appearance.displayName) · \(store.appearance.resolvedTheme(for: appearance).name)")
+                            .tag(appearance)
                     }
-                }
-                .padding(20)
-            }
+                }.pickerStyle(.segmented).labelsHidden()
+            }.padding(20)
+            themeRowSection(for: side)
         }
-        .frame(minWidth: 740, idealWidth: 820, minHeight: 640, idealHeight: 740)
         .sheet(item: $editorMode) { mode in
             ThemeEditorSheet(store: store, mode: mode)
         }
@@ -72,6 +43,8 @@ struct AppearanceSettingsView: View {
                 useExtendedPalette: store.appearance.isExtendedPaletteEnabled(for: pending.preview.theme.appearance),
                 existingThemeNames: allExistingThemeNames(),
                 onSave: { finalTheme in
+                    store.endLivePreview()
+                    editingSide = finalTheme.appearance
                     store.saveCustomTheme(finalTheme, selectImmediately: true)
                     store.showBanner("Imported theme “\(finalTheme.name)”.", kind: .info)
                     pendingImport = nil
@@ -139,17 +112,12 @@ struct AppearanceSettingsView: View {
 
     private var topBar: some View {
         HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Settings")
-                    .font(.title2.weight(.semibold))
-                Text("Choose themes, adjust reading and HTML previews, and manage crash reports.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+            Text("Appearance").font(.title2.bold())
 
             Spacer(minLength: 12)
 
             Button("Reset to Default Pair") {
+                editingSide = nil
                 store.resetAppearanceToDefaultPair()
             }
             .help("Restore Paper for Light Mode, Midnight for Dark Mode, and System appearance.")
@@ -164,56 +132,21 @@ struct AppearanceSettingsView: View {
         .padding(.vertical, 14)
     }
 
-    private func preferenceRow(title: String, detail: String, isOn: Binding<Bool>) -> some View {
-        HStack(alignment: .center, spacing: 16) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.headline)
-                Text(detail)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            Spacer(minLength: 12)
-
-            Toggle(title, isOn: isOn)
-                .toggleStyle(.switch)
-                .labelsHidden()
-                .accessibilityLabel(title)
-                .accessibilityHint(detail)
-        }
-        .padding(14)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color.primary.opacity(0.035))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
-        )
-    }
-
-    // MARK: - Appearance Mode
-
     private var appearanceModeSection: some View {
-        HStack(alignment: .center, spacing: 16) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Appearance Mode")
-                    .font(.headline)
-                Text("Default is System. Both Light and Dark theme rows stay configurable below.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+        HStack(spacing: 12) {
+            Text(store.appliedThemeDescription).font(.headline)
+            Spacer(minLength: 4)
+            if store.livePreviewOverride != nil {
+                Button("Stop Preview") { store.endLivePreview() }
+                    .keyboardShortcut(.cancelAction).help("Stop Preview (Esc)")
             }
-
-            Spacer(minLength: 12)
-
             Picker(
                 "Appearance Mode",
                 selection: Binding(
                     get: { store.appearance.mode },
                     set: { mode in
                         store.endLivePreview()
+                        editingSide = nil
                         store.setAppearanceMode(mode)
                     }
                 )
@@ -227,102 +160,29 @@ struct AppearanceSettingsView: View {
             .frame(width: 240)
             .accessibilityLabel("Appearance Mode")
         }
-        .padding(14)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color.primary.opacity(0.035))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
-        )
     }
-
-    private func livePreviewBanner(preview: ResolvedThemeSnapshot) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: "eye.fill")
-                .foregroundStyle(Color.accentColor)
-            Text("Previewing “\(preview.theme.name)” (\(preview.theme.appearance.displayName)) on the open note.")
-                .font(.subheadline)
-            Spacer()
-            Button("Stop Preview") {
-                store.endLivePreview()
-            }
-            .controlSize(.small)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Color.accentColor.opacity(0.10))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(Color.accentColor.opacity(0.32), lineWidth: 1)
-        )
-    }
-
-    // MARK: - Theme Row Section (Light / Dark)
 
     private func themeRowSection(for rowAppearance: ThemeAppearance) -> some View {
-        let isActiveRow = store.effectiveAppearance == rowAppearance
         let selectedTheme = store.appearance.resolvedTheme(for: rowAppearance)
         let useExtended = store.appearance.isExtendedPaletteEnabled(for: rowAppearance)
         let isRowPreviewing = store.livePreviewOverride?.theme.appearance == rowAppearance
 
         let allThemes = ThemeCatalog.themes(for: rowAppearance, customThemes: store.appearance.customThemes)
-        let defaultThemes = allThemes.filter { $0.group == .defaultTheme }
-        let builtInThemes = allThemes.filter { $0.group == .builtIn }
-        let customThemes = allThemes.filter { $0.group == .custom }
-
-        let groups: [(id: String, title: String, themes: [ThemeDefinition])] = [
-            ("default", "Default", defaultThemes),
-            ("builtin", "Built-in", builtInThemes),
-            ("custom", "Custom", customThemes)
-        ].filter { !$0.themes.isEmpty }
 
         return VStack(alignment: .leading, spacing: 12) {
-            // Row header
-            HStack(spacing: 10) {
-                HStack(spacing: 7) {
-                    Image(systemName: rowAppearance == .light ? "sun.max.fill" : "moon.stars.fill")
-                        .font(.system(size: 14))
-                        .foregroundStyle(rowAppearance == .light ? .orange : .indigo)
-
-                    Text(rowAppearance == .light ? "Light Mode" : "Dark Mode")
-                        .font(.headline)
-
-                    if isActiveRow {
-                        Label("Active", systemImage: "checkmark.circle.fill")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.green)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 2.5)
-                            .background(
-                                Capsule(style: .continuous)
-                                    .fill(Color.green.opacity(0.14))
-                            )
-                            .overlay(
-                                Capsule(style: .continuous)
-                                    .strokeBorder(Color.green.opacity(0.35), lineWidth: 0.75)
-                            )
-                    }
-                }
-
-                Spacer(minLength: 8)
-
+            HStack(spacing: 12) {
                 Button {
-                    toggleRowPreview(for: rowAppearance, selectedTheme: selectedTheme, useExtended: useExtended)
+                    store.beginLivePreview(theme: selectedTheme, useExtendedPalette: useExtended)
                 } label: {
                     Label(
-                        isRowPreviewing ? "Stop Preview" : "Preview on Open Note",
+                        "Preview on Current Document",
                         systemImage: isRowPreviewing ? "eye.slash.fill" : "eye"
                     )
                 }
                 .controlSize(.small)
                 .buttonStyle(.bordered)
-                .tint(isRowPreviewing ? Color.accentColor : nil)
-
+                .disabled(isRowPreviewing || store.currentDocumentID == nil)
+                Spacer(minLength: 8)
                 Toggle(
                     "Use extended palette",
                     isOn: Binding(
@@ -340,6 +200,7 @@ struct AppearanceSettingsView: View {
                 .controlSize(.small)
 
                 Button {
+                    store.endLivePreview()
                     editorMode = .createNew(from: selectedTheme, useExtendedPalette: useExtended)
                 } label: {
                     Label("New", systemImage: "plus")
@@ -348,230 +209,49 @@ struct AppearanceSettingsView: View {
                 .help("Create a new custom \(rowAppearance.displayName.lowercased()) theme starting from \(selectedTheme.name)")
             }
 
-            // Horizontally scrolling theme cards grouped by Default, Built-in, Custom
-            ScrollView(.horizontal, showsIndicators: true) {
-                HStack(alignment: .top, spacing: 14) {
-                    ForEach(Array(groups.enumerated()), id: \.element.id) { index, group in
-                        if index > 0 {
-                            Divider()
-                                .frame(height: 126)
-                                .padding(.top, 16)
-                        }
+            .padding(.horizontal, 20)
+            ScrollView {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 182), spacing: 12)], spacing: 18) {
+                    ForEach(allThemes) { theme in
+                        let resolved = ThemeCatalog.resolveColors(for: theme)
+                        let isCardPreviewing = store.livePreviewOverride?.theme.id == theme.id
 
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(group.title.uppercased())
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(.secondary)
-                                .tracking(0.6)
-                                .padding(.leading, 4)
-
-                            HStack(spacing: 12) {
-                                ForEach(group.themes) { theme in
-                                    let resolved = ThemeCatalog.resolveColors(for: theme)
-                                    let isCardPreviewing = store.livePreviewOverride?.theme.id == theme.id
-
-                                    ThemePreviewCard(
-                                        theme: theme,
-                                        colors: resolved,
-                                        useExtendedPalette: useExtended,
-                                        isSelected: theme.id == selectedTheme.id,
-                                        isPreviewing: isCardPreviewing,
-                                        onSelect: {
-                                            store.selectTheme(id: theme.id, for: rowAppearance)
-                                            if let preview = store.livePreviewOverride,
-                                               preview.theme.appearance == rowAppearance {
-                                                store.beginLivePreview(theme: theme, useExtendedPalette: useExtended)
-                                            }
-                                        },
-                                        onPreview: {
-                                            if isCardPreviewing {
-                                                store.endLivePreview()
-                                            } else {
-                                                store.beginLivePreview(theme: theme, useExtendedPalette: useExtended)
-                                            }
-                                        },
-                                        onEdit: {
-                                            editorMode = .edit(theme: theme, useExtendedPalette: useExtended)
-                                        },
-                                        onDuplicate: {
-                                            let copy = store.duplicateTheme(theme)
-                                            store.showBanner("Duplicated “\(theme.name)” as “\(copy.name)”.", kind: .info)
-                                        },
-                                        onExport: {
-                                            exportTheme(theme)
-                                        },
-                                        onDelete: theme.isBuiltIn ? nil : {
-                                            themePendingDeletion = theme
-                                        }
-                                    )
+                        ThemePreviewCard(
+                            theme: theme,
+                            colors: resolved,
+                            useExtendedPalette: useExtended,
+                            isSelected: theme.id == selectedTheme.id,
+                            isPreviewing: isCardPreviewing,
+                            onSelect: {
+                                store.selectTheme(id: theme.id, for: rowAppearance)
+                                store.endLivePreview()
+                            },
+                            onPreview: {
+                                if isCardPreviewing {
+                                    store.endLivePreview()
+                                } else {
+                                    store.beginLivePreview(theme: theme, useExtendedPalette: useExtended)
                                 }
-                            }
-                        }
-                    }
-                }
-                .padding(.vertical, 4)
-                .padding(.horizontal, 2)
-            }
-        }
-        .padding(14)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color.primary.opacity(0.03))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(
-                    isActiveRow ? Color.accentColor.opacity(0.32) : Color.primary.opacity(0.08),
-                    lineWidth: 1
-                )
-        )
-    }
-
-    // MARK: - Reading Typography Section
-
-    private var readingTypographySection: some View {
-        let typography = store.appearance.typography
-
-        return VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Reading Typography")
-                    .font(.headline)
-                Text("Independent from theme colors. Switching palettes preserves your typography and reading position.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            VStack(spacing: 14) {
-                // Typeface
-                HStack(spacing: 16) {
-                    Text("Typeface")
-                        .font(.subheadline)
-                        .frame(width: 155, alignment: .leading)
-
-                    Picker(
-                        "Typeface",
-                        selection: Binding(
-                            get: { store.appearance.typography.typeface },
-                            set: { newTypeface in
-                                store.updateTypography { $0.typeface = newTypeface }
+                            },
+                            onEdit: {
+                                store.endLivePreview()
+                                editorMode = .edit(theme: theme, useExtendedPalette: useExtended)
+                            },
+                            onDuplicate: {
+                                let copy = store.duplicateTheme(theme)
+                                store.showBanner("Duplicated “\(theme.name)” as “\(copy.name)”.", kind: .info)
+                            },
+                            onExport: {
+                                exportTheme(theme)
+                            },
+                            onDelete: theme.isBuiltIn ? nil : {
+                                themePendingDeletion = theme
                             }
                         )
-                    ) {
-                        ForEach(ReadingTypeface.allCases) { typeface in
-                            Text(typeface.displayName).tag(typeface)
-                        }
                     }
-                    .labelsHidden()
-                    .frame(maxWidth: 240, alignment: .leading)
-
-                    Spacer()
-                }
-
-                Divider()
-
-                // Text Size
-                HStack(spacing: 16) {
-                    Text("Text Size")
-                        .font(.subheadline)
-                        .frame(width: 155, alignment: .leading)
-
-                    Slider(
-                        value: Binding(
-                            get: { typography.fontSize },
-                            set: { newSize in
-                                store.updateTypography { $0.fontSize = newSize }
-                            }
-                        ),
-                        in: 13...24,
-                        step: 1
-                    )
-
-                    Text("\(Int(typography.fontSize.rounded())) pt")
-                        .font(.system(size: 12, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 64, alignment: .trailing)
-                }
-
-                // Line Spacing
-                HStack(spacing: 16) {
-                    Text("Line Spacing")
-                        .font(.subheadline)
-                        .frame(width: 155, alignment: .leading)
-
-                    Slider(
-                        value: Binding(
-                            get: { typography.lineSpacingMultiple },
-                            set: { newSpacing in
-                                store.updateTypography { $0.lineSpacingMultiple = newSpacing }
-                            }
-                        ),
-                        in: 1.2...2.0,
-                        step: 0.05
-                    )
-
-                    Text(formattedLineSpacing(typography.lineSpacingMultiple))
-                        .font(.system(size: 12, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 64, alignment: .trailing)
-                }
-
-                Picker("Reading width", selection: Binding(
-                    get: { typography.measure },
-                    set: { mode in store.updateTypography { $0.measure = mode } }
-                )) {
-                    Text("Comfortable").tag(ReadingMeasure.comfortable)
-                    Text("Custom").tag(ReadingMeasure.custom)
-                }.pickerStyle(.segmented)
-                if typography.measure == .comfortable {
-                    Text("About 70 characters per line. Images, code and wide tables can use more space.")
-                        .font(.callout).foregroundStyle(.secondary)
-                } else {
-                    HStack(spacing: 16) {
-                        Text("Reading Column Width")
-                            .font(.subheadline)
-                            .frame(width: 155, alignment: .leading)
-
-                        Slider(
-                            value: Binding(
-                                get: { typography.columnWidth },
-                                set: { newWidth in
-                                    store.updateTypography { $0.columnWidth = newWidth }
-                                }
-                            ),
-                            in: 560...960,
-                            step: 20
-                        )
-
-                        Text("\(Int(typography.columnWidth.rounded())) pt")
-                            .font(.system(size: 12, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 64, alignment: .trailing)
-                    }
-                }
+                }.padding(.horizontal, 16).padding(.vertical, 6)
             }
-            .padding(14)
-            .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Color.primary.opacity(0.03))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
-            )
-        }
-    }
-
-    // MARK: - Actions & Import / Export
-
-    private func toggleRowPreview(
-        for rowAppearance: ThemeAppearance,
-        selectedTheme: ThemeDefinition,
-        useExtended: Bool
-    ) {
-        if store.livePreviewOverride?.theme.appearance == rowAppearance {
-            store.endLivePreview()
-        } else {
-            store.beginLivePreview(theme: selectedTheme, useExtendedPalette: useExtended)
+            .id(rowAppearance)
         }
     }
 
@@ -628,14 +308,6 @@ struct AppearanceSettingsView: View {
 
     private func allExistingThemeNames() -> [String] {
         ThemeCatalog.builtInThemes.map(\.name) + store.appearance.customThemes.map(\.name)
-    }
-
-    private func formattedLineSpacing(_ value: Double) -> String {
-        let rounded = (value * 100).rounded() / 100
-        if abs((rounded * 10).rounded() - rounded * 10) < 0.001 {
-            return String(format: "%.1f×", rounded)
-        }
-        return String(format: "%.2f×", rounded)
     }
 
     private func fileSlug(for name: String) -> String {

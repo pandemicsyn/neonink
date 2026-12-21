@@ -124,7 +124,7 @@ HTML reports open in the isolated preview. The reader’s JavaScript setting app
 
 ## HTML isolation
 
-**Settings → Appearance → Run JavaScript in HTML Previews** is on by default. It applies to every standalone report, including revisions. Changing the setting replaces the open preview. The app uses a non-persistent `WKWebView` and applies the script policy to each navigation. Switching libraries also replaces the web view so the new report has its own file access scope.
+**Settings → Privacy & Reports → Run JavaScript in all reports** is on by default. It applies to every standalone report, including revisions. Changing the setting replaces the open preview. The app uses a non-persistent `WKWebView` and applies the script policy to each navigation. Switching libraries also replaces the web view so the new report has its own file access scope.
 
 Before loading a report, `IsolatedHTMLPreviewController` installs WebKit content rules that block network requests. It also sets WebKit’s security restriction mode to `.lockdown` at creation and on navigation to disable WebRTC. If the rules cannot be installed, the app offers the source view. The controller scopes local assets to the library root and limits navigation to the current report and its fragments. Popups, form submissions, downloads and access to native files through an upload control are blocked.
 

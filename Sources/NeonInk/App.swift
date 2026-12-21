@@ -106,7 +106,7 @@ struct NeonInkApp: App {
 
         let parsedInitialSettingsTab = AppLifecyclePolicy.parseInitialSettingsTab(arguments: args)
         let createdCoordinator = AppSceneCoordinator(
-            selectedSettingsTab: parsedInitialSettingsTab ?? .appearance
+            selectedSettingsTab: parsedInitialSettingsTab ?? .reading
         )
         let createdReviewDraftSession = ReviewInspectorDraftSession()
         let createdQuitCoordinator = ReaderWorkspaceQuitCoordinator()
@@ -805,6 +805,10 @@ struct MainContentView: View {
             coordinator.registerMainWindow { [openWindow] in
                 openWindow(id: NeonInkSceneID.mainWindow)
             }
+            if store.requestsPrivacySettings {
+                presentSettings(tab: .privacy)
+                store.requestsPrivacySettings = false
+            }
             if store.requestsAppearanceSettings {
                 presentSettings(tab: .appearance)
                 store.requestsAppearanceSettings = false
@@ -814,6 +818,11 @@ struct MainContentView: View {
                     presentSettings(tab: tab)
                 }
             }
+        }
+        .onChange(of: store.requestsPrivacySettings) { _, isPresented in
+            guard isPresented else { return }
+            presentSettings(tab: .privacy)
+            store.requestsPrivacySettings = false
         }
         .onChange(of: store.requestsAppearanceSettings) { _, isPresented in
             guard isPresented else { return }

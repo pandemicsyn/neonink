@@ -311,6 +311,14 @@ final class AgentUILogicTests: XCTestCase {
         XCTAssertTrue(AppLifecyclePolicy.shouldReopenMainWindow(hasVisibleWindows: false))
         XCTAssertFalse(AppLifecyclePolicy.shouldReopenMainWindow(hasVisibleWindows: true))
 
+        for tab in NeonInkSettingsTab.allCases {
+            XCTAssertEqual(NeonInkSettingsTab.fromLaunchArgument(tab.title), tab)
+            XCTAssertTrue(tab.matches(tab.title))
+            XCTAssertTrue(tab.matches("  "))
+        }
+        XCTAssertEqual(NeonInkSettingsTab.allCases.filter { $0.matches("HTML JavaScript") }, [.privacy])
+        XCTAssertEqual(NeonInkSettingsTab.allCases.filter { $0.matches("font size") }, [.reading])
+        XCTAssertEqual(NeonInkSettingsTab.allCases.filter { $0.matches("mcp") }, [.agents])
         XCTAssertNil(AppLifecyclePolicy.parseInitialSettingsTab(arguments: ["NeonInk"]))
         XCTAssertNil(AppLifecyclePolicy.parseInitialSettingsTab(arguments: ["NeonInk", "--open-settings"]))
         XCTAssertNil(AppLifecyclePolicy.parseInitialSettingsTab(arguments: ["NeonInk", "--open-settings", "unknown"]))
@@ -346,7 +354,7 @@ final class AgentUILogicTests: XCTestCase {
 
     func testAppSceneCoordinatorStartsServiceOnceAndRoutesScenes() async {
         let coordinator = AppSceneCoordinator()
-        XCTAssertEqual(coordinator.selectedSettingsTab, .appearance)
+        XCTAssertEqual(coordinator.selectedSettingsTab, .reading)
         XCTAssertFalse(coordinator.openMainWindow())
 
         var openedMainCount = 0

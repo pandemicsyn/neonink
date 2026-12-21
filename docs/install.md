@@ -33,8 +33,8 @@ If the preview looks right, ask the agent to save through Neon Ink. Open the sub
 ## Privacy and updates
 
 - Agent access starts off. Every client with the same token can read shared comments in libraries you grant it access to. Private notes and drafts stay outside MCP. [Check what agents can access](mcp.md#what-agents-can-access), including how separate filesystem tools affect privacy.
-- HTML previews block network access and run JavaScript by default, including after edits. You can turn off **Settings → Appearance → Run JavaScript in HTML Previews**.
-- The beta sends crash reports, errors and rendering diagnostics to Sentry by default. Reports omit document text. To opt out, turn off **Settings → Appearance → Send Crash Reports**.
+- HTML previews block network access and run JavaScript by default, including after edits. You can turn off **Settings → Privacy & Reports → Run JavaScript in all reports**.
+- The beta sends crash reports, errors and rendering diagnostics to Sentry by default. Reports omit document text. To opt out, turn off **Settings → Privacy & Reports → Share diagnostics**.
 - The installed beta checks for updates every six hours and asks before installing. To check now, choose **Neon Ink → Check for Updates…**.
 
 ## Remove Neon Ink

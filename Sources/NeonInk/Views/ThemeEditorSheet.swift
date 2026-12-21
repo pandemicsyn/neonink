@@ -33,6 +33,15 @@ struct ThemeEditorSheet: View {
     @State private var undoStack: [[ThemeColorRole: HexColor]] = []
     @State private var lastEditedRole: ThemeColorRole?
     @State private var lastEditTime: Date = .distantPast
+    private enum Field: Hashable {
+        case hex(ThemeColorRole), well(ThemeColorRole)
+    }
+
+    @FocusState private var focusedField: Field?
+    @State private var selectedRole: ThemeColorRole?
+    @State private var section: ThemeColorSection = .reader
+    @State private var showsExtendedColors = false
+    @State private var invalidEntries: [ThemeColorRole: String] = [:]
     @State private var previewOnDocument: Bool = false
     @State private var previewExtendedPalette: Bool
 
@@ -96,7 +105,7 @@ struct ThemeEditorSheet: View {
     }
 
     private var canSave: Bool {
-        !trimmedName.isEmpty
+        !trimmedName.isEmpty && invalidEntries.isEmpty
     }
 
     private var draftTheme: ThemeDefinition {
@@ -134,6 +143,12 @@ struct ThemeEditorSheet: View {
         .frame(minWidth: 880, idealWidth: 940, minHeight: 640, idealHeight: 700)
         .onDisappear {
             store.endLivePreview()
+        }
+        .onChange(of: focusedField) { _, newValue in
+            switch newValue {
+            case .hex(let role), .well(let role): selectedRole = role
+            case nil: break
+            }
         }
         .onChange(of: previewOnDocument) { _, isEnabled in
             if isEnabled {
@@ -209,7 +224,7 @@ struct ThemeEditorSheet: View {
             } label: {
                 Label("Reset All", systemImage: "arrow.counterclockwise")
             }
-            .disabled(overrides.isEmpty)
+            .disabled(overrides.isEmpty && invalidEntries.isEmpty)
             .help("Reset all color overrides back to the base palette")
 
             if !overrides.isEmpty {
@@ -222,6 +237,7 @@ struct ThemeEditorSheet: View {
 
             Toggle("Preview on Current Document", isOn: $previewOnDocument)
                 .toggleStyle(.checkbox)
+                .disabled(store.currentDocumentID == nil)
 
             Divider()
                 .frame(height: 18)
@@ -245,115 +261,105 @@ struct ThemeEditorSheet: View {
     // MARK: - Color Picker Column
 
     private func colorPickerColumn(colors: ThemePaletteColors) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                if !canSave {
-                    HStack(spacing: 6) {
-                        Image(systemName: "exclamationmark.circle.fill")
-                            .foregroundStyle(.orange)
-                        Text("Enter a theme name before saving.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 12) {
+            Picker("Colors", selection: $section) {
+                ForEach(ThemeColorSection.allCases, id: \.self) { item in
+                    Text(item.rawValue).tag(item)
+                }
+            }.pickerStyle(.segmented).labelsHidden()
+                .onChange(of: section) { _, newValue in
+                    selectedRole = newValue.roles.first
+                }
+
+            if trimmedName.isEmpty {
+                Text("Enter a theme name before saving.").foregroundStyle(.secondary)
+            }
+            ScrollViewReader { proxy in
+                if let invalid = ThemeColorRole.allCases.first(where: { invalidEntries[$0] != nil }) {
+                    Button("Fix \(invalid.displayName) before saving") {
+                        if let group = ThemeColorSection.allCases.first(where: { $0.roles.contains(invalid) }) {
+                            section = group
+                        } else {
+                            showsExtendedColors = true
+                        }
+                        Task { @MainActor in
+                            await Task.yield()
+                            proxy.scrollTo(invalid, anchor: .center)
+                            focusedField = .hex(invalid)
+                        }
+                    }.buttonStyle(.link)
+                }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(section.roles) { role in
+                            colorPickerRow(role: role, currentHex: colors[role])
+                        }
+                        Divider()
+                        DisclosureGroup("Extended colors", isExpanded: $showsExtendedColors) {
+                            ForEach(ThemeColorRole.extendedRoles) { role in
+                                colorPickerRow(role: role, currentHex: colors[role])
+                            }
+                        }.padding(.vertical, 6)
                     }
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(Color.orange.opacity(0.10))
-                    )
-                }
-
-                colorSection(
-                    title: "Standard Palette",
-                    subtitle: "Window, sidebar, reader, links, quotes, tables and code",
-                    roles: ThemeColorRole.standardRoles,
-                    colors: colors
-                )
-
-                Divider()
-
-                colorSection(
-                    title: "Extended Palette",
-                    subtitle: "Distinct headings, list markers and syntax highlighting",
-                    roles: ThemeColorRole.extendedRoles,
-                    colors: colors
-                )
-            }
-            .padding(16)
-        }
-    }
-
-    private func colorSection(
-        title: String,
-        subtitle: String,
-        roles: [ThemeColorRole],
-        colors: ThemePaletteColors
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.subheadline.weight(.semibold))
-                Text(subtitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            VStack(spacing: 6) {
-                ForEach(roles) { role in
-                    colorPickerRow(role: role, currentHex: colors[role])
-                }
+                }.id(section)
             }
         }
+        .padding(14)
     }
 
     private func colorPickerRow(role: ThemeColorRole, currentHex: HexColor) -> some View {
         let isOverridden = overrides[role] != nil
+        let isInvalid = invalidEntries[role] != nil
 
-        return HStack(spacing: 8) {
-            HStack(spacing: 5) {
-                if isOverridden {
-                    Circle()
-                        .fill(Color.accentColor)
-                        .frame(width: 5, height: 5)
-                        .accessibilityHidden(true)
+        return VStack(alignment: .leading, spacing: 5) {
+            Text(role.displayName)
+                .fontWeight(isOverridden ? .semibold : .regular)
+                .fixedSize(horizontal: false, vertical: true)
+                .onTapGesture { focusedField = .hex(role) }
+
+            HStack(spacing: 8) {
+                TextField("\(role.displayName) hex value", text: Binding(
+                    get: { invalidEntries[role] ?? currentHex.hex },
+                    set: { raw in
+                        if let hex = ThemeColorSection.parseValue(raw) {
+                            invalidEntries[role] = nil
+                            setColor(hex, for: role)
+                        } else {
+                            invalidEntries[role] = raw
+                        }
+                    }
+                ))
+                .font(.system(.body, design: .monospaced))
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 108)
+                .focused($focusedField, equals: .hex(role))
+                .accessibilityLabel("\(role.displayName) hex value")
+                .accessibilityHint("Enter six or eight hexadecimal digits.")
+                ColorPicker(role.displayName, selection: colorBinding(for: role), supportsOpacity: false)
+                    .labelsHidden()
+                    .focused($focusedField, equals: .well(role))
+                    .accessibilityLabel("\(role.displayName) color, \(currentHex.hex)")
+                Spacer(minLength: 4)
+                if isInvalid || isOverridden {
+                    Button(isInvalid ? "Revert" : "Reset") {
+                        selectedRole = role
+                        if isInvalid { invalidEntries[role] = nil }
+                        else { resetColor(for: role) }
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("\(isInvalid ? "Revert" : "Reset") \(role.displayName)")
+                    .help(isInvalid ? "Restore \(currentHex.hex)" : "Restore \(baseColors[role].hex)")
                 }
-                Text(role.displayName)
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(isOverridden ? .primary : .secondary)
-                    .lineLimit(1)
             }
-
-            Spacer(minLength: 4)
-
-            if isOverridden {
-                Button("Reset") {
-                    resetColor(for: role)
-                }
-                .buttonStyle(.borderless)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .help("Reset \(role.displayName) to base palette (\(baseColors[role].hex))")
+            if isInvalid {
+                Text("Use six or eight hex digits, like #0058CC.").font(.caption).foregroundStyle(.red)
             }
-
-            Text(currentHex.hex)
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(.secondary)
-                .frame(width: 64, alignment: .trailing)
-
-            ColorPicker(
-                "",
-                selection: colorBinding(for: role),
-                supportsOpacity: false
-            )
-            .labelsHidden()
-            .accessibilityLabel("\(role.displayName) color, \(currentHex.hex)")
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .background(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(isOverridden ? Color.primary.opacity(0.045) : Color.clear)
-        )
+        .padding(8)
+        .background(selectedRole == role ? Color.accentColor.opacity(0.12) : .clear, in: .rect(cornerRadius: 8))
+        .contentShape(Rectangle())
+        .simultaneousGesture(TapGesture().onEnded { selectedRole = role })
+        .id(role)
     }
 
     // MARK: - Live Sample Preview Column
@@ -371,6 +377,7 @@ struct ThemeEditorSheet: View {
                     .controlSize(.small)
             }
 
+            ThemeWorkspacePreview(colors: colors, extended: previewExtendedPalette, role: selectedRole)
             contrastBanner(report: contrastReport)
 
             ScrollView {
@@ -463,8 +470,8 @@ struct ThemeEditorSheet: View {
     }
 
     private func liveSampleDocument(colors: ThemePaletteColors) -> some View {
-        let h1Color = (previewExtendedPalette ? colors.heading1 : colors.accent).swiftUIColor
-        let h2Color = (previewExtendedPalette ? colors.heading2 : colors.accent).swiftUIColor
+        let h1Color = (previewExtendedPalette ? colors.heading1 : colors.text).swiftUIColor
+        let h2Color = (previewExtendedPalette ? colors.heading2 : colors.text).swiftUIColor
         let markerColor = (previewExtendedPalette ? colors.listMarker : colors.accent).swiftUIColor
         let quoteBarColor = (previewExtendedPalette ? colors.blockquoteBar : colors.accent).swiftUIColor
         let quoteTextColor = (previewExtendedPalette ? colors.blockquoteText : colors.mutedText).swiftUIColor
@@ -712,7 +719,7 @@ struct ThemeEditorSheet: View {
                         )
                 }
 
-                Text("Links stay underlined in both modes, and body text contrast meets WCAG AA.")
+                Text("Keep the links underlined in both modes.")
                     .font(.system(size: 12))
                     .foregroundStyle(colors.text.swiftUIColor)
                     .fixedSize(horizontal: false, vertical: true)
@@ -739,6 +746,8 @@ struct ThemeEditorSheet: View {
         Binding<Color>(
             get: { resolvedColors[role].swiftUIColor },
             set: { newColor in
+                invalidEntries[role] = nil
+                selectedRole = role
                 let hex = HexColor(nsColor: NSColor(newColor))
                 setColor(hex, for: role)
             }
@@ -774,6 +783,7 @@ struct ThemeEditorSheet: View {
     }
 
     private func resetAllOverrides() {
+        invalidEntries.removeAll()
         guard !overrides.isEmpty else { return }
         pushUndoSnapshot()
         lastEditedRole = nil

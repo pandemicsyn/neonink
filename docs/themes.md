@@ -1,40 +1,21 @@
 # Themes
 
-The first reader build should feel personal on the first day. Someone who likes warm paper during the day and a near-black page at night should be able to choose both once and let macOS handle the switch.
+## Settings → Reading
+
+Adjust typeface, text size, line spacing and column width while watching the sample. **Comfortable** fits about 70 characters per line at your chosen size. Wide tables, code and images can use more room. **Custom** keeps a fixed width in points. If you already chose a width, Neon Ink keeps it.
+
+Below the sample you can see the current theme and both of your choices for light and dark mode. **Reset Type Settings** leaves your colors alone.
 
 ## Settings → Appearance
 
-Offer **System**, **Light** and **Dark**. Default to System. Keep both theme rows visible in every mode so people can set up tonight’s theme during the day.
+Choose **System** to follow macOS, or **Light** or **Dark** to stay in one mode. **Choose Themes…** in Reading takes you straight to the palette for the current mode.
 
-- **Light Mode** and **Dark Mode** each have a horizontally scrolling row, a **New** action and an independent **Use extended palette** switch. Mark the currently displayed row **Active**.
-- Group cards by Default, Built-in and Custom. Outline the selected card in each row and add a checkmark. Give every theme a visible name and support keyboard navigation and VoiceOver.
-- Each card shows a miniature Markdown page with a heading, body text, link, inline code and color swatches. Use the same colors as the reader so the card predicts what a real note will look like.
-- Choosing a theme in the active row applies it immediately. Choosing one in the inactive row updates that preference without changing the current appearance. A dedicated preview can temporarily show either choice on the open note.
-- Keep typeface, text size, line spacing and column width in separate reading settings. Switching palettes preserves those choices and the reader’s place.
+- Select either side of the light and dark pair to browse its themes. The checkmark shows your choice for that side. Setting up your dark theme during the day leaves the light page in place.
+- Open the menu beside a theme’s name to preview it on the current document without changing your selection. Press Escape to stop the preview.
+- Each side has its own **New** starts from the selected palette. Editing a built-in theme creates a copy. Choose **Reader**, **Navigation**, **Code** or **Selection** to see each color’s name, exact value and color well. Expand **Extended colors** for headings, list markers and syntax highlighting.
 
-## App icon
+Choose a color or type a six- or eight-digit hexadecimal value. The preview highlights the relevant part of the sample workspace. Check the contrast ratios and sample document before saving. **Preview on Current Document** is optional. **Cancel** restores your previous appearance.
 
-In **Appearance → App Icon**, choose Neon, Aurora, Ember, Porcelain or Silver. The Dock updates immediately and remembers your choice across launches, independently of the reading theme. Finder and the Dock show Neon when the app is closed.
-
-## Proposed launch palette
-
-| Light | Dark | Character |
-| --- | --- | --- |
-| Paper | Midnight | Neutral defaults with a blue accent |
-| Parchment | Ember | Warm sepia and amber for long reading sessions |
-| Sea Glass | Deep Water | Cool backgrounds with teal links |
-| Daybreak | Neon | Bright accents by day and electric pink on near-black at night |
-
-With the extended palette off, use a restrained accent for headings, links and quotes. With it on, allow distinct colors for heading levels, blockquotes, lists and syntax highlighting. In either mode, keep links underlined and use symbols alongside color for additions, deletions and review status.
-
-## Make and share a theme
-
-**New** starts from the selected palette. Editing a built-in creates a copy. Show changes live on a sample containing prose, code, a table and a review comment. Let the user preview the current document, undo changes, reset individual colors, save a named copy or cancel to restore the previous appearance. Warn about low text contrast.
-
-Use a versioned JSON file for import and export. Include a name, light or dark appearance, base palette and named color overrides. Resolve missing colors from the base palette. Preview imports before saving, explain invalid values and offer to rename a duplicate. Reject unsupported versions without changing the active theme. Accept only data, with no scripts, remote assets or filesystem references.
-
-## Where colors apply
-
-The standard palette covers the window, sidebar, document list, reader, text, muted text, borders, selection, links and code backgrounds. As the editor, review tools and Mermaid support arrive, use the same palette for those surfaces. Preserve the original colors of images and authored HTML. Let users return to the default pair in one action.
+Choose **Export JSON…** from a theme’s menu to share it. **Import Theme…** shows a preview before saving, offers to rename duplicates and checks the file format. A theme contains color data only. It cannot run code or load external assets.
 
 See the [roadmap](../ROADMAP.md) for the first milestone and the [architecture](architecture.md) for rendering and caching.
