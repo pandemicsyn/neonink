@@ -769,6 +769,9 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
                   documentURL: context.documentURL,
                   libraryRootURL: context.libraryRootURL
               ) else {
+            // The active navigation has ended. A rejected destination cannot
+            // become ready later, so give the reader its recovery actions.
+            failActiveLoad(in: webView, error: URLError(.badURL))
             return
         }
 
