@@ -3,12 +3,14 @@ import NeonInkCore
 
 @MainActor
 extension AppStore {
-    struct EditorSaveReceipt {
-        // Two atomic writes can have identical content but different file identities.
-        let token = UUID()
+    @MainActor
+    final class EditorSaveReceipt {
         let revision: String
         let data: Data
         let identity: FilesystemIdentity?
+        /// The reader may finish reloading before or after the monitor confirms
+        /// this exact write. Share the result with that load even after removal.
+        fileprivate(set) var acknowledgedState: ReviewDocumentState?
 
         init(revision: String, data: Data, identity: FilesystemIdentity? = nil) {
             self.revision = revision
@@ -22,7 +24,7 @@ extension AppStore {
     }
 
     private func discardEditorSave(_ saved: EditorSaveReceipt, for id: DocumentID) {
-        guard pendingEditorSaves[id]?.token == saved.token else { return }
+        guard pendingEditorSaves[id] === saved else { return }
         pendingEditorSaves.removeValue(forKey: id)
     }
 
@@ -34,15 +36,17 @@ extension AppStore {
         var didApply = false
         for (id, saved) in pendingEditorSaves where id.libraryID == snapshot.libraryID {
             guard saved.matches(snapshot.documents[id]),
-                  pendingEditorSaves[id]?.token == saved.token else { continue }
+                  pendingEditorSaves[id] === saved else { continue }
             do {
                 let result = try await reviewInboxStore.markRead(
                     documentID: id,
                     expectedRevision: saved.revision,
                     sourceText: String(data: saved.data, encoding: .utf8)
                 )
-                guard case .applied = result else { continue }
+                guard case .applied(let state) = result else { continue }
+                saved.acknowledgedState = state
                 didApply = true
+                guard pendingEditorSaves[id] === saved else { continue }
                 discardEditorSave(saved, for: id)
                 if currentDocumentID == id, currentDocumentRevision == saved.revision {
                     currentDocumentComparison = nil
@@ -54,6 +58,28 @@ extension AppStore {
             }
         }
         return didApply
+    }
+
+    /// Only a scan started after a write can disprove its receipt. A refresh
+    /// superseding an editor scan inherits its dirty paths and takes over here.
+    func finishEditorSaveScan(
+        _ result: Result<LibraryScanOutcome, LibraryScanError>,
+        requested: [DocumentID: EditorSaveReceipt]
+    ) async {
+        guard !requested.isEmpty else { return }
+        if case .failure(.cancelled) = result { return }
+        guard case .success(let outcome) = result, reviewInboxStore != nil else {
+            for (id, saved) in requested { discardEditorSave(saved, for: id) }
+            return
+        }
+        for (id, saved) in requested where !saved.matches(outcome.snapshot.documents[id]) {
+            discardEditorSave(saved, for: id)
+        }
+        // An unchanged rescan emits no event when the watcher won the race.
+        if outcome.reconciliation?.hasChanges == false,
+           await acknowledgeEditorSaves(in: outcome.snapshot) {
+            await refreshReviewInboxFromStore()
+        }
     }
 
     /// Reloads the active reader (preserving reading position) and triggers a background library
@@ -135,21 +161,7 @@ extension AppStore {
                     return
                 }
                 guard !Task.isCancelled else { return }
-                guard case .success(let outcome) = result, self.reviewInboxStore != nil else {
-                    // No reconciliation will consume these bytes on a failed scan.
-                    for (id, saved) in requested { self.discardEditorSave(saved, for: id) }
-                    continue
-                }
-                // Only this post-save scan can disprove a receipt. An arbitrary
-                // watcher event may have captured the file before the save.
-                for (id, saved) in requested where !saved.matches(outcome.snapshot.documents[id]) {
-                    self.discardEditorSave(saved, for: id)
-                }
-                // An unchanged rescan emits no event when the watcher won the race.
-                if outcome.reconciliation?.hasChanges == false,
-                   await self.acknowledgeEditorSaves(in: outcome.snapshot) {
-                    await self.refreshReviewInboxFromStore()
-                }
+                await self.finishEditorSaveScan(result, requested: requested)
             }
         }
     }

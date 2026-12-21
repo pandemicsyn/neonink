@@ -14,11 +14,10 @@ final class HumanSaveRescanTests: XCTestCase {
         private let state = OSAllocatedUnfairLock(initialState: State())
         private let enteredContinuation: AsyncStream<Void>.Continuation
         let enteredStream: AsyncStream<Void>
-        private let releaseSemaphore = DispatchSemaphore(value: 0)
-
         private struct State {
             var isArmed = false
             var scanCount = 0
+            var paused: [DispatchSemaphore] = []
         }
 
         init() {
@@ -36,19 +35,22 @@ final class HumanSaveRescanTests: XCTestCase {
         }
 
         func recordAndPauseIfArmed() {
-            let shouldPause = state.withLock { current -> Bool in
+            let pause = state.withLock { current -> DispatchSemaphore? in
                 current.scanCount += 1
-                guard current.isArmed else { return false }
+                guard current.isArmed else { return nil }
                 current.isArmed = false
-                return true
+                let gate = DispatchSemaphore(value: 0)
+                current.paused.append(gate)
+                return gate
             }
-            guard shouldPause else { return }
+            guard let pause else { return }
             enteredContinuation.yield()
-            _ = releaseSemaphore.wait(timeout: .now() + 5)
+            _ = pause.wait(timeout: .now() + 5)
         }
 
         func release() {
-            releaseSemaphore.signal()
+            let first = state.withLock { $0.paused.isEmpty ? nil : $0.paused.removeFirst() }
+            first?.signal()
         }
     }
 
@@ -203,6 +205,60 @@ final class HumanSaveRescanTests: XCTestCase {
     }
 
     // MARK: - 1. Overlapping Human Saves Keep Library Monitored & Observe Latest Bytes
+
+    func testRefreshSupersedingSaveScanKeepsReceiptUntilReconciliation() async throws {
+        try await checkRefreshDuringSave(externalEdit: nil)
+    }
+
+    func testSupersedingRefreshRejectsReceiptWhenSomeoneElseEditsTheFile() async throws {
+        try await checkRefreshDuringSave(externalEdit: "# Written by someone else\n")
+    }
+
+    private func checkRefreshDuringSave(externalEdit: String?) async throws {
+        let harness = try makeHarness(prefix: "RefreshDuringSave", initialFiles: ["a.md": "# Before\n"])
+        defer {
+            harness.barrier.release()
+            harness.barrier.release()
+            harness.store.shutdownMonitoring()
+            try? FileManager.default.removeItem(at: harness.workspaceDir)
+        }
+        let store = harness.store
+        let inbox = try XCTUnwrap(store.reviewInboxStore)
+        let id = DocumentID(libraryID: harness.library.id, relativePath: "a.md")
+        let baseline = try await harness.monitor.startMonitoring(harness.library).get()
+        await store.applySuccessfulSnapshot(baseline.snapshot, reconciliation: nil, isInitialBaseline: true)
+        let text = "# Written by me\n"
+        try writeUTF8(text, to: id.relativePath, in: harness.libraryRoot)
+        let saved = AppStore.EditorSaveReceipt(revision: sha256(text), data: Data(text.utf8))
+        var entered = harness.barrier.enteredStream.makeAsyncIterator()
+        harness.barrier.armForNextScan()
+        store.reloadAfterHumanSave(id, saved: saved)
+        _ = await entered.next()
+
+        // Refresh takes ownership of the editor's dirty path. Let the cancelled
+        // scan return while the replacement scan is still reading the library.
+        if let externalEdit { try writeUTF8(externalEdit, to: id.relativePath, in: harness.libraryRoot) }
+        harness.barrier.armForNextScan()
+        store.refreshAllLibraries()
+        _ = await entered.next()
+        harness.barrier.release()
+        await store.humanSaveRescanTasks[id.libraryID]?.value
+        XCTAssertEqual(store.pendingEditorSaves[id]?.revision, saved.revision)
+        harness.barrier.release()
+        await store.lastMonitoringTask?.value
+
+        let expectedRevision = sha256(externalEdit ?? text)
+        let deadline = ContinuousClock.now + .seconds(4)
+        while ContinuousClock.now < deadline {
+            let state = await inbox.documentState(for: id)
+            if state?.currentRevision == expectedRevision, store.pendingEditorSaves[id] == nil { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let state = await inbox.documentState(for: id)
+        XCTAssertEqual(state?.currentRevision, expectedRevision)
+        XCTAssertEqual(state?.isCurrentRevisionRead, externalEdit == nil)
+        XCTAssertNil(store.pendingEditorSaves[id])
+    }
 
     func testOverlappingHumanSavesKeepLibraryMonitoredAndObserveLatestBytes() async throws {
         let harness = try makeHarness(

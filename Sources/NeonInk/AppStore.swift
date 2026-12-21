@@ -2601,6 +2601,7 @@ public final class AppStore {
             let isMonitored = await self.changeMonitor.isMonitoring(libraryID: id)
             guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
             guard let currentLib = self.library(for: id) else { return }
+            let requested = self.pendingEditorSaves.filter { $0.key.libraryID == id }
             let result: Result<LibraryScanOutcome, LibraryScanError>
             if isMonitored {
                 result = await self.changeMonitor.rescan(libraryID: currentLib.id, forceFullHash: true)
@@ -2613,6 +2614,10 @@ public final class AppStore {
             guard !Task.isCancelled, self.monitoringGeneration == generation, self.library(for: id) != nil else {
                 await self.changeMonitor.stopMonitoring(libraryID: id)
                 return
+            }
+            if !requested.isEmpty {
+                await self.finishEditorSaveScan(result, requested: requested)
+                guard !Task.isCancelled, self.monitoringGeneration == generation, self.library(for: id) != nil else { return }
             }
             if case .success = result,
                openRestoredDocumentIfCurrent,
@@ -3007,7 +3012,7 @@ public final class AppStore {
         }
 
         // Reconciliation can acknowledge a save while this load is still in flight.
-        let editorSaveRevision = pendingEditorSaves[docID]?.revision
+        let editorSave = pendingEditorSaves[docID]
         let previousLoadedText = loadedDocument?.sourceText
         let previousLoadedRevision = currentDocumentRevision
         let existingComparison = currentDocumentComparison
@@ -3129,13 +3134,15 @@ public final class AppStore {
                     return
                 }
 
-                let isEditorSave = editorSaveRevision == loadedRevision
+                // Hide a pending comparison in readerChangeNotice, but don't
+                // destroy it unless the scan confirms both identity and bytes.
+                let savedState = editorSave?.revision == loadedRevision ? editorSave?.acknowledgedState : nil
                 if contentChangedWhileOpen { self.dismissedChangeRevision = nil }
                 self.isLoadingDocument = false
                 self.loadedDocument = loaded
                 self.currentDocumentRevision = loadedRevision
-                self.currentDocumentReviewState = docReviewState
-                self.currentDocumentComparison = isEditorSave ? nil : nextComparison
+                self.currentDocumentReviewState = savedState ?? docReviewState
+                self.currentDocumentComparison = savedState == nil ? nextComparison : nil
                 if !hadLoadedDocument {
                     self.presentationState.reset()
                 }

@@ -621,6 +621,8 @@ final class AppStoreM4LifecycleTests: XCTestCase {
         try writeUTF8("# Original\n", to: id.relativePath, in: root)
         let baseline = try await scanSnapshot(for: library)
         await store.applySuccessfulSnapshot(baseline, reconciliation: nil, isInitialBaseline: true)
+        store.openDocument(id, userInitiated: true)
+        await flushDocumentWork(store)
 
         let text = "# Saved\n"
         try writeUTF8(text, to: id.relativePath, in: root)
@@ -635,9 +637,13 @@ final class AppStoreM4LifecycleTests: XCTestCase {
             await inbox.documentState(for: id)?.currentRevision == self.sha256(text)
         }
         XCTAssertTrue(settled)
+        await flushDocumentWork(store)
         let state = await inbox.documentState(for: id)
         XCTAssertEqual(state?.isCurrentRevisionRead, false)
         XCTAssertNil(store.pendingEditorSaves[id])
+        XCTAssertEqual(store.readerChangeNotice?.priorText, "# Original\n")
+        XCTAssertEqual(store.readerChangeNotice?.currentText, text)
+        XCTAssertTrue(store.canCompareCurrentDocumentChanges)
     }
 
     // MARK: - 5. Library Removal, Launch Pruning & MCP Feedback Wiring
