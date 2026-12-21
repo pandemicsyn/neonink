@@ -1,0 +1,206 @@
+import NeonInkCore
+import SwiftUI
+
+struct ReaderTitleBar: ToolbarContent {
+    @Bindable var store: AppStore
+    let capabilities: ReaderWorkspaceCapabilities
+    let summary: ReaderWorkspaceReviewSummary
+    let previewStatus: String?
+    @State private var showsPreviewDetails = false
+    @State private var titleHovered = false
+    @State private var showDocumentMenu = false
+    @FocusState private var titleFocused: Bool
+
+    var body: some ToolbarContent {
+        if !store.isDistractionFree && (store.currentDocumentID != nil || store.canGoBack || store.canGoForward) {
+            ToolbarItemGroup(placement: .navigation) {
+                Button("Back", systemImage: "chevron.left") { store.goBack() }
+                    .disabled(!store.canGoBack).help("Back (⌘[)")
+                Button("Forward", systemImage: "chevron.right") { store.goForward() }
+                    .disabled(!store.canGoForward).help("Forward (⌘])")
+            }
+        }
+        if let id = store.currentDocumentID {
+            ToolbarItem(placement: .principal) {
+                titleMenu(id)
+            }
+            .sharedBackgroundVisibility(.hidden)
+            if store.isDistractionFree {
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Exit Focus", systemImage: "arrow.down.right.and.arrow.up.left") {
+                        store.isDistractionFree = false
+                    }
+                    .labelStyle(.titleAndIcon).help("Exit Focus (⇧⌘F)")
+                }
+            } else {
+                if let previewStatus {
+                    ToolbarItem(placement: .automatic) {
+                        Button(previewStatus, systemImage: "lock.shield") { showsPreviewDetails = true }
+                            .labelStyle(.titleAndIcon)
+                            .help("Isolated HTML preview · \(previewStatus)")
+                            .popover(isPresented: $showsPreviewDetails) {
+                                VStack(alignment: .leading, spacing: 10) {
+                                    Label("Isolated HTML · \(previewStatus)", systemImage: "lock.shield").font(.headline)
+                                    Text("This read-only preview blocks network access. The JavaScript setting applies to every HTML report, including revisions.")
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    Button("Privacy & Reports…") {
+                                        showsPreviewDetails = false
+                                        store.requestsPrivacySettings = true
+                                    }
+                                }.padding(16).frame(width: 290)
+                            }
+                    }
+                }
+                if !capabilities.shouldDisplayEditorPane {
+                    ToolbarItem(placement: .automatic) {
+                        Button("Find in Document", systemImage: "magnifyingglass") {
+                            if store.isFindPresented { store.closeFind() } else { store.openFind() }
+                        }.disabled(!capabilities.canFindInDocument).help("Find in Document (⌘F)")
+                    }
+                }
+                if !capabilities.isHTMLDocument {
+                    ToolbarItem(placement: .primaryAction) {
+                        if capabilities.shouldDisplayEditorPane {
+                            Button("Read", systemImage: "book") { store.sourceEditor.returnToReader() }
+                                .labelStyle(.titleAndIcon)
+                                .help("Return to Reader (⌥⌘E)").disabled(!capabilities.canReturnToReader)
+                        } else {
+                            Button("Edit", systemImage: "pencil") { store.sourceEditor.beginEditing() }
+                                .labelStyle(.titleAndIcon)
+                                .disabled(!capabilities.canStartEditing)
+                                .help(ReaderWorkspaceCopy.editButtonHelp(capabilities: capabilities))
+                                .accessibilityLabel(ReaderWorkspaceCopy.editButtonAccessibilityLabel(capabilities: capabilities))
+                                .accessibilityIdentifier("reader.toolbar.editButton")
+                        }
+                    }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Review", systemImage: summary.hasAttentionNeeded ? "exclamationmark.bubble" : "text.bubble") {
+                        if capabilities.isReviewInspectorVisible { store.hideInspector() }
+                        else { store.selectInspector(.review, pin: true) }
+                    }
+                    .labelStyle(.titleAndIcon)
+                    .help(ReaderWorkspaceCopy.reviewButtonHelp(isActive: capabilities.isReviewInspectorVisible, summary: summary))
+                    .accessibilityLabel(ReaderWorkspaceCopy.reviewAccessibilityLabel(summary: summary))
+                    .accessibilityAddTraits(capabilities.isReviewInspectorVisible ? .isSelected : [])
+                    .accessibilityIdentifier("reader.toolbar.reviewButton")
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button(store.showOutline ? "Hide Inspector" : "Show Inspector", systemImage: "sidebar.right") {
+                        NeonInkCommands.performToggleInspectorCommand(on: store)
+                    }
+                    .help(store.showOutline ? "Hide Inspector (⌥⌘O)" : "Show Inspector (⌥⌘O)")
+                }
+            }
+        }
+    }
+
+    private func titleMenu(_ id: DocumentID) -> some View {
+        let location = store.displayLocation(id)
+        let path = "\(store.libraryLabel(for: id.libraryID)) › \(id.relativePath)"
+        return Button { showDocumentMenu.toggle() } label: {
+            HStack(spacing: 8) {
+                if id.format == .html { ReportIcon() }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(id.fileName).font(.headline).truncationMode(.middle)
+                    if !store.isDistractionFree || titleHovered || titleFocused {
+                        Text(location).font(.caption).foregroundStyle(.secondary).truncationMode(.middle)
+                    }
+                }
+                if let pane = store.sourceEditor.paneState, store.sourceEditor.isEditing, pane.saveState.hasUnsavedChanges {
+                    Text(pane.saveState.statusLabel).font(.callout.weight(.medium))
+                }
+                Image(systemName: "chevron.down").font(.caption).foregroundStyle(.secondary)
+            }
+            .lineLimit(1).frame(minWidth: 120, idealWidth: 245, maxWidth: 340, alignment: .leading)
+        }
+        .buttonStyle(.plain)
+        .popover(isPresented: $showDocumentMenu, arrowEdge: .bottom) {
+            DocumentMenu(store: store, id: id)
+        }
+        .onHover { titleHovered = $0 }.focused($titleFocused)
+        .onChange(of: store.currentDocumentID) { _, _ in showDocumentMenu = false }
+        .help(path).accessibilityLabel("\(id.fileName), \(location), document actions and headings")
+    }
+}
+
+private struct DocumentMenu: View {
+    let store: AppStore
+    let id: DocumentID
+    @State private var filter = ""
+    @Environment(\.dismiss) private var dismiss
+
+    private var headings: [OutlineHeading] {
+        guard !store.showSourceView, !store.sourceEditor.isEditing, let document = store.loadedDocument, document.id == id else { return [] }
+        return document.outline
+    }
+
+    var body: some View {
+        let matches = filter.isEmpty ? headings : headings.filter { $0.title.localizedCaseInsensitiveContains(filter) }
+        VStack(alignment: .leading, spacing: 10) {
+            Text(store.libraryLabel(for: id.libraryID)).font(.headline)
+            Text(id.relativePath).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            Button("Reveal in Finder", systemImage: "folder") { dismiss(); store.revealInFinder(id) }
+            if !headings.isEmpty {
+                Divider()
+                TextField("Jump to heading", text: $filter)
+                    .onSubmit { if let first = matches.first { jump(first) } }
+                if matches.isEmpty { Text("No matching headings").foregroundStyle(.secondary) }
+                else {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 2) {
+                            ForEach(matches) { heading in
+                                Button { jump(heading) } label: {
+                                    Text(heading.title)
+                                        .fontWeight(heading.id == store.activeHeadingID ? .bold : .regular)
+                                        .lineLimit(2).multilineTextAlignment(.leading)
+                                        .padding(.leading, CGFloat(max(0, min(5, heading.level - 1))) * 10)
+                                        .padding(.vertical, 4)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .contentShape(Rectangle())
+                                }.buttonStyle(.plain)
+                            }
+                        }
+                    }.frame(maxHeight: min(280, CGFloat(matches.count) * 32))
+                }
+            }
+            Divider()
+            HStack {
+                Button("Outline") { dismiss(); store.selectInspector(.outline, pin: true) }
+                Button("Backlinks") { dismiss(); store.selectInspector(.backlinks, pin: true) }
+                Button("Review") { dismiss(); store.selectInspector(.review, pin: true) }
+            }
+            if !store.sourceEditor.isEditing {
+                Button(store.showSourceView ? "Show Rendered Reader" : "Show Source View") { dismiss(); store.toggleSourceView() }
+                    .disabled(!store.canToggleSourceView)
+                if store.canCompareCurrentDocumentChanges {
+                    Button("Last Read ↔ Current") { dismiss(); store.isDocumentChangesPresented = true }
+                }
+            }
+            Button(store.isDistractionFree ? "Exit Focus" : "Enter Focus") { dismiss(); store.isDistractionFree.toggle() }
+        }.padding(16).frame(width: 350, alignment: .leading)
+    }
+
+    private func jump(_ heading: OutlineHeading) {
+        guard store.currentDocumentID == id else { return }
+        dismiss()
+        store.jumpToHeading(heading)
+    }
+}
+
+struct KeyboardHelp: View {
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Keyboard Shortcuts").font(.title2.bold())
+            ForEach([
+                ("Quick Open", "⌘K"), ("Search text", "⌥⌘F"), ("Inbox", "⇧⌘I"),
+                ("Find in Document", "⌘F"), ("Edit or Read", "⌥⌘E"), ("Show or Hide Inspector", "⌥⌘O"),
+                ("Show Backlinks", "⌥⌘B"), ("Show Review", "⌥⌘R"), ("Enter or Exit Focus", "⇧⌘F")
+            ], id: \.0) { row in
+                HStack { Text(row.0); Spacer(); Text(row.1).monospaced() }
+            }
+            HStack { Spacer(); Button("Done") { dismiss() }.keyboardShortcut(.cancelAction) }
+        }.padding(24).frame(width: 360)
+    }
+}

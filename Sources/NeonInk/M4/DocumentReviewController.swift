@@ -1136,6 +1136,7 @@ public final class DocumentReviewController {
                     result = try await inbox.markUnreviewed(documentID: context.documentID, expectedRevision: context.liveRevision)
                 }
                 await handleInboxActionResult(result, operationID: operationID, documentID: context.documentID, documentKey: documentKey, expectedSession: session)
+                if action != .read && session == sessionGeneration { store.recordInboxDecision(result) }
                 return
             }
             if let rejection {

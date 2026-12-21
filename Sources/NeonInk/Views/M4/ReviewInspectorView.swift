@@ -14,6 +14,7 @@ public struct ReviewInspectorView: View {
     private let state: ReviewInspectorState
     private let draftSession: ReviewInspectorDraftSession
     private let onAction: (ReviewInspectorAction) -> Void
+    private let previewSaved: (() -> Void)?
 
     @State private var filter: ReviewInspectorFilter = .all
     @State private var showResolvedThreads = false
@@ -23,12 +24,14 @@ public struct ReviewInspectorView: View {
         colors: ThemePaletteColors,
         state: ReviewInspectorState,
         draftSession: ReviewInspectorDraftSession,
+        previewSaved: (() -> Void)? = nil,
         onAction: @escaping (ReviewInspectorAction) -> Void
     ) {
         self.colors = colors
         self.state = state
         self.draftSession = draftSession
         self.onAction = onAction
+        self.previewSaved = previewSaved
     }
 
     private var draftStore: ReviewInspectorDraftStore {
@@ -66,41 +69,26 @@ public struct ReviewInspectorView: View {
     // MARK: - Top Title Bar
 
     private var inspectorTitleBar: some View {
-        HStack(spacing: 6) {
-            Text("REVIEW")
-                .font(.caption2.weight(.semibold))
-                .tracking(0.6)
-                .foregroundStyle(colors.mutedText.swiftUIColor)
-                .accessibilityAddTraits(.isHeader)
-
-            Spacer(minLength: 4)
-
-            if state.isLoading {
-                ProgressView()
-                    .controlSize(.mini)
-                    .accessibilityLabel("Refreshing review state")
-            }
-
+        VStack(alignment: .leading, spacing: 4) {
             if let document = state.document {
-                if document.format == .html {
-                    Text(document.format.badgeLabel)
-                        .font(.caption2.weight(.semibold).monospaced())
-                        .foregroundStyle(colors.link.swiftUIColor)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(
-                            Capsule()
-                                .fill(colors.link.swiftUIColor.opacity(0.14))
-                        )
-                        .accessibilityLabel("HTML report")
+                HStack(spacing: 6) {
+                    if document.format == .html { ReportIcon() }
+                    Text("Review \(document.fileName)").font(.headline).lineLimit(2).truncationMode(.middle)
+                        .accessibilityAddTraits(.isHeader).help(document.fileName)
+                    Spacer(minLength: 2)
+                    if state.isLoading { ProgressView().controlSize(.mini) }
                 }
-
-                Text(document.version.currentRevision.displayLabel)
-                    .font(.caption2.monospaced())
-                    .foregroundStyle(colors.mutedText.swiftUIColor)
-                    .lineLimit(1)
-                    .accessibilityLabel("Current revision \(document.version.currentRevision.displayLabel)")
-            }
+                if !document.location.isEmpty {
+                    Text(document.location).font(.callout).foregroundStyle(colors.mutedText.swiftUIColor)
+                        .lineLimit(2).truncationMode(.middle).help(document.location)
+                }
+                if let previewSaved {
+                    Label("Saved version · \(document.version.currentRevision.displayLabel)", systemImage: "doc")
+                        .font(.callout)
+                    Button("Preview Saved Version", action: previewSaved)
+                        .help("Return to the saved version before making a review decision. Your draft is preserved.")
+                }
+            } else { Text("Review").font(.headline) }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
@@ -115,61 +103,6 @@ public struct ReviewInspectorView: View {
         let partition = ReviewInspectorPresentation.partition(document: document, filter: effectiveFilter)
 
         return VStack(alignment: .leading, spacing: 0) {
-            ReviewVersionHeaderSection(
-                document: document,
-                operations: state.operations,
-                pendingVersionOperationID: bucket.pendingVersionOperationID,
-                pendingAction: bucket.pendingVersionAction,
-                colors: colors,
-                palette: palette,
-                onCompare: {
-                    onAction(
-                        .compareWithBaseline(
-                            documentID: document.documentID,
-                            baselineID: document.version.baseline?.id,
-                            currentRevision: document.version.currentRevision
-                        )
-                    )
-                },
-                onSelectBaseline: { option in
-                    if let action = draftStore.prepareSelectBaselineAction(option: option, state: state) {
-                        onAction(action)
-                    }
-                },
-                onAdvanceBaseline: {
-                    if let action = draftStore.prepareAdvanceBaselineAction(state: state) {
-                        onAction(action)
-                    }
-                },
-                onApprove: {
-                    if let action = draftStore.prepareApproveCurrentRevisionAction(state: state) {
-                        onAction(action)
-                    }
-                },
-                onRevokeApproval: {
-                    if let action = draftStore.prepareRevokeApprovalAction(state: state) {
-                        onAction(action)
-                    }
-                },
-                onMarkRead: {
-                    if let action = draftStore.prepareMarkReadAction(state: state) {
-                        onAction(action)
-                    }
-                },
-                onMarkInboxReviewed: {
-                    if let action = draftStore.prepareMarkInboxReviewedAction(state: state) {
-                        onAction(action)
-                    }
-                },
-                onReopenInboxReview: {
-                    if let action = draftStore.prepareReopenInboxReviewAction(state: state) {
-                        onAction(action)
-                    }
-                }
-            )
-
-            hairlineDivider
-
             ForEach(state.storageWarnings.indices, id: \.self) { index in
                 ReviewInlineBanner(
                     systemImage: "exclamationmark.triangle.fill",
@@ -229,6 +162,62 @@ public struct ReviewInspectorView: View {
                 activeFilter: effectiveFilter,
                 activeFailure: activeFailure
             )
+            hairlineDivider
+            if previewSaved == nil {
+                ReviewVersionHeaderSection(
+                    document: document,
+                    compact: bucket.composer.isExpanded || state.activeSelectionForCurrentDocument != nil,
+                    operations: state.operations,
+                    pendingVersionOperationID: bucket.pendingVersionOperationID,
+                    pendingAction: bucket.pendingVersionAction,
+                    colors: colors,
+                    palette: palette,
+                    onCompare: {
+                        onAction(
+                            .compareWithBaseline(
+                                documentID: document.documentID,
+                                baselineID: document.version.baseline?.id,
+                                currentRevision: document.version.currentRevision
+                            )
+                        )
+                    },
+                    onSelectBaseline: { option in
+                        if let action = draftStore.prepareSelectBaselineAction(option: option, state: state) {
+                            onAction(action)
+                        }
+                    },
+                    onAdvanceBaseline: {
+                        if let action = draftStore.prepareAdvanceBaselineAction(state: state) {
+                            onAction(action)
+                        }
+                    },
+                    onApprove: {
+                        if let action = draftStore.prepareApproveCurrentRevisionAction(state: state) {
+                            onAction(action)
+                        }
+                    },
+                    onRevokeApproval: {
+                        if let action = draftStore.prepareRevokeApprovalAction(state: state) {
+                            onAction(action)
+                        }
+                    },
+                    onMarkRead: {
+                        if let action = draftStore.prepareMarkReadAction(state: state) {
+                            onAction(action)
+                        }
+                    },
+                    onMarkInboxReviewed: {
+                        if let action = draftStore.prepareMarkInboxReviewedAction(state: state) {
+                            onAction(action)
+                        }
+                    },
+                    onReopenInboxReview: {
+                        if let action = draftStore.prepareReopenInboxReviewAction(state: state) {
+                            onAction(action)
+                        }
+                    }
+                )
+            }
         }
     }
 
@@ -759,7 +748,9 @@ public struct ReviewInspectorView: View {
         activeFilter: ReviewInspectorFilter,
         activeFailure: ReviewInspectorFailure?
     ) -> some View {
-        if partition.isEmpty {
+        if partition.isEmpty, bucket.composer.isExpanded || state.activeSelectionForCurrentDocument != nil {
+            Spacer(minLength: 0)
+        } else if partition.isEmpty {
             annotationsEmptyState(document: document, activeFilter: activeFilter)
         } else {
             ScrollView {

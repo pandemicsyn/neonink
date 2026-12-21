@@ -143,7 +143,10 @@ enum ReviewPresentationMapper {
             items: items,
             canCreatePrivateNote: surfaceAllowsAnnotations,
             canCreateSharedComment: surfaceAllowsAnnotations,
-            sharedAudienceNotice: sharedNotice
+            sharedAudienceNotice: sharedNotice,
+            fileName: docID.fileName,
+            location: store.displayLocation(docID),
+            agentAccessEnabled: store.mcpAccessStoreError == nil && store.mcpGrantStatus(for: docID.libraryID).effectiveLevel != .off
         )
     }
 

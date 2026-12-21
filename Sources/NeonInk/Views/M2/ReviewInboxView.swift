@@ -38,7 +38,9 @@ public struct ReviewInboxView: View {
     private let onCopyToPasteboard: (String) -> Void
     private let referenceDate: Date?
 
-    @State private var keyboardSelection = DocumentListSelection<ReviewInboxRowItem>()
+    @Environment(AppStore.self) private var store: AppStore?
+    @State private var localCursor = DocumentListSelection<ReviewInboxRowItem>()
+    private var keyboardSelection: DocumentListSelection<ReviewInboxRowItem> { store?.inboxCursor ?? localCursor }
     @State private var isRefreshHovered: Bool = false
 
     public init(
@@ -212,19 +214,14 @@ public struct ReviewInboxView: View {
                 .fill(colors.border.swiftUIColor)
                 .frame(height: 1)
 
-            filterBar(counts: currentCounts)
-
-            if let scopeBinding, libraries.count > 1 {
-                Rectangle()
-                    .fill(colors.border.swiftUIColor)
-                    .frame(height: 1)
-
-                libraryScopeBar(scopeBinding: scopeBinding)
+            HStack(spacing: 6) {
+                filterBar(counts: currentCounts)
+                if let scopeBinding, libraries.count > 1 {
+                    libraryScopeBar(scopeBinding: scopeBinding)
+                }
             }
-
-            Rectangle()
-                .fill(colors.border.swiftUIColor)
-                .frame(height: 1)
+            .padding(.horizontal, 8)
+            Divider()
 
             if let errorMessage, !errorMessage.isEmpty {
                 errorBanner(message: errorMessage)
@@ -262,7 +259,8 @@ public struct ReviewInboxView: View {
         .modifier(DocumentListKeyHandler(
             pane: .reviewInbox,
             rows: currentOfflineState == nil && emptyKind == nil ? currentVisible : [],
-            selection: keyboardSelection
+            selection: keyboardSelection,
+            sameIdentity: { $0.documentID == $1.documentID }
         ) { entry in
             guard entry.canOpenDocument else { return false }
             onOpenDocument(entry)
@@ -290,7 +288,7 @@ public struct ReviewInboxView: View {
                         .foregroundStyle(colors.accent.swiftUIColor)
                         .accessibilityHidden(true)
 
-                    Text("Inbox")
+                    Text("Needs review · \(counts.needsReview)")
                         .lineLimit(1)
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(colors.text.swiftUIColor)
@@ -357,7 +355,7 @@ public struct ReviewInboxView: View {
             }
 
             if counts.needsReview > 0 {
-                Text(pendingSummaryText(counts: counts))
+                Text("\(counts.unreadNeedsReview) unopened")
                     .font(.system(size: 11))
                     .foregroundStyle(colors.mutedText.swiftUIColor)
                     .lineLimit(1)
@@ -371,23 +369,13 @@ public struct ReviewInboxView: View {
         .background(colors.windowBackground.swiftUIColor)
     }
 
-    private func pendingSummaryText(counts: ReviewInboxPresentationCounts) -> String {
-        if counts.unreadNeedsReview > 0 && counts.readNeedsReview > 0 {
-            return "\(counts.unreadNeedsReview) unread · \(counts.readNeedsReview) read pending"
-        }
-        if counts.unreadNeedsReview > 0 {
-            return "\(counts.unreadNeedsReview) unread"
-        }
-        return "\(counts.readNeedsReview) read pending"
-    }
-
     private func filterBar(counts: ReviewInboxPresentationCounts) -> some View {
         Picker("Filter Inbox", selection: $filter) {
-            Text("Needs Review (\(counts.needsReview))").tag(ReviewInboxPresentationFilter.needsReview)
-            Text("Unread (\(counts.unread))").tag(ReviewInboxPresentationFilter.unread)
-            Text("Read Pending (\(counts.readNeedsReview))").tag(ReviewInboxPresentationFilter.readPending)
-            Text("Reviewed (\(counts.reviewed))").tag(ReviewInboxPresentationFilter.reviewed)
-            Text("All (\(counts.total))").tag(ReviewInboxPresentationFilter.all)
+            Text("Needs Review").tag(ReviewInboxPresentationFilter.needsReview)
+            Text("Unread").tag(ReviewInboxPresentationFilter.unread)
+            Text("Read Pending").tag(ReviewInboxPresentationFilter.readPending)
+            Text("Reviewed").tag(ReviewInboxPresentationFilter.reviewed)
+            Text("All").tag(ReviewInboxPresentationFilter.all)
         }
         .labelsHidden()
         .frame(maxWidth: .infinity)
@@ -588,6 +576,7 @@ public struct ReviewInboxView: View {
 
                         ReviewInboxRowView(
                             entry: entry,
+                            location: store?.displayLocation(entry.documentID) ?? entry.libraryName,
                             isKeyboardSelected: index == safeIndex,
                             isOpenInReader: selectedDocumentID == entry.documentID,
                             emphasizeDisambiguation: showLibraryDisambiguation || isDuplicate,
@@ -613,7 +602,7 @@ public struct ReviewInboxView: View {
                 }
                 .padding(10)
             }
-            .onChange(of: keyboardSelection.index) { _, newIndex in
+            .onChange(of: keyboardSelection.index, initial: true) { _, newIndex in
                 if visible.indices.contains(newIndex) {
                     proxy.scrollTo(visible[newIndex].id, anchor: .center)
                 }
@@ -775,8 +764,13 @@ public struct ReviewInboxView: View {
 
     private var footer: some View {
         HStack(spacing: 12) {
-            M2KeyHint(key: "↑↓", label: "Navigate", colors: colors)
-            M2KeyHint(key: "⏎", label: "Open", colors: colors)
+            if visibleEntries.indices.contains(keyboardSelection.index) {
+                let target = visibleEntries[keyboardSelection.index]
+                if target.canOpenDocument {
+                    Text("Return opens \(target.title)").font(.callout).lineLimit(2)
+                        .help("\(target.libraryName) › \(target.relativePath)")
+                }
+            }
             Spacer(minLength: 4)
         }
         .padding(.horizontal, 12)

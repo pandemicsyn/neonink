@@ -8,6 +8,7 @@ public struct BacklinksPanelView: View {
     private let targetDocumentTitle: String?
     private let state: BacklinksPanelState
     private let selectedSourceDocumentID: DocumentID?
+    private let location: (DocumentID) -> String
     private let colors: ThemePaletteColors
     private let onOpenBacklink: (BacklinkRowItem) -> Void
     private let onRefresh: (() -> Void)?
@@ -21,6 +22,7 @@ public struct BacklinksPanelView: View {
         targetDocumentTitle: String? = nil,
         state: BacklinksPanelState,
         selectedSourceDocumentID: DocumentID? = nil,
+        location: @escaping (DocumentID) -> String = { $0.directoryPath },
         colors: ThemePaletteColors,
         onOpenBacklink: @escaping (BacklinkRowItem) -> Void,
         onRefresh: (() -> Void)? = nil
@@ -29,6 +31,7 @@ public struct BacklinksPanelView: View {
         self.targetDocumentTitle = targetDocumentTitle
         self.state = state
         self.selectedSourceDocumentID = selectedSourceDocumentID
+        self.location = location
         self.colors = colors
         self.onOpenBacklink = onOpenBacklink
         self.onRefresh = onRefresh
@@ -108,7 +111,7 @@ public struct BacklinksPanelView: View {
             return .handled
         }
         .onKeyPress(.return) {
-            guard let idx = M2KeyboardNavigation.clampedIndex(keyboardSelectedIndex, count: mentions.count) else {
+            guard isFilterFocused, let idx = M2KeyboardNavigation.clampedIndex(keyboardSelectedIndex, count: mentions.count) else {
                 return .ignored
             }
             onOpenBacklink(mentions[idx])
@@ -279,18 +282,15 @@ public struct BacklinksPanelView: View {
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 8) {
-                            ForEach(groups) { group in
-                                BacklinkSourceGroupCard(
-                                    group: group,
-                                    selectedMentionID: selectedMentionID,
-                                    isSourceOpenInReader: selectedSourceDocumentID == group.sourceDocumentID,
-                                    colors: colors
-                                ) { mention in
+                            ForEach(flattenedMentions) { mention in
+                                BacklinkMentionRow(mention: mention, location: location(mention.sourceDocumentID),
+                                                   isSelected: isFilterFocused && mention.id == selectedMentionID, colors: colors) {
                                     if let idx = flattenedMentions.firstIndex(where: { $0.id == mention.id }) {
                                         keyboardSelectedIndex = idx
                                     }
                                     onOpenBacklink(mention)
                                 }
+                                .id(mention.id)
                             }
                         }
                         .padding(8)
@@ -306,97 +306,9 @@ public struct BacklinksPanelView: View {
     }
 }
 
-// MARK: - Grouped Source Card
-
-private struct BacklinkSourceGroupCard: View {
-    let group: BacklinkSourceGroup
-    let selectedMentionID: String?
-    let isSourceOpenInReader: Bool
-    let colors: ThemePaletteColors
-    let onOpenMention: (BacklinkRowItem) -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            // Source document header
-            HStack(alignment: .center, spacing: 5) {
-                Image(systemName: M2FormatIcons.systemImage(for: group.sourceFormat))
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(
-                        isSourceOpenInReader
-                            ? colors.accent.swiftUIColor
-                            : (group.sourceFormat == .html ? colors.link.swiftUIColor : colors.mutedText.swiftUIColor)
-                    )
-                    .frame(width: 14)
-                    .accessibilityHidden(true)
-
-                Text(group.sourceTitle)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(colors.text.swiftUIColor)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-
-                Spacer(minLength: 4)
-
-                if group.totalOccurrences > 1 {
-                    Text("\(group.totalOccurrences)")
-                        .font(.system(size: 10, weight: .semibold, design: .rounded))
-                        .foregroundStyle(colors.mutedText.swiftUIColor)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(
-                            Capsule()
-                                .fill(colors.windowBackground.swiftUIColor)
-                        )
-                        .accessibilityLabel("\(group.totalOccurrences) links")
-                }
-            }
-
-            // Relative path (+ library badge if cross-library or duplicate filename)
-            HStack(spacing: 5) {
-                if group.isCrossLibrary {
-                    M2LibraryBadge(name: group.libraryName, emphasized: true, colors: colors)
-                }
-
-                Text(group.sourceRelativePath)
-                    .font(.system(size: 10.5, weight: group.isDuplicateFileName ? .medium : .regular))
-                    .foregroundStyle(
-                        group.isDuplicateFileName
-                            ? colors.text.swiftUIColor.opacity(0.8)
-                            : colors.mutedText.swiftUIColor
-                    )
-                    .lineLimit(1)
-                    .truncationMode(.head)
-            }
-            .padding(.leading, 19)
-
-            // Individual mentions inside this source document
-            VStack(alignment: .leading, spacing: 3) {
-                ForEach(group.mentions) { mention in
-                    BacklinkMentionRow(
-                        mention: mention,
-                        isSelected: mention.id == selectedMentionID,
-                        colors: colors
-                    ) {
-                        onOpenMention(mention)
-                    }
-                    .id(mention.id)
-                }
-            }
-        }
-        .padding(8)
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(colors.windowBackground.swiftUIColor.opacity(0.65))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(colors.border.swiftUIColor.opacity(0.85), lineWidth: 1)
-        )
-    }
-}
-
 private struct BacklinkMentionRow: View {
     let mention: BacklinkRowItem
+    let location: String
     let isSelected: Bool
     let colors: ThemePaletteColors
     let onSelect: () -> Void
@@ -421,82 +333,24 @@ private struct BacklinkMentionRow: View {
     }
 
     var body: some View {
+        let excerpt = [mention.contextSnippet, mention.sourceHeading, mention.linkText]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty }
         Button(action: onSelect) {
             VStack(alignment: .leading, spacing: 4) {
-                if let heading = mention.sourceHeading, !heading.isEmpty {
-                    HStack(spacing: 4) {
-                        Image(systemName: "number")
-                            .font(.system(size: 8.5, weight: .semibold))
-                            .foregroundStyle(colors.accent.swiftUIColor)
-                            .accessibilityHidden(true)
-
-                        Text(heading)
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(colors.text.swiftUIColor)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
+                HStack {
+                    if mention.sourceFormat == .html { ReportIcon() }
+                    Text(mention.sourceTitle).font(.headline).lineLimit(1)
+                    Spacer(minLength: 0)
                 }
-
-                if let snippet = mention.contextSnippet, !snippet.isEmpty {
-                    Text(snippet)
-                        .font(.system(size: 11))
-                        .foregroundStyle(colors.mutedText.swiftUIColor)
-                        .lineLimit(3)
-                        .multilineTextAlignment(.leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                } else if let linkText = mention.linkText, !linkText.isEmpty {
-                    HStack(spacing: 4) {
-                        Image(systemName: "link")
-                            .font(.system(size: 9.5, weight: .medium))
-                            .foregroundStyle(colors.link.swiftUIColor)
-                            .accessibilityHidden(true)
-
-                        Text(linkText)
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(colors.link.swiftUIColor)
-                            .underline(true, color: colors.link.swiftUIColor.opacity(0.7))
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
-                } else {
-                    Text("Open linking document")
-                        .font(.system(size: 11))
-                        .foregroundStyle(colors.link.swiftUIColor)
-                }
+                Text(location).font(.caption).foregroundStyle(colors.mutedText.swiftUIColor).lineLimit(1)
+                if let excerpt { Text(excerpt).font(.callout).lineLimit(1) }
             }
-            .padding(.horizontal, 7)
-            .padding(.vertical, 5)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(backgroundColor)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .stroke(
-                        isSelected ? colors.accent.swiftUIColor.opacity(0.45) : Color.clear,
-                        lineWidth: 1
-                    )
-            )
-            .contentShape(Rectangle())
+            .foregroundStyle(colors.text.swiftUIColor)
+            .padding(9).contentShape(Rectangle())
+            .background(colors.selection.swiftUIColor.opacity(isSelected ? 1 : (isHovered ? 0.35 : 0)), in: RoundedRectangle(cornerRadius: 8))
         }
-        .buttonStyle(.plain)
-        .onHover { hovering in
-            isHovered = hovering
-        }
-        .accessibilityLabel(accessibilityLabelText)
-        .accessibilityHint("Open \(mention.sourceTitle) at this link")
+        .buttonStyle(.plain).onHover { isHovered = $0 }
+        .help(mention.sourceRelativePath).accessibilityLabel(accessibilityLabelText)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-
-    private var backgroundColor: Color {
-        if isSelected {
-            return colors.selection.swiftUIColor
-        }
-        if isHovered {
-            return colors.selection.swiftUIColor.opacity(0.45)
-        }
-        return Color.clear
     }
 }

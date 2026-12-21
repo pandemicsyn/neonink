@@ -1,3 +1,4 @@
+import Accessibility
 import AppKit
 import Foundation
 import MarkdownKit
@@ -72,7 +73,11 @@ public final class AppStore {
     public var revisionReviewStoreErrorMessage: String?
 
     public var libraries: [LibraryRecord] = []
-    public var documentsByLibrary: [UUID: [DocumentItem]] = [:]
+    private(set) var documentLocations = DocumentLocations()
+    public var documentsByLibrary: [UUID: [DocumentItem]] = [:] {
+        didSet { documentLocations = DocumentLocations(documentsByLibrary) }
+    }
+
     public var folderTreesByLibrary: [UUID: [FolderNode]] = [:]
     public var offlineLibraryIDs: Set<UUID> = []
     public var scanningLibraryIDs: Set<UUID> = []
@@ -89,7 +94,27 @@ public final class AppStore {
         }
     }
 
+    var focusFirstResultIn: UUID?
     public var listFilterQuery: String = ""
+    private(set) var searchOrigin: WorkspaceMiddlePane = .documents
+    var documentsCursor: DocumentID?
+    let recentCursor = DocumentListSelection<RecentlyChangedRowItem>()
+    let inboxCursor = DocumentListSelection<ReviewInboxRowItem>()
+    var searchCursor = 0
+    private var searchDestination: SearchResultRowItem?
+    var showOnlyChangesSinceReading = false
+    private(set) var changedSinceReading: Set<DocumentID> = []
+
+    func searchFilteredText() {
+        let scope = selectedSidebar.libraryID.map(FullTextSearchScope.library) ?? .allLibraries
+        searchQuery = listFilterQuery
+        selectSearch(scope: scope)
+    }
+
+    func dismissSearch() {
+        if !searchQuery.isEmpty { updateSearchQuery("") }
+        else { middlePane = searchOrigin }
+    }
 
     public var isReviewInboxSelected: Bool {
         middlePane == .reviewInbox
@@ -121,8 +146,26 @@ public final class AppStore {
     public var reviewInboxFilter: ReviewInboxPresentationFilter = .defaultFilter
     public var reviewInboxScope: FullTextSearchScope = .allLibraries
     public var reviewInboxEntries: [ReviewInboxRowItem] = []
+    private(set) var reviewedReceipt: ReviewInboxRowItem?
+
+    var visibleInbox: [ReviewInboxRowItem] {
+        ReviewInboxPresentation.filteredEntries(reviewInboxEntries, filter: reviewInboxFilter, scopeLibraryID: reviewInboxScope.libraryID)
+    }
+
+    var currentSubmission: ReviewInboxRowItem? {
+        guard let id = currentDocumentID, loadedDocument?.id == id, let rev = currentDocumentRevision else { return nil }
+        return reviewInboxEntries.first { $0.documentID == id && $0.revisionState.currentRevisionID == rev }
+    }
+
+    var recentFeed: [RecentlyChangedRowItem] {
+        showOnlyChangesSinceReading ? visibleRecentlyChangedItems.filter { changedSinceReading.contains($0.id) } : visibleRecentlyChangedItems
+    }
+
     public var reviewBaselineEstablished: Bool = false
     public var isRefreshingReviewInbox: Bool = false
+    var renamingLibrary: LibraryRecord?
+    var renameDraft = ""
+    var libraryPendingRemoval: LibraryRecord?
     public var exclusionsEditorLibrary: LibraryRecord?
     var activeSTLPreview: STLPreviewRequest?
 
@@ -205,8 +248,44 @@ public final class AppStore {
     }
 
     public private(set) var presentationState: DocumentPresentationState = DocumentPresentationState()
-    public var showOutline: Bool = true
-    public var isDistractionFree: Bool = false
+    public var showOutline = false
+    var pinnedInspector: ReaderInspectorTab? {
+        didSet {
+            if pinnedInspector != oldValue { scheduleSave() }
+        }
+    }
+
+    func selectInspector(_ tab: ReaderInspectorTab, pin: Bool = false) {
+        isDistractionFree = false
+        selectedInspectorTab = tab
+        showOutline = true
+        if pin { pinnedInspector = tab }
+        if tab == .backlinks { refreshBacklinksForCurrentDocument() }
+    }
+
+    func hideInspector() {
+        showOutline = false
+        pinnedInspector = nil
+    }
+
+    private var focusOrigin: NavigationEntry?
+    public var isDistractionFree: Bool = false {
+        didSet {
+            guard oldValue != isDistractionFree else { return }
+            if isDistractionFree {
+                focusOrigin = currentDocumentID.map { NavigationEntry(documentID: $0, anchor: currentLiveAnchor) }
+                pendingScrollTarget = .anchor(currentLiveAnchor)
+                scrollRequestRevision &+= 1
+            } else {
+                defer { focusOrigin = nil }
+                guard let origin = focusOrigin, let anchor = origin.anchor, currentDocumentID == origin.documentID,
+                      !sourceEditor.isEditing else { return }
+                currentLiveAnchor = anchor
+                pendingScrollTarget = .anchor(anchor)
+                scrollRequestRevision &+= 1
+            }
+        }
+    }
 
     public var presentationMode: ReaderPresentationMode {
         presentationState.presentationMode(for: loadedDocument)
@@ -225,6 +304,14 @@ public final class AppStore {
     }
 
     public var isQuickOpenPresented: Bool = false
+    var chooseFolderAfterQuickOpen = false
+    var showsKeyboardHelp = false
+    var requestsPrivacySettings = false
+
+    func quickOpen() {
+        isQuickOpenPresented = true
+    }
+
     var isAppearanceSettingsVisible = false
     var requestsAppearanceSettings = false
 
@@ -412,6 +499,11 @@ public final class AppStore {
         self.selectedSidebar = snapshot.selectedSidebar
         self.currentDocumentID = snapshot.currentDocument
         self.appearance = snapshot.appearance
+        if let value = snapshot.pinnedInspector, let tab = ReaderInspectorTab(rawValue: value) {
+            self.pinnedInspector = tab
+            self.selectedInspectorTab = tab
+            self.showOutline = true
+        }
         self.libraryBaselines = snapshot.libraryBaselines
         self.systemColorScheme = Self.detectSystemAppearance()
         configureSearchSessionCallbacks()
@@ -1135,6 +1227,7 @@ public final class AppStore {
             libraries: libraries,
             selectedSidebar: selectedSidebar,
             currentDocument: currentDocument,
+            pinnedInspector: pinnedInspector?.rawValue,
             appearance: appearance,
             libraryBaselines: libraryBaselines
         )
@@ -1189,6 +1282,7 @@ public final class AppStore {
     }
 
     public func selectSearch(scope: FullTextSearchScope? = nil) {
+        if middlePane != .search { searchOrigin = middlePane }
         if let scope {
             searchScope = scope
         } else if middlePane != .search,
@@ -1255,8 +1349,23 @@ public final class AppStore {
             item.documentID,
             recordHistory: true,
             targetSlug: item.matchedHeadingSlug,
-            keepMiddlePane: true
+            keepMiddlePane: true,
+            passage: item
         )
+    }
+
+    private func revealSearchDestination(in rendered: RenderedMarkdownDocument) {
+        guard let destination = searchDestination, destination.documentID == currentDocumentID else { return }
+        searchDestination = nil
+        let start = rendered.headings.first { $0.outline.slug == destination.matchedHeadingSlug }?.range.location ?? 0
+        let text = rendered.attributedString.string as NSString
+        guard let range = SearchPassage.match(destination, in: text, from: start) else { return }
+        isFindPresented = false
+        findMatches = [range]
+        currentFindMatchIndex = 0
+        findRevision &+= 1
+        pendingScrollTarget = .range(range)
+        scrollRequestRevision &+= 1
     }
 
     public func refreshBacklinksForCurrentDocument() {
@@ -1578,6 +1687,7 @@ public final class AppStore {
 
         guard let reviewInboxStore else {
             reviewInboxEntries = []
+            changedSinceReading = []
             reviewBaselineEstablished = false
             return
         }
@@ -1588,12 +1698,16 @@ public final class AppStore {
 
         let connectedIDs = Set(libraries.map(\.id)).subtracting(offlineLibraryIDs)
         let connectedDocs = presentDocs.filter { connectedIDs.contains($0.id.libraryID) }
+        changedSinceReading = Set(connectedDocs.lazy.filter(\.hasChangesSinceLastRead).map(\.id))
         let libraryNamesByID = Dictionary(uniqueKeysWithValues: libraries.map { ($0.id, $0.displayName) })
         reviewInboxEntries = ReviewInboxPresentationAdapter.makeRowItems(
             from: connectedDocs,
             libraryNamesByID: libraryNamesByID
         )
 
+        if let receipt = reviewedReceipt, !reviewInboxEntries.contains(where: { $0.id == receipt.id && $0.isReviewed }) {
+            reviewedReceipt = nil
+        }
         if connectedIDs.isEmpty {
             reviewBaselineEstablished = false
         } else {
@@ -1623,6 +1737,34 @@ public final class AppStore {
         }
     }
 
+    func recordInboxDecision(_ result: ReviewActionResult) {
+        guard case .applied(let state) = result else { return }
+        guard state.status == .reviewed else {
+            if reviewedReceipt?.documentID == state.id { reviewedReceipt = nil }
+            return
+        }
+        guard let entry = reviewInboxEntries.first(where: {
+            $0.documentID == state.id && $0.revisionState.currentRevisionID == state.currentRevision && $0.isReviewed
+        }) else { return }
+        reviewedReceipt = entry
+        var message = "\(entry.fileName) reviewed in Inbox. Undo is available."
+        if isReviewInboxSelected {
+            let rows = visibleInbox
+            inboxCursor.update(rows)
+            if let next = nextInboxTarget {
+                message += " Return opens \(next.title), \(next.fileName)."
+            }
+        }
+        AccessibilityNotification.Announcement(message).post()
+    }
+
+    var nextInboxTarget: ReviewInboxRowItem? {
+        let rows = visibleInbox
+        guard rows.indices.contains(inboxCursor.index) else { return nil }
+        let row = rows[inboxCursor.index]
+        return row.documentID != currentDocumentID && row.canOpenDocument ? row : nil
+    }
+
     public func markInboxEntryReviewed(_ entry: ReviewInboxRowItem) {
         guard let reviewInboxStore else { return }
         let expectedRevision = entry.revisionState.currentRevisionID
@@ -1634,6 +1776,7 @@ public final class AppStore {
                     expectedRevision: expectedRevision
                 )
                 await self.handleReviewActionResult(result, actionVerb: "marked reviewed", documentTitle: entry.title)
+                self.recordInboxDecision(result)
             } catch {
                 self.showBanner("Could not mark “\(entry.title)” reviewed: \(error.localizedDescription)", kind: .warning)
             }
@@ -1651,6 +1794,7 @@ public final class AppStore {
                     expectedRevision: expectedRevision
                 )
                 await self.handleReviewActionResult(result, actionVerb: "returned to Needs Review", documentTitle: entry.title)
+                self.recordInboxDecision(result)
             } catch {
                 self.showBanner("Could not reopen review for “\(entry.title)”: \(error.localizedDescription)", kind: .warning)
             }
@@ -1749,6 +1893,7 @@ public final class AppStore {
                     expectedRevision: revision
                 )
                 await self.handleReviewActionResult(result, actionVerb: "marked reviewed", documentTitle: docID.fileName)
+                self.recordInboxDecision(result)
             } catch {
                 self.showBanner("Could not mark “\(docID.fileName)” reviewed: \(error.localizedDescription)", kind: .warning)
             }
@@ -1955,6 +2100,7 @@ public final class AppStore {
             bookmarkData: bookmark,
             rootIdentity: LibraryRootIdentity.capture(at: canonical)
         )
+        if libraries.isEmpty { focusFirstResultIn = record.id }
         libraries.append(record)
         middlePane = .documents
         selectedSidebar = .library(record.id)
@@ -2463,7 +2609,8 @@ public final class AppStore {
         targetAnchor: ReadingAnchor? = nil,
         targetSlug: String? = nil,
         keepMiddlePane: Bool = false,
-        userInitiated: Bool = true
+        userInitiated: Bool = true,
+        passage: SearchResultRowItem? = nil
     ) {
         guard let target = library(for: docID.libraryID) else { return }
         cancelPendingOpen()
@@ -2477,6 +2624,7 @@ public final class AppStore {
             self.pendingOpenID = nil
             self.openPreflightTask = nil
             guard allowed else { return }
+            self.searchDestination = passage
             self.beginDocumentLoad(
                 docID,
                 recordHistory: recordHistory,
@@ -2543,6 +2691,11 @@ public final class AppStore {
         isRenderingDocument = false
 
         currentDocumentID = docID
+        if keepMiddlePane, middlePane == .reviewInbox, userInitiated, reviewInboxEntries.contains(where: { $0.documentID == docID }) {
+            selectInspector(.review)
+        } else if isSwitchingDocument, !isDistractionFree, let pinnedInspector {
+            selectInspector(pinnedInspector)
+        }
         currentDocumentRevision = nil
         currentDocumentReviewState = nil
         currentDocumentComparison = nil
@@ -3143,6 +3296,7 @@ public final class AppStore {
                     self.activeHeadingID = rendered.activeHeading(atCharacterOffset: resolvedOffset)?.id
                 }
                 self.scrollRequestRevision += 1
+                self.revealSearchDestination(in: rendered)
             }
 
             if self.isFindPresented && !self.findQuery.isEmpty {
@@ -3299,7 +3453,7 @@ public final class AppStore {
     public func selectAdjacentDocument(offset: Int) {
         let currentDocumentID = pendingOpenID ?? self.currentDocumentID
         if middlePane == .recentlyChanged {
-            let items = visibleRecentlyChangedItems
+            let items = recentFeed
             guard !items.isEmpty else { return }
             guard let currentDocumentID,
                   let idx = items.firstIndex(where: { $0.documentID == currentDocumentID }) else {

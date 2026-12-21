@@ -549,6 +549,9 @@ public struct ReviewDocumentContext: Equatable, Hashable, Sendable {
     public let canCreatePrivateNote: Bool
     public let canCreateSharedComment: Bool
     public let sharedAudienceNotice: String?
+    public let fileName: String
+    public let location: String
+    public let agentAccessEnabled: Bool
 
     public init(
         documentID: String,
@@ -559,7 +562,10 @@ public struct ReviewDocumentContext: Equatable, Hashable, Sendable {
         items: [ReviewAnnotationItem] = [],
         canCreatePrivateNote: Bool = true,
         canCreateSharedComment: Bool = true,
-        sharedAudienceNotice: String? = nil
+        sharedAudienceNotice: String? = nil,
+        fileName: String? = nil,
+        location: String = "",
+        agentAccessEnabled: Bool = false
     ) {
         self.documentID = documentID
         self.title = title
@@ -570,6 +576,9 @@ public struct ReviewDocumentContext: Equatable, Hashable, Sendable {
         self.canCreatePrivateNote = canCreatePrivateNote
         self.canCreateSharedComment = canCreateSharedComment
         self.sharedAudienceNotice = sharedAudienceNotice
+        self.fileName = fileName ?? title
+        self.location = location
+        self.agentAccessEnabled = agentAccessEnabled
     }
 
     public var privateNoteCount: Int {
