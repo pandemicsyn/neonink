@@ -602,8 +602,19 @@ public enum SourceHeadingExtractor {
 
         var activeFenceChar: Character?
         var activeFenceLength: Int = 0
+        var containerFence: MarkdownContainerFence?
 
         for line in lines {
+            if let fence = containerFence {
+                let state = fence.classify(line.text)
+                if state != .body { containerFence = nil }
+                if state != .outside { continue }
+            }
+            if activeFenceChar == nil, line.text.contains("```") || line.text.contains("~~~"),
+               let fence = MarkdownContainerFence(line.text) {
+                containerFence = fence
+                continue
+            }
             let trimmedLeading = line.text.drop(while: { $0 == " " || $0 == "\t" })
 
             // Track fenced code blocks (``` or ~~~)

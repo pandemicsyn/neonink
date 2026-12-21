@@ -109,6 +109,10 @@ public struct FolderNode: Identifiable, Hashable, Sendable {
 }
 
 public struct ReadingAnchor: Codable, Equatable, Hashable, Sendable {
+    /// Absent on positions saved by the original reader. Live and Source
+    /// share LF-normalized Markdown offsets, independent of reader layout.
+    public enum CoordinateSpace: String, Codable, Sendable { case editor }
+    public var coordinateSpace: CoordinateSpace?
     public var headingPath: [String]
     public var snippet: String
     public var characterOffset: Int

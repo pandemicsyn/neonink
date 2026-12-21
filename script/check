@@ -20,8 +20,8 @@ AREAS = {
         "Markdown reader and isolated HTML preview",
     ),
     "editor": (
-        "Editor|SourceTextCodecTests|HumanMarkdownSaveServiceTests|HumanRootIdentityTests|HumanSaveRescanTests|HumanIOAndWriteTransactionTests",
-        "TextKit 2 editor, drafts, conflicts, and source codec",
+        "Editor|LivePreview|SourceTextCodecTests|HumanMarkdownSaveServiceTests|HumanRootIdentityTests|HumanSaveRescanTests|HumanIOAndWriteTransactionTests",
+        "TextKit 2 editor, Live Preview, drafts, conflicts, and source codec",
     ),
     "review": (
         "Review|Annotation|Anchor|PrivateNote|SharedComment|Passage|MCPFeedback|DocumentDiffEngineTests|ReadingAnchorRemapperTests|ReaderWorkspaceTests|AppStoreM4LifecycleTests|M4ReconnectTests|M4ReplacedRootTests",

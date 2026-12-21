@@ -291,7 +291,7 @@ final class ReviewVisibilityTests: XCTestCase {
         showOutline: Bool,
         isDistractionFree: Bool
     ) async throws -> HostedFixture<ReaderContainerView> {
-        try await makeHostedFixture(
+        let fixture = try await makeHostedFixture(
             text: text,
             relativePath: relativePath,
             selectedTab: selectedTab,
@@ -300,6 +300,16 @@ final class ReviewVisibilityTests: XCTestCase {
         ) { store, draftSession in
             ReaderContainerView(store: store, reviewDraftSession: draftSession)
         }
+        // These tests annotate passages in the saved rendering. Enter Read
+        // through the same mode control a user gets after an ordinary open.
+        let live = await fixture.waitUntil { fixture.store.sourceEditor.mode == .live }
+        XCTAssertTrue(live)
+        fixture.store.sourceEditor.selectMode(.read)
+        let reading = await fixture.waitUntil {
+            fixture.store.sourceEditor.mode == .read && fixture.store.passageSelection.isReady
+        }
+        XCTAssertTrue(reading)
+        return fixture
     }
 
     private func makeHostedMainContentFixture(

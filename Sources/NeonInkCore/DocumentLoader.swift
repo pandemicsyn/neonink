@@ -351,14 +351,18 @@ public enum DocumentLoader {
         }
 
         // 4. Parse Markdown with explicit 2 MiB budget and safe local image rewriting
-        let imagePlugin = LibraryImageRewritingPlugin(
-            documentURL: fileURL,
-            libraryRootURL: library.rootURL
-        )
-        let parser = MarkdownParser(
-            plugins: [imagePlugin],
+        var parser = MarkdownParser(
             limits: MarkdownParser.ResourceLimits(maximumInputBytes: maxRenderBytes)
         )
+        // Both inline and reference Markdown images start with ![. No other
+        // plugin runs before this one. Skip a full AST rewrite pass when that
+        // marker is absent, especially on large prose-only notes.
+        if data.range(of: Data("![".utf8)) != nil {
+            parser.plugins.append(LibraryImageRewritingPlugin(
+                documentURL: fileURL,
+                libraryRootURL: library.rootURL
+            ))
+        }
         let outcome = parser.parseOutcome(decodedText)
 
         switch outcome {

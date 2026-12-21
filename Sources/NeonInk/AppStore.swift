@@ -105,6 +105,7 @@ public final class AppStore {
     let inboxCursor = DocumentListSelection<ReviewInboxRowItem>()
     var searchCursor = 0
     private var searchDestination: SearchResultRowItem?
+    @ObservationIgnored private var pendingLivePreviewID: DocumentID?
     var showOnlyChangesSinceReading = false
     private(set) var changedSinceReading: Set<DocumentID> = []
 
@@ -1363,6 +1364,7 @@ public final class AppStore {
     }
 
     public func saveImmediately() {
+        sourceEditor.readingPosition.flush()
         do {
             try persistCurrentState()
         } catch {
@@ -2734,6 +2736,49 @@ public final class AppStore {
         return true
     }
 
+    /// Only the visible document workspace consumes this intent. Restoring a
+    /// window, refreshing after Save or closing What's New must respect Read.
+    func presentDefaultMarkdownMode() async {
+        guard let target = pendingLivePreviewID, loadedDocument?.id == target,
+              currentDocumentID == target, !isPresentingWhatsNew else { return }
+        // A reload of the same note does not restart the SwiftUI task keyed
+        // by document ID. Finish the new revision's probe before consuming it.
+        while true {
+            let token = activeLoadToken
+            await sourceEditor.waitForDraftProbe()
+            guard !Task.isCancelled, pendingLivePreviewID == target,
+                  loadedDocument?.id == target, currentDocumentID == target, !isPresentingWhatsNew else { return }
+            if token == activeLoadToken { break }
+            await documentLoadTask?.value
+        }
+        pendingLivePreviewID = nil
+        guard sourceEditor.canBeginEditing, !sourceEditor.isEditing, !showSourceView,
+              !sourceEditor.hasRecoverableDraft, !sourceEditor.hasUnpersistedBuffer,
+              !isFindPresented, !isDocumentChangesPresented else { return }
+        sourceEditor.beginEditing()
+    }
+
+    func initialEditorSelection(for document: LoadedDocument) -> EditorSelection? {
+        let anchor = currentLiveAnchor
+        guard anchor.characterOffset > 0 || !anchor.snippet.isEmpty else { return nil }
+        let source = EditorSourceNormalizer.normalizeToLF(document.sourceText)
+        let ns = source as NSString
+        let offset = UTF16TextUtilities.snapToInsertionBoundary(anchor.characterOffset, in: ns)
+        if anchor.coordinateSpace == .editor || anchor.headingPath.isEmpty, !anchor.snippet.isEmpty,
+           let match = EditorSourceChange.nearest(anchor.snippet, in: ns, to: offset) {
+            return EditorSelection(location: UTF16TextUtilities.snapToInsertionBoundary(match, in: ns))
+        }
+        if anchor.coordinateSpace == .editor || anchor.snippet.isEmpty && anchor.headingPath.isEmpty {
+            return EditorSelection(location: offset)
+        }
+
+        // Older releases recorded positions in the saved, rendered document.
+        // Keep matches inside the original section, even for repeated prose.
+        let snapshot = AnchorDocumentSnapshot.markdownSource(source)
+        let remapped = ReadingAnchorRemapper.remap(anchor: anchor, to: snapshot)
+        return EditorSelection(location: remapped.utf16Offset)
+    }
+
     public func openDocument(
         _ docID: DocumentID,
         recordHistory: Bool = true,
@@ -2804,8 +2849,16 @@ public final class AppStore {
         }
 
         let isSwitchingDocument = (currentDocumentID != docID)
-        // Draft recovery can already have restored the target editor during preflight.
-        if isSwitchingDocument, !(sourceEditor.isEditing && sourceEditor.session.documentID == docID) {
+        // Search passages, links to a specific heading and Inbox reviews target
+        // the full reader. Ordinary opens and launch restoration start in Live.
+        let targetsReader = searchDestination != nil || targetSlug?.isEmpty == false
+            || (keepMiddlePane && isReviewInboxSelected)
+        pendingLivePreviewID = !targetsReader && (isSwitchingDocument || loadedDocument == nil) ? docID : nil
+        // A search result can target the note already open in Live. Close it
+        // through the usual draft-preserving path so the match is visible.
+        // On ordinary opens, preflight may have already recovered the target.
+        let restoredTarget = sourceEditor.isEditing && sourceEditor.session.documentID == docID
+        if targetsReader || (isSwitchingDocument && !restoredTarget) {
             sourceEditor.documentWillChange()
         }
         documentReview.reset()
@@ -2997,6 +3050,7 @@ public final class AppStore {
 
         let hadLoadedDocument = (loadedDocument != nil)
         let priorRemap: PendingReloadAnchorRemap? = {
+            guard !sourceEditor.isEditing, currentLiveAnchor.coordinateSpace != .editor else { return nil }
             if presentationMode == .richMarkdown, let rendered = renderedDocument {
                 let priorSnapshot = AnchorDocumentSnapshot.renderedMarkdown(rendered)
                 let context = ReadingAnchorRemapper.captureContext(for: currentLiveAnchor, in: priorSnapshot)
@@ -3369,7 +3423,8 @@ public final class AppStore {
             return
         }
         let priorRemap: PendingReloadAnchorRemap?
-        if !showSourceView, let rendered = renderedDocument {
+        if !showSourceView, !sourceEditor.isEditing, currentLiveAnchor.coordinateSpace != .editor,
+           let rendered = renderedDocument {
             let priorSnapshot = AnchorDocumentSnapshot.renderedMarkdown(rendered)
             let context = ReadingAnchorRemapper.captureContext(for: currentLiveAnchor, in: priorSnapshot)
             priorRemap = PendingReloadAnchorRemap(priorContext: context, priorSnapshot: priorSnapshot)
@@ -3446,7 +3501,7 @@ public final class AppStore {
             self.isRenderingDocument = false
 
             if !self.showSourceView {
-                if let pendingRemap {
+                if let pendingRemap, !self.sourceEditor.isEditing, self.currentLiveAnchor.coordinateSpace != .editor {
                     let targetSnapshot = AnchorDocumentSnapshot.renderedMarkdown(rendered)
                     let remapped = ReadingAnchorRemapper.remap(
                         context: pendingRemap.priorContext,
@@ -3485,8 +3540,22 @@ public final class AppStore {
 
     // MARK: - Reading Anchor & Outline
 
+    /// Live and Source use UTF-16 source coordinates. Record a bounded snippet
+    /// only for the saved revision. Draft text belongs in the recovery store.
+    func reportEditorReadingPosition(characterOffset: Int, scrollFraction: Double) {
+        guard sourceEditor.isEditing, let id = currentDocumentID, sourceEditor.session.documentID == id else { return }
+        let text = sourceEditor.text as NSString
+        let start = min(max(0, characterOffset), text.length)
+        let range = NSRange(location: start, length: min(80, text.length - start))
+        let snippet = sourceEditor.session.hasUnsavedChanges ? "" : UTF16TextUtilities.safeSubstring(in: text, range: range)
+        currentLiveAnchor = ReadingAnchor(snippet: snippet, characterOffset: start, scrollFraction: scrollFraction)
+        currentLiveAnchor.coordinateSpace = .editor
+        persistCurrentAnchor(for: id)
+    }
+
     public func reportReadingPosition(characterOffset: Int, scrollFraction: Double) {
-        guard let docID = currentDocumentID else { return }
+        guard let docID = currentDocumentID, !sourceEditor.isEditing else { return }
+        if pendingLivePreviewID == docID, currentLiveAnchor.coordinateSpace == .editor { return }
         if presentationMode == .richMarkdown, let rendered = renderedDocument {
             let anchor = rendered.makeReadingAnchor(atCharacterOffset: characterOffset, scrollFraction: scrollFraction)
             currentLiveAnchor = anchor
@@ -3559,6 +3628,22 @@ public final class AppStore {
 
     public func jumpToHeading(_ heading: OutlineHeading) {
         guard loadedDocument?.canRenderRichMarkdown == true else { return }
+        if sourceEditor.isEditing {
+            let headings = SourceHeadingExtractor.extractMarkdownHeadings(from: sourceEditor.text)
+            guard let target = headings.first(where: { $0.index == heading.index && $0.title == heading.title })
+                ?? headings.first(where: { $0.headingPath == heading.headingPath }) else {
+                showBanner("This heading has changed. Save your edits to refresh the outline.", kind: .warning)
+                return
+            }
+            activeHeadingID = heading.id
+            let selection = EditorSelection(location: target.utf16Range.location)
+            if sourceEditor.selection == selection {
+                sourceEditor.readingPosition.reveal(selection)
+            } else {
+                sourceEditor.selection = selection
+            }
+            return
+        }
         if showSourceView {
             _ = setShowSourceView(false)
         }
@@ -3611,6 +3696,7 @@ public final class AppStore {
     public var canGoForward: Bool { !forwardHistory.isEmpty }
 
     public func goBack() {
+        sourceEditor.readingPosition.flush()
         guard let target = backHistory.popLast() else { return }
         if let current = currentDocumentID {
             forwardHistory.append(NavigationEntry(documentID: current, anchor: currentLiveAnchor))
@@ -3619,6 +3705,7 @@ public final class AppStore {
     }
 
     public func goForward() {
+        sourceEditor.readingPosition.flush()
         guard let target = forwardHistory.popLast() else { return }
         if let current = currentDocumentID {
             backHistory.append(NavigationEntry(documentID: current, anchor: currentLiveAnchor))

@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import NeonInkCore
 import SwiftUI
@@ -11,12 +12,14 @@ public struct EditorPane: View {
     public let state: EditorPaneState
     public let themeSnapshot: ResolvedThemeSnapshot
     public let actions: EditorPaneActions
+    private let previewDocument: LivePreviewDocument?
+    private let onOpenLink: ((String) -> Void)?
+    private let controller: AppEditorController?
 
     @State private var pendingCommand: EditorCommandRequest?
     @State private var nextCommandID: Int = 1
     @State private var isRecoverDraftConfirmationPresented = false
     @State private var isDiscardDraftConfirmationPresented = false
-    @State private var lineIndexCache = EditorLineIndexCache()
     @State private var undoController = EditorUndoController()
 
     public init(
@@ -24,13 +27,19 @@ public struct EditorPane: View {
         selection: Binding<EditorSelection>,
         state: EditorPaneState,
         themeSnapshot: ResolvedThemeSnapshot,
-        actions: EditorPaneActions
+        actions: EditorPaneActions,
+        previewDocument: LivePreviewDocument? = nil,
+        onOpenLink: ((String) -> Void)? = nil,
+        controller: AppEditorController? = nil
     ) {
         self._text = text
         self._selection = selection
         self.state = state
         self.themeSnapshot = themeSnapshot
         self.actions = actions
+        self.previewDocument = previewDocument
+        self.onOpenLink = onOpenLink
+        self.controller = controller
     }
 
     private var colors: ThemePaletteColors {
@@ -96,8 +105,12 @@ public struct EditorPane: View {
                     undoResetRevision: state.undoResetRevision,
                     isEditable: state.isEditable,
                     themeSnapshot: themeSnapshot,
+                    previewDocument: previewDocument,
+                    onOpenLink: onOpenLink,
                     centerColumnWidth: true,
-                    accessibilityLabel: "Markdown source editor for \(state.documentTitle)",
+                    accessibilityLabel: previewDocument == nil
+                        ? "Markdown source editor for \(state.documentTitle)"
+                        : "Live Preview editor for \(state.documentTitle)",
                     pendingCommand: pendingCommand,
                     undoController: undoController,
                     onCommandHandled: acknowledgeFormattingCommand,
@@ -105,6 +118,8 @@ public struct EditorPane: View {
                     onReturnToReaderShortcut: triggerReturnToReader
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .onAppear { controller?.readingPosition.attach(undoController.textView) }
+                .onDisappear { controller?.readingPosition.detach(undoController.textView) }
 
                 Rectangle()
                     .fill(colors.border.swiftUIColor)
@@ -114,6 +129,16 @@ public struct EditorPane: View {
             }
         }
         .background(colors.readerBackground.swiftUIColor)
+        .onReceive(NotificationCenter.default.publisher(for: NSScrollView.didEndLiveScrollNotification)) { event in
+            guard let scroll = event.object as? NSScrollView, scroll === undoController.textView?.enclosingScrollView else { return }
+            controller?.readingPosition.flush()
+        }
+        .onChange(of: controller?.findRequest) { _, request in
+            guard let request, let view = undoController.textView, state.conflict == nil else { return }
+            let sender = NSMenuItem()
+            sender.tag = Int(request.action.rawValue)
+            view.performFindPanelAction(sender)
+        }
         .onChange(of: state.documentID) { _, newDocumentID in
             pendingCommand = nil
             undoController.resetIfNeeded(
@@ -163,26 +188,36 @@ public struct EditorPane: View {
 
     // MARK: - Top Editor Toolbar
 
+    /// Measuring all three formatting groups with ViewThatFits on every
+    /// cursor/status update dominated workspace layout. Size the toolbar once
+    /// from the available column and construct only the controls it displays.
     private var editorToolbar: some View {
-        HStack(spacing: 8) {
-            Button("Undo", systemImage: "arrow.uturn.backward") { undoController.undoManager.undo() }
-                .disabled(!state.isEditable || !undoController.undoManager.canUndo)
-                .help("Undo (⌘Z)")
-            Button("Redo", systemImage: "arrow.uturn.forward") { undoController.undoManager.redo() }
-                .disabled(!state.isEditable || !undoController.undoManager.canRedo)
-                .help("Redo (⇧⌘Z)")
-            Divider().frame(height: 15)
-            adaptiveFormattingControls
-            Spacer(minLength: 0)
-            saveStatePill
-            primaryActionButtons
-                .labelStyle(.titleAndIcon)
+        GeometryReader { proxy in
+            HStack(spacing: 8) {
+                if proxy.size.width >= 305 {
+                    Button("Undo", systemImage: "arrow.uturn.backward") { undoController.undoManager.undo() }
+                        .disabled(!state.isEditable || !undoController.undoManager.canUndo)
+                        .help("Undo (⌘Z)")
+                    Button("Redo", systemImage: "arrow.uturn.forward") { undoController.undoManager.redo() }
+                        .disabled(!state.isEditable || !undoController.undoManager.canRedo)
+                        .help("Redo (⇧⌘Z)")
+                    Divider().frame(height: 15)
+                }
+                if proxy.size.width >= 510 { formattingControlGroup }
+                else if proxy.size.width >= 445 { condensedFormattingControlGroup }
+                else { allFormattingMenu }
+                Spacer(minLength: 0)
+                if proxy.size.width >= 385 { saveStatePill }
+                primaryActionButtons.labelStyle(.titleAndIcon)
+            }
+            .controlSize(.small)
+            .labelStyle(.iconOnly)
+            .padding(.horizontal, 12)
+            .frame(maxHeight: .infinity)
         }
-        .controlSize(.small)
-        .labelStyle(.iconOnly)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
+        .frame(height: 38)
         .background(colors.windowBackground.swiftUIColor)
+        .environment(\.colorScheme, themeSnapshot.isDarkSurface ? .dark : .light)
     }
 
     private var primaryActionButtons: some View {
@@ -269,19 +304,6 @@ public struct EditorPane: View {
         .fixedSize()
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Document status: \(state.saveState.statusLabel)")
-    }
-
-    private var adaptiveFormattingControls: some View {
-        ViewThatFits(in: .horizontal) {
-            formattingControlGroup
-                .fixedSize()
-
-            condensedFormattingControlGroup
-                .fixedSize()
-
-            allFormattingMenu
-                .fixedSize()
-        }
     }
 
     private var formattingControlGroup: some View {
@@ -634,7 +656,7 @@ public struct EditorPane: View {
     // MARK: - Bottom Status Bar
 
     private var statusBar: some View {
-        let metrics = lineIndexCache.cursorMetrics(for: text, selection: selection)
+        let metrics = undoController.lineIndexCache.cursorMetrics(for: text, selection: selection)
 
         return statusBarMetrics(metrics: metrics, compactSelection: false, itemSpacing: 10)
             .frame(maxWidth: .infinity, alignment: .leading)

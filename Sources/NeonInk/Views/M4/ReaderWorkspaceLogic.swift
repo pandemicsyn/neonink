@@ -46,6 +46,7 @@ struct ReaderWorkspaceCapabilities: Equatable, Sendable {
     let isReviewTabSelected: Bool
     let hasActionableSelection: Bool
     let hasActiveReviewSelection: Bool
+    var hasEditorConflict = false
 
     var isHTMLDocument: Bool {
         documentFormat == .html
@@ -70,7 +71,7 @@ struct ReaderWorkspaceCapabilities: Equatable, Sendable {
         shouldDisplayEditorPane && canReturnToReaderState
     }
 
-    /// Reader-specific controls (Edit, Find, Source View, M2 Compare) stay hidden while `EditorPane` owns the toolbar.
+    /// Reader-specific controls stay hidden while `EditorPane` owns the toolbar.
     var showsReaderOnlyToolbarControls: Bool {
         !shouldDisplayEditorPane
     }
@@ -97,7 +98,7 @@ struct ReaderWorkspaceCapabilities: Equatable, Sendable {
     }
 
     var canFindInDocument: Bool {
-        hasDocument && !shouldDisplayEditorPane
+        hasDocument && !hasEditorConflict
     }
 
     func canToggleSourceView(storeCanToggleSourceView: Bool) -> Bool {
@@ -154,38 +155,16 @@ enum ReaderWorkspaceCopy {
     static let draftFlushFailedWindowCloseMessage =
         "Couldn’t save your latest draft when closing the window. Your edits are still open so you can save or copy them."
 
-    static func editButtonHelp(capabilities: ReaderWorkspaceCapabilities) -> String {
+    static func documentModeHelp(capabilities: ReaderWorkspaceCapabilities) -> String {
         if capabilities.isHTMLDocument {
             return "HTML files are read-only"
         }
+        if capabilities.hasEditorConflict { return "Compare the draft with the saved document in Source." }
         if capabilities.canStartEditing && capabilities.hasRecoverableDraft {
-            return "Edit Markdown — Unsaved draft available (⌥⌘E)"
+            return "Unsaved draft available. Choose Live or Source to review it."
         }
-        if capabilities.canStartEditing {
-            return "Edit Markdown (⌥⌘E)"
-        }
-        return "Edit Markdown is unavailable for this document (⌥⌘E)"
-    }
-
-    static func editButtonAccessibilityLabel(capabilities: ReaderWorkspaceCapabilities) -> String {
-        if capabilities.isHTMLDocument {
-            return "Edit Markdown (Unavailable for HTML)"
-        }
-        if capabilities.canStartEditing && capabilities.hasRecoverableDraft {
-            return "Edit Markdown, unsaved draft available"
-        }
-        return "Edit Markdown"
-    }
-
-    static func editButtonAccessibilityHint(capabilities: ReaderWorkspaceCapabilities) -> String {
-        if capabilities.isHTMLDocument {
-            return "HTML files can be read and reviewed, but cannot be edited"
-        }
-        if capabilities.canStartEditing && capabilities.hasRecoverableDraft {
-            return "Open the Markdown source editor to review or recover your saved draft"
-        }
-        if capabilities.canStartEditing {
-            return "Switch to the Markdown source editor"
+        if capabilities.canStartEditing || capabilities.shouldDisplayEditorPane {
+            return "Read the saved document, edit with Live Preview, or edit the Markdown source."
         }
         return "Editing is unavailable for the current document"
     }

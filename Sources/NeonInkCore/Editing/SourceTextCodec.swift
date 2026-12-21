@@ -361,7 +361,14 @@ public enum SourceTextCodec {
 
     /// Exact UTF-8 byte comparison between two strings (does NOT perform Unicode canonical equivalence).
     public static func utf8BytesEqual(_ lhs: String, _ rhs: String) -> Bool {
-        lhs.utf8.count == rhs.utf8.count && lhs.utf8.elementsEqual(rhs.utf8)
+        guard lhs.utf8.count == rhs.utf8.count else { return false }
+        if let equal = lhs.utf8.withContiguousStorageIfAvailable({ left in
+            rhs.utf8.withContiguousStorageIfAvailable { right in
+                guard let a = left.baseAddress, let b = right.baseAddress else { return left.isEmpty }
+                return a == b || memcmp(a, b, left.count) == 0
+            }
+        }) ?? nil { return equal }
+        return lhs.utf8.elementsEqual(rhs.utf8)
     }
 
     // MARK: - Internal Helpers

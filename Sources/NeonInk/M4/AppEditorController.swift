@@ -1,6 +1,11 @@
+import AppKit
 import Foundation
 import NeonInkCore
 import Observation
+
+enum MarkdownWorkspaceMode: Hashable {
+    case read, live, source
+}
 
 /// Thin `@MainActor @Observable` coordinator connecting `MarkdownEditorSession`
 /// to `AppStore` lifecycle events, `PassageSelectionController`, and `EditorPane`.
@@ -50,6 +55,43 @@ public final class AppEditorController {
 
     /// Whether the Markdown source editor is actively presented for the current document.
     public private(set) var isEditing: Bool = false
+
+    private var editorMode: MarkdownWorkspaceMode = .live
+
+    var mode: MarkdownWorkspaceMode {
+        guard isEditing else { return .read }
+        return session.hasActiveConflict ? .source : editorMode
+    }
+
+    var livePreviewDocument: LivePreviewDocument? {
+        guard mode == .live, let store, let document = store.loadedDocument,
+              document.id == session.documentID, let library = store.library(for: document.id.libraryID) else { return nil }
+        return LivePreviewDocument(fileURL: document.fileURL, libraryRoot: library.rootURL)
+    }
+
+    /// Source and Live share the same editor, session and undo stack. Only Read
+    /// needs the existing draft flush and saved-document navigation path.
+    func selectMode(_ requested: MarkdownWorkspaceMode) {
+        guard requested != mode else { return }
+        if requested == .read {
+            if paneState?.canReturnToReader != false { returnToReader() }
+        } else if !session.hasActiveConflict || !isEditing {
+            if !isEditing { beginEditing() }
+            editorMode = requested
+        }
+    }
+
+    public struct FindRequest: Equatable {
+        let id = UUID()
+        let action: NSFindPanelAction
+    }
+
+    private(set) var findRequest: FindRequest?
+
+    func find(_ action: NSFindPanelAction) {
+        guard isEditing, !session.hasActiveConflict else { return }
+        findRequest = FindRequest(action: action)
+    }
 
     /// Document whose unsaved in-memory buffer remained open because closing/flushing failed.
     public private(set) var unpersistedBufferDocumentID: DocumentID?
@@ -249,6 +291,7 @@ public final class AppEditorController {
 
     @ObservationIgnored private weak var store: AppStore?
     @ObservationIgnored let session: MarkdownEditorSession
+    @ObservationIgnored let readingPosition: EditorReadingPosition
 
     @ObservationIgnored private var controllerGeneration: UInt64 = 0
     @ObservationIgnored private var openingDocumentID: DocumentID?
@@ -287,6 +330,7 @@ public final class AppEditorController {
 
     init(store: AppStore, session: MarkdownEditorSession) {
         self.store = store
+        self.readingPosition = EditorReadingPosition(store: store)
         self.session = session
         configureSessionCallbacks()
     }
@@ -305,6 +349,8 @@ public final class AppEditorController {
     /// Called synchronously when `AppStore` is about to switch away from or clear the active document.
     /// Flushes any dirty draft durably and exits editing without losing edits.
     public func documentWillChange() {
+        readingPosition.flush()
+        readingPosition.attach(nil)
         draftProbeTask.cancel()
         readerRecoverableDraftDocumentID = nil
         if pendingReaderJump != nil {
@@ -608,6 +654,7 @@ public final class AppEditorController {
             return
         }
 
+        editorMode = .live
         controllerGeneration &+= 1
         let myGeneration = controllerGeneration
         openingDocumentID = target.document.id
@@ -697,9 +744,11 @@ public final class AppEditorController {
             }
 
             controller.recentDraftQueueLibraryIDs.insert(loadedDocument.id.libraryID)
+            let initialSelection = store.initialEditorSelection(for: loadedDocument)
             let result = await controller.session.open(
                 document: loadedDocument,
-                in: library
+                in: library,
+                initialSelection: initialSelection
             )
 
             guard !Task.isCancelled,
@@ -740,6 +789,7 @@ public final class AppEditorController {
                 controller.suppressedFallbackRename = nil
                 controller.readerRecoverableDraftDocumentID = nil
                 controller.isEditing = true
+                if liveStore.isFindPresented { liveStore.closeFind() }
                 if recoverForComparison {
                     controller.recoverDraft(compareWith: loadedDocument)
                 }
@@ -768,6 +818,7 @@ public final class AppEditorController {
     /// Returns `true` when every draft write persisted without error.
     @discardableResult
     public func flushPendingDraft() async -> Bool {
+        readingPosition.flush()
         let allFlushed = await settleTasks(
             forLibraryID: nil,
             includeRefresh: false,
@@ -899,6 +950,7 @@ public final class AppEditorController {
             return
         }
 
+        readingPosition.flush()
         savedComparisonJump = savedChange
         isReturningToReader = true
         if let libraryID = session.documentID?.libraryID {

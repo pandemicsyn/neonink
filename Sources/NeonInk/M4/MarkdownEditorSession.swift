@@ -1337,7 +1337,7 @@ public final class MarkdownEditorSession {
             statusMessage = "Reloaded changes from disk."
             activeStatusBannerIsDraftError = false
 
-            let safeSelection = Self.clampSelection(selection, in: disk.editorText)
+            let safeSelection = EditorSourceChange(from: text, to: disk.editorText).remap(selection)
             applyProgrammaticTextAndSelection(
                 text: disk.editorText,
                 selection: safeSelection,

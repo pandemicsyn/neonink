@@ -715,6 +715,32 @@ final class EditorUndoLifecycleTests: XCTestCase {
         XCTAssertTrue(SourceTextCodec.utf8BytesEqual(textView.string, nfdVariant))
     }
 
+    func testNativeStorageChangesPreserveExactTextAndLineIndexAcrossBatchedEdits() throws {
+        let owner = EditorUndoController()
+        let view = owner.ensureTextView(accessibilityLabel: "Live", themeSnapshot: lightTheme)
+        let storage = try XCTUnwrap(view.textStorage)
+        let original = "# Trip\n\nCafé 水\n- [ ] Pack\n🌱"
+        view.replaceDocumentTextWithoutUndo(original, selection: EditorSelection())
+        owner.recordSynchronizedText(original)
+        _ = owner.lineIndexCache.lineIndex(for: original)
+        var expected = original
+        for (before, after) in [("é", "e\u{0301}"), ("水", "🌊\n\n"), ("[ ]", "[x]"), ("Pack\n", ""), ("🌱", "🧑‍🚀")] {
+            let range = (expected as NSString).range(of: before)
+            storage.replaceCharacters(in: range, with: after)
+            expected = (expected as NSString).replacingCharacters(in: range, with: after)
+            let updated = owner.textAfterEditing(in: view)
+            XCTAssertEqual(Array(updated.utf8), Array(expected.utf8))
+            XCTAssertEqual(owner.lineIndexCache.lineIndex(for: updated), EditorLineIndex(text: expected))
+            owner.recordSynchronizedText(updated)
+        }
+        // More than one mutation before the bridge syncs requires a full snapshot.
+        storage.replaceCharacters(in: NSRange(location: 0, length: 1), with: "##")
+        storage.append(NSAttributedString(string: "\n\nFinal note."))
+        XCTAssertEqual(Array(owner.textAfterEditing(in: view).utf8), Array(view.string.utf8))
+        storage.replaceCharacters(in: NSRange(location: 0, length: storage.length), with: "")
+        XCTAssertEqual(owner.textAfterEditing(in: view), "")
+    }
+
     // MARK: - [33] Shared Theme Surface Helper & Fast Comparison
 
     func testSharedThemeSurfaceAndFastUTF8ComparisonHelpers() {

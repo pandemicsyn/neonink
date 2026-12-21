@@ -53,7 +53,8 @@ struct ReaderContainerView: View {
             showInspector: store.showOutline,
             isReviewTabSelected: store.selectedInspectorTab == .review,
             hasActionableSelection: store.passageSelection.hasActionableSelection,
-            hasActiveReviewSelection: store.documentReview.state.activeSelectionForCurrentDocument != nil
+            hasActiveReviewSelection: store.documentReview.state.activeSelectionForCurrentDocument != nil,
+            hasEditorConflict: store.sourceEditor.paneState?.conflict != nil
         )
     }
 
@@ -262,7 +263,7 @@ struct ReaderContainerView: View {
                     onResumeEditing: { store.sourceEditor.beginEditing() }
                 )
                 Divider()
-            } else if !capabilities.shouldDisplayEditorPane,
+            } else if store.sourceEditor.paneState?.conflict == nil,
                       let comparison = store.readerChangeNotice {
                 changesSinceLastReadBanner(comparison: comparison, colors: colors)
                 Divider()
@@ -342,6 +343,9 @@ struct ReaderContainerView: View {
                     isFindFieldFocused = true
                 }
             }
+        }
+        .task(id: store.loadedDocument?.id) {
+            await store.presentDefaultMarkdownMode()
         }
         .onChange(of: store.currentDocumentID) { _, _ in
             isolatedHTMLState = .idle
@@ -911,7 +915,10 @@ struct ReaderContainerView: View {
                 ),
                 state: paneState,
                 themeSnapshot: store.activeThemeSnapshot,
-                actions: store.sourceEditor.paneActions
+                actions: store.sourceEditor.paneActions,
+                previewDocument: store.sourceEditor.livePreviewDocument,
+                onOpenLink: { store.handleLinkTap(rawHref: $0) },
+                controller: store.sourceEditor
             )
         } else {
             ReaderAurora(accent: colors.accent.swiftUIColor, label: "Preparing Markdown editor") {
@@ -1131,7 +1138,7 @@ struct ReaderContainerView: View {
         colors: ThemePaletteColors,
         reviewSummary summary: ReaderWorkspaceReviewSummary
     ) -> some View {
-        let headings = (store.showSourceView ? [] : (store.loadedDocument?.outline ?? []))
+        let headings = store.showSourceView && !store.sourceEditor.isEditing ? [] : (store.loadedDocument?.outline ?? [])
 
         return VStack(alignment: .leading, spacing: 0) {
             Picker("Inspector", selection: Binding(

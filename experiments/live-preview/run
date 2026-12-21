@@ -1,0 +1,12 @@
+#!/bin/bash
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+out="$here/../../.build/live-preview"
+build=(swift build --package-path "$here" --scratch-path "$out" -c release -Xswiftc -warnings-as-errors)
+"${build[@]}" >&2
+binary="$("${build[@]}" --show-bin-path)/LivePreview"
+if [[ "${1:-}" == --bench ]]; then
+    shift
+    exec python3 "$here/bench.py" "$binary" "$@"
+fi
+exec "$binary" "$@"
