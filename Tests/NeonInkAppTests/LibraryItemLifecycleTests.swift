@@ -123,6 +123,10 @@ final class LibraryItemLifecycleTests: XCTestCase {
             if let snapshot = store.latestSnapshotsByLibrary[id], move.matchesSnapshot(snapshot), store.applyingItemScans[id, default: 0] == 0 { break }
             try await Task.sleep(for: .milliseconds(25))
         }
+        store.pendingItemScans[id] = store.latestSnapshotsByLibrary[id]
+        store.scanLibrary(id: id)
+        await store.lastMonitoringTask?.value
+        XCTAssertNil(store.pendingItemScans[id])
         try await store.checkHistory(move)
         _ = try move.execute(stateURL: state)
         XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("Map.md")), data)

@@ -122,4 +122,17 @@ final class LibraryItemOperationTests: XCTestCase {
         XCTAssertTrue(snapshot.folders.contains("Archive/Empty/Nested"))
         XCTAssertFalse(snapshot.folders.contains("Empty"))
     }
+
+    func testLockedFileAndReadOnlyFolderFailBeforeStaging() throws {
+        let note = root.appendingPathComponent("Field/Day/A.md")
+        let directory = note.deletingLastPathComponent()
+        XCTAssertEqual(chflags(note.path, UInt32(UF_IMMUTABLE)), 0)
+        defer { chflags(note.path, 0) }
+        XCTAssertThrowsError(try LibraryItemPlan(library: library, source: "Field/Day/A.md", action: .copy, destination: "Copy.md"))
+        XCTAssertEqual(chflags(note.path, 0), 0)
+        XCTAssertEqual(chmod(directory.path, 0o555), 0)
+        defer { chmod(directory.path, 0o755) }
+        XCTAssertThrowsError(try LibraryItemPlan(library: library, source: "Field/Day", action: .copy, destination: "Copy"))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path).sorted(), ["Archive", "Field"])
+    }
 }

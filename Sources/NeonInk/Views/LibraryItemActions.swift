@@ -136,9 +136,44 @@ extension View {
     }
 }
 
+/// Context menus on a background reader can be invoked while Settings is key.
+struct ItemReaderWindow: NSViewRepresentable {
+    let store: AppStore
+
+    final class Probe: NSView {
+        weak var store: AppStore?
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let window { store?.itemReaderWindow = window }
+        }
+    }
+
+    func makeNSView(context: Context) -> Probe {
+        let view = Probe()
+        view.store = store
+        return view
+    }
+
+    func updateNSView(_ view: Probe, context: Context) {
+        view.store = store
+        if let window = view.window { store.itemReaderWindow = window }
+    }
+}
+
 extension AppStore {
+    private func activateItemReader() -> NSWindow? {
+        guard let window = itemReaderWindow, window.isVisible || window.isMiniaturized else {
+            showItemError(ItemWarning(message: "Open the library window and try again."))
+            return nil
+        }
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        NSApp.activate()
+        window.makeKeyAndOrderFront(nil)
+        return window
+    }
+
     func chooseFolder(_ id: DocumentID) {
-        guard let library = library(for: id.libraryID) else { return }
+        guard let library = library(for: id.libraryID), activateItemReader() != nil else { return }
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
@@ -174,7 +209,7 @@ extension AppStore {
 
     func organize(_ id: DocumentID, action: LibraryItemPlan.Action, directory: String = "", rename: Bool = false) {
         guard !organizingItem, creation == nil, let library = library(for: id.libraryID) else { return }
-        guard let window = NSApp.keyWindow ?? NSApp.mainWindow else { return }
+        guard let window = activateItemReader() else { return }
         organizingItem = true
         Task {
             defer { organizingItem = false }
@@ -350,7 +385,7 @@ extension AppStore {
 
     func undoTrash() {
         guard !organizingItem, creation == nil, let receipt = lastTrashedItem, let library = library(for: receipt.libraryID) else { return }
-        guard let window = NSApp.keyWindow ?? NSApp.mainWindow else { return }
+        guard let window = activateItemReader() else { return }
         organizingItem = true
         Task {
             defer { organizingItem = false }

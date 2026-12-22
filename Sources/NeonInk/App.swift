@@ -973,6 +973,7 @@ struct MainContentView: View {
             }
         }
         .modifier(LibraryPrompts(store: store))
+        .background(ItemReaderWindow(store: store).frame(width: 0, height: 0))
         .environment(store)
         .environment(coordinator)
         .background(colors.windowBackground.swiftUIColor)

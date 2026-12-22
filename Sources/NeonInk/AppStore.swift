@@ -101,6 +101,7 @@ public final class AppStore {
     var focusFirstResultIn: UUID?
     public var listFilterQuery: String = ""
     private(set) var searchOrigin: WorkspaceMiddlePane = .documents
+    @ObservationIgnored weak var itemReaderWindow: NSWindow?
     var applyingItemScans: [UUID: Int] = [:]
     var pendingItemScans: [UUID: LibrarySnapshot] = [:]
     var organizingItem = false
@@ -2601,6 +2602,12 @@ public final class AppStore {
             // Redundant rescans may emit no event. Keep the first scan visible until its inventory arrives.
             if case .success = result, self.latestSnapshotsByLibrary[id] != nil {
                 self.scanningLibraryIDs.remove(id)
+            }
+            // A superseding scan may already have delivered the same inventory.
+            // A redundant refresh emits no event, so release its gate here too.
+            if case .success(let outcome) = result, self.pendingItemScans[id] != nil,
+               self.latestSnapshotsByLibrary[id]?.hasSameItemInventory(as: outcome.snapshot) == true {
+                self.pendingItemScans[id] = nil
             }
             if !requested.isEmpty {
                 await self.finishEditorSaveScan(result, requested: requested)

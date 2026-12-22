@@ -2,9 +2,10 @@ import Darwin
 import Foundation
 
 public enum ItemOperationError: LocalizedError {
-    case noReceipt, invalid, changed, occupied, unavailable, unsafe, partial(String)
+    case restrictedCopy, noReceipt, invalid, changed, occupied, unavailable, unsafe, partial(String)
     public var errorDescription: String? {
         switch self {
+        case .restrictedCopy: "A locked item or read-only folder prevents copying. Check permissions in Finder."
         case .noReceipt: "The item is in Trash. Use Finder to restore it."
         case .invalid: "Choose a visible name in this library. Keep the file extension and choose a folder outside the source."
         case .changed: "The library or item changed. Refresh and try again."
@@ -113,6 +114,14 @@ public struct LibraryItemPlan: Sendable {
             let entry = Entry(inode: info.st_ino, mode: info.st_mode, size: info.st_size,
                               seconds: info.st_mtimespec.tv_sec, nanos: info.st_mtimespec.tv_nsec)
             guard entry.folder || (entry.mode & S_IFMT == S_IFREG && info.st_nlink == 1) else { throw ItemOperationError.unsafe }
+            // COPYFILE_STAT preserves restrictive flags and modes. A locked
+            // staged item or unwritable directory cannot be renamed into place.
+            if action == .copy {
+                let restricted = UInt32(UF_IMMUTABLE | SF_IMMUTABLE | UF_APPEND | SF_APPEND)
+                guard info.st_flags & restricted == 0, !entry.folder || entry.mode & S_IWUSR != 0 else {
+                    throw ItemOperationError.restrictedCopy
+                }
+            }
             let targets = [path] + (destination.map { [$0 + path.dropFirst(source.count)] } ?? [])
             let finderMetadata = path != source && !entry.folder && path.itemName == ".DS_Store"
             if !finderMetadata && (action != .trash || path == source) {
