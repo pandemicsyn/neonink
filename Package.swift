@@ -5,6 +5,7 @@ let package = Package(
     name: "NeonInk",
     platforms: [.macOS("27.0")],
     products: [
+        .library(name: "NeonInkDocuments", targets: ["NeonInkDocuments"]),
         .library(name: "NeonInkCore", targets: ["NeonInkCore"]),
         .library(name: "NeonInkKit", targets: ["NeonInkKit"]),
         .library(name: "NeonInkMCP", targets: ["NeonInkMCP"]),
@@ -22,9 +23,11 @@ let package = Package(
         .package(url: "https://github.com/swiftlang/swift-markdown.git", exact: "0.8.0")
     ],
     targets: [
+        .target(name: "NeonInkDocuments"),
         .target(
             name: "NeonInkCore",
             dependencies: [
+                "NeonInkDocuments",
                 .product(name: "MarkdownKit", package: "MarkdownKit"),
                 .product(name: "Markdown", package: "swift-markdown")
             ]

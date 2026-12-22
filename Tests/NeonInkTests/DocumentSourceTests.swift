@@ -3,6 +3,35 @@ import Foundation
 import XCTest
 
 final class DocumentSourceTests: XCTestCase {
+    func testSharedReadRequiresOwningLibraryAndContainedRegularFile() throws {
+        let files = FileManager.default
+        let parent = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let root = parent.appendingPathComponent("Notes")
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: parent) }
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let bytes = Data("# Café\r\n".utf8)
+        let outside = parent.appendingPathComponent("outside.md")
+        try bytes.write(to: outside)
+        try bytes.write(to: root.appendingPathComponent("README.md"))
+        try files.createSymbolicLink(at: root.appendingPathComponent("escape.md"), withDestinationURL: outside)
+
+        func read(_ path: String, owner: UUID) throws -> DocumentSource {
+            try DocumentSource.load(documentID: DocumentID(libraryID: owner, relativePath: path), in: library)
+        }
+
+        let source = try read("README.md", owner: library.id)
+        XCTAssertEqual(source.id.format, .markdown)
+        XCTAssertEqual(Data(source.sourceText.utf8), bytes)
+        XCTAssertEqual(source.contentRevision, DocumentRevisionHasher.sha256Hex(data: bytes))
+        XCTAssertFalse(source.isTruncatedExcerpt)
+        XCTAssertNil(source.fallbackReason)
+        XCTAssertThrowsError(try read("README.md", owner: UUID()))
+        for path in ["../outside.md", outside.path, "escape.md", "."] {
+            XCTAssertThrowsError(try read(path, owner: library.id), path)
+        }
+    }
+
     func testFallbackRevisionIncludesBytesBeyondExcerpt() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

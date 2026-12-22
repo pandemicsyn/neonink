@@ -10,28 +10,30 @@ public enum DocumentFallbackReason: Equatable, Sendable {
 }
 
 /// A bounded source read. The revision covers the entire file, even for lossy excerpts.
-struct DocumentSource: Sendable {
-    let id: DocumentID
-    let fileURL: URL
-    let fileSizeBytes: Int64
-    let contentRevision: String
-    let sourceText: String
-    let isTruncatedExcerpt: Bool
-    let containsImageMarker: Bool
-    let fallbackReason: DocumentFallbackReason?
+public struct DocumentSource: Sendable {
+    public let id: DocumentID
+    public let fileURL: URL
+    public let fileSizeBytes: Int64
+    public let contentRevision: String
+    public let sourceText: String
+    public let isTruncatedExcerpt: Bool
+    package let containsImageMarker: Bool
+    public let fallbackReason: DocumentFallbackReason?
 
-    static let defaultMaxRenderBytes: Int = 2 * 1024 * 1024 // 2 MiB
-    static let fallbackExcerptBytes: Int = 64 * 1024 // 64 KiB
+    public static let defaultMaxRenderBytes: Int = 2 * 1024 * 1024 // 2 MiB
+    public static let fallbackExcerptBytes: Int = 64 * 1024 // 64 KiB
 
-    static func load(
+    /// The caller must authorize the root and perform this synchronous read off the UI thread.
+    public static func load(documentID: DocumentID, in library: LibraryRecord) throws -> DocumentSource {
+        try load(documentID: documentID, in: library, maxRenderBytes: defaultMaxRenderBytes)
+    }
+
+    package static func load(
         documentID: DocumentID,
         in library: LibraryRecord,
-        maxRenderBytes: Int = defaultMaxRenderBytes
+        maxRenderBytes: Int
     ) throws -> DocumentSource {
-        guard let fileURL = LibraryFileSystem.resolveDocumentURL(
-            relativePath: documentID.relativePath,
-            in: library.rootURL
-        ) else {
+        guard let fileURL = LibraryFileSystem.resolveDocumentURL(for: documentID, in: library) else {
             throw CocoaError(.fileReadNoSuchFile)
         }
 
@@ -112,6 +114,6 @@ struct DocumentSource: Sendable {
                 break
             }
         }
-        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        return DocumentRevisionHasher.hexString(for: hasher.finalize())
     }
 }
