@@ -61,8 +61,9 @@ struct LibraryCreationView: View {
 
     private func submit() {
         Task {
+            focused = false
             await store.submitCreation()
-            focused = true
+            if store.creation === draft { focused = true }
         }
     }
 }
