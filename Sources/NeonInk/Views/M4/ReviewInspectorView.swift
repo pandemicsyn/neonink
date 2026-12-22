@@ -1,5 +1,6 @@
 import Foundation
 import NeonInkCore
+import NeonInkRendering
 import SwiftUI
 
 // MARK: - ReviewInspectorView

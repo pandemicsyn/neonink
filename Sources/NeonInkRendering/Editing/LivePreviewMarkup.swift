@@ -1,5 +1,6 @@
 import AppKit
 import Markdown
+import NeonInkCore
 
 /// Small, line-local display rules for Live. Unrecognized Markdown stays editable as written.
 @MainActor

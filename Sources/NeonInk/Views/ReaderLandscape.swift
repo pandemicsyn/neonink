@@ -1,4 +1,5 @@
 import NeonInkCore
+import NeonInkRendering
 import SwiftUI
 
 /// These preferences belong to this Mac. Opening a theme never opts into motion.

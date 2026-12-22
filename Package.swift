@@ -33,6 +33,14 @@ let package = Package(
             ]
         ),
         .target(
+            name: "NeonInkRendering",
+            dependencies: [
+                "NeonInkCore",
+                .product(name: "MarkdownKit", package: "MarkdownKit"),
+                .product(name: "Markdown", package: "swift-markdown")
+            ]
+        ),
+        .target(
             name: "NeonInkMCP",
             dependencies: [
                 "NeonInkCore",
@@ -50,6 +58,7 @@ let package = Package(
                 "NeonInkCore",
                 "NeonInkKit",
                 "NeonInkMCP",
+                "NeonInkRendering",
                 .product(name: "Sparkle", package: "Sparkle"),
                 .product(name: "SentrySPM", package: "sentry-cocoa"),
                 .product(name: "MarkdownKit", package: "MarkdownKit")
@@ -62,6 +71,7 @@ let package = Package(
                 .product(name: "MCP", package: "swift-sdk"),
                 "NeonInkCore",
                 "NeonInkMCP",
+                "NeonInkRendering",
                 .product(name: "MarkdownKit", package: "MarkdownKit")
             ]
         ),
@@ -71,6 +81,7 @@ let package = Package(
                 "NeonInk",
                 "NeonInkCore",
                 "NeonInkMCP",
+                "NeonInkRendering",
                 .product(name: "MarkdownKit", package: "MarkdownKit")
             ]
         )

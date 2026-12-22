@@ -105,7 +105,7 @@ class CheckTests(unittest.TestCase):
         paths = ["PRODUCT.md", "docs/reader-study.html", "demo/launch", ".agents/skills/demo/cut.py"]
         self.assertEqual(self._run([], git_paths=paths)[3], [(("git", "diff", "--check", "HEAD"), self.root)])
         self.assertEqual(self._run([], git_paths=paths, run_rc=1)[0], 1)
-        mixed = paths + ["Sources/NeonInkCore/HTMLIsolation.swift"]
+        mixed = paths + ["Sources/NeonInkRendering/HTMLIsolation.swift"]
         self.assertEqual(self._run([], git_paths=mixed)[3][0][0], check.swift_cmd(check.AREAS["reader"][0]))
         self.assertEqual(self._run([], git_paths=paths + ["Package.swift"])[3][0][0], (str(self.root / "script/test"),))
 
@@ -115,7 +115,7 @@ class CheckTests(unittest.TestCase):
         calls = self._run(
             [],
             git_paths=[
-                "Sources/NeonInkCore/HTMLIsolation.swift",
+                "Sources/NeonInkRendering/HTMLIsolation.swift",
                 "Tests/NeonInkTests/ReaderAndHTMLTests.swift",
                 "Tests/NeonInkTests/CorpusWalkthroughTests.swift",
             ],
@@ -132,15 +132,18 @@ class CheckTests(unittest.TestCase):
             ("NeonInk/Views/M2/ReviewInboxView.swift", "ReviewInboxStoreTests"),
             ("NeonInk/Views/ReaderAurora.swift", "ReaderAuroraTests"),
             ("NeonInk/Views/AppearanceSettingsView.swift", "AppearanceSettingsViewTests"),
+            ("NeonInkRendering/RenderedReadingAnchors.swift", "ReadingAnchorRemapperTests"),
+            ("NeonInkRendering/ThemeModels+AppKit.swift", "ThemeAppKitTests"),
+            ("NeonInkRendering/MarkdownDocumentRenderer.swift", "ReaderAndHTMLTests"),
             ("NeonInkCore/ThemeCatalog.swift", "ThemeAndCodecTests"),
             ("NeonInk/M4/EditorReadingPosition.swift", "EditorViewModelsAndFormattingTests"),
             ("NeonInkCore/MCP/Writes/MCPWriteService.swift", "HumanIOAndWriteTransactionTests"),
             ("NeonInkMCP/HTTP/MCPHTTPRouter.swift", "MCPHTTPRouterTests"),
             ("NeonInkCore/Editing/HumanMarkdownSaveService.swift", "HumanIOAndWriteTransactionTests"),
-            ("NeonInkCore/Editing/LivePreviewTable.swift", "LivePreviewTableTests"),
-            ("NeonInkCore/Editing/LivePreviewMedia.swift", "LivePreviewMediaTests"),
-            ("NeonInkCore/Editing/MarkdownLivePreview.swift", "MarkdownLivePreviewTests"),
-            ("NeonInkCore/RichDocuments/MermaidSnapshotService.swift", "MermaidSnapshotServiceTests"),
+            ("NeonInkRendering/Editing/LivePreviewTable.swift", "LivePreviewTableTests"),
+            ("NeonInkRendering/Editing/LivePreviewMedia.swift", "LivePreviewMediaTests"),
+            ("NeonInkRendering/Editing/MarkdownLivePreview.swift", "MarkdownLivePreviewTests"),
+            ("NeonInkRendering/RichDocuments/MermaidSnapshotService.swift", "MermaidSnapshotServiceTests"),
             ("NeonInk/Views/RichDocuments/MermaidReaderController.swift", "MermaidReaderIntegrationTests"),
         ):
             selected = self._run([], git_paths=["Sources/" + path])[3][0][0]

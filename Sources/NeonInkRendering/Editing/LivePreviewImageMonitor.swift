@@ -1,6 +1,7 @@
 import CoreServices
 import Darwin
 import Foundation
+import NeonInkCore
 
 /// Only open a stream for a document that has requested a local thumbnail.
 /// The library's document monitor intentionally filters out non-document files.

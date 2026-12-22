@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import MarkdownKit
 import NeonInkCore
+import NeonInkRendering
 
 public extension AppStore {
     func openWhatsNew() {

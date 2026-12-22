@@ -16,7 +16,7 @@ MANIFESTS = frozenset({"Package.swift", "Package.resolved"})
 
 AREAS = {
     "reader": (
-        "ReaderAndHTMLTests|ReaderRenderFreshnessTests|ReaderSidebarAndPassageActionTests|ReaderAuroraTests|ReadingSettingsTests|AppearanceSettingsViewTests|ReportComparisonTests|ThemeAndCodecTests|HTMLPassageLifecycleTests|HTMLPassageActiveScriptBridgeTests|HTMLPassageNativeOverlayTests|HTMLInteractionPolicyTests|HTMLPreview",
+        "ReaderAndHTMLTests|ReaderRenderFreshnessTests|ReaderSidebarAndPassageActionTests|ReaderAuroraTests|ReadingSettingsTests|AppearanceSettingsViewTests|ReportComparisonTests|ThemeAndCodecTests|ThemeAppKitTests|HTMLPassageLifecycleTests|HTMLPassageActiveScriptBridgeTests|HTMLPassageNativeOverlayTests|HTMLInteractionPolicyTests|HTMLPreview",
         "Markdown reader, appearance/themes, and isolated HTML preview",
     ),
     "editor": (
@@ -50,6 +50,7 @@ SOURCE_AREAS = {
     ),
     "editor": (
         "Sources/NeonInkCore/Editing/",
+        "Sources/NeonInkRendering/Editing/",
         "Sources/NeonInk/M4/AppEditor",
         "Sources/NeonInk/M4/EditorReadingPosition.swift",
         "Sources/NeonInk/M4/MarkdownEditor",
@@ -58,6 +59,7 @@ SOURCE_AREAS = {
     "review": (
         "Sources/NeonInkCore/Annotations/",
         "Sources/NeonInkCore/ReadingChanges/",
+        "Sources/NeonInkRendering/RenderedReadingAnchors.swift",
         "Sources/NeonInkCore/Review/",
         "Sources/NeonInkCore/RevisionReview/",
         "Sources/NeonInk/M4/DocumentReview",
@@ -67,7 +69,11 @@ SOURCE_AREAS = {
         "Sources/NeonInk/Views/M4/Passage",
     ),
     "stl": ("Sources/NeonInkCore/RichDocuments/STL", "Sources/NeonInk/Views/RichDocuments/STL"),
-    "mermaid": ("Sources/NeonInkCore/RichDocuments/Mermaid", "Sources/NeonInk/Views/RichDocuments/Mermaid"),
+    "mermaid": (
+        "Sources/NeonInkCore/RichDocuments/Mermaid",
+        "Sources/NeonInkRendering/RichDocuments/Mermaid",
+        "Sources/NeonInk/Views/RichDocuments/Mermaid",
+    ),
     "library": (
         "Sources/NeonInkCore/Changes/",
         "Sources/NeonInkCore/LibraryRootIdentity.swift",
@@ -85,14 +91,15 @@ SOURCE_AREAS = {
         "Sources/NeonInk/Views/M2/BacklinksPanelView.swift",
     ),
     "reader": (
-        "Sources/NeonInkCore/MarkdownDocumentRenderer.swift",
-        "Sources/NeonInkCore/HTMLIsolation.swift",
+        "Sources/NeonInkRendering/MarkdownDocumentRenderer.swift",
+        "Sources/NeonInkRendering/HTMLIsolation.swift",
         "Sources/NeonInkCore/HTMLPreviewPolicy.swift",
-        "Sources/NeonInkCore/IsolatedHTMLWebView.swift",
+        "Sources/NeonInkRendering/IsolatedHTMLWebView.swift",
         "Sources/NeonInkCore/RichDocuments/HTML",
         "Sources/NeonInkCore/ThemeCatalog.swift",
         "Sources/NeonInkCore/ThemeJSONCodec.swift",
         "Sources/NeonInkCore/ThemeModels.swift",
+        "Sources/NeonInkRendering/ThemeModels+",
         "Sources/NeonInk/Views/SelectableReaderView.swift",
         "Sources/NeonInk/Views/ReaderContainerView.swift",
         "Sources/NeonInk/Views/ReaderAurora.swift",

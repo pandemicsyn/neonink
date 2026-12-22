@@ -2,6 +2,7 @@ import AppKit
 import CoreGraphics
 import Foundation
 @testable import NeonInkCore
+@testable import NeonInkRendering
 import WebKit
 import XCTest
 

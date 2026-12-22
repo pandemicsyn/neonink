@@ -2,15 +2,15 @@ import Foundation
 
 /// A fence introduced by a list item or quotation stays literal within
 /// that container. An unindented paragraph can end it without a closer.
-struct MarkdownContainerFence {
-    enum Line { case body, closing, outside }
+package struct MarkdownContainerFence {
+    package enum Line { case body, closing, outside }
 
     private let quotes: Int
     private let indent: Int
     private let marker: Character
     private let count: Int
 
-    init?(_ line: String) {
+    package init?(_ line: String) {
         var rest = line[...]
         var depth = 0
         var width = 0
@@ -45,7 +45,7 @@ struct MarkdownContainerFence {
         count = run
     }
 
-    func classify(_ line: String) -> Line {
+    package func classify(_ line: String) -> Line {
         var rest = line[...]
         for _ in 0..<quotes {
             rest = rest.drop(while: { $0 == " " })

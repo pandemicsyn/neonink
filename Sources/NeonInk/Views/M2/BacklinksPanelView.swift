@@ -1,4 +1,5 @@
 import NeonInkCore
+import NeonInkRendering
 import SwiftUI
 
 /// Kept outside the transient split view so Focus and Find preserve the chosen reference.

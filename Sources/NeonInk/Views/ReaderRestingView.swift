@@ -1,5 +1,6 @@
 import AppKit
 import NeonInkCore
+import NeonInkRendering
 import SwiftUI
 
 /// Only these states move guidance from an empty list to the reader. A nil

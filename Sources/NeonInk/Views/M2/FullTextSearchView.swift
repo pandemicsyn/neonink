@@ -1,4 +1,5 @@
 import NeonInkCore
+import NeonInkRendering
 import SwiftUI
 
 /// Themed full-text search view for searching document titles, headings, and body prose

@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import MarkdownKit
+import NeonInkCore
 
 public struct RenderedBlock: Equatable, Sendable {
     public enum Kind: Equatable, Sendable {

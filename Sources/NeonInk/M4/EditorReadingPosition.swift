@@ -1,5 +1,6 @@
 import AppKit
 import NeonInkCore
+import NeonInkRendering
 
 /// Preserve unchanged text on either side of a replacement in LF-normalized
 /// source. Computing this is reserved for a clean reload, never a keystroke.

@@ -1,4 +1,5 @@
 import AppKit
+import NeonInkCore
 
 /// Find standalone pipe tables only where TextKit requests paragraphs.
 /// No table index or document-wide parse is needed when opening a note.

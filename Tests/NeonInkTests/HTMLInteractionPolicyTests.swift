@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 @testable import NeonInkCore
+@testable import NeonInkRendering
 import Network
 import Synchronization
 import WebKit

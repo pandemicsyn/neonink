@@ -2,6 +2,7 @@ import CoreGraphics
 import Darwin
 import Foundation
 import NeonInkCore
+@testable import NeonInkRendering
 import XCTest
 
 private actor ControllableMermaidRenderer: MermaidSnapshotRendering {

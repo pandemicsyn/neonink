@@ -1,5 +1,6 @@
 import Foundation
 import NeonInkCore
+import NeonInkRendering
 import SwiftUI
 
 // MARK: - Fast Exact UTF-8 String Comparison

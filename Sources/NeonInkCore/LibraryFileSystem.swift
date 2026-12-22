@@ -201,7 +201,7 @@ public extension LibraryFileSystem {
     }
 
     /// Resolves a local asset (e.g., image) relative to `documentURL` strictly inside `libraryRoot`.
-    static func resolveLocalAssetURL(
+    package static func resolveLocalAssetURL(
         source: String,
         relativeTo documentURL: URL,
         in libraryRoot: URL

@@ -3,6 +3,7 @@ import Foundation
 import MarkdownKit
 import NeonInkCore
 import NeonInkKit
+import NeonInkRendering
 import Observation
 import SwiftUI
 

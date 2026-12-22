@@ -1,5 +1,6 @@
 import AppKit
 import NeonInkCore
+import NeonInkRendering
 import SwiftUI
 
 /// Display layout style for `DocumentChangesView`.

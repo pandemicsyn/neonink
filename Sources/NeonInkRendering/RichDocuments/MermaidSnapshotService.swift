@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import NeonInkCore
 
 /// Async Mermaid snapshot service: synchronous memory LRU hits, private persistent disk cache,
 /// request coalescing, visible-priority scheduling, source fallback, cancellation, and staleness.

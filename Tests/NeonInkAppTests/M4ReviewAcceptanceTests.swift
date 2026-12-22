@@ -2,6 +2,7 @@ import Foundation
 import MarkdownKit
 @testable import NeonInkCore
 import NeonInkMCP
+@testable import NeonInkRendering
 import XCTest
 
 /// Lean, deterministic end-to-end M4 acceptance tests spanning real core stores and

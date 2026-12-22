@@ -1,4 +1,5 @@
 import NeonInkCore
+import NeonInkRendering
 import SwiftUI
 
 // MARK: - Shared Themed Chrome Helpers for M2 Presentation Components

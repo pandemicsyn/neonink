@@ -1,4 +1,5 @@
 import NeonInkCore
+import NeonInkRendering
 import SwiftUI
 
 /// Quiet reader-mode banner alerting the user that an unsaved recoverable draft exists

@@ -1,5 +1,6 @@
 #if canImport(AppKit)
     import AppKit
+    import NeonInkCore
 
     public extension HexColor {
         init(nsColor: NSColor) {

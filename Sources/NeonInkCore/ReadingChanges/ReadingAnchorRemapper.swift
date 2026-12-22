@@ -367,27 +367,6 @@ public enum ReadingAnchorRemapper {
 
     // MARK: - Convenience Overloads
 
-    /// Remaps an anchor between two rendered Markdown documents.
-    public static func remap(
-        anchor: ReadingAnchor,
-        from prior: RenderedMarkdownDocument,
-        to current: RenderedMarkdownDocument
-    ) -> AnchorRemapResult {
-        remap(
-            anchor: anchor,
-            from: .renderedMarkdown(prior),
-            to: .renderedMarkdown(current)
-        )
-    }
-
-    /// Remaps a persisted anchor directly onto a rendered Markdown document.
-    public static func remap(
-        anchor: ReadingAnchor,
-        to current: RenderedMarkdownDocument
-    ) -> AnchorRemapResult {
-        remap(anchor: anchor, to: .renderedMarkdown(current))
-    }
-
     /// Remaps an anchor between two raw source texts (`.markdown` or `.html`).
     public static func remap(
         anchor: ReadingAnchor,

@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import NeonInkCore
+@testable import NeonInkRendering
 import WebKit
 import XCTest
 

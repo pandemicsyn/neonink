@@ -1,4 +1,3 @@
-import AppKit
 import CoreGraphics
 import CryptoKit
 import Foundation
@@ -39,7 +38,7 @@ public struct MermaidThemeStyle: Equatable, Hashable, Sendable {
             && p.line.contrastRatio(with: colors.readerBackground) >= 3.0
     }
 
-    func themeVariables() -> [String: String] {
+    package func themeVariables() -> [String: String] {
         let p = resolvedPalette()
         func hex(_ color: HexColor) -> String { String(color.hex.prefix(7)) }
         let bg = hex(colors.readerBackground)
@@ -147,8 +146,7 @@ public struct MermaidSnapshot: Sendable {
         return (1...limit).contains(size.width) && (1...limit).contains(size.height) && (1...3).contains(scale)
     }
 
-    @MainActor public func makeNSImage() -> NSImage { NSImage(cgImage: cgImage, size: intrinsicSize) }
-    var memoryBytes: Int { cgImage.bytesPerRow * cgImage.height + pngData.count }
+    package var memoryBytes: Int { cgImage.bytesPerRow * cgImage.height + pngData.count }
 }
 
 public enum MermaidFailureReason: Error, Equatable, Sendable {

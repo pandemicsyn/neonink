@@ -2,6 +2,7 @@ import AppKit
 import Darwin
 @testable import NeonInk
 import NeonInkCore
+@testable import NeonInkRendering
 import QuartzCore
 import WebKit
 import XCTest

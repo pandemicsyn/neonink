@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import NeonInkCore
+import NeonInkRendering
 import Observation
 import SwiftUI
 

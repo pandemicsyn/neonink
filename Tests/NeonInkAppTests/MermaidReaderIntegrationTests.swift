@@ -2,6 +2,7 @@ import AppKit
 import CoreGraphics
 @testable import NeonInk
 import NeonInkCore
+@testable import NeonInkRendering
 import XCTest
 
 @MainActor

@@ -3,6 +3,7 @@ import CoreGraphics
 import Foundation
 import ImageIO
 @testable import NeonInkCore
+@testable import NeonInkRendering
 import UniformTypeIdentifiers
 import XCTest
 
