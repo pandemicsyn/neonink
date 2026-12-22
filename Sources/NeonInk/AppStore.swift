@@ -104,6 +104,7 @@ public final class AppStore {
     @ObservationIgnored weak var itemReaderWindow: NSWindow?
     var applyingItemScans: [UUID: Int] = [:]
     var pendingItemScans: [UUID: LibrarySnapshot] = [:]
+    var focusedLibraryItem: LibraryTarget?
     var organizingItem = false
     var lastTrashedItem: LibraryItemPlan.TrashReceipt?
     var documentsCursor: DocumentID?

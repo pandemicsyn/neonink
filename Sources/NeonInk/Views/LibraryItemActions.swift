@@ -25,10 +25,11 @@ enum LibraryTransfer {
     static var copied: (Data, DocumentID)? { clipboard.copied }
     static var dragged: (Data, DocumentID)?
 
-    static func copy(_ id: DocumentID) -> NSItemProvider {
+    static func copy(_ id: DocumentID) {
         let data = Data(UUID().uuidString.utf8)
         clipboard.copied = (data, id)
-        return provider(for: data)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setData(data, forType: .init(type.identifier))
     }
 
     static func drag(_ id: DocumentID) -> NSItemProvider {
@@ -46,13 +47,13 @@ enum LibraryTransfer {
         return provider
     }
 
-    static func paste(_ provider: NSItemProvider?, store: AppStore, target: LibraryTarget) {
-        provider?.loadDataRepresentation(forTypeIdentifier: type.identifier) { data, _ in
-            Task { @MainActor in
-                guard let (token, id) = copied, data == token, target.id.libraryID == id.libraryID else { return }
-                store.organize(id, action: .copy, directory: target.directory)
-            }
+    static func paste(store: AppStore, target: LibraryTarget) {
+        guard let (token, id) = copied, id.libraryID == target.id.libraryID,
+              NSPasteboard.general.data(forType: .init(type.identifier)) == token else {
+            NSSound.beep()
+            return
         }
+        store.organize(id, action: .copy, directory: target.directory)
     }
 }
 
@@ -63,19 +64,11 @@ struct LibraryItemActions: View {
     var body: some View {
         if !target.root {
             Button("Copy", systemImage: "doc.on.doc") {
-                _ = LibraryTransfer.copy(target.id)
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setData(LibraryTransfer.copied?.0, forType: .init(LibraryTransfer.type.identifier))
+                LibraryTransfer.copy(target.id)
             }
         }
         Button("Paste", systemImage: "doc.on.clipboard") {
-            if let (token, id) = LibraryTransfer.copied, id.libraryID == target.id.libraryID,
-               NSPasteboard.general.data(forType: .init(LibraryTransfer.type.identifier)) == token {
-                store.organize(id, action: .copy, directory: target.directory)
-            } else {
-                LibraryTransfer.clipboard.copied = nil
-                NSSound.beep()
-            }
+            LibraryTransfer.paste(store: store, target: target)
         }.disabled(LibraryTransfer.copied?.1.libraryID != target.id.libraryID)
         if !target.root {
             Divider()
@@ -95,11 +88,13 @@ struct LibraryItemActions: View {
 
 extension View {
     @ViewBuilder
-    func libraryItem(_ store: AppStore, id: DocumentID, folder: Bool = false) -> some View {
+    func libraryItem(_ store: AppStore, id: DocumentID, folder: Bool = false, focused: Bool) -> some View {
         let target = LibraryTarget(id: id, folder: folder)
         let row = focusable()
-            .focusedValue(\.libraryTarget, target)
-            .onPasteCommand(of: [LibraryTransfer.type]) { LibraryTransfer.paste($0.first, store: store, target: target) }
+            .onChange(of: focused) { _, active in
+                store.setItemFocus(target, active: active)
+            }
+            .onDisappear { store.setItemFocus(target, active: false) }
             .contextMenu {
                 if folder, !target.root {
                     CreationActions(store: store, destination: .folder(libraryID: id.libraryID, relativePath: id.relativePath))
@@ -114,7 +109,7 @@ extension View {
         if target.root {
             row.libraryDrop(store, target: target)
         } else {
-            let source = row.onCopyCommand { [LibraryTransfer.copy(id)] }
+            let source = row
                 .onDrag { LibraryTransfer.drag(id) }
             if folder { source.libraryDrop(store, target: target) } else { source }
         }
@@ -142,9 +137,29 @@ struct ItemReaderWindow: NSViewRepresentable {
 
     final class Probe: NSView {
         weak var store: AppStore?
+        private var monitor: Any?
+
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            if let window { store?.itemReaderWindow = window }
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+            guard let window else { return }
+            store?.itemReaderWindow = window
+            // AppKit routes Edit commands before SwiftUI's key handlers. Handle
+            // only the focused tree/list item and leave all text responders alone.
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self, let window = self.window, event.window === window, window.isKeyWindow,
+                      window.attachedSheet == nil, !(window.firstResponder is NSText),
+                      let store = self.store, let target = store.focusedLibraryItem,
+                      !store.organizingItem, store.creation == nil,
+                      event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command else { return event }
+                switch event.charactersIgnoringModifiers {
+                case "c" where !target.root: LibraryTransfer.copy(target.id)
+                case "v": LibraryTransfer.paste(store: store, target: target)
+                default: return event
+                }
+                return nil
+            }
         }
     }
 
@@ -161,14 +176,19 @@ struct ItemReaderWindow: NSViewRepresentable {
 }
 
 extension AppStore {
+    func setItemFocus(_ target: LibraryTarget, active: Bool) {
+        if active { focusedLibraryItem = target }
+        else if focusedLibraryItem == target { focusedLibraryItem = nil }
+    }
+
     private func activateItemReader() -> NSWindow? {
         guard let window = itemReaderWindow, window.isVisible || window.isMiniaturized else {
             showItemError(ItemWarning(message: "Open the library window and try again."))
             return nil
         }
         if window.isMiniaturized { window.deminiaturize(nil) }
-        NSApp.activate()
-        window.makeKeyAndOrderFront(nil)
+        if !NSApp.isActive { NSApp.activate() }
+        if !window.isKeyWindow { window.makeKeyAndOrderFront(nil) }
         return window
     }
 
@@ -194,7 +214,7 @@ extension AppStore {
         alert.runModal()
     }
 
-    private func askName(_ name: String, conflict: Bool) -> String? {
+    private func askName(_ name: String, conflict: Bool, window: NSWindow) async -> String? {
         let alert = NSAlert()
         alert.messageText = conflict ? "Choose another name" : "Rename “\(name)”"
         alert.informativeText = conflict ? "An item or its history already uses this name. Nothing will be replaced." : "Keep the file extension. Links to this item may break."
@@ -204,7 +224,7 @@ extension AppStore {
         alert.window.initialFirstResponder = field
         alert.addButton(withTitle: "Continue")
         alert.addButton(withTitle: "Cancel")
-        return alert.runModal() == .alertFirstButtonReturn ? field.stringValue : nil
+        return await alert.beginSheetModal(for: window) == .alertFirstButtonReturn ? field.stringValue : nil
     }
 
     func organize(_ id: DocumentID, action: LibraryItemPlan.Action, directory: String = "", rename: Bool = false) {
@@ -216,7 +236,7 @@ extension AppStore {
             do {
                 var name = id.fileName
                 if rename {
-                    guard let value = askName(name, conflict: false) else { return }
+                    guard let value = await askName(name, conflict: false, window: window) else { return }
                     name = value
                 }
                 let plan: LibraryItemPlan
@@ -234,11 +254,11 @@ extension AppStore {
                     } catch ItemOperationError.occupied {
                         let ext = (name as NSString).pathExtension
                         let base = (name as NSString).deletingPathExtension
-                        guard let value = askName(base + " copy" + (ext.isEmpty ? "" : "." + ext), conflict: true) else { return }
+                        guard let value = await askName(base + " copy" + (ext.isEmpty ? "" : "." + ext), conflict: true, window: window) else { return }
                         name = value
                     }
                 }
-                guard action == .copy || confirmationAlert(plan).runModal() == .alertFirstButtonReturn else { return }
+                if action != .copy, await confirmationAlert(plan).beginSheetModal(for: window) != .alertFirstButtonReturn { return }
                 try checkReady(library)
                 saveImmediately()
                 let state = persistence.fileURL

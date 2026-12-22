@@ -103,7 +103,7 @@ struct DocumentListView: View {
                                     keyboardSelection = item.id
                                     store.openDocument(item.id)
                                 }
-                                .libraryItem(store, id: item.id)
+                                .libraryItem(store, id: item.id, focused: focusedItem == item.id)
                                 .focused($focusedItem, equals: item.id)
                                 .onKeyPress(keys: [.upArrow, .downArrow]) { press in
                                     guard press.modifiers.isEmpty,
