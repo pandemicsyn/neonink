@@ -481,7 +481,7 @@ struct ReaderContainerView: View {
                 .foregroundStyle(warnTint)
                 .accessibilityHidden(true)
 
-            Text(reason.bannerMessage(for: loaded.format))
+            Text(reason.bannerMessage(for: loaded.format, isTruncatedExcerpt: loaded.isTruncatedExcerpt))
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(colors.text.swiftUIColor)
                 .fixedSize(horizontal: false, vertical: true)
@@ -491,7 +491,7 @@ struct ReaderContainerView: View {
             Button {
                 NSWorkspace.shared.activateFileViewerSelecting([loaded.fileURL])
             } label: {
-                Label("Reveal in Finder", systemImage: "finder")
+                Label("Show in Finder", systemImage: "finder")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(colors.text.swiftUIColor)
                     .padding(.horizontal, 8)
@@ -507,7 +507,7 @@ struct ReaderContainerView: View {
             }
             .buttonStyle(.plain)
             .fixedSize()
-            .accessibilityLabel("Reveal in Finder")
+            .accessibilityLabel("Show in Finder")
             .accessibilityHint("Show this file in Finder without modifying it")
 
             Button {
@@ -559,7 +559,7 @@ struct ReaderContainerView: View {
 
         let message: String = {
             let lead = comparison.detectedWhileOpen
-                ? "Updated on disk since your last read (\(comparison.priorRevisionShortLabel) → \(comparison.currentRevisionShortLabel))."
+                ? "File changed while open (\(comparison.priorRevisionShortLabel) → \(comparison.currentRevisionShortLabel))."
                 : "Changed since your last read (\(comparison.priorRevisionShortLabel) → \(comparison.currentRevisionShortLabel))."
             if let unavailable = comparison.unavailableDescription {
                 return "\(lead) \(unavailable)"
@@ -573,7 +573,7 @@ struct ReaderContainerView: View {
                 .foregroundStyle(colors.accent.swiftUIColor)
                 .accessibilityHidden(true)
 
-            Text(comparison.detectedWhileOpen ? "Updated on disk" : "Changed since last read")
+            Text(comparison.detectedWhileOpen ? "File changed while open" : "Changed since last read")
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(colors.text.swiftUIColor)
                 .lineLimit(1)
@@ -599,7 +599,7 @@ struct ReaderContainerView: View {
                 Button {
                     store.isDocumentChangesPresented = true
                 } label: {
-                    Label("Last Read ↔ Current", systemImage: "doc.text.magnifyingglass")
+                    Label("Compare with Last Read Version", systemImage: "doc.text.magnifyingglass")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(colors.accent.swiftUIColor)
                         .padding(.horizontal, 8)
@@ -1068,7 +1068,7 @@ struct ReaderContainerView: View {
                     .foregroundStyle(colors.mutedText.swiftUIColor)
                     .accessibilityHidden(true)
 
-                Text("Unable to load document")
+                Text(store.currentDocumentID.map { "Can’t open “\($0.fileName)”" } ?? "Can’t open this document")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(colors.text.swiftUIColor)
 

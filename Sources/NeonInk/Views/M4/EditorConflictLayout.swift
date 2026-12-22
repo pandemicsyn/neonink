@@ -124,7 +124,7 @@ struct EditorConflictLayout: Equatable, Sendable {
         switch tier {
         case .narrow, .compact: return ""
         case .medium: return "Copy"
-        case .regular: return "Copy On Disk"
+        case .regular: return "Copy Saved Text"
         }
     }
 
@@ -147,11 +147,11 @@ struct EditorConflictLayout: Equatable, Sendable {
         switch tier {
         case .narrow: return ""
         case .compact, .medium: return "Copy"
-        case .regular: return "Copy On Disk"
+        case .regular: return "Copy Saved Text"
         }
     }
 
-    var diffCardMergeButtonTitle: String { "Use Disk Change" }
+    var diffCardMergeButtonTitle: String { "Use Saved Change" }
 
     var diffLineNumberWidth: CGFloat {
         switch tier {
@@ -217,7 +217,7 @@ struct EditorConflictLayout: Equatable, Sendable {
         tier == .narrow ? 11.5 : 12
     }
 
-    var useDiskButtonTitle: String { "Discard Draft and Use Disk…" }
+    var useDiskButtonTitle: String { "Discard Draft and Use Saved File…" }
 
-    var saveReviewedButtonTitle: String { "Save Reviewed Draft" }
+    var saveReviewedButtonTitle: String { "Save Draft to File" }
 }

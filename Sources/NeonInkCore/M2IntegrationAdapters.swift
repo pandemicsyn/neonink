@@ -253,7 +253,7 @@ public enum ReviewInboxPresentationAdapter {
         } else {
             switch state.inboxReason {
             case .newDocument:
-                baseSummary = state.isAutomaticSubmission ? "Submitted via MCP write" : "New document submitted"
+                baseSummary = state.isAutomaticSubmission ? "Written by an agent through Neon Ink" : "New document submitted"
             case .recreated:
                 baseSummary = "Recreated after previous removal"
             case .reviewRequested:
@@ -266,7 +266,7 @@ public enum ReviewInboxPresentationAdapter {
                 } else if state.lastReviewedRevision != nil && state.status != .reviewed {
                     baseSummary = "Updated since last Inbox review"
                 } else if state.isAutomaticSubmission {
-                    baseSummary = "Updated via MCP write"
+                    baseSummary = "Updated by an agent through Neon Ink"
                 } else {
                     baseSummary = "Updated on disk"
                 }

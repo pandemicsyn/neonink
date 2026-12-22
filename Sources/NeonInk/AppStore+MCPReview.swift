@@ -1,5 +1,6 @@
 import Foundation
 import NeonInkCore
+import NeonInkMCP
 
 @MainActor
 public extension AppStore {

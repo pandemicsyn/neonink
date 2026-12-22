@@ -1,4 +1,5 @@
 import Foundation
+import NeonInkCore
 import Security
 
 /// Fail-closed bearer token persistence contract for the embedded Streamable HTTP MCP service.

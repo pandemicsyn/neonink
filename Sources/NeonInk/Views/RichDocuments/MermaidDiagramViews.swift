@@ -19,7 +19,7 @@ struct MermaidDiagramCardView: View {
     private var statusText: String? {
         switch state {
         case .pending: "Queued"
-        case .loading: "Rendering…"
+        case .loading: "Loading diagram…"
         case .rendered where showsSourceOverride: "Source"
         case .rendered: nil
         case .failed(.sourceTooLarge): "Too large — showing source"
@@ -116,8 +116,8 @@ struct MermaidDiagramCardView: View {
                 Button("Retry", systemImage: "arrow.clockwise") {
                     controller?.retryDiagram(for: diagramID)
                 }
-                .help("Retry rendering")
-                .accessibilityLabel("Retry rendering Mermaid diagram")
+                .help("Try loading the diagram again")
+                .accessibilityLabel("Try loading the diagram again")
             }
             Button(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc") {
                 controller?.copySource(for: diagramID)

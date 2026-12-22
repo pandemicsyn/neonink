@@ -631,7 +631,7 @@ public struct ReviewInboxView: View {
                 systemImage: "folder.badge.plus",
                 tint: colors.accent.swiftUIColor,
                 title: "No libraries connected",
-                message: "Add a local folder and share it over MCP to receive Markdown documents and HTML files in your Inbox.",
+                message: "Add a folder, then choose what agents can access in Settings.",
                 colors: colors
             )
 
@@ -639,7 +639,7 @@ public struct ReviewInboxView: View {
             M2EmptyStateView(
                 systemImage: "sparkles",
                 tint: colors.accent.swiftUIColor,
-                title: "Checking your libraries",
+                title: "Checking existing files…",
                 message: "Existing notes stay out of your Inbox. New submissions from agents will appear here.",
                 colors: colors
             )
@@ -648,8 +648,8 @@ public struct ReviewInboxView: View {
             M2EmptyStateView(
                 systemImage: "checkmark.circle",
                 tint: colors.accent.swiftUIColor,
-                title: "Nothing waiting for review",
-                message: "You’ve reviewed every submission here.",
+                title: hasOfflineLibrariesInAllScope ? "Connected libraries are clear" : "All caught up",
+                message: scopedLibraryName.map { "Nothing is waiting for review in “\($0)”." } ?? "Nothing is waiting for review here.",
                 colors: colors
             ) {
                 if reviewedCount > 0 {
@@ -657,7 +657,7 @@ public struct ReviewInboxView: View {
                         filter = .reviewed
                     } label: {
                         M2SecondaryButtonLabel(
-                            reviewedCount == 1 ? "View 1 Reviewed" : "View \(reviewedCount) Reviewed",
+                            "View Reviewed (\(reviewedCount))",
                             systemImage: "checkmark.circle",
                             colors: colors
                         )
@@ -672,8 +672,8 @@ public struct ReviewInboxView: View {
                 tint: colors.accent.swiftUIColor,
                 title: "No unread submissions",
                 message: readPendingCount > 0
-                    ? "Every current submission has been opened. \(readPendingCount == 1 ? "1 read submission still needs review." : "\(readPendingCount) read submissions still need review.")"
-                    : "You have opened every submission in this scope.",
+                    ? "You still have \(readPendingCount) to review."
+                    : "You’ve opened everything here.",
                 colors: colors
             ) {
                 HStack(spacing: 8) {
@@ -682,7 +682,7 @@ public struct ReviewInboxView: View {
                             filter = .needsReview
                         } label: {
                             M2PrimaryButtonLabel(
-                                readPendingCount == 1 ? "Show 1 Needs Review" : "Show \(readPendingCount) Needs Review",
+                                "Needs Review (\(readPendingCount))",
                                 systemImage: "tray.full",
                                 colors: colors
                             )
@@ -693,7 +693,7 @@ public struct ReviewInboxView: View {
                             filter = .reviewed
                         } label: {
                             M2SecondaryButtonLabel(
-                                reviewedCount == 1 ? "View 1 Reviewed" : "View \(reviewedCount) Reviewed",
+                                "View Reviewed (\(reviewedCount))",
                                 systemImage: "checkmark.circle",
                                 colors: colors
                             )
@@ -706,10 +706,10 @@ public struct ReviewInboxView: View {
         case .noReadPendingItems(let unreadPendingCount, let reviewedCount):
             M2EmptyStateView(
                 systemImage: "doc.text.magnifyingglass",
-                title: "No read submissions awaiting review",
+                title: "No opened items need review",
                 message: unreadPendingCount > 0
-                    ? "\(unreadPendingCount == 1 ? "1 unopened submission is" : "\(unreadPendingCount) unopened submissions are") waiting to be opened and reviewed."
-                    : "Opened submissions that still need an explicit Mark Reviewed action will appear here.",
+                    ? "You have \(unreadPendingCount) unread."
+                    : "Items you open stay here until you mark them reviewed.",
                 colors: colors
             ) {
                 if unreadPendingCount > 0 {
@@ -717,7 +717,7 @@ public struct ReviewInboxView: View {
                         filter = .needsReview
                     } label: {
                         M2PrimaryButtonLabel(
-                            unreadPendingCount == 1 ? "Show 1 Needs Review" : "Show \(unreadPendingCount) Needs Review",
+                            "Needs Review (\(unreadPendingCount))",
                             systemImage: "tray.full",
                             colors: colors
                         )
@@ -728,7 +728,7 @@ public struct ReviewInboxView: View {
                         filter = .reviewed
                     } label: {
                         M2SecondaryButtonLabel(
-                            reviewedCount == 1 ? "View 1 Reviewed" : "View \(reviewedCount) Reviewed",
+                            "View Reviewed (\(reviewedCount))",
                             systemImage: "checkmark.circle",
                             colors: colors
                         )
@@ -741,7 +741,7 @@ public struct ReviewInboxView: View {
             M2EmptyStateView(
                 systemImage: "checkmark.circle",
                 title: "No reviewed submissions yet",
-                message: "Opening a submission marks it read. Use Mark Reviewed when you finish reviewing it in your Inbox — separate from formal document approval.",
+                message: "Opening an item marks it as read. Choose Mark Reviewed when you’re done. Approval is a separate step.",
                 colors: colors
             ) {
                 if needsReviewCount > 0 {
@@ -749,7 +749,7 @@ public struct ReviewInboxView: View {
                         filter = .needsReview
                     } label: {
                         M2PrimaryButtonLabel(
-                            needsReviewCount == 1 ? "Show 1 Needs Review" : "Show \(needsReviewCount) Needs Review",
+                            "Needs Review (\(needsReviewCount))",
                             systemImage: "tray.full",
                             colors: colors
                         )
@@ -761,10 +761,10 @@ public struct ReviewInboxView: View {
         case .emptyInbox:
             M2EmptyStateView(
                 systemImage: "tray",
-                title: hasOfflineLibrariesInAllScope ? "Connected libraries are clear" : "Inbox is clear",
+                title: hasOfflineLibrariesInAllScope ? "Connected libraries are clear" : "Your Inbox is empty",
                 message: hasOfflineLibrariesInAllScope
                     ? "No submissions are waiting in your connected libraries. Offline libraries stay hidden until reconnected."
-                    : "New submissions from agents will appear here. Your own edits stay out of your Inbox.",
+                    : "Your agents’ files and review requests appear here. Your own edits stay out of the Inbox.",
                 colors: colors
             )
         }

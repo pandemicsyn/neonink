@@ -1,4 +1,3 @@
-import CoreServices
 import Foundation
 
 /// Tuning parameters for `LibraryChangeMonitor`.
@@ -82,11 +81,12 @@ public enum LibraryChangeEvent: Equatable, Sendable {
 }
 
 /// Multi-library asynchronous discovery, revision tracking, reconciliation, and recursive
-/// FSEvents monitoring actor. Performs all scanning, hashing, and event handling off the main thread.
+/// monitoring actor. Performs all scanning, hashing, and event handling off the main thread.
 public actor LibraryChangeMonitor {
     public let configuration: LibraryChangeMonitorConfiguration
 
     private let scanner: LibrarySnapshotScanner
+    private let eventSource: (any LibraryEventSource)?
     private let deliverLiveEvents: Bool
     private var states: [UUID: LibraryMonitorState] = [:]
     private var subscribers: [UUID: Subscriber] = [:]
@@ -104,7 +104,7 @@ public actor LibraryChangeMonitor {
         var activeScanID: UInt64 = 0
         var watchedRootPath: String?
         var watchedRootIdentity: FilesystemIdentity?
-        var watcher: FSEventsWatcher?
+        var watcher: (any LibraryObservation)?
         var currentSnapshot: LibrarySnapshot?
         var fileCache: [DocumentID: LibrarySnapshotScanner.CachedFileEntry] = [:]
         var pendingColdStartBaseline: LibraryBaseline?
@@ -121,8 +121,17 @@ public actor LibraryChangeMonitor {
     }
 
     public init(configuration: LibraryChangeMonitorConfiguration = LibraryChangeMonitorConfiguration()) {
+        self.init(configuration: configuration, eventSource: defaultLibraryEventSource(configuration: configuration))
+    }
+
+    /// Pass nil for explicit rescans only, for example when refreshing on app activation.
+    public init(
+        configuration: LibraryChangeMonitorConfiguration = LibraryChangeMonitorConfiguration(),
+        eventSource: (any LibraryEventSource)?
+    ) {
         self.configuration = configuration
         self.scanner = LibrarySnapshotScanner(chunkSize: configuration.hashChunkSize)
+        self.eventSource = eventSource
         self.deliverLiveEvents = true
     }
 
@@ -132,6 +141,7 @@ public actor LibraryChangeMonitor {
         deliverLiveEvents: Bool = true
     ) {
         self.configuration = configuration
+        self.eventSource = defaultLibraryEventSource(configuration: configuration)
         self.scanner = scanner
         self.deliverLiveEvents = deliverLiveEvents
     }
@@ -289,7 +299,7 @@ public actor LibraryChangeMonitor {
         state.pendingColdStartBaseline = baseline
         states[library.id] = state
 
-        let preScanEventID = FSEventsWatcher.currentEventID()
+        let preScanEventID = eventSource?.currentEventID()
         return await executeScan(
             libraryID: library.id,
             expectedGeneration: nextGeneration,
@@ -317,6 +327,20 @@ public actor LibraryChangeMonitor {
             for await (libraryID, outcome) in group {
                 results[libraryID] = outcome
             }
+        }
+        return results
+    }
+
+    /// Rehash all monitored libraries on resume, including previously unavailable roots.
+    /// Results include only attempted scans. Cancellation stops the loop, and libraries
+    /// removed before their turn are skipped.
+    @discardableResult
+    public func rescanAll() async -> [UUID: Result<LibraryScanOutcome, LibraryScanError>] {
+        var results: [UUID: Result<LibraryScanOutcome, LibraryScanError>] = [:]
+        for id in Array(states.keys) {
+            guard !Task.isCancelled else { break }
+            guard states[id] != nil else { continue }
+            results[id] = await rescan(libraryID: id)
         }
         return results
     }
@@ -354,7 +378,7 @@ public actor LibraryChangeMonitor {
         states[libraryID] = state
 
         let effectiveDirtyPaths: Set<String>? = (forceFullHash || hadFullScan) ? nil : preservedDirtyPaths
-        let preScanEventID = state.watcher == nil ? FSEventsWatcher.currentEventID() : nil
+        let preScanEventID = state.watcher == nil ? eventSource?.currentEventID() : nil
         return await executeScan(
             libraryID: libraryID,
             expectedGeneration: generation,
@@ -395,7 +419,7 @@ public actor LibraryChangeMonitor {
             let generation = existing.generation
             states[updatedLibrary.id] = existing
 
-            let preScanEventID = FSEventsWatcher.currentEventID()
+            let preScanEventID = eventSource?.currentEventID()
             return await executeScan(
                 libraryID: updatedLibrary.id,
                 expectedGeneration: generation,
@@ -463,7 +487,7 @@ public actor LibraryChangeMonitor {
             libraryID: updatedLibrary.id,
             expectedGeneration: generation,
             dirtyRelativePaths: nil,
-            preScanEventIDForWatcher: FSEventsWatcher.currentEventID(),
+            preScanEventIDForWatcher: eventSource?.currentEventID(),
             alwaysEmitUnavailable: true
         )
     }
@@ -495,29 +519,22 @@ public actor LibraryChangeMonitor {
         }
     }
 
-    // MARK: - FSEvents Handling & Debouncing
+    // MARK: - Event Handling & Debouncing
 
-    func ingestRawFSEventsForTesting(
-        _ rawEvents: [RawFileSystemEvent],
-        libraryID: UUID
+    func ingestForTesting(
+        libraryID: UUID,
+        classify: (String, [String]) -> LibraryInvalidation
     ) {
-        guard let generation = states[libraryID]?.generation else { return }
-        handleRawFSEvents(rawEvents, libraryID: libraryID, generation: generation)
+        guard let state = states[libraryID], let root = state.watchedRootPath else { return }
+        handleInvalidation(classify(root, state.normalizedExclusions), libraryID: libraryID, generation: state.generation)
     }
 
-    private func handleRawFSEvents(
-        _ rawEvents: [RawFileSystemEvent],
+    private func handleInvalidation(
+        _ disposition: LibraryInvalidation,
         libraryID: UUID,
         generation: UInt64
     ) {
-        guard var state = states[libraryID], state.generation == generation else { return }
-        guard let watchedRootPath = state.watchedRootPath else { return }
-
-        let disposition = FSEventsEventClassifier.classify(
-            events: rawEvents,
-            canonicalRootPath: watchedRootPath,
-            normalizedExclusions: state.normalizedExclusions
-        )
+        guard var state = states[libraryID], state.generation == generation, state.watcher != nil else { return }
 
         switch disposition {
         case .ignore:
@@ -594,7 +611,7 @@ public actor LibraryChangeMonitor {
         libraryID: UUID,
         expectedGeneration: UInt64,
         dirtyRelativePaths: Set<String>?,
-        preScanEventIDForWatcher: FSEventStreamEventId?,
+        preScanEventIDForWatcher: UInt64?,
         alwaysEmitUnavailable: Bool
     ) async -> Result<LibraryScanOutcome, LibraryScanError> {
         guard var state = states[libraryID], state.generation == expectedGeneration else {
@@ -660,7 +677,7 @@ public actor LibraryChangeMonitor {
 
         case .failure(let error):
             // Never interpret failed/unavailable scans as deletion; preserve prior snapshot & baseline.
-            // Only tear down the FSEvents stream when the library root itself is unavailable;
+            // Only tear down the observation when the library root itself is unavailable;
             // if a nested folder/file hit a transient permission error while the root stays valid,
             // keep watching so restoring permissions triggers automatic recovery.
             if !LibraryFileSystem.isDirectoryAvailable(updatedState.library.rootURL) {
@@ -746,7 +763,7 @@ public actor LibraryChangeMonitor {
         state: inout LibraryMonitorState,
         rootPath: String,
         rootIdentity: FilesystemIdentity?,
-        sinceEventID: FSEventStreamEventId?
+        sinceEventID: UInt64?
     ) {
         let needsRestart = state.watcher == nil
             || state.watchedRootPath != rootPath
@@ -761,17 +778,16 @@ public actor LibraryChangeMonitor {
 
         let libraryID = state.library.id
         let generation = state.generation
-        let startEventID = sinceEventID ?? FSEventStreamEventId(kFSEventStreamEventIdSinceNow)
 
-        if let watcher = FSEventsWatcher(
+        if let watcher = eventSource?.observe(
             rootPath: rootPath,
             libraryID: libraryID,
-            sinceEventID: startEventID,
-            latency: configuration.fsEventsLatency,
-            onEvents: { [weak self, deliverLiveEvents] events in
+            normalizedExclusions: state.normalizedExclusions,
+            sinceEventID: sinceEventID,
+            onChange: { [weak self, deliverLiveEvents] invalidation in
                 guard deliverLiveEvents else { return }
                 Task { [weak self] in
-                    await self?.handleRawFSEvents(events, libraryID: libraryID, generation: generation)
+                    await self?.handleInvalidation(invalidation, libraryID: libraryID, generation: generation)
                 }
             }
         ) {

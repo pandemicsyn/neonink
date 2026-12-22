@@ -24,7 +24,7 @@ const chipStyle = (c: Record<string, string>) =>
 ---
 
 <ni-theme-picker>
-	<button class="trigger" type="button" popovertarget={panelId} aria-label="Appearance">
+	<button class="trigger" type="button" popovertarget={panelId} aria-label="Theme">
 		<svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
 			<path d="M12 3a9 9 0 1 0 0 18c1.1 0 1.6-.8 1.6-1.6 0-.5-.2-.9-.5-1.2-.3-.3-.5-.7-.5-1.2 0-.9.7-1.6 1.6-1.6H16a5 5 0 0 0 5-5c0-4-4-7.4-9-7.4Z"></path>
 			<circle cx="7.5" cy="11" r="1"></circle><circle cx="10.5" cy="7.5" r="1"></circle><circle cx="15" cy="7.5" r="1"></circle>
@@ -34,7 +34,7 @@ const chipStyle = (c: Record<string, string>) =>
 	<div id={panelId} popover class="panel">
 		<div class="panel-head">
 			<p class="title">Appearance</p>
-			<button class="close" type="button" popovertarget={panelId} popovertargetaction="hide" aria-label="Close">
+			<button class="close" type="button" popovertarget={panelId} popovertargetaction="hide" aria-label="Close appearance settings">
 				<svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"></path></svg>
 			</button>
 		</div>
@@ -74,7 +74,7 @@ const chipStyle = (c: Record<string, string>) =>
 				</fieldset>
 			))
 		}
-		<p class="note">Choose a palette for each mode.</p>
+		<p class="note">Choose a light theme and a dark theme. System follows your device’s appearance.</p>
 	</div>
 </ni-theme-picker>
 

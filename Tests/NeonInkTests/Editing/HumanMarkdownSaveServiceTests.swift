@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 @testable import NeonInkCore
+import NeonInkMCP
 import os
 import XCTest
 

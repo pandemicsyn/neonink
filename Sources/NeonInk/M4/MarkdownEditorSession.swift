@@ -20,6 +20,8 @@ public final class MarkdownEditorSession {
     public static let defaultDraftDebounceNanoseconds: UInt64 = 300_000_000 // 300 ms
     public static let defaultMaxEditableBytes: Int = DocumentLoader.defaultMaxRenderBytes
 
+    private static let pausedDraftWarning = "Draft saving paused. Your latest edits are only in this window. Save or copy them before closing."
+
     // MARK: - Observable State
 
     /// Currently open Markdown document identifier, or `nil` when no document is open.
@@ -719,7 +721,7 @@ public final class MarkdownEditorSession {
         case .success(let snapshot):
             diskSnapshot = snapshot
         case .failure(let rejection):
-            saveState = .failed("Could not reload the on-disk version: \(rejection.userFacingMessage) Your draft was kept safely.")
+            saveState = .failed("Couldn’t reopen the saved file. \(rejection.userFacingMessage) Your draft was kept safely.")
             return false
         }
 
@@ -735,10 +737,10 @@ public final class MarkdownEditorSession {
                 diskText: diskSnapshot.editorText,
                 diskRevisionLabel: Self.shortRevision(diskSnapshot.revision),
                 diskModifiedAt: diskSnapshot.modifiedAt,
-                reason: "This file changed on disk again since you compared versions. Review the latest on-disk version before replacing your draft."
+                reason: "The file changed again. Check the latest version before discarding your draft."
             )
             saveState = .conflict
-            statusMessage = "The file changed on disk again before your draft was replaced. Review the latest version before choosing Use Disk Version."
+            statusMessage = "Your draft is still open. Check the latest changes before discarding it."
             activeStatusBannerIsDraftError = false
             return false
         }
@@ -805,7 +807,7 @@ public final class MarkdownEditorSession {
         draftQueue.persistedVersion = nil
         lastDraftPersistenceError = nil
         activeStatusBannerIsDraftError = false
-        statusMessage = "Loaded the current version from disk."
+        statusMessage = "Opened the saved file."
         saveState = .clean
         localEditSequence += 1
 
@@ -867,7 +869,7 @@ public final class MarkdownEditorSession {
             return .superseded
         }
         guard let decodedBase else {
-            let message = "The saved draft contains invalid UTF-8 base data and cannot be recovered."
+            let message = "Neon Ink can’t recover this draft because its original text isn’t valid UTF-8."
             statusMessage = message
             activeStatusBannerIsDraftError = false
             return .failed(message)
@@ -896,7 +898,7 @@ public final class MarkdownEditorSession {
                     // Keep the user's chosen draft from sourceDocumentID in the editor while
                     // protecting the pre-existing destination draft at targetDocID from overwrite.
                     ownsTargetDraftSlot = false
-                    destinationCollisionDetail = "Recovered draft from “\(sourceDocumentID.relativePath)”, keeping the existing saved draft for “\(targetDocID.relativePath)” untouched. Draft autosave is paused and further edits stay in memory only — save to disk to commit them before reviewing the earlier draft."
+                    destinationCollisionDetail = "Recovered draft from “\(sourceDocumentID.relativePath)”, keeping the existing saved draft for “\(targetDocID.relativePath)” untouched. \(Self.pausedDraftWarning)"
                 case .sourceNotFound:
                     return .failed("The saved draft is no longer present on disk.")
                 case .invalidSourceRecord(let reason):
@@ -924,7 +926,7 @@ public final class MarkdownEditorSession {
                         return .failed(message)
                     }
                     ownsTargetDraftSlot = false
-                    destinationCollisionDetail = "Recovered draft from “\(sourceDocumentID.relativePath)”, keeping the unreadable saved draft for “\(targetDocID.relativePath)” untouched (\(Self.invalidDraftSummary(reason))). Draft autosave is paused and further edits stay in memory only — save to disk to commit them before resolving that draft."
+                    destinationCollisionDetail = "Recovered draft from “\(sourceDocumentID.relativePath)”, keeping the unreadable saved draft for “\(targetDocID.relativePath)” untouched (\(Self.invalidDraftSummary(reason))). \(Self.pausedDraftWarning)"
                 } else {
                     let message = Self.userFacingDraftError(draftError, action: "relocate draft")
                     showDraftError(message)
@@ -1023,7 +1025,7 @@ public final class MarkdownEditorSession {
                     diskText: disk.editorText,
                     diskRevisionLabel: Self.shortRevision(disk.revision),
                     diskModifiedAt: disk.modifiedAt,
-                    reason: "This file changed on disk since your draft was saved. Compare your draft with the on-disk version before saving."
+                    reason: "The file changed since you saved your draft. Compare both versions before saving."
                 )
                 saveState = .conflict
                 statusMessage = ownsTargetDraftSlot ? nil : destinationCollisionDetail
@@ -1310,9 +1312,9 @@ public final class MarkdownEditorSession {
                 }
                 let reason: String
                 if conflict != nil {
-                    reason = "This file changed on disk again while you were reviewing. Compare your draft with the latest on-disk version before saving."
+                    reason = "The file changed again during review. Check the latest changes before saving."
                 } else {
-                    reason = "This file changed on disk while you were editing. Compare your draft with the disk version before saving."
+                    reason = "The saved file changed while you were editing. Compare both versions before saving."
                 }
                 comparedDiskState = disk
                 comparedDiskRevision = disk.revision
@@ -1640,7 +1642,7 @@ public final class MarkdownEditorSession {
                 return true
             }
             isEditable = (pendingRecoverableDraft == nil)
-            let message = "File moved to \(newID.relativePath), where an earlier saved draft also exists. The earlier draft was kept untouched, while your current edits stay in memory only (draft autosave is paused) — save to disk to commit them before reviewing the earlier draft."
+            let message = "File moved to \(newID.relativePath), where an earlier saved draft also exists. The earlier draft is safe. \(Self.pausedDraftWarning)"
             showDraftError(message)
             return false
         }
@@ -1782,9 +1784,9 @@ public final class MarkdownEditorSession {
             isEditable = true
             let message: String
             if hasPreservedSourceDraft {
-                message = "File moved to \(newID.relativePath), which already has an earlier saved draft. Both earlier drafts were kept untouched, but draft autosave is paused and further edits stay in memory only — save to disk to commit your edits before reviewing the earlier draft."
+                message = "File moved to \(newID.relativePath), which already has an earlier saved draft. Both earlier drafts are safe. \(Self.pausedDraftWarning)"
             } else {
-                message = "File moved to \(newID.relativePath), which already has an earlier saved draft. The earlier draft was kept untouched, while your unsaved edits stay in memory only (draft autosave is paused) — save to disk to commit them before reviewing the earlier draft."
+                message = "File moved to \(newID.relativePath), which already has an earlier saved draft. The earlier draft is safe. \(Self.pausedDraftWarning)"
             }
             showDraftError(message)
             return false
@@ -1808,7 +1810,7 @@ public final class MarkdownEditorSession {
             }
 
             isEditable = true
-            let message = "File moved to \(newID.relativePath), which has an unreadable saved draft (\(Self.invalidDraftSummary(reason))). Draft autosave is paused and your current edits stay in memory only — save to disk to commit them before resolving that draft."
+            let message = "File moved to \(newID.relativePath), which has an unreadable saved draft (\(Self.invalidDraftSummary(reason))). \(Self.pausedDraftWarning)"
             showDraftError(message)
             return false
         }
@@ -2052,8 +2054,8 @@ public final class MarkdownEditorSession {
             switch latestDiskRead {
             case .success(let disk):
                 let reason = isConflictReviewSave
-                    ? "This file changed on disk again while saving. Review the latest on-disk version before saving."
-                    : "This file changed on disk while you were editing. Compare your draft with the disk version before saving."
+                    ? "The file changed again before we could save. Compare both versions before saving."
+                    : "The saved file changed while you were editing. Compare both versions before saving."
                 comparedDiskState = disk
                 comparedDiskRevision = disk.revision
                 conflict = EditorConflictState(
@@ -2064,7 +2066,7 @@ public final class MarkdownEditorSession {
                 )
                 saveState = .conflict
                 if isConflictReviewSave {
-                    statusMessage = "Detected another change on disk before commit. Review the updated diff before saving."
+                    statusMessage = "The file changed again before we could save. Check the latest changes before saving."
                     activeStatusBannerIsDraftError = false
                 }
                 return .conflict(currentDiskRevision: disk.revision)
@@ -2400,7 +2402,7 @@ public final class MarkdownEditorSession {
                     draftQueue.recordFailure()
                     if generation == sessionGeneration && activeDocument?.documentID == draft.documentID {
                         draftQueue.allowRetry(for: draft.documentID, sequence: draftSequence)
-                        let message = "Draft autosave is paused to protect an existing recovery draft for “\(draft.documentID.relativePath)”. Your current edits stay in memory only — save to disk to commit them before reviewing the earlier draft."
+                        let message = "“\(draft.documentID.relativePath)” already has a saved draft. \(Self.pausedDraftWarning)"
                         showDraftError(message)
                     }
                     return

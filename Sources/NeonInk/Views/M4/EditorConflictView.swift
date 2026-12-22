@@ -93,13 +93,14 @@ final class EditorConflictDiffScheduler {
 
 // MARK: - Side-by-Side Conflict Resolution View
 
-/// Real side-by-side conflict reconciliation UI comparing "Your draft" vs "On disk".
+/// Real side-by-side conflict reconciliation UI comparing "Your draft" vs "Saved file".
 /// Allows copying or manually merging into the live draft and enforces explicit,
-/// distinguishable resolution actions: review-gated "Save Reviewed Draft" (never
-/// unconditional overwrite) and confirmation-gated "Use Disk Version…".
+/// distinguishable resolution actions: review-gated "Save Draft to File" (never
+/// unconditional overwrite) and confirmation-gated "Discard Draft and Use Saved File…".
 public struct EditorConflictView: View {
     @Binding public var draftText: String
     @Binding public var selection: EditorSelection
+    private let fileName: String
     public let documentID: String
     public let undoResetRevision: Int
     public let isEditable: Bool
@@ -129,6 +130,7 @@ public struct EditorConflictView: View {
         draftText: Binding<String>,
         selection: Binding<EditorSelection>,
         documentID: String,
+        fileName: String,
         undoResetRevision: Int = 0,
         isEditable: Bool = true,
         isSaving: Bool = false,
@@ -144,6 +146,7 @@ public struct EditorConflictView: View {
         self._draftText = draftText
         self._selection = selection
         self.documentID = documentID
+        self.fileName = fileName
         self.undoResetRevision = undoResetRevision
         self.isEditable = isEditable
         self.isSaving = isSaving
@@ -212,7 +215,7 @@ public struct EditorConflictView: View {
                             HStack(spacing: 8) {
                                 if let appliedChange {
                                     let count = displayedDiff?.result.hunks.count ?? 0
-                                    Text(isDiffFresh ? "Used disk change · \(appliedChange.title) · \(count) remaining" : "Used disk change · Updating…")
+                                    Text(isDiffFresh ? "Applied change from saved file · \(appliedChange.title) · \(count) remaining" : "Applied change from saved file · Updating…")
                                         .lineLimit(1).truncationMode(.middle)
                                 }
                                 Spacer(minLength: 0)
@@ -314,16 +317,16 @@ public struct EditorConflictView: View {
             )
         }
         .confirmationDialog(
-            "Use the version on disk?",
+            "Discard your draft of “\(fileName)”?",
             isPresented: $isUseDiskConfirmationPresented,
             titleVisibility: .visible
         ) {
-            Button("Discard Draft and Use Disk", role: .destructive) {
+            Button("Discard Draft and Use Saved File", role: .destructive) {
                 onUseDiskVersion?()
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Your unsaved draft changes will be discarded and replaced with the current file on disk.")
+            Text("You’ll lose your unsaved edits. Neon Ink will open the saved file.")
         }
     }
 
@@ -359,7 +362,7 @@ public struct EditorConflictView: View {
                             .foregroundStyle(.orange)
                             .accessibilityHidden(true)
 
-                        Text("File changed on disk")
+                        Text("Saved file changed")
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(colors.text.swiftUIColor)
                             .lineLimit(1)
@@ -411,7 +414,7 @@ public struct EditorConflictView: View {
 
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 8) {
-                            Text("File changed on disk")
+                            Text("Saved file changed")
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(colors.text.swiftUIColor)
                                 .lineLimit(1)
@@ -471,7 +474,7 @@ public struct EditorConflictView: View {
     }
 
     private func diskRevisionBadge(_ revision: String) -> some View {
-        Text("Disk \(revision)")
+        Text("Saved \(revision)")
             .font(.system(size: 10, weight: .semibold, design: .monospaced))
             .foregroundStyle(colors.mutedText.swiftUIColor)
             .lineLimit(1)
@@ -493,7 +496,7 @@ public struct EditorConflictView: View {
         let summary = snapshot.result.summary
         return HStack(spacing: 5) {
             if !summary.hasChanges {
-                Text("Matches disk")
+                Text("Matches saved file")
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(diffPalette.diskAccent)
                     .lineLimit(1)
@@ -502,7 +505,7 @@ public struct EditorConflictView: View {
                     .padding(.vertical, 2)
                     .editorChromeSurface(fill: diffPalette.diskBackground, cornerRadius: 4)
             } else if snapshot.isIncompleteComparison {
-                neutralSummaryBadge("Partial comparison")
+                neutralSummaryBadge("Some changes aren’t shown")
             } else if summary.hasLineEndingOnlyChanges {
                 neutralSummaryBadge("Line endings differ")
             } else {
@@ -649,19 +652,19 @@ public struct EditorConflictView: View {
             EditorReadOnlySourceView(
                 text: conflict.diskText,
                 themeSnapshot: themeSnapshot,
-                accessibilityLabel: "On disk, read-only Markdown source"
+                accessibilityLabel: "Saved file, read-only Markdown source"
             )
         }
     }
 
     private func diskPaneHeader(layout: EditorConflictLayout) -> some View {
         HStack(spacing: layout.usesTwoRowHeader ? 6 : 8) {
-            Text("On disk")
+            Text("Saved file")
                 .font(.system(size: layout.usesTwoRowHeader ? 11.5 : 12, weight: .semibold))
                 .foregroundStyle(colors.text.swiftUIColor)
                 .lineLimit(1)
                 .truncationMode(.tail)
-                .accessibilityLabel(layout.showsPaneRoleBadges ? "On disk" : "On disk, read-only")
+                .accessibilityLabel(layout.showsPaneRoleBadges ? "Saved file" : "Saved file, read-only")
 
             if layout.showsPaneRoleBadges {
                 Text("Read-only")
@@ -685,7 +688,7 @@ public struct EditorConflictView: View {
 
             if layout.showsPaneLineMetrics {
                 let diskLines = max(1, diskLineCount)
-                Text("\(diskLines) lines")
+                Text(diskLines == 1 ? "1 line" : "\(diskLines) lines")
                     .font(.system(size: layout.usesCompactCursorMetric ? 10 : 10.5, design: .monospaced))
                     .foregroundStyle(colors.mutedText.swiftUIColor)
                     .lineLimit(1)
@@ -695,10 +698,10 @@ public struct EditorConflictView: View {
             paneCopyButton(
                 title: layout.diskCopyButtonTitle,
                 iconOnly: layout.usesIconOnlyPaneCopyButtons,
-                helpText: "Copy the entire on-disk file to the clipboard",
-                accessibilityLabel: "Copy on-disk version"
+                helpText: "Copy the entire saved file to the clipboard",
+                accessibilityLabel: "Copy saved version"
             ) {
-                copyToPasteboard(conflict.diskText, label: "Copied on-disk version")
+                copyToPasteboard(conflict.diskText, label: "Copied saved version")
             }
         }
         .padding(.horizontal, layout.paneHeaderHorizontalPadding)
@@ -754,11 +757,11 @@ public struct EditorConflictView: View {
                         .font(.system(size: 30, weight: .light))
                         .foregroundStyle(colors.accent.swiftUIColor)
                         .accessibilityHidden(true)
-                    Text("Your draft matches the file on disk")
+                    Text("Your draft matches the saved file")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(colors.text.swiftUIColor)
                         .multilineTextAlignment(.center)
-                    Text("No line differences remain between your draft and the on-disk version.")
+                    Text("No line differences remain between your draft and the saved version.")
                         .font(.system(size: 12))
                         .foregroundStyle(colors.mutedText.swiftUIColor)
                         .multilineTextAlignment(.center)
@@ -776,7 +779,7 @@ public struct EditorConflictView: View {
                     Text(
                         result.summary.hasLineEndingOnlyChanges
                             ? "Only line endings differ"
-                            : "Full side-by-side source recommended"
+                            : "Some changes aren’t shown"
                     )
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(colors.text.swiftUIColor)
@@ -808,7 +811,7 @@ public struct EditorConflictView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                         HStack(spacing: 0) {
                             Text("Your draft").frame(maxWidth: .infinity, alignment: .leading)
-                            Text("On disk").frame(maxWidth: .infinity, alignment: .leading)
+                            Text("Saved file").frame(maxWidth: .infinity, alignment: .leading)
                         }.font(.callout.weight(.medium)).padding(.horizontal, 20).padding(.vertical, 5)
                         Divider()
                         ScrollView(.vertical) {
@@ -842,7 +845,7 @@ public struct EditorConflictView: View {
         } else {
             VStack(spacing: 10) {
                 ProgressView()
-                Text("Comparing your draft with the file on disk…")
+                Text("Comparing your draft with the saved file…")
                     .font(.system(size: 12))
                     .foregroundStyle(colors.mutedText.swiftUIColor)
             }
@@ -973,7 +976,7 @@ public struct EditorConflictView: View {
     ) -> some View {
         if canCopyDisk {
             Button {
-                copyToPasteboard(diskCopy, label: "Copied disk change \(hunk.index + 1)")
+                copyToPasteboard(diskCopy, label: "Copied saved change \(hunk.index + 1)")
             } label: {
                 if layout.diffCardCopyButtonTitle.isEmpty {
                     Image(systemName: "doc.on.doc")
@@ -994,8 +997,8 @@ public struct EditorConflictView: View {
             .disabled(!isDiskFresh)
             .fixedSize(horizontal: true, vertical: false)
             .layoutPriority(1)
-            .help("Copy the on-disk lines from this section to the clipboard")
-            .accessibilityLabel("Copy on-disk text for change \(hunk.index + 1)")
+            .help("Copy the saved lines from this section to the clipboard")
+            .accessibilityLabel("Copy saved text for change \(hunk.index + 1)")
         }
 
         if canMerge {
@@ -1015,10 +1018,10 @@ public struct EditorConflictView: View {
             .layoutPriority(1)
             .help(
                 isFresh
-                    ? "Apply the on-disk lines for this section into your draft (undoable)"
+                    ? "Apply the saved lines for this section to your draft (undoable)"
                     : "Updating differences…"
             )
-            .accessibilityLabel("Use disk change \(hunk.index + 1) into your draft")
+            .accessibilityLabel("Apply saved change \(hunk.index + 1) to your draft")
         }
     }
 
@@ -1095,8 +1098,9 @@ public struct EditorConflictView: View {
                     discardDraftButton(layout: layout)
                 }
             }
+            Text("Saving replaces the saved file with your draft.").font(.caption).foregroundStyle(.secondary)
             if !hasConfirmedReview {
-                Text("Confirm your review to save over the file on disk.").font(.caption).foregroundStyle(.secondary)
+                Text("Confirm you’ve reviewed the changes to save.").font(.caption).foregroundStyle(.secondary)
             } else if !canSaveReviewedDraft && !isSaving {
                 Text("Waiting for the current comparison…").font(.caption).foregroundStyle(.secondary)
             }
@@ -1117,7 +1121,7 @@ public struct EditorConflictView: View {
         .toggleStyle(.checkbox)
         .accessibilityIdentifier("editor.conflict.reviewCheckbox")
         .accessibilityLabel(Self.reviewConfirmationLabel)
-        .accessibilityHint("Required before saving your draft over the changed file on disk")
+        .accessibilityHint("Confirm your review before replacing the saved file")
     }
 
     private func discardDraftButton(layout: EditorConflictLayout) -> some View {
@@ -1133,10 +1137,10 @@ public struct EditorConflictView: View {
         .tint(.red)
         .disabled(isSaving || onUseDiskVersion == nil)
         .fixedSize(horizontal: true, vertical: false)
-        .help("Discard your unsaved draft after confirmation and load the version on disk")
+        .help("Discard your unsaved draft after confirmation and load the saved file")
         .accessibilityIdentifier("editor.conflict.useDiskButton")
-        .accessibilityLabel("Discard Draft and Use Disk")
-        .accessibilityHint("Asks for confirmation before replacing your draft with the file on disk")
+        .accessibilityLabel("Discard Draft and Use Saved File")
+        .accessibilityHint("Asks for confirmation before replacing your draft with the saved file")
     }
 
     private func saveReviewedButton(layout: EditorConflictLayout) -> some View {
@@ -1166,14 +1170,14 @@ public struct EditorConflictView: View {
         .fixedSize(horizontal: true, vertical: false)
         .help(
             hasConfirmedReview
-                ? "Write your reviewed draft to disk"
+                ? "Replace the saved file with your draft"
                 : "Confirm that you reviewed the differences above before saving"
         )
         .accessibilityIdentifier("editor.conflict.saveReviewedButton")
-        .accessibilityLabel("Save Reviewed Draft")
+        .accessibilityLabel("Save Draft to File")
         .accessibilityHint(
             hasConfirmedReview
-                ? "Writes your reconciled draft to disk"
+                ? "Replaces the saved file with your draft"
                 : "Disabled until you check the review confirmation box"
         )
     }
