@@ -2,7 +2,7 @@
 
 **For everything you write. And everything your agents write.**
 
-A native Markdown workspace for your Mac. Beautiful to read, effortless to navigate, and built for working alongside AI agents.
+A native Markdown editor for your Mac. Beautiful to read, effortless to navigate, and built for working alongside AI agents.
 
 ## Why Neon Ink exists
 
@@ -44,7 +44,7 @@ Close the reader window and leave Neon Ink in the menu bar while the agent works
 
 1. **Reading is sacred.** Keep text selectable and navigation responsive. When a diagram takes time to render, let the reader keep reading without losing their place.
 2. **Humans stay in control.** Make changes inspectable. Preserve conflicting edits. Give the reviewer the final say.
-3. **Files are the source of truth.** Markdown and HTML stay in ordinary folders. Keep indexes, reading history and private notes outside those folders. Losing an index must never cost someone a document.
+3. **Files are the source of truth.** Organize each library around its folders on disk. Tags and saved views help people find the same files without moving or duplicating them. Keep indexes, reading history and private notes outside the library. Losing an index must never cost someone a document.
 4. **Agent-native, agent-optional.** Open a folder without setup. Start with no libraries shared over MCP. Give people separate choices about reading, writing and sharing feedback.
 5. **Feedback belongs in context.** Keep a comment attached to its passage across revisions. If the passage disappears or has two plausible matches, ask the reader where it belongs.
 

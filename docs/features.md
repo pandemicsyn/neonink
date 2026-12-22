@@ -28,8 +28,8 @@ Neon Ink shows every [theme](themes.md) in one gallery and marks HTML files with
 - In the source build, **Search text** lets you type just the start of the last word. Try `roll` to find “rollback” and “rollout”, or `release pla` to find “release plan”. Earlier words must match in order with no words in between.
 - If a link omits the extension and both the .md and .markdown files exist, choose the intended file before opening it.
 - Follow relative Markdown links and inspect references in **Backlinks** (`⌥⌘B`) in the local index. Each reference shows the surrounding passage or its heading. Select a reference to open it, then use Back to return to your paragraph.
-- **Planned for milestone 7.** [File and folder management](#create-and-organize-files-and-folders), [Obsidian vaults](#import-obsidian-vaults), wiki links, favorites, pins, tags and smart collections.
-- **Future ideas.** Recents, nested tags such as `#projects/neonink`, YAML frontmatter filters, broken-link and unlinked-mention discovery, templates, daily notes and global quick capture.
+- **Planned for milestone 7.** [File and folder management](#create-and-organize-files-and-folders), [Obsidian vaults](#import-obsidian-vaults), [Bear imports](#import-from-bear), wiki links, favorites, pins, nested tags and smart collections.
+- **Future ideas.** Recents, YAML frontmatter filters, broken-link and unlinked-mention discovery, templates, daily notes and global quick capture.
 
 ### Create and organize files and folders
 
@@ -41,6 +41,8 @@ Neon Ink shows every [theme](themes.md) in one gallery and marks HTML files with
 - **Move to Trash** (`⌘⌫`) deletes a file or subfolder with an option to undo. Before trashing a folder, show what it contains, including items hidden from the library view. Resolve pending edits first. If Trash is unavailable, leave the files in place. **Remove from Neon Ink** only disconnects a library and clears its local app data.
 
 Check for conflicts before writing. Keep operations inside the library, prevent moving or copying a folder into itself and never silently replace a file or expose excluded content to agents.
+
+The sidebar follows the folders you see in Finder. Tags and smart collections give you other ways to find the same files. For example, `Trips/Iceland.md` can appear under both `#travel/iceland` and `#photography`. Opening either tag shows the same note at the same path. Saving a search creates a local view and leaves the files alone.
 
 ### Import Obsidian Vaults
 
@@ -55,6 +57,16 @@ The import opens the original folder as a library. You can keep using the same f
 - **Review a revision.** For `![[Iceland#Route]]`, offer a link to the original section. When comparing saved revisions, show the saved reference. Opening today’s route is a separate action. Approving the note covers only that note’s saved revision.
 
 **Follow-up candidates.** Suggest notes and headings as you type `[[`, style callouts and highlights, preview embedded notes, sections and blocks in place, jump to a specific PDF page and play local audio and video.
+
+### Import from Bear
+
+**Planned for [milestone 7](../ROADMAP.md#7-navigate-and-organize-your-workspace).** Choose **Import from Bear** during guided setup or later under **Add Library**. Select a [Bear backup](https://bear.app/faq/backup-restore/) (`.bear2bk`) or [exported notes](https://bear.app/faq/export-your-notes/) in TextBundle or Markdown format. Choose a destination on your Mac and preview the folder tree before writing any files.
+
+- **One file per note.** Write each selected note as a Markdown file in the chosen folder. Preserve existing subfolders in a Markdown export. Keep headings and nested tags such as `#work/projects` in the note. Tags never create extra folders or copies.
+- **Portable attachments and links.** Copy images and other attachments into the destination, use relative paths and update links between notes once their filenames are known. Preserve dates when the export supplies them.
+- **Review exceptions.** Flag filename conflicts, missing link targets and locked notes. Preview conversions for tags with spaces, such as `#meeting notes#`. Let the reader choose whether to include archived or trashed notes when the backup identifies them. Never silently overwrite a file.
+
+The original backup or export stays untouched. Open the resulting folder as a private library, with no new Inbox requests or agent access.
 
 ## Inbox and review
 
@@ -190,6 +202,6 @@ neonink search "authentication migration"
 
 - **Core v1 workflow.** Reading, libraries, themes, full-text search, Quick Open, Markdown editing, HTML previews, Inbox, annotations, shared agent feedback over MCP, revision comparisons and human approval.
 - **Also in beta 3.** Live Preview, guided setup, themed landscapes, in-app release notes, backlinks, Mermaid diagrams, STL previews and side-by-side comparison of HTML revisions.
-- **Milestone 7.** Start with [creating and organizing files and folders](#create-and-organize-files-and-folders), then [Obsidian vaults](#import-obsidian-vaults) and everyday navigation.
+- **Milestone 7.** Start with [creating and organizing files and folders](#create-and-organize-files-and-folders), then [Obsidian vaults](#import-obsidian-vaults), [Bear imports](#import-from-bear) and everyday navigation.
 - **Follow-up candidates.** PDF, structured data and additional embeds.
 - **Longer term.** Knowledge graph, semantic search and iPhone and iPad clients.
