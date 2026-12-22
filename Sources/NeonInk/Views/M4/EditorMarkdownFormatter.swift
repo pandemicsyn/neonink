@@ -1,5 +1,6 @@
 import Foundation
 import NeonInkCore
+import NeonInkKit
 
 // MARK: - Markdown Formatting Engine
 

@@ -70,6 +70,7 @@ let package = Package(
             dependencies: [
                 "NeonInk",
                 "NeonInkCore",
+                "NeonInkKit",
                 "NeonInkMCP",
                 .product(name: "MarkdownKit", package: "MarkdownKit")
             ]

@@ -50,6 +50,7 @@ SOURCE_AREAS = {
     ),
     "editor": (
         "Sources/NeonInkCore/Editing/",
+        "Sources/NeonInkKit/Editing/",
         "Sources/NeonInk/M4/AppEditor",
         "Sources/NeonInk/M4/EditorReadingPosition.swift",
         "Sources/NeonInk/M4/MarkdownEditor",

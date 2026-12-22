@@ -1,7 +1,7 @@
 import Darwin
 import Foundation
-@testable import NeonInk
 import NeonInkCore
+@testable import NeonInkKit
 import os
 import XCTest
 
@@ -128,6 +128,45 @@ final class EditorDiskAuthorizationTests: XCTestCase {
         guard fd >= 0 else { return false }
         defer { _ = Darwin.close(fd) }
         return Darwin.fpathconf(fd, _PC_CASE_SENSITIVE) == 0
+    }
+
+    func testRecoveredDraftRequiresReviewOfEveryInterveningRevision() async throws {
+        let workspace = try makeWorkspace()
+        let id = DocumentID(libraryID: workspace.library.id, relativePath: "plan.md")
+        let url = try writeUTF8("Original", to: id.relativePath, in: workspace.libraryURL)
+        let first = MarkdownEditorSession(stateURL: workspace.stateURL, draftStore: workspace.draftStore)
+        let original = try await WorkspaceDocument.read(id, in: workspace.library)
+        _ = await first.open(document: original.document, in: workspace.library)
+        first.updateText("My draft")
+        let closed = await first.close()
+        XCTAssertTrue(closed)
+
+        try Data("External".utf8).write(to: url, options: .atomic)
+        let reopened = MarkdownEditorSession(stateURL: workspace.stateURL, draftStore: workspace.draftStore)
+        let current = try await WorkspaceDocument.read(id, in: workspace.library)
+        _ = await reopened.open(document: current.document, in: workspace.library)
+        let recovered = await reopened.recoverDraft()
+        XCTAssertEqual(recovered, .recovered(hasConflict: true))
+        XCTAssertEqual(reopened.conflict?.diskText, "External")
+        let blocked = await reopened.save()
+        XCTAssertEqual(blocked, .unavailable)
+
+        let latest = Data("Another change".utf8)
+        try latest.write(to: url, options: .atomic)
+        let revision = DocumentRevisionHasher.sha256Hex(data: latest)
+        let stale = await reopened.saveAfterConflictReview()
+        XCTAssertEqual(stale, .conflict(currentDiskRevision: revision))
+        XCTAssertEqual(try Data(contentsOf: url), latest)
+        XCTAssertEqual(reopened.text, "My draft")
+        XCTAssertEqual(reopened.conflict?.diskText, "Another change")
+
+        guard case .saved(let result) = await reopened.saveAfterConflictReview() else {
+            return XCTFail("Expected a save against the latest reviewed revision")
+        }
+        XCTAssertEqual(result.previousRevision, revision)
+        XCTAssertEqual(try Data(contentsOf: url), Data("My draft".utf8))
+        let settled = await reopened.close()
+        XCTAssertTrue(settled)
     }
 
     // MARK: - 1. Removed / Unregistered Library

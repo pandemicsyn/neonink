@@ -1,28 +1,9 @@
 import Foundation
 import NeonInkCore
+import NeonInkKit
 
 @MainActor
 extension AppStore {
-    @MainActor
-    final class EditorSaveReceipt {
-        let revision: String
-        let data: Data
-        let identity: FilesystemIdentity?
-        /// The reader may finish reloading before or after the monitor confirms
-        /// this exact write. Share the result with that load even after removal.
-        fileprivate(set) var acknowledgedState: ReviewDocumentState?
-
-        init(revision: String, data: Data, identity: FilesystemIdentity? = nil) {
-            self.revision = revision
-            self.data = data
-            self.identity = identity
-        }
-
-        func matches(_ document: DocumentSnapshot?) -> Bool {
-            document?.revision == revision && (identity == nil || identity == document?.filesystemIdentity)
-        }
-    }
-
     private func discardEditorSave(_ saved: EditorSaveReceipt, for id: DocumentID) {
         guard pendingEditorSaves[id] === saved else { return }
         pendingEditorSaves.removeValue(forKey: id)
@@ -35,16 +16,9 @@ extension AppStore {
         guard let reviewInboxStore else { return false }
         var didApply = false
         for (id, saved) in pendingEditorSaves where id.libraryID == snapshot.libraryID {
-            guard saved.matches(snapshot.documents[id]),
-                  pendingEditorSaves[id] === saved else { continue }
+            guard pendingEditorSaves[id] === saved else { continue }
             do {
-                let result = try await reviewInboxStore.markRead(
-                    documentID: id,
-                    expectedRevision: saved.revision,
-                    sourceText: String(data: saved.data, encoding: .utf8)
-                )
-                guard case .applied(let state) = result else { continue }
-                saved.acknowledgedState = state
+                guard try await saved.acknowledge(id, snapshot: snapshot, in: reviewInboxStore) else { continue }
                 didApply = true
                 guard pendingEditorSaves[id] === saved else { continue }
                 discardEditorSave(saved, for: id)
