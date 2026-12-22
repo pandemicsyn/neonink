@@ -21,6 +21,7 @@ public final class SearchSessionController {
     public var onBanner: (@MainActor (_ message: String, _ isWarning: Bool) -> Void)?
     public var onCorruptionDetected: (@MainActor () -> Void)?
 
+    private var searchDebounceTask: Task<Void, Never>?
     private var searchQueryToken: UInt64 = 0
     private var backlinksQueryToken: UInt64 = 0
     private var backlinksTask: Task<Void, Never>?
@@ -30,17 +31,46 @@ public final class SearchSessionController {
     }
 
     public func cancelPendingQueries() {
-        searchQueryToken &+= 1
+        invalidateSearchQueries()
         backlinksQueryToken &+= 1
         backlinksTask?.cancel()
         backlinksTask = nil
     }
 
     public func invalidateSearchQueriesAndSetIdleIfNotRebuilding() {
-        searchQueryToken &+= 1
-        if !isRebuildingSearchIndex {
-            setSearchState(.idle)
+        invalidateSearchQueries()
+        setIdleIfNotRebuilding()
+    }
+
+    /// Retire the previous query as soon as typing resumes, even while the next query
+    /// is waiting. Read the workspace only when the delay expires.
+    @discardableResult
+    public func scheduleSearch(
+        query: String,
+        perform: @escaping @MainActor () -> Void
+    ) -> Task<Void, Never>? {
+        guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            invalidateSearchQueriesAndSetIdleIfNotRebuilding()
+            return nil
         }
+
+        invalidateSearchQueries()
+        let token = searchQueryToken
+        let task = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(140))
+            guard !Task.isCancelled, let self, self.searchQueryToken == token else { return }
+            self.searchDebounceTask = nil
+            perform()
+        }
+        searchDebounceTask = task
+        setSearchingIfNotRebuilding()
+        return task
+    }
+
+    private func invalidateSearchQueries() {
+        searchQueryToken &+= 1
+        searchDebounceTask?.cancel()
+        searchDebounceTask = nil
     }
 
     public func setIdleIfNotRebuilding() {
@@ -92,7 +122,7 @@ public final class SearchSessionController {
         modifiedDatesByDocumentID: [DocumentID: Date]
     ) -> Task<Void, Never>? {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        searchQueryToken &+= 1
+        invalidateSearchQueries()
         let token = searchQueryToken
 
         guard !trimmed.isEmpty else {
@@ -142,7 +172,7 @@ public final class SearchSessionController {
                     allowedLibraryIDs: allowedIDs,
                     limit: 150
                 )
-                guard self.searchQueryToken == token, !self.isRebuildingSearchIndex else { return }
+                guard !Task.isCancelled, self.searchQueryToken == token, !self.isRebuildingSearchIndex else { return }
                 // Defensively enforce shared LibraryFileSystem.isPathExcluded so excluded paths never leak.
                 let filtered = rawMatches.filter { match in
                     guard let exclusions = exclusionsByLibraryID[match.result.libraryID] else {
@@ -160,14 +190,14 @@ public final class SearchSessionController {
                 )
                 self.setSearchState(.results(rows))
             } catch let dbError as SearchDatabaseError where dbError.isCorruption {
-                guard self.searchQueryToken == token, !self.isRebuildingSearchIndex else { return }
+                guard !Task.isCancelled, self.searchQueryToken == token, !self.isRebuildingSearchIndex else { return }
                 if let onCorruptionDetected = self.onCorruptionDetected {
                     onCorruptionDetected()
                 } else {
                     self.setSearchState(.error("Rebuild search to try again. \(dbError.message)"))
                 }
             } catch {
-                guard self.searchQueryToken == token, !self.isRebuildingSearchIndex else { return }
+                guard !Task.isCancelled, self.searchQueryToken == token, !self.isRebuildingSearchIndex else { return }
                 self.setSearchState(.error("Search failed: \(error.localizedDescription)"))
             }
         }
@@ -296,10 +326,7 @@ public final class SearchSessionController {
         onSettledRefresh: @escaping @MainActor () -> Void
     ) -> Task<Void, Never> {
         activeRebuildRequests += 1
-        searchQueryToken &+= 1
-        backlinksQueryToken &+= 1
-        backlinksTask?.cancel()
-        backlinksTask = nil
+        cancelPendingQueries()
 
         setRebuilding(true)
         setSearchState(.indexing(progress: nil, message: nil))
