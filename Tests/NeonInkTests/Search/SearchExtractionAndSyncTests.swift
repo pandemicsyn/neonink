@@ -877,6 +877,33 @@ struct SearchExtractionAndSyncTests {
         }
     }
 
+    @Test func `snapshot sync rolls back if the library is replaced during indexing`() async throws {
+        try await withTempWorkspace { workspace in
+            let root = workspace.appendingPathComponent("Notes")
+            let moved = workspace.appendingPathComponent("Old Notes")
+            let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+            let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+            try writeUTF8("original", to: "Plan.md", in: root)
+            _ = try await index.syncLibrary(library)
+            let original = try await index.indexedRevisions(for: library.id)
+            try writeUTF8("new revision", to: "Plan.md", in: root)
+            let snapshot = try await LibrarySnapshotScanner().scanSnapshot(for: library).get()
+            await index.observeSyncForTesting { event in
+                guard case .read = event else { return }
+                do {
+                    try FileManager.default.moveItem(at: root, to: moved)
+                    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+                } catch {
+                    Issue.record(error)
+                }
+            }
+            await #expect(throws: LibraryScanError.folderUnavailable(library.rootPath)) {
+                try await index.syncLibrary(library, snapshot: snapshot)
+            }
+            #expect(try await index.indexedRevisions(for: library.id) == original)
+        }
+    }
+
     @Test func `snapshot sync preserves the index when the scanned library folder was replaced`() async throws {
         try await withTempWorkspace { workspace in
             let root = workspace.appendingPathComponent("Notes")

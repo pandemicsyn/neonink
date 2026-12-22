@@ -356,7 +356,7 @@ public extension SearchIndex {
     ) throws -> SearchSyncSummary {
         var progress = SearchIndexProgressReporter(onProgress)
         defer { progress.finish() }
-        let inventory: [DocumentID: DocumentSnapshot]?
+        let inventory: LibrarySnapshot?
         let allowedItems: [DocumentItem]
         if let snapshot, !forceReindex, revisionProvider == nil,
            maxFileBytes == DocumentLoader.defaultMaxRenderBytes,
@@ -367,7 +367,7 @@ public extension SearchIndex {
                   root == LibraryFileSystem.filesystemIdentity(of: library.rootURL) else {
                 throw LibraryScanError.folderUnavailable(library.rootPath)
             }
-            inventory = snapshot.documents
+            inventory = snapshot
             allowedItems = snapshot.documents.values.map(\.item)
         } else {
             inventory = nil
@@ -376,11 +376,18 @@ public extension SearchIndex {
             }
         }
         return try performTransaction {
-            try indexDocuments(
-                allowedItems, in: library, inventory: inventory,
+            let summary = try indexDocuments(
+                allowedItems, in: library, inventory: inventory?.documents,
                 maxFileBytes: maxFileBytes, forceReindex: forceReindex,
                 progress: &progress, revisionProvider: revisionProvider
             )
+            // A folder can be unmounted or replaced while the workers are running.
+            // Roll back the whole snapshot instead of committing a partial library.
+            if let root = inventory?.scannedRootIdentity,
+               root != LibraryFileSystem.filesystemIdentity(of: library.rootURL) {
+                throw LibraryScanError.folderUnavailable(library.rootPath)
+            }
+            return summary
         }
     }
 
@@ -448,6 +455,7 @@ public extension SearchIndex {
                 in: library, changedTargetPaths: unavailable, excludingSourcePaths: []
             )
         }
+        if Task.isCancelled { throw LibraryScanError.cancelled }
         return SearchSyncSummary(
             libraryID: library.id, indexedCount: upserted.count, unchangedCount: unchanged,
             deletedCount: deleted, skippedCount: unavailable.count,
