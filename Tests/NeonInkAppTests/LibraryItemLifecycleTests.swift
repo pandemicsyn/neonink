@@ -57,6 +57,14 @@ final class LibraryItemLifecycleTests: XCTestCase {
         _ = try await store.editorDraftStore.save(draft)
         let anchor = TextQuoteAnchor(quote: "Trail", prefix: "", suffix: "", anchoredRevision: draft.baseRevision, surface: .markdownSource, utf16Range: NSRange(location: 0, length: 5))
         let note = try await store.privateNoteStore.createNote(documentID: old, anchor: anchor)
+        let thread = try await store.sharedCommentStore.startThread(documentID: old, anchor: anchor, body: "Check the trail")
+        let revisionStore = try XCTUnwrap(store.revisionReviewStore)
+        let inbox = try XCTUnwrap(store.reviewInboxStore)
+        let initialState = await inbox.documentState(for: old)
+        let review = try XCTUnwrap(initialState)
+        let authority = DocumentRevisionAuthority(reviewState: review)
+        let approvedAt = Date(timeIntervalSince1970: 1_700_000_000)
+        _ = try await revisionStore.approveByHuman(for: review, expected: authority, at: approvedAt)
         let trash = try LibraryItemPlan(library: library, source: "Field", action: .trash)
         do {
             try await store.checkHistory(trash)
@@ -93,6 +101,15 @@ final class LibraryItemLifecycleTests: XCTestCase {
         let notes = try await store.privateNoteStore.allNotes(in: library.id)
         XCTAssertEqual(notes.map(\.documentID), [moved])
         XCTAssertEqual(notes.first?.id, note.id)
+        let threads = try await store.sharedCommentStore.allThreads(in: library.id)
+        XCTAssertEqual(threads.map(\.documentID), [moved])
+        XCTAssertEqual(threads.first?.id, thread.id)
+        let movedState = await inbox.documentState(for: moved)
+        let copiedState = await inbox.documentState(for: copied)
+        let movedApproval = await revisionStore.currentApprovalStatus(for: try XCTUnwrap(movedState))
+        let copiedApproval = await revisionStore.currentApprovalStatus(for: try XCTUnwrap(copiedState))
+        XCTAssertEqual(movedApproval, .approved(RevisionApprovalRecord(documentID: moved, authority: authority, approvedAt: approvedAt)))
+        XCTAssertEqual(copiedApproval, .notApproved)
     }
 
     func testCopyThenTrashDoesNotTransferHistoryOrCreateInbox() async throws {
