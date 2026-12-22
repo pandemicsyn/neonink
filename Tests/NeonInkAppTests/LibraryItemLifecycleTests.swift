@@ -41,7 +41,10 @@ final class LibraryItemLifecycleTests: XCTestCase {
         let move = try LibraryItemPlan(library: library, source: "Field", action: .move, destination: "Hikes")
         try await store.checkHistory(move)
         _ = try move.execute(stateURL: persistence.fileURL)
+        _ = LibraryTransfer.copy(old)
+        defer { LibraryTransfer.clipboard.copied = nil }
         store.remapSelection(move)
+        XCTAssertEqual(LibraryTransfer.copied?.1, moved)
         let outcome = try await scanner.scanAndReconcile(library, against: initial).get()
         await store.applySuccessfulSnapshot(outcome.snapshot, reconciliation: outcome.reconciliation, isInitialBaseline: false)
         XCTAssertEqual(store.selectedSidebar, .folder(libraryID: library.id, relativePath: "Hikes/Day"))
@@ -77,12 +80,12 @@ final class LibraryItemLifecycleTests: XCTestCase {
         let copy = try LibraryItemPlan(library: library, source: "A.md", action: .copy, destination: "B.md")
         _ = try copy.execute(stateURL: state)
         try await store.reconcileItemChange(id)
-        for _ in 0..<200 where store.pendingItemScans[id] != nil { try await Task.sleep(for: .milliseconds(25)) }
+        for _ in 0..<200 where store.pendingItemScans[id] != nil || store.applyingItemScans[id, default: 0] != 0 { try await Task.sleep(for: .milliseconds(25)) }
         let remove = try LibraryItemPlan(library: library, source: "A.md", action: .trash)
         try await store.checkHistory(remove)
         _ = try remove.commit(stateURL: state, trashDirectory: trash)
         try await store.reconcileItemChange(id)
-        for _ in 0..<200 where store.pendingItemScans[id] != nil { try await Task.sleep(for: .milliseconds(25)) }
+        for _ in 0..<200 where store.pendingItemScans[id] != nil || store.applyingItemScans[id, default: 0] != 0 { try await Task.sleep(for: .milliseconds(25)) }
         XCTAssertNotNil(store.latestSnapshotsByLibrary[id]?.documents[duplicate])
         XCTAssertNil(store.latestSnapshotsByLibrary[id]?.documents[original])
         let copiedNotes = try await store.privateNoteStore.notes(for: duplicate)
@@ -90,5 +93,38 @@ final class LibraryItemLifecycleTests: XCTestCase {
         await store.refreshReviewInboxFromStore()
         XCTAssertTrue(store.reviewInboxEntries.isEmpty)
         XCTAssertEqual(store.mcpGrantStatus(for: id), .off)
+    }
+
+    func testAtomicReplacementRefreshesIdentityAndDragOffersNoText() async throws {
+        let base = URL(fileURLWithPath: "/private/tmp").appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let root = base.appendingPathComponent("Library")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let url = root.appendingPathComponent("Field.md")
+        let data = Data("Journal".utf8)
+        try data.write(to: url)
+        let state = base.appendingPathComponent("state.json")
+        let store = AppStore(persistence: PersistenceStore(fileURL: state), autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        let library = try XCTUnwrap(store.addLibrary(url: root))
+        let id = library.id
+        let item = DocumentID(libraryID: id, relativePath: "Field.md")
+        let provider = LibraryTransfer.drag(item)
+        defer { LibraryTransfer.dragged = nil }
+        XCTAssertEqual(provider.registeredTypeIdentifiers, ["app.neonink.library-item"])
+        XCTAssertFalse(provider.hasItemConformingToTypeIdentifier("public.text"))
+        for _ in 0..<200 where store.latestSnapshotsByLibrary[id] == nil { try await Task.sleep(for: .milliseconds(25)) }
+        let prior = try XCTUnwrap(store.latestSnapshotsByLibrary[id])
+        try data.write(to: url, options: .atomic)
+        let move = try LibraryItemPlan(library: library, source: "Field.md", action: .move, destination: "Map.md")
+        XCTAssertFalse(move.matchesSnapshot(prior))
+        store.scanLibrary(id: id)
+        for _ in 0..<200 {
+            if let snapshot = store.latestSnapshotsByLibrary[id], move.matchesSnapshot(snapshot), store.applyingItemScans[id, default: 0] == 0 { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        try await store.checkHistory(move)
+        _ = try move.execute(stateURL: state)
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("Map.md")), data)
     }
 }

@@ -101,6 +101,7 @@ public final class AppStore {
     var focusFirstResultIn: UUID?
     public var listFilterQuery: String = ""
     private(set) var searchOrigin: WorkspaceMiddlePane = .documents
+    var applyingItemScans: [UUID: Int] = [:]
     var pendingItemScans: [UUID: LibrarySnapshot] = [:]
     var organizingItem = false
     var lastTrashedItem: LibraryItemPlan.TrashReceipt?
@@ -1091,9 +1092,11 @@ public final class AppStore {
         offlineLibraryIDs.remove(libraryID)
         let previousFolders = latestSnapshotsByLibrary[libraryID]?.folders
         latestSnapshotsByLibrary[libraryID] = snapshot
+        applyingItemScans[libraryID, default: 0] += 1
         defer {
+            applyingItemScans[libraryID, default: 1] -= 1
             if let pending = pendingItemScans[libraryID],
-               snapshot.capturedAt >= pending.capturedAt || (snapshot.documents == pending.documents && snapshot.folders == pending.folders) {
+               snapshot.capturedAt >= pending.capturedAt || snapshot.hasSameItemInventory(as: pending) {
                 pendingItemScans[libraryID] = nil
             }
         }

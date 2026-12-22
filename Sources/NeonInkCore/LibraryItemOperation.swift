@@ -102,7 +102,11 @@ public struct LibraryItemPlan: Sendable {
 
         var found = [String: Entry]()
         func visit(_ path: String, parent: Int32) throws {
-            try Self.validate(path)
+            // Descendants come directly from readdir, including Finder's Icon CR.
+            // Preserve legal on-disk names in Trash without interpreting them as input.
+            if path != source, action != .trash {
+                do { try Self.validate(path) } catch { throw ItemOperationError.unsafe }
+            }
             var info = stat()
             guard fstatat(parent, path.itemName, &info, AT_SYMLINK_NOFOLLOW) == 0,
                   UInt64(bitPattern: Int64(info.st_dev)) == live.systemNumber else { throw ItemOperationError.changed }
@@ -310,5 +314,18 @@ extension EditorDraftStore {
     private struct DraftConflict: LocalizedError {
         let path: String
         var errorDescription: String? { "Resolve the draft at \(path) or choose another destination." }
+    }
+}
+
+public extension LibrarySnapshot {
+    /// Ignore timestamps and cached hashing details, but surface atomic replacements
+    /// even when the editor wrote identical bytes to a new inode.
+    func hasSameItemInventory(as other: LibrarySnapshot) -> Bool {
+        guard scannedRootIdentity == other.scannedRootIdentity, folders == other.folders,
+              documents.count == other.documents.count else { return false }
+        return documents.allSatisfy { id, document in
+            guard let previous = other.documents[id] else { return false }
+            return document.revision == previous.revision && document.filesystemIdentity == previous.filesystemIdentity
+        }
     }
 }

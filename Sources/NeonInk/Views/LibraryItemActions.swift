@@ -23,11 +23,21 @@ enum LibraryTransfer {
 
     static let clipboard = Clipboard()
     static var copied: (Data, DocumentID)? { clipboard.copied }
-    static var dragged: (String, DocumentID)?
+    static var dragged: (Data, DocumentID)?
 
     static func copy(_ id: DocumentID) -> NSItemProvider {
         let data = Data(UUID().uuidString.utf8)
         clipboard.copied = (data, id)
+        return provider(for: data)
+    }
+
+    static func drag(_ id: DocumentID) -> NSItemProvider {
+        let data = Data(UUID().uuidString.utf8)
+        dragged = (data, id)
+        return provider(for: data)
+    }
+
+    private static func provider(for data: Data) -> NSItemProvider {
         let provider = NSItemProvider()
         provider.registerDataRepresentation(for: type, visibility: .ownProcess) { completion in
             completion(data, nil)
@@ -105,20 +115,22 @@ extension View {
             row.libraryDrop(store, target: target)
         } else {
             let source = row.onCopyCommand { [LibraryTransfer.copy(id)] }
-                .onDrag {
-                    let token = UUID().uuidString
-                    LibraryTransfer.dragged = (token, id)
-                    return NSItemProvider(object: token as NSString)
-                }
+                .onDrag { LibraryTransfer.drag(id) }
             if folder { source.libraryDrop(store, target: target) } else { source }
         }
     }
 
     private func libraryDrop(_ store: AppStore, target: LibraryTarget) -> some View {
-        dropDestination(for: String.self) { values, _ in
-            guard let (token, id) = LibraryTransfer.dragged, values == [token], id.libraryID == target.id.libraryID else { return false }
-            LibraryTransfer.dragged = nil
-            store.organize(id, action: .move, directory: target.directory)
+        onDrop(of: [LibraryTransfer.type], isTargeted: nil) { providers in
+            guard let (token, id) = LibraryTransfer.dragged, id.libraryID == target.id.libraryID,
+                  providers.count == 1, let provider = providers.first else { return false }
+            provider.loadDataRepresentation(forTypeIdentifier: LibraryTransfer.type.identifier) { data, _ in
+                Task { @MainActor in
+                    guard data == token, LibraryTransfer.dragged?.0 == token else { return }
+                    LibraryTransfer.dragged = nil
+                    store.organize(id, action: .move, directory: target.directory)
+                }
+            }
             return true
         }
     }
@@ -162,6 +174,7 @@ extension AppStore {
 
     func organize(_ id: DocumentID, action: LibraryItemPlan.Action, directory: String = "", rename: Bool = false) {
         guard !organizingItem, creation == nil, let library = library(for: id.libraryID) else { return }
+        guard let window = NSApp.keyWindow ?? NSApp.mainWindow else { return }
         organizingItem = true
         Task {
             defer { organizingItem = false }
@@ -190,11 +203,11 @@ extension AppStore {
                         name = value
                     }
                 }
-                guard action == .copy || confirm(plan) else { return }
+                guard action == .copy || confirmationAlert(plan).runModal() == .alertFirstButtonReturn else { return }
                 try checkReady(library)
                 saveImmediately()
                 let state = persistence.fileURL
-                let receipt = try await performItemWrite(name: id.fileName) {
+                let receipt = try await performItemWrite(window: window, name: id.fileName) {
                     try plan.execute(stateURL: state)
                 }
                 if let receipt { lastTrashedItem = receipt }
@@ -208,9 +221,11 @@ extension AppStore {
     /// Keep typing and clicks out of the reader during the commit without
     /// flashing a sheet on ordinary renames. Await dismissal before reporting errors.
     private func performItemWrite<Result: Sendable>(
-        name: String, operation: @escaping @Sendable () throws -> Result
+        window: NSWindow, name: String, operation: @escaping @Sendable () throws -> Result
     ) async throws -> Result {
-        guard let window = NSApp.keyWindow, window.attachedSheet == nil else { throw ItemOperationError.unavailable }
+        guard window.isKeyWindow, window.attachedSheet == nil else {
+            throw ItemWarning(message: "Return to the library window and try again.")
+        }
         let monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]) { event in
             event.window === window ? nil : event
         }
@@ -238,7 +253,7 @@ extension AppStore {
         let id = original.id
         guard let live = library(for: id), live.rootPath == original.rootPath, live.rootIdentity == original.rootIdentity,
               live.exclusions == original.exclusions, live.pendingReviewReset == nil,
-              latestSnapshotsByLibrary[id]?.scannedRootIdentity != nil, pendingItemScans[id] == nil,
+              latestSnapshotsByLibrary[id]?.scannedRootIdentity != nil, pendingItemScans[id] == nil, applyingItemScans[id, default: 0] == 0,
               live.rootIdentity != nil else { throw ItemOperationError.changed }
         guard libraryRemovalBlocker(for: id) == nil,
               !(currentDocumentID?.libraryID == id && documentReview.state.operations.hasInFlightOperations), !pendingEditorSaves.keys.contains(where: { $0.libraryID == id }) else {
@@ -252,12 +267,15 @@ extension AppStore {
         guard let snapshot = latestSnapshotsByLibrary[id], plan.matchesSnapshot(snapshot) else { throw ItemOperationError.changed }
         try await editorDraftStore.checkDrafts(for: plan, snapshot: snapshot)
         guard plan.destination != nil else { return }
+        guard let revisionReviewStore, let reviewInboxStore else {
+            throw ItemWarning(message: "Review history is unavailable. Check the review storage warning before organizing files.")
+        }
         let notes = try await Set(privateNoteStore.allNotes(in: id).map(\.documentID))
         let threads = try await Set(sharedCommentStore.allThreads(in: id).map(\.documentID))
         for path in plan.mapping.values where DocumentFormat.from(fileExtension: (path as NSString).pathExtension) != nil {
             let target = DocumentID(libraryID: id, relativePath: path)
-            let tracked = await revisionReviewStore?.hasTrackedRecord(for: target)
-            let review = await reviewInboxStore?.documentState(for: target)
+            let tracked = await revisionReviewStore.hasTrackedRecord(for: target)
+            let review = await reviewInboxStore.documentState(for: target)
             guard !notes.contains(target), !threads.contains(target), tracked == false, review == nil,
                   plan.library.readingPositions[path] == nil, snapshot.documents[target] == nil else {
                 throw ItemOperationError.occupied
@@ -265,7 +283,7 @@ extension AppStore {
         }
     }
 
-    private func confirm(_ plan: LibraryItemPlan) -> Bool {
+    func confirmationAlert(_ plan: LibraryItemPlan) -> NSAlert {
         let alert = NSAlert()
         if let destination = plan.destination {
             alert.messageText = "Move “\(plan.source)”?"
@@ -289,12 +307,15 @@ extension AppStore {
             alert.addButton(withTitle: "Move to Trash").hasDestructiveAction = true
         }
         alert.addButton(withTitle: "Cancel")
-        return alert.runModal() == .alertFirstButtonReturn
+        return alert
     }
 
     func remapSelection(_ plan: LibraryItemPlan) {
         let mapping = plan.mapping
         let id = plan.library.id
+        if let (token, copied) = LibraryTransfer.copied, copied.libraryID == id, plan.paths.contains(copied.relativePath) {
+            LibraryTransfer.clipboard.copied = mapping[copied.relativePath].map { (token, DocumentID(libraryID: id, relativePath: $0)) }
+        }
         let prefix = id.uuidString + "::"
         for path in plan.paths where expandedFolderIDs.remove(prefix + path) != nil {
             if let new = mapping[path] { expandedFolderIDs.insert(prefix + new) }
@@ -310,19 +331,26 @@ extension AppStore {
     /// A second operation must not collapse a copy followed by a deletion into
     /// one content-based rename. Wait for the monitor and gate on its applied snapshot.
     func reconcileItemChange(_ id: UUID) async throws {
-        let result = await changeMonitor.rescan(libraryID: id, forceFullHash: false)
+        var result = await changeMonitor.rescan(libraryID: id, forceFullHash: false)
+        for _ in 0..<2 {
+            guard case .failure(.cancelled) = result else { break }
+            result = await changeMonitor.rescan(libraryID: id, forceFullHash: false)
+        }
         guard case .success(let outcome) = result else {
+            pendingItemScans[id] = latestSnapshotsByLibrary[id]
             scanLibrary(id: id)
-            throw ItemWarning(message: "The files changed on disk. Refresh the library before continuing.")
+            showBanner("The files changed on disk. Refresh the library before continuing.", kind: .warning)
+            return
         }
         if let current = latestSnapshotsByLibrary[id], current.capturedAt < outcome.snapshot.capturedAt,
-           current.documents != outcome.snapshot.documents || current.folders != outcome.snapshot.folders {
+           !current.hasSameItemInventory(as: outcome.snapshot) {
             pendingItemScans[id] = outcome.snapshot
         }
     }
 
     func undoTrash() {
         guard !organizingItem, creation == nil, let receipt = lastTrashedItem, let library = library(for: receipt.libraryID) else { return }
+        guard let window = NSApp.keyWindow ?? NSApp.mainWindow else { return }
         organizingItem = true
         Task {
             defer { organizingItem = false }
@@ -330,7 +358,7 @@ extension AppStore {
                 try checkReady(library)
                 guard receipt.matches(library) else { throw ItemOperationError.changed }
                 let state = persistence.fileURL
-                try await performItemWrite(name: receipt.source) { try receipt.restore(stateURL: state) }
+                try await performItemWrite(window: window, name: receipt.source) { try receipt.restore(stateURL: state) }
                 lastTrashedItem = nil
                 try await reconcileItemChange(library.id)
             } catch { showItemError(error) }

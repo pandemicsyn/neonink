@@ -478,7 +478,10 @@ struct SidebarView: View {
                 SidebarSelectableRow(
                     isSelected: isSelected,
                     colors: colors,
-                    action: { store.selectSidebar(.library(library.id)) }
+                    action: {
+                        focusedLibrary = library.id
+                        store.selectSidebar(.library(library.id))
+                    }
                 ) {
                     VStack(alignment: .leading, spacing: 5) {
                         HStack(spacing: 6) {
@@ -599,8 +602,8 @@ struct SidebarView: View {
                 )
                 .accessibilityValue(progress.map { "Indexing \($0.countLabel)" } ?? "")
                 .accessibilityHint("Select to browse documents in \(library.displayName)")
-                .focused($focusedLibrary, equals: library.id)
                 .libraryItem(store, id: DocumentID(libraryID: library.id, relativePath: ""), folder: true)
+                .focused($focusedLibrary, equals: library.id)
                 if isSelected || hoveredLibrary == library.id || focusedLibrary == library.id {
                     Menu { LibraryActions(store: store, library: library) } label: {
                         Image(systemName: "ellipsis.circle")
@@ -721,6 +724,7 @@ struct SidebarView: View {
 }
 
 private struct FolderTreeNodeView: View {
+    @FocusState private var focused: Bool
     let node: FolderNode
     let depth: Int
     let store: AppStore
@@ -738,6 +742,7 @@ private struct FolderTreeNodeView: View {
                 isSelected: isSelected,
                 colors: colors,
                 action: {
+                    focused = true
                     store.selectSidebar(.folder(libraryID: node.libraryID, relativePath: node.relativePath))
                 }
             ) {
@@ -790,6 +795,7 @@ private struct FolderTreeNodeView: View {
             }
             .accessibilityLabel("Folder \(node.name), \(SidebarView.documentCountLabel(node.documentCount))")
             .libraryItem(store, id: DocumentID(libraryID: node.libraryID, relativePath: node.relativePath), folder: true)
+            .focused($focused)
             .accessibilityHint("Filter document list to \(node.relativePath)")
 
             if hasChildren && isExpanded {

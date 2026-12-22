@@ -126,6 +126,11 @@ def base_info(version, build, commit):
         NeonInkCommit=commit,
         LSMinimumSystemVersion=appcast.MINIMUM_MACOS,
         NSHighResolutionCapable=True,
+        UTExportedTypeDeclarations=[dict(
+            UTTypeIdentifier="app.neonink.library-item",
+            UTTypeConformsTo=["public.data"],
+            UTTypeDescription="Neon Ink Library Item",
+        )],
     )
 
 
