@@ -218,6 +218,45 @@ def build_app(stage, version, commit, identity):
     return info["CFBundleVersion"]
 
 
+def finder_layout(*args):
+    run("uv", "run", "--no-project", "--no-config", "--locked", "--script",
+        ROOT / "installer/layout.py", *args)
+
+
+def create_disk_image(stage, dmg):
+    artwork = ROOT / "installer"
+    background = stage / ".background"
+    background.mkdir(parents=True)
+    shutil.copyfile(artwork / "Still-Lake.tiff", background / "Still-Lake.tiff")
+    shutil.copyfile(artwork / "Neon-Ink-Volume.icns", stage / ".VolumeIcon.icns")
+
+    # The background alias must reference the file IDs on the actual volume.
+    writable = dmg.parent / "writable.dmg"
+    mount = dmg.parent / "Neon Ink"
+    run("hdiutil", "create", "-quiet", "-volname", "Neon Ink", "-fs", "HFS+",
+        "-format", "UDRW", "-srcfolder", stage, writable)
+    run("hdiutil", "attach", "-nobrowse", "-noautoopen", "-quiet", "-mountpoint", mount, writable)
+    try:
+        run("SetFile", "-a", "C", mount)
+        finder_layout(mount)
+    finally:
+        run("hdiutil", "detach", "-quiet", mount)
+    run("hdiutil", "convert", "-quiet", writable, "-format", "UDZO", "-o", dmg)
+
+
+def verify_layout(mount):
+    for name in (".DS_Store", ".background/Still-Lake.tiff", ".VolumeIcon.icns"):
+        if not (mount / name).is_file() or not (mount / name).stat().st_size:
+            raise SystemExit(f"Missing installer artwork or layout: {name}")
+    for name, source in ((".VolumeIcon.icns", "Neon-Ink-Volume.icns"),
+                         (".background/Still-Lake.tiff", "Still-Lake.tiff")):
+        if (mount / name).read_bytes() != (ROOT / "installer" / source).read_bytes():
+            raise SystemExit(f"Incorrect installer artwork: {name}")
+    finder_layout(mount, "--verify")
+    if read("GetFileInfo", "-aC", mount) != "1":
+        raise SystemExit("The installer volume has no custom icon flag.")
+
+
 def verify_installer(dmg, dsym, version, build, commit, identity="-"):
     """Check the files a tester receives before handing off the image or symbols."""
     run("hdiutil", "verify", "-quiet", dmg)
@@ -226,6 +265,7 @@ def verify_installer(dmg, dsym, version, build, commit, identity="-"):
         run("hdiutil", "attach", "-readonly", "-nobrowse", "-noautoopen", "-quiet",
             "-mountpoint", mount, dmg)
         try:
+            verify_layout(mount)
             shortcut = mount / "Applications"
             if not shortcut.is_symlink() or os.readlink(shortcut) != "/Applications":
                 raise SystemExit("The installer shortcut must point to /Applications.")
@@ -330,6 +370,10 @@ def main():
             appcast.extract_release_notes(args.version, notes_path=ROOT / appcast.RELEASE_NOTES)
         check_source(commit, tag if args.draft else None)
         appcast.check_key()
+    for tool in ("uv", "SetFile", "GetFileInfo"):
+        if not shutil.which(tool):
+            parser.error(f"Install {tool} before building the disk image. See RELEASING.md.")
+    finder_layout("--check")
     suffix = "" if args.draft else "-notarized" if args.notarize else "-local"
     output = ROOT / ".build/releases" / (tag + suffix)
     output.mkdir(parents=True, exist_ok=True)
@@ -345,8 +389,7 @@ def main():
             run("ditto", "-c", "-k", "--keepParent", app, archive)
             check_source(commit)
             notarize(archive, app, profile)
-        run("hdiutil", "create", "-quiet", "-volname", "Neon Ink", "-fs", "HFS+",
-            "-format", "UDZO", "-srcfolder", stage, dmg)
+        create_disk_image(stage, dmg)
         if signed:
             check_source(commit)
             run("codesign", "--sign", identity, "--timestamp", "--identifier", BUNDLE_ID + ".dmg", dmg)

@@ -18,6 +18,9 @@ class ReleaseTests(unittest.TestCase):
         self.root = root
         stack.callback(os.chdir, Path.cwd())
         stack.enter_context(patch.object(release, "ROOT", root))
+        (root / "installer").mkdir()
+        for name in ("Still-Lake.tiff", "Neon-Ink-Volume.icns"):
+            (root / "installer" / name).write_bytes(b"art")
         self.sparkle_tools = root / release.appcast.TOOLS
         self.sparkle_tools.mkdir(parents=True)
         for tool in release.SPARKLE_TOOLS:
@@ -55,7 +58,7 @@ class ReleaseTests(unittest.TestCase):
         if args[0] == "dsymutil":
             (args[-1] / "Contents").mkdir(parents=True)
             (args[-1] / "Contents/marker").write_text("new-dsym")
-        elif args[:2] == ("hdiutil", "create"):
+        elif args[:2] == ("hdiutil", "convert"):
             args[-1].write_bytes(b"fixture")
 
     def build(self, *args):
@@ -66,7 +69,38 @@ class ReleaseTests(unittest.TestCase):
         self.build()
         self.sentry_status.assert_not_called()
         self.verify_installer.assert_called_once()
-        self.assertEqual([cmd[0] for cmd in self.commands], ["dsymutil", "hdiutil"])
+        self.assertEqual([cmd[0] for cmd in self.commands],
+                         ["uv", "dsymutil", "hdiutil", "hdiutil", "SetFile", "uv", "hdiutil", "hdiutil"])
+        self.assertEqual([cmd[1] for cmd in self.commands if cmd[0] == "hdiutil"],
+                         ["create", "attach", "detach", "convert"])
+
+    def test_missing_layout_tools_stop_before_notarization(self):
+        with patch.object(release.shutil, "which", return_value=None), self.assertRaises(SystemExit):
+            self.build("--notarize")
+        release.build_app.assert_not_called()
+        self.assertEqual(self.commands, [])
+
+    def test_layout_failure_detaches_without_compressing(self):
+        def fail_layout(*args):
+            if args[0] == "uv" and args[-1] != "--check":
+                raise RuntimeError("layout failed")
+            self.record(*args)
+
+        with patch.object(release, "run", fail_layout), self.assertRaisesRegex(RuntimeError, "layout failed"):
+            self.build()
+        self.assertEqual(self.commands[-1][:2], ("hdiutil", "detach"))
+        self.verify_installer.assert_not_called()
+
+    def test_layout_requires_artwork_and_custom_icon_flag(self):
+        release.create_disk_image(self.root / "image", self.root / "test.dmg")
+        mount = self.root / "image"
+        with self.assertRaisesRegex(SystemExit, "DS_Store"):
+            release.verify_layout(mount)
+        (mount / ".DS_Store").write_bytes(b"layout")
+        with self.assertRaisesRegex(SystemExit, "custom icon"):
+            release.verify_layout(mount)
+        self.responses["-aC"] = "1"
+        release.verify_layout(mount)
 
     def test_notarize_submits_only_to_apple_and_keeps_the_verified_image_separate(self):
         self.build("--notarize")
@@ -246,7 +280,7 @@ class ReleaseTests(unittest.TestCase):
             self.build("--draft")
         self.assertEqual(self.commands, [])
 
-        with patch.object(release.shutil, "which", return_value=None):
+        with patch.object(release.shutil, "which", side_effect=lambda name: None if name == "sentry" else name):
             # Local builds do not require Sparkle tools or the Sentry CLI.
             self.build()
             self.commands.clear()
@@ -368,10 +402,11 @@ class BuildAppPackagingTests(unittest.TestCase):
             self.commands.clear()
             with patch.object(release.tempfile, "TemporaryDirectory",
                               return_value=nullcontext(str(self.stage))), \
-                    patch.object(release, "read", side_effect=[uuid, symbol_uuid]):
+                    patch.object(release, "verify_layout") as verify_layout, patch.object(release, "read", side_effect=[uuid, symbol_uuid]):
                 try:
                     release.verify_installer(image, symbols, version, build, expected_commit)
                 finally:
+                    verify_layout.assert_called_once_with(self.stage)
                     self.assertEqual(self.commands[0], ("hdiutil", "verify", "-quiet", image))
                     self.assertIn("-readonly", self.commands[1])
                     self.assertEqual(self.commands[2][-1], contents.parent)
@@ -401,7 +436,7 @@ class BuildAppPackagingTests(unittest.TestCase):
         uuid = f"UUID: {'A' * 36} ({release.platform.machine()})"
         with patch.object(release.tempfile, "TemporaryDirectory",
                           return_value=nullcontext(str(self.stage))), \
-                patch.object(release, "read", side_effect=[uuid, uuid]):
+                patch.object(release, "verify_layout"), patch.object(release, "read", side_effect=[uuid, uuid]):
             release.verify_installer(self.root / "NeonInk.dmg", self.root / "NeonInk.dSYM",
                                      version, build, commit, identity)
 
