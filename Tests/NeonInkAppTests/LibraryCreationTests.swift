@@ -102,10 +102,12 @@ final class LibraryCreationTests: XCTestCase {
         XCTAssertTrue(fresh.documents.isEmpty)
         try FileManager.default.removeItem(at: nested)
         try await waitUntil { store.folderTreesByLibrary[id]?.first?.children.isEmpty == true }
+        XCTAssertEqual(store.focusFirstResultIn, id)
         store.openFind()
         store.beginCreation(.note)
         store.creation?.name = "Route.md"
         await store.submitCreation()
+        XCTAssertNil(store.focusFirstResultIn)
         try await waitUntil { store.loadedDocument?.id.relativePath == "Trips/Route.md" }
         await store.presentDefaultMarkdownMode()
         try await waitUntil { store.sourceEditor.isEditing && store.currentDocumentID?.relativePath == "Trips/Route.md" }

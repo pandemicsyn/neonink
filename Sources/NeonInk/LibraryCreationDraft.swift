@@ -85,6 +85,9 @@ extension AppStore {
         let library = draft.library
         let directory = draft.directory
         let kind = draft.kind
+        // The initial library scan normally focuses its first result. A newly created
+        // note owns focus even if the watcher publishes it before this write returns.
+        if kind == .note, focusFirstResultIn == library.id { focusFirstResultIn = nil }
         do {
             let path = try await Task.detached(priority: .userInitiated) { [name = draft.name, stateURL = persistence.fileURL] in
                 try kind.create(name: name, in: directory, library: library, stateURL: stateURL) {
