@@ -246,4 +246,12 @@ final class BearImportTests: XCTestCase {
             XCTAssertTrue(plan.warnings.contains(.missing(name + ".textbundle/text.md", "Gone")))
         }
     }
+
+    func testNestedListLinks() throws {
+        try put("A.textbundle/text.md", "- a\n\t- ![](assets/i.png) [[A]]\n    - ![](assets/i.png) [[A]]\n\n\t![](assets/i.png) [[A]]")
+        try put("A.textbundle/assets/i.png", "pixels")
+        let plan = try BearImport.preview(source: source, destination: destination)
+        let text = try XCTUnwrap(String(data: try XCTUnwrap(plan.payload["A.md"]), encoding: .utf8))
+        XCTAssertEqual(text.components(separatedBy: "![](A-assets/i.png) [A](A.md)").count, 4)
+    }
 }
