@@ -29,12 +29,14 @@ The installed executable’s architecture and UUID must match the build Mac and
 the debug symbols. If verification fails, the previous DMG, checksum and symbols
 stay together and the script stops before uploading them.
 
-## Check a downloaded beta on a second Mac
+## Check a downloaded beta
 
 Use the `NeonInk-Review.zip` from the same GitHub release as the installer.
 For a local check, run `./demo/prepare-review` at the commit being tested. It contains
 two disposable libraries, an oversized report and the original checksums.
-The **test Mac** needs macOS 27 or later, a fresh account and an MCP client.
+Run these checks on the build Mac using a fresh app profile, disposable
+libraries and a test MCP client. Use macOS 27 or later. Keep your everyday
+installation and libraries separate from the test profile.
 
 1. Download the DMG for the Mac’s architecture and the matching `.dmg.sha256`
    from the same release. In their download directory, run
@@ -146,8 +148,9 @@ Local artifacts remain under
 
 ## Publish a beta
 
-Verify the downloaded files, run the [second Mac checklist](#check-a-downloaded-beta-on-a-second-mac)
-and confirm the target commit and architecture. Verify that the GitHub draft and Sparkle feed include the matching section
+Run the [downloaded beta checks](#check-a-downloaded-beta) and confirm the
+target commit and architecture. Local verification is sufficient for publication.
+Verify that the GitHub draft and Sparkle feed include the matching section
 from [release notes](docs/releases.md). Publish the tested
 draft in place so the installer, checksum and feed keep their original bytes.
 
@@ -225,7 +228,8 @@ curl -fsSL https://neonink.app/download/checksum | cmp - "$dir"/*.dmg.sha256
 curl -fsSL https://neonink.app/download/samples | cmp - "$dir"/NeonInk-Review.zip
 ```
 
-Test an upgrade from an older installed beta on another Mac.
+Test an upgrade from an older installed beta using a disposable profile.
+You can optionally repeat the install and upgrade on another Mac.
 
 1. Choose **Check for Updates…** and confirm the version and highlights match
    the release. Cancel once to verify that installation requires confirmation.
