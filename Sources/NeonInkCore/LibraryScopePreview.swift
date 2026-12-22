@@ -16,12 +16,12 @@ public struct LibraryScopeID: Hashable, Sendable {
     }
 }
 
-private func pinnedDirectory(_ library: LibraryRecord) throws -> (MCPFileAccess.PinnedRoot, LibraryRootIdentity) {
-    let root = try MCPFileAccess.openPinnedRoot(for: library)
+private func pinnedDirectory(_ library: LibraryRecord) throws -> (PinnedFileAccess.PinnedRoot, LibraryRootIdentity) {
+    let root = try PinnedFileAccess.openPinnedRoot(for: library)
     guard let live = PinnedRootIdentityGuard.captureIdentity(ofDirectoryFD: root.fd),
           PinnedRootIdentityGuard.matchesBoundRootIdentity(library.rootIdentity, liveRootIdentity: live) else {
         root.close()
-        throw MCPReadError.libraryUnavailable(libraryID: library.id)
+        throw DocumentReadError.libraryUnavailable(libraryID: library.id)
     }
     return (root, live)
 }
@@ -41,13 +41,13 @@ public struct LibraryAccessPreview: Sendable {
     public static func load(_ library: LibraryRecord, comments: SharedCommentStore) async throws -> Self {
         try Task.checkCancellation()
         guard library.pendingReviewReset == nil else {
-            throw MCPReadError.libraryUnavailable(libraryID: library.id)
+            throw DocumentReadError.libraryUnavailable(libraryID: library.id)
         }
         let (root, identity) = try pinnedDirectory(library)
         defer { root.close() }
 
         var excluded: [String] = []
-        let files = try MCPFileAccess.discoverDocuments(
+        let files = try PinnedFileAccess.discoverDocuments(
             under: root, exclusions: library.exclusions,
             localPreview: .agentAccess { path in
                 if excluded.count < 5 { excluded.append(path) }
@@ -65,7 +65,7 @@ public struct LibraryAccessPreview: Sendable {
             }
         }
         try Task.checkCancellation()
-        try MCPFileAccess.verifyPinnedRootUnchanged(root)
+        try PinnedFileAccess.verifyPinnedRootUnchanged(root)
         return Self(scope: LibraryScopeID(library), identity: identity,
                     documentCount: files.count, included: files.prefix(5).map(\.relativePath),
                     excluded: excluded.sorted(), sharedThreadCount: sharedThreadCount, sharedThreadPaths: sharedThreadPaths)
@@ -94,15 +94,15 @@ public struct ExclusionInventory: Sendable {
         try load(library, hooks: .init())
     }
 
-    static func load(_ library: LibraryRecord, hooks: MCPFileAccess.TestHooks) throws -> Self {
+    static func load(_ library: LibraryRecord, hooks: PinnedFileAccess.TestHooks) throws -> Self {
         try Task.checkCancellation()
         let (root, identity) = try pinnedDirectory(library)
         defer { root.close() }
-        let files = try MCPFileAccess.discoverDocuments(
+        let files = try PinnedFileAccess.discoverDocuments(
             under: root, exclusions: library.exclusions, localPreview: .exclusionInventory, hooks: hooks
         )
         try Task.checkCancellation()
-        try MCPFileAccess.verifyPinnedRootUnchanged(root)
+        try PinnedFileAccess.verifyPinnedRootUnchanged(root)
         return Self(scope: LibraryScopeID(library), identity: identity, documents: files.map(\.relativePath),
                     caseSensitive: root.isCaseSensitiveVolume)
     }
@@ -133,7 +133,7 @@ public struct ExclusionInventory: Sendable {
     @concurrent
     public func impact(saved: [String], proposed: [String]) async throws -> Impact {
         guard scope.exclusions == Self.scanRules(saved: saved, proposed: proposed) else {
-            throw MCPReadError.libraryUnavailable(libraryID: scope.id)
+            throw DocumentReadError.libraryUnavailable(libraryID: scope.id)
         }
         let before = LibraryFileSystem.normalizedExclusions(saved)
         let after = LibraryFileSystem.normalizedExclusions(proposed)

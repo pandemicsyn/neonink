@@ -91,7 +91,7 @@ final class HumanIOAndWriteTransactionTests: XCTestCase {
         let fd = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
         guard fd >= 0 else { return false }
         defer { _ = Darwin.close(fd) }
-        return MCPFileAccess.dataWriteGenerationCount(forFD: fd) != nil
+        return PinnedFileAccess.dataWriteGenerationCount(forFD: fd) != nil
     }
 
     // MARK: - F16: Read Data, Identity & Mtime Come From Same Descriptor

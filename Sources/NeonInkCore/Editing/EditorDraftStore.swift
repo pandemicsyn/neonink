@@ -81,7 +81,7 @@ public actor EditorDraftStore {
         let writeGeneration: UInt32
 
         init?(fd: Int32, stat st: stat) {
-            guard let count = MCPFileAccess.dataWriteGenerationCount(forFD: fd) else { return nil }
+            guard let count = PinnedFileAccess.dataWriteGenerationCount(forFD: fd) else { return nil }
             device = st.st_dev
             inode = st.st_ino
             generation = st.st_gen

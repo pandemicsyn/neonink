@@ -35,7 +35,7 @@ struct STLFileStamp: Equatable, Sendable {
             size: Int64(info.st_size),
             mtimeSec: info.st_mtimespec.tv_sec,
             mtimeNsec: info.st_mtimespec.tv_nsec,
-            writeGen: MCPFileAccess.dataWriteGenerationCount(forFD: fd)
+            writeGen: PinnedFileAccess.dataWriteGenerationCount(forFD: fd)
         )
     }
 
@@ -99,7 +99,7 @@ public enum STLMeshLoader {
         let fileFD: Int32
         let fileRealPath: String
         let canonicalRelativePath: String?
-        let pinnedRoot: MCPFileAccess.PinnedRoot?
+        let pinnedRoot: PinnedFileAccess.PinnedRoot?
         let isCaseSensitive: Bool
         fileprivate let library: LibraryRecord?
         fileprivate let requestedPath: String
@@ -144,7 +144,7 @@ public enum STLMeshLoader {
 
     private static func localPath(in reference: String) -> String? {
         let path = String(reference.trimmingCharacters(in: .whitespacesAndNewlines).prefix { $0 != "#" && $0 != "?" })
-        guard !path.isEmpty, path.utf8.count <= MCPWritePathGuard.maxPathBytes,
+        guard !path.isEmpty, path.utf8.count <= DocumentWritePathGuard.maxPathBytes,
               !hasControlChars(path), !path.hasPrefix("//"), !path.hasSuffix("/"),
               !path.prefix(while: { $0 != "/" }).contains(":") else { return nil }
         return path
@@ -236,11 +236,11 @@ public enum STLMeshLoader {
             throw STLMeshError.invalidPath("Choose a local file.")
         }
         let rawPath = url.path
-        guard !rawPath.isEmpty, rawPath.utf8.count <= MCPWritePathGuard.maxPathBytes,
+        guard !rawPath.isEmpty, rawPath.utf8.count <= DocumentWritePathGuard.maxPathBytes,
               !hasControlChars(rawPath), !rawPath.hasSuffix("/") else {
             throw STLMeshError.invalidPath("Invalid standalone STL path.")
         }
-        guard let (canonicalPath, _) = MCPFileAccess.authorizedCanonicalRootComponents(for: rawPath) else {
+        guard let (canonicalPath, _) = PinnedFileAccess.authorizedCanonicalRootComponents(for: rawPath) else {
             throw STLMeshError.pathTraversal(url.lastPathComponent)
         }
         let fileName = (rawPath as NSString).lastPathComponent
@@ -270,8 +270,8 @@ public enum STLMeshLoader {
     private static func openValidatedLibrary(relativePath: String, in library: LibraryRecord) throws -> OpenedTarget {
         let components = try validateRelativePath(relativePath)
 
-        let pinnedRoot: MCPFileAccess.PinnedRoot
-        do { pinnedRoot = try MCPFileAccess.openPinnedRoot(for: library) }
+        let pinnedRoot: PinnedFileAccess.PinnedRoot
+        do { pinnedRoot = try PinnedFileAccess.openPinnedRoot(for: library) }
         catch { throw STLMeshError.libraryUnavailable(libraryID: library.id) }
         var keepRoot = false
         defer { if !keepRoot { pinnedRoot.close() } }
@@ -279,7 +279,7 @@ public enum STLMeshLoader {
         guard PinnedRootIdentityGuard.matchesBoundRootIdentity(library.rootIdentity, pinnedRootFD: pinnedRoot.fd) else {
             throw STLMeshError.rootIdentityMismatch(libraryID: library.id)
         }
-        let isCaseSensitive = pinnedRoot.isCaseSensitiveVolume && !MCPWritePathGuard.isRootCaseInsensitive(rootFD: pinnedRoot.fd)
+        let isCaseSensitive = pinnedRoot.isCaseSensitiveVolume && !DocumentWritePathGuard.isRootCaseInsensitive(rootFD: pinnedRoot.fd)
         try enforceExclusions(relativePath: relativePath, components: components, exclusions: library.exclusions, isCaseSensitive: isCaseSensitive)
 
         let fileFD = try openModel(relativePath, under: pinnedRoot.fd, label: relativePath)
@@ -314,11 +314,11 @@ public enum STLMeshLoader {
     /// and subsequent `STLAssetWatcher` revalidation.
     private static func verifyStandaloneDescriptor(fd: Int32, canonicalPath: String, label: String) throws -> String {
         _ = try statRegularFile(fd: fd, label: label)
-        guard let realPath = MCPFileAccess.realPathForFD(fd) else {
+        guard let realPath = PinnedFileAccess.realPathForFD(fd) else {
             throw STLMeshError.ioFailure("Could not verify canonical file path.")
         }
         let isCaseSensitive = Darwin.fpathconf(fd, _PC_CASE_SENSITIVE) == 1
-        guard MCPWritePathGuard.pathsMatch(realPath, canonicalPath, isCaseSensitive: isCaseSensitive) else {
+        guard DocumentWritePathGuard.pathsMatch(realPath, canonicalPath, isCaseSensitive: isCaseSensitive) else {
             throw STLMeshError.pathTraversal(label)
         }
         guard isSTLExtension((realPath as NSString).pathExtension) else { throw STLMeshError.unsupportedFileType(label) }
@@ -356,25 +356,25 @@ public enum STLMeshLoader {
     private static func verifyWithinRoot(
         fileFD: Int32,
         requestedPath: String,
-        pinnedRoot: MCPFileAccess.PinnedRoot,
+        pinnedRoot: PinnedFileAccess.PinnedRoot,
         library: LibraryRecord,
         isCaseSensitive: Bool
     ) throws -> (relativePath: String, fileURL: URL) {
         guard PinnedRootIdentityGuard.matchesBoundRootIdentity(library.rootIdentity, pinnedRootFD: pinnedRoot.fd),
-              let currentRoot = MCPFileAccess.realPathForFD(pinnedRoot.fd),
-              MCPWritePathGuard.pathsMatch(currentRoot, pinnedRoot.realPath, isCaseSensitive: isCaseSensitive) else {
+              let currentRoot = PinnedFileAccess.realPathForFD(pinnedRoot.fd),
+              DocumentWritePathGuard.pathsMatch(currentRoot, pinnedRoot.realPath, isCaseSensitive: isCaseSensitive) else {
             throw STLMeshError.rootIdentityMismatch(libraryID: library.id)
         }
-        guard let realFile = MCPFileAccess.realPathForFD(fileFD) else {
+        guard let realFile = PinnedFileAccess.realPathForFD(fileFD) else {
             throw STLMeshError.ioFailure("Could not verify canonical file path.")
         }
-        guard let rel = MCPFileAccess.relativePath(fromRootRealPath: pinnedRoot.realPath, toFileRealPath: realFile, isCaseSensitive: isCaseSensitive),
-              MCPWritePathGuard.pathsMatch(rel, requestedPath, isCaseSensitive: isCaseSensitive) else {
+        guard let rel = PinnedFileAccess.relativePath(fromRootRealPath: pinnedRoot.realPath, toFileRealPath: realFile, isCaseSensitive: isCaseSensitive),
+              DocumentWritePathGuard.pathsMatch(rel, requestedPath, isCaseSensitive: isCaseSensitive) else {
             throw STLMeshError.pathTraversal(requestedPath)
         }
         let comps = rel.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
         try enforceExclusions(relativePath: rel, components: comps, exclusions: library.exclusions, isCaseSensitive: isCaseSensitive)
-        if MCPFileAccess.hasPackageAncestorOnDisk(realRelativePath: rel, pinnedRootRealPath: pinnedRoot.realPath, includeLeaf: false) {
+        if PinnedFileAccess.hasPackageAncestorOnDisk(realRelativePath: rel, pinnedRootRealPath: pinnedRoot.realPath, includeLeaf: false) {
             throw STLMeshError.excludedPath(rel)
         }
         guard isSTLExtension((rel as NSString).pathExtension) else { throw STLMeshError.unsupportedFileType(rel) }
@@ -425,22 +425,22 @@ public enum STLMeshLoader {
     }
 
     private static func validateRelativePath(_ path: String) throws -> [String] {
-        guard !path.isEmpty, path.utf8.count <= MCPWritePathGuard.maxPathBytes,
+        guard !path.isEmpty, path.utf8.count <= DocumentWritePathGuard.maxPathBytes,
               !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               !hasControlChars(path), !path.contains("\\"), !path.hasPrefix("/"), !path.hasSuffix("/") else {
             throw STLMeshError.invalidPath("Invalid relative STL path.")
         }
         let comps = path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
-        guard !comps.isEmpty, comps.count <= MCPWritePathGuard.maxComponentCount else {
+        guard !comps.isEmpty, comps.count <= DocumentWritePathGuard.maxComponentCount else {
             throw STLMeshError.invalidPath("Path exceeds allowed depth.")
         }
         for comp in comps {
             if comp == ".." { throw STLMeshError.pathTraversal(path) }
-            if comp.isEmpty || comp == "." || comp.utf8.count > MCPWritePathGuard.maxComponentBytes {
+            if comp.isEmpty || comp == "." || comp.utf8.count > DocumentWritePathGuard.maxComponentBytes {
                 throw STLMeshError.invalidPath("Invalid path component.")
             }
         }
-        if comps.contains(where: { $0.hasPrefix(".") }) || MCPFileAccess.hasPackageAncestorComponent(comps, includeLeaf: false) {
+        if comps.contains(where: { $0.hasPrefix(".") }) || PinnedFileAccess.hasPackageAncestorComponent(comps, includeLeaf: false) {
             throw STLMeshError.excludedPath(path)
         }
         guard isSTLExtension((comps[comps.count - 1] as NSString).pathExtension) else {
@@ -464,7 +464,7 @@ public enum STLMeshLoader {
 
     static func enforceExclusions(relativePath: String, components: [String], exclusions: [String], isCaseSensitive: Bool) throws {
         do {
-            try MCPWritePathGuard.enforceExclusions(relativePath: relativePath, components: components, exclusions: exclusions, caseInsensitive: !isCaseSensitive)
+            try DocumentWritePathGuard.enforceExclusions(relativePath: relativePath, components: components, exclusions: exclusions, caseInsensitive: !isCaseSensitive)
         } catch {
             throw STLMeshError.excludedPath(relativePath)
         }
