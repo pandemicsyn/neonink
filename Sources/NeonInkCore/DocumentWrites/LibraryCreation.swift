@@ -31,6 +31,8 @@ public enum LibraryCreation: Sendable {
             let current = try reauthorize()
             let root = try DocumentWritePathGuard.openPinnedRootDirectory(for: current)
             defer { root.close() }
+            let lock = try LibraryMutationLock.acquire(root: root.identity, stateURL: stateURL, exclusive: false, timeout: 1)
+            defer { close(lock) }
             try Self.verify(library, current, root.fd)
             try DocumentWritePathGuard.enforceExclusions(
                 relativePath: path, components: components, exclusions: current.exclusions,

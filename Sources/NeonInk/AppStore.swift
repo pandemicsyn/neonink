@@ -1093,7 +1093,7 @@ public final class AppStore {
         latestSnapshotsByLibrary[libraryID] = snapshot
         defer {
             if let pending = pendingItemScans[libraryID],
-               snapshot.capturedAt >= pending.capturedAt || snapshot.documents == pending.documents {
+               snapshot.capturedAt >= pending.capturedAt || (snapshot.documents == pending.documents && snapshot.folders == pending.folders) {
                 pendingItemScans[libraryID] = nil
             }
         }

@@ -54,4 +54,41 @@ final class LibraryItemLifecycleTests: XCTestCase {
         XCTAssertEqual(notes.map(\.documentID), [moved])
         XCTAssertEqual(notes.first?.id, note.id)
     }
+
+    func testCopyThenTrashDoesNotTransferHistoryOrCreateInbox() async throws {
+        let base = URL(fileURLWithPath: "/private/tmp", isDirectory: true).appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let root = base.appendingPathComponent("Journal")
+        let trash = base.appendingPathComponent("Trash")
+        for url in [root, trash] { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true) }
+        let data = Data("Trail".utf8)
+        try data.write(to: root.appendingPathComponent("A.md"))
+        let state = base.appendingPathComponent("state.json")
+        let store = AppStore(persistence: PersistenceStore(fileURL: state), autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        let library = try XCTUnwrap(store.addLibrary(url: root))
+        let id = library.id
+        let original = DocumentID(libraryID: id, relativePath: "A.md")
+        let duplicate = DocumentID(libraryID: id, relativePath: "B.md")
+        for _ in 0..<200 where store.latestSnapshotsByLibrary[id] == nil { try await Task.sleep(for: .milliseconds(25)) }
+        let revision = try XCTUnwrap(store.latestSnapshotsByLibrary[id]?.documents[original]?.revision)
+        let anchor = TextQuoteAnchor(quote: "Trail", prefix: "", suffix: "", anchoredRevision: revision, surface: .markdownSource, utf16Range: NSRange(location: 0, length: 5))
+        _ = try await store.privateNoteStore.createNote(documentID: original, anchor: anchor)
+        let copy = try LibraryItemPlan(library: library, source: "A.md", action: .copy, destination: "B.md")
+        _ = try copy.execute(stateURL: state)
+        try await store.reconcileItemChange(id)
+        for _ in 0..<200 where store.pendingItemScans[id] != nil { try await Task.sleep(for: .milliseconds(25)) }
+        let remove = try LibraryItemPlan(library: library, source: "A.md", action: .trash)
+        try await store.checkHistory(remove)
+        _ = try remove.commit(stateURL: state, trashDirectory: trash)
+        try await store.reconcileItemChange(id)
+        for _ in 0..<200 where store.pendingItemScans[id] != nil { try await Task.sleep(for: .milliseconds(25)) }
+        XCTAssertNotNil(store.latestSnapshotsByLibrary[id]?.documents[duplicate])
+        XCTAssertNil(store.latestSnapshotsByLibrary[id]?.documents[original])
+        let copiedNotes = try await store.privateNoteStore.notes(for: duplicate)
+        XCTAssertTrue(copiedNotes.isEmpty)
+        await store.refreshReviewInboxFromStore()
+        XCTAssertTrue(store.reviewInboxEntries.isEmpty)
+        XCTAssertEqual(store.mcpGrantStatus(for: id), .off)
+    }
 }

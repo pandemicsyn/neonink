@@ -791,9 +791,6 @@ private struct FolderTreeNodeView: View {
             .accessibilityLabel("Folder \(node.name), \(SidebarView.documentCountLabel(node.documentCount))")
             .libraryItem(store, id: DocumentID(libraryID: node.libraryID, relativePath: node.relativePath), folder: true)
             .accessibilityHint("Filter document list to \(node.relativePath)")
-            .contextMenu {
-                CreationActions(store: store, destination: .folder(libraryID: node.libraryID, relativePath: node.relativePath))
-            }
 
             if hasChildren && isExpanded {
                 ForEach(node.children) { child in

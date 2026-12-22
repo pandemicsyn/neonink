@@ -91,6 +91,10 @@ extension View {
             .focusedValue(\.libraryTarget, target)
             .onPasteCommand(of: [LibraryTransfer.type]) { LibraryTransfer.paste($0.first, store: store, target: target) }
             .contextMenu {
+                if folder, !target.root {
+                    CreationActions(store: store, destination: .folder(libraryID: id.libraryID, relativePath: id.relativePath))
+                    Divider()
+                }
                 LibraryItemActions(store: store, target: target)
                 if target.root, let library = store.library(for: id.libraryID) {
                     Divider()
@@ -157,7 +161,7 @@ extension AppStore {
     }
 
     func organize(_ id: DocumentID, action: LibraryItemPlan.Action, directory: String = "", rename: Bool = false) {
-        guard !organizingItem, let library = library(for: id.libraryID) else { return }
+        guard !organizingItem, creation == nil, let library = library(for: id.libraryID) else { return }
         organizingItem = true
         Task {
             defer { organizingItem = false }
@@ -201,6 +205,7 @@ extension AppStore {
                 let receipt = try await Task.detached { try plan.execute(stateURL: state) }.value
                 if let receipt { lastTrashedItem = receipt }
                 if action != .copy { remapSelection(plan) }
+                if action != .trash { expandDestination(libraryID: id.libraryID, directory: directory) }
                 try await reconcileItemChange(id.libraryID)
             } catch { showItemError(error) }
         }
@@ -281,20 +286,20 @@ extension AppStore {
 
     /// A second operation must not collapse a copy followed by a deletion into
     /// one content-based rename. Wait for the monitor and gate on its applied snapshot.
-    private func reconcileItemChange(_ id: UUID) async throws {
+    func reconcileItemChange(_ id: UUID) async throws {
         let result = await changeMonitor.rescan(libraryID: id, forceFullHash: false)
         guard case .success(let outcome) = result else {
             scanLibrary(id: id)
             throw ItemWarning(message: "The files changed on disk. Refresh the library before continuing.")
         }
         if let current = latestSnapshotsByLibrary[id], current.capturedAt < outcome.snapshot.capturedAt,
-           current.documents != outcome.snapshot.documents {
+           current.documents != outcome.snapshot.documents || current.folders != outcome.snapshot.folders {
             pendingItemScans[id] = outcome.snapshot
         }
     }
 
     func undoTrash() {
-        guard !organizingItem, let receipt = lastTrashedItem, let library = library(for: receipt.libraryID) else { return }
+        guard !organizingItem, creation == nil, let receipt = lastTrashedItem, let library = library(for: receipt.libraryID) else { return }
         organizingItem = true
         Task {
             defer { organizingItem = false }

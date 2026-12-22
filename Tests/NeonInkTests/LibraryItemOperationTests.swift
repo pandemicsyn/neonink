@@ -3,7 +3,7 @@ import Foundation
 import XCTest
 
 final class LibraryItemOperationTests: XCTestCase {
-    private let base = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+    private let base = URL(fileURLWithPath: "/private/tmp", isDirectory: true).appendingPathComponent(UUID().uuidString)
     private var root: URL { base.appendingPathComponent("Library") }
     private var state: URL { base.appendingPathComponent("state.json") }
     private var trash: URL { base.appendingPathComponent("Trash") }
@@ -107,5 +107,19 @@ final class LibraryItemOperationTests: XCTestCase {
         record.rootIdentity = LibraryRootIdentity(systemNumber: actual.systemNumber + 1, fileNumber: actual.fileNumber, volumeUUID: uuid)
         let plan = try LibraryItemPlan(library: record, source: "Field", action: .move, destination: "Trip")
         _ = try plan.execute(stateURL: state)
+    }
+
+    func testFolderOnlyMoveAndCopy() async throws {
+        let folder = root.appendingPathComponent("Empty/Nested")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let record = library
+        let copy = try LibraryItemPlan(library: record, source: "Empty", action: .copy, destination: "Spare")
+        _ = try copy.execute(stateURL: state)
+        let move = try LibraryItemPlan(library: record, source: "Empty", action: .move, destination: "Archive/Empty")
+        _ = try move.execute(stateURL: state)
+        let snapshot = try await LibrarySnapshotScanner().scanSnapshot(for: record).get()
+        XCTAssertTrue(snapshot.folders.contains("Spare/Nested"))
+        XCTAssertTrue(snapshot.folders.contains("Archive/Empty/Nested"))
+        XCTAssertFalse(snapshot.folders.contains("Empty"))
     }
 }
