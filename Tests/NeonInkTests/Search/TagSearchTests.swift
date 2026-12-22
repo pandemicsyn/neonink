@@ -156,4 +156,19 @@ extension TagSearchTests {
         #expect(results.count == 17)
         #expect(results.allSatisfy { $0.libraryID == library.id })
     }
+
+    @Test func `continuations and entities`() {
+        for source in [
+            "Trip notes\n  see #travel", "Trip notes\n    see #travel",
+            "- item\n    over #travel", "> a\n>  b #travel",
+            "> quote\nlazy #travel", "- item\nlazy #travel",
+            "line\\\nsee #travel", "[foo]: /u\nsee #travel",
+            "| A |\n|---|\n| x \\| y #travel |",
+            "&#35;num &#x23;hex &num;entity \\#escaped #travel"
+        ] {
+            #expect(MarkdownMetadata.extract(from: source).tags == ["travel"], "\(source)")
+        }
+        let nested = "---\na: " + String(repeating: "[", count: 500) + "x" + String(repeating: "]", count: 500) + "\n---"
+        #expect(MarkdownMetadata.frontmatterRange(in: nested) == nil)
+    }
 }

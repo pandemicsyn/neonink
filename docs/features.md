@@ -70,7 +70,7 @@ The original backup or export stays untouched. Open the resulting folder as a pr
 
 In the source build, open **Search text** (`⌥⌘F`) and choose one library or all connected libraries. Try `tag:travel -tag:archived "blue hour"` to find travel notes and skip archived ones. Use `is:untagged` for documents without tags. A parent like `tag:travel` includes `#Travel/Iceland` and counts each document once.
 
-Neon Ink reads inline tags and the YAML `tags` and `aliases` properties at the beginning of Markdown files. Use a single value or a list. Quote YAML values that start with `#`. Properties stay in the source and out of the reading outline. Neon Ink treats malformed headers, headers over 64 KiB and headers containing both `&` and `*` as ordinary Markdown. This keeps YAML anchor expansion out of the reader. Rebuilding search restores the local index from your files.
+Neon Ink reads inline tags and the YAML `tags` and `aliases` properties at the beginning of Markdown files. Use a single value or a list. Quote YAML values that start with `#`. Properties stay in the source and out of the reading outline. Neon Ink treats malformed or deeply nested headers, headers over 64 KiB and headers containing both `&` and `*` as ordinary Markdown. This keeps YAML anchor expansion out of the reader. Rebuilding search restores the local index from your files.
 
 **Planned for [milestone 7](../ROADMAP.md#7-navigate-and-organize-your-workspace).** The sidebar follows the folders you see in Finder. A file such as `Trips/Iceland.md` can appear under both `#travel/iceland` and `#photography`. Opening either tag shows the same note at the same path.
 

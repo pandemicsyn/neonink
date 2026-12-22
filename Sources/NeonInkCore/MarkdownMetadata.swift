@@ -33,7 +33,7 @@ public struct MarkdownMetadata: Sendable, Equatable {
                     let yaml = input[start..<cursor]
                     // Yams resolves anchors while composing. Alias graphs used as
                     // mapping keys can require exponential hashing even in tiny files.
-                    guard !(yaml.utf8.contains(38) && yaml.utf8.contains(42)),
+                    guard isBoundedHeader(yaml),
                           let mapping = try? Yams.compose(yaml: String(yaml))?.mapping else { return nil }
                     return (source.startIndex..<next, mapping)
                 }
@@ -41,6 +41,21 @@ public struct MarkdownMetadata: Sendable, Equatable {
             cursor = next
         }
         return nil
+    }
+
+    /// Conservative preflight before composing an untrusted YAML tree. Bound
+    /// both block indentation and flow collections, including complex keys.
+    private static func isBoundedHeader(_ yaml: Substring) -> Bool {
+        guard !(yaml.utf8.contains(38) && yaml.utf8.contains(42)) else { return false }
+        var collections = 0
+        for line in yaml.split(whereSeparator: \.isNewline) {
+            if line.prefix(while: { $0.isWhitespace || $0 == "-" || $0 == "?" }).count > 64 { return false }
+            for byte in line.utf8 where byte == 91 || byte == 123 {
+                collections += 1
+                if collections > 128 { return false }
+            }
+        }
+        return true
     }
 
     public static func extract(from source: String) -> MarkdownMetadata {
@@ -90,8 +105,10 @@ public struct MarkdownMetadata: Sendable, Equatable {
         return tag
     }
 
-    /// CommonMark supplies UTF-8 source columns. Scan original prose spans so escaped
-    /// hashes stay escaped and link destinations, HTML and code never become tags.
+    // CommonMark decodes escapes and entities. Mask literal hashes before
+    // parsing, then use prose nodes directly. Source columns can shift on
+    // lazy blockquote/list continuations and escaped table separators.
+    private static let literalHash = try! NSRegularExpression(pattern: ##"\\#|&(?:#0*35|#[xX]0*23|num);"##)
     private static let candidate = try! NSRegularExpression(
         pattern: #"\[\[[^\[\]\r\n]*\]\]|(?<![^\s(\[{"'“‘*])#([\p{L}\p{M}\p{N}_/-]+)"#
     )
@@ -99,16 +116,11 @@ public struct MarkdownMetadata: Sendable, Equatable {
     private static func inlineTags(in body: String, add: (String) -> Void) {
         guard body.utf8.contains(35),
               body.range(of: #"#([\p{L}\p{N}_-])"#, options: .regularExpression) != nil else { return }
-        let lines = body.split(omittingEmptySubsequences: false) { $0 == "\r" || $0 == "\n" || $0 == "\r\n" }
+        let protected = literalHash.stringByReplacingMatches(in: body, range: NSRange(body.startIndex..., in: body), withTemplate: "＃")
         func visit(_ node: any Markup, depth: Int) {
             guard depth < 128, !(node is Link), !(node is Image) else { return }
-            if node is Markdown.Text, let range = node.range {
-                let start = range.lowerBound
-                let end = range.upperBound
-                guard start.line == end.line, lines.indices.contains(start.line - 1) else { return }
-                let line = lines[start.line - 1].utf8
-                guard start.column > 0, end.column >= start.column, end.column <= line.count + 1 else { return }
-                let span = String(decoding: line.dropFirst(start.column - 1).prefix(end.column - start.column), as: UTF8.self)
+            if let text = node as? Markdown.Text {
+                let span = text.string
                 for match in candidate.matches(in: span, range: NSRange(span.startIndex..., in: span)) {
                     if let tag = Range(match.range(at: 1), in: span) { add(String(span[tag])) }
                 }
@@ -116,6 +128,6 @@ public struct MarkdownMetadata: Sendable, Equatable {
             }
             for child in node.children { visit(child, depth: depth + 1) }
         }
-        visit(Document(parsing: body, options: [.disableSmartOpts]), depth: 0)
+        visit(Document(parsing: protected, options: [.disableSmartOpts]), depth: 0)
     }
 }
