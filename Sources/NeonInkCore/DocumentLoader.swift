@@ -262,7 +262,7 @@ public enum DocumentLoader {
                 libraryRootURL: library.rootURL
             ))
         }
-        let outcome = parser.parseOutcome(decodedText)
+        let outcome = parser.parseOutcome(MarkdownMetadata.body(from: decodedText))
 
         switch outcome {
         case .rejected(let diagnostic):

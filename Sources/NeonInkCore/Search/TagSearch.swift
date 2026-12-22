@@ -1,0 +1,156 @@
+import Foundation
+
+/// The library scope is always supplied separately by the caller. Filters intersect
+/// with that scope and with one another, before ranking and limiting results.
+public struct DocumentSearchQuery: Sendable, Equatable {
+    public var text: String
+    public var requiredTags: [String]
+    public var excludedTags: [String]
+    public var untagged: Bool
+
+    public init(text: String = "", requiredTags: [String] = [], excludedTags: [String] = [], untagged: Bool = false) {
+        self.text = text
+        self.requiredTags = requiredTags
+        self.excludedTags = excludedTags
+        self.untagged = untagged
+    }
+
+    public init(parsing input: String) {
+        self.init()
+        var quoted = false
+        var words: [String] = []
+        for word in input.split(whereSeparator: \.isWhitespace) {
+            let lower = word.lowercased()
+            if !quoted, lower == "is:untagged" {
+                untagged = true
+            } else if !quoted, lower.hasPrefix("tag:"), let tag = MarkdownMetadata.validTag(String(word.dropFirst(4))) {
+                requiredTags.append(tag)
+            } else if !quoted, lower.hasPrefix("-tag:"), let tag = MarkdownMetadata.validTag(String(word.dropFirst(5))) {
+                excludedTags.append(tag)
+            } else {
+                words.append(String(word))
+                for character in word where character == "\"" { quoted.toggle() }
+            }
+        }
+        text = words.joined(separator: " ")
+    }
+}
+
+extension SearchIndex {
+    static func prepareMetadata(_ db: SearchDatabase) throws {
+        var hasMetadata = false
+        try db.run("PRAGMA table_info(documents)") { row in
+            if SearchDatabase.text(row, 1) == "metadata_ready" { hasMetadata = true }
+        }
+        if !hasMetadata {
+            try db.run("ALTER TABLE documents ADD COLUMN metadata_ready INTEGER NOT NULL DEFAULT 0")
+        } else {
+            var tables: Int64 = 0
+            try db.run("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('document_tags', 'document_aliases')") {
+                tables = SearchDatabase.int64($0, 0)
+            }
+            if tables != 2 { try db.run("UPDATE documents SET metadata_ready = 0") }
+        }
+        try db.run("""
+        CREATE TABLE IF NOT EXISTS document_tags (
+            source INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+            tag TEXT NOT NULL, PRIMARY KEY(source, tag)
+        ) WITHOUT ROWID
+        """)
+        try db.run("CREATE INDEX IF NOT EXISTS tags_by_name ON document_tags(tag, source)")
+        try db.run("""
+        CREATE TABLE IF NOT EXISTS document_aliases (
+            source INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+            position INTEGER NOT NULL, alias TEXT NOT NULL, PRIMARY KEY(source, position)
+        ) WITHOUT ROWID
+        """)
+    }
+
+    func insertMetadata(_ metadata: MarkdownMetadata, source: Int64) throws {
+        var keys = Set<String>()
+        for tag in metadata.tags {
+            var path = ""
+            for part in MarkdownMetadata.key(tag).split(separator: "/") {
+                if !path.isEmpty { path += "/" }
+                path += part
+                if keys.insert(path).inserted {
+                    try database.run("INSERT INTO document_tags(source, tag) VALUES (?, ?)", bindings: [.int64(source), .text(path)])
+                }
+            }
+        }
+        for (position, alias) in metadata.aliases.enumerated() {
+            try database.run("INSERT INTO document_aliases(source, position, alias) VALUES (?, ?, ?)",
+                             bindings: [.int64(source), .int64(Int64(position)), .text(alias)])
+        }
+    }
+
+    /// Like indexedRevisions, this is an inventory read for one caller-authorized library.
+    public func aliases(in libraryID: UUID) throws -> [String: [String]] {
+        var result: [String: [String]] = [:]
+        try database.run("""
+        SELECT d.path, a.alias FROM documents d JOIN document_aliases a ON a.source = d.id
+        WHERE d.library = ? ORDER BY d.path, a.position
+        """, [libraryID.uuidString]) { row in
+            result[SearchDatabase.text(row, 0), default: []].append(SearchDatabase.text(row, 1))
+        }
+        return result
+    }
+
+    public func tagCounts(in libraries: [LibraryRecord], allowedLibraryIDs: Set<UUID>? = nil) throws -> [String: Int] {
+        var scope = Self.connectedLibraryIDs(from: libraries, allowedLibraryIDs: allowedLibraryIDs)
+        var counts: [String: Int] = [:]
+        for library in libraries where scope.remove(library.id) != nil {
+            let rules = LibraryFileSystem.normalizedExclusions(library.exclusions)
+            try database.run("""
+            SELECT d.path, t.tag FROM documents d JOIN document_tags t ON t.source = d.id
+            WHERE d.library = ?
+            """, [library.id.uuidString]) { row in
+                guard !LibraryFileSystem.isPathExcluded(relativePath: SearchDatabase.text(row, 0), normalizedExclusions: rules) else { return }
+                counts[SearchDatabase.text(row, 1), default: 0] += 1
+            }
+        }
+        return counts
+    }
+
+    struct Selection {
+        let sql: String
+        let bindings: [SQLiteBinding]
+        let hasText: Bool
+    }
+
+    static func selection(_ query: DocumentSearchQuery, scope: Set<UUID>, limit: Int) -> Selection? {
+        let phrase = prefixPhrase(for: query.text)
+        let count = query.requiredTags.count + query.excludedTags.count
+        guard !scope.isEmpty, limit > 0, count <= 64, !query.text.utf8.contains(0),
+              phrase != nil || count > 0 || query.untagged else { return nil }
+        let placeholders = Array(repeating: "?", count: scope.count).joined(separator: ",")
+        var clauses = ["d.library IN (\(placeholders))"]
+        var bindings = scope.map { SQLiteBinding.text($0.uuidString) }
+        var from = "documents d"
+        var order = "d.library, d.path"
+        if let phrase {
+            from = "content_fts JOIN documents d ON d.id = content_fts.rowid"
+            clauses.append("content_fts MATCH ?")
+            bindings.append(.text(phrase))
+            order = "bm25(content_fts, 8, 4, 1), " + order
+        }
+        if count > 0 || query.untagged { clauses.append("d.metadata_ready = 1") }
+        if query.untagged {
+            clauses.append("NOT EXISTS (SELECT 1 FROM document_tags t WHERE t.source = d.id)")
+        }
+        for (tags, op) in [(query.requiredTags, "IN"), (query.excludedTags, "NOT IN")] {
+            for raw in tags {
+                guard let tag = MarkdownMetadata.validTag(raw) else { return nil }
+                clauses.append("d.id \(op) (SELECT source FROM document_tags WHERE tag = ?)")
+                bindings.append(.text(MarkdownMetadata.key(tag)))
+            }
+        }
+        let sql = "FROM \(from) WHERE \(clauses.joined(separator: " AND ")) ORDER BY \(order) LIMIT ?"
+        return Selection(sql: sql, bindings: bindings + [.int64(Int64(limit))], hasText: phrase != nil)
+    }
+
+    public func search(_ query: DocumentSearchQuery, allowedLibraryIDs: Set<UUID>, limit: Int = 100) throws -> [SearchResult] {
+        guard let plan = Self.selection(query, scope: allowedLibraryIDs, limit: limit) else { return [] }
+        return try results("SELECT d.library, d.path, d.revision, d.title " + plan.sql, bindings: plan.bindings)
+    }
+}

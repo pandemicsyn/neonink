@@ -11,6 +11,7 @@ public struct SearchRecord: Sendable, Equatable {
     public let headings: [String]
     public let body: String
     public let outboundLinks: [String]
+    public internal(set) var metadata = MarkdownMetadata()
     var candidates: [SearchLinkCandidate] = []
     var references: [String: [IndexedLinkReference]] = [:]
     var resolvedHrefs: [String: String] = [:]
@@ -90,7 +91,7 @@ public actor SearchIndex {
     public nonisolated let databaseURL: URL
     public nonisolated let didRecoverFromCorruption: Bool
 
-    private let database: SearchDatabase
+    let database: SearchDatabase
     private var pendingRecoveryID: UUID?
 
     enum SyncActivity: Equatable, Sendable {
@@ -226,7 +227,7 @@ public actor SearchIndex {
 
     /// FTS5 treats only the last token as a prefix when the star follows the closing quote.
     /// Keep all user input inside the quotes so it cannot introduce search operators.
-    private static func prefixPhrase(for query: String) -> String? {
+    static func prefixPhrase(for query: String) -> String? {
         let input = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !input.isEmpty, !input.utf8.contains(0) else { return nil }
         return "\"" + input.replacingOccurrences(of: "\"", with: "\"\"") + "\"*"
@@ -238,24 +239,7 @@ public actor SearchIndex {
         allowedLibraryIDs: Set<UUID>,
         limit: Int = 100
     ) throws -> [SearchResult] {
-        guard !allowedLibraryIDs.isEmpty, limit > 0, let phrase = Self.prefixPhrase(for: query) else {
-            return []
-        }
-        let sortedAllowed = allowedLibraryIDs.map(\.uuidString).sorted()
-        let placeholders = Array(repeating: "?", count: sortedAllowed.count).joined(separator: ",")
-        let bindings: [SQLiteBinding] = [.text(phrase)]
-            + sortedAllowed.map(SQLiteBinding.text)
-            + [.int64(Int64(limit))]
-
-        return try results(
-            """
-            SELECT d.library, d.path, d.revision, d.title
-            FROM content_fts JOIN documents d ON d.id = content_fts.rowid
-            WHERE content_fts MATCH ? AND d.library IN (\(placeholders))
-            ORDER BY bm25(content_fts, 8, 4, 1), d.library, d.path LIMIT ?
-            """,
-            bindings: bindings
-        )
+        try search(DocumentSearchQuery(parsing: query), allowedLibraryIDs: allowedLibraryIDs, limit: limit)
     }
 
     /// Searches only within currently connected libraries (optionally restricted to `allowedLibraryIDs`).
@@ -266,7 +250,10 @@ public actor SearchIndex {
         limit: Int = 100
     ) throws -> [SearchResult] {
         let scoped = Self.connectedLibraryIDs(from: libraries, allowedLibraryIDs: allowedLibraryIDs)
-        return try search(query, allowedLibraryIDs: scoped, limit: limit)
+        return try search(query, allowedLibraryIDs: scoped, limit: limit).filter { match in
+            guard let library = libraries.first(where: { $0.id == match.libraryID }) else { return false }
+            return !SearchExclusions.isExcluded(relativePath: match.relativePath, in: library)
+        }
     }
 
     /// Searches with FTS5 contextual snippets, UTF-16 match highlight ranges, and matched section headings.
@@ -275,21 +262,17 @@ public actor SearchIndex {
         allowedLibraryIDs: Set<UUID>,
         limit: Int = 100
     ) throws -> [SearchSnippetResult] {
-        guard !allowedLibraryIDs.isEmpty, limit > 0, let phrase = Self.prefixPhrase(for: query) else {
-            return []
+        let filters = DocumentSearchQuery(parsing: query)
+        guard let plan = Self.selection(filters, scope: allowedLibraryIDs, limit: limit) else { return [] }
+        if !plan.hasText {
+            return try search(filters, allowedLibraryIDs: allowedLibraryIDs, limit: limit).map {
+                SearchSnippetResult(result: $0, matchedHeading: nil, matchedHeadingSlug: nil, snippet: "", highlights: [])
+            }
         }
 
         let startMarker = "\u{1E}"
         let endMarker = "\u{1F}"
-        let sortedAllowed = allowedLibraryIDs.map(\.uuidString).sorted()
-        let placeholders = Array(repeating: "?", count: sortedAllowed.count).joined(separator: ",")
-        let bindings: [SQLiteBinding] = [
-            .text(startMarker),
-            .text(endMarker),
-            .text(startMarker),
-            .text(endMarker),
-            .text(phrase)
-        ] + sortedAllowed.map(SQLiteBinding.text) + [.int64(Int64(limit))]
+        let bindings: [SQLiteBinding] = [.text(startMarker), .text(endMarker), .text(startMarker), .text(endMarker)] + plan.bindings
 
         var matches: [SearchSnippetResult] = []
         try database.run(
@@ -297,9 +280,7 @@ public actor SearchIndex {
             SELECT d.library, d.path, d.revision, d.title,
                    snippet(content_fts, 1, ?, ?, '…', 12),
                    snippet(content_fts, 2, ?, ?, '…', 24)
-            FROM content_fts JOIN documents d ON d.id = content_fts.rowid
-            WHERE content_fts MATCH ? AND d.library IN (\(placeholders))
-            ORDER BY bm25(content_fts, 8, 4, 1), d.library, d.path LIMIT ?
+            \(plan.sql)
             """,
             bindings: bindings
         ) { statement in
@@ -364,7 +345,10 @@ public actor SearchIndex {
         limit: Int = 100
     ) throws -> [SearchSnippetResult] {
         let scoped = Self.connectedLibraryIDs(from: libraries, allowedLibraryIDs: allowedLibraryIDs)
-        return try searchWithSnippets(query, allowedLibraryIDs: scoped, limit: limit)
+        return try searchWithSnippets(query, allowedLibraryIDs: scoped, limit: limit).filter { match in
+            guard let library = libraries.first(where: { $0.id == match.result.libraryID }) else { return false }
+            return !SearchExclusions.isExcluded(relativePath: match.result.relativePath, in: library)
+        }
     }
 
     private static func extractMatchedHeading(
@@ -610,14 +594,13 @@ public actor SearchIndex {
         try replace(record)
     }
 
-    /// Existing indexes acquire a nullable excerpt column. Refresh only referring
-    /// files created by the previous version, as part of the ordinary scan.
-    func needsLinkExcerpts(in library: UUID, path: String? = nil) throws -> Set<String> {
+    /// Refresh older cache rows once, even when scanner revisions match.
+    func needsExtraction(in library: UUID, path: String? = nil) throws -> Set<String> {
         var sources = Set<String>()
         try database.run(
             """
-            SELECT DISTINCT d.path FROM link_candidates c JOIN documents d ON d.id = c.source
-            WHERE c.excerpts IS NULL AND d.library = ?
+            SELECT d.path FROM documents d WHERE d.library = ? AND
+            (d.metadata_ready = 0 OR EXISTS (SELECT 1 FROM link_candidates c WHERE c.source = d.id AND c.excerpts IS NULL))
             """ + (path == nil ? "" : " AND d.path = ?"),
             [library.uuidString] + (path.map { [$0] } ?? [])
         ) { sources.insert(SearchDatabase.text($0, 0)) }
@@ -740,10 +723,11 @@ public actor SearchIndex {
     private func replace(_ record: SearchRecord) throws {
         try erase(record.libraryID, record.relativePath)
         try database.run(
-            "INSERT INTO documents(library, path, revision, title) VALUES (?, ?, ?, ?)",
+            "INSERT INTO documents(library, path, revision, title, metadata_ready) VALUES (?, ?, ?, ?, 1)",
             [record.libraryID.uuidString, record.relativePath, record.revision, record.title]
         )
         let rowID = database.lastID
+        try insertMetadata(record.metadata, source: rowID)
         try database.run(
             "INSERT INTO content_fts(rowid, title, headings, body) VALUES (?, ?, ?, ?)",
             bindings: [
@@ -774,7 +758,7 @@ public actor SearchIndex {
         }
     }
 
-    private func results(_ sql: String, bindings: [SQLiteBinding]) throws -> [SearchResult] {
+    func results(_ sql: String, bindings: [SQLiteBinding]) throws -> [SearchResult] {
         var matches: [SearchResult] = []
         try database.run(sql, bindings: bindings) { statement in
             guard let library = UUID(uuidString: SearchDatabase.text(statement, 0)) else { return }
@@ -846,6 +830,7 @@ public actor SearchIndex {
                 )
                 """
             )
+            try prepareMetadata(db)
             var hasExcerptSourceRevision = false
             try db.run("PRAGMA table_info(documents)") { row in
                 if SearchDatabase.text(row, 1) == "excerpt_source_revision" { hasExcerptSourceRevision = true }

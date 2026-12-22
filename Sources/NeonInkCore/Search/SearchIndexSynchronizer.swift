@@ -182,7 +182,7 @@ private struct SearchDocumentPreparation: Sendable {
     let paths: Set<String>
     let inventory: [DocumentID: DocumentSnapshot]?
     let existing: [String: SearchIndex.IndexedDocument]
-    let missingExcerpts: Set<String>
+    let outdatedRows: Set<String>
     let maxFileBytes: Int
     let forceReindex: Bool
     let revisionProvider: (@Sendable (DocumentItem, Data) -> String)?
@@ -191,7 +191,7 @@ private struct SearchDocumentPreparation: Sendable {
     func prepare(_ item: DocumentItem) -> Result {
         let path = item.relativePath
         let stored = existing[path]
-        let needsExtraction = forceReindex || missingExcerpts.contains(path)
+        let needsExtraction = forceReindex || outdatedRows.contains(path)
         guard let fileURL = LibraryFileSystem.resolveDocumentURL(relativePath: path, in: root),
               fileURL.path == root.appendingPathComponent(path, isDirectory: false).path,
               let source = BoundedDocumentReader.read(
@@ -315,7 +315,7 @@ public extension SearchIndex {
 
         let existingRevision = try indexedRevision(libraryID: library.id, relativePath: canonicalPath)
         if !forceReindex, existingRevision == revision,
-           try needsLinkExcerpts(in: library.id, path: canonicalPath).isEmpty {
+           try needsExtraction(in: library.id, path: canonicalPath).isEmpty {
             return false
         }
 
@@ -404,7 +404,7 @@ public extension SearchIndex {
         let preparation = SearchDocumentPreparation(
             library: library, root: LibraryFileSystem.canonicalDirectoryURL(for: library.rootURL),
             paths: paths, inventory: inventory, existing: existing,
-            missingExcerpts: try needsLinkExcerpts(in: library.id),
+            outdatedRows: try needsExtraction(in: library.id),
             maxFileBytes: maxFileBytes, forceReindex: forceReindex,
             revisionProvider: revisionProvider, activity: onSyncActivity
         )

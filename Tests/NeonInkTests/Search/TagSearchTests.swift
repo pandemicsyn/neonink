@@ -1,0 +1,159 @@
+import Foundation
+@testable import NeonInkCore
+import Testing
+
+struct TagSearchTests {
+    @Test func `prose and properties`() {
+        let source = ##"""
+        ---
+        aliases:
+          - "West, coast"
+          - WEST, COAST
+          - 'A second name'
+        tags: [Travel/Iceland, "#café", travel/iceland] # comment
+        other: "#hidden"
+        ---
+        # Field Notes
+
+        #Travel/ICELAND, **#Light** and #東京. \#escaped #123 `#inline`
+        [see](#fragment) https://example.org/#anchor [[Note#Heading]] C#sharp
+        <!-- #comment -->
+
+            #indented
+
+        > ~~~swift
+        > #code
+        > ~~~
+
+        - #late
+        """##
+        let metadata = MarkdownMetadata.extract(from: source)
+        #expect(metadata.tags == ["Travel/Iceland", "café", "Light", "東京", "late"])
+        #expect(metadata.aliases == ["West, coast", "A second name"])
+        #expect(MarkdownMetadata.body(from: source).hasPrefix("# Field Notes"))
+        for body in ["---\nHeading\n---", "---\ntags: [no]\n", "---\ntags: [broken\n---\nBody"] {
+            #expect(MarkdownMetadata.body(from: body) == body)
+        }
+    }
+
+    @Test func `indexed lifecycle`() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let notes = root.appendingPathComponent("Notes")
+        try FileManager.default.createDirectory(at: notes, withIntermediateDirectories: true)
+        let library = LibraryRecord(displayName: "Notes", rootPath: notes.path)
+        let file = notes.appendingPathComponent("Coast.md")
+        let source = "---\r\ntags:\r\n  - Travel/Iceland\r\naliases: Coastline\r\n---\r\n# Light\r\nBlue hour #travel/sea #TRAVEL"
+        try Data(source.utf8).write(to: file)
+        try Data("Blue hour #travel #archived".utf8).write(to: notes.appendingPathComponent("Old.md"))
+        try Data("Blue hour".utf8).write(to: notes.appendingPathComponent("Plain.md"))
+        let url = root.appendingPathComponent("search.sqlite")
+        let index = try SearchIndex(databaseURL: url)
+        _ = try await index.syncLibrary(library)
+        let loaded = try DocumentLoader.load(documentID: .init(libraryID: library.id, relativePath: "Coast.md"), in: library)
+        #expect(loaded.outline.map(\.title) == ["Light"])
+        #expect(loaded.sourceText == source)
+        #expect(try Data(contentsOf: file) == Data(source.utf8))
+        #expect(try await index.aliases(in: library.id) == ["Coast.md": ["Coastline"]])
+        let counts = try await index.tagCounts(in: [library])
+        #expect(counts == ["travel": 2, "travel/iceland": 1, "travel/sea": 1, "archived": 1])
+        #expect(try await index.tagCounts(in: [library], allowedLibraryIDs: []).isEmpty)
+        let query = #"tag:TRAVEL -tag:archived "blue hou""#
+        let matches = try await index.searchWithSnippets(query, in: [library])
+        #expect(matches.map(\.result.title) == ["Light"])
+        #expect(matches.first?.highlights.isEmpty == false)
+        #expect(try await index.search("is:untagged", in: [library]).map(\.relativePath) == ["Plain.md"])
+        #expect(try await index.search("tag:travel tag:travel/sea", in: [library]).count == 1)
+        #expect(try await index.search("Coastline", in: [library]).isEmpty)
+        #expect(try await index.search("tag:travel", in: [library], allowedLibraryIDs: [UUID()]).isEmpty)
+        var restricted = library
+        restricted.exclusions.append("Old.md")
+        #expect(try await index.tagCounts(in: [restricted])["travel"] == 1)
+        #expect(try await index.search("tag:archived", in: [restricted]).isEmpty)
+        #expect(try await index.searchWithSnippets("tag:archived", in: [restricted]).isEmpty)
+        var offline = library
+        offline.rootPath = root.appendingPathComponent("Offline").path
+        #expect(try await index.tagCounts(in: [offline]).isEmpty)
+        #expect(try await index.searchWithSnippets("tag:travel", in: [offline]).isEmpty)
+
+        // Simulate an existing cache without tag data, with unchanged revisions.
+        let db = try SearchDatabase(url: url)
+        try db.run("DROP TABLE document_tags")
+        try db.run("DROP TABLE document_aliases")
+        try db.run("ALTER TABLE documents DROP COLUMN metadata_ready")
+        let upgraded = try SearchIndex(databaseURL: url)
+        #expect(try await upgraded.syncLibrary(library).indexedCount == 3)
+        #expect(try await upgraded.syncLibrary(library).unchangedCount == 3)
+        #expect(try await upgraded.tagCounts(in: [library]) == counts)
+        var plan: [String] = []
+        let selection = try #require(SearchIndex.selection(.init(requiredTags: ["travel"]), scope: [library.id], limit: 100))
+        try db.run("EXPLAIN QUERY PLAN SELECT d.path " + selection.sql, bindings: selection.bindings) {
+            plan.append(SearchDatabase.text($0, 3))
+        }
+        #expect(plan.contains { $0.contains("tags_by_name") })
+        try Data("#replacement".utf8).write(to: file)
+        _ = try await upgraded.syncDocument(relativePath: "Coast.md", in: library)
+        #expect(try await upgraded.aliases(in: library.id).isEmpty)
+        #expect(try await upgraded.tagCounts(in: [library])["travel"] == 1)
+        try FileManager.default.removeItem(at: file)
+        _ = try await upgraded.syncDocument(relativePath: "Coast.md", in: library)
+        #expect(try await upgraded.search("tag:replacement", in: [library]).isEmpty)
+        _ = try await upgraded.rebuild(libraries: [library])
+        #expect(try await upgraded.tagCounts(in: [library]) == ["travel": 1, "archived": 1])
+        try await upgraded.removeLibrary(library.id)
+        #expect(try await upgraded.tagCounts(in: [library]).isEmpty)
+    }
+}
+
+extension TagSearchTests {
+    @Test func `boundaries and offsets`() {
+        let raw = "---\r\n# comment 🐦\r\ntags: [null, 'null']\r\naliases: ~\r\n---\r\n## Light"
+        let metadata = MarkdownMetadata.extract(from: raw)
+        #expect(metadata.tags == ["null"])
+        #expect(metadata.aliases.isEmpty)
+        let headings = SourceHeadingExtractor.extractMarkdownHeadings(from: raw)
+        #expect(headings.map(\.headingPath) == [["Light"]])
+        #expect(headings.first?.utf16Range == (raw as NSString).range(of: "## Light"))
+        let mixed = "it&#x27;s [[#Setup]] ![[#Embed]] [[Note (x)#Part]] https://example.org/(a)#History\u{2028}more\n#yes (#paren) [#open]"
+        #expect(MarkdownMetadata.extract(from: mixed).tags == ["yes", "paren", "open"])
+    }
+
+    @Test(.timeLimit(.minutes(1))) func `unsupported YAML aliases`() {
+        var source = "---\na0: &a0 [x]\n"
+        for i in 1...22 { source += "a\(i): &a\(i) [*a\(i - 1), *a\(i - 1)]\n" }
+        source += "? *a22\n: value\n---\nBody"
+        #expect(MarkdownMetadata.frontmatterRange(in: source) == nil)
+    }
+
+    @Test func `structured filters`() {
+        let query = DocumentSearchQuery(parsing: #"tag:#Travel -tag:Old "blue hour" tag:café"#)
+        #expect(query.requiredTags == ["Travel", "café"])
+        #expect(query.excludedTags == ["Old"])
+        #expect(query.text == #""blue hour""#)
+        #expect(DocumentSearchQuery(parsing: #""tag:travel""#).requiredTags.isEmpty)
+        #expect(DocumentSearchQuery(parsing: "is:untagged").untagged)
+        #expect(DocumentSearchQuery(parsing: "tag:one//two").requiredTags.isEmpty)
+    }
+
+    @Test func `large scoped inventory`() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let index = try SearchIndex(databaseURL: root.appendingPathComponent("search.sqlite"))
+        let library = LibraryRecord(displayName: "Drafts", rootPath: root.path)
+        let other = UUID()
+        let tags = MarkdownMetadata.extract(from: "#work/a #work/b #work")
+        let records = (0..<1000).map { i in
+            var record = SearchRecord(libraryID: i.isMultiple(of: 2) ? library.id : other,
+                                      relativePath: "Draft-\(i).md", revision: "1", title: "Draft",
+                                      headings: [], body: "Light study", outboundLinks: [])
+            record.metadata = tags
+            return record
+        }
+        try await index.upsert(records)
+        #expect(try await index.tagCounts(in: [library]) == ["work": 500, "work/a": 500, "work/b": 500])
+        let results = try await index.search(.init(text: "light stu", requiredTags: ["work/a", "work/b"]),
+                                             allowedLibraryIDs: [library.id], limit: 17)
+        #expect(results.count == 17)
+        #expect(results.allSatisfy { $0.libraryID == library.id })
+    }
+}

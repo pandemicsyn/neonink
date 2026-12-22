@@ -48,6 +48,7 @@ public extension SearchRecord {
     ) -> SearchRecord {
         let documentID = DocumentID(libraryID: library.id, relativePath: item.relativePath)
         let extracted: ExtractedDocumentContent
+        var metadata = MarkdownMetadata()
 
         var outboundLinks: [String] = []
         var seenLinks = Set<String>()
@@ -89,8 +90,10 @@ public extension SearchRecord {
 
         switch item.format {
         case .markdown:
+            let parsed = MarkdownMetadata.parse(source)
+            metadata = parsed.metadata
             extracted = MarkdownRecordExtractor.extract(
-                source: source,
+                source: parsed.body,
                 fallbackTitle: item.title,
                 recordLink: recordLink
             )
@@ -111,6 +114,7 @@ public extension SearchRecord {
             body: extracted.body,
             outboundLinks: outboundLinks
         )
+        record.metadata = metadata
         record.candidates = linkCandidates
         record.references = extracted.references
         record.resolvedHrefs = resolvedHrefs
