@@ -64,8 +64,8 @@ public extension LibraryFileSystem {
         var result: [String] = []
         for raw in exclusions {
             var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            while trimmed.hasPrefix("./") {
-                trimmed.removeFirst(2)
+            while trimmed.unicodeScalars.starts(with: "./".unicodeScalars) {
+                trimmed = String(trimmed.unicodeScalars.dropFirst(2))
             }
             trimmed = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             guard !trimmed.isEmpty, trimmed != ".", seen.insert(trimmed).inserted else { continue }
@@ -96,21 +96,22 @@ public extension LibraryFileSystem {
         let cleaned = relativePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard !cleaned.isEmpty else { return false }
 
-        let components = cleaned.split(separator: "/").map(String.init)
+        // A combining mark may share a Swift Character with a separator.
+        let components = cleaned.unicodeScalars.split(separator: "/").map(String.init)
         guard !components.isEmpty else { return false }
 
         // Hidden files and directories are always excluded, matching FileManager `.skipsHiddenFiles`.
-        if components.contains(where: { $0.hasPrefix(".") }) {
+        if components.contains(where: { $0.unicodeScalars.first == "." }) {
             return true
         }
 
         for pattern in normalizedExclusions {
             let hasWildcard = pattern.contains("*") || pattern.contains("?") || pattern.contains("[")
-            if pattern.contains("/") {
+            if pattern.unicodeScalars.contains("/") {
                 if hasWildcard {
                     if pattern.hasSuffix("/**") {
                         let prefix = String(pattern.dropLast(3))
-                        if !prefix.isEmpty && (cleaned == prefix || cleaned.hasPrefix(prefix + "/")) {
+                        if !prefix.isEmpty && components.starts(with: prefix.unicodeScalars.split(separator: "/").map(String.init)) {
                             return true
                         }
                     }
@@ -126,7 +127,7 @@ public extension LibraryFileSystem {
                         }
                     }
                 } else {
-                    if cleaned == pattern || cleaned.hasPrefix(pattern + "/") {
+                    if components.starts(with: pattern.unicodeScalars.split(separator: "/").map(String.init)) {
                         return true
                     }
                 }

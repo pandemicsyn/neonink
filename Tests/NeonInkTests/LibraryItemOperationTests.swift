@@ -97,6 +97,24 @@ final class LibraryItemOperationTests: XCTestCase {
         }
     }
 
+    func testCombiningMarkCannotBypassFolderExclusions() throws {
+        let name = "\u{0301}Photos"
+        try FileManager.default.createDirectory(at: root.appendingPathComponent(name), withIntermediateDirectories: false)
+        for (directory, pattern) in [("Private", "Private"), ("Archive/Private", "Archive/Private"), ("Archive/Private", "Archive/Private/**")] {
+            try FileManager.default.createDirectory(at: root.appendingPathComponent(directory), withIntermediateDirectories: true)
+            var record = library
+            record.exclusions = [pattern]
+            let destination = directory + "/" + name
+            for action in [LibraryItemPlan.Action.copy, .move] {
+                XCTAssertThrowsError(try LibraryItemPlan(library: record, source: name, action: action, destination: destination)) { error in
+                    guard case ItemOperationError.unsafe = error else { return XCTFail("Expected excluded destination, got \(error)") }
+                }
+            }
+            XCTAssertThrowsError(try PinnedFileAccess.validateDocumentPath(destination + ".md", exclusions: [pattern]))
+        }
+        XCTAssertThrowsError(try PinnedFileAccess.validateDocumentPath("Archive/../" + name + ".md", exclusions: []))
+    }
+
     func testCopyPreservesLeadingCombiningMarkInChildName() throws {
         let name = "\u{0301}Photos"
         try FileManager.default.createDirectory(at: root.appendingPathComponent("Field/" + name), withIntermediateDirectories: false)

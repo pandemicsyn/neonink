@@ -129,24 +129,24 @@ enum PinnedFileAccess {
         if path.utf8.contains(0) {
             throw DocumentReadError.invalidPath("Path contains an invalid NUL byte.")
         }
-        if path.hasPrefix("/") {
+        if path.unicodeScalars.first == "/" {
             throw DocumentReadError.invalidPath("Absolute paths are not allowed.")
         }
 
         let candidate: String
-        if allowTrailingSlash && path.hasSuffix("/") {
-            candidate = String(path.dropLast())
+        if allowTrailingSlash && path.unicodeScalars.last == "/" {
+            candidate = String(path.unicodeScalars.dropLast())
             guard !candidate.isEmpty else {
                 throw DocumentReadError.invalidPath("Path prefix must not be empty.")
             }
         } else {
-            if path.hasSuffix("/") {
+            if path.unicodeScalars.last == "/" {
                 throw DocumentReadError.invalidPath("Path must refer to a file, not a directory.")
             }
             candidate = path
         }
 
-        let components = candidate.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        let components = candidate.unicodeScalars.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
         guard !components.isEmpty else {
             throw DocumentReadError.invalidPath("Path must not be empty.")
         }
