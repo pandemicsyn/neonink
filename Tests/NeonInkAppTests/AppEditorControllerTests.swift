@@ -97,6 +97,34 @@ final class AppEditorControllerTests: XCTestCase {
         store.sourceEditor.documentDidLoad()
     }
 
+    func testPassiveRefreshKeepsComparisonAndFailedRefreshKeepsDocument() async throws {
+        let root = try makeTempDirectory()
+        let support = try makeTempDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: support)
+        }
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let id = DocumentID(libraryID: library.id, relativePath: "note.md")
+        let url = try writeUTF8("Original", to: id.relativePath, in: root)
+        let store = try makeStore(appSupportDir: support, libraries: [library]).store
+        await openAndLoad(id, in: store)
+        let original = try XCTUnwrap(store.currentDocumentRevision)
+        try writeUTF8("Revised", to: id.relativePath, in: root)
+        store.reloadCurrentDocumentPreservingAnchor(for: id, expectedRevision: nil)
+        await flushDocumentWork(store)
+        let revised = try XCTUnwrap(store.currentDocumentRevision)
+        XCTAssertNotEqual(original, revised)
+        XCTAssertEqual(store.currentDocumentComparison?.priorText, "Original")
+        XCTAssertEqual(store.currentDocumentComparison?.detectedWhileOpen, true)
+        try FileManager.default.removeItem(at: url)
+        store.reloadCurrentDocumentPreservingAnchor(for: id, expectedRevision: nil)
+        await flushDocumentWork(store)
+        XCTAssertEqual(store.currentDocumentRevision, revised)
+        XCTAssertEqual(store.loadedDocument?.sourceText, "Revised")
+        XCTAssertEqual(store.currentDocumentComparison?.priorRevision, original)
+    }
+
     // MARK: - Live Preview
 
     private func sourceView(_ view: NSView) -> MarkdownSourceTextView? {

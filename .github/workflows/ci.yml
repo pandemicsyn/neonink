@@ -65,7 +65,7 @@ jobs:
       - name: Build
         run: swift build --build-tests -Xswiftc -warnings-as-errors
 
-      # Run NeonInkTests and NeonInkAppTests concurrently without oversubscribing
+      # Run XCTest suites concurrently without oversubscribing
       # hosted 3-vCPU macOS runners (which can starve wall-clock diff tests).
       - name: Test
         run: script/test --skip-build --workers 2
