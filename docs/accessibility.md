@@ -1,22 +1,31 @@
 # Keyboard navigation and accessibility
 
-These shortcuts apply to [Neon Ink 1.0 beta 3](releases.md).
+These shortcuts apply to [Neon Ink 1.0 beta 4](releases.md) unless marked **source build**.
 
 On first launch, press Return for **Get started**. Use **←** and **→** to preview themes and Return to continue. **Mute music** and **Pause motion** are separate controls.
 
 Press **⌘K** to find a document by name or path. Use the arrow keys to select a match and Return to open it. Escape closes Quick Open without changing documents. If a search starts in your current library and has no match there, **Elsewhere** lists matching files from other libraries. Choosing a specific library keeps the results there until you expand the search. The complete path appears below the list. Press **⌘Return** to reveal that file in Finder.
 
-In the source build, select a library or folder and press **⌘N** for a new note or **⇧⌘N** for a new folder. Type the name in the sidebar. Return creates the item and Escape cancels.
+## Organize files in the source build
+
+Select a library or folder and press **⌘N** for a new note or **⇧⌘N** for a new folder. Type the name in the sidebar. Return creates the item and Escape cancels.
+
+Select a file or folder in the list or sidebar. From an empty document filter, press **↑** or **↓** to move focus into the list. To paste, choose a destination within the same library. Copy and Paste still act on text in the editor.
+
+| To do this | Press |
+| --- | --- |
+| Copy or paste a focused library item | ⌘C or ⌘V |
+| Rename a file or folder | ⇧⌘E |
+| Move a file or folder | ⇧⌘J |
+| Move a file or folder to Trash | ⌘⌫ |
+
+**Library → Undo Move to Trash** restores the latest item on disk during this session. See [what Undo restores](features.md#create-and-organize-files-and-folders).
 
 ## Reader shortcuts
 
 | To do this | Press |
 | --- | --- |
 | Focus the document filter | ⇧⌘L |
-| Copy or paste a focused library item | ⌘C or ⌘V |
-| Rename a file or folder | ⇧⌘E |
-| Move a file or folder | ⇧⌘J |
-| Move a file or folder to Trash | ⌘⌫ |
 | Open the Inbox or Recently Changed | ⇧⌘I or ⇧⌘R |
 | Search inside library documents | ⌥⌘F |
 | Go to the previous or next document | ⌥⌘↑ or ⌥⌘↓ |
@@ -36,7 +45,7 @@ In the source build, select a library or folder and press **⌘N** for a new not
 
 Editable Markdown normally opens in **Live**. Press **⌥⌘U** to switch between Live and Source, or **⌘Return** to return to the saved document. On a task line in Live, press **⌥⌘Return** or use the **Toggle Task** accessibility action. Undo with **⌘Z**.
 
-In Documents, type part of a name or path. Use **↑** and **↓** to move the highlight and **Return** to open that row. With an empty filter, the arrow keys move focus into the list so you can use file commands. VoiceOver announces the highlighted document and its position in the results. “Currently open” identifies the document in the reader until you press Return. Escape clears the filter. The pane shortcuts bring the lists back when you’re reading in distraction-free mode.
+In Documents, type part of a name or path. Use **↑** and **↓** to move the highlight and **Return** to open that row. VoiceOver announces the highlighted document and its position in the results. “Currently open” identifies the document in the reader until you press Return. Escape clears the filter. The pane shortcuts bring the lists back when you’re reading in distraction-free mode.
 
 If no names or paths match, choose **Search inside files** in the empty reader or **Search text** in the list to look for the same phrase in document contents. Escape clears the query first, then returns to your previous pane. Open the document title to jump to a heading or reveal the file in Finder. Choose **Navigate → Show Outline** to keep the headings beside the document.
 
