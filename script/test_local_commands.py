@@ -376,3 +376,47 @@ class LocalCommandsTests(unittest.TestCase):
         for step, key, rc in ((1, "STUB_FMT_RC", 2), (2, "STUB_TEST_RC", 3), (3, "STUB_PY_RC", 4)):
             self.log.unlink()
             self.assertEqual((self.run_cmd("verify", **{key: rc}).returncode, len(self.invs())), (rc, step))
+
+    def test_format_uses_shared_cache_or_local_fallback(self):
+        version = "0.64.8"
+        fmt_repo = self.repo.parent / "fmt_repo"
+        (fmt_repo / "script").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(SCRIPT_DIR / "format.sh", fmt_repo / "script" / "format.sh")
+        (fmt_repo / "script" / "format.sh").chmod(0o755)
+
+        cache_dir = self.repo.parent / "shared_cache"
+        cached_bin = cache_dir / f"swiftformat-{version}" / "swiftformat"
+        cached_bin.parent.mkdir(parents=True, exist_ok=True)
+        cached_bin.write_text('#!/bin/sh\nprintf "cached:%s:%s\\n" "$PWD" "$*"\n', encoding="utf-8")
+        cached_bin.chmod(0o755)
+
+        env = {**os.environ, "NEONINK_TOOL_CACHE_DIR": str(cache_dir)}
+        res = subprocess.run(
+            [str(fmt_repo / "script" / "format.sh"), "--lint"],
+            cwd=self.cwd,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(res.stdout.strip(), f"cached:{fmt_repo}:. --lint")
+
+        # Falls back to an already-installed local .build/tools binary when shared cache is empty.
+        empty_cache = self.repo.parent / "empty_cache"
+        local_bin = fmt_repo / ".build" / "tools" / f"swiftformat-{version}" / "swiftformat"
+        local_bin.parent.mkdir(parents=True, exist_ok=True)
+        local_bin.write_text('#!/bin/sh\nprintf "local:%s:%s\\n" "$PWD" "$*"\n', encoding="utf-8")
+        local_bin.chmod(0o755)
+        res2 = subprocess.run(
+            [str(fmt_repo / "script" / "format.sh"), "--lint"],
+            cwd=self.cwd,
+            env={**os.environ, "NEONINK_TOOL_CACHE_DIR": str(empty_cache)},
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        self.assertEqual(res2.returncode, 0, res2.stderr)
+        self.assertEqual(res2.stdout.strip(), f"local:{fmt_repo}:. --lint")

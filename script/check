@@ -16,8 +16,8 @@ MANIFESTS = frozenset({"Package.swift", "Package.resolved"})
 
 AREAS = {
     "reader": (
-        "ReaderAndHTMLTests|ReaderRenderFreshnessTests|ReaderSidebarAndPassageActionTests|HTMLPassageLifecycleTests|HTMLPassageActiveScriptBridgeTests|HTMLPassageNativeOverlayTests|HTMLInteractionPolicyTests|HTMLPreview",
-        "Markdown reader and isolated HTML preview",
+        "ReaderAndHTMLTests|ReaderRenderFreshnessTests|ReaderSidebarAndPassageActionTests|ReaderAuroraTests|ReadingSettingsTests|AppearanceSettingsViewTests|ReportComparisonTests|ThemeAndCodecTests|HTMLPassageLifecycleTests|HTMLPassageActiveScriptBridgeTests|HTMLPassageNativeOverlayTests|HTMLInteractionPolicyTests|HTMLPreview",
+        "Markdown reader, appearance/themes, and isolated HTML preview",
     ),
     "editor": (
         "Editor|LivePreview|SourceTextCodecTests|HumanMarkdownSaveServiceTests|HumanRootIdentityTests|HumanSaveRescanTests|HumanIOAndWriteTransactionTests",
@@ -35,7 +35,7 @@ AREAS = {
     "mermaid": ("Mermaid", "Mermaid snapshots, cache, Markdown layout and zoom"),
     "search": ("Search", "SQLite FTS search index, sync, and backlinks"),
     "library": (
-        "Library|RecentlyChangedTests|M2|M4ReconnectTests|M4ReplacedRootTests|AppStoreM4LifecycleTests",
+        "Library|RecentlyChangedTests|WorkspaceNavigationTests|M2|M4ReconnectTests|M4ReplacedRootTests|AppStoreM4LifecycleTests",
         "Library scanning, change monitoring, navigation, and folder recovery",
     ),
 }
@@ -50,30 +50,65 @@ SOURCE_AREAS = {
     "editor": (
         "Sources/NeonInkCore/Editing/",
         "Sources/NeonInk/M4/AppEditor",
+        "Sources/NeonInk/M4/EditorReadingPosition.swift",
         "Sources/NeonInk/M4/MarkdownEditor",
         "Sources/NeonInk/Views/M4/Editor",
     ),
     "review": (
         "Sources/NeonInkCore/Annotations/",
+        "Sources/NeonInkCore/ReadingChanges/",
         "Sources/NeonInkCore/Review/",
         "Sources/NeonInkCore/RevisionReview/",
         "Sources/NeonInk/M4/DocumentReview",
+        "Sources/NeonInk/Views/M2/ReviewInbox",
         "Sources/NeonInk/Views/M4/Review",
         "Sources/NeonInk/Views/M4/SharedCommentRecovery",
         "Sources/NeonInk/Views/M4/Passage",
     ),
     "stl": ("Sources/NeonInkCore/RichDocuments/STL", "Sources/NeonInk/Views/RichDocuments/STL"),
     "mermaid": ("Sources/NeonInkCore/RichDocuments/Mermaid", "Sources/NeonInk/Views/RichDocuments/Mermaid"),
-    "library": ("Sources/NeonInk/AppStore+M4Reconnect.swift",),
-    "search": ("Sources/NeonInkCore/Search/",),
+    "library": (
+        "Sources/NeonInkCore/Changes/",
+        "Sources/NeonInkCore/LibraryRootIdentity.swift",
+        "Sources/NeonInkCore/LibraryScopePreview.swift",
+        "Sources/NeonInkCore/PinnedRootIdentityGuard.swift",
+        "Sources/NeonInkCore/QuickOpenEngine.swift",
+        "Sources/NeonInk/AppStore+M4Reconnect.swift",
+        "Sources/NeonInk/Views/QuickOpenSheet.swift",
+        "Sources/NeonInk/Views/RecentlyChanged",
+        "Sources/NeonInk/Views/M2/LibraryExclusionsEditorView.swift",
+    ),
+    "search": (
+        "Sources/NeonInkCore/Search/",
+        "Sources/NeonInk/Views/M2/FullTextSearchView.swift",
+        "Sources/NeonInk/Views/M2/BacklinksPanelView.swift",
+    ),
     "reader": (
         "Sources/NeonInkCore/MarkdownDocumentRenderer.swift",
         "Sources/NeonInkCore/HTMLIsolation.swift",
         "Sources/NeonInkCore/HTMLPreviewPolicy.swift",
         "Sources/NeonInkCore/IsolatedHTMLWebView.swift",
         "Sources/NeonInkCore/RichDocuments/HTML",
+        "Sources/NeonInkCore/ThemeCatalog.swift",
+        "Sources/NeonInkCore/ThemeJSONCodec.swift",
+        "Sources/NeonInkCore/ThemeModels.swift",
         "Sources/NeonInk/Views/SelectableReaderView.swift",
         "Sources/NeonInk/Views/ReaderContainerView.swift",
+        "Sources/NeonInk/Views/ReaderAurora.swift",
+        "Sources/NeonInk/Views/ReaderTitleBar.swift",
+        "Sources/NeonInk/Views/ReadingSettingsView.swift",
+        "Sources/NeonInk/Views/ReportComparisonView.swift",
+        "Sources/NeonInk/Views/ComparisonDestinations.swift",
+        "Sources/NeonInk/Views/ComparisonSheets.swift",
+        "Sources/NeonInk/Views/DocumentChangesView.swift",
+        "Sources/NeonInk/Views/ChangeNavigator.swift",
+        "Sources/NeonInk/Views/LinkChoiceView.swift",
+        "Sources/NeonInk/Views/AppearanceSettingsView.swift",
+        "Sources/NeonInk/Views/ThemePreviewCard.swift",
+        "Sources/NeonInk/Views/ThemeEditorSheet.swift",
+        "Sources/NeonInk/Views/ThemeWorkspacePreview.swift",
+        "Sources/NeonInk/Views/ThemeContrast.swift",
+        "Sources/NeonInk/Views/AppIconPicker.swift",
         "Sources/NeonInk/Views/IsolatedHTMLPreviewView.swift",
     ),
 }
@@ -93,7 +128,7 @@ UNSAFE_TEST_RE = re.compile(r"^(?:@Test\b|extension\b)", re.MULTILINE)
 
 
 def swift_cmd(flt: str) -> tuple[str, ...]:
-    return ("swift", "test", "-Xswiftc", "-warnings-as-errors", "--filter", flt)
+    return ("swift", "test", "--skip-update", "-Xswiftc", "-warnings-as-errors", "--filter", flt)
 
 
 def fail(msg: str, code: int = 2) -> int:
