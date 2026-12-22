@@ -15,7 +15,7 @@ Fast incremental checks with `-warnings-as-errors` during active work.
 Full debug test run from a single warnings-as-errors build.
 
 - `script/test` builds debug tests once, then shards `NeonInkTests` and `NeonInkAppTests` XCTest suites across concurrent `xcrun xctest` workers alongside a single Swift Testing pass (`swift test --skip-build --disable-xctest`).
-- `script/test --workers N` (or `NEONINK_TEST_WORKERS=N`) overrides the total XCTest shard count (defaults to `min(max(2, CPUs), 6)`).
+- `script/test --workers N` (or `NEONINK_TEST_WORKERS=N`) overrides the total XCTest shard count (defaults to `min(max(2, CPUs - 1), 6)`).
 - `script/test --serial` runs the canonical serial `swift test --skip-build` pass after building.
 - `script/test --skip-build` reuses prebuilt debug test products. Only use it when your current edits are already compiled.
 

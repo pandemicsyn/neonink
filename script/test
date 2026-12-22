@@ -85,7 +85,7 @@ def default_workers() -> int:
         except ValueError:
             pass
     cpus = os.cpu_count() or 2
-    return max(2, min(cpus, 6))
+    return max(2, min(cpus - 1, 6))
 
 
 def discover_xctest_bundles(root: Path) -> list[tuple[str, Path]]:
@@ -429,7 +429,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         type=int,
         default=None,
         metavar="N",
-        help="Total concurrent XCTest shard workers (default: min(max(2, CPUs), 6) or NEONINK_TEST_WORKERS)",
+        help="Total concurrent XCTest shard workers (default: min(max(2, CPUs - 1), 6) or NEONINK_TEST_WORKERS)",
     )
     args = parser.parse_args(argv)
     if args.workers is not None and args.workers < 1:

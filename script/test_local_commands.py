@@ -24,7 +24,10 @@ case "$t:$1:$*" in
   python3:*) exit "${{STUB_PY_RC:-0}}" ;;
   xcrun:*)
     [ -n "$STUB_READY" ] && {{ echo $$ > "$STUB_READY"; exec sleep 30; }}
-    [ -n "$STUB_SYNC" ] && echo ok > "$STUB_SYNC"
+    if [ -n "$STUB_BARRIER" ]; then
+      : > "$STUB_BARRIER/w.$$"
+      while [ "$(ls -1 "$STUB_BARRIER" | wc -l | tr -d ' ')" -lt "$STUB_BARRIER_COUNT" ]; do :; done
+    fi
     case "$*" in
       *NeonInkAppTests.xctest*)
         printf '%s\\n' "$STUB_APP_OUT"; exit "${{STUB_APP_RC:-0}}" ;;
@@ -40,9 +43,9 @@ case "$t:$1:$*" in
     exit "${{STUB_BUILD_RC:-0}}" ;;
   swift:test:*"--disable-xctest"*)
     [ -n "$STUB_READY" ] && {{ echo $$ > "$STUB_READY"; exec sleep 30; }}
-    if [ -n "$STUB_SYNC" ]; then
-      n="${{STUB_SYNC_COUNT:-1}}"
-      while [ "$n" -gt 0 ]; do read _ || break; n=$((n - 1)); done < "$STUB_SYNC"
+    if [ -n "$STUB_BARRIER" ]; then
+      : > "$STUB_BARRIER/w.$$"
+      while [ "$(ls -1 "$STUB_BARRIER" | wc -l | tr -d ' ')" -lt "$STUB_BARRIER_COUNT" ]; do :; done
     fi
     printf '%s\\n' "$STUB_ST_OUT"; exit "${{STUB_ST_RC:-0}}" ;;
   swift:test:*) printf 'serial ok\\n'; exit "${{STUB_SERIAL_RC:-0}}" ;;
@@ -130,7 +133,8 @@ class LocalCommandsTests(unittest.TestCase):
             **os.environ,
             "PATH": path,
             "STUB_LOG": str(self.log),
-            "STUB_SYNC": "",
+            "STUB_BARRIER": "",
+            "STUB_BARRIER_COUNT": "0",
             "STUB_READY": "",
             "STUB_APP_OUT": (
                 "Test Suite 'NeonInkAppTests.xctest' passed\n"
@@ -188,10 +192,10 @@ class LocalCommandsTests(unittest.TestCase):
 
     def test_sharded_split_covers_all_suites_and_runs_swift_testing_once(self):
         self.make_test_sources()
-        fifo = self.log.parent / "sync.fifo"
-        os.mkfifo(fifo)
-        self.addCleanup(fifo.unlink, missing_ok=True)
-        res = self.run_cmd("test", "--workers", "4", STUB_SYNC=fifo, STUB_SYNC_COUNT=4)
+        barrier = self.log.parent / "barrier"
+        barrier.mkdir()
+        self.addCleanup(shutil.rmtree, barrier, ignore_errors=True)
+        res = self.run_cmd("test", "--workers", "4", STUB_BARRIER=barrier, STUB_BARRIER_COUNT=5)
         self.assertEqual(res.returncode, 0, res.stderr)
         inv = self.invs()
         self.assertEqual(inv[0], (str(self.repo), "swift", BUILD_ARGS))
