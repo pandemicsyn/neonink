@@ -23,7 +23,7 @@ struct SidebarView: View {
         let colors = store.activeColors
         VStack(spacing: 0) {
             if let draft = store.creation {
-                LibraryCreationView(store: store, draft: draft)
+                LibraryCreationView(store: store, draft: draft).id(draft.id)
                 Divider()
             }
             ScrollView {

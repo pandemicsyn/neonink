@@ -122,8 +122,11 @@ public struct EditorPane: View {
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .task(id: state.documentID) {
-                    guard let controller, let id = controller.newNoteFocus, id == controller.session.documentID,
-                          state.isEditable, let view = undoController.textView else { return }
+                    guard let controller, let id = controller.newNoteFocus, id == controller.session.documentID else { return }
+                    // The representable can still be attaching its scroll view during this update.
+                    await Task.yield()
+                    guard !Task.isCancelled, controller.newNoteFocus == id, controller.session.documentID == id,
+                          let view = undoController.textView, view.isEditable else { return }
                     if view.window?.makeFirstResponder(view) == true { controller.newNoteFocus = nil }
                 }
                 .onAppear { controller?.readingPosition.attach(undoController.textView) }
