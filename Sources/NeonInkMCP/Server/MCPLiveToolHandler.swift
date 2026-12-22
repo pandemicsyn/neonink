@@ -1,8 +1,8 @@
 import Foundation
 import NeonInkCore
+import struct NeonInkKit.AgentDocumentSubmissions
 
-/// Live `MCPToolHandler` wired to `MCPAccessStore`, `MCPReadService`,
-/// `MCPWriteService`, `MCPReviewQueue`, and `MCPFeedbackService`.
+/// Maps MCP requests and responses to authorized reads, agent submissions and shared feedback.
 ///
 /// Enforces fail-closed per-call authorization (and post-read re-authorization before
 /// returning sensitive results), keeps all storage derived from `stateURL` outside user
@@ -348,6 +348,14 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
         )
     }
 
+    /// Capture the lifetime installed on this handler copy by the HTTP service.
+    private var submissions: AgentDocumentSubmissions {
+        AgentDocumentSubmissions(
+            accessStore: accessStore, reviewQueue: reviewQueue, limits: writeLimits,
+            checkLifetime: { [lifetime] in try lifetime?.check() }
+        )
+    }
+
     private func applyWrite(
         libraryID: UUID,
         path: String,
@@ -358,91 +366,17 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
         metadata: ReviewSubmissionMetadata?
     ) throws -> MCPWriteResponse {
         try execute(libraryIDForConflictCheck: libraryID, requireWriteForConflictCheck: true) {
-            let library = try accessStore.authorize(libraryID: libraryID, write: true)
-            let store = accessStore
-            let result = try MCPWriteService.apply(
-                library: library,
-                path: path,
-                expectedRevision: expectedRevision,
-                content: content,
-                sectionID: sectionID,
-                preview: preview,
-                stateURL: stateURL,
-                limits: writeLimits,
-                beforeAtomicRename: { try lifetime?.check() },
-                resolveSection: { data, resolvedSectionID in
-                    try MCPReadService.sectionRange(in: data, sectionID: resolvedSectionID)
-                },
-                reauthorize: {
-                    try lifetime?.check()
-                    return try store.authorize(libraryID: libraryID, write: true)
-                }
+            let (result, review) = try submissions.write(
+                libraryID: libraryID, path: path, expectedRevision: expectedRevision,
+                content: content, sectionID: sectionID, preview: preview, metadata: metadata,
+                beforeAutomaticReview: beforeAutoReviewSubmitForTesting
             )
-            // Re-verify write authorization before returning preview/commit diffs and revisions.
-            let verifiedLibrary = try accessStore.authorize(libraryID: libraryID, write: true)
-            guard verifiedLibrary.rootPath == library.rootPath else {
-                throw MCPAccessError.accessDenied
+            let (responsePath, reviewQueued, reviewWarning): (String, Bool?, String?) = switch review {
+            case .preview: (result.path, nil, nil)
+            case .unchanged: (result.path, false, nil)
+            case .queued(let canonicalPath): (canonicalPath, true, nil)
+            case .failed: (result.path, false, Self.automaticReviewEnqueueFailureWarning)
             }
-
-            let didCreateOrChangeBytes = result.applied
-                && !result.preview
-                && (result.operation == .create
-                    || (result.diff.hasChanges && result.previousRevision != result.revision))
-
-            guard didCreateOrChangeBytes else {
-                let reviewQueued: Bool? = (result.applied && !result.preview) ? false : nil
-                return MCPWriteResponse(
-                    libraryID: result.libraryID,
-                    path: result.path,
-                    format: result.format,
-                    applied: result.applied,
-                    preview: result.preview,
-                    previousRevision: result.previousRevision,
-                    resultingRevision: result.revision,
-                    diff: result.diff.unifiedDiff,
-                    byteCount: result.byteCount,
-                    reviewQueued: reviewQueued,
-                    reviewWarning: nil
-                )
-            }
-
-            var responsePath = result.path
-            var reviewQueued = false
-            var reviewWarning: String?
-
-            do {
-                try lifetime?.check()
-                beforeAutoReviewSubmitForTesting?()
-                let normalizedMetadata = metadata.flatMap { $0.isEmpty ? nil : $0 }
-                let verified = try reviewQueue.submitVerified(
-                    library: verifiedLibrary,
-                    path: result.path,
-                    expectedRevision: result.revision,
-                    requestedAt: Date(),
-                    metadata: normalizedMetadata,
-                    isAutomatic: true
-                ) {
-                    try lifetime?.check()
-                    let active = try accessStore.authorize(libraryID: libraryID, write: true)
-                    guard active.rootPath == verifiedLibrary.rootPath,
-                          active.exclusions == verifiedLibrary.exclusions else {
-                        throw MCPAccessError.accessDenied
-                    }
-                    return active
-                }
-                responsePath = verified.canonicalPath
-                reviewQueued = true
-            } catch let cancellation as CancellationError {
-                throw cancellation
-            } catch let accessError as MCPAccessError {
-                throw accessError
-            } catch {
-                // Durable file commit already succeeded; do not falsely report the write as failed.
-                // Provide sanitized, actionable recovery guidance via request_review.
-                reviewQueued = false
-                reviewWarning = Self.automaticReviewEnqueueFailureWarning
-            }
-
             return MCPWriteResponse(
                 libraryID: result.libraryID,
                 path: responsePath,
@@ -463,27 +397,12 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
 
     public func requestReview(_ request: MCPRequestReviewRequest) async throws -> MCPRequestReviewResponse {
         try execute(libraryIDForConflictCheck: request.libraryID, requireWriteForConflictCheck: true) {
-            let library = try accessStore.authorize(libraryID: request.libraryID, write: true)
-            let normalizedMetadata = request.meta.flatMap { $0.isEmpty ? nil : $0 }
-
-            let verified = try reviewQueue.submitVerified(
-                library: library,
-                path: request.path,
-                expectedRevision: request.expectedRevision,
-                requestedAt: Date(),
-                metadata: normalizedMetadata,
-                isAutomatic: false
-            ) {
-                try lifetime?.check()
-                let active = try accessStore.authorize(libraryID: request.libraryID, write: true)
-                guard active.rootPath == library.rootPath else {
-                    throw MCPAccessError.accessDenied
-                }
-                return active
-            }
-
+            let verified = try submissions.requestReview(
+                libraryID: request.libraryID, path: request.path,
+                expectedRevision: request.expectedRevision, metadata: request.meta
+            )
             return MCPRequestReviewResponse(
-                libraryID: library.id,
+                libraryID: request.libraryID,
                 path: verified.canonicalPath,
                 format: verified.format,
                 revision: verified.revision,

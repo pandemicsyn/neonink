@@ -583,6 +583,77 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
 
     // MARK: - Post-Commit Enqueue Failure Recovery Without False Write Failure
 
+    func testWriteGrantDowngradeAfterCommitDeniesResponseAndSkipsReview() async throws {
+        let fixture = try makeFixture()
+        defer { fixture.cleanup() }
+        let id = fixture.readWriteLibrary.id
+        var handler = fixture.handler
+        handler.beforeAutoReviewSubmitForTesting = { [store = fixture.accessStore] in
+            do {
+                try store.setAccessLevel(.readOnly, for: id)
+            } catch {
+                XCTFail("Could not downgrade grant: \(error)")
+            }
+        }
+        do {
+            _ = try await handler.createDocument(.init(libraryID: id, path: "plan.md", content: "Saved", preview: false))
+            XCTFail("A grant failure must not become a successful write with a warning")
+        } catch let error as MCPToolExecutionError {
+            XCTAssertEqual(error.code, .writeAccessRequired)
+            XCTAssertNil(error.currentRevision)
+        }
+        XCTAssertEqual(try Data(contentsOf: fixture.readWriteRoot.appendingPathComponent("plan.md")), Data("Saved".utf8))
+        XCTAssertTrue(try fixture.reviewQueue.pendingRequests().isEmpty)
+    }
+
+    func testChangedExclusionsBlockAutomaticReviewButAllowFreshExplicitRequest() async throws {
+        let fixture = try makeFixture()
+        defer { fixture.cleanup() }
+        let id = fixture.readWriteLibrary.id
+        let persistence = PersistenceStore(fileURL: fixture.stateURL)
+        var handler = fixture.handler
+        handler.beforeAutoReviewSubmitForTesting = {
+            do {
+                var state = persistence.load()
+                let index = try XCTUnwrap(state.libraries.firstIndex { $0.id == id })
+                state.libraries[index].exclusions = ["unrelated"]
+                try persistence.save(state)
+            } catch {
+                XCTFail("Could not change exclusions: \(error)")
+            }
+        }
+        do {
+            _ = try await handler.createDocument(.init(libraryID: id, path: "plan.md", content: "Saved", preview: false))
+            XCTFail("Automatic review must retain the verified write scope")
+        } catch let error as MCPToolExecutionError {
+            XCTAssertEqual(error.code, .accessDenied)
+            XCTAssertNil(error.currentRevision)
+        }
+        XCTAssertTrue(try fixture.reviewQueue.pendingRequests().isEmpty)
+
+        let document = try await handler.readDocument(.init(libraryID: id, path: "plan.md"))
+        let review = try await handler.requestReview(.init(libraryID: id, path: "plan.md", expectedRevision: document.revision))
+        XCTAssertTrue(review.created)
+        XCTAssertEqual(try fixture.reviewQueue.pendingRequests().map(\.isAutomatic), [false])
+    }
+
+    func testServiceRetiredAfterCommitCancelsBeforeEnqueue() async throws {
+        let fixture = try makeFixture()
+        defer { fixture.cleanup() }
+        let lifetime = MCPServiceLifetime()
+        var handler = fixture.handler
+        handler.lifetime = lifetime
+        handler.beforeAutoReviewSubmitForTesting = { lifetime.invalidate() }
+        do {
+            _ = try await handler.createDocument(.init(
+                libraryID: fixture.readWriteLibrary.id, path: "plan.md", content: "Saved", preview: false
+            ))
+            XCTFail("A retired service must not return a write response")
+        } catch is CancellationError {}
+        XCTAssertEqual(try Data(contentsOf: fixture.readWriteRoot.appendingPathComponent("plan.md")), Data("Saved".utf8))
+        XCTAssertTrue(try fixture.reviewQueue.pendingRequests().isEmpty)
+    }
+
     func testPostCommitQueueStorageFailureDoesNotClaimWriteFailedAndGuidesRecovery() async throws {
         let fixture = try makeFixture(prefix: "MCPPostCommitQueueFailure")
         defer { fixture.cleanup() }
