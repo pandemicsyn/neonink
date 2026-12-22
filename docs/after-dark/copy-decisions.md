@@ -176,12 +176,11 @@ Of the 132 entries, 112 are implemented and 20 retained. Implemented includes wo
 | [189](https://github.com/pandemicsyn/neonink/blob/4dc197cfc9405c4ec0b7a467d5339ed5a1775da0/docs/after-dark/copy-audit.md#L189) | Next | Implemented | Name the installation step. | Check closing link to /install/ |
 | [190](https://github.com/pandemicsyn/neonink/blob/4dc197cfc9405c4ec0b7a467d5339ed5a1775da0/docs/after-dark/copy-audit.md#L190) | Keep | Retained | Keep the sign-off and navigation. | Check footer links and license anchor |
 
+## Control names in beta 3
 
-## When the next beta ships
+The installation, features, MCP and themes guides use the new labels. Historical release notes keep the original wording.
 
-The published guides still use the labels in beta 2. Update the control names in the installation, features, MCP and themes guides alongside the next download. Keep historical release notes unchanged.
-
-| Beta 2 | Source build |
+| Beta 2 | Beta 3 |
 | --- | --- |
 | Last Read ↔ Current | Compare with Last Read Version |
 | Review Baseline ↔ Current | Compare with Review Version |
