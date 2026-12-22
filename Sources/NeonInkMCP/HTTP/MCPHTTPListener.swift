@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import MCP
+import NeonInkCore
 import NIOCore
 import NIOHTTP1
 import NIOPosix

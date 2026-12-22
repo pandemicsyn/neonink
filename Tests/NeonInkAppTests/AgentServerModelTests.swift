@@ -1,6 +1,7 @@
 import Foundation
 @testable import NeonInk
 import NeonInkCore
+import NeonInkMCP
 import Synchronization
 import XCTest
 

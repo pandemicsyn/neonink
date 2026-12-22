@@ -1,6 +1,7 @@
 import Foundation
 @testable import NeonInk
 import NeonInkCore
+import NeonInkMCP
 import XCTest
 
 /// Deterministic end-to-end acceptance tests exercising the embedded Streamable HTTP

@@ -1,5 +1,6 @@
 import Foundation
 import NeonInkCore
+import NeonInkMCP
 import Synchronization
 import XCTest
 

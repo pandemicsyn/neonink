@@ -1,5 +1,6 @@
 import Foundation
 import MCP
+import NeonInkCore
 
 /// Registers Neon Ink's MCP tools and subscribable library resource on an official Swift MCP SDK `Server`,
 /// configured strictly for the latest stateless MCP protocol revision (`2026-07-28`).
