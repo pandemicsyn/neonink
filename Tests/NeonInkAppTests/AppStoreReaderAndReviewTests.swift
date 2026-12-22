@@ -1322,7 +1322,7 @@ final class AppStoreReaderAndReviewTests: XCTestCase {
         let deadline = Date().addingTimeInterval(2.0)
         while Date() < deadline {
             if store.offlineLibraryIDs.contains(libOffline.id),
-               store.reviewStoreErrorMessage?.contains("Could not persist offline state") == true,
+               store.reviewStoreErrorMessage?.contains("couldn’t remember that “\(libOffline.displayName)” is offline") == true,
                store.reviewInboxEntries.map(\.documentID) == [onlineDocID] {
                 break
             }
@@ -1331,7 +1331,7 @@ final class AppStoreReaderAndReviewTests: XCTestCase {
 
         XCTAssertTrue(store.offlineLibraryIDs.contains(libOffline.id))
         XCTAssertTrue(
-            store.reviewStoreErrorMessage?.contains("Could not persist offline state") == true,
+            store.reviewStoreErrorMessage?.contains("couldn’t remember that “\(libOffline.displayName)” is offline") == true,
             "Expected markLibraryDisconnected failure message, got \(String(describing: store.reviewStoreErrorMessage))"
         )
         let stalePersistedPresent = await reviewStore.documents(in: libOffline.id, filter: .allPresent)

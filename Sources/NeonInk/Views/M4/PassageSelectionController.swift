@@ -618,7 +618,7 @@ public final class PassageSelectionController {
         case .preparing(let surface):
             let failure = PassageBridgeFailure.surfaceNotReady(
                 surface: surface,
-                reason: "The document is still loading. Try again once rendering finishes."
+                reason: "The document is still loading. Try again in a moment."
             )
             recordFailure(failure)
             return .failure(failure)

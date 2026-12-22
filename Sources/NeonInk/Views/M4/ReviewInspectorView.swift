@@ -515,7 +515,7 @@ public struct ReviewInspectorView: View {
     private func reviewConversion(_ draft: ReviewComposerDraft, for document: ReviewDocumentContext) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             Label("Review before sharing", systemImage: "lock.open").font(.headline)
-            Text("Authorized agents can read a saved comment when this library allows access. Changing the audience leaves your draft unsent.")
+            Text("Agents with access to this library can read saved comments. Changing who can see this draft won’t send it.")
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Quoted passage").font(.caption.weight(.semibold))

@@ -22,7 +22,7 @@ final class ReportRevisionPreview {
         isolation = IsolatedHTMLPreviewController(navigationLoadHandler: { view, url, _ in
             view.loadHTMLString(source, baseURL: url)
         }, javaScriptPolicy: policy)
-        webView.setAccessibilityLabel("Isolated HTML preview · \(revision)")
+        webView.setAccessibilityLabel("HTML preview · \(revision)")
         webView.allowsBackForwardNavigationGestures = false
         isolation.attach(webView: webView)
     }
@@ -54,7 +54,7 @@ struct ReportComparisonView: View {
                     Toggle("Link scrolling", isOn: $linked)
                         .help("Keep both revisions at the same reading position")
                     Label(scripts ? "Scripts on" : "Scripts off", systemImage: "lock.shield")
-                        .help("Isolated HTML · Network blocked for both revisions")
+                        .help("Both HTML previews block network access.")
                     Spacer()
                     Button(Self.sourceLabel(count: sourceCount), action: showSource)
                 }.controlSize(.small).font(.callout).padding(.horizontal, 16).padding(.vertical, 8)
@@ -74,9 +74,9 @@ struct ReportComparisonView: View {
                     ContentUnavailableView {
                         Label("HTML preview unavailable", systemImage: "exclamationmark.triangle")
                     } description: {
-                        Text("The isolated preview could not load. You can still compare the saved source.")
+                        Text("Couldn’t open the HTML preview. You can still compare the source.")
                     } actions: {
-                        Button("Show Source", action: showSource)
+                        Button("Compare Source", action: showSource)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {

@@ -381,7 +381,7 @@ extension AppStore {
             } catch {
                 guard !Task.isCancelled, monitoringGeneration == generation else { return }
                 CrashReporting.record(error, operation: "revision_review_store.prune_libraries")
-                let message = "Could not prune removed libraries from revision review store: \(error.localizedDescription)"
+                let message = "Some review records for removed libraries may still be on this Mac. \(error.localizedDescription)"
                 revisionReviewStoreErrorMessage = message
                 showBanner(message, kind: .warning)
             }
@@ -394,7 +394,7 @@ extension AppStore {
             guard !Task.isCancelled, monitoringGeneration == generation else { return }
             CrashReporting.record(error, operation: "private_note_store.prune_libraries")
             showBanner(
-                "Could not prune removed libraries from private notes: \(error.localizedDescription)",
+                "Some private notes for removed libraries may still be on this Mac. \(error.localizedDescription)",
                 kind: .warning
             )
         }
@@ -406,7 +406,7 @@ extension AppStore {
             guard !Task.isCancelled, monitoringGeneration == generation else { return }
             CrashReporting.record(error, operation: "shared_comment_store.prune_libraries")
             showBanner(
-                "Could not prune removed libraries from shared comments: \(error.localizedDescription)",
+                "Some shared comments for removed libraries may still be on this Mac. \(error.localizedDescription)",
                 kind: .warning
             )
         }
@@ -420,7 +420,7 @@ extension AppStore {
             guard !Task.isCancelled, monitoringGeneration == generation else { return }
             CrashReporting.record(error, operation: "editor_draft_store.prune_libraries")
             showBanner(
-                "Could not prune removed libraries from editor drafts: \(error.localizedDescription)",
+                "Some drafts for removed libraries may still be on this Mac. \(error.localizedDescription)",
                 kind: .warning
             )
         }

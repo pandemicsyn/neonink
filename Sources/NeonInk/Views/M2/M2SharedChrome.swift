@@ -219,7 +219,9 @@ struct M2EmptyStateView<Actions: View>: View {
                 .foregroundStyle(colors.mutedText.swiftUIColor)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: maxMessageWidth)
+                // The split view probes a zero width when measuring its minimum height.
+                // Keep the message from wrapping one character per line during that pass.
+                .frame(minWidth: min(160, maxMessageWidth), maxWidth: maxMessageWidth)
 
             actions()
                 .padding(.top, 4)

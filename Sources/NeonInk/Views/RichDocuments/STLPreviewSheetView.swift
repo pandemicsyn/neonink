@@ -29,7 +29,7 @@ struct STLPreviewSheetView: View {
                     if !controller.isWatchingFile {
                         Button("Reload", systemImage: "arrow.clockwise", action: controller.reload)
                             .labelStyle(.iconOnly)
-                            .help("Automatic refresh is unavailable. Reload the model from disk.")
+                            .help("This model won’t update automatically. Reload it to see changes.")
                     }
                     Picker("View Mode", selection: $controller.viewMode) {
                         Text("Preview").tag(STLPreviewController.ViewMode.thumbnail)

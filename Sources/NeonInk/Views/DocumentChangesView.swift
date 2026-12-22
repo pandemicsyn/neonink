@@ -667,9 +667,9 @@ public struct DocumentChangesView: View {
         VStack(spacing: 10) {
             Spacer()
             Image(systemName: "equal.circle").font(.largeTitle).foregroundStyle(.secondary)
-            Text(pair == .reviewBaseline ? "Matches review baseline" : "These versions have the same text")
+            Text(pair == .reviewBaseline ? "Same text as the review version" : "These versions have the same text")
                 .font(.headline)
-            Text(pair == .draft ? "Your draft matches the file on disk. Approval is unchanged." :
+            Text(pair == .draft ? "Your draft matches the saved file. Approval is unchanged." :
                 "The revision identifiers differ, but the text matches. Approval is unchanged.")
                 .foregroundStyle(.secondary)
             if let alternateComparison {

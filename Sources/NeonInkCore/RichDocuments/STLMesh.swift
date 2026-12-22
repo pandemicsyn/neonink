@@ -105,7 +105,7 @@ public enum STLMeshError: Error, LocalizedError, Equatable, Sendable {
         case .malformedData(let detail): return "Malformed STL data: \(detail)"
         case .nonFiniteValue: return "STL mesh contains non-finite coordinates or normals."
         case .fileTooLarge(let actual, let limit): return "STL file exceeds the \(limit)-byte limit (at least \(actual) bytes)."
-        case .triangleLimitExceeded(let actual, let limit): return "STL mesh exceeds the \(limit)-triangle limit (at least \(actual) triangles)."
+        case .triangleLimitExceeded(let actual, let limit): return "This 3D model has too many triangles to preview. It has at least \(actual) triangles. The limit is \(limit)."
         case .invalidPath(let reason): return "Invalid STL path: \(reason)"
         case .pathTraversal(let path): return "Path escapes the allowed location: \(path)"
         case .unsupportedFileType(let path): return "Unsupported file type: \(path)"

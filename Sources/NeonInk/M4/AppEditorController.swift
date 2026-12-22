@@ -42,7 +42,7 @@ public final class AppEditorController {
             case .saveInFlight:
                 return "Could not remove “\(libraryName)” while “\(fileName)” is still saving. Wait for the save to finish, then try again."
             case .pendingClose:
-                return "Could not remove “\(libraryName)” while unsaved edits for “\(fileName)” are still finishing draft persistence. Try again once it completes."
+                return "Neon Ink is still saving a draft of “\(fileName)”. Wait for it to finish, then try removing “\(libraryName)” again."
             case .unpersistedClosedBuffer:
                 return "Could not remove “\(libraryName)” because unsaved edits for “\(fileName)” could not be saved as a recovery draft and are only held in memory. Reopen “\(fileName)” to save or copy them first."
             case .editorOperationInFlight:

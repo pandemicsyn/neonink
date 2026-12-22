@@ -9,28 +9,28 @@ struct ComparisonDestinations: View {
     var body: some View {
         Menu("Compare", systemImage: "arrow.left.arrow.right") {
             if store.loadedDocument?.format == .markdown {
-                Button("Draft ↔ Disk") {
+                Button("Compare Draft with Saved File") {
                     beforeOpen()
                     store.sourceEditor.beginEditing(recoverForComparison: true)
                 }.disabled(!store.sourceEditor.hasRecoverableDraft || !store.sourceEditor.canBeginEditing)
             }
-            Button("Last Read ↔ Current") {
+            Button("Compare with Last Read Version") {
                 beforeOpen()
                 store.isDocumentChangesPresented = true
             }.disabled(!store.canCompareCurrentDocumentChanges)
             if let doc = store.documentReview.state.document, let baseline = doc.version.baseline {
                 if baseline.revision.revision == doc.version.currentRevision.revision {
-                    Label("Matches review baseline", systemImage: "equal.circle")
-                    Button("Choose Baseline…") { beforeOpen(); store.selectInspector(.review) }
+                    Label("Same text as the review version", systemImage: "equal.circle")
+                    Button("Review Comparison Options…") { beforeOpen(); store.selectInspector(.review) }
                 } else {
-                    Button("Review Baseline ↔ Current") {
+                    Button("Compare with Review Version") {
                         beforeOpen()
                         store.documentReview.send(.compareWithBaseline(documentID: doc.documentID,
                                                                        baselineID: baseline.id, currentRevision: doc.version.currentRevision))
                     }.disabled(!baseline.canCompare)
                 }
             } else {
-                Button("Review Baseline…") { beforeOpen(); store.selectInspector(.review) }
+                Button("Review Comparison Options…") { beforeOpen(); store.selectInspector(.review) }
             }
         }.menuStyle(.borderlessButton).fixedSize()
     }
@@ -44,7 +44,7 @@ struct DraftRecoveryBanner: View {
         let lead = Label("Your draft and the file have both changed", systemImage: "doc.on.doc")
             .font(.callout.weight(.medium))
         let choices = HStack(spacing: 12) {
-            Button("Compare Draft with Disk") {
+            Button("Compare Draft with Saved File") {
                 store.sourceEditor.beginEditing(recoverForComparison: true)
             }.buttonStyle(.borderedProminent).disabled(!store.sourceEditor.canBeginEditing)
             ComparisonDestinations(store: store)

@@ -32,6 +32,14 @@ enum ReaderRestingState: Equatable {
 }
 
 extension AppStore {
+    var documentListLocation: String {
+        switch selectedSidebar {
+        case .allLibraries: "your libraries"
+        case .library(let id): "“\(libraryLabel(for: id))”"
+        case .folder(_, let path): "“\(path)”"
+        }
+    }
+
     var restingReader: ReaderRestingState? {
         guard currentDocumentID == nil, loadedDocument == nil, !isPresentingWhatsNew,
               !isLoadingDocument, !isRenderingDocument, !hasPendingReaderOpen,
@@ -135,8 +143,9 @@ struct ReaderRestingView: View {
             Button("Quick Open   ⌘K") { store.quickOpen() }
                 .accessibilityLabel("Quick Open")
         case .emptyFolder(let folder):
-            Text(folder == nil ? "Your libraries are empty" : "No notes here yet").font(.title2).accessibilityAddTraits(.isHeader)
-            Text("Markdown and HTML files you add here will appear automatically.")
+            Text("No Markdown or HTML files in \(store.documentListLocation)")
+                .font(.title2).accessibilityAddTraits(.isHeader).lineLimit(3)
+            Text("Add a Markdown or HTML file to see it here.")
             if let folder {
                 Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([folder]) }
             } else {
@@ -163,14 +172,18 @@ struct ReaderRestingView: View {
                 Button("Search All Libraries") { store.updateSearchScope(.allLibraries) }
             }
         case .caughtUp(let reviewed):
-            Text("All caught up").font(.title2).accessibilityAddTraits(.isHeader)
-            Text("Nothing needs your review right now.")
             if reviewed > 0 {
+                let name = store.reviewInboxScope.libraryID.flatMap { store.library(for: $0)?.displayName }
+                Text("All caught up").font(.title2).accessibilityAddTraits(.isHeader)
+                Text(name.map { "Nothing is waiting for review in “\($0)”." } ?? "Nothing needs your review right now.")
                 Button("View Reviewed") { store.reviewInboxFilter = .reviewed }
+            } else {
+                Text("Your Inbox is empty").font(.title2).accessibilityAddTraits(.isHeader)
+                Text("Your agents’ files and review requests appear here. Your own edits stay out of the Inbox.")
             }
         case .noChanges:
             Text("No new changes").font(.title2).accessibilityAddTraits(.isHeader)
-            Text("This list only shows files that changed after you read them.")
+            Text("When a file changes after you’ve read it, you’ll see it here.")
             Button("Show All Changes") { store.showOnlyChangesSinceReading = false }
         case .noRecent(let name, let broaden):
             Text("No recent changes").font(.title2).accessibilityAddTraits(.isHeader)

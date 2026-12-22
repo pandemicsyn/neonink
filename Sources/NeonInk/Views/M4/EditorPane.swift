@@ -84,6 +84,7 @@ public struct EditorPane: View {
                     draftText: $text,
                     selection: $selection,
                     documentID: state.documentID,
+                    fileName: state.relativePath.map { ($0 as NSString).lastPathComponent } ?? state.documentTitle,
                     undoResetRevision: state.undoResetRevision,
                     isEditable: state.isEditable,
                     isSaving: state.saveState.isSaving,

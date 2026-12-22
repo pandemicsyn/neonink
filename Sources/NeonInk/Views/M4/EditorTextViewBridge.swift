@@ -1309,7 +1309,7 @@ struct EditorReadOnlySourceView: NSViewRepresentable {
         textView.isEditable = false
         textView.allowsUndo = false
         textView.textContainerInset = NSSize(width: 16, height: 16)
-        textView.setAccessibilityHelp("Read-only source on disk. Select text to copy into your draft.")
+        textView.setAccessibilityHelp("Saved file, read-only. Select text to copy into your draft.")
         textView.applyThemeSnapshot(themeSnapshot, restyleStorage: false)
 
         scrollView.documentView = textView

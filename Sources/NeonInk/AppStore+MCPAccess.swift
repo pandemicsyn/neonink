@@ -59,7 +59,7 @@ public extension AppStore {
             case .allowed(let candidateIdentity, let replacedRoot):
                 if let preview, !preview.matches(targetLibrary, liveIdentity: candidateIdentity) {
                     refreshMCPAccessState()
-                    showBanner("This folder or its exclusions changed. Review the updated scope before sharing.", kind: .warning)
+                    showBanner("The folder or exclusions for “\(targetLibrary.displayName)” changed. Check which files agents can access before sharing.", kind: .warning)
                     return false
                 }
                 didReplaceRoot = replacedRoot
@@ -182,12 +182,12 @@ public extension AppStore {
                 )
                 return false
             }
-            showBanner("Reset agent access settings. All libraries are now private.", kind: .info)
+            showBanner("Sharing settings reset. All libraries are private in Neon Ink.", kind: .info)
             return true
         } catch {
             mcpAccessStoreError = (error as? MCPAccessError) ?? .persistenceFailed
             mcpAccessStoreErrorMessage = error.localizedDescription
-            showBanner("Could not reset agent access settings: \(error.localizedDescription)", kind: .warning)
+            showBanner("Could not reset sharing settings: \(error.localizedDescription)", kind: .warning)
             return false
         }
     }

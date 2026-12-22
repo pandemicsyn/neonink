@@ -35,7 +35,7 @@ enum NeonInkSettingsTab: String, CaseIterable, Hashable, Sendable {
         case .reading: "font typography typeface text size line spacing measure column width"
         case .appearance: "General Dock app icon themes light dark system colors palette import export landscape background empty reader motion speed light animated still plain aurora"
         case .privacy: "Sentry share diagnostics crashes errors render timings JavaScript HTML files reports previews scripts"
-        case .agents: "MCP server token port connect access permissions libraries sharing exclusions"
+        case .agents: "MCP server URL token replace port connect app access permissions libraries sharing exclusions reset"
         }
     }
 
@@ -223,7 +223,7 @@ enum AgentServicePresentation {
         if count == 0 {
             detail = "New libraries start private. Starting the server grants no new access."
         } else if serving {
-            detail = "Every client with the token has the access shown below."
+            detail = "Any app with this token gets the access shown below."
         } else {
             detail = count == 1
                 ? "One saved permission takes effect when the server runs."
@@ -238,7 +238,7 @@ enum AgentServicePresentation {
         case .claudeCode: "Add the example to your Claude Code MCP configuration. Set NEON_INK_MCP_TOKEN before starting Claude Code."
         case .claudeDesktop: "\(client.setupNote ?? "") Keep the configuration file private. It stores your token."
         case .cursor: "Add the example to your Cursor MCP configuration. Start Cursor with NEON_INK_MCP_TOKEN set."
-        case .generic: "Configure the local endpoint and bearer header in your client. Provide NEON_INK_MCP_TOKEN through its secret settings."
+        case .generic: "Enter the server URL in your app. Store NEON_INK_MCP_TOKEN in its secret settings and send it in the Authorization header as a Bearer token."
         }
     }
 

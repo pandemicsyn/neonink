@@ -139,8 +139,8 @@ struct ReviewVersionHeaderSection: View {
                     .buttonStyle(.plain)
                     .disabled(isVersionBusy)
                     .help("Revoke your approval for revision \(document.version.currentRevision.displayLabel)")
-                    .accessibilityLabel("Revoke approval for revision \(document.version.currentRevision.displayLabel)")
-                    .accessibilityHint("Clears your human approval for this exact revision without deleting comments")
+                    .accessibilityLabel("Revoke approval for \(document.fileName), \(document.location), revision \(document.version.currentRevision.displayLabel)")
+                    .accessibilityHint("Removes approval for this version. Comments stay in place.")
                 }
             } else {
                 Button {
@@ -188,7 +188,7 @@ struct ReviewVersionHeaderSection: View {
                     )
                 )
                 .accessibilityLabel("Approve \(document.fileName), \(document.location), revision \(document.version.currentRevision.displayLabel)")
-                .accessibilityHint("Records explicit human approval for this exact revision only")
+                .accessibilityHint("Approves only this version. A later edit needs new approval.")
             }
         }
     }
@@ -196,7 +196,7 @@ struct ReviewVersionHeaderSection: View {
     @ViewBuilder
     private var baselineAndCompareRow: some View {
         if let baseline = document.version.baseline, baseline.revision.revision == document.version.currentRevision.revision {
-            Label("Matches review baseline", systemImage: "equal.circle").font(.callout)
+            Label("Same text as the review version", systemImage: "equal.circle").font(.callout)
             if baseline.revertedToBaselineContent {
                 Text("The text matches a previous revision. This revision has its own approval status.")
                     .font(.caption).foregroundStyle(colors.mutedText.swiftUIColor)
@@ -236,7 +236,7 @@ struct ReviewVersionHeaderSection: View {
         Button {
             onCompare()
         } label: {
-            Label("Review Baseline ↔ Current", systemImage: "doc.text.magnifyingglass")
+            Label("Compare with Review Version", systemImage: "doc.text.magnifyingglass")
                 .font(.caption.weight(.medium))
                 .foregroundStyle(
                     canCompare
@@ -267,7 +267,7 @@ struct ReviewVersionHeaderSection: View {
         .fixedSize()
         .disabled(!canCompare)
         .help(ReviewInspectorPresentation.compareHelpText(document: document))
-        .accessibilityLabel("Compare with baseline")
+        .accessibilityLabel("Compare with Review Version")
     }
 
     @ViewBuilder
@@ -276,12 +276,12 @@ struct ReviewVersionHeaderSection: View {
             if let baseline = document.version.baseline, baseline.revision.revision != document.version.currentRevision.revision {
                 return "\(baseline.label) · \(baseline.revision.displayLabel)"
             }
-            return "Choose Baseline"
+            return "Comparison options"
         }()
 
         if hasBaselineMenuChoices {
             Menu {
-                if let compareLastRead { Button("Last Read ↔ Current", action: compareLastRead) }
+                if let compareLastRead { Button("Compare with Last Read Version", action: compareLastRead) }
                 ForEach(document.version.baselineOptions) { option in
                     let enabled = ReviewInspectorPresentation.canSelectBaselineOption(
                         option,
@@ -306,7 +306,7 @@ struct ReviewVersionHeaderSection: View {
                 }
 
                 if canAdvanceBaseline {
-                    Button("Set Current (\(document.version.currentRevision.displayLabel)) as Baseline") {
+                    Button("Use Current Version (\(document.version.currentRevision.displayLabel)) for Future Comparisons") {
                         onAdvanceBaseline()
                     }
                 }
@@ -340,9 +340,9 @@ struct ReviewVersionHeaderSection: View {
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .disabled(isVersionBusy || !document.availability.isAvailable)
-            .help("Choose reviewed baseline for comparison")
-            .accessibilityLabel("Reviewed baseline: \(labelTitle)")
-            .accessibilityHint("Choose a baseline revision to compare against")
+            .help("Comparison options")
+            .accessibilityLabel("Comparison version: \(labelTitle)")
+            .accessibilityHint("Show comparison options")
         } else {
             HStack(spacing: 4) {
                 Image(systemName: "clock.arrow.circlepath")
@@ -354,7 +354,7 @@ struct ReviewVersionHeaderSection: View {
                     .foregroundStyle(colors.mutedText.swiftUIColor)
                     .lineLimit(1)
             }
-            .accessibilityLabel("Reviewed baseline: \(labelTitle)")
+            .accessibilityLabel("Comparison version: \(labelTitle)")
         }
     }
 
@@ -460,7 +460,7 @@ struct ReviewVersionHeaderSection: View {
         case .notApproved:
             return "Not approved"
         case .invalidatedByChange:
-            return "Approval invalidated"
+            return "Changed since approval"
         case .staleRevision:
             return "Revision outdated"
         case .unavailable:
@@ -487,13 +487,13 @@ struct ReviewVersionHeaderSection: View {
             }
             return "Exact rev \(rev.displayLabel)"
         case .notApproved:
-            return "Human approval applies to rev \(document.version.currentRevision.displayLabel) only"
+            return "Approval applies only to version \(document.version.currentRevision.displayLabel)."
         case .invalidatedByChange(let previousRev, let approvedAtLabel, let detail):
             if let detail, !detail.isEmpty {
                 return detail
             }
             let suffix = approvedAtLabel.map { " (\($0))" } ?? ""
-            return "Changed since approved rev \(previousRev)\(suffix)"
+            return "Previously approved version \(previousRev)\(suffix)"
         case .staleRevision(let detail):
             return detail
         case .unavailable(let reason):
@@ -515,9 +515,9 @@ struct ReviewVersionHeaderSection: View {
             return "Changed since \(baseline.revision.displayLabel)"
         }
         if let captured = baseline.capturedAtLabel, !captured.isEmpty {
-            return "Matches baseline · \(captured)"
+            return "Matches review version · \(captured)"
         }
-        return "Matches baseline revision"
+        return "Matches review version"
     }
 
     private var readingAndInboxSummaryText: String {

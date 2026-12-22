@@ -165,6 +165,11 @@ final class AgentUILogicTests: XCTestCase {
         XCTAssertEqual(scope([:]).label, "0 libraries shared")
         let grants: [UUID: MCPGrantStatus] = [libA.id: .active(.readOnly), libB.id: .active(.readWrite)]
         XCTAssertEqual(scope(grants).label, "2 libraries shared")
+        XCTAssertEqual(scope(grants).detail, "Any app with this token gets the access shown below.")
+        let setup = AgentServicePresentation.setupStep(for: .generic)
+        XCTAssertTrue(setup.contains(MCPClientConfiguration.tokenEnvironmentVariable))
+        XCTAssertTrue(setup.contains("Authorization"))
+        XCTAssertTrue(setup.contains("Bearer"))
         XCTAssertEqual(scope(grants, offline: [libA.id]).label, "1 library shared")
         XCTAssertEqual(scope(grants, error: "unavailable").accessibleCount, 0)
         XCTAssertEqual(scope(grants, serving: false).accessibleCount, 0)
