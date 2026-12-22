@@ -1,13 +1,13 @@
 import Darwin
 import Foundation
 
-struct MCPWriteHooks: Sendable {
+struct DocumentWriteHooks: Sendable {
     var afterLockAcquired: (@Sendable () throws -> Void)?
     var beforeCommitReauthorize: (@Sendable () throws -> Void)?
     var afterTempFileWriteBeforeSync: (@Sendable () throws -> Void)?
     var beforeAtomicRename: (@Sendable () throws -> Void)?
 
-    static let none = MCPWriteHooks()
+    static let none = DocumentWriteHooks()
 }
 
 /// Neutral, caller-agnostic mutation plan executed by `PinnedDocumentWriteTransaction`.
@@ -17,11 +17,11 @@ enum PinnedDocumentWritePlan: Sendable {
     case create(proposedBytes: Data)
     case replaceExisting(
         expectedRevision: String,
-        operation: MCPWriteOperation,
+        operation: DocumentWriteOperation,
         inputByteCount: Int
     )
 
-    var operation: MCPWriteOperation {
+    var operation: DocumentWriteOperation {
         switch self {
         case .create:
             return .create
@@ -57,7 +57,7 @@ enum PinnedDocumentWritePlan: Sendable {
 /// Shared, domain-neutral pinned-descriptor, lock-serialized, atomic write transaction.
 ///
 /// Both `MCPWriteService` (agent writes) and `HumanMarkdownSaveService` (human editor saves)
-/// delegate their low-level POSIX root pinning, outside-library `MCPWriteFileLock` serialization,
+/// delegate their low-level POSIX root pinning, outside-library `DocumentWriteFileLock` serialization,
 /// three-gate reauthorization, temp staging/`fsync`, pre-commit byte revalidation, and atomic
 /// `renameat`/`renameatx_np` commit here so cooperating writers serialize on the exact same
 /// document lock without coupling human saves to MCP-specific contracts or limits.
@@ -87,14 +87,14 @@ enum PinnedDocumentWriteTransaction {
         transformExisting: @Sendable (Data) throws -> Data,
         preview: Bool,
         stateURL: URL?,
-        limits: MCPWriteLimits,
-        hooks: MCPWriteHooks,
+        limits: DocumentWriteLimits,
+        hooks: DocumentWriteHooks,
         validatePinnedRoot: (@Sendable (LibraryRecord, LibraryRecord, Int32) throws -> Void)? = nil,
         reauthorize: @Sendable () throws -> LibraryRecord
-    ) throws -> MCPWriteResult {
+    ) throws -> DocumentWriteResult {
         let inputByteCount = plan.inputByteCount
         if inputByteCount > limits.maxInputBytes {
-            throw MCPWriteError.inputTooLarge(actualBytes: inputByteCount, limitBytes: limits.maxInputBytes)
+            throw DocumentWriteError.inputTooLarge(actualBytes: inputByteCount, limitBytes: limits.maxInputBytes)
         }
 
         let operation = plan.operation
@@ -104,14 +104,14 @@ enum PinnedDocumentWriteTransaction {
         // so private/revoked roots never leak exclusions or filesystem metadata.
         let initialAuthorizedLibrary = try reauthorize()
         guard initialAuthorizedLibrary.id == library.id else {
-            throw MCPWriteError.rootIdentityChanged(libraryID: library.id)
+            throw DocumentWriteError.rootIdentityChanged(libraryID: library.id)
         }
 
         // 2. Pin the library root directory FD and verify caller's LibraryRecord matches the authorized root.
-        let initialRoot = try MCPWritePathGuard.openPinnedRootDirectory(for: initialAuthorizedLibrary)
+        let initialRoot = try DocumentWritePathGuard.openPinnedRootDirectory(for: initialAuthorizedLibrary)
         defer { initialRoot.close() }
 
-        let callerRoot = try MCPWritePathGuard.reopenAndVerifyRoot(
+        let callerRoot = try DocumentWritePathGuard.reopenAndVerifyRoot(
             for: library,
             expectedCanonicalRoot: initialRoot.canonicalRootURL,
             expectedIdentity: initialRoot.identity
@@ -120,14 +120,14 @@ enum PinnedDocumentWriteTransaction {
 
         try validatePinnedRoot?(library, initialAuthorizedLibrary, initialRoot.fd)
 
-        let rootCaseInsensitive = MCPWritePathGuard.isRootCaseInsensitive(rootFD: initialRoot.fd)
-        try MCPWritePathGuard.enforceExclusions(
+        let rootCaseInsensitive = DocumentWritePathGuard.isRootCaseInsensitive(rootFD: initialRoot.fd)
+        try DocumentWritePathGuard.enforceExclusions(
             relativePath: target.relativePath,
             components: target.components,
             exclusions: library.exclusions,
             caseInsensitive: rootCaseInsensitive
         )
-        try MCPWritePathGuard.enforceExclusions(
+        try DocumentWritePathGuard.enforceExclusions(
             relativePath: target.relativePath,
             components: target.components,
             exclusions: initialAuthorizedLibrary.exclusions,
@@ -149,7 +149,7 @@ enum PinnedDocumentWriteTransaction {
         }
 
         // 4. Commit path: serialize cooperating threads and processes via outside-library lock.
-        let fileLock = try MCPWriteFileLock.acquire(
+        let fileLock = try DocumentWriteFileLock.acquire(
             rootIdentity: initialRoot.identity,
             relativePath: target.relativePath,
             stateURL: stateURL,
@@ -164,10 +164,10 @@ enum PinnedDocumentWriteTransaction {
         // while waiting for the lock.
         let lockedAuthorizedLibrary = try reauthorize()
         guard lockedAuthorizedLibrary.id == library.id else {
-            throw MCPWriteError.rootIdentityChanged(libraryID: library.id)
+            throw DocumentWriteError.rootIdentityChanged(libraryID: library.id)
         }
 
-        let lockedRoot = try MCPWritePathGuard.reopenAndVerifyRoot(
+        let lockedRoot = try DocumentWritePathGuard.reopenAndVerifyRoot(
             for: lockedAuthorizedLibrary,
             expectedCanonicalRoot: initialRoot.canonicalRootURL,
             expectedIdentity: initialRoot.identity
@@ -178,10 +178,10 @@ enum PinnedDocumentWriteTransaction {
             lockedRoot.close()
             throw error
         }
-        let lockedCaseInsensitive = MCPWritePathGuard.isRootCaseInsensitive(rootFD: lockedRoot.fd)
+        let lockedCaseInsensitive = DocumentWritePathGuard.isRootCaseInsensitive(rootFD: lockedRoot.fd)
         lockedRoot.close()
 
-        try MCPWritePathGuard.enforceExclusions(
+        try DocumentWritePathGuard.enforceExclusions(
             relativePath: target.relativePath,
             components: target.components,
             exclusions: lockedAuthorizedLibrary.exclusions,
@@ -205,13 +205,13 @@ enum PinnedDocumentWriteTransaction {
         let isCreate = plan.isCreate
         let isNoOpEdit = (!isCreate && prepared.priorBytes == prepared.proposedBytes)
 
-        guard let stagingParentDir = try MCPWritePathGuard.walkToParentDirectory(
+        guard let stagingParentDir = try DocumentWritePathGuard.walkToParentDirectory(
             rootFD: initialRoot.fd,
             target: target,
             createMissing: isCreate,
             stopOnMissingForPreview: false
         ) else {
-            throw MCPWriteError.fileNotFound(path: target.relativePath)
+            throw DocumentWriteError.fileNotFound(path: target.relativePath)
         }
 
         var committed = false
@@ -222,7 +222,7 @@ enum PinnedDocumentWriteTransaction {
             if !committed, let stagedTemp {
                 // Always unlink our staged temp file from the pinned staging directory FD after
                 // confirming its exact (dev, ino) regular-file identity — safe even after directory swaps.
-                MCPWritePathGuard.safelyUnlinkTempFile(
+                DocumentWritePathGuard.safelyUnlinkTempFile(
                     in: stagingParentDir.fd,
                     name: stagedTemp.name,
                     expectedIdentity: stagedTemp.identity
@@ -232,7 +232,7 @@ enum PinnedDocumentWriteTransaction {
             if !committed && !directorySwapDetected && !stagingParentDir.createdDirectories.isEmpty {
                 // Only remove empty directories we created when no directory/root swap occurred,
                 // verifying every parent and target (dev, ino) with O_NOFOLLOW before rmdir.
-                MCPWritePathGuard.safelyRemoveCreatedDirectories(
+                DocumentWritePathGuard.safelyRemoveCreatedDirectories(
                     rootFD: initialRoot.fd,
                     records: stagingParentDir.createdDirectories
                 )
@@ -240,7 +240,7 @@ enum PinnedDocumentWriteTransaction {
         }
 
         if !isCreate {
-            try MCPWritePathGuard.verifyRegularFileWritable(
+            try DocumentWritePathGuard.verifyRegularFileWritable(
                 in: stagingParentDir.fd,
                 fileName: prepared.onDiskFileName,
                 relativePath: prepared.canonicalRelativePath
@@ -265,12 +265,12 @@ enum PinnedDocumentWriteTransaction {
         let commitAuthorizedLibrary = try reauthorize()
         guard commitAuthorizedLibrary.id == library.id else {
             directorySwapDetected = true
-            throw MCPWriteError.rootIdentityChanged(libraryID: library.id)
+            throw DocumentWriteError.rootIdentityChanged(libraryID: library.id)
         }
 
         let commitRoot: OpenedRootDirectory
         do {
-            commitRoot = try MCPWritePathGuard.reopenAndVerifyRoot(
+            commitRoot = try DocumentWritePathGuard.reopenAndVerifyRoot(
                 for: commitAuthorizedLibrary,
                 expectedCanonicalRoot: initialRoot.canonicalRootURL,
                 expectedIdentity: initialRoot.identity
@@ -288,8 +288,8 @@ enum PinnedDocumentWriteTransaction {
             throw error
         }
 
-        let commitCaseInsensitive = MCPWritePathGuard.isRootCaseInsensitive(rootFD: commitRoot.fd)
-        try MCPWritePathGuard.enforceExclusions(
+        let commitCaseInsensitive = DocumentWritePathGuard.isRootCaseInsensitive(rootFD: commitRoot.fd)
+        try DocumentWritePathGuard.enforceExclusions(
             relativePath: target.relativePath,
             components: target.components,
             exclusions: commitAuthorizedLibrary.exclusions,
@@ -298,14 +298,14 @@ enum PinnedDocumentWriteTransaction {
 
         let verifiedParentDir: OpenedParentDirectory
         do {
-            guard let walked = try MCPWritePathGuard.walkToParentDirectory(
+            guard let walked = try DocumentWritePathGuard.walkToParentDirectory(
                 rootFD: commitRoot.fd,
                 target: target,
                 createMissing: false,
                 stopOnMissingForPreview: false
             ) else {
                 directorySwapDetected = true
-                throw MCPWriteError.fileNotFound(path: target.relativePath)
+                throw DocumentWriteError.fileNotFound(path: target.relativePath)
             }
             verifiedParentDir = walked
         } catch {
@@ -316,12 +316,12 @@ enum PinnedDocumentWriteTransaction {
 
         guard verifiedParentDir.identity == stagingParentDir.identity else {
             directorySwapDetected = true
-            throw MCPWriteError.ioFailure(operation: "parent_identity", errno: ESTALE)
+            throw DocumentWriteError.ioFailure(operation: "parent_identity", errno: ESTALE)
         }
 
         // Revalidate target state/bytes in the freshly verified parent directory immediately before rename.
         if isCreate {
-            switch try MCPWritePathGuard.inspectLeaf(
+            switch try DocumentWritePathGuard.inspectLeaf(
                 in: verifiedParentDir.fd,
                 fileName: target.fileName,
                 relativePath: target.relativePath
@@ -329,13 +329,13 @@ enum PinnedDocumentWriteTransaction {
             case .missing:
                 break
             case .regularFile:
-                let freshRevision = try MCPWritePathGuard.streamRevisionOfRegularFile(
+                let freshRevision = try DocumentWritePathGuard.streamRevisionOfRegularFile(
                     in: verifiedParentDir.fd,
                     fileName: target.fileName,
                     relativePath: target.relativePath
                 )
-                throw MCPWriteError.conflict(
-                    MCPWriteConflict(
+                throw DocumentWriteError.conflict(
+                    DocumentWriteConflict(
                         libraryID: library.id,
                         path: target.relativePath,
                         reason: .alreadyExists,
@@ -345,7 +345,7 @@ enum PinnedDocumentWriteTransaction {
                 )
             }
         } else {
-            let revalidated = try MCPWritePathGuard.readRegularFileBounded(
+            let revalidated = try DocumentWritePathGuard.readRegularFileBounded(
                 in: verifiedParentDir.fd,
                 fileName: prepared.onDiskFileName,
                 relativePath: prepared.canonicalRelativePath,
@@ -361,8 +361,8 @@ enum PinnedDocumentWriteTransaction {
                 || revalidated.data != prepared.priorBytes
                 || revalidated.canonicalRelativePath != prepared.canonicalRelativePath
                 || revalidated.onDiskFileName != prepared.onDiskFileName {
-                throw MCPWriteError.conflict(
-                    MCPWriteConflict(
+                throw DocumentWriteError.conflict(
+                    DocumentWriteConflict(
                         libraryID: library.id,
                         path: revalidated.canonicalRelativePath,
                         reason: .changedBeforeCommit,
@@ -372,7 +372,7 @@ enum PinnedDocumentWriteTransaction {
                 )
             }
 
-            try MCPWritePathGuard.verifyRegularFileWritable(
+            try DocumentWritePathGuard.verifyRegularFileWritable(
                 in: verifiedParentDir.fd,
                 fileName: revalidated.onDiskFileName,
                 relativePath: revalidated.canonicalRelativePath
@@ -381,12 +381,12 @@ enum PinnedDocumentWriteTransaction {
             // An owner can still write after a change from 0644 to 0600. Never replace
             // the tightened permissions with the mode copied to the staged file.
             guard isNoOpEdit || revalidated.mode == prepared.existingMode else {
-                throw MCPWriteError.ioFailure(operation: "permissions_changed", errno: ESTALE)
+                throw DocumentWriteError.ioFailure(operation: "permissions_changed", errno: ESTALE)
             }
 
             if isNoOpEdit {
                 committed = true
-                return MCPWriteResult(
+                return DocumentWriteResult(
                     libraryID: library.id,
                     path: revalidated.canonicalRelativePath,
                     format: target.format,
@@ -404,7 +404,7 @@ enum PinnedDocumentWriteTransaction {
 
         // 8. Immediately commit staged temp file atomically into verifiedParentDir.fd.
         guard let tempToCommit = stagedTemp else {
-            throw MCPWriteError.ioFailure(operation: "stage_missing", errno: EIO)
+            throw DocumentWriteError.ioFailure(operation: "stage_missing", errno: EIO)
         }
 
         let commitFileName = isCreate ? target.fileName : prepared.onDiskFileName
@@ -421,7 +421,7 @@ enum PinnedDocumentWriteTransaction {
         )
         if committedViaLink {
             // Linkat fallback succeeded: target entry exists; unlink temp name cleanly now.
-            MCPWritePathGuard.safelyUnlinkTempFile(
+            DocumentWritePathGuard.safelyUnlinkTempFile(
                 in: stagingParentDir.fd,
                 name: tempToCommit.name,
                 expectedIdentity: tempToCommit.identity
@@ -429,7 +429,7 @@ enum PinnedDocumentWriteTransaction {
         }
         committed = true
 
-        return MCPWriteResult(
+        return DocumentWriteResult(
             libraryID: library.id,
             path: resultPath,
             format: target.format,
@@ -453,7 +453,7 @@ enum PinnedDocumentWriteTransaction {
         let existingMode: mode_t?
         let proposedBytes: Data
         let newRevision: String
-        let diff: MCPWriteDiff
+        let diff: DocumentWriteDiff
     }
 
     private struct StagedTempFile {
@@ -469,8 +469,8 @@ enum PinnedDocumentWriteTransaction {
         target: ValidatedWriteTarget,
         plan: PinnedDocumentWritePlan,
         transformExisting: @Sendable (Data) throws -> Data,
-        limits: MCPWriteLimits
-    ) throws -> MCPWriteResult {
+        limits: DocumentWriteLimits
+    ) throws -> DocumentWriteResult {
         let prepared = try prepareWrite(
             libraryID: libraryID,
             root: root,
@@ -481,7 +481,7 @@ enum PinnedDocumentWriteTransaction {
             transformExisting: transformExisting,
             limits: limits
         )
-        return MCPWriteResult(
+        return DocumentWriteResult(
             libraryID: libraryID,
             path: prepared.canonicalRelativePath,
             format: target.format,
@@ -504,18 +504,18 @@ enum PinnedDocumentWriteTransaction {
         target: ValidatedWriteTarget,
         plan: PinnedDocumentWritePlan,
         transformExisting: @Sendable (Data) throws -> Data,
-        limits: MCPWriteLimits
+        limits: DocumentWriteLimits
     ) throws -> PreparedWrite {
         switch plan {
         case .create(let proposedBytes):
-            if let parentDir = try MCPWritePathGuard.walkToParentDirectory(
+            if let parentDir = try DocumentWritePathGuard.walkToParentDirectory(
                 rootFD: root.fd,
                 target: target,
                 createMissing: false,
                 stopOnMissingForPreview: true
             ) {
                 defer { parentDir.close() }
-                switch try MCPWritePathGuard.inspectLeaf(
+                switch try DocumentWritePathGuard.inspectLeaf(
                     in: parentDir.fd,
                     fileName: target.fileName,
                     relativePath: target.relativePath
@@ -523,13 +523,13 @@ enum PinnedDocumentWriteTransaction {
                 case .missing:
                     break
                 case .regularFile:
-                    let existingRevision = try MCPWritePathGuard.streamRevisionOfRegularFile(
+                    let existingRevision = try DocumentWritePathGuard.streamRevisionOfRegularFile(
                         in: parentDir.fd,
                         fileName: target.fileName,
                         relativePath: target.relativePath
                     )
-                    throw MCPWriteError.conflict(
-                        MCPWriteConflict(
+                    throw DocumentWriteError.conflict(
+                        DocumentWriteConflict(
                             libraryID: libraryID,
                             path: target.relativePath,
                             reason: .alreadyExists,
@@ -541,10 +541,10 @@ enum PinnedDocumentWriteTransaction {
             }
 
             if proposedBytes.count > limits.maxFileBytes {
-                throw MCPWriteError.inputTooLarge(actualBytes: proposedBytes.count, limitBytes: limits.maxFileBytes)
+                throw DocumentWriteError.inputTooLarge(actualBytes: proposedBytes.count, limitBytes: limits.maxFileBytes)
             }
             let newRevision = DocumentRevisionHasher.sha256Hex(data: proposedBytes)
-            let diff = MCPWriteContentBuilder.buildDiff(
+            let diff = DocumentWriteDiffBuilder.buildDiff(
                 priorData: nil,
                 newData: proposedBytes,
                 relativePath: target.relativePath,
@@ -563,17 +563,17 @@ enum PinnedDocumentWriteTransaction {
             )
 
         case .replaceExisting(let expectedRevision, _, _):
-            guard let parentDir = try MCPWritePathGuard.walkToParentDirectory(
+            guard let parentDir = try DocumentWritePathGuard.walkToParentDirectory(
                 rootFD: root.fd,
                 target: target,
                 createMissing: false,
                 stopOnMissingForPreview: false
             ) else {
-                throw MCPWriteError.fileNotFound(path: target.relativePath)
+                throw DocumentWriteError.fileNotFound(path: target.relativePath)
             }
             defer { parentDir.close() }
 
-            let existingRead = try MCPWritePathGuard.readRegularFileBounded(
+            let existingRead = try DocumentWritePathGuard.readRegularFileBounded(
                 in: parentDir.fd,
                 fileName: target.fileName,
                 relativePath: target.relativePath,
@@ -589,8 +589,8 @@ enum PinnedDocumentWriteTransaction {
             let canonicalPath = existingRead.canonicalRelativePath
             let currentRevision = DocumentRevisionHasher.sha256Hex(data: existingData)
             if currentRevision != expectedRevision {
-                throw MCPWriteError.conflict(
-                    MCPWriteConflict(
+                throw DocumentWriteError.conflict(
+                    DocumentWriteConflict(
                         libraryID: libraryID,
                         path: canonicalPath,
                         reason: .revisionMismatch,
@@ -602,11 +602,11 @@ enum PinnedDocumentWriteTransaction {
 
             let proposedBytes = try transformExisting(existingData)
             if proposedBytes.count > limits.maxFileBytes {
-                throw MCPWriteError.inputTooLarge(actualBytes: proposedBytes.count, limitBytes: limits.maxFileBytes)
+                throw DocumentWriteError.inputTooLarge(actualBytes: proposedBytes.count, limitBytes: limits.maxFileBytes)
             }
 
             let newRevision = DocumentRevisionHasher.sha256Hex(data: proposedBytes)
-            let diff = MCPWriteContentBuilder.buildDiff(
+            let diff = DocumentWriteDiffBuilder.buildDiff(
                 priorData: existingData,
                 newData: proposedBytes,
                 relativePath: canonicalPath,
@@ -633,7 +633,7 @@ enum PinnedDocumentWriteTransaction {
         bytes: Data,
         isCreate: Bool,
         preserveMode: mode_t?,
-        hooks: MCPWriteHooks
+        hooks: DocumentWriteHooks
     ) throws -> StagedTempFile {
         let tempName = ".neonink-tmp-\(UUID().uuidString.lowercased())"
         let openMode: mode_t = isCreate ? 0o644 : 0o600
@@ -644,7 +644,7 @@ enum PinnedDocumentWriteTransaction {
             openMode
         )
         if tempFD < 0 {
-            throw MCPWriteError.ioFailure(operation: "temp_create", errno: errno)
+            throw DocumentWriteError.ioFailure(operation: "temp_create", errno: errno)
         }
 
         var fdOpen = true
@@ -656,7 +656,7 @@ enum PinnedDocumentWriteTransaction {
             }
             if !succeeded {
                 if let stagedIdentity {
-                    MCPWritePathGuard.safelyUnlinkTempFile(
+                    DocumentWritePathGuard.safelyUnlinkTempFile(
                         in: parentFD,
                         name: tempName,
                         expectedIdentity: stagedIdentity
@@ -667,15 +667,15 @@ enum PinnedDocumentWriteTransaction {
             }
         }
 
-        guard let identity = MCPWritePathGuard.regularFileIdentity(of: tempFD) else {
-            throw MCPWriteError.ioFailure(operation: "temp_fstat", errno: errno)
+        guard let identity = DocumentWritePathGuard.regularFileIdentity(of: tempFD) else {
+            throw DocumentWriteError.ioFailure(operation: "temp_fstat", errno: errno)
         }
         stagedIdentity = identity
 
         if let preserveMode {
             // Preserve the original file's POSIX permissions regardless of process umask.
             guard Darwin.fchmod(tempFD, preserveMode) == 0 else {
-                throw MCPWriteError.ioFailure(operation: "temp_chmod", errno: errno)
+                throw DocumentWriteError.ioFailure(operation: "temp_chmod", errno: errno)
             }
         }
 
@@ -686,7 +686,7 @@ enum PinnedDocumentWriteTransaction {
         while Darwin.fsync(tempFD) != 0 {
             let err = errno
             if err == EINTR { continue }
-            throw MCPWriteError.ioFailure(operation: "fsync", errno: err)
+            throw DocumentWriteError.ioFailure(operation: "fsync", errno: err)
         }
 
         // Close before final reauthorization/revalidation/rename and check delayed write errors (ENOSPC/EIO).
@@ -694,7 +694,7 @@ enum PinnedDocumentWriteTransaction {
         while Darwin.close(tempFD) != 0 {
             let err = errno
             if err == EINTR { continue }
-            throw MCPWriteError.ioFailure(operation: "close", errno: err)
+            throw DocumentWriteError.ioFailure(operation: "close", errno: err)
         }
 
         succeeded = true
@@ -710,7 +710,7 @@ enum PinnedDocumentWriteTransaction {
         targetFileName: String,
         target: ValidatedWriteTarget,
         isCreate: Bool,
-        hooks: MCPWriteHooks
+        hooks: DocumentWriteHooks
     ) throws -> Bool {
         try hooks.beforeAtomicRename?()
 
@@ -743,7 +743,7 @@ enum PinnedDocumentWriteTransaction {
                         target: target
                     )
                 }
-                throw MCPWriteError.ioFailure(operation: "linkat", errno: linkErr)
+                throw DocumentWriteError.ioFailure(operation: "linkat", errno: linkErr)
             } else if err == EEXIST {
                 throw try makeConcurrentCreateConflictError(
                     libraryID: libraryID,
@@ -751,11 +751,11 @@ enum PinnedDocumentWriteTransaction {
                     target: target
                 )
             } else {
-                throw MCPWriteError.ioFailure(operation: "rename", errno: err)
+                throw DocumentWriteError.ioFailure(operation: "rename", errno: err)
             }
         } else {
             if Darwin.renameat(parentFD, tempName, parentFD, targetFileName) != 0 {
-                throw MCPWriteError.ioFailure(operation: "rename", errno: errno)
+                throw DocumentWriteError.ioFailure(operation: "rename", errno: errno)
             }
             _ = Darwin.fsync(parentFD)
             return false
@@ -766,20 +766,20 @@ enum PinnedDocumentWriteTransaction {
         libraryID: UUID,
         parentFD: Int32,
         target: ValidatedWriteTarget
-    ) throws -> MCPWriteError {
-        switch try MCPWritePathGuard.inspectLeaf(
+    ) throws -> DocumentWriteError {
+        switch try DocumentWritePathGuard.inspectLeaf(
             in: parentFD,
             fileName: target.fileName,
             relativePath: target.relativePath
         ) {
         case .regularFile:
-            let freshRevision = try MCPWritePathGuard.streamRevisionOfRegularFile(
+            let freshRevision = try DocumentWritePathGuard.streamRevisionOfRegularFile(
                 in: parentFD,
                 fileName: target.fileName,
                 relativePath: target.relativePath
             )
-            return MCPWriteError.conflict(
-                MCPWriteConflict(
+            return DocumentWriteError.conflict(
+                DocumentWriteConflict(
                     libraryID: libraryID,
                     path: target.relativePath,
                     reason: .alreadyExists,
@@ -788,7 +788,7 @@ enum PinnedDocumentWriteTransaction {
                 )
             )
         case .missing:
-            return MCPWriteError.ioFailure(operation: "rename", errno: EEXIST)
+            return DocumentWriteError.ioFailure(operation: "rename", errno: EEXIST)
         }
     }
 
@@ -813,7 +813,7 @@ enum PinnedDocumentWriteTransaction {
             return 0
         }
         if errorCode != 0 {
-            throw MCPWriteError.ioFailure(operation: "write", errno: errorCode)
+            throw DocumentWriteError.ioFailure(operation: "write", errno: errorCode)
         }
     }
 }

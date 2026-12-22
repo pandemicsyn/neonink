@@ -2,7 +2,7 @@ import Darwin
 import Foundation
 import os
 
-enum MCPWriteLockDirectory {
+enum DocumentWriteLockDirectory {
     static func lockDirectoryURL(stateURL: URL?) -> URL {
         let baseURL = (stateURL ?? PersistenceStore().fileURL)
             .deletingLastPathComponent()
@@ -23,7 +23,7 @@ enum MCPWriteLockDirectory {
             if stateURL != nil {
                 let nsErr = error as NSError
                 let code = nsErr.domain == NSPOSIXErrorDomain ? Int32(nsErr.code) : EACCES
-                throw MCPWriteError.ioFailure(operation: "lock_directory", errno: code)
+                throw DocumentWriteError.ioFailure(operation: "lock_directory", errno: code)
             }
             let fallback = FileManager.default.temporaryDirectory
                 .appendingPathComponent("NeonInk-MCP-Locks-\(Darwin.getuid())", isDirectory: true)
@@ -34,7 +34,7 @@ enum MCPWriteLockDirectory {
             } catch {
                 let nsErr = error as NSError
                 let code = nsErr.domain == NSPOSIXErrorDomain ? Int32(nsErr.code) : EACCES
-                throw MCPWriteError.ioFailure(operation: "lock_directory", errno: code)
+                throw DocumentWriteError.ioFailure(operation: "lock_directory", errno: code)
             }
         }
     }
@@ -54,7 +54,7 @@ enum MCPWriteLockDirectory {
 
 /// Coordinates cooperating writers for a single document across both threads in the current process
 /// and independent OS processes via `NSLock` + kernel `flock(2)`.
-final class MCPWriteFileLock {
+final class DocumentWriteFileLock {
     private struct LockBucket {
         let mutex = NSLock()
         var waiters: Int = 0
@@ -77,9 +77,9 @@ final class MCPWriteFileLock {
         relativePath: String,
         stateURL: URL?,
         timeoutSeconds: TimeInterval
-    ) throws -> MCPWriteFileLock {
-        let lockDir = try MCPWriteLockDirectory.ensureLockDirectory(stateURL: stateURL)
-        let lockURL = MCPWriteLockDirectory.lockFileURL(
+    ) throws -> DocumentWriteFileLock {
+        let lockDir = try DocumentWriteLockDirectory.ensureLockDirectory(stateURL: stateURL)
+        let lockURL = DocumentWriteLockDirectory.lockFileURL(
             rootIdentity: rootIdentity,
             relativePath: relativePath,
             in: lockDir
@@ -97,7 +97,7 @@ final class MCPWriteFileLock {
 
         guard mutex.lock(before: deadline) else {
             decrementWaiterCount(for: lockKey)
-            throw MCPWriteError.lockTimeout(path: relativePath)
+            throw DocumentWriteError.lockTimeout(path: relativePath)
         }
 
         // 2. Atomically open the lock file without following symlinks and acquire a BSD exclusive
@@ -110,7 +110,7 @@ final class MCPWriteFileLock {
                 0o600
             )
             if openFD >= 0 {
-                return MCPWriteFileLock(lockKey: lockKey, inProcessMutex: mutex, fd: openFD)
+                return DocumentWriteFileLock(lockKey: lockKey, inProcessMutex: mutex, fd: openFD)
             }
             let err = errno
             if err == EINTR {
@@ -119,14 +119,14 @@ final class MCPWriteFileLock {
             if err != EWOULDBLOCK && err != EAGAIN {
                 mutex.unlock()
                 decrementWaiterCount(for: lockKey)
-                throw MCPWriteError.ioFailure(operation: "lock_open", errno: err)
+                throw DocumentWriteError.ioFailure(operation: "lock_open", errno: err)
             }
 
             let remaining = deadline.timeIntervalSinceNow
             if remaining <= 0 {
                 mutex.unlock()
                 decrementWaiterCount(for: lockKey)
-                throw MCPWriteError.lockTimeout(path: relativePath)
+                throw DocumentWriteError.lockTimeout(path: relativePath)
             }
 
             let maxSleep = UInt32(min(Double(sleepMicroseconds), max(1_000, remaining * 1_000_000)))

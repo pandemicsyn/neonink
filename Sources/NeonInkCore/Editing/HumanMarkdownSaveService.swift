@@ -4,7 +4,7 @@ import Foundation
 ///
 /// Uses the shared neutral `PinnedDocumentWriteTransaction` for pinned-descriptor root/parent
 /// verification, atomic staging/fsync/rename, canonical on-disk filename preservation, and the
-/// outside-library `MCPWriteFileLock` (derived from `stateURL`) so human saves and MCP agent
+/// outside-library `DocumentWriteFileLock` (derived from `stateURL`) so human saves and MCP agent
 /// writes strictly serialize on the exact same document lock without routing human saves through
 /// `MCPWriteService`.
 ///
@@ -18,11 +18,11 @@ import Foundation
 /// - Rechecks library registration/authorization, current root identity, and exclusions via `reauthorize`
 ///   before locking, under lock, and immediately before atomic commit.
 /// - Works for private libraries independent of MCP grants and never enqueues human saves into `MCPReviewQueue`.
-/// - Returns the committed file's exact `(st_dev, st_ino)` in `MCPWriteResult.filesystemIdentity`,
+/// - Returns the committed file's exact `(st_dev, st_ino)` in `DocumentWriteResult.filesystemIdentity`,
 ///   captured directly from the open descriptor inside the lock so a subsequent competing save cannot
 ///   substitute another file's identity.
 public enum HumanMarkdownSaveService {
-    /// Atomically saves `data` to an existing Markdown document using `MCPWriteLimits.default`.
+    /// Atomically saves `data` to an existing Markdown document using `DocumentWriteLimits.default`.
     public static func save(
         library: LibraryRecord,
         path: String,
@@ -30,7 +30,7 @@ public enum HumanMarkdownSaveService {
         data: Data,
         stateURL: URL,
         reauthorize: @Sendable () throws -> LibraryRecord
-    ) throws -> MCPWriteResult {
+    ) throws -> DocumentWriteResult {
         try save(
             library: library,
             path: path,
@@ -49,9 +49,9 @@ public enum HumanMarkdownSaveService {
         expectedRevision: String,
         data: Data,
         stateURL: URL,
-        limits: MCPWriteLimits,
+        limits: DocumentWriteLimits,
         reauthorize: @Sendable () throws -> LibraryRecord
-    ) throws -> MCPWriteResult {
+    ) throws -> DocumentWriteResult {
         try saveInternal(
             library: library,
             path: path,
@@ -70,26 +70,26 @@ public enum HumanMarkdownSaveService {
         expectedRevision: String,
         data: Data,
         stateURL: URL,
-        limits: MCPWriteLimits,
-        hooks: MCPWriteHooks,
+        limits: DocumentWriteLimits,
+        hooks: DocumentWriteHooks,
         reauthorize: @Sendable () throws -> LibraryRecord
-    ) throws -> MCPWriteResult {
+    ) throws -> DocumentWriteResult {
         // 1. Pure in-memory request validation (zero library metadata or filesystem touches).
         if data.count > limits.maxInputBytes {
-            throw MCPWriteError.inputTooLarge(actualBytes: data.count, limitBytes: limits.maxInputBytes)
+            throw DocumentWriteError.inputTooLarge(actualBytes: data.count, limitBytes: limits.maxInputBytes)
         }
 
         guard UTF8Validation.isValid(data) else {
-            throw MCPWriteError.invalidOperation(reason: "Markdown payload must be valid UTF-8.")
+            throw DocumentWriteError.invalidOperation(reason: "Markdown payload must be valid UTF-8.")
         }
 
-        let target = try MCPWritePathGuard.validateTargetSyntaxAndFormat(path: path)
+        let target = try DocumentWritePathGuard.validateTargetSyntaxAndFormat(path: path)
         guard target.format == .markdown else {
-            throw MCPWriteError.invalidOperation(reason: "Human Markdown save only supports Markdown files.")
+            throw DocumentWriteError.invalidOperation(reason: "Human Markdown save only supports Markdown files.")
         }
 
         guard DocumentRevisionHasher.isValidRevision(expectedRevision) else {
-            throw MCPWriteError.invalidOperation(
+            throw DocumentWriteError.invalidOperation(
                 reason: "expectedRevision must be a 64-character lowercase SHA-256 hex digest."
             )
         }
