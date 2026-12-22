@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run CI-equivalent local verification in order, failing fast with one build.
+# Run macOS checks and script tests.
 set -euo pipefail
 
 TEST_ARGS=()
