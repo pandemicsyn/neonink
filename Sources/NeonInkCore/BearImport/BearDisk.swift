@@ -83,9 +83,9 @@ extension BearImport {
             } else {
                 let limit = min(remaining, path == source.lastPathComponent && source.pathExtension.lowercased() == "bear2bk" ? maxBytes : maxFile)
                 guard value.st_mode & S_IFMT == S_IFREG, value.st_nlink == 1,
-                      value.st_size <= limit, files[path] == nil else { throw Failure.invalidSource }
-                let data = try handle.read(upToCount: Int(value.st_size) + 1) ?? Data()
-                guard data.count == value.st_size else { throw Failure.invalidSource }
+                      let size = Int(exactly: value.st_size), (0...limit).contains(size), files[path] == nil else { throw Failure.invalidSource }
+                let data = try handle.read(upToCount: size + 1) ?? Data()
+                guard data.count == size else { throw Failure.invalidSource }
                 remaining -= data.count
                 files[path] = data
                 dates[path] = Dates(creation: Date(timeIntervalSince1970: Double(value.st_birthtimespec.tv_sec)), modified: Date(timeIntervalSince1970: Double(value.st_mtimespec.tv_sec)))

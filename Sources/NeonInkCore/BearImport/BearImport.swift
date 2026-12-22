@@ -169,7 +169,8 @@ extension BearImport.Plan {
             for key in Set([title, metadata["title"] as? String ?? title].map { $0.lowercased() }) {
                 targets[key, default: []].append(output)
             }
-            if let id = metadata["uniqueIdentifier"] as? String, !id.isEmpty {
+            let ids = ["bear-note-unique-identifier", "uniqueIdentifier"].compactMap { metadata[$0] as? String }
+            if let id = ids.first(where: { !$0.isEmpty }) {
                 identifiers[id, default: []].append(output)
                 if identifiers[id]?.count == 2 { warnings.append(.ambiguous(path, id)) }
             }

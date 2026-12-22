@@ -50,7 +50,7 @@ struct BearZIP {
             default: throw BearImport.Failure.invalidSource
             }
             let crc = data.withUnsafeBytes { crc32(0, $0.bindMemory(to: Bytef.self).baseAddress, uInt(size)) }
-            guard crc == word(cursor + 16) else { throw BearImport.Failure.invalidSource }
+            guard crc == uLong(word(cursor + 16)) else { throw BearImport.Failure.invalidSource }
             if !folder { result[path] = data }
             cursor = next
         }
@@ -82,7 +82,7 @@ struct BearZIP {
                 return inflate(&stream, Z_FINISH)
             }
         }
-        guard code == Z_STREAM_END, stream.total_out == size, stream.total_in == input.count else {
+        guard code == Z_STREAM_END, stream.total_out == uLong(size), stream.total_in == uLong(input.count) else {
             throw BearImport.Failure.invalidSource
         }
         output.removeLast()

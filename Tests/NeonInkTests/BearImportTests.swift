@@ -40,6 +40,25 @@ final class BearImportTests: XCTestCase {
         return backup
     }
 
+    func testBearThreeTextBundleIdentifiers() throws {
+        let ids = ["Map": "11111111-1111-4111-8111-111111111111", "West Pier": "22222222-2222-4222-8222-222222222222"]
+        for (title, id) in ids {
+            try put("\(title).textbundle/info.json", """
+            {"creatorIdentifier":"net.shinyfrog.bear","version":2,"type":"net.daringfireball.markdown",
+             "net.shinyfrog.bear":{"bear-note-unique-identifier":"\(id)","version":"2.0"}}
+            """)
+        }
+        let pier = try XCTUnwrap(ids["West Pier"])
+        try put("Map.textbundle/text.md", "[route](bear://x-callback-url/open-note?id=\(pier))")
+        try put("West Pier.textbundle/text.md", "# West Pier")
+        let preview = try BearImport.preview(source: source, destination: destination)
+        XCTAssertEqual(preview.notePathsByID, [try XCTUnwrap(ids["Map"]): "Map.md", pier: "West Pier.md"])
+        XCTAssertTrue(preview.warnings.isEmpty)
+        try preview.commit()
+        XCTAssertEqual(try String(contentsOf: destination.appendingPathComponent("Map.md"), encoding: .utf8),
+                       "[route](West%20Pier.md)")
+    }
+
     func testBackup() throws {
         for (name, flag) in [("A", "pinned"), ("B", "pinned"), ("Locked", "encrypted"), ("Old", "archived"), ("Trash", "trashed")] {
             let bundle = "Notes.bear2bk/\(name).textbundle/"
