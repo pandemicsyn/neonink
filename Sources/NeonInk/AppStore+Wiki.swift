@@ -21,8 +21,8 @@ extension AppStore {
                 let index = await inventory.value
                 let aliases = try? await coordinator.currentIndex()?.aliases(in: library.id)
                 let notes = index.targets(link, from: source.relativePath, indexedAliases: aliases ?? [:])
-                if !notes.isEmpty || (link.path as NSString).pathExtension.isEmpty { return notes }
-                return context.attachmentIndex().targets(link, from: source.relativePath)
+                if !notes.isEmpty { return notes }
+                return context.attachmentIndex(matching: link).targets(link, from: source.relativePath)
             }
             let paths = await withTaskCancellationHandler { await lookup.value } onCancel: { lookup.cancel() }
             guard let self, !Task.isCancelled, currentDocumentID == source, currentDocumentRevision == revision,

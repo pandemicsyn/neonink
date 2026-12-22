@@ -70,7 +70,10 @@ public struct WikiLibrary: Sendable, Equatable {
     }
 
     /// Only needed for attachments. Ordinary notes use the existing scan.
-    public func attachmentIndex() -> WikiIndex {
+    /// For one-off navigation retain only matching filenames. Image previews
+    /// share the complete attachment inventory across embeds.
+    public func attachmentIndex(matching link: WikiLink? = nil) -> WikiIndex {
+        let name = link.map { ($0.path as NSString).lastPathComponent.lowercased() }
         guard let root = try? PinnedFileAccess.openPinnedRoot(for: library) else { return WikiIndex(paths: []) }
         defer { root.close() }
         let url = URL(fileURLWithPath: root.realPath, isDirectory: true)
@@ -82,8 +85,9 @@ public struct WikiLibrary: Sendable, Equatable {
         let exclusions = LibraryFileSystem.normalizedExclusions(library.exclusions)
         for case let file as URL in files {
             if Task.isCancelled { return WikiIndex(paths: []) }
-            let path = file.pathComponents.dropFirst(depth).joined(separator: "/")
             guard let info = try? file.resourceValues(forKeys: keys) else { return WikiIndex(paths: []) }
+            if let name, info.isRegularFile == true, file.lastPathComponent.lowercased() != name { continue }
+            let path = file.pathComponents.dropFirst(depth).joined(separator: "/")
             guard info.isSymbolicLink != true,
                   !PinnedFileAccess.isPathExcluded(relativePath: path, normalizedExclusions: exclusions, isCaseSensitiveVolume: root.isCaseSensitiveVolume, isDirectory: info.isDirectory == true) else {
                 if info.isDirectory == true { files.skipDescendants() }
