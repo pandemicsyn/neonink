@@ -171,6 +171,7 @@ enum PinnedFileAccess {
     /// path does not match the authorized root.
     static func openPinnedRoot(
         for library: LibraryRecord,
+        expectedRootIdentity: LibraryRootIdentity? = nil,
         hooks: TestHooks = TestHooks()
     ) throws -> PinnedRoot {
         guard let (expectedCanonicalPath, components) = authorizedCanonicalRootComponents(for: library.rootPath) else {
@@ -202,7 +203,8 @@ enum PinnedFileAccess {
 
         var st = stat()
         guard Darwin.fstat(currentFD, &st) == 0,
-              (st.st_mode & S_IFMT) == S_IFDIR else {
+              (st.st_mode & S_IFMT) == S_IFDIR,
+              PinnedRootIdentityGuard.matchesBoundRootIdentity(expectedRootIdentity, pinnedRootFD: currentFD) else {
             _ = Darwin.close(currentFD)
             throw DocumentReadError.libraryUnavailable(libraryID: library.id)
         }
@@ -355,10 +357,11 @@ enum PinnedFileAccess {
         library: LibraryRecord,
         path: String,
         maxBytes: Int,
+        expectedRootIdentity: LibraryRootIdentity? = nil,
         hooks: TestHooks = TestHooks()
     ) throws -> RawDocument {
         let (components, format) = try validateDocumentPath(path, exclusions: library.exclusions)
-        let pinnedRoot = try openPinnedRoot(for: library, hooks: hooks)
+        let pinnedRoot = try openPinnedRoot(for: library, expectedRootIdentity: expectedRootIdentity, hooks: hooks)
         defer { pinnedRoot.close() }
 
         return try readRawUnderPinnedRoot(

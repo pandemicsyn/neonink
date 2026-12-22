@@ -1533,8 +1533,8 @@ final class ReaderAndHTMLTests: XCTestCase {
             }
         }
         controller.retry()
-        XCTAssertEqual(controller.state, .loaded(report1URL))
         await fulfillment(of: [finishedReport1], timeout: 10.0)
+        XCTAssertEqual(controller.state, .loaded(report1URL))
 
         // Switching to report2 ignores stale failures from nav1 as well as post-finish failures.
         let finishedReport2 = expectation(description: "Report two finished loading")

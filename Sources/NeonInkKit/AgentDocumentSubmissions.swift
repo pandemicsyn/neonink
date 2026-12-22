@@ -4,6 +4,10 @@ import NeonInkCore
 /// Agents may submit a revision, but cannot make reviewer decisions.
 /// Resolve grants from disk at each gate, never from caller-supplied library records.
 package struct AgentDocumentSubmissions: Sendable {
+    package struct SavedWriteAccessError: Error {
+        package let cause: MCPAccessError
+    }
+
     package enum ReviewOutcome: Equatable, Sendable {
         case preview
         case unchanged
@@ -29,50 +33,75 @@ package struct AgentDocumentSubmissions: Sendable {
     package func write(
         libraryID: UUID, path: String, expectedRevision: String?,
         content: String, sectionID: String?, preview: Bool, metadata: ReviewSubmissionMetadata?,
+        beforeDisclosure: (@Sendable () throws -> Void)? = nil,
         beforeAutomaticReview: (@Sendable () -> Void)? = nil
     ) throws -> (DocumentWriteResult, ReviewOutcome) {
-        let library = try accessStore.authorize(libraryID: libraryID, write: true)
-        let result = try MCPWriteService.apply(
-            library: library, path: path, expectedRevision: expectedRevision,
-            content: content, sectionID: sectionID, preview: preview,
-            stateURL: accessStore.stateURL, limits: limits,
-            beforeAtomicRename: checkLifetime,
-            resolveSection: MCPReadService.sectionRange,
-            reauthorize: {
-                try checkLifetime()
-                return try accessStore.authorize(libraryID: libraryID, write: true)
+        let library = try accessStore.authorizeWrite(libraryID: libraryID)
+        let result: DocumentWriteResult
+        do {
+            result = try MCPWriteService.apply(
+                library: library, path: path, expectedRevision: expectedRevision,
+                content: content, sectionID: sectionID, preview: preview,
+                stateURL: accessStore.stateURL, limits: limits,
+                beforeAtomicRename: checkLifetime,
+                resolveSection: MCPReadService.sectionRange,
+                reauthorize: { try refreshedWriteLibrary(library) }
+            )
+        } catch {
+            // Both the conflict message and its structured payload disclose the current revision.
+            switch error {
+            case DocumentWriteError.conflict, MCPReadError.staleRevision:
+                try beforeDisclosure?()
+                _ = try refreshedWriteLibrary(library)
+            default: break
             }
-        )
-        // Even previews and unchanged writes disclose diffs and revisions.
-        let verified = try accessStore.authorize(libraryID: libraryID, write: true)
-        guard verified.rootPath == library.rootPath else { throw MCPAccessError.accessDenied }
-        guard result.applied, !result.preview else { return (result, .preview) }
-        guard result.operation == .create || (result.diff.hasChanges && result.previousRevision != result.revision) else {
-            return (result, .unchanged)
+            throw error
         }
 
+        let changed = result.applied && !result.preview &&
+            (result.operation == .create || (result.diff.hasChanges && result.previousRevision != result.revision))
         do {
-            try checkLifetime()
-            beforeAutomaticReview?()
-            let submission = try submit(
-                library: verified, path: result.path, expectedRevision: result.revision,
-                metadata: metadata, automatic: true
-            )
-            return (result, .queued(canonicalPath: submission.canonicalPath))
-        } catch let cancellation as CancellationError {
-            throw cancellation
-        } catch let accessError as MCPAccessError {
-            throw accessError
-        } catch {
-            // The file is durable even if queue storage failed or a later edit won the race.
-            return (result, .failed)
+            let outcome: ReviewOutcome
+            if changed {
+                try checkLifetime()
+                beforeAutomaticReview?()
+                do {
+                    let submission = try submit(
+                        library: library, path: result.path, expectedRevision: result.revision,
+                        metadata: metadata, automatic: true
+                    )
+                    outcome = .queued(canonicalPath: submission.canonicalPath)
+                } catch let cancellation as CancellationError {
+                    throw cancellation
+                } catch let accessError as MCPAccessError {
+                    throw accessError
+                } catch {
+                    // Queue storage failed or a later edit won the race.
+                    outcome = .failed
+                }
+            } else {
+                outcome = result.preview || !result.applied ? .preview : .unchanged
+            }
+            // Check after queue work too, including failures before its first authorization.
+            try beforeDisclosure?()
+            _ = try refreshedWriteLibrary(library)
+            return (result, outcome)
+        } catch let error as MCPAccessError where changed {
+            throw SavedWriteAccessError(cause: error)
         }
+    }
+
+    private func refreshedWriteLibrary(_ library: LibraryRecord) throws -> LibraryRecord {
+        try checkLifetime()
+        let active = try accessStore.authorizeWrite(libraryID: library.id)
+        guard LibraryScopeID(active) == LibraryScopeID(library) else { throw MCPAccessError.accessDenied }
+        return active
     }
 
     package func requestReview(
         libraryID: UUID, path: String, expectedRevision: String, metadata: ReviewSubmissionMetadata?
     ) throws -> MCPReviewQueue.VerifiedSubmissionResult {
-        let library = try accessStore.authorize(libraryID: libraryID, write: true)
+        let library = try accessStore.authorizeWrite(libraryID: libraryID)
         return try submit(
             library: library, path: path, expectedRevision: expectedRevision,
             metadata: metadata, automatic: false
@@ -87,15 +116,7 @@ package struct AgentDocumentSubmissions: Sendable {
             library: library, path: path, expectedRevision: expectedRevision,
             metadata: metadata, isAutomatic: automatic
         ) {
-            try checkLifetime()
-            let active = try accessStore.authorize(libraryID: library.id, write: true)
-            // Automatic submissions must still match the scope verified after the write.
-            // Explicit requests use current exclusions, checked again after hashing by the queue.
-            guard active.rootPath == library.rootPath,
-                  !automatic || active.exclusions == library.exclusions else {
-                throw MCPAccessError.accessDenied
-            }
-            return active
+            try refreshedWriteLibrary(library)
         }
     }
 }

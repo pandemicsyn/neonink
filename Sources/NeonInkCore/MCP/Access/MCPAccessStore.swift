@@ -66,6 +66,14 @@ public struct MCPAccessStore: Sendable {
 
     /// Returns all currently authorized shared libraries alongside their granted `MCPAccessLevel`.
     public func sharedLibraryGrants() throws -> [MCPSharedLibrary] {
+        try sharedLibraryGrants(includeVerifiedIdentity: false)
+    }
+
+    package func sharedReadLibraries() throws -> [LibraryRecord] {
+        try sharedLibraryGrants(includeVerifiedIdentity: true).map(\.library)
+    }
+
+    private func sharedLibraryGrants(includeVerifiedIdentity: Bool) throws -> [MCPSharedLibrary] {
         let registeredLibraries = try loadRegisteredLibraries()
         let grants = try loadGrants()
         guard !grants.isEmpty, !registeredLibraries.isEmpty else {
@@ -82,7 +90,7 @@ public struct MCPAccessStore: Sendable {
             }
             shared.append(
                 MCPSharedLibrary(
-                    library: Self.sanitizedLibraryRecord(from: library, canonicalRootPath: verified.canonicalRootPath),
+                    library: Self.sanitizedLibraryRecord(from: library, root: verified, includeVerifiedIdentity: includeVerifiedIdentity),
                     accessLevel: grant.level
                 )
             )
@@ -96,6 +104,19 @@ public struct MCPAccessStore: Sendable {
     /// Fails closed on unknown libraries, private libraries, revoked grants, root swaps,
     /// offline directories, or corrupted state files without leaking private root metadata.
     public func authorize(libraryID: UUID, write: Bool) throws -> LibraryRecord {
+        try authorize(libraryID: libraryID, write: write, includeVerifiedIdentity: false)
+    }
+
+    /// Bind in-flight reads to the verified directory even for legacy registrations.
+    package func authorizeRead(libraryID: UUID) throws -> LibraryRecord {
+        try authorize(libraryID: libraryID, write: false, includeVerifiedIdentity: true)
+    }
+
+    package func authorizeWrite(libraryID: UUID) throws -> LibraryRecord {
+        try authorize(libraryID: libraryID, write: true, includeVerifiedIdentity: true)
+    }
+
+    private func authorize(libraryID: UUID, write: Bool, includeVerifiedIdentity: Bool) throws -> LibraryRecord {
         let registeredLibraries = try loadRegisteredLibraries()
         let grants = try loadGrants()
 
@@ -110,7 +131,7 @@ public struct MCPAccessStore: Sendable {
             throw MCPAccessError.writeAccessRequired
         }
 
-        return Self.sanitizedLibraryRecord(from: library, canonicalRootPath: verified.canonicalRootPath)
+        return Self.sanitizedLibraryRecord(from: library, root: verified, includeVerifiedIdentity: includeVerifiedIdentity)
     }
 
     /// Returns the effective verified `MCPAccessLevel` for `libraryID` (`.off` if unshared,
@@ -531,17 +552,18 @@ public struct MCPAccessStore: Sendable {
 
     private static func sanitizedLibraryRecord(
         from persisted: LibraryRecord,
-        canonicalRootPath: String
+        root: VerifiedDirectoryRoot,
+        includeVerifiedIdentity: Bool
     ) -> LibraryRecord {
         LibraryRecord(
             id: persisted.id,
             displayName: persisted.displayName,
-            rootPath: canonicalRootPath,
+            rootPath: root.canonicalRootPath,
             bookmarkData: nil,
             exclusions: LibraryFileSystem.normalizedExclusions(persisted.exclusions),
             lastDocumentPath: nil,
             readingPositions: [:],
-            rootIdentity: nil
+            rootIdentity: includeVerifiedIdentity ? root.rootIdentity : nil
         )
     }
 
