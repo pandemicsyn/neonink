@@ -65,11 +65,54 @@ final class WikiTests: XCTestCase {
         XCTAssertNotEqual(initial, WikiLibrary(library: library, source: source))
     }
 
+    func testContinuationAlignment() {
+        let source = """
+        First
+           continued **bold** then [[Cafe]]
+
+        - item
+            cont **bold** then [[Cafe]]
+
+        | One |
+        | --- |
+        | [[A\\|x]] and **b** [[B]] |
+
+        > line
+        [[A]] [[B]]
+        """
+        var destinations: [String] = []
+        _ = MarkdownRecordExtractor.extract(source: source, fallbackTitle: "test") { href in
+            if let wiki = WikiLink.decode(href) { destinations.append(wiki.path) }
+        }
+        XCTAssertEqual(destinations, ["Cafe", "Cafe", "A", "B", "A", "B"])
+    }
+
+    func testAttachmentScanDoesNotSkipSiblings() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let fm = FileManager.default
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let library = LibraryRecord(displayName: "Test", rootPath: root.path, exclusions: ["*.tmp"])
+        let context = WikiLibrary(library: library, source: DocumentID(libraryID: library.id, relativePath: "A.md"))
+        let paths = (1...12).map { "Folder-\($0)/pic.png" }.sorted()
+        for (index, path) in paths.enumerated() {
+            let file = root.appendingPathComponent(path)
+            try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data().write(to: file)
+            try Data().write(to: root.appendingPathComponent("ignore-\(index).tmp"))
+            try fm.createSymbolicLink(at: root.appendingPathComponent("link-\(index).png"), withDestinationURL: file)
+        }
+        let link = try XCTUnwrap(WikiLink.matches("![[pic.png]]").first)
+        XCTAssertEqual(context.attachmentIndex().targets(link, from: "A.md"), paths)
+    }
+
     func testLookup() throws {
         let index = WikiIndex(paths: ["Trips/Map.md", "Other/map.markdown", "Trips/Map.png", "A.B.md"], aliases: ["A.B.md": ["Atlas"]])
         func resolve(_ value: String) throws -> [String] {
             index.targets(try XCTUnwrap(WikiLink.matches("[[\(value)]]").first), from: "Trips/Start.md")
         }
+        let nested = WikiIndex(paths: ["Trips/Map.md", "Archive/Trips/Map.md"])
+        XCTAssertEqual(nested.targets(try XCTUnwrap(WikiLink.matches("[[Trips/Map]]").first), from: "Start.md"), ["Trips/Map.md"])
         XCTAssertEqual(try resolve("map"), ["Other/map.markdown", "Trips/Map.md"])
         XCTAssertEqual(try resolve("./map"), ["Trips/Map.md"])
         XCTAssertEqual(try resolve("Trips/Map#A heading|Label"), ["Trips/Map.md"])
@@ -154,7 +197,7 @@ final class WikiTests: XCTestCase {
         XCTAssertNil(context.file("Blue hour.png", readLimit: 1))
         let images = WikiImages(context)
         let link = try XCTUnwrap(WikiLink.matches("![[Blue hour.png]]").first)
-        let cancelled = Task {
+        let cancelled = Task.detached {
             withUnsafeCurrentTask { $0?.cancel() }
             return await images.thumbnail(link)
         }
@@ -167,10 +210,9 @@ final class WikiTests: XCTestCase {
         let storage = NSTextStorage(string: line)
         media.index(storage.mutableString)
         let range = NSRange(location: 0, length: storage.length)
-        let ready = expectation(description: "Live image")
-        media.onReady = { _ in ready.fulfill() }
+        defer { media.detach() }
         XCTAssertNil(media.paragraph(line, range: range, storage: storage, active: NSNotFound))
-        await fulfillment(of: [ready], timeout: 3)
+        for _ in 0..<300 where media.isLoading { try await Task.sleep(for: .milliseconds(10)) }
         let display = try XCTUnwrap(media.paragraph(line, range: range, storage: storage, active: NSNotFound))
         XCTAssertEqual(display.attributedString.length, storage.length)
         XCTAssertEqual((display.attributedString.attribute(.attachment, at: 0, effectiveRange: nil) as? NSTextAttachment)?.image?.size, CGSize(width: 480, height: 240))
@@ -178,7 +220,7 @@ final class WikiTests: XCTestCase {
         XCTAssertEqual(storage.string, line)
         let loaded = try DocumentLoader.load(documentID: id, in: library)
         let doc = try XCTUnwrap(loaded.parsedDocument)
-        let rendered = await MarkdownDocumentRenderer.render(document: doc, outline: loaded.outline, snapshot: theme, contentWidth: 600, wiki: context)
+        let rendered = await MarkdownDocumentRenderer.render(document: doc, outline: loaded.outline, snapshot: theme, contentWidth: 600, images: WikiImages(context))
         let text = rendered.attributedString
         XCTAssertTrue(text.string.contains("Directions"), text.string)
         XCTAssertTrue(text.string.contains("[[Map]] then Map"), text.string)

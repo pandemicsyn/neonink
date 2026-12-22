@@ -548,6 +548,7 @@ public final class AppStore {
     private var openPreflightTask: Task<Void, Never>?
     private var documentLoadTask: Task<Void, Never>?
     var loadTask: Task<Void, Never>? { openPreflightTask ?? documentLoadTask }
+    private var readerImages: WikiImages?
     var renderTask: Task<Void, Never>?
     var markReadTask: Task<Void, Never>?
     private var bannerDismissTask: Task<Void, Never>?
@@ -3315,15 +3316,18 @@ public final class AppStore {
         let trace = CrashReporting.beginRender(byteCount: Int(loadedDocument?.fileSizeBytes ?? 0))
 
         let wiki = renderDocumentID.flatMap { id in library(for: id.libraryID).map { WikiLibrary(library: $0, source: id) } }
+        if readerImages?.context != wiki { readerImages = wiki.map { WikiImages($0, watch: true) } }
+        let images = readerImages
         renderTask = Task { [weak self] in
-            let rendered = await Task.detached(priority: .userInitiated) {
+            let work = Task.detached(priority: .userInitiated) {
                 await MarkdownDocumentRenderer.render(
                     document: document,
                     outline: outline,
                     snapshot: snapshot,
-                    contentWidth: width, wiki: wiki
+                    contentWidth: width, images: images
                 )
-            }.value
+            }
+            let rendered = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
             guard !Task.isCancelled,
                   let self,
                   self.activeLoadToken == loadToken,

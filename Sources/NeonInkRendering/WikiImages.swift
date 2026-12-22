@@ -3,19 +3,32 @@ import ImageIO
 import NeonInkCore
 
 /// One lazy inventory per open preview, independent of the number of embeds.
-actor WikiImages {
-    let context: WikiLibrary
+public actor WikiImages {
+    package nonisolated let context: WikiLibrary
+    private var watcher: FSEventsWatcher?
+    private let watch: Bool
     private var index: WikiIndex?
 
-    init(_ context: WikiLibrary) { self.context = context }
+    package init(_ context: WikiLibrary, watch: Bool = false) {
+        self.context = context
+        self.watch = watch
+    }
+
+    private func invalidate() { index = nil }
 
     func thumbnail(_ link: WikiLink) -> CGImage? {
-        guard link.isImage else { return nil }
+        guard !Task.isCancelled, link.isImage else { return nil }
+        if watch, watcher == nil {
+            watcher = FSEventsWatcher(rootPath: context.library.rootPath, libraryID: context.library.id) { [weak self] _ in
+                Task { await self?.invalidate() }
+            }
+        }
         if index == nil {
             let scanned = context.attachmentIndex()
             guard !Task.isCancelled else { return nil }
             index = scanned
         }
+        defer { if watch, watcher == nil { index = nil } }
         guard let paths = index?.targets(link, from: context.source.relativePath), paths.count == 1,
               let data = context.file(paths[0], readLimit: LivePreviewMedia.maxImageFileBytes)?.data,
               let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }

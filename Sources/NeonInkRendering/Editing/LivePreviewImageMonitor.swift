@@ -79,7 +79,10 @@ actor LivePreviewImageMonitor {
                   WikiLink.decode(file.path) != nil || version(of: file.path) != file.version else { continue }
             invalid.append(line)
         }
-        guard !invalid.isEmpty else { return }
+        // Even an unwatched addition can affect a future short-name lookup.
+        guard !invalid.isEmpty || all || events.contains(where: {
+            $0.flags & UInt32(kFSEventStreamEventFlagItemCreated | kFSEventStreamEventFlagItemRemoved | kFSEventStreamEventFlagItemRenamed) != 0
+        }) else { return }
         for line in invalid { files.removeValue(forKey: line) }
         await onChange(self, invalid)
     }

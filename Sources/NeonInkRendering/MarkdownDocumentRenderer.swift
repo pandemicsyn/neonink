@@ -519,9 +519,8 @@ public enum MarkdownDocumentRenderer {
         document: DocumentNode,
         outline: [OutlineHeading],
         snapshot: ResolvedThemeSnapshot,
-        contentWidth: CGFloat, wiki: WikiLibrary? = nil
+        contentWidth: CGFloat, images: WikiImages? = nil
     ) async -> RenderedMarkdownDocument {
-        let images = wiki.map(WikiImages.init)
         if Task.isCancelled {
             return .empty
         }

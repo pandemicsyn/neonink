@@ -32,7 +32,7 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
     public init(document: LivePreviewDocument, theme: ResolvedThemeSnapshot) {
         media = LivePreviewMedia(document: document.fileURL, libraryRoot: document.libraryRoot,
                                  theme: MermaidThemeStyle(snapshot: theme))
-        media.wikiImages = document.wiki.map(WikiImages.init)
+        media.wikiImages = document.wiki.map { WikiImages($0) }
         markup = LivePreviewMarkup(theme: theme)
         tables = LivePreviewTables(theme: theme)
         super.init()

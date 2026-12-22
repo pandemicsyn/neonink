@@ -37,6 +37,13 @@ public struct WikiIndex: Sendable {
             let stem = (full as NSString).deletingPathExtension
             return full == query || stem == query || (!exact && (full.hasSuffix("/" + query) || stem.hasSuffix("/" + query)))
         }
+        if components.count > 1 {
+            let rooted = matches.filter { path in
+                let full = path.lowercased()
+                return full == query || (full as NSString).deletingPathExtension == query
+            }
+            if !rooted.isEmpty { matches = rooted }
+        }
         if !exact, components.count == 1 {
             for (path, aliases) in indexedAliases where aliases.contains(where: { $0.lowercased() == query }) {
                 let leaf = (path as NSString).lastPathComponent.lowercased()
@@ -76,9 +83,10 @@ public struct WikiLibrary: Sendable, Equatable {
         for case let file as URL in files {
             if Task.isCancelled { return WikiIndex(paths: []) }
             let path = file.pathComponents.dropFirst(depth).joined(separator: "/")
-            guard let info = try? file.resourceValues(forKeys: keys), info.isSymbolicLink != true,
+            guard let info = try? file.resourceValues(forKeys: keys) else { return WikiIndex(paths: []) }
+            guard info.isSymbolicLink != true,
                   !PinnedFileAccess.isPathExcluded(relativePath: path, normalizedExclusions: exclusions, isCaseSensitiveVolume: root.isCaseSensitiveVolume, isDirectory: info.isDirectory == true) else {
-                files.skipDescendants()
+                if info.isDirectory == true { files.skipDescendants() }
                 continue
             }
             if info.isRegularFile == true, DocumentFormat.from(fileExtension: file.pathExtension) == nil { paths.append(path) }

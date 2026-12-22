@@ -74,10 +74,23 @@ struct WikiPlugin: ASTPlugin {
             let length = max(0, range.upperBound.column - range.lowerBound.column)
             // cmark can omit indentation on continuation lines from both columns.
             let indent = bytes.prefix { $0 == 32 || $0 == 9 }.count
-            let startByte = max(indent, offset)
+            var startByte = max(indent, offset)
             // GFM counts an escaped table separator as a single byte.
             let extra = text.text.utf8.filter { $0 == 124 }.count
-            let raw = String(decoding: bytes.dropFirst(startByte).prefix(length + extra), as: UTF8.self)
+            var raw = String(decoding: bytes.dropFirst(startByte).prefix(length + extra), as: UTF8.self)
+            // A lazy continuation can shift every leaf by the container
+            // prefix. Realign a literal leaf only when it occurs once.
+            if !raw.hasPrefix(text.text) {
+                let line = lines[range.lowerBound.line - 1]
+                if let found = line.range(of: text.text, options: .literal),
+                   line[found.upperBound...].range(of: text.text, options: .literal) == nil {
+                    let actual = line.utf8.distance(from: line.startIndex, to: found.lowerBound)
+                    if actual == 0 || bytes[bytes.index(bytes.startIndex, offsetBy: actual - 1)] != 92 {
+                        startByte = actual
+                        raw = text.text
+                    }
+                }
+            }
             let matches = WikiLink.matches(raw)
             guard !matches.isEmpty else { return .unchanged }
             let value = text.text as NSString
@@ -85,6 +98,7 @@ struct WikiPlugin: ASTPlugin {
             // entities and escaped pipes change the interior in MarkdownKit.
             let original = WikiLink.pattern.matches(in: raw, range: NSRange(location: 0, length: raw.utf16.count))
             let displayed = WikiLink.pattern.matches(in: text.text, range: NSRange(location: 0, length: value.length))
+            guard displayed.count == original.count else { return .unchanged }
             var cursor = 0
             var result: [MarkdownNode] = []
             var rawCursor = 0
