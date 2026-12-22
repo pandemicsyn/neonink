@@ -89,16 +89,17 @@ final class EditorNavigationSafetyTests: XCTestCase {
 
     func testSidebarRemovalConfirmationWarnsAboutLocalM4DataAndSourceSafety() {
         let standard = SidebarView.removalConfirmationMessage(for: "Project Docs", hasActiveEdits: false)
-        XCTAssertFalse(standard.contains("only removes it"))
+        XCTAssertTrue(standard.contains("“Project Docs”"))
+        XCTAssertTrue(standard.contains("permanently deletes"))
         XCTAssertTrue(standard.localizedCaseInsensitiveContains("drafts"))
         XCTAssertTrue(standard.localizedCaseInsensitiveContains("private notes"))
         XCTAssertTrue(standard.localizedCaseInsensitiveContains("shared comments"))
         XCTAssertTrue(standard.localizedCaseInsensitiveContains("approvals"))
-        XCTAssertTrue(standard.localizedCaseInsensitiveContains("not be deleted or modified"))
+        XCTAssertTrue(standard.localizedCaseInsensitiveContains("files and folders stay unchanged"))
 
         let withActive = SidebarView.removalConfirmationMessage(for: "Project Docs", hasActiveEdits: true)
         XCTAssertTrue(withActive.hasPrefix(standard))
-        XCTAssertTrue(withActive.localizedCaseInsensitiveContains("active"))
+        XCTAssertTrue(withActive.contains("Save or discard your edits"))
     }
 
     // MARK: - 2. Library Removal Guards Against Active, Saving & Pending-Close Edits
@@ -283,6 +284,10 @@ final class EditorNavigationSafetyTests: XCTestCase {
         store.removeLibrary(id: libA.id)
         XCTAssertNotNil(store.library(for: libA.id))
         XCTAssertEqual(store.statusBanner?.kind, .warning)
+
+        let warning = try XCTUnwrap(store.statusBanner?.message)
+        XCTAssertTrue(warning.contains("saving a draft of “\(docA.fileName)”"))
+        XCTAssertTrue(warning.contains(libA.displayName))
 
         // Once close finishes flushing, removal proceeds and purges stored drafts cleanly.
         let flushed = await editor.flushPendingDraft()

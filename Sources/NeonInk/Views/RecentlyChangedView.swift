@@ -103,7 +103,7 @@ struct RecentlyChangedView: View {
             if let store, !libraries.isEmpty {
                 Toggle("Changed since I read it", isOn: Bindable(store).showOnlyChangesSinceReading)
                     .toggleStyle(.checkbox)
-                    .help("Only previously read files with newer revisions. A first scan creates no review requests.")
+                    .help("Show only files that changed after you read them.")
                     .frame(maxWidth: .infinity, alignment: .leading).padding(12)
             }
             if readerExplains {
@@ -186,7 +186,7 @@ struct RecentlyChangedView: View {
             if isBusyInScope {
                 ProgressView()
                     .controlSize(.mini)
-                    .accessibilityLabel(isScanningInScope ? "Scanning libraries" : "Updating recently changed")
+                    .accessibilityLabel(isScanningInScope ? "Scanning libraries" : "Checking for changes")
             } else if showCount {
                 let countLabel = documentCount == 1 ? "1 document" : "\(documentCount) documents"
                 ViewThatFits(in: .horizontal) {
@@ -228,7 +228,7 @@ struct RecentlyChangedView: View {
     }
 
     private var libraryScopeBar: some View {
-        Picker("Recently Changed library", selection: $scope) {
+        Picker("Show changes in", selection: $scope) {
             Text("All Libraries").tag(FullTextSearchScope.allLibraries)
             ForEach(libraries) { library in
                 Text(library.isOffline ? "\(library.displayName) (Offline)" : library.displayName)
@@ -240,7 +240,6 @@ struct RecentlyChangedView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
         .background(colors.sidebarBackground.swiftUIColor)
-        .accessibilityLabel("Recently Changed library scope")
     }
 
     // MARK: - Content Area
@@ -350,7 +349,7 @@ struct RecentlyChangedView: View {
                 Spacer()
                 ProgressView()
                     .controlSize(.regular)
-                Text("Updating recently changed…")
+                Text("Checking for changes…")
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(colors.mutedText.swiftUIColor)
                 Spacer()
@@ -363,7 +362,7 @@ struct RecentlyChangedView: View {
                 systemImage: "exclamationmark.triangle.fill",
                 tint: .orange,
                 title: "“\(libraryName)” is offline",
-                message: "This folder could not be reached. Reconnect it if it was moved or unmounted.",
+                message: "Neon Ink can’t reach this folder. Connect the drive or choose the folder again.",
                 colors: colors
             ) {
                 HStack(spacing: 8) {
@@ -403,7 +402,7 @@ struct RecentlyChangedView: View {
 
         case .noNewChanges:
             ContentUnavailableView("No new changes", systemImage: "checkmark.circle",
-                                   description: Text("Only files you’ve read can appear here. A first scan adds no review requests."))
+                                   description: Text("When a file changes after you’ve read it, you’ll see it here."))
 
         case .noDocuments(let scopedLibraryName, let canBroadenToAllLibraries):
             M2EmptyStateView(

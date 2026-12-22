@@ -82,7 +82,7 @@ public enum MarkdownEditorOpenResult: Equatable, Sendable {
 
 /// Outcome of `MarkdownEditorSession.save()` or `saveAfterConflictReview()`.
 public enum MarkdownEditorSaveOutcome: Equatable, Sendable {
-    case saved(MCPWriteResult)
+    case saved(DocumentWriteResult)
     case noChanges
     case conflict(currentDiskRevision: String)
     case failed(String)
@@ -93,7 +93,7 @@ public enum MarkdownEditorSaveOutcome: Equatable, Sendable {
 /// Payload delivered to `MarkdownEditorSession.onSaveCompleted` after a committed disk write.
 public struct MarkdownEditorSaveCompletion: Equatable, Sendable {
     public let documentID: DocumentID
-    public let writeResult: MCPWriteResult
+    public let writeResult: DocumentWriteResult
     public let savedData: Data
     public let savedText: String
     public let encodingProfile: SourceEncodingProfile
@@ -101,7 +101,7 @@ public struct MarkdownEditorSaveCompletion: Equatable, Sendable {
 
     public init(
         documentID: DocumentID,
-        writeResult: MCPWriteResult,
+        writeResult: DocumentWriteResult,
         savedData: Data,
         savedText: String,
         encodingProfile: SourceEncodingProfile,
@@ -171,7 +171,7 @@ typealias MarkdownEditorSaveAction = @Sendable (
     _ data: Data,
     _ stateURL: URL,
     _ reauthorize: @Sendable () throws -> LibraryRecord
-) throws -> MCPWriteResult
+) throws -> DocumentWriteResult
 
 struct DiskDocumentSnapshot: Equatable, Sendable {
     let rawData: Data
@@ -185,14 +185,14 @@ struct DiskDocumentSnapshot: Equatable, Sendable {
 
 enum MarkdownEditorDiskSaveResult: Sendable {
     case saved(
-        writeResult: MCPWriteResult,
+        writeResult: DocumentWriteResult,
         savedData: Data,
         savedEditorText: String,
         savedProfile: SourceEncodingProfile,
         filesystemIdentity: FilesystemIdentity?
     )
     case conflict(
-        writeConflict: MCPWriteConflict,
+        writeConflict: DocumentWriteConflict,
         latestDiskRead: Result<DiskDocumentSnapshot, MarkdownEditorOpenRejection>
     )
     case failed(String)
@@ -201,14 +201,14 @@ enum MarkdownEditorDiskSaveResult: Sendable {
 /// Dedicated actor isolating all bounded disk reads, `SourceTextCodec` encoding/decoding,
 /// SHA-256 hashing, and `HumanMarkdownSaveService.save` calls strictly off `MainActor`.
 ///
-/// Blocking save work (`MCPWriteLock` waits of up to `lockTimeoutSeconds`) is dispatched onto
+/// Blocking save work (`DocumentWriteFileLock` waits of up to `lockTimeoutSeconds`) is dispatched onto
 /// a dedicated non-cooperative `DispatchQueue` via `withCheckedContinuation`, so reads and saves
 /// safely share a single actor instance without blocking concurrent reads or starving Swift
 /// concurrency's cooperative thread pool.
 actor MarkdownEditorDiskIO {
     private enum BlockingSaveOutcome: Sendable {
-        case saved(MCPWriteResult)
-        case writeError(MCPWriteError)
+        case saved(DocumentWriteResult)
+        case writeError(DocumentWriteError)
         case otherError(String)
     }
 
@@ -239,7 +239,7 @@ actor MarkdownEditorDiskIO {
     ) -> Result<[String], MarkdownEditorOpenRejection> {
         do {
             return .success(try HumanMarkdownReadService.validateRelativeMarkdownPath(path))
-        } catch let error as MCPWriteError {
+        } catch let error as DocumentWriteError {
             return .failure(mapReadError(error))
         } catch {
             return .failure(.readFailed(error.localizedDescription))
@@ -267,7 +267,7 @@ actor MarkdownEditorDiskIO {
                 maxBytes: maxBytes,
                 stateURL: stateURL
             )
-        } catch let error as MCPWriteError {
+        } catch let error as DocumentWriteError {
             return .failure(Self.mapReadError(error))
         } catch {
             return .failure(.readFailed(error.localizedDescription))
@@ -351,7 +351,7 @@ actor MarkdownEditorDiskIO {
                         reauthorize
                     )
                     continuation.resume(returning: .saved(writeResult))
-                } catch let error as MCPWriteError {
+                } catch let error as DocumentWriteError {
                     continuation.resume(returning: .writeError(error))
                 } catch {
                     continuation.resume(returning: .otherError(error.localizedDescription))
@@ -385,7 +385,7 @@ actor MarkdownEditorDiskIO {
 
     // MARK: - Helpers
 
-    private static func mapReadError(_ error: MCPWriteError) -> MarkdownEditorOpenRejection {
+    private static func mapReadError(_ error: DocumentWriteError) -> MarkdownEditorOpenRejection {
         switch error {
         case .invalidPath(let reason):
             return .invalidPath(reason)
@@ -417,7 +417,7 @@ actor MarkdownEditorDiskIO {
         }
     }
 
-    private static func userFacingWriteError(_ error: MCPWriteError) -> String {
+    private static func userFacingWriteError(_ error: DocumentWriteError) -> String {
         switch error {
         case .libraryUnavailable:
             return "Could not save because this library is no longer registered or available."

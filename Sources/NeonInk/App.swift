@@ -459,7 +459,7 @@ struct NeonInkCommands: Commands {
             }
             .keyboardShortcut("r", modifiers: .command)
 
-            Button("Rebuild Search Index") {
+            Button("Rebuild Search") {
                 store.rebuildSearchIndex()
             }
             .disabled(store.libraries.isEmpty || store.isRebuildingSearchIndex)
@@ -559,7 +559,7 @@ struct NeonInkCommands: Commands {
             Button("Next Change") { changes?.next() }
                 .keyboardShortcut("]", modifiers: [.option, .command]).disabled(changes == nil)
 
-            Button("Last Read ↔ Current") {
+            Button("Compare with Last Read Version") {
                 openMainReaderWindow()
                 store.isDocumentChangesPresented = true
             }
@@ -640,7 +640,7 @@ struct NeonInkCommands: Commands {
                 .keyboardShortcut("u", modifiers: [.command, .option])
                 .disabled(store.sourceEditor.paneState?.conflict != nil)
             } else {
-                Button(store.showSourceView ? "Show Rendered Reader" : "Show Source View") {
+                Button(store.showSourceView ? "Show Formatted Document" : "Show Source") {
                     openMainReaderWindow()
                     store.toggleSourceView()
                 }

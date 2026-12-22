@@ -24,6 +24,30 @@ final class DocumentDiffEngineTests: XCTestCase {
 
     // MARK: - Basic & Line Ending Behavior
 
+    func testInsertionAndDeletionBetweenCanonicallyEqualEdgesKeepOriginalIndices() {
+        let prior = "Café\r\n🍵\r\n🍵\r\n"
+        let current = "Cafe\u{301}\n🍵\nnew\n🍵\n"
+        let diff = DocumentDiffEngine.diff(prior: prior, current: current)
+        XCTAssertEqual(diff.summary.addedLines, 1)
+        XCTAssertEqual(diff.summary.removedLines, 0)
+        XCTAssertEqual(diff.hunks.first?.jumpTargetCurrentLineNumber, 3)
+        XCTAssertEqual(diff.hunks.first?.jumpTargetCurrentUTF16Offset, "Cafe\u{301}\n🍵\n".utf16.count)
+
+        let before = UTF16TextUtilities.splitLines(prior).lines
+        let after = UTF16TextUtilities.splitLines(current).lines
+        let forward = DocumentDiffEngine.computeLineCorrespondence(priorLines: before, currentLines: after)
+        let reverse = DocumentDiffEngine.computeLineCorrespondence(priorLines: after, currentLines: before)
+        XCTAssertEqual(forward.priorToCurrentExact, [0, 1, 3])
+        XCTAssertEqual(reverse.priorToCurrentExact, [0, 1, nil, 2])
+    }
+
+    func testRepeatedLinesAtBothEdgesDoNotHideInteriorMatches() {
+        let before = UTF16TextUtilities.splitLines("same\nold\nsame\nold\nsame").lines
+        let after = UTF16TextUtilities.splitLines("same\nnew\nsame\nnew\nsame").lines
+        let mapping = DocumentDiffEngine.computeLineCorrespondence(priorLines: before, currentLines: after)
+        XCTAssertEqual(mapping.priorToCurrentExact, [0, nil, 2, nil, 4])
+    }
+
     func testIdenticalMarkdownAndHTMLReportNoChanges() {
         let md = "# Spec\n\nNo changes here.\n"
         let mdDiff = DocumentDiffEngine.diff(prior: md, current: md, format: .markdown)

@@ -541,7 +541,7 @@ public final class DocumentReviewController {
 
             if shouldPinBaseline, !hasExistingBaseline, let currentAuthority {
                 let baselineSource: String? = loaded.isTruncatedExcerpt ? nil : loaded.sourceText
-                if let warning = await revisionWarning("Could not pin the review baseline", action: {
+                if let warning = await revisionWarning("Couldn’t save this version for comparison", action: {
                     try await revisionReviewStore.captureBaselineIfNeeded(
                         for: freshReviewState,
                         expected: currentAuthority,
@@ -998,7 +998,7 @@ public final class DocumentReviewController {
                     operationID: nil,
                     documentKey: documentKey,
                     scope: .version,
-                    message: "Baseline comparison is unavailable for truncated preview files."
+                    message: "You can’t compare versions in a partial preview."
                 )
                 return
             }
@@ -1016,7 +1016,7 @@ public final class DocumentReviewController {
 
             if let baselineID, result.baseline.map({ ReviewPresentationMapper.baselineID(for: $0.authority) }) != baselineID {
                 recordFailure(operationID: nil, documentKey: documentKey, scope: .version,
-                              message: "The selected baseline is no longer available.")
+                              message: "The review version is no longer available.")
                 return
             }
 
@@ -1036,7 +1036,7 @@ public final class DocumentReviewController {
                     operationID: nil,
                     documentKey: documentKey,
                     scope: .version,
-                    message: "Baseline source snapshot is unavailable for comparison."
+                    message: "The saved text for the review version is unavailable."
                 )
                 return
             }
@@ -1052,8 +1052,8 @@ public final class DocumentReviewController {
                 format: context.loaded.format,
                 priorText: priorText,
                 currentText: result.currentText,
-                priorLabel: "Review Baseline (\(priorShort))",
-                currentLabel: "Current Revision (\(currentShort))"
+                priorLabel: "Review version (\(priorShort))",
+                currentLabel: "Current version (\(currentShort))"
             )
             clearVersionFailureIfPresent(documentKey: documentKey)
         }
@@ -1072,7 +1072,7 @@ public final class DocumentReviewController {
                 operationID,
                 documentKey: documentKey,
                 scope: .version,
-                message: "No pinned baseline is available for this document."
+                message: "Use the current version for future comparisons first."
             )
             return
         }
@@ -1087,13 +1087,13 @@ public final class DocumentReviewController {
                 operationID,
                 documentKey: documentKey,
                 scope: .version,
-                message: "The selected baseline is no longer available."
+                message: "The review version is no longer available."
             )
         }
     }
 
     private enum VersionAction: String {
-        case advance = "advance review baseline"
+        case advance = "change the comparison version"
         case approve = "save revision approval"
         case revoke = "revoke revision approval"
         case read = "mark revision read"
@@ -1357,7 +1357,7 @@ public final class DocumentReviewController {
                let reviewState = context.reviewState,
                let authority = context.authority {
                 let sourceText: String? = context.loaded.isTruncatedExcerpt ? nil : context.loaded.sourceText
-                let warning = await revisionWarning("Could not pin the review baseline", action: {
+                let warning = await revisionWarning("Couldn’t save this version for comparison", action: {
                     try await revisionReviewStore.captureBaselineIfNeeded(
                         for: reviewState,
                         expected: authority,

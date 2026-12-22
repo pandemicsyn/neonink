@@ -61,6 +61,8 @@ struct QuickOpenSheet: View {
         let crossLibrary = results.isElsewhere || library == nil || scope == .all
         let sharedLibrary = crossLibrary ? results.sharedLibraryID.map { store.libraryLabel(for: $0) } : nil
         let colors = store.activeColors
+        let selectedLibrary = scope == .all ? nil : library.map { store.libraryLabel(for: $0) }
+        let searchLocation = selectedLibrary ?? "All Libraries"
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
@@ -89,11 +91,12 @@ struct QuickOpenSheet: View {
                         Button(store.libraryLabel(for: library)) { scope = .local }
                         Button("All Libraries") { scope = .all }
                     } label: {
-                        Label(scope == .all ? "All Libraries" : store.libraryLabel(for: library), systemImage: "folder")
+                        Label(searchLocation, systemImage: "folder")
                     }
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: 300, alignment: .leading)
-                    .accessibilityLabel("Quick Open scope")
+                    .accessibilityLabel("Search in")
+                    .accessibilityValue(searchLocation)
                 } else if !store.libraries.isEmpty {
                     Label("All Libraries", systemImage: "books.vertical")
                 }
@@ -114,7 +117,8 @@ struct QuickOpenSheet: View {
                 Spacer()
             } else if rows.isEmpty {
                 Spacer()
-                Text(query.isEmpty ? "No documents in this scope" : "No matching names or paths")
+                let emptyTitle = selectedLibrary.map { "No documents in “\($0)”" } ?? "No documents in your libraries"
+                Text(query.isEmpty ? emptyTitle : "No matching names or paths")
                     .font(.headline)
                 if results.canExpand {
                     Button("Search all libraries for “\(query)”") { scope = .all }
@@ -160,7 +164,7 @@ struct QuickOpenSheet: View {
                 Text("Esc to return").foregroundStyle(colors.mutedText.swiftUIColor)
                 Spacer()
                 if let selected {
-                    Button("Reveal in Finder") { store.revealInFinder(selected.id) }
+                    Button("Show in Finder") { store.revealInFinder(selected.id) }
                         .keyboardShortcut(.return, modifiers: [.command])
                     Button("Open") { activate(selected.id) }.buttonStyle(.borderedProminent)
                 }

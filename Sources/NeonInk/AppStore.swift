@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import MarkdownKit
 import NeonInkCore
+import NeonInkKit
 import Observation
 import SwiftUI
 
@@ -747,7 +748,7 @@ public final class AppStore {
                         _ = try await reviewInboxStore.pruneLibraries(keeping: keepIDs)
                     } catch {
                         guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
-                        let message = "Could not prune removed libraries from review store: \(error.localizedDescription)"
+                        let message = "Some Inbox records for removed libraries may still be on this Mac. \(error.localizedDescription)"
                         self.reviewStoreErrorMessage = message
                         self.showBanner(message, kind: .warning)
                     }
@@ -785,7 +786,7 @@ public final class AppStore {
                 }
             } catch {
                 guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
-                self.searchState = .error("Search index could not be opened: \(error.localizedDescription)")
+                self.searchState = .error("Neon Ink couldn’t start search. \(error.localizedDescription)")
             }
 
             await self.captureMissingLibraryRootIdentitiesInMemoryAsync(generation: generation)
@@ -933,7 +934,7 @@ public final class AppStore {
             )
 
         case .unavailable(let libraryID, let error):
-            guard library(for: libraryID) != nil else { return }
+            guard let targetLibrary = library(for: libraryID) else { return }
             scanningLibraryIDs.remove(libraryID)
             offlineLibraryIDs.insert(libraryID)
             libraryStateDidChange(libraryID)
@@ -953,7 +954,7 @@ public final class AppStore {
                     )
                 } catch {
                     CrashReporting.record(error, operation: "review_store.mark_disconnected")
-                    reviewStoreErrorMessage = "Could not persist offline state: \(error.localizedDescription)"
+                    reviewStoreErrorMessage = "Neon Ink couldn’t remember that “\(targetLibrary.displayName)” is offline. \(error.localizedDescription)"
                     showBanner(reviewStoreErrorMessage!, kind: .warning)
                 }
             }
@@ -1291,7 +1292,7 @@ public final class AppStore {
 
             if let reconciliation = effectiveReconciliation {
                 if reconciliation.removed.contains(activeDocID) {
-                    showBanner("“\(activeDocID.fileName)” was removed or excluded on disk.", kind: .warning)
+                    showBanner("“\(activeDocID.fileName)” is no longer in this library. Check the folder and its exclusions.", kind: .warning)
                 } else if reconciliation.modified.contains(activeDocID) {
                     let expectedRevision = snapshot.documents[activeDocID]?.revision
                     if expectedRevision != currentDocumentRevision || needsLoadedRefresh {
@@ -2911,13 +2912,14 @@ public final class AppStore {
 
         documentLoadTask = Task { [weak self] in
             guard await self?.canLoadAfterRootReset(docID, token: loadToken) == true else { return }
-            // DocumentLoader.load binds `contentRevision` directly to the exact open file descriptor
-            // bytes it read — zero TOCTOU race with intervening atomic saves.
-            let loadOutcome: Result<LoadedDocument, Error> = await Task.detached(priority: .userInitiated) {
-                Result {
-                    try DocumentLoader.load(documentID: docID, in: library)
-                }
-            }.value
+            let loadOutcome: Result<WorkspaceDocument, Error>
+            do {
+                loadOutcome = await .success(try WorkspaceDocument.read(
+                    docID, in: library, reviewStore: reviewStore
+                ))
+            } catch {
+                loadOutcome = .failure(error)
+            }
 
             guard !Task.isCancelled, let self, self.activeLoadToken == loadToken, self.currentDocumentID == docID else {
                 return
@@ -2934,37 +2936,9 @@ public final class AppStore {
                 self.loadedDocument = nil
                 self.clearRenderedDocument()
                 self.currentDocumentRevision = nil
-            case .success(let loaded):
+            case .success(let result):
+                let loaded = result.document
                 let loadedRevision = loaded.contentRevision
-                // Capture previous last-read source BEFORE advancing `lastReadRevision` so diffs remain viewable.
-                var capturedComparison: DocumentChangeComparisonContext?
-                var docReviewState: ReviewDocumentState?
-                if let reviewStore {
-                    docReviewState = await reviewStore.documentState(for: docID)
-                    if let docReviewState,
-                       let priorReadRev = docReviewState.lastReadRevision,
-                       priorReadRev != loadedRevision || !docReviewState.isCurrentRevisionRead {
-                        let retained = await reviewStore.retainedLastReadSource(for: docID)
-                        let priorText = (retained?.revision == priorReadRev) ? retained?.text : nil
-                        capturedComparison = DocumentChangeComparisonContext(
-                            documentID: docID,
-                            title: docReviewState.title,
-                            relativePath: docID.relativePath,
-                            format: loaded.format,
-                            priorRevision: priorReadRev,
-                            currentRevision: loadedRevision,
-                            priorText: priorText,
-                            currentText: loaded.sourceText,
-                            priorCapturedAt: retained?.capturedAt ?? docReviewState.lastReadAt,
-                            unavailableReason: docReviewState.retainedSourceUnavailableReason,
-                            detectedWhileOpen: false
-                        )
-                    }
-                }
-
-                guard !Task.isCancelled, self.activeLoadToken == loadToken, self.currentDocumentID == docID else {
-                    return
-                }
                 guard self.library(for: docID.libraryID) != nil else {
                     return
                 }
@@ -2983,8 +2957,8 @@ public final class AppStore {
                 self.isLoadingDocument = false
                 self.loadedDocument = loaded
                 self.currentDocumentRevision = loadedRevision
-                self.currentDocumentReviewState = docReviewState
-                self.currentDocumentComparison = capturedComparison
+                self.currentDocumentReviewState = result.reviewState
+                self.currentDocumentComparison = result.comparison
                 self.presentationState.applyLoadedDocument(loaded)
                 self.sourceEditor.documentDidLoad()
 
@@ -3062,8 +3036,9 @@ public final class AppStore {
 
         // Reconciliation can acknowledge a save while this load is still in flight.
         let editorSave = pendingEditorSaves[docID]
-        let previousLoadedText = loadedDocument?.sourceText
-        let previousLoadedRevision = currentDocumentRevision
+        let previous = loadedDocument.flatMap { document in
+            currentDocumentRevision.map { (revision: $0, text: document.sourceText) }
+        }
         let existingComparison = loadedDocumentComparison
 
         activeLoadToken &+= 1
@@ -3088,11 +3063,14 @@ public final class AppStore {
                 }
             }
             guard await self?.canLoadAfterRootReset(docID, token: loadToken) == true else { return }
-            let loadOutcome: Result<LoadedDocument, Error> = await Task.detached(priority: .userInitiated) {
-                Result {
-                    try DocumentLoader.load(documentID: docID, in: library)
-                }
-            }.value
+            let loadOutcome: Result<WorkspaceDocument, Error>
+            do {
+                loadOutcome = await .success(try WorkspaceDocument.read(
+                    docID, in: library, reviewStore: reviewStore, previous: previous, comparison: existingComparison
+                ))
+            } catch {
+                loadOutcome = .failure(error)
+            }
 
             guard !Task.isCancelled, let self, self.activeLoadToken == loadToken, self.currentDocumentID == docID else {
                 return
@@ -3107,67 +3085,9 @@ public final class AppStore {
             case .failure:
                 // File may be mid-write or vanished; keep existing rendered view intact.
                 return
-            case .success(let loaded):
+            case .success(let result):
+                let loaded = result.document
                 let loadedRevision = loaded.contentRevision
-                let contentChangedWhileOpen = hadLoadedDocument
-                    && previousLoadedRevision != nil
-                    && previousLoadedRevision != loadedRevision
-                // Build/refresh comparison against the durable retained last-read source (never silently advancing it!).
-                var nextComparison: DocumentChangeComparisonContext?
-                var docReviewState: ReviewDocumentState?
-                if let reviewStore {
-                    docReviewState = await reviewStore.documentState(for: docID)
-                    let retained = await reviewStore.retainedLastReadSource(for: docID)
-                    if let priorReadRev = docReviewState?.lastReadRevision,
-                       priorReadRev != loadedRevision || docReviewState?.isCurrentRevisionRead == false {
-                        let priorText = (retained?.revision == priorReadRev) ? retained?.text : existingComparison?.priorText
-                        nextComparison = DocumentChangeComparisonContext(
-                            documentID: docID,
-                            title: docReviewState?.title ?? docID.fileName,
-                            relativePath: docID.relativePath,
-                            format: loaded.format,
-                            priorRevision: priorReadRev,
-                            currentRevision: loadedRevision,
-                            priorText: priorText,
-                            currentText: loaded.sourceText,
-                            priorCapturedAt: retained?.capturedAt ?? docReviewState?.lastReadAt,
-                            unavailableReason: docReviewState?.retainedSourceUnavailableReason,
-                            detectedWhileOpen: contentChangedWhileOpen || (existingComparison?.detectedWhileOpen == true)
-                        )
-                    } else if let existingComparison {
-                        nextComparison = DocumentChangeComparisonContext(
-                            documentID: docID,
-                            title: existingComparison.title,
-                            relativePath: docID.relativePath,
-                            format: loaded.format,
-                            priorRevision: existingComparison.priorRevision,
-                            currentRevision: loadedRevision,
-                            priorText: existingComparison.priorText,
-                            currentText: loaded.sourceText,
-                            priorCapturedAt: existingComparison.priorCapturedAt,
-                            unavailableReason: existingComparison.unavailableReason,
-                            detectedWhileOpen: contentChangedWhileOpen || existingComparison.detectedWhileOpen
-                        )
-                    } else if let previousLoadedText, let previousLoadedRevision, previousLoadedRevision != loadedRevision {
-                        nextComparison = DocumentChangeComparisonContext(
-                            documentID: docID,
-                            title: docID.fileName,
-                            relativePath: docID.relativePath,
-                            format: loaded.format,
-                            priorRevision: previousLoadedRevision,
-                            currentRevision: loadedRevision,
-                            priorText: previousLoadedText,
-                            currentText: loaded.sourceText,
-                            priorCapturedAt: nil,
-                            unavailableReason: nil,
-                            detectedWhileOpen: true
-                        )
-                    }
-                }
-
-                guard !Task.isCancelled, self.activeLoadToken == loadToken, self.currentDocumentID == docID else {
-                    return
-                }
                 guard self.library(for: docID.libraryID) != nil else {
                     return
                 }
@@ -3186,12 +3106,12 @@ public final class AppStore {
                 // Only discard the comparison once the scan confirms both
                 // identity and bytes, even if the reload finishes first.
                 let savedState = editorSave?.revision == loadedRevision ? editorSave?.acknowledgedState : nil
-                if contentChangedWhileOpen { self.dismissedChangeRevision = nil }
+                if result.changedWhileOpen { self.dismissedChangeRevision = nil }
                 self.isLoadingDocument = false
                 self.loadedDocument = loaded
                 self.currentDocumentRevision = loadedRevision
-                self.currentDocumentReviewState = savedState ?? docReviewState
-                self.currentDocumentComparison = savedState == nil ? nextComparison : nil
+                self.currentDocumentReviewState = savedState ?? result.reviewState
+                self.currentDocumentComparison = savedState == nil ? result.comparison : nil
                 if !hadLoadedDocument {
                     self.presentationState.reset()
                 }

@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 @testable import NeonInk
 import NeonInkCore
+import SwiftUI
 import XCTest
 
 @MainActor
@@ -22,11 +23,36 @@ final class WorkspaceNavigationTests: XCTestCase {
         return AppStore(persistence: PersistenceStore(fileURL: folder.appendingPathComponent("state.json")), autoLaunchRestore: false)
     }
 
+    func testSearchGuidanceFitsMinimumWindowHeight() throws {
+        let store = try makeStore()
+        for name in ["Field Notes", String(repeating: "Long library name ", count: 12)] {
+            let search = FullTextSearchView(
+                query: .constant(""), scope: .constant(.library(field.id)),
+                libraries: [SearchLibraryOption(id: field.id, displayName: name)],
+                state: .idle, colors: store.activeColors, onOpenResult: { _ in }, onDismiss: {}
+            )
+            let host = NSHostingController(rootView: search)
+            let minimum = host.sizeThatFits(in: .zero)
+            XCTAssertLessThanOrEqual(minimum.height, 540, "Search must leave room for the title bar in a 600-point window.")
+        }
+    }
+
+    func testSidebarSpokenDocumentCounts() {
+        XCTAssertEqual(SidebarView.documentCountLabel(0), "0 documents")
+        XCTAssertEqual(SidebarView.documentCountLabel(1), "1 document")
+        XCTAssertEqual(SidebarView.documentCountLabel(42), "42 documents")
+    }
+
     func testReaderDefersToOpeningAndOfflineStates() throws {
         let store = try makeStore()
         XCTAssertNil(store.restingReader)
         store.libraries = [field]
+        store.selectedSidebar = .allLibraries
+        XCTAssertEqual(store.documentListLocation, "your libraries")
+        store.selectedSidebar = .library(field.id)
+        XCTAssertEqual(store.documentListLocation, "“Field Notes”")
         store.selectedSidebar = .folder(libraryID: field.id, relativePath: "Trips")
+        XCTAssertEqual(store.documentListLocation, "“Trips”")
         XCTAssertEqual(store.restingReader, .emptyFolder(field.rootURL.appendingPathComponent("Trips", isDirectory: true)))
         store.scanningLibraryIDs = [field.id]
         XCTAssertEqual(store.restingReader, .scanning)
@@ -68,6 +94,8 @@ final class WorkspaceNavigationTests: XCTestCase {
         store.middlePane = .search
         store.searchScope = .library(studio.id)
         store.searchQuery = "green"
+        store.searchState = .indexing(progress: 0.5, message: nil)
+        XCTAssertEqual(store.restingReader, .listGuidance(.search))
         store.searchState = .searching
         XCTAssertEqual(store.restingReader, .listGuidance(.search))
         store.searchState = .error("Try again")

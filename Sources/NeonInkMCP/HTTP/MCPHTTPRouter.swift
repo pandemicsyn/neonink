@@ -1,5 +1,6 @@
 import Foundation
 import MCP
+import NeonInkCore
 
 /// Authenticated, 2026-07-28-only Streamable HTTP router for Neon Ink's embedded MCP service.
 ///

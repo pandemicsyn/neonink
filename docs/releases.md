@@ -1,5 +1,28 @@
 # Release notes
 
+## 1.0 beta 3
+
+[Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 390
+
+Already using Neon Ink? Choose **Neon Ink → Check for Updates…**.
+
+### Find your reading light
+
+On your first visit, choose a theme and open a folder or explore a sample note. Use the speaker button to mute the welcome music. Your folders stay private until you share them.
+
+Between documents, the northern lights follow your theme. They slow down when you step away and fade after a minute. In **Settings → Appearance**, adjust their brightness and speed, choose **Still** or **Plain**, or preview another theme. You can also pick a Dock icon independently.
+
+### Edit Markdown in Live Preview
+
+Open a Markdown file in **Live** and move the cursor into a paragraph to see its Markdown. Check off a task, follow a link with Command-click or move into a table to edit its source. Press **⌥⌘U** to switch between Live and Source. Inbox reviews open in **Read**.
+
+### Know what changed
+
+- Compare your draft with the saved file if someone else edits it first. The save warning stays visible while you review the changes.
+- See which version you’re approving and who can read a comment. Later edits clear approval and leave resolved threads closed.
+- Find the search field and sidebar in smaller windows, even with a long library name.
+- Open **Help → What’s New** to revisit these notes. When the next update is available, you can finish reading before installing it.
+
 ## 1.0 beta 2
 
 [Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 328

@@ -67,7 +67,7 @@ struct AppIconPicker: View {
                 Text(selected.displayName).foregroundStyle(.secondary)
                 Spacer()
                 if let match = AppIcon.matching(theme) {
-                    Button("Match Theme") { choose(match) }
+                    Button("Use Current Theme’s Icon") { choose(match) }
                         .controlSize(.small)
                         .disabled(selected == match)
                         .help("Use the \(match.displayName) icon once. Changing themes keeps your icon.")

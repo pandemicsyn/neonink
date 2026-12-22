@@ -1,6 +1,8 @@
 # Keyboard navigation and accessibility
 
-These shortcuts apply to [Neon Ink 1.0 beta 2](releases.md) unless marked for the current source build.
+These shortcuts apply to [Neon Ink 1.0 beta 3](releases.md).
+
+On first launch, press Return for **Get started**. Use **←** and **→** to preview themes and Return to continue. **Mute music** and **Pause motion** are separate controls.
 
 Press **⌘K** to find a document by name or path. Use the arrow keys to select a match and Return to open it. Escape closes Quick Open without changing documents. If a search starts in your current library and has no match there, **Elsewhere** lists matching files from other libraries. Choosing a specific library keeps the results there until you expand the search. The complete path appears below the list. Press **⌘Return** to reveal that file in Finder.
 
@@ -15,7 +17,7 @@ Press **⌘K** to find a document by name or path. Use the arrow keys to select 
 | Go back or forward in reading history | ⌘[ or ⌘] |
 | Find text in the current document | ⌘F |
 | Go to the next or previous match | ⌘G or ⇧⌘G |
-| Toggle source view | ⌥⌘U |
+| Switch between Live and Source or toggle source view in Read | ⌥⌘U |
 | Edit Markdown or return to the reader | ⌥⌘E |
 | Show or hide the inspector | ⌥⌘O |
 | Open Backlinks or Review | ⌥⌘B or ⌥⌘R |
@@ -26,17 +28,17 @@ Press **⌘K** to find a document by name or path. Use the arrow keys to select 
 | Compare changes since last read, when available | ⇧⌘D |
 | Enter or exit Focus | ⇧⌘F |
 
-In the current source build, editable Markdown normally opens in **Live**. Press **⌥⌘U** to switch between Live and Source, or **⌘Return** to return to the saved document. On a task line in Live, press **⌥⌘Return** or use the **Toggle Task** accessibility action. Undo with **⌘Z**.
+Editable Markdown normally opens in **Live**. Press **⌥⌘U** to switch between Live and Source, or **⌘Return** to return to the saved document. On a task line in Live, press **⌥⌘Return** or use the **Toggle Task** accessibility action. Undo with **⌘Z**.
 
 In Documents, type part of a name or path. Use **↑** and **↓** to move the highlight and **Return** to open that row. VoiceOver announces the highlighted document and its position in the results. “Currently open” identifies the document in the reader until you press Return. Escape clears the filter. The pane shortcuts bring the lists back when you’re reading in distraction-free mode.
 
-If no names or paths match, choose **Search text** to look for the same phrase in document contents. Escape clears the query first, then returns to your previous pane. Open the document title to jump to a heading or reveal the file in Finder. Choose **Navigate → Show Outline** to keep the headings beside the document.
+If no names or paths match, choose **Search inside files** in the empty reader or **Search text** in the list to look for the same phrase in document contents. Escape clears the query first, then returns to your previous pane. Open the document title to jump to a heading or reveal the file in Finder. Choose **Navigate → Show Outline** to keep the headings beside the document.
 
 In Inbox and Recently Changed, use **↑** and **↓** to select a row and **Return** to open it. When a button or menu has focus, press **⇧⌘I** or **⇧⌘R** again to return to the list. The outline shows where Return will go. The **Open** label stays with the file you’re reading. **Changed since I read it** filters Recently Changed to files with a known earlier read. A first scan creates no review requests.
 
 **Mark Reviewed** keeps the current document open. Use **Undo** in the reader to return it to the queue, or open the named next request. If you mark an unopened submission reviewed from its context menu or VoiceOver actions, **Undo** appears at the bottom of the Inbox. VoiceOver names the reviewed file. If Return would open another request, VoiceOver names it too. Tab to **Undo** and press Space to restore the submission. It stays unread, and keyboard focus returns to the Inbox list.
 
-To annotate a passage, select text and press **⌥⌘N**. Check the quoted passage before submitting. A private note stays on this Mac. Choose **Comment** to draft a shared discussion. Escape dismisses an open confirmation or collapses a typed note or comment. **Resume** restores the draft, audience and quote. Choose **Keep Original Quote** or **Use New Selection** to resolve a changed selection. Reading a document, reviewing an Inbox entry and approving a revision are separate actions.
+To annotate Markdown, choose **Read**. In the reader or an HTML preview, select text and press **⌥⌘N**. Check the quoted passage before submitting. A private note stays on this Mac. Choose **Comment** to draft a shared discussion. Escape dismisses an open confirmation or collapses a typed note or comment. **Resume** restores the draft, audience and quote. Choose **Keep Original Quote** or **Use New Selection** to resolve a changed selection. Reading a document, reviewing an Inbox entry, resolving a comment and approving a revision are separate actions.
 
 ## Check a release build
 
@@ -45,13 +47,14 @@ Open **Field Notes** from the [installation guide](install.md#open-a-folder). Yo
 ### Keyboard and VoiceOver
 
 1. With macOS Keyboard navigation enabled, open **Iceland → Shoot-Plan.md**. Use Tab and Shift-Tab to move in both directions. Check that the focused control stays visible and has a descriptive name. Press **⇧⌘L** and move to another document with the arrow keys. Verify that VoiceOver identifies just the highlighted row as selected and still identifies the open document. Press Return to open the highlighted row, then return to the plan.
-2. With VoiceOver, read the passage under **Scout the shore**. Check the document name and distinguish the reader, source view and Markdown editor. In Review, use the shared question from your first review or share one now. Select another sentence, start a private note and confirm the quote and audience. Type a draft. On the shared thread, try an empty reply and an unsent reply. Press Escape in each and check that the private draft stays intact.
+2. Choose **Read**. With VoiceOver, read the passage under **Scout the shore**. Check the document name and distinguish the reader, source view and Markdown editor. In Review, use the shared question from your first review or share one now. Select another sentence, start a private note and confirm the quote and audience. Type a draft. On the shared thread, try an empty reply and an unsent reply. Press Escape in each and check that the private draft stays intact.
 3. Under **Choose an exposure**, find the diagram’s Source, Copy and Zoom controls. Check the Actions menu on the reader. Open Zoom, then try **+**, **−**, **0** for Fit, **1** for actual size and the arrow keys to pan. Switch to Source and copy selected text. Switch back and check that the canvas regains focus. Check other image attachments independently.
 4. Open **Night-Watch.html**. Check the preview name and script setting, then navigate into the page’s headings and time controls. With JavaScript off in Settings, verify that the midnight view remains readable. Restore the previous preference.
 5. Open **Lagoon.stl** from the shooting plan. Check the thumbnail and interactive view. Listen for the loading status, then check that the arrow keys and VoiceOver rotation actions change the reported yaw and pitch. Zoom in, press **0** and verify the original orientation and 100% zoom return.
 
 ### Appearance, resizing and motion
 
+- With no document open, check **Animated**, **Still** and **Plain** in [Appearance](themes.md#empty-reader). With Reduce Motion enabled, check that the northern lights stay still.
 - Test light, dark and a custom palette. Check focus rings, scrollbars, selection, warnings, links and diff colors. Confirm that a change can be recognized without color.
 - Keep Find and Review open. Select part of the query and resize from a wide window to 920 × 600 and back. Check that typing still edits the selected text, the passage stays readable and the inspector controls fit. Try the same resize with the sidebar hidden.
 - After editing the sample shooting plan outside Neon Ink, compare the revisions in Unified and Split view. Check title, badges, keyboard dismissal and selection in both widths.

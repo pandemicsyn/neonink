@@ -2,7 +2,7 @@
 
 Read the [product vision](PRODUCT.md) for the review workflow and the [feature catalog](docs/features.md) for the broader backlog and ideas still awaiting a milestone.
 
-**The first six milestones shipped in 1.0 beta 1.** They cover reading, finding changes, sharing feedback, approving revisions, rich formats and release preparation. [1.0 beta 2](docs/releases.md) adds side-by-side HTML comparison and improves reading, navigation and review. Milestone 7 brings everyday navigation and library organization together in one workspace.
+**The first six milestones shipped in 1.0 beta 1.** They cover reading, finding changes, sharing feedback, approving revisions, rich formats and release preparation. [1.0 beta 2](docs/releases.md) added side-by-side HTML comparison and improved reading, navigation and review. [1.0 beta 3](docs/releases.md) adds [Live Preview](docs/features.md#writing), guided setup, [themed landscapes](docs/themes.md#empty-reader) and in-app release notes. Milestone 7 brings everyday navigation and library organization together in one workspace.
 
 ## 1. Read across existing libraries
 
@@ -93,7 +93,7 @@ Open a document wherever you found it, keep related work together and pick up wh
 
 **Ready when** someone can open a loose Markdown file from Finder, follow a deep link to a heading in a second tab, relaunch and resume both documents. They can find a pinned note through a tag collection, rename it with a preview and follow its updated links. They can compare two rendered HTML revisions and check their source without changing approval. Opening a file or following a link never expands agent access.
 
-## Updates and What’s New in the source build
+## Updates and What’s New in 1.0 beta 3
 
 - [x] Randomize automatic checks between 60 and 90 minutes in signed betas.
 - [x] Show version-specific highlights in Sparkle before installation. Use the same [release notes](docs/releases.md) for GitHub, the website and the app.

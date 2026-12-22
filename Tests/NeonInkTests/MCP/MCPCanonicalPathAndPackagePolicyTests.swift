@@ -1,5 +1,6 @@
 import Foundation
 @testable import NeonInkCore
+import NeonInkMCP
 import XCTest
 
 final class MCPCanonicalPathAndPackagePolicyTests: XCTestCase {

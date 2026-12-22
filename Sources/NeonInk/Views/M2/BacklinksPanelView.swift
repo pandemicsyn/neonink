@@ -222,7 +222,7 @@ public struct BacklinksPanelView: View {
                 Spacer()
                 ProgressView()
                     .controlSize(.small)
-                Text("Finding backlinks…")
+                Text("Looking for links to this document…")
                     .font(.system(size: 12))
                     .foregroundStyle(colors.mutedText.swiftUIColor)
                 Spacer()

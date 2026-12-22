@@ -1,6 +1,7 @@
 import Foundation
 @testable import NeonInk
 import NeonInkCore
+import NeonInkMCP
 import XCTest
 
 /// Deterministic end-to-end acceptance tests for M4 MCP shared feedback tools

@@ -208,7 +208,7 @@ enum ReviewPresentationMapper {
                         revisionGeneration: previousApproval.authority.revisionGeneration
                     )
                     let detail: String? = previousApproval.authority.revision == current.revision
-                        ? "Content reverted to \(prevToken.displayLabel) in a newer revision; fresh human approval is required."
+                        ? "The text matches approved version \(prevToken.displayLabel) again. This newer version needs its own approval."
                         : nil
                     approval = .invalidatedByChange(
                         previousRevisionLabel: prevToken.displayLabel,
@@ -265,11 +265,11 @@ enum ReviewPresentationMapper {
             } else if isStaleInRevisionStore {
                 comparisonUnavailableReason = "A newer revision has already been observed."
             } else if loaded.isTruncatedExcerpt {
-                comparisonUnavailableReason = "Baseline comparison is unavailable for truncated preview files."
+                comparisonUnavailableReason = "You can’t compare versions in a partial preview."
             } else if let reason = baselineMeta.snapshotUnavailableReason {
                 comparisonUnavailableReason = DocumentReviewFormatting.unavailableComparisonMessage(for: reason)
             } else if !baselineMeta.hasRetainedSnapshot {
-                comparisonUnavailableReason = "Baseline source snapshot was not retained."
+                comparisonUnavailableReason = "The text of the review version wasn’t saved."
             } else {
                 comparisonUnavailableReason = nil
             }
@@ -396,7 +396,7 @@ enum ReviewPresentationMapper {
                 anchorStatus = .attached(locationLabel: "Locating…")
                 canNavigate = false
             } else {
-                anchorStatus = .missing(detail: "Quoted passage was not found in this revision.")
+                anchorStatus = .missing(detail: "We couldn’t find this passage in this version.")
                 canNavigate = false
             }
 
@@ -435,7 +435,7 @@ enum ReviewPresentationMapper {
                 anchorStatus = .attached(locationLabel: "Locating…")
                 canNavigate = false
             } else {
-                anchorStatus = .missing(detail: "Quoted passage was not found in this revision.")
+                anchorStatus = .missing(detail: "We couldn’t find this passage in this version.")
                 canNavigate = false
             }
 

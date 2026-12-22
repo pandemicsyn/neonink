@@ -108,7 +108,7 @@ public final class SearchSessionController {
             }
             return nil
         } catch {
-            setSearchState(.error("Search index could not be opened: \(error.localizedDescription)"))
+            setSearchState(.error("Neon Ink couldn’t start search. \(error.localizedDescription)"))
             return nil
         }
     }
@@ -132,7 +132,7 @@ public final class SearchSessionController {
             return nil
         }
         if isRebuildingSearchIndex {
-            setSearchState(.indexing(progress: nil, message: "Rebuilding local search index…"))
+            setSearchState(.indexing(progress: nil, message: nil))
             return nil
         }
 
@@ -194,7 +194,7 @@ public final class SearchSessionController {
                 if let onCorruptionDetected = self.onCorruptionDetected {
                     onCorruptionDetected()
                 } else {
-                    self.setSearchState(.error("Local search index needs recovery (\(dbError.message))."))
+                    self.setSearchState(.error("Rebuild search to try again. \(dbError.message)"))
                 }
             } catch {
                 guard !Task.isCancelled, self.searchQueryToken == token, !self.isRebuildingSearchIndex else { return }
@@ -274,7 +274,7 @@ public final class SearchSessionController {
                 if let onCorruptionDetected = self.onCorruptionDetected {
                     onCorruptionDetected()
                 } else {
-                    self.setBacklinksState(.unavailable("Local search index needs recovery (\(dbError.message))."))
+                    self.setBacklinksState(.unavailable("Choose File → Rebuild Search, then try again. \(dbError.message)"))
                 }
             } catch {
                 guard !Task.isCancelled,
@@ -329,7 +329,7 @@ public final class SearchSessionController {
         cancelPendingQueries()
 
         setRebuilding(true)
-        setSearchState(.indexing(progress: nil, message: "Rebuilding local search & backlinks index…"))
+        setSearchState(.indexing(progress: nil, message: nil))
         if hasActiveDocument() {
             setBacklinksState(.loading)
         }
@@ -357,13 +357,11 @@ public final class SearchSessionController {
                     self.setSearchState(.idle)
                 }
                 onSettledRefresh()
-                self.onBanner?(
-                    "Rebuilt search index (\(summary.totalIndexedDocuments) documents).",
-                    false
-                )
+                let count = summary.totalIndexedDocuments
+                self.onBanner?(count == 1 ? "Search is ready for 1 document." : "Search is ready for \(count) documents.", false)
 
             case .failure(let error):
-                let message = "Search rebuild failed: \(error.localizedDescription)"
+                let message = "Neon Ink couldn’t rebuild search. \(error.localizedDescription)"
                 self.setSearchState(.error(message))
                 if hasActiveDocument() {
                     self.setBacklinksState(.unavailable(message))

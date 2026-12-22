@@ -1,6 +1,4 @@
-import AppKit
 import Foundation
-import SwiftUI
 
 // MARK: - HexColor
 
@@ -91,32 +89,6 @@ public struct HexColor: Codable, Hashable, Equatable, Sendable {
         } else {
             self.hex = String(format: "#%02X%02X%02X%02X", rByte, gByte, bByte, aByte)
         }
-    }
-
-    public init(nsColor: NSColor) {
-        if let srgb = nsColor.usingColorSpace(.sRGB) ?? nsColor.usingColorSpace(.deviceRGB) {
-            var r: CGFloat = 0
-            var g: CGFloat = 0
-            var b: CGFloat = 0
-            var a: CGFloat = 1
-            srgb.getRed(&r, green: &g, blue: &b, alpha: &a)
-            self.init(red: Double(r), green: Double(g), blue: Double(b), alpha: Double(a))
-        } else {
-            self.init(red: 0, green: 0, blue: 0, alpha: 1)
-        }
-    }
-
-    public var nsColor: NSColor {
-        NSColor(
-            srgbRed: CGFloat(red),
-            green: CGFloat(green),
-            blue: CGFloat(blue),
-            alpha: CGFloat(alpha)
-        )
-    }
-
-    public var swiftUIColor: Color {
-        Color(.sRGB, red: red, green: green, blue: blue, opacity: alpha)
     }
 
     public var relativeLuminance: Double {
@@ -560,11 +532,7 @@ public struct ThemePaletteColors: Codable, Equatable, Hashable, Sendable {
         return copy
     }
 
-    private static let rowHoverOpacity = 0.25
-
-    public func rowBackground(selected: Bool, hovered: Bool) -> Color {
-        selection.swiftUIColor.opacity(selected ? 1 : (hovered ? Self.rowHoverOpacity : 0))
-    }
+    static let rowHoverOpacity = 0.25
 
     public func contrastReport() -> ThemeContrastReport {
         let textContrast = text.contrastRatio(with: readerBackground)
@@ -729,41 +697,6 @@ public enum ReadingTypeface: String, Codable, CaseIterable, Identifiable, Sendab
         case .monospaced: return "Monospaced"
         }
     }
-
-    public func nsFont(size: CGFloat, weight: NSFont.Weight = .regular) -> NSFont {
-        switch self {
-        case .systemSans:
-            return NSFont.systemFont(ofSize: size, weight: weight)
-
-        case .newYorkSerif:
-            let base = NSFont.systemFont(ofSize: size, weight: weight)
-            if let serifDescriptor = base.fontDescriptor.withDesign(.serif),
-               let font = NSFont(descriptor: serifDescriptor, size: size) {
-                return font
-            }
-            return NSFont(name: "Georgia", size: size) ?? base
-
-        case .classicSerif:
-            let wantsBold = weight.rawValue >= NSFont.Weight.semibold.rawValue
-            let candidates = wantsBold
-                ? ["IowanOldStyle-Bold", "Georgia-Bold", "TimesNewRomanPS-BoldMT"]
-                : ["IowanOldStyle-Roman", "Georgia", "TimesNewRomanPSMT"]
-            for fontName in candidates {
-                if let font = NSFont(name: fontName, size: size) {
-                    return font
-                }
-            }
-            let fallback = NSFont.systemFont(ofSize: size, weight: weight)
-            if let serifDescriptor = fallback.fontDescriptor.withDesign(.serif),
-               let font = NSFont(descriptor: serifDescriptor, size: size) {
-                return font
-            }
-            return fallback
-
-        case .monospaced:
-            return NSFont.monospacedSystemFont(ofSize: size, weight: weight)
-        }
-    }
 }
 
 public enum ReadingMeasure: String, Codable, Equatable, Hashable, Sendable {
@@ -801,18 +734,6 @@ public struct ReadingTypographySettings: Codable, Equatable, Hashable, Sendable 
         columnWidth = try container.decode(Double.self, forKey: .columnWidth)
         // Older installations only stored a point width. Leave their exact measure intact.
         measure = try container.decodeIfPresent(ReadingMeasure.self, forKey: .measure) ?? .custom
-    }
-
-    public var proseWidth: CGFloat {
-        guard measure == .comfortable else { return CGFloat(columnWidth) }
-        // Measure running text with the actual font, rather than assuming one em per character.
-        let sample = "The last light left the valley as we packed the camera and walked home."
-        let font = typeface.nsFont(size: CGFloat(fontSize))
-        return ceil((sample as NSString).size(withAttributes: [.font: font]).width * 70 / CGFloat(sample.count))
-    }
-
-    public var layoutWidth: CGFloat {
-        measure == .custom ? CGFloat(columnWidth) : ceil(proseWidth * 1.16)
     }
 
     public static let `default` = ReadingTypographySettings()

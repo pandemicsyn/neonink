@@ -710,6 +710,22 @@ final class ReaderAndHTMLTests: XCTestCase {
 
     // MARK: - Parser Size Guard & 2 MiB Boundary
 
+    func testFallbackCopyDistinguishesFullSourceFromExcerpts() {
+        let large = DocumentFallbackReason.fileTooLarge(actualBytes: 3_145_728, limitBytes: 2_097_152)
+        XCTAssertEqual(
+            large.bannerMessage(for: .html),
+            "This HTML file is too large to preview. Showing up to the first 64 KiB of source. (3.00 MiB file, 2 MiB limit)"
+        )
+        let invalid = DocumentFallbackReason.invalidUTF8
+        XCTAssertTrue(invalid.bannerMessage(for: .markdown).contains("UTF-8"))
+        XCTAssertFalse(invalid.bannerMessage(for: .markdown).contains("64 KiB"))
+        XCTAssertTrue(invalid.bannerMessage(for: .html, isTruncatedExcerpt: true).contains("64 KiB"))
+        let rejected = DocumentFallbackReason.parserRejected(actualBytes: 101, limitBytes: 100)
+        XCTAssertTrue(rejected.bannerMessage(for: .markdown).contains("Showing the source instead."))
+        XCTAssertTrue(rejected.bannerMessage(for: .markdown, isTruncatedExcerpt: true).contains("64 KiB"))
+        XCTAssertEqual(DocumentFallbackReason.emptyDocument.title, "There’s nothing to format. Showing the source.")
+    }
+
     func testParserSizeGuardAndTwoMiBBoundary() async throws {
         let root = try makeTempDirectory(prefix: "SizeGuard")
         defer { try? FileManager.default.removeItem(at: root) }
