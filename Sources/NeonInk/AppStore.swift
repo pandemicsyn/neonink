@@ -768,19 +768,16 @@ public final class AppStore {
             guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
 
             do {
-                let (_, didRecover) = try await self.searchCoordinator.openIndex()
-                guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
-                if self.didLoadAuthoritativeStateOnLaunch,
-                   case .loaded(let persistedSnapshot) = self.persistence.loadResult() {
-                    let keepIDs = Set(self.libraries.map(\.id))
-                        .union(Set(persistedSnapshot.libraries.map(\.id)))
-                    try await self.searchCoordinator.pruneLibraries(keeping: keepIDs)
-                } else {
-                    let knownIDs = Set(self.libraries.map(\.id))
-                    if !knownIDs.isEmpty {
-                        try await self.searchCoordinator.pruneLibraries(keeping: knownIDs)
+                let didRecover = try await self.searchSession.openWorkspaceIndex(
+                    isCurrent: { self.monitoringGeneration == generation },
+                    membership: {
+                        if self.didLoadAuthoritativeStateOnLaunch,
+                           case .loaded(let snapshot) = self.persistence.loadResult() {
+                            return (self.libraries, snapshot.libraries)
+                        }
+                        return (self.libraries, nil)
                     }
-                }
+                )
                 guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
                 if didRecover {
                     self.rebuildSearchIndex()
@@ -1269,13 +1266,8 @@ public final class AppStore {
         // Synchronize the disposable SQLite FTS5 search & backlinks index off the main thread.
         // The review-store await above can interleave with removal or reordering.
         guard snapshotRootIsCurrent(), let currentLibrary = library(for: libraryID) else { return }
-        let forceFullSync = effectiveIsInitialBaseline
-            || effectiveReconciliation == nil
-            || pendingFullSearchResyncLibraryIDs.remove(libraryID) != nil
         scheduleSearchSync(
-            for: currentLibrary,
-            reconciliation: effectiveReconciliation,
-            forceFullSync: forceFullSync
+            for: currentLibrary, reconciliation: effectiveReconciliation, initialBaseline: effectiveIsInitialBaseline
         )
 
         await refreshReviewInboxFromStore()
@@ -1438,20 +1430,12 @@ public final class AppStore {
     }
 
     public func executeSearchNow() {
-        var modifiedByDocID: [DocumentID: Date] = [:]
-        for docs in documentsByLibrary.values {
-            for doc in docs {
-                if let modifiedAt = doc.modifiedAt {
-                    modifiedByDocID[doc.id] = modifiedAt
-                }
-            }
-        }
-        _ = searchSession.executeSearch(
+        searchSession.searchWorkspace(
             query: searchQuery,
             scope: searchScope,
             libraries: libraries,
             offlineLibraryIDs: offlineLibraryIDs,
-            modifiedDatesByDocumentID: modifiedByDocID
+            documentsByLibrary: documentsByLibrary
         )
     }
 
@@ -1507,15 +1491,16 @@ public final class AppStore {
     private func scheduleSearchSync(
         for library: LibraryRecord,
         reconciliation: LibraryReconciliation?,
-        forceFullSync: Bool
+        initialBaseline: Bool
     ) {
         // Never cancel prior per-library work or drop events during rebuild:
         // `SearchIndexCoordinator` merges dirty paths and drains catch-up work automatically.
         let libraryID = library.id
-        lastSearchSyncTask = searchSession.enqueueSync(
+        lastSearchSyncTask = searchSession.indexSnapshot(
             for: library,
             reconciliation: reconciliation,
-            forceFullSync: forceFullSync,
+            initialBaseline: initialBaseline,
+            pendingFullSync: &pendingFullSearchResyncLibraryIDs,
             isLibraryPresent: { [weak self] in
                 self?.library(for: libraryID) != nil
             },
@@ -1527,9 +1512,6 @@ public final class AppStore {
                 if self.currentDocumentID?.libraryID == libraryID {
                     self.refreshBacklinksForCurrentDocument()
                 }
-            },
-            onCorruption: { [weak self] in
-                self?.rebuildSearchIndex()
             }
         )
     }
@@ -1936,20 +1918,7 @@ public final class AppStore {
         guard let reviewInboxStore, !entries.isEmpty else { return }
         Task { [weak self] in
             guard let self else { return }
-            var appliedCount = 0
-            var staleCount = 0
-            for entry in entries where entry.needsReview {
-                if let result = try? await reviewInboxStore.markReviewed(
-                    documentID: entry.documentID,
-                    expectedRevision: entry.revisionState.currentRevisionID
-                ) {
-                    if result.isApplied {
-                        appliedCount += 1
-                    } else if case .staleRevision = result.rejection {
-                        staleCount += 1
-                    }
-                }
-            }
+            let (appliedCount, staleCount) = await reviewInboxStore.reviewPending(entries)
             await self.refreshReviewInboxFromStore()
             if staleCount > 0 {
                 self.showBanner(
@@ -2087,18 +2056,18 @@ public final class AppStore {
     @discardableResult
     public func updateLibraryExclusions(id: UUID, exclusions: [String]) -> Bool {
         guard let index = libraries.firstIndex(where: { $0.id == id }) else { return false }
-        let cleaned = LibraryExclusionsDraft(patterns: exclusions).patterns
-        guard libraries[index].exclusions != cleaned else {
-            exclusionsEditorLibrary = nil
-            return true
-        }
-
-        let previousExclusions = libraries[index].exclusions
-        libraries[index].exclusions = cleaned
         do {
-            try persistCurrentState()
+            guard let updated = try WorkspaceLibraries.changingExclusions(exclusions, for: id, in: libraries, persist: {
+                try persistStateSnapshot(
+                    libraries: $0, selectedSidebar: selectedSidebar, currentDocument: currentDocumentID,
+                    libraryBaselines: libraryBaselines
+                )
+            }) else {
+                exclusionsEditorLibrary = nil
+                return true
+            }
+            libraries = updated
         } catch {
-            libraries[index].exclusions = previousExclusions
             refreshMCPAccessState()
             showBanner(
                 "Could not save exclusions for “\(libraries[index].displayName)”: \(error.localizedDescription)",
@@ -2114,19 +2083,7 @@ public final class AppStore {
         refreshMCPAccessState()
         libraryStateDidChange(id)
 
-        let generation = monitoringGeneration
-        let monitoringReady = ensureMonitoringEventLoopStarted()
-        scanningLibraryIDs.insert(id)
-        lastMonitoringTask = Task { [weak self] in
-            guard let self else { return }
-            await monitoringReady.value
-            guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
-            guard let currentLib = self.library(for: id) else { return }
-            _ = await self.changeMonitor.updateLibrary(currentLib)
-            if Task.isCancelled || self.monitoringGeneration != generation || self.library(for: id) == nil {
-                await self.changeMonitor.stopMonitoring(libraryID: id)
-            }
-        }
+        scheduleLibraryMonitoring(.exclusionsChanged, id: id)
         showBanner("Updated exclusions for “\(updatedLibrary.displayName)” and rescanning.", kind: .info)
         return true
     }
@@ -2181,13 +2138,14 @@ public final class AppStore {
 
     @discardableResult
     public func addLibrary(url: URL, customName: String? = nil) -> LibraryRecord? {
-        let canonical = LibraryFileSystem.canonicalDirectoryURL(for: url)
-        guard LibraryFileSystem.isDirectoryAvailable(canonical) else {
+        let canonical: URL
+        switch WorkspaceLibraries.validate(url, among: libraries) {
+        case .available(let root):
+            canonical = root
+        case .unavailable:
             showBanner("The selected folder could not be opened.", kind: .warning)
             return nil
-        }
-
-        if let overlap = LibraryFileSystem.detectOverlap(candidateURL: canonical, existingLibraries: libraries) {
+        case .overlap(let overlap):
             showBanner(overlap.explanation, kind: .info)
             switch overlap {
             case .exactDuplicate(let existing):
@@ -2221,34 +2179,32 @@ public final class AppStore {
         saveImmediately()
         refreshMCPAccessState()
 
+        scheduleLibraryMonitoring(.added, id: record.id)
+        return record
+    }
+
+    private func scheduleLibraryMonitoring(_ change: WorkspaceLibraries.MonitoringChange, id: UUID) {
         let generation = monitoringGeneration
         let monitoringReady = ensureMonitoringEventLoopStarted()
-        scanningLibraryIDs.insert(record.id)
-        lastMonitoringTask = Task { [weak self] in
-            guard let self else { return }
-            await monitoringReady.value
-            guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
-            guard let currentLib = self.library(for: record.id) else { return }
-            _ = await self.changeMonitor.startMonitoring(currentLib, baseline: nil)
-            if Task.isCancelled || self.monitoringGeneration != generation || self.library(for: record.id) == nil {
-                await self.changeMonitor.stopMonitoring(libraryID: record.id)
-            }
+        scanningLibraryIDs.insert(id)
+        lastMonitoringTask = WorkspaceLibraries.monitor(
+            change, libraryID: id, using: changeMonitor, after: monitoringReady
+        ) { [weak self] in
+            guard let self, self.monitoringGeneration == generation else { return nil }
+            return self.library(for: id)
         }
-        return record
     }
 
     public func reconnectLibrary(id: UUID, to newURL: URL) {
         guard let index = libraries.firstIndex(where: { $0.id == id }) else { return }
-        let canonical = LibraryFileSystem.canonicalDirectoryURL(for: newURL)
-        guard LibraryFileSystem.isDirectoryAvailable(canonical) else {
+        let canonical: URL
+        switch WorkspaceLibraries.validate(newURL, among: libraries, reconnecting: id) {
+        case .available(let root):
+            canonical = root
+        case .unavailable:
             showBanner("Selected folder is unavailable.", kind: .warning)
             return
-        }
-        if let overlap = LibraryFileSystem.detectOverlap(
-            candidateURL: canonical,
-            existingLibraries: libraries,
-            ignoringLibraryID: id
-        ) {
+        case .overlap(let overlap):
             showBanner(overlap.explanation, kind: .warning)
             return
         }
@@ -2630,34 +2586,13 @@ public final class AppStore {
     // MARK: - Document Listing & Selection
 
     public var visibleDocuments: [DocumentItem] {
-        let baseItems: [DocumentItem]
-        switch selectedSidebar {
-        case .allLibraries:
-            baseItems = libraries.flatMap { documentsByLibrary[$0.id] ?? [] }
-        case .library(let libID):
-            baseItems = documentsByLibrary[libID] ?? []
-        case .folder(let libID, let relPath):
-            let prefix = relPath + "/"
-            baseItems = (documentsByLibrary[libID] ?? []).filter { item in
-                item.directoryPath == relPath || item.directoryPath.hasPrefix(prefix)
-            }
-        }
-
-        let trimmedFilter = listFilterQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !trimmedFilter.isEmpty else { return baseItems }
-        return baseItems.filter { item in
-            item.fileName.lowercased().contains(trimmedFilter) ||
-                item.relativePath.lowercased().contains(trimmedFilter) ||
-                (library(for: item.libraryID)?.displayName.lowercased().contains(trimmedFilter) ?? false)
-        }
+        WorkspaceDocumentList.documents(
+            in: selectedSidebar, filter: listFilterQuery, libraries: libraries, documentsByLibrary: documentsByLibrary
+        )
     }
 
     public var duplicateFileNamesInVisibleList: Set<String> {
-        var counts: [String: Int] = [:]
-        for item in visibleDocuments {
-            counts[item.fileName.lowercased(), default: 0] += 1
-        }
-        return Set(counts.filter { $0.value > 1 }.keys)
+        WorkspaceDocumentList.duplicateFileNames(in: visibleDocuments)
     }
 
     public func selectSidebar(_ selection: SidebarSelection) {

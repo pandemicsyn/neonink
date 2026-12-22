@@ -1,33 +1,5 @@
 import Foundation
 
-/// Raw document bytes and metadata captured from a single pinned file descriptor read.
-public struct MCPRawDocument: Equatable, Sendable {
-    public let libraryID: UUID
-    public let path: String
-    public let revision: String
-    public let format: DocumentFormat
-    public let data: Data
-    public let modifiedAt: Date?
-
-    public var byteCount: Int { data.count }
-
-    public init(
-        libraryID: UUID,
-        path: String,
-        revision: String,
-        format: DocumentFormat,
-        data: Data,
-        modifiedAt: Date? = nil
-    ) {
-        self.libraryID = libraryID
-        self.path = path
-        self.revision = revision
-        self.format = format
-        self.data = data
-        self.modifiedAt = modifiedAt
-    }
-}
-
 /// Summary metadata for a discovered document in an authorized library.
 public struct MCPDocumentSummary: Codable, Equatable, Hashable, Sendable {
     public let libraryID: UUID

@@ -33,7 +33,7 @@ public struct HumanMarkdownReadResult: Equatable, Sendable {
 
 /// Safe, pinned-descriptor, reauthorized Markdown reader for Neon Ink's human source editor.
 ///
-/// Reuses `MCPFileAccess.openPinnedRoot` and `DocumentWritePathGuard` primitives rather than
+/// Reuses `PinnedFileAccess.openPinnedRoot` and `DocumentWritePathGuard` primitives rather than
 /// duplicating POSIX traversal or containment logic:
 /// - Validates relative path syntax, hidden-segment policy, package-ancestor policy, and Markdown format.
 /// - Reauthorizes live library registration via `reauthorize` (independent of `MCPAccessStore` grants)
@@ -434,7 +434,7 @@ public enum HumanMarkdownReadService {
         forFD fd: Int32,
         statInfo st: stat
     ) -> StateFileSignature? {
-        guard let writeGenCount = MCPFileAccess.dataWriteGenerationCount(forFD: fd) else {
+        guard let writeGenCount = PinnedFileAccess.dataWriteGenerationCount(forFD: fd) else {
             return nil
         }
         return StateFileSignature(
@@ -507,7 +507,7 @@ public enum HumanMarkdownReadService {
         guard target.format == .markdown else {
             throw DocumentWriteError.unsupportedFileType(path: target.relativePath)
         }
-        if MCPFileAccess.hasPackageAncestorComponent(target.components, includeLeaf: false) {
+        if PinnedFileAccess.hasPackageAncestorComponent(target.components, includeLeaf: false) {
             throw DocumentWriteError.excludedPath(path: target.relativePath)
         }
         return target
@@ -516,9 +516,9 @@ public enum HumanMarkdownReadService {
     private static func openPinnedAuthorizedRoot(
         for library: LibraryRecord,
         expectedLibraryID: UUID
-    ) throws -> MCPFileAccess.PinnedRoot {
+    ) throws -> PinnedFileAccess.PinnedRoot {
         do {
-            return try MCPFileAccess.openPinnedRoot(for: library)
+            return try PinnedFileAccess.openPinnedRoot(for: library)
         } catch {
             throw DocumentWriteError.libraryUnavailable(libraryID: expectedLibraryID)
         }
@@ -531,9 +531,9 @@ public enum HumanMarkdownReadService {
         expectedIdentity: FilesystemIdentity,
         caseInsensitive: Bool
     ) throws {
-        let reopened: MCPFileAccess.PinnedRoot
+        let reopened: PinnedFileAccess.PinnedRoot
         do {
-            reopened = try MCPFileAccess.openPinnedRoot(for: library)
+            reopened = try PinnedFileAccess.openPinnedRoot(for: library)
         } catch {
             throw DocumentWriteError.rootIdentityChanged(libraryID: expectedLibraryID)
         }

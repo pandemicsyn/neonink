@@ -1,5 +1,6 @@
 import Foundation
 import NeonInkCore
+import NeonInkKit
 import Observation
 
 // MARK: - Filter & Partitioning

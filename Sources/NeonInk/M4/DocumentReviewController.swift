@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import NeonInkCore
+import NeonInkKit
 import NeonInkRendering
 import Observation
 import OSLog
@@ -200,7 +201,7 @@ public final class DocumentReviewController {
 
         case .advanceBaselineToCurrent(let operationID, let documentID, let revision):
             launchOperation(operationID) { [weak self] in
-                await self?.runVersionAction(.advance,
+                await self?.runVersionAction(.revision(.advance),
                                              operationID: operationID,
                                              documentKey: documentID,
                                              expectedRevision: revision)
@@ -208,7 +209,7 @@ public final class DocumentReviewController {
 
         case .approveCurrentRevision(let operationID, let documentID, let revision):
             launchOperation(operationID) { [weak self] in
-                await self?.runVersionAction(.approve,
+                await self?.runVersionAction(.revision(.approve),
                                              operationID: operationID,
                                              documentKey: documentID,
                                              expectedRevision: revision)
@@ -216,7 +217,7 @@ public final class DocumentReviewController {
 
         case .revokeApproval(let operationID, let documentID, let revision):
             launchOperation(operationID) { [weak self] in
-                await self?.runVersionAction(.revoke,
+                await self?.runVersionAction(.revision(.revoke),
                                              operationID: operationID,
                                              documentKey: documentID,
                                              expectedRevision: revision)
@@ -1093,13 +1094,20 @@ public final class DocumentReviewController {
         }
     }
 
-    private enum VersionAction: String {
-        case advance = "change the comparison version"
-        case approve = "save revision approval"
-        case revoke = "revoke revision approval"
-        case read = "mark revision read"
-        case review = "mark Inbox item reviewed"
-        case reopen = "reopen Inbox review"
+    private enum VersionAction: Equatable {
+        case revision(HumanRevisionDecision)
+        case read, review, reopen
+
+        var description: String {
+            switch self {
+            case .revision(.advance): "change the comparison version"
+            case .revision(.approve): "save revision approval"
+            case .revision(.revoke): "revoke revision approval"
+            case .read: "mark revision read"
+            case .review: "mark Inbox item reviewed"
+            case .reopen: "reopen Inbox review"
+            }
+        }
     }
 
     private func runVersionAction(
@@ -1139,18 +1147,12 @@ public final class DocumentReviewController {
         do {
             let rejection: RevisionReviewRejection?
             switch action {
-            case .advance, .approve, .revoke:
+            case .revision(let decision):
                 guard let revisions = store.revisionReviewStore else {
                     fail("Revision review storage is unavailable.")
                     return
                 }
-                if action == .advance {
-                    rejection = try await revisions.advanceBaseline(for: reviewState, expected: authority, sourceText: source).rejection
-                } else if action == .approve {
-                    rejection = try await revisions.approveByHuman(for: reviewState, expected: authority).rejection
-                } else {
-                    rejection = try await revisions.revokeApprovalByHuman(for: reviewState, expected: authority).rejection
-                }
+                rejection = try await revisions.apply(decision, to: context.loaded, state: reviewState, expected: authority)
             case .read, .review, .reopen:
                 guard let inbox = store.reviewInboxStore else {
                     fail("Review store is unavailable.")
@@ -1183,7 +1185,7 @@ public final class DocumentReviewController {
             await refresh()
         } catch {
             guard session == sessionGeneration else { return }
-            fail("Could not \(action.rawValue): \(error.localizedDescription)")
+            fail("Could not \(action.description): \(error.localizedDescription)")
         }
     }
 
@@ -1325,25 +1327,9 @@ public final class DocumentReviewController {
             return
         }
         do {
-            let createdTarget: ReviewAnnotationTarget
-            switch request.audience {
-            case .privateNote:
-                let note = try await store.privateNoteStore.createNote(
-                    documentID: context.documentID,
-                    anchor: anchor,
-                    body: trimmedBody
-                )
-                createdTarget = ReviewAnnotationTarget(id: note.id, kind: .privateNote)
-
-            case .sharedComment:
-                let thread = try await store.sharedCommentStore.startThread(
-                    documentID: context.documentID,
-                    anchor: anchor,
-                    body: trimmedBody
-                )
-                createdTarget = ReviewAnnotationTarget(id: thread.id, kind: .sharedComment)
-            }
-
+            let createdTarget = try await store.annotations.create(
+                in: context.documentID, audience: request.audience, anchor: anchor, body: trimmedBody
+            )
             if let hook = afterCommitBeforeSessionCheckForTesting {
                 await hook(request.operationID)
             }
@@ -1401,11 +1387,7 @@ public final class DocumentReviewController {
         }
 
         do {
-            _ = try await store.privateNoteStore.updateNote(
-                documentID: docID,
-                noteID: request.noteID,
-                body: request.body
-            )
+            try await store.annotations.apply(.editPrivateNote(request.noteID, body: request.body), in: docID)
             if let hook = afterCommitBeforeSessionCheckForTesting {
                 await hook(request.operationID)
             }
@@ -1447,12 +1429,7 @@ public final class DocumentReviewController {
         }
 
         do {
-            _ = try await store.sharedCommentStore.reply(
-                documentID: docID,
-                threadID: request.threadID,
-                body: trimmed,
-                author: .human
-            )
+            try await store.annotations.apply(.reply(request.threadID, body: trimmed), in: docID)
             if let hook = afterCommitBeforeSessionCheckForTesting {
                 await hook(request.operationID)
             }
@@ -1488,17 +1465,7 @@ public final class DocumentReviewController {
         }
 
         do {
-            if isResolved {
-                _ = try await store.sharedCommentStore.resolveThread(
-                    documentID: docID,
-                    threadID: threadID
-                )
-            } else {
-                _ = try await store.sharedCommentStore.reopenThread(
-                    documentID: docID,
-                    threadID: threadID
-                )
-            }
+            try await store.annotations.apply(.setResolved(threadID, isResolved), in: docID)
             if let hook = afterCommitBeforeSessionCheckForTesting {
                 await hook(operationID)
             }
@@ -1649,20 +1616,7 @@ public final class DocumentReviewController {
         }
 
         do {
-            switch request.target.kind {
-            case .privateNote:
-                _ = try await store.privateNoteStore.reattachAnchor(
-                    documentID: context.documentID,
-                    noteID: request.target.id,
-                    anchor: anchor
-                )
-            case .sharedComment:
-                _ = try await store.sharedCommentStore.reattachAnchor(
-                    documentID: context.documentID,
-                    threadID: request.target.id,
-                    anchor: anchor
-                )
-            }
+            try await store.annotations.apply(.reattach(request.target, anchor), in: context.documentID)
             if let hook = afterCommitBeforeSessionCheckForTesting {
                 await hook(request.operationID)
             }
@@ -1698,18 +1652,7 @@ public final class DocumentReviewController {
         }
 
         do {
-            switch target.kind {
-            case .privateNote:
-                try await store.privateNoteStore.deleteNote(
-                    documentID: docID,
-                    noteID: target.id
-                )
-            case .sharedComment:
-                try await store.sharedCommentStore.deleteThread(
-                    documentID: docID,
-                    threadID: target.id
-                )
-            }
+            try await store.annotations.apply(.delete(target), in: docID)
             if let hook = afterCommitBeforeSessionCheckForTesting {
                 await hook(operationID)
             }
@@ -2593,5 +2536,12 @@ public final class DocumentReviewController {
         text.components(separatedBy: .whitespacesAndNewlines)
             .filter { !$0.isEmpty }
             .joined(separator: " ")
+    }
+}
+
+@MainActor
+private extension AppStore {
+    var annotations: WorkspaceAnnotations {
+        WorkspaceAnnotations(notes: privateNoteStore, comments: sharedCommentStore)
     }
 }

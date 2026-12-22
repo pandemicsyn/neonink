@@ -1,9 +1,10 @@
 import Darwin
 import Foundation
 
-/// Pinned, symlink-proof, exclusion-enforcing file access and directory enumeration for MCP reads.
+/// Pinned, symlink-proof, exclusion-enforcing file access and directory enumeration.
+/// Callers authorize the library before using these operations.
 /// Never reads app state or caches, and never exposes host filesystem paths in errors.
-enum MCPFileAccess {
+enum PinnedFileAccess {
     struct TestHooks: Sendable {
         var afterOpenDirectory: (@Sendable (String) -> Void)?
         var afterOpenFile: (@Sendable (String) -> Void)?
@@ -49,13 +50,13 @@ enum MCPFileAccess {
 
         if LibraryFileSystem.isPathExcluded(relativePath: path, exclusions: exclusions)
             || hasPackageAncestorComponent(components, includeLeaf: false) {
-            throw MCPReadError.excludedPath(path: path)
+            throw DocumentReadError.excludedPath(path: path)
         }
 
         let fileName = components[components.count - 1]
         let ext = (fileName as NSString).pathExtension
         guard let format = DocumentFormat.from(fileExtension: ext) else {
-            throw MCPReadError.unsupportedFileType(path: path)
+            throw DocumentReadError.unsupportedFileType(path: path)
         }
 
         return (components, format)
@@ -123,39 +124,39 @@ enum MCPFileAccess {
         allowTrailingSlash: Bool
     ) throws -> [String] {
         guard !path.isEmpty else {
-            throw MCPReadError.invalidPath("Path must not be empty.")
+            throw DocumentReadError.invalidPath("Path must not be empty.")
         }
         if path.utf8.contains(0) {
-            throw MCPReadError.invalidPath("Path contains an invalid NUL byte.")
+            throw DocumentReadError.invalidPath("Path contains an invalid NUL byte.")
         }
         if path.hasPrefix("/") {
-            throw MCPReadError.invalidPath("Absolute paths are not allowed.")
+            throw DocumentReadError.invalidPath("Absolute paths are not allowed.")
         }
 
         let candidate: String
         if allowTrailingSlash && path.hasSuffix("/") {
             candidate = String(path.dropLast())
             guard !candidate.isEmpty else {
-                throw MCPReadError.invalidPath("Path prefix must not be empty.")
+                throw DocumentReadError.invalidPath("Path prefix must not be empty.")
             }
         } else {
             if path.hasSuffix("/") {
-                throw MCPReadError.invalidPath("Path must refer to a file, not a directory.")
+                throw DocumentReadError.invalidPath("Path must refer to a file, not a directory.")
             }
             candidate = path
         }
 
         let components = candidate.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
         guard !components.isEmpty else {
-            throw MCPReadError.invalidPath("Path must not be empty.")
+            throw DocumentReadError.invalidPath("Path must not be empty.")
         }
 
         for component in components {
             if component.isEmpty {
-                throw MCPReadError.invalidPath("Path contains an empty path segment.")
+                throw DocumentReadError.invalidPath("Path contains an empty path segment.")
             }
             if component == "." || component == ".." {
-                throw MCPReadError.invalidPath("Relative traversal segments ('.' or '..') are not allowed.")
+                throw DocumentReadError.invalidPath("Relative traversal segments ('.' or '..') are not allowed.")
             }
         }
         return components
@@ -173,12 +174,12 @@ enum MCPFileAccess {
         hooks: TestHooks = TestHooks()
     ) throws -> PinnedRoot {
         guard let (expectedCanonicalPath, components) = authorizedCanonicalRootComponents(for: library.rootPath) else {
-            throw MCPReadError.libraryUnavailable(libraryID: library.id)
+            throw DocumentReadError.libraryUnavailable(libraryID: library.id)
         }
 
         let rootSlashFD = Darwin.open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         if rootSlashFD < 0 {
-            throw MCPReadError.libraryUnavailable(libraryID: library.id)
+            throw DocumentReadError.libraryUnavailable(libraryID: library.id)
         }
 
         var currentFD = rootSlashFD
@@ -193,7 +194,7 @@ enum MCPFileAccess {
                 let nextFD = Darwin.openat(currentFD, component, flags)
                 _ = Darwin.close(currentFD)
                 if nextFD < 0 {
-                    throw MCPReadError.libraryUnavailable(libraryID: library.id)
+                    throw DocumentReadError.libraryUnavailable(libraryID: library.id)
                 }
                 currentFD = nextFD
             }
@@ -203,19 +204,19 @@ enum MCPFileAccess {
         guard Darwin.fstat(currentFD, &st) == 0,
               (st.st_mode & S_IFMT) == S_IFDIR else {
             _ = Darwin.close(currentFD)
-            throw MCPReadError.libraryUnavailable(libraryID: library.id)
+            throw DocumentReadError.libraryUnavailable(libraryID: library.id)
         }
 
         // Fail closed if the kernel cannot report the real path of the pinned root descriptor.
         guard let realPath = resolveRealPath(forFD: currentFD, hooks: hooks) else {
             _ = Darwin.close(currentFD)
-            throw MCPReadError.libraryUnavailable(libraryID: library.id)
+            throw DocumentReadError.libraryUnavailable(libraryID: library.id)
         }
 
         let isCaseSensitive = volumeIsCaseSensitive(atPath: realPath)
         guard pathsMatch(realPath, expectedCanonicalPath, isCaseSensitive: isCaseSensitive) else {
             _ = Darwin.close(currentFD)
-            throw MCPReadError.libraryUnavailable(libraryID: library.id)
+            throw DocumentReadError.libraryUnavailable(libraryID: library.id)
         }
 
         return PinnedRoot(
@@ -328,7 +329,7 @@ enum MCPFileAccess {
             isCaseSensitiveVolume: pinnedRoot.isCaseSensitiveVolume,
             isDirectory: false
         ) {
-            throw MCPReadError.excludedPath(path: path)
+            throw DocumentReadError.excludedPath(path: path)
         }
 
         let opened = try openRegularFile(
@@ -355,7 +356,7 @@ enum MCPFileAccess {
         path: String,
         maxBytes: Int,
         hooks: TestHooks = TestHooks()
-    ) throws -> MCPRawDocument {
+    ) throws -> RawDocument {
         let (components, format) = try validateDocumentPath(path, exclusions: library.exclusions)
         let pinnedRoot = try openPinnedRoot(for: library, hooks: hooks)
         defer { pinnedRoot.close() }
@@ -379,14 +380,14 @@ enum MCPFileAccess {
         format: DocumentFormat,
         maxBytes: Int,
         hooks: TestHooks = TestHooks()
-    ) throws -> MCPRawDocument {
+    ) throws -> RawDocument {
         if isPathExcluded(
             relativePath: path,
             exclusions: library.exclusions,
             isCaseSensitiveVolume: pinnedRoot.isCaseSensitiveVolume,
             isDirectory: false
         ) || hasPackageAncestorComponent(components, includeLeaf: false) {
-            throw MCPReadError.excludedPath(path: path)
+            throw DocumentReadError.excludedPath(path: path)
         }
 
         let opened = try openRegularFile(
@@ -410,7 +411,7 @@ enum MCPFileAccess {
         )
 
         if opened.fileSize > Int64(maxBytes) {
-            throw MCPReadError.fileTooLarge(
+            throw DocumentReadError.fileTooLarge(
                 path: path,
                 actualBytes: opened.fileSize,
                 maxBytes: maxBytes
@@ -430,7 +431,7 @@ enum MCPFileAccess {
 
         let revision = DocumentRevisionHasher.sha256Hex(data: data)
 
-        return MCPRawDocument(
+        return RawDocument(
             libraryID: library.id,
             path: canonicalPath,
             revision: revision,
@@ -494,7 +495,7 @@ enum MCPFileAccess {
             isCaseSensitiveVolume: pinnedRoot.isCaseSensitiveVolume,
             isDirectory: false
         ) {
-            throw MCPReadError.excludedPath(path: path)
+            throw DocumentReadError.excludedPath(path: path)
         }
 
         let opened = try openRegularFile(
@@ -525,7 +526,7 @@ enum MCPFileAccess {
             do {
                 digest = try DocumentRevisionHasher.sha256Hex(fileDescriptor: opened.fd)
             } catch {
-                throw MCPReadError.unreadableDocument(path: path)
+                throw DocumentReadError.unreadableDocument(path: path)
             }
             let generationAfter = try fileGenerationIdentity(forFD: opened.fd, path: path)
             if generationBefore == generationAfter {
@@ -533,7 +534,7 @@ enum MCPFileAccess {
                 break
             }
             guard attempt < maxAttempts, Darwin.lseek(opened.fd, 0, SEEK_SET) == 0 else {
-                throw MCPReadError.unreadableDocument(path: path)
+                throw DocumentReadError.unreadableDocument(path: path)
             }
         }
 
@@ -546,7 +547,7 @@ enum MCPFileAccess {
         )
         let realExt = (canonicalPath as NSString).pathExtension
         guard let format = DocumentFormat.from(fileExtension: realExt) else {
-            throw MCPReadError.unsupportedFileType(path: path)
+            throw DocumentReadError.unsupportedFileType(path: path)
         }
 
         return FileRevisionIdentity(
@@ -561,7 +562,7 @@ enum MCPFileAccess {
         var st = stat()
         guard Darwin.fstat(fd, &st) == 0,
               (st.st_mode & S_IFMT) == S_IFREG else {
-            throw MCPReadError.unreadableDocument(path: path)
+            throw DocumentReadError.unreadableDocument(path: path)
         }
 
         let payload: String
@@ -627,7 +628,7 @@ enum MCPFileAccess {
     ) throws {
         guard let currentRootRealPath = resolveRealPath(forFD: pinnedRoot.fd, hooks: hooks),
               pathsMatch(currentRootRealPath, pinnedRoot.realPath, isCaseSensitive: pinnedRoot.isCaseSensitiveVolume) else {
-            throw MCPReadError.libraryUnavailable(libraryID: pinnedRoot.libraryID)
+            throw DocumentReadError.libraryUnavailable(libraryID: pinnedRoot.libraryID)
         }
     }
 
@@ -641,7 +642,7 @@ enum MCPFileAccess {
         try verifyPinnedRootUnchanged(pinnedRoot, hooks: hooks)
 
         guard let realFilePath = resolveRealPath(forFD: fd, hooks: hooks) else {
-            throw MCPReadError.unreadableDocument(path: requestedPath)
+            throw DocumentReadError.unreadableDocument(path: requestedPath)
         }
 
         guard let realRelPath = relativePath(
@@ -649,7 +650,7 @@ enum MCPFileAccess {
             toFileRealPath: realFilePath,
             isCaseSensitive: pinnedRoot.isCaseSensitiveVolume
         ) else {
-            throw MCPReadError.unreadableDocument(path: requestedPath)
+            throw DocumentReadError.unreadableDocument(path: requestedPath)
         }
 
         if isPathExcluded(
@@ -662,16 +663,16 @@ enum MCPFileAccess {
             pinnedRootRealPath: pinnedRoot.realPath,
             includeLeaf: false
         ) {
-            throw MCPReadError.excludedPath(path: requestedPath)
+            throw DocumentReadError.excludedPath(path: requestedPath)
         }
 
         let realExt = (realRelPath as NSString).pathExtension
         guard DocumentFormat.from(fileExtension: realExt) != nil else {
-            throw MCPReadError.unsupportedFileType(path: requestedPath)
+            throw DocumentReadError.unsupportedFileType(path: requestedPath)
         }
 
         guard pathsMatch(realRelPath, requestedPath, isCaseSensitive: pinnedRoot.isCaseSensitiveVolume) else {
-            throw MCPReadError.unreadableDocument(path: requestedPath)
+            throw DocumentReadError.unreadableDocument(path: requestedPath)
         }
 
         return realRelPath
@@ -692,7 +693,7 @@ enum MCPFileAccess {
 
         if expectedRelativeDir.isEmpty {
             guard pathsMatch(realDirPath, pinnedRoot.realPath, isCaseSensitive: pinnedRoot.isCaseSensitiveVolume) else {
-                throw MCPReadError.libraryUnavailable(libraryID: pinnedRoot.libraryID)
+                throw DocumentReadError.libraryUnavailable(libraryID: pinnedRoot.libraryID)
             }
             return true
         }
@@ -757,7 +758,7 @@ enum MCPFileAccess {
 
         func requireCompletePreview() throws {
             if localPreview != nil {
-                throw MCPReadError.libraryUnavailable(libraryID: pinnedRoot.libraryID)
+                throw DocumentReadError.libraryUnavailable(libraryID: pinnedRoot.libraryID)
             }
         }
 
@@ -963,12 +964,12 @@ enum MCPFileAccess {
                     _ = Darwin.close(currentDirFD)
                 }
                 if isSymlink || openErr == ELOOP {
-                    throw MCPReadError.symlinkNotAllowed(path: relativePath)
+                    throw DocumentReadError.symlinkNotAllowed(path: relativePath)
                 }
                 if openErr == ENOENT || openErr == ENOTDIR {
-                    throw MCPReadError.documentNotFound(path: relativePath)
+                    throw DocumentReadError.documentNotFound(path: relativePath)
                 }
-                throw MCPReadError.unreadableDocument(path: relativePath)
+                throw DocumentReadError.unreadableDocument(path: relativePath)
             }
             if let dirRealPath = resolveRealPath(forFD: nextDirFD, hooks: hooks),
                isPackageDirectory(atRealPath: dirRealPath) {
@@ -976,7 +977,7 @@ enum MCPFileAccess {
                 if ownsCurrentDirFD {
                     _ = Darwin.close(currentDirFD)
                 }
-                throw MCPReadError.excludedPath(path: relativePath)
+                throw DocumentReadError.excludedPath(path: relativePath)
             }
             if ownsCurrentDirFD {
                 _ = Darwin.close(currentDirFD)
@@ -999,15 +1000,15 @@ enum MCPFileAccess {
                 _ = Darwin.close(currentDirFD)
             }
             if openErr == ELOOP || (statOK && (lst.st_mode & S_IFMT) == S_IFLNK) {
-                throw MCPReadError.symlinkNotAllowed(path: relativePath)
+                throw DocumentReadError.symlinkNotAllowed(path: relativePath)
             }
             if openErr == ENOENT {
-                throw MCPReadError.documentNotFound(path: relativePath)
+                throw DocumentReadError.documentNotFound(path: relativePath)
             }
             if openErr == EISDIR || openErr == ENXIO || (statOK && (lst.st_mode & S_IFMT) != S_IFREG) {
-                throw MCPReadError.notRegularFile(path: relativePath)
+                throw DocumentReadError.notRegularFile(path: relativePath)
             }
-            throw MCPReadError.unreadableDocument(path: relativePath)
+            throw DocumentReadError.unreadableDocument(path: relativePath)
         }
         if ownsCurrentDirFD {
             _ = Darwin.close(currentDirFD)
@@ -1018,14 +1019,14 @@ enum MCPFileAccess {
             let err = errno
             _ = Darwin.close(fileFD)
             if err == ENOENT {
-                throw MCPReadError.documentNotFound(path: relativePath)
+                throw DocumentReadError.documentNotFound(path: relativePath)
             }
-            throw MCPReadError.unreadableDocument(path: relativePath)
+            throw DocumentReadError.unreadableDocument(path: relativePath)
         }
 
         guard (st.st_mode & S_IFMT) == S_IFREG else {
             _ = Darwin.close(fileFD)
-            throw MCPReadError.notRegularFile(path: relativePath)
+            throw DocumentReadError.notRegularFile(path: relativePath)
         }
 
         return OpenedFile(
@@ -1057,7 +1058,7 @@ enum MCPFileAccess {
             }
 
             if outcome.bytesRead < 0 {
-                throw MCPReadError.unreadableDocument(path: path)
+                throw DocumentReadError.unreadableDocument(path: path)
             }
             if outcome.bytesRead == 0 {
                 break
@@ -1065,7 +1066,7 @@ enum MCPFileAccess {
 
             let nextCount = data.count + outcome.bytesRead
             if nextCount > maxBytes {
-                throw MCPReadError.fileTooLarge(
+                throw DocumentReadError.fileTooLarge(
                     path: path,
                     actualBytes: Int64(nextCount),
                     maxBytes: maxBytes

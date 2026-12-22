@@ -26,7 +26,7 @@ public enum ReviewDocumentVerificationResult: Equatable, Sendable {
 /// Pinned-root, symlink-proof, exclusion- and package-enforcing disk verifier for human
 /// revision review and approval flows.
 ///
-/// Backed by `MCPFileAccess.openPinnedRoot` and `MCPFileAccess.hashFileWithCanonicalPathUnderPinnedRoot`
+/// Backed by `PinnedFileAccess.openPinnedRoot` and `PinnedFileAccess.hashFileWithCanonicalPathUnderPinnedRoot`
 /// with no MCP agent grant requirements.
 public enum ReviewDocumentVerifier {
     /// Verifies that `documentID` inside `library` still resolves through a pinned, non-symlinked
@@ -53,16 +53,16 @@ public enum ReviewDocumentVerifier {
         }
 
         do {
-            _ = try MCPFileAccess.validateDocumentPath(relativePath, exclusions: library.exclusions)
-        } catch let readError as MCPReadError {
+            _ = try PinnedFileAccess.validateDocumentPath(relativePath, exclusions: library.exclusions)
+        } catch let readError as DocumentReadError {
             return .unavailable(mapReadError(readError))
         } catch {
             return .unavailable(.invalidPath)
         }
 
-        let pinnedRoot: MCPFileAccess.PinnedRoot
+        let pinnedRoot: PinnedFileAccess.PinnedRoot
         do {
-            pinnedRoot = try MCPFileAccess.openPinnedRoot(for: library)
+            pinnedRoot = try PinnedFileAccess.openPinnedRoot(for: library)
         } catch {
             return .unavailable(.libraryUnavailable)
         }
@@ -81,12 +81,12 @@ public enum ReviewDocumentVerifier {
 
         let hashed: (revision: String, canonicalPath: String)
         do {
-            hashed = try MCPFileAccess.hashFileWithCanonicalPathUnderPinnedRoot(
+            hashed = try PinnedFileAccess.hashFileWithCanonicalPathUnderPinnedRoot(
                 pinnedRoot: pinnedRoot,
                 library: library,
                 path: relativePath
             )
-        } catch let readError as MCPReadError {
+        } catch let readError as DocumentReadError {
             if Task.isCancelled {
                 return .unavailable(.cancelled)
             }
@@ -113,7 +113,7 @@ public enum ReviewDocumentVerifier {
         return .staleOnDisk(liveRevision: hashed.revision, canonicalPath: hashed.canonicalPath)
     }
 
-    private static func mapReadError(_ error: MCPReadError) -> ReviewDocumentVerificationFailure {
+    private static func mapReadError(_ error: DocumentReadError) -> ReviewDocumentVerificationFailure {
         switch error {
         case .invalidPath:
             return .invalidPath

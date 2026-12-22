@@ -91,7 +91,7 @@ final class HumanMarkdownSaveServiceTests: XCTestCase {
         let fd = Darwin.open(root.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         guard fd >= 0 else { return false }
         defer { _ = Darwin.close(fd) }
-        return MCPWritePathGuard.isRootCaseInsensitive(rootFD: fd)
+        return DocumentWritePathGuard.isRootCaseInsensitive(rootFD: fd)
     }
 
     private func markAsPackageDirectory(_ url: URL) throws {
