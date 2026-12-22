@@ -107,7 +107,7 @@ struct DocumentListView: View {
                                 .libraryItem(store, id: item.id, focused: focusedItem == item.id)
                                 .focused($focusedItem, equals: item.id)
                                 .onKeyPress(keys: [.upArrow, .downArrow]) { press in
-                                    moveSelection(press, in: documents, from: item.id, duplicates: duplicates)
+                                    moveSelection(press, in: documents, from: item.id, duplicates: duplicates, proxy: proxy)
                                 }
                                 .onKeyPress(.return) {
                                     store.openDocument(item.id)
@@ -118,8 +118,11 @@ struct DocumentListView: View {
                         }
                         .padding(10)
                     }
-                    .onChange(of: selectedID ?? store.currentDocumentID, initial: true) { _, id in
+                    .onChange(of: selectedID) { _, id in
                         if let id { proxy.scrollTo(id) }
+                    }
+                    .onChange(of: store.currentDocumentID, initial: true) { _, id in
+                        if let id, selectedID == nil { proxy.scrollTo(id) }
                     }
                 }
             }
@@ -181,12 +184,22 @@ struct DocumentListView: View {
         return selectionIndex(in: documents, preferred: id, movingBy: key == .upArrow ? -1 : 1)
     }
 
-    private func moveSelection(_ press: KeyPress, in documents: [DocumentItem], from id: DocumentID?, duplicates: Set<String>) -> KeyPress.Result {
+    private func moveSelection(_ press: KeyPress, in documents: [DocumentItem], from id: DocumentID?, duplicates: Set<String>, proxy: ScrollViewProxy? = nil) -> KeyPress.Result {
         guard let previous = Self.selectionIndex(in: documents, preferred: id),
               let index = Self.arrowIndex(in: documents, from: id, key: press.key, modifiers: press.modifiers) else { return .ignored }
         let item = documents[index]
         keyboardSelection = item.id
-        if focusedItem != nil || store.listFilterQuery.isEmpty { focusedItem = item.id }
+        if let proxy {
+            // The next lazy row may need to be mounted before SwiftUI can focus it.
+            proxy.scrollTo(item.id)
+            Task { @MainActor in
+                await Task.yield()
+                guard keyboardSelection == item.id, focusedItem == id else { return }
+                focusedItem = item.id
+            }
+        } else if store.listFilterQuery.isEmpty {
+            focusedItem = item.id
+        }
         if let message = Self.selectionAnnouncement(
             for: item, from: previous, to: index, count: documents.count,
             libraryName: store.library(for: item.libraryID)?.displayName ?? "Library",

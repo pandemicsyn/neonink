@@ -803,6 +803,49 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
         }
     }
 
+    func testFileCommandsFollowArrowsAcrossScreens() async throws {
+        let base = try makeTempDir(prefix: "ArrowNavigation").resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let root = base.appendingPathComponent("Library")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        for i in 1...25 { try Data("Trip".utf8).write(to: root.appendingPathComponent("Trip \(i).md")) }
+        let library = LibraryRecord(displayName: "Journal", rootPath: root.path, rootIdentity: LibraryRootIdentity.capture(at: root))
+        let persistence = PersistenceStore(fileURL: base.appendingPathComponent("state.json"))
+        try persistence.save(AppStateSnapshot(libraries: [library], selectedSidebar: .allLibraries, currentDocument: nil, appearance: .default, libraryBaselines: [:]))
+        let store = AppStore(persistence: persistence, autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        let initial = try await LibrarySnapshotScanner().scanSnapshot(for: library).get()
+        await store.applySuccessfulSnapshot(initial, reconciliation: nil, isInitialBaseline: true)
+        let rows = store.visibleDocuments
+        guard rows.count == 25 else { return XCTFail("Incomplete library") }
+        let coordinator = AppSceneCoordinator()
+        let host = NSHostingView(rootView: DocumentListView(store: store).environment(coordinator))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 340, height: 320), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+        XCTAssertTrue(window.makeFirstResponder(host))
+        coordinator.requestedPaneFocus = .documents
+        let ready = await waitUntil {
+            host.layoutSubtreeIfNeeded()
+            return coordinator.requestedPaneFocus == nil
+        }
+        XCTAssertTrue(ready)
+        for delta in [1, -1] {
+            for index in delta == 1 ? Array(1...24) : Array((0...23).reversed()) {
+                try window.sendPaneKey(delta == 1 ? "\u{f701}" : "\u{f700}", delta == 1 ? 125 : 126, modifiers: [.numericPad, .function])
+                let focused = await waitUntil {
+                    host.layoutSubtreeIfNeeded()
+                    return store.focusedLibraryItem?.id == rows[index].id
+                }
+                guard focused else {
+                    return XCTFail("Expected \(rows[index].id.relativePath), focused \(store.focusedLibraryItem?.id.relativePath ?? "nothing")")
+                }
+            }
+        }
+    }
+
     func testPaneKeysRespectChildControlsAndRepeatedFocusRequests() async throws {
         for pane in [WorkspaceMiddlePane.reviewInbox, .recentlyChanged] {
             let coordinator = AppSceneCoordinator()
