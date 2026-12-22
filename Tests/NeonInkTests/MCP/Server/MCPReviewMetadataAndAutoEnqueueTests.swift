@@ -583,6 +583,46 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
 
     // MARK: - Post-Commit Enqueue Failure Recovery Without False Write Failure
 
+    func testWriteGrantDowngradeAfterCommitDeniesResponseAndSkipsReview() async throws {
+        let fixture = try makeFixture()
+        defer { fixture.cleanup() }
+        let id = fixture.readWriteLibrary.id
+        var handler = fixture.handler
+        handler.beforeAutoReviewSubmitForTesting = { [store = fixture.accessStore] in
+            do {
+                try store.setAccessLevel(.readOnly, for: id)
+            } catch {
+                XCTFail("Could not downgrade grant: \(error)")
+            }
+        }
+        do {
+            _ = try await handler.createDocument(.init(libraryID: id, path: "plan.md", content: "Saved", preview: false))
+            XCTFail("A grant failure must not become a successful write with a warning")
+        } catch let error as MCPToolExecutionError {
+            XCTAssertEqual(error.code, .writeAccessRequired)
+            XCTAssertNil(error.currentRevision)
+        }
+        XCTAssertEqual(try Data(contentsOf: fixture.readWriteRoot.appendingPathComponent("plan.md")), Data("Saved".utf8))
+        XCTAssertTrue(try fixture.reviewQueue.pendingRequests().isEmpty)
+    }
+
+    func testServiceRetiredAfterCommitCancelsBeforeEnqueue() async throws {
+        let fixture = try makeFixture()
+        defer { fixture.cleanup() }
+        let lifetime = MCPServiceLifetime()
+        var handler = fixture.handler
+        handler.lifetime = lifetime
+        handler.beforeAutoReviewSubmitForTesting = { lifetime.invalidate() }
+        do {
+            _ = try await handler.createDocument(.init(
+                libraryID: fixture.readWriteLibrary.id, path: "plan.md", content: "Saved", preview: false
+            ))
+            XCTFail("A retired service must not return a write response")
+        } catch is CancellationError {}
+        XCTAssertEqual(try Data(contentsOf: fixture.readWriteRoot.appendingPathComponent("plan.md")), Data("Saved".utf8))
+        XCTAssertTrue(try fixture.reviewQueue.pendingRequests().isEmpty)
+    }
+
     func testPostCommitQueueStorageFailureDoesNotClaimWriteFailedAndGuidesRecovery() async throws {
         let fixture = try makeFixture(prefix: "MCPPostCommitQueueFailure")
         defer { fixture.cleanup() }
