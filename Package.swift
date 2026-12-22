@@ -7,6 +7,7 @@ let package = Package(
     products: [
         .library(name: "NeonInkDocuments", targets: ["NeonInkDocuments"]),
         .library(name: "NeonInkCore", targets: ["NeonInkCore"]),
+        .library(name: "NeonInkRendering", targets: ["NeonInkRendering"]),
         .library(name: "NeonInkKit", targets: ["NeonInkKit"]),
         .library(name: "NeonInkMCP", targets: ["NeonInkMCP"]),
         .executable(name: "NeonInk", targets: ["NeonInk"])
