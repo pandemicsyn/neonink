@@ -44,14 +44,15 @@ struct DocumentListView: View {
     var body: some View {
         let colors = store.activeColors
         let documents = store.visibleDocuments
-        let selectedIndex = isFilterFocused ? Self.selectionIndex(in: documents, preferred: keyboardSelection) : nil
+        let selectedIndex = focusedItem != nil || isFilterFocused
+            ? Self.selectionIndex(in: documents, preferred: focusedItem ?? keyboardSelection) : nil
         let selectedID = selectedIndex.map { documents[$0].id }
         let accessibilityID = Self.accessibilitySelection(highlighted: selectedID, open: store.currentDocumentID)
         let duplicates = store.duplicateFileNamesInVisibleList
         let isAllLibraries = (store.selectedSidebar == .allLibraries)
 
         VStack(spacing: 0) {
-            header(documents: documents, selectedIndex: selectedIndex, duplicates: duplicates, colors: colors)
+            header(documents: documents, duplicates: duplicates, colors: colors)
 
             Rectangle()
                 .fill(colors.border.swiftUIColor)
@@ -106,11 +107,7 @@ struct DocumentListView: View {
                                 .libraryItem(store, id: item.id, focused: focusedItem == item.id)
                                 .focused($focusedItem, equals: item.id)
                                 .onKeyPress(keys: [.upArrow, .downArrow]) { press in
-                                    guard press.modifiers.isEmpty,
-                                          let next = Self.selection(in: documents, preferred: item.id, movingBy: press.key == .upArrow ? -1 : 1) else { return .ignored }
-                                    keyboardSelection = next
-                                    focusedItem = next
-                                    return .handled
+                                    moveSelection(press, in: documents, from: item.id, duplicates: duplicates)
                                 }
                                 .onKeyPress(.return) {
                                     store.openDocument(item.id)
@@ -179,11 +176,32 @@ struct DocumentListView: View {
         highlighted ?? open
     }
 
+    static func arrowIndex(in documents: [DocumentItem], from id: DocumentID?, key: KeyEquivalent, modifiers: EventModifiers) -> Int? {
+        guard modifiers.intersection([.shift, .control, .option, .command]).isEmpty else { return nil }
+        return selectionIndex(in: documents, preferred: id, movingBy: key == .upArrow ? -1 : 1)
+    }
+
+    private func moveSelection(_ press: KeyPress, in documents: [DocumentItem], from id: DocumentID?, duplicates: Set<String>) -> KeyPress.Result {
+        guard let previous = Self.selectionIndex(in: documents, preferred: id),
+              let index = Self.arrowIndex(in: documents, from: id, key: press.key, modifiers: press.modifiers) else { return .ignored }
+        let item = documents[index]
+        keyboardSelection = item.id
+        if focusedItem != nil || store.listFilterQuery.isEmpty { focusedItem = item.id }
+        if let message = Self.selectionAnnouncement(
+            for: item, from: previous, to: index, count: documents.count,
+            libraryName: store.library(for: item.libraryID)?.displayName ?? "Library",
+            isDuplicate: duplicates.contains(item.fileName.lowercased()),
+            isAllLibraries: store.selectedSidebar == .allLibraries
+        ) {
+            AccessibilityNotification.Announcement(message).post()
+        }
+        return .handled
+    }
+
     // MARK: - Header
 
-    private func header(documents: [DocumentItem], selectedIndex: Int?, duplicates: Set<String>, colors: ThemePaletteColors) -> some View {
-        let count = documents.count
-        return VStack(alignment: .leading, spacing: 8) {
+    private func header(documents: [DocumentItem], duplicates: Set<String>, colors: ThemePaletteColors) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
             if store.selectedSidebar == .allLibraries || scopeSubtitle != nil {
                 Text(scopeTitle)
                     .font(.headline).lineLimit(1).truncationMode(.middle)
@@ -203,23 +221,7 @@ struct DocumentListView: View {
                     .foregroundStyle(colors.text.swiftUIColor)
                     .paneFocus(.documents, $isFilterFocused)
                     .onKeyPress(keys: [.upArrow, .downArrow]) { press in
-                        guard press.modifiers.intersection([.shift, .control, .option, .command]).isEmpty,
-                              let selectedIndex else { return .ignored }
-                        let index = M2KeyboardNavigation.movedIndex(
-                            current: selectedIndex, delta: press.key == .upArrow ? -1 : 1, count: count
-                        )
-                        let item = documents[index]
-                        keyboardSelection = item.id
-                        if store.listFilterQuery.isEmpty { focusedItem = item.id }
-                        if let message = Self.selectionAnnouncement(
-                            for: item, from: selectedIndex, to: index, count: count,
-                            libraryName: store.library(for: item.libraryID)?.displayName ?? "Library",
-                            isDuplicate: duplicates.contains(item.fileName.lowercased()),
-                            isAllLibraries: store.selectedSidebar == .allLibraries
-                        ) {
-                            AccessibilityNotification.Announcement(message).post()
-                        }
-                        return .handled
+                        moveSelection(press, in: documents, from: keyboardSelection, duplicates: duplicates)
                     }
                     .onSubmit {
                         // AppKit can end field editing before the submit action runs.

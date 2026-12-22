@@ -32,6 +32,12 @@ enum LibraryTransfer {
         NSPasteboard.general.setData(data, forType: .init(type.identifier))
     }
 
+    static func copyProvider(_ id: DocumentID) -> NSItemProvider {
+        let token = Data(UUID().uuidString.utf8)
+        clipboard.copied = (token, id)
+        return provider(for: token)
+    }
+
     static func drag(_ id: DocumentID) -> NSItemProvider {
         let data = Data(UUID().uuidString.utf8)
         dragged = (data, id)
@@ -91,10 +97,13 @@ extension View {
     func libraryItem(_ store: AppStore, id: DocumentID, folder: Bool = false, focused: Bool) -> some View {
         let target = LibraryTarget(id: id, folder: folder)
         let row = focusable()
-            .onChange(of: focused) { _, active in
+            .onChange(of: focused, initial: true) { _, active in
                 store.setItemFocus(target, active: active)
             }
             .onDisappear { store.setItemFocus(target, active: false) }
+            .onPasteCommand(of: [LibraryTransfer.type]) { _ in
+                LibraryTransfer.paste(store: store, target: target)
+            }
             .contextMenu {
                 if folder, !target.root {
                     CreationActions(store: store, destination: .folder(libraryID: id.libraryID, relativePath: id.relativePath))
@@ -109,7 +118,7 @@ extension View {
         if target.root {
             row.libraryDrop(store, target: target)
         } else {
-            let source = row
+            let source = row.onCopyCommand { [LibraryTransfer.copyProvider(id)] }
                 .onDrag { LibraryTransfer.drag(id) }
             if folder { source.libraryDrop(store, target: target) } else { source }
         }

@@ -745,6 +745,10 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
                          fileSize: 0, modifiedAt: nil)
         }
         let highlighted = documents[1].id
+        let down = DocumentListView.arrowIndex(in: documents, from: documents[0].id, key: .downArrow, modifiers: [.numericPad])
+        XCTAssertEqual(down, 1)
+        XCTAssertEqual(DocumentListView.arrowIndex(in: documents, from: documents[1].id, key: .downArrow, modifiers: [.numericPad]), 2)
+        XCTAssertNil(DocumentListView.arrowIndex(in: documents, from: documents[1].id, key: .downArrow, modifiers: [.option, .numericPad]))
         XCTAssertEqual(DocumentListView.selection(in: documents, preferred: nil), documents[0].id)
         XCTAssertEqual(DocumentListView.selection(in: documents, preferred: nil, movingBy: 1), highlighted)
         XCTAssertEqual(DocumentListView.selection(in: documents, preferred: nil, movingBy: -1), documents[2].id)
