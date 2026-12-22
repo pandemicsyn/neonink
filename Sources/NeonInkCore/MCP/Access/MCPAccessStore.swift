@@ -112,6 +112,10 @@ public struct MCPAccessStore: Sendable {
         try authorize(libraryID: libraryID, write: false, includeVerifiedIdentity: true)
     }
 
+    package func authorizeWrite(libraryID: UUID) throws -> LibraryRecord {
+        try authorize(libraryID: libraryID, write: true, includeVerifiedIdentity: true)
+    }
+
     private func authorize(libraryID: UUID, write: Bool, includeVerifiedIdentity: Bool) throws -> LibraryRecord {
         let registeredLibraries = try loadRegisteredLibraries()
         let grants = try loadGrants()

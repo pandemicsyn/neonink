@@ -150,7 +150,9 @@ public struct MCPReviewQueue: Sendable {
 
         let result = try withExclusiveLock { () throws -> VerifiedSubmissionResult in
             let activeLibrary = try reauthorize()
-            let pinnedRoot = try MCPFileAccess.openPinnedRoot(for: activeLibrary, hooks: hooks)
+            let pinnedRoot = try MCPFileAccess.openPinnedRoot(
+                for: activeLibrary, expectedRootIdentity: activeLibrary.rootIdentity, hooks: hooks
+            )
             defer { pinnedRoot.close() }
 
             let inspected = try MCPFileAccess.inspectFileUnderPinnedRoot(
