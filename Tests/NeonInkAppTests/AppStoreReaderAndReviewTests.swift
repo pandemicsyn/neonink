@@ -862,7 +862,7 @@ final class AppStoreReaderAndReviewTests: XCTestCase {
         let folder = workspace.appendingPathComponent("Library")
         try writeUTF8("# Start\n\n[[Plan#Status]]", to: "Start.md", in: folder)
         let removed = try writeUTF8("# First", to: "A/Plan.md", in: folder)
-        try writeUTF8("# Second\n\n## Status", to: "B/Plan.md", in: folder)
+        try writeUTF8("---\r\naliases: [Current]\r\ntags: [travel]\r\n---\r\n# Second\r\n\r\n## Status", to: "B/Plan.md", in: folder)
         try writeUTF8("attachment", to: "Files/Notes.txt", in: folder)
         let library = LibraryRecord(displayName: "Notes", rootPath: folder.path)
         let (store, _, _) = try makeStore(appSupportDir: workspace.appendingPathComponent("Profile"), libraries: [library])
@@ -874,6 +874,8 @@ final class AppStoreReaderAndReviewTests: XCTestCase {
             store.handleLinkTap(rawHref: try XCTUnwrap(WikiLink.matches(raw).first).href)
             await store.wikiTask?.value
         }
+        let index = try await store.searchCoordinator.openIndex().index
+        _ = try await index.syncLibrary(library)
         try await follow("![[Notes.txt]]")
         XCTAssertEqual(store.pendingLinkChoice?.candidates.first?.relativePath, "Files/Notes.txt")
         store.pendingLinkChoice = nil
@@ -883,7 +885,7 @@ final class AppStoreReaderAndReviewTests: XCTestCase {
         try FileManager.default.removeItem(at: removed)
         store.followLink(choice.candidates[0], from: choice)
         XCTAssertEqual(store.currentDocumentID, start)
-        try await follow("[[B/Plan#Status|Today]]")
+        try await follow("[[Current#Status|Today]]")
         await flushDocumentWork(store)
         XCTAssertEqual(store.currentDocumentID?.relativePath, "B/Plan.md")
         XCTAssertTrue(store.canGoBack)

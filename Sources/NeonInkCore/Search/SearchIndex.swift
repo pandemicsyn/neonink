@@ -891,13 +891,13 @@ public actor SearchIndex {
                 try db.run("PRAGMA user_version = 1")
             }
             if version < 2 {
-                // Old indexes stored literal wiki syntax as searchable text.
-                // A null excerpt schedules extraction even for notes that
-                // previously had no outgoing links. Replacing the row cascades.
+                // A tags-only build may already have indexed unchanged notes.
+                // Refresh only rows whose old plain text contains wiki syntax.
                 try db.run("""
-                INSERT OR IGNORE INTO link_candidates(source,candidate_target,raw_href,excerpts)
-                SELECT rowid, '//wiki/', '', NULL FROM content_fts
-                WHERE instr(body, '[[') OR instr(headings, '[[') OR instr(title, '[[')
+                UPDATE documents SET metadata_ready = 0 WHERE id IN (
+                    SELECT rowid FROM content_fts
+                    WHERE instr(body, '[[') OR instr(headings, '[[') OR instr(title, '[[')
+                )
                 """)
                 try db.run("PRAGMA user_version = 2")
             }

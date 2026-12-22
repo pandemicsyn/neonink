@@ -114,6 +114,7 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
         for task in loading.values { task.cancel() }
         loading.removeAll()
         imageMonitor = nil
+        resetWikiImages()
         for line in observedLines { images.removeObject(forKey: RequestPayload.imageKey(line) as NSString) }
         observedLines.removeAll()
         failed.removeAll()
@@ -315,10 +316,15 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
         }
     }
 
+    private func resetWikiImages() {
+        if let wikiImages { self.wikiImages = WikiImages(wikiImages.context) }
+    }
+
     private func observeImage(path: String, line: String) async {
         if imageMonitor == nil {
             imageMonitor = LivePreviewImageMonitor(document: document, root: libraryRoot) { [weak self] monitor, lines in
                 guard let self, self.imageMonitor === monitor else { return }
+                self.resetWikiImages()
                 for line in lines { self.invalidateImage(line) }
             }
         }
@@ -394,6 +400,8 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
                 }
             case .image(let sourcePath, let lineKey, _):
                 if let link = WikiLink.decode(sourcePath) {
+                    await self?.observeImage(path: sourcePath, line: lineKey)
+                    guard !Task.isCancelled else { return }
                     if let cg = await self?.wikiImages?.thumbnail(link) {
                         image = NSImage(cgImage: cg, size: link.displaySize(CGSize(width: cg.width, height: cg.height)))
                     } else { image = nil }

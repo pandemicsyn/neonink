@@ -16,7 +16,7 @@ public struct WikiIndex: Sendable {
         }
     }
 
-    public func targets(_ link: WikiLink, from source: String) -> [String] {
+    public func targets(_ link: WikiLink, from source: String, indexedAliases: [String: [String]] = [:]) -> [String] {
         let path = link.path
         if path.isEmpty { return [source] }
         guard !path.contains(":"), !path.contains("\\"), !path.hasPrefix("//"), !path.contains("\0") else { return [] }
@@ -31,11 +31,17 @@ public struct WikiIndex: Sendable {
         }
         guard let name = components.last else { return [] }
         let query = components.joined(separator: "/").lowercased()
-        let matches = names[name.lowercased(), default: []].filter { candidate in
+        var matches = names[name.lowercased(), default: []].filter { candidate in
             if !exact, components.count == 1 { return true }
             let full = candidate.lowercased()
             let stem = (full as NSString).deletingPathExtension
             return full == query || stem == query || (!exact && (full.hasSuffix("/" + query) || stem.hasSuffix("/" + query)))
+        }
+        if !exact, components.count == 1 {
+            for (path, aliases) in indexedAliases where aliases.contains(where: { $0.lowercased() == query }) {
+                let leaf = (path as NSString).lastPathComponent.lowercased()
+                if names[leaf]?.contains(path) == true { matches.append(path) }
+            }
         }
         return Set(matches).sorted()
     }
@@ -48,6 +54,12 @@ public struct WikiLibrary: Sendable, Equatable {
     public init(library: LibraryRecord, source: DocumentID) {
         self.library = library
         self.source = source
+    }
+
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.source == rhs.source && lhs.library.id == rhs.library.id &&
+            lhs.library.rootPath == rhs.library.rootPath && lhs.library.rootIdentity == rhs.library.rootIdentity &&
+            lhs.library.exclusions == rhs.library.exclusions
     }
 
     /// Only needed for attachments. Ordinary notes use the existing scan.

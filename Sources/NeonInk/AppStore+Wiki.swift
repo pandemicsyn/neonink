@@ -15,13 +15,16 @@ extension AppStore {
         }
         wikiIndexes[library.id] = inventory
         wikiTask?.cancel()
+        let coordinator = searchCoordinator
         wikiTask = Task { [weak self] in
-            let paths = await Task.detached(priority: .userInitiated) {
+            let lookup = Task.detached(priority: .userInitiated) {
                 let index = await inventory.value
-                let notes = index.targets(link, from: source.relativePath)
+                let aliases = try? await coordinator.currentIndex()?.aliases(in: library.id)
+                let notes = index.targets(link, from: source.relativePath, indexedAliases: aliases ?? [:])
                 if !notes.isEmpty || (link.path as NSString).pathExtension.isEmpty { return notes }
                 return context.attachmentIndex().targets(link, from: source.relativePath)
-            }.value
+            }
+            let paths = await withTaskCancellationHandler { await lookup.value } onCancel: { lookup.cancel() }
             guard let self, !Task.isCancelled, currentDocumentID == source, currentDocumentRevision == revision,
                   let live = self.library(for: library.id), live.rootPath == library.rootPath, live.rootIdentity == library.rootIdentity,
                   live.exclusions == library.exclusions, !offlineLibraryIDs.contains(live.id) else { return }

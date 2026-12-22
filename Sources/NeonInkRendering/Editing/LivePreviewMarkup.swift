@@ -66,8 +66,8 @@ struct LivePreviewMarkup {
             return NSRange(a..<b, in: line)
         }
 
-        func visit(_ node: any Markup, depth: Int) {
-            if node is Markdown.Text, let range = span(node) {
+        func visit(_ node: any Markup, depth: Int, insideLink: Bool = false) {
+            if !insideLink, node is Markdown.Text, let range = span(node) {
                 for wiki in WikiLink.matches(source.substring(with: range)) {
                     func shift(_ r: NSRange) -> NSRange { NSRange(location: r.location + range.location, length: r.length) }
                     result.append(Token(kind: .link(wiki.href), span: shift(wiki.span), body: shift(wiki.body)))
@@ -108,8 +108,7 @@ struct LivePreviewMarkup {
                     }
                 }
             }
-            if node is Markdown.Link { return }
-            for child in node.children { visit(child, depth: depth + 1) }
+            for child in node.children { visit(child, depth: depth + 1, insideLink: insideLink || node is Markdown.Link) }
         }
 
         for child in document.children { visit(child, depth: 0) }

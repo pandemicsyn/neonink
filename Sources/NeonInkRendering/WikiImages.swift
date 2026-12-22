@@ -11,7 +11,11 @@ actor WikiImages {
 
     func thumbnail(_ link: WikiLink) -> CGImage? {
         guard link.isImage else { return nil }
-        if index == nil { index = context.attachmentIndex() }
+        if index == nil {
+            let scanned = context.attachmentIndex()
+            guard !Task.isCancelled else { return nil }
+            index = scanned
+        }
         guard let paths = index?.targets(link, from: context.source.relativePath), paths.count == 1,
               let data = context.file(paths[0], readLimit: LivePreviewMedia.maxImageFileBytes)?.data,
               let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
@@ -24,7 +28,11 @@ extension MarkdownDocumentRenderer {
         var links: [(NSRange, WikiLink)] = []
         text.enumerateAttribute(.link, in: NSRange(location: 0, length: text.length)) { value, range, _ in
             guard let url = value as? URL, let link = WikiLink.decode(url.absoluteString), link.isImage else { return }
-            links.append((range, link))
+            let length = link.label.utf16.count
+            guard length > 0, range.length % length == 0 else { return }
+            for location in stride(from: range.location, to: NSMaxRange(range), by: length) {
+                links.append((NSRange(location: location, length: length), link))
+            }
         }
         for (range, link) in links.reversed() {
             guard !Task.isCancelled, let cg = await images.thumbnail(link) else { continue }

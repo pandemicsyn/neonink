@@ -44,6 +44,10 @@ actor LivePreviewImageMonitor {
                 Task { await self?.changed(events) }
             }
         }
+        if let link = WikiLink.decode(path) {
+            files[line] = Observation(path: path, name: (link.path as NSString).lastPathComponent.lowercased(), version: nil)
+            return
+        }
         let decoded = path.removingPercentEncoding ?? path
         let name = decoded.prefix { $0 != "#" && $0 != "?" }.split(separator: "/").last?.lowercased() ?? ""
         files[line] = Observation(path: path, name: name, version: version(of: path))
@@ -72,7 +76,7 @@ actor LivePreviewImageMonitor {
         var invalid: [String] = []
         for (line, file) in files {
             guard all || names.contains(file.name) || file.version.map({ names.contains($0.name) }) == true,
-                  version(of: file.path) != file.version else { continue }
+                  WikiLink.decode(file.path) != nil || version(of: file.path) != file.version else { continue }
             invalid.append(line)
         }
         guard !invalid.isEmpty else { return }

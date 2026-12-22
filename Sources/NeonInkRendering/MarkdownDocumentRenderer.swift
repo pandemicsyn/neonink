@@ -150,6 +150,10 @@ public struct RenderedMarkdownDocument: @unchecked Sendable {
     }
 
     public func heading(forSlug slug: String) -> RenderedHeading? {
+        if slug.contains("#") {
+            let path = slug.components(separatedBy: "#").map(OutlineHeading.makeSlug)
+            return headings.first { $0.outline.headingPath.suffix(path.count).map(OutlineHeading.makeSlug) == path }
+        }
         if let exact = headings.first(where: { $0.outline.slug == slug }) {
             return exact
         }

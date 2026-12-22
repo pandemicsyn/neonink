@@ -9,6 +9,62 @@ import XCTest
 final class WikiTests: XCTestCase {
     let theme = AppearancePreferences.default.snapshot(for: .light)
 
+    func testAliasesUnicodeAndSmartPunctuation() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LibraryRecord(displayName: "Northlight", rootPath: root.path)
+        let id = DocumentID(libraryID: library.id, relativePath: "Source.md")
+        let note = "---\r\ntags: [travel]\r\naliases: [Reykjavík]\r\n---\r\n# Café\r\n## Plan\r\n"
+        let source = """
+        ---
+        tags: [travel]
+        ---
+        # Field notes
+
+        [[Bob's trip]] then [[Café]] and [[Reykjavík|Route]].
+
+        First line
+           continued [[Café]]
+        line\u{2028}break [[Café]]
+
+        | Destination |
+        | --- |
+        | [[Café\\|Arrival]] |
+        """.replacingOccurrences(of: "\n", with: "\r\n")
+        let cafe = "Café.md".decomposedStringWithCanonicalMapping
+        for (path, body) in [id.relativePath: source, cafe: note, "Bob's trip.md": "# Trip"] {
+            try body.write(to: root.appendingPathComponent(path), atomically: true, encoding: .utf8)
+        }
+        let loaded = try DocumentLoader.load(documentID: id, in: library)
+        XCTAssertEqual(loaded.sourceText, source)
+        let rendered = await MarkdownDocumentRenderer.render(document: try XCTUnwrap(loaded.parsedDocument), outline: loaded.outline, snapshot: theme, contentWidth: 600)
+        let string = rendered.attributedString.string
+        XCTAssertFalse(string.contains("[["), string)
+        XCTAssertTrue(string.contains("Arrival"), string)
+        let index = try SearchIndex(databaseURL: root.appendingPathComponent(".search.sqlite"))
+        _ = try await index.syncLibrary(library)
+        let references = try await index.backlinks(libraryID: library.id, relativePath: cafe, allowedLibraryIDs: [library.id])
+        XCTAssertEqual(references.first?.references.count, 5)
+        let smart = try await index.backlinks(libraryID: library.id, relativePath: "Bob's trip.md", allowedLibraryIDs: [library.id])
+        XCTAssertEqual(smart.first?.references.count, 1)
+        try note.write(to: root.appendingPathComponent("Duplicate.md"), atomically: true, encoding: .utf8)
+        _ = try await index.syncLibrary(library)
+        let ambiguous = try await index.backlinks(libraryID: library.id, relativePath: cafe, allowedLibraryIDs: [library.id])
+        XCTAssertEqual(ambiguous.first?.references.count, 4)
+    }
+
+    func testReadingProgressDoesNotInvalidateLiveMedia() {
+        var library = LibraryRecord(displayName: "Notes", rootPath: "/tmp/Notes")
+        let source = DocumentID(libraryID: library.id, relativePath: "A.md")
+        let initial = WikiLibrary(library: library, source: source)
+        library.lastDocumentPath = "B.md"
+        library.readingPositions["B.md"] = .init()
+        XCTAssertEqual(initial, WikiLibrary(library: library, source: source))
+        library.exclusions.append("private")
+        XCTAssertNotEqual(initial, WikiLibrary(library: library, source: source))
+    }
+
     func testLookup() throws {
         let index = WikiIndex(paths: ["Trips/Map.md", "Other/map.markdown", "Trips/Map.png", "A.B.md"], aliases: ["A.B.md": ["Atlas"]])
         func resolve(_ value: String) throws -> [String] {
@@ -46,7 +102,7 @@ final class WikiTests: XCTestCase {
         let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
         let url = root.appendingPathComponent(".search.sqlite")
         let original = try SearchIndex(databaseURL: url)
-        for (name, text) in ["Map.md": "# Map", "Source.md": "See [[Map]]"] {
+        for (name, text) in ["Map.md": "# Map", "Source.md": "---\r\ntags: [travel]\r\n---\r\nSee [[Map]]"] {
             try text.write(to: root.appendingPathComponent(name), atomically: true, encoding: .utf8)
             try await original.upsert(SearchRecord(libraryID: library.id, relativePath: name, revision: SearchRecord.contentRevision(for: text), title: name, headings: [], body: text, outboundLinks: []))
         }
@@ -96,6 +152,15 @@ final class WikiTests: XCTestCase {
         XCTAssertNil(context.file("alias.png"))
         XCTAssertNil(context.file("../Start.md"))
         XCTAssertNil(context.file("Blue hour.png", readLimit: 1))
+        let images = WikiImages(context)
+        let link = try XCTUnwrap(WikiLink.matches("![[Blue hour.png]]").first)
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await images.thumbnail(link)
+        }
+        _ = await cancelled.value
+        let fresh = await images.thumbnail(link)
+        XCTAssertNotNil(fresh)
         let media = LivePreviewMedia(document: root.appendingPathComponent("Start.md"), libraryRoot: root, theme: .lightDefault)
         media.wikiImages = WikiImages(context)
         let line = "![[Blue hour.png|480]]\n"

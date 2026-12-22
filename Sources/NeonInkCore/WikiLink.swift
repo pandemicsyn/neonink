@@ -25,7 +25,7 @@ public struct WikiLink: Sendable {
         return link
     }
 
-    private static let pattern = try! NSRegularExpression(pattern: #"!?\[\[([^\[\]|\r\n]+)(?:\|([^\[\]\r\n]+))?\]\]"#)
+    fileprivate static let pattern = try! NSRegularExpression(pattern: #"!?\[\[([^\[\]|\r\n]+)(?:\|([^\[\]\r\n]+))?\]\]"#)
 
     /// Call only on plain text leaves. Offsets use TextKit's UTF-16 coordinates.
     public static func matches(_ text: String) -> [Self] {
@@ -36,7 +36,8 @@ public struct WikiLink: Sendable {
             while start > 0, source.character(at: start - 1) == 92 { start -= 1 }
             guard (match.range.location - start).isMultiple(of: 2) else { return nil }
             let raw = source.substring(with: match.range)
-            let target = source.substring(with: match.range(at: 1))
+            var target = source.substring(with: match.range(at: 1))
+            if match.range(at: 2).location != NSNotFound, target.hasSuffix("\\") { target.removeLast() }
             let parts = target.components(separatedBy: "#")
             let path = parts[0].trimmingCharacters(in: .whitespaces)
             let heading = parts.dropFirst().joined(separator: "#").trimmingCharacters(in: .whitespaces)
@@ -61,7 +62,7 @@ public struct WikiLink: Sendable {
 /// before splitting a text leaf so escaped examples stay literal.
 struct WikiPlugin: ASTPlugin {
     let lines: [Substring]
-    init(_ source: String) { lines = source.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) }
+    init(_ source: String) { lines = source.split(omittingEmptySubsequences: false, whereSeparator: { $0 == "\n" || $0 == "\r" || $0 == "\r\n" }) }
 
     func visit(_ nodes: [MarkdownNode]) -> [MarkdownNode] {
         AST.transform(nodes) { node in
@@ -69,30 +70,37 @@ struct WikiPlugin: ASTPlugin {
             guard let text = node as? TextNode, text.text.contains("[["), let range = text.range,
                   lines.indices.contains(range.lowerBound.line - 1), range.upperBound.line == range.lowerBound.line else { return .unchanged }
             let bytes = lines[range.lowerBound.line - 1].utf8
-            let raw = String(decoding: bytes.dropFirst(max(0, range.lowerBound.column - 1)).prefix(max(0, range.upperBound.column - range.lowerBound.column)), as: UTF8.self)
+            let offset = max(0, range.lowerBound.column - 1)
+            let length = max(0, range.upperBound.column - range.lowerBound.column)
+            // cmark can omit indentation on continuation lines from both columns.
+            let indent = bytes.prefix { $0 == 32 || $0 == 9 }.count
+            let startByte = max(indent, offset)
+            // GFM counts an escaped table separator as a single byte.
+            let extra = text.text.utf8.filter { $0 == 124 }.count
+            let raw = String(decoding: bytes.dropFirst(startByte).prefix(length + extra), as: UTF8.self)
             let matches = WikiLink.matches(raw)
             guard !matches.isEmpty else { return .unchanged }
             let value = text.text as NSString
+            // Pair the bracket spans, including escaped pairs. Smart quotes,
+            // entities and escaped pipes change the interior in MarkdownKit.
+            let original = WikiLink.pattern.matches(in: raw, range: NSRange(location: 0, length: raw.utf16.count))
+            let displayed = WikiLink.pattern.matches(in: text.text, range: NSRange(location: 0, length: value.length))
             var cursor = 0
             var result: [MarkdownNode] = []
             var rawCursor = 0
-            var column = range.lowerBound.column
+            var column = startByte + 1
+            var ordinal = 0
             for link in matches {
+                while ordinal < original.count, original[ordinal].range.location < link.span.location { ordinal += 1 }
+                guard ordinal < displayed.count else { break }
+                let found = displayed[ordinal].range
                 let prefix = (raw as NSString).substring(with: NSRange(location: rawCursor, length: link.span.location - rawCursor))
-                let skipped = prefix.components(separatedBy: link.raw).count - 1
-                var location = cursor
-                var found = NSRange()
-                for _ in 0...skipped {
-                    found = value.range(of: link.raw, options: .literal, range: NSRange(location: location, length: value.length - location))
-                    guard found.location != NSNotFound else { return .unchanged }
-                    location = NSMaxRange(found)
-                }
                 if found.location > cursor { result.append(TextNode(range: nil, text: value.substring(with: NSRange(location: cursor, length: found.location - cursor)))) }
                 column += prefix.utf8.count
                 let start = SourceLocation(line: range.lowerBound.line, column: column, source: nil)
                 let end = SourceLocation(line: start.line, column: column + link.raw.utf8.count, source: nil)
                 result.append(LinkNode(range: start..<end, destination: link.href, title: link.raw, children: [TextNode(range: nil, text: link.label)]))
-                cursor = location
+                cursor = NSMaxRange(found)
                 column = end.column
                 rawCursor = NSMaxRange(link.span)
             }
