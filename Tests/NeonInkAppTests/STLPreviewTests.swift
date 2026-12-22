@@ -6,6 +6,12 @@ import XCTest
 
 @MainActor
 final class STLPreviewTests: XCTestCase {
+    private static let testWatcherTimings = STLAssetWatcher.Timings(
+        parentQuietPeriod: .milliseconds(15),
+        fileWriteQuietPeriod: .milliseconds(35),
+        settleDelay: .milliseconds(10)
+    )
+
     private actor Gate<T: Sendable> {
         private var continuations: [CheckedContinuation<T, any Error>?] = []
         private var startedWaiters: [CheckedContinuation<Void, Never>] = []
@@ -289,7 +295,8 @@ final class STLPreviewTests: XCTestCase {
             thumbnailRenderer: { mesh, _ in
                 let count = await thumbCounter.increment()
                 return Data("thumb-\(count)-\(mesh.bounds.maxExtent)".utf8)
-            }
+            },
+            watcherTimings: Self.testWatcherTimings
         )
 
         controller.start(request: .standalone(url: stlURL), libraryLookup: { _ in nil }, appearance: .light)
@@ -354,7 +361,8 @@ final class STLPreviewTests: XCTestCase {
             thumbnailRenderer: { m, _ in
                 let n = await thumbs.increment()
                 return Data("t-\(n)-\(m.bounds.maxExtent)".utf8)
-            }
+            },
+            watcherTimings: Self.testWatcherTimings
         )
 
         controller.start(request: req, libraryLookup: { _ in lib }, appearance: .light)
@@ -366,7 +374,7 @@ final class STLPreviewTests: XCTestCase {
         let sibling = models.appendingPathComponent("notes.md")
         try Data("# hi".utf8).write(to: sibling)
         try Data("# updated".utf8).write(to: sibling, options: .atomic)
-        try await Task.sleep(for: .milliseconds(200))
+        try await Task.sleep(for: .milliseconds(75))
         let sLoads = await loads.value, sThumbs = await thumbs.value
         XCTAssertEqual(sLoads, 1)
         XCTAssertEqual(sThumbs, 1)
@@ -398,7 +406,10 @@ final class STLPreviewTests: XCTestCase {
     func testPreviewRecoversAfterAnIncompleteExportAndDeletionWithoutLosingTheCamera() async throws {
         let url = try makeTempDir().appendingPathComponent("part.stl")
         try asciiSTL(scale: 1).write(to: url)
-        let controller = STLPreviewController(thumbnailRenderer: { _, _ in Data() })
+        let controller = STLPreviewController(
+            thumbnailRenderer: { _, _ in Data() },
+            watcherTimings: Self.testWatcherTimings
+        )
         defer { controller.release() }
         controller.start(request: .standalone(url: url), libraryLookup: { _ in nil }, appearance: .light)
         await controller.loadTask?.value
@@ -439,7 +450,8 @@ final class STLPreviewTests: XCTestCase {
                 if call == 1 { try await pauseGate.wait() }
                 return loaded
             },
-            thumbnailRenderer: { m, _ in Data("t-\(m.bounds.maxExtent)".utf8) }
+            thumbnailRenderer: { m, _ in Data("t-\(m.bounds.maxExtent)".utf8) },
+            watcherTimings: Self.testWatcherTimings
         )
 
         controller.start(request: .standalone(url: stlURL), libraryLookup: { _ in nil }, appearance: .light)

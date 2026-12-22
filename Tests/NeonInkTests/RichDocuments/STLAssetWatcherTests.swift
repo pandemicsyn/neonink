@@ -4,6 +4,13 @@ import Foundation
 import XCTest
 
 final class STLAssetWatcherTests: XCTestCase {
+    private static let testTimings = STLAssetWatcher.Timings(
+        parentQuietPeriod: .milliseconds(15),
+        fileWriteQuietPeriod: .milliseconds(35),
+        settleDelay: .milliseconds(10)
+    )
+    private static let quietWait: Duration = .milliseconds(75)
+
     private actor ChangeRecorder {
         private var count = 0
         private var waiters: [CheckedContinuation<Int, Never>] = []
@@ -153,7 +160,7 @@ final class STLAssetWatcherTests: XCTestCase {
 
         try writeAtomic(v1, to: stlURL)
         let loaded1 = try await STLMeshLoader.load(standaloneURL: stlURL)
-        let watcher = STLAssetWatcher()
+        let watcher = STLAssetWatcher(timings: Self.testTimings)
 
         // Unchanged file arms cleanly via load-time stamp.
         let armUnchanged = await watcher.arm(target: .standalone(canonicalURL: loaded1.fileURL), loaded: loaded1, onChange: {})
@@ -244,7 +251,7 @@ final class STLAssetWatcherTests: XCTestCase {
         XCTAssertEqual(Darwin.chmod(restrictedDir.path, 0o111), 0)
 
         let loaded = try await STLMeshLoader.load(standaloneURL: stlURL)
-        let watcher = STLAssetWatcher()
+        let watcher = STLAssetWatcher(timings: Self.testTimings)
 
         let unchangedOutcome = await watcher.arm(target: .standalone(canonicalURL: loaded.fileURL), loaded: loaded, onChange: {})
         XCTAssertEqual(unchangedOutcome, .unarmed)
@@ -258,6 +265,14 @@ final class STLAssetWatcherTests: XCTestCase {
     }
 
     func testStandaloneLiveWatchingHandlesBaselineRefreshSlowWritesTruncateStopAndNoWriteGen() async throws {
+        XCTAssertEqual(
+            STLAssetWatcher.Timings.default,
+            STLAssetWatcher.Timings(
+                parentQuietPeriod: .milliseconds(80),
+                fileWriteQuietPeriod: .milliseconds(200),
+                settleDelay: .milliseconds(60)
+            )
+        )
         let tempRoot = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: tempRoot) }
 
@@ -270,7 +285,7 @@ final class STLAssetWatcherTests: XCTestCase {
 
         try writeAtomic(v1, to: stlURL)
         let loaded1 = try await STLMeshLoader.load(standaloneURL: stlURL)
-        let watcher = STLAssetWatcher()
+        let watcher = STLAssetWatcher(timings: Self.testTimings)
         let recorder = ChangeRecorder()
 
         let outcome1 = await watcher.arm(target: .standalone(canonicalURL: loaded1.fileURL), loaded: loaded1) {
@@ -283,7 +298,7 @@ final class STLAssetWatcherTests: XCTestCase {
         try writeAtomic(v2, to: siblingURL)
         try FileManager.default.removeItem(at: siblingURL)
         try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(60)], ofItemAtPath: stlURL.path)
-        try await Task.sleep(for: .milliseconds(350))
+        try await Task.sleep(for: Self.quietWait)
         let countAfterNoise = await recorder.currentCount()
         XCTAssertEqual(countAfterNoise, 0)
 
@@ -297,7 +312,7 @@ final class STLAssetWatcherTests: XCTestCase {
         // Sibling saves after a callback without re-arming must stay silent (baseline refreshed).
         try writeAtomic(v1, to: siblingURL)
         try writeAtomic(v2, to: siblingURL)
-        try await Task.sleep(for: .milliseconds(350))
+        try await Task.sleep(for: Self.quietWait)
         let countAfterPostCallbackSibling = await recorder.currentCount()
         XCTAssertEqual(countAfterPostCallbackSibling, 1)
 
@@ -310,7 +325,7 @@ final class STLAssetWatcherTests: XCTestCase {
             v3.prefix(split).withUnsafeBytes { raw in
                 XCTAssertEqual(Darwin.write(slowFD, raw.baseAddress, raw.count), split)
             }
-            try await Task.sleep(for: .milliseconds(90))
+            try await Task.sleep(for: .milliseconds(15))
             v3.suffix(v3.count - split).withUnsafeBytes { raw in
                 XCTAssertEqual(Darwin.write(slowFD, raw.baseAddress, raw.count), v3.count - split)
             }
@@ -318,7 +333,7 @@ final class STLAssetWatcherTests: XCTestCase {
 
         let sawSlowWrite = await recorder.waitForCount(atLeast: 2)
         XCTAssertTrue(sawSlowWrite)
-        try await Task.sleep(for: .milliseconds(350))
+        try await Task.sleep(for: Self.quietWait)
         let countAfterSlowWrite = await recorder.currentCount()
         XCTAssertEqual(countAfterSlowWrite, 2)
         let loadedSlow = try await STLMeshLoader.load(standaloneURL: stlURL)
@@ -330,7 +345,7 @@ final class STLAssetWatcherTests: XCTestCase {
         let sawTruncate = await recorder.waitForCount(atLeast: 3)
         XCTAssertTrue(sawTruncate)
         try writeAtomic(v1, to: siblingURL)
-        try await Task.sleep(for: .milliseconds(350))
+        try await Task.sleep(for: Self.quietWait)
         let countWhileTruncated = await recorder.currentCount()
         XCTAssertEqual(countWhileTruncated, 3)
 
@@ -360,7 +375,7 @@ final class STLAssetWatcherTests: XCTestCase {
             // Without writeGen, sibling save + metadata-only mtime touch must not fire.
             try writeAtomic(v2, to: siblingURL)
             try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(120)], ofItemAtPath: stlURL.path)
-            try await Task.sleep(for: .milliseconds(350))
+            try await Task.sleep(for: Self.quietWait)
             let countAfterMmapNoise = await recorder.currentCount()
             XCTAssertEqual(countAfterMmapNoise, countBeforeMmap)
 
@@ -370,7 +385,7 @@ final class STLAssetWatcherTests: XCTestCase {
             XCTAssertTrue(sawMmapWrite)
             try writeAtomic(v3, to: siblingURL)
             try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(180)], ofItemAtPath: stlURL.path)
-            try await Task.sleep(for: .milliseconds(350))
+            try await Task.sleep(for: Self.quietWait)
             let countAfterMmapPostSibling = await recorder.currentCount()
             XCTAssertEqual(countAfterMmapPostSibling, countBeforeMmap + 1)
         }
@@ -383,10 +398,10 @@ final class STLAssetWatcherTests: XCTestCase {
         }
         XCTAssertEqual(outcomeStop, .watching)
         try overwriteInPlace(v3, at: stlURL)
-        try await Task.sleep(for: .milliseconds(25))
+        try await Task.sleep(for: .milliseconds(5))
         await watcher.stop()
         try writeAtomic(v1, to: stlURL)
-        try await Task.sleep(for: .milliseconds(350))
+        try await Task.sleep(for: Self.quietWait)
         let finalCount = await recorder.currentCount()
         XCTAssertEqual(finalCount, countBeforeStop)
     }
@@ -410,7 +425,7 @@ final class STLAssetWatcherTests: XCTestCase {
         try writeAtomic(asciiSTL(scale: 1), to: packageURL)
 
         let loadedNested = try await STLMeshLoader.load(relativePath: "models/gear.stl", in: library)
-        let watcher = STLAssetWatcher()
+        let watcher = STLAssetWatcher(timings: Self.testTimings)
         let recorder = ChangeRecorder()
 
         // Excluded path and package ancestor refuse to watch.
@@ -426,7 +441,7 @@ final class STLAssetWatcherTests: XCTestCase {
         XCTAssertEqual(armedNested, .watching)
 
         try writeAtomic(Data("sibling note".utf8), to: siblingURL)
-        try await Task.sleep(for: .milliseconds(350))
+        try await Task.sleep(for: Self.quietWait)
         let countAfterSibling = await recorder.currentCount()
         XCTAssertEqual(countAfterSibling, 0)
 
@@ -488,7 +503,7 @@ final class STLAssetWatcherTests: XCTestCase {
         try writeAtomic(asciiSTL(scale: 1), to: outsideURL)
 
         let loaded = try await STLMeshLoader.load(standaloneURL: stlURL)
-        let watcher = STLAssetWatcher()
+        let watcher = STLAssetWatcher(timings: Self.testTimings)
         let recorder = ChangeRecorder()
 
         // Atomically swapping a symlink over the watched file via rename(2) triggers the event-path symlink guard.
@@ -522,7 +537,7 @@ final class STLAssetWatcherTests: XCTestCase {
         XCTAssertTrue(sawDelete)
 
         try writeAtomic(asciiSTL(scale: 2), to: siblingURL)
-        try await Task.sleep(for: .milliseconds(350))
+        try await Task.sleep(for: Self.quietWait)
         let countWhileDeleted = await recorder.currentCount()
         XCTAssertEqual(countWhileDeleted, countBeforeDelete + 1)
 
@@ -530,7 +545,7 @@ final class STLAssetWatcherTests: XCTestCase {
         let sawRecreate = await recorder.waitForCount(atLeast: countBeforeDelete + 2)
         XCTAssertTrue(sawRecreate)
         try writeAtomic(asciiSTL(scale: 3), to: siblingURL)
-        try await Task.sleep(for: .milliseconds(350))
+        try await Task.sleep(for: Self.quietWait)
         let countAfterRecreateSibling = await recorder.currentCount()
         XCTAssertEqual(countAfterRecreateSibling, countBeforeDelete + 2)
 
@@ -547,7 +562,7 @@ final class STLAssetWatcherTests: XCTestCase {
         let sawRenameAway = await recorder.waitForCount(atLeast: countBeforeRename + 1)
         XCTAssertTrue(sawRenameAway)
         try overwriteInPlace(asciiSTL(scale: 4), at: movedURL)
-        try await Task.sleep(for: .milliseconds(350))
+        try await Task.sleep(for: Self.quietWait)
         let countWhileMovedAway = await recorder.currentCount()
         XCTAssertEqual(countWhileMovedAway, countBeforeRename + 1)
 
@@ -589,7 +604,7 @@ final class STLAssetWatcherTests: XCTestCase {
         }.value
         XCTAssertEqual(cancelledOutcome, .unarmed)
         try writeAtomic(asciiSTL(scale: 2), to: stlURL)
-        try await Task.sleep(for: .milliseconds(350))
+        try await Task.sleep(for: Self.quietWait)
         let countAfterCancelledArm = await recorder.currentCount()
         XCTAssertEqual(countAfterCancelledArm, countBeforeCancelledArm)
 

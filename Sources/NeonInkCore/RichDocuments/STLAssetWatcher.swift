@@ -74,11 +74,31 @@ public actor STLAssetWatcher {
         case checking(Inspection?, remaining: Int)
     }
 
-    private static let parentQuietPeriod: Duration = .milliseconds(80)
-    private static let fileWriteQuietPeriod: Duration = .milliseconds(200)
-    private static let settleDelay: Duration = .milliseconds(60)
+    public struct Timings: Equatable, Sendable {
+        public var parentQuietPeriod: Duration
+        public var fileWriteQuietPeriod: Duration
+        public var settleDelay: Duration
+
+        public static let `default` = Timings(
+            parentQuietPeriod: .milliseconds(80),
+            fileWriteQuietPeriod: .milliseconds(200),
+            settleDelay: .milliseconds(60)
+        )
+
+        public init(
+            parentQuietPeriod: Duration = .milliseconds(80),
+            fileWriteQuietPeriod: Duration = .milliseconds(200),
+            settleDelay: Duration = .milliseconds(60)
+        ) {
+            self.parentQuietPeriod = parentQuietPeriod
+            self.fileWriteQuietPeriod = fileWriteQuietPeriod
+            self.settleDelay = settleDelay
+        }
+    }
+
     private static let maxSettleChecks = 3
 
+    private let timings: Timings
     private let queue = DispatchQueue(label: "com.neonink.stl-asset-watcher", qos: .utility)
     private var generation: UInt64 = 0
     private var parentSource: (any DispatchSourceFileSystemObject)?
@@ -92,7 +112,9 @@ public actor STLAssetWatcher {
     private var settleState: SettleState = .idle
     private var onChange: (@Sendable () -> Void)?
 
-    public init() {}
+    public init(timings: Timings = .default) {
+        self.timings = timings
+    }
 
     isolated deinit { stop() }
 
@@ -210,7 +232,7 @@ public actor STLAssetWatcher {
         guard gen == generation else { return }
         if isFileWrite { pendingFileWrite = true }
         settleState = .idle
-        let delay = pendingFileWrite ? Self.fileWriteQuietPeriod : Self.parentQuietPeriod
+        let delay = pendingFileWrite ? timings.fileWriteQuietPeriod : timings.parentQuietPeriod
         scheduleEvaluation(gen: gen, delay: delay)
     }
 
@@ -247,12 +269,12 @@ public actor STLAssetWatcher {
         switch settleState {
         case .idle:
             settleState = .checking(inspection, remaining: Self.maxSettleChecks - 1)
-            scheduleEvaluation(gen: gen, delay: Self.settleDelay)
+            scheduleEvaluation(gen: gen, delay: timings.settleDelay)
             return
         case .checking(let previous, let remaining):
             if previous != inspection, remaining > 0 {
                 settleState = .checking(inspection, remaining: remaining - 1)
-                scheduleEvaluation(gen: gen, delay: Self.settleDelay)
+                scheduleEvaluation(gen: gen, delay: timings.settleDelay)
                 return
             }
         }
