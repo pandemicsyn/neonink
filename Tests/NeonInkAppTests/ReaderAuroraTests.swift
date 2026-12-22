@@ -18,12 +18,14 @@ final class ReaderAuroraTests: XCTestCase {
     }
 
     func testFastLoadThenSlowLoadAndReturnToReader() async throws {
+        XCTAssertEqual(ReaderAurora.delay, .milliseconds(350))
+        let testDelay: Duration = .milliseconds(60)
         var visibility: [Bool] = []
         var mounts = 0
         @ViewBuilder
         func reader(loading: Bool) -> some View {
             if loading {
-                ReaderAurora(accent: .blue, returnToReader: {})
+                ReaderAurora(accent: .blue, delay: testDelay, returnToReader: {})
                     .buttonStyle(RecoveryButtonProbe { visibility.append($0) })
                     .onAppear { mounts += 1 }
             } else {
@@ -45,7 +47,7 @@ final class ReaderAuroraTests: XCTestCase {
             repeat {
                 host.layoutSubtreeIfNeeded()
                 if condition() { return }
-                try await Task.sleep(for: .milliseconds(20))
+                try await Task.sleep(for: .milliseconds(10))
             } while ContinuousClock.now < deadline
             XCTFail("Timed out with \(mounts) mounts and visibility \(visibility)", line: line)
         }
@@ -53,7 +55,7 @@ final class ReaderAuroraTests: XCTestCase {
         try await waitUntil { mounts == 1 }
         host.rootView = reader(loading: false)
         host.layoutSubtreeIfNeeded()
-        try await Task.sleep(for: ReaderAurora.delay * 2)
+        try await Task.sleep(for: testDelay * 2)
         XCTAssertTrue(visibility.isEmpty)
 
         let started = ContinuousClock.now
@@ -61,7 +63,7 @@ final class ReaderAuroraTests: XCTestCase {
         try await waitUntil { mounts == 2 }
         XCTAssertTrue(visibility.isEmpty)
         try await waitUntil { visibility == [true] }
-        XCTAssertGreaterThanOrEqual(started.duration(to: .now), ReaderAurora.delay)
+        XCTAssertGreaterThanOrEqual(started.duration(to: .now), testDelay)
         host.rootView = reader(loading: false)
         try await waitUntil { visibility == [true, false] }
         host.rootView = reader(loading: true)

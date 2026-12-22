@@ -77,6 +77,7 @@ final class STLPreviewController {
 
     private let meshLoader: MeshLoader
     private let thumbnailRenderer: ThumbnailRenderer
+    private let watcherTimings: STLAssetWatcher.Timings
     @ObservationIgnored private var currentRequest: STLPreviewRequest?
     @ObservationIgnored private var appearance: STLMetalAppearance = .light
     @ObservationIgnored private var libraryLookup: (@MainActor (UUID) -> LibraryRecord?)?
@@ -98,10 +99,12 @@ final class STLPreviewController {
                 return try await STLMeshLoader.load(relativePath: path, in: lib)
             }
         },
-        thumbnailRenderer: @escaping ThumbnailRenderer = { try await STLMetalThumbnail.render(mesh: $0, pixelSize: CGSize(width: 1600, height: 1000), appearance: $1, camera: STLMetalCamera(zoom: 1.18)) }
+        thumbnailRenderer: @escaping ThumbnailRenderer = { try await STLMetalThumbnail.render(mesh: $0, pixelSize: CGSize(width: 1600, height: 1000), appearance: $1, camera: STLMetalCamera(zoom: 1.18)) },
+        watcherTimings: STLAssetWatcher.Timings = .default
     ) {
         self.meshLoader = meshLoader
         self.thumbnailRenderer = thumbnailRenderer
+        self.watcherTimings = watcherTimings
     }
 
     isolated deinit { release() }
@@ -142,7 +145,7 @@ final class STLPreviewController {
                     try Task.checkCancellation()
                     let loaded = try await loader(request, library)
                     guard let self, self.loadGen == generation, self.validate(request, expected: library) else { return }
-                    let next = STLAssetWatcher()
+                    let next = STLAssetWatcher(timings: watcherTimings)
                     let target: STLAssetWatcher.Target
                     switch request {
                     case .standalone:

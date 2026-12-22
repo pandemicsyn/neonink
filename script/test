@@ -41,21 +41,20 @@ ST_SUMMARY_RE = re.compile(r"Test run with\s+(\d+)\s+tests?\b")
 # Empirical weights (seconds) for the heaviest suites so greedy LPT bin-packing
 # spreads them across separate shards even on the first run.
 HEAVY_SUITE_WEIGHTS: dict[str, float] = {
-    "NeonInkTests.STLAssetWatcherTests": 7.25,
     "NeonInkAppTests.HTMLPassageActiveScriptBridgeTests": 2.48,
     "NeonInkAppTests.ReviewVisibilityTests": 2.01,
     "NeonInkTests.LibraryChangeMonitorTests": 1.91,
     "NeonInkTests.HTMLInteractionPolicyTests": 1.90,
-    "NeonInkAppTests.STLPreviewTests": 1.74,
     "NeonInkTests.MermaidWebViewRendererTests": 1.52,
     "NeonInkTests.EditorDraftStoreTests": 1.39,
-    "NeonInkAppTests.ReaderAuroraTests": 1.12,
+    "NeonInkTests.STLAssetWatcherTests": 1.30,
     "NeonInkAppTests.AppStoreMCPReviewTests": 1.08,
     "NeonInkAppTests.MCPEmbeddedHTTPJourneyTests": 1.06,
     "NeonInkAppTests.HTMLPassageLifecycleTests": 1.02,
     "NeonInkAppTests.AccessibilityAndKeyboardTests": 0.96,
     "NeonInkAppTests.AppStoreM4LifecycleTests": 0.95,
     "NeonInkAppTests.EditorRenameLifecycleTests": 0.90,
+    "NeonInkAppTests.STLPreviewTests": 0.70,
 }
 
 

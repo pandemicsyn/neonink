@@ -5,6 +5,7 @@ import SwiftUI
 struct ReaderAurora: View {
     let accent: Color
     var label: LocalizedStringKey = "Loading document"
+    var delay: Duration = Self.delay
     var returnToReader: (() -> Void)?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -32,7 +33,7 @@ struct ReaderAurora: View {
             }
             .task {
                 do {
-                    try await Task.sleep(for: Self.delay)
+                    try await Task.sleep(for: delay)
                     try Task.checkCancellation()
                     withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
                         visible = true
