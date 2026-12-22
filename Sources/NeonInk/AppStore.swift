@@ -1917,20 +1917,7 @@ public final class AppStore {
         guard let reviewInboxStore, !entries.isEmpty else { return }
         Task { [weak self] in
             guard let self else { return }
-            var appliedCount = 0
-            var staleCount = 0
-            for entry in entries where entry.needsReview {
-                if let result = try? await reviewInboxStore.markReviewed(
-                    documentID: entry.documentID,
-                    expectedRevision: entry.revisionState.currentRevisionID
-                ) {
-                    if result.isApplied {
-                        appliedCount += 1
-                    } else if case .staleRevision = result.rejection {
-                        staleCount += 1
-                    }
-                }
-            }
+            let (appliedCount, staleCount) = await reviewInboxStore.reviewPending(entries)
             await self.refreshReviewInboxFromStore()
             if staleCount > 0 {
                 self.showBanner(

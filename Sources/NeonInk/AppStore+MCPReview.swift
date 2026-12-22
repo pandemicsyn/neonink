@@ -1,5 +1,6 @@
 import Foundation
 import NeonInkCore
+import NeonInkKit
 import NeonInkMCP
 
 @MainActor
@@ -132,39 +133,19 @@ public extension AppStore {
 
             case .matchesCurrentDisk:
                 do {
-                    let outcome = try await reviewInboxStore.applyReviewRequest(
-                        documentID: request.documentID,
-                        expectedRevision: request.revision,
-                        at: request.requestedAt,
-                        metadata: request.metadata,
-                        isAutomatic: request.isAutomatic
-                    )
+                    let outcome = try await reviewInboxStore.applyValidatedSubmission(request)
                     guard !Task.isCancelled,
                           monitoringGeneration == generation,
                           isLibraryRegistrationUnchanged(library) else {
                         continue
                     }
-                    switch outcome {
-                    case .requested:
-                        didMutate = true
+                    if let outcome {
+                        if outcome.changed { didMutate = true }
                         clearMCPCatchUpRescanAttempt(forRequestID: request.id, libraryID: library.id)
                         await Task.detached(priority: .utility) {
-                            try? queue.complete(request, resolution: .applied)
+                            try? queue.complete(request, resolution: outcome.resolution)
                         }.value
-
-                    case .alreadyRequested:
-                        clearMCPCatchUpRescanAttempt(forRequestID: request.id, libraryID: library.id)
-                        await Task.detached(priority: .utility) {
-                            try? queue.complete(request, resolution: .applied)
-                        }.value
-
-                    case .alreadyReviewed:
-                        clearMCPCatchUpRescanAttempt(forRequestID: request.id, libraryID: library.id)
-                        await Task.detached(priority: .utility) {
-                            try? queue.complete(request, resolution: .alreadyReviewed)
-                        }.value
-
-                    case .rejected:
+                    } else {
                         // Disk already contains `request.revision`, so `ReviewInboxStore` may simply
                         // be waiting on a filesystem scan (e.g., direct write followed immediately by
                         // `request_review`). Bound catch-up rescans per request ID so a matching file
