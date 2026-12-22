@@ -531,54 +531,22 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
         let library = LibraryRecord(displayName: "Lib", rootPath: libRoot.path)
         let docID = DocumentID(libraryID: library.id, relativePath: "Doc.md")
 
-        final class PauseGate: @unchecked Sendable {
-            private let lock = NSLock()
-            private var shouldPause = false
-            private var enteredSemaphore = DispatchSemaphore(value: 0)
-            private var releaseSemaphore = DispatchSemaphore(value: 0)
-
-            func armPauseOnce() {
-                lock.lock()
-                shouldPause = true
-                enteredSemaphore = DispatchSemaphore(value: 0)
-                releaseSemaphore = DispatchSemaphore(value: 0)
-                lock.unlock()
+        // The scanner's synchronous hook runs on a detached worker. Only that
+        // worker pauses, and only until cancellation reaches the actual scan.
+        let nextPause = Mutex<XCTestExpectation?>(nil)
+        let scanner = LibrarySnapshotScanner(chunkSize: 4096, beforeOpenFileForTesting: { _ in
+            let entered = nextPause.withLock { expectation in
+                defer { expectation = nil }
+                return expectation
             }
-
-            func onBeforeOpen() {
-                lock.lock()
-                let pause = shouldPause
-                shouldPause = false
-                let entered = enteredSemaphore
-                let release = releaseSemaphore
-                lock.unlock()
-
-                if pause {
-                    entered.signal()
-                    _ = release.wait(timeout: .now() + .seconds(5))
-                }
+            guard let entered else { return }
+            entered.fulfill()
+            let deadline = ContinuousClock.now + .seconds(5)
+            while !Task.isCancelled, ContinuousClock.now < deadline {
+                Thread.sleep(forTimeInterval: 0.001)
             }
-
-            func waitUntilPaused() -> Bool {
-                lock.lock()
-                let entered = enteredSemaphore
-                lock.unlock()
-                return entered.wait(timeout: .now() + .seconds(5)) == .success
-            }
-
-            func release() {
-                lock.lock()
-                let release = releaseSemaphore
-                lock.unlock()
-                release.signal()
-            }
-        }
-
-        let gate = PauseGate()
-        let scanner = LibrarySnapshotScanner(
-            chunkSize: 4096,
-            beforeOpenFileForTesting: { _ in gate.onBeforeOpen() }
-        )
+            XCTAssertTrue(Task.isCancelled, "The paused worker was never cancelled")
+        })
         let monitor = LibraryChangeMonitor(
             configuration: LibraryChangeMonitorConfiguration(
                 debounceInterval: .milliseconds(20),
@@ -586,14 +554,16 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
                 hashChunkSize: 4096,
                 eventBufferLimit: 16
             ),
-            scanner: scanner
+            scanner: scanner,
+            deliverLiveEvents: false
         )
 
         _ = try await monitor.startMonitoring(library).get()
 
         // Part 1: Superseded in-flight scan's dirty path must be inherited by rescan(forceFullHash: false).
         try overwriteInPlacePreservingSizeAndMtime(at: docURL, newContent: "gamma-2222")
-        gate.armPauseOnce()
+        let debounced = expectation(description: "Debounced scan entered scanner")
+        nextPause.withLock { $0 = debounced }
 
         let canonicalDocPath = FSEventsEventClassifier.realPath(of: docURL.path)
         await monitor.ingestRawFSEventsForTesting(
@@ -607,16 +577,8 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
             libraryID: library.id
         )
 
-        // Wait until the debounced scan dequeues `pendingDirtyPaths` and pauses inside scanner.
-        XCTAssertTrue(gate.waitUntilPaused(), "Timed out waiting for debounced scan to enter scanner")
-
-        // Supersede the paused scan with rescan(forceFullHash: false).
-        let supersedingTask = Task {
-            await monitor.rescan(libraryID: library.id, forceFullHash: false)
-        }
-        gate.release()
-
-        let supersededOutcome = try await supersedingTask.value.get()
+        await fulfillment(of: [debounced], timeout: 5)
+        let supersededOutcome = try await monitor.rescan(libraryID: library.id, forceFullHash: false).get()
         XCTAssertEqual(
             supersededOutcome.snapshot.documents[docID]?.revision,
             DocumentRevisionHasher.sha256Hex(data: Data("gamma-2222".utf8))
@@ -625,14 +587,14 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
 
         // Part 2: Externally cancelled full rescan must preserve full-scan invalidation for the next incremental rescan.
         try overwriteInPlacePreservingSizeAndMtime(at: docURL, newContent: "gamma-3333")
-        gate.armPauseOnce()
+        let full = expectation(description: "Full rescan entered scanner")
+        nextPause.withLock { $0 = full }
 
         let cancelledScanTask = Task {
             await monitor.rescan(libraryID: library.id, forceFullHash: true)
         }
-        XCTAssertTrue(gate.waitUntilPaused(), "Timed out waiting for full rescan to pause")
+        await fulfillment(of: [full], timeout: 5)
         cancelledScanTask.cancel()
-        gate.release()
 
         let cancelledResult = await cancelledScanTask.value
         XCTAssertEqual(cancelledResult, .failure(.cancelled))
