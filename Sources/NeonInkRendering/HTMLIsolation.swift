@@ -180,7 +180,8 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
     private static let installedRules = NSMapTable<WKUserContentController, RuleBinding>.weakToStrongObjects()
     private var installedContentRuleScope: String?
     private weak var activeNavigation: WKNavigation?
-    private weak var teardownNavigation: WKNavigation?
+    private var teardownNavigation: WKNavigation?
+    private var loadAfterTeardown: IsolatedHTMLLoadTarget?
     private var activeNavigationGeneration: UInt64 = 0
     private var hasPendingActiveNavigation: Bool = false
     private var expectsSpecificNavigation: Bool = false
@@ -272,8 +273,10 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
             return false
         }
 
-        syncWebViewPreferences(on: webView)
-        webView.stopLoading()
+        if teardownNavigation == nil {
+            syncWebViewPreferences(on: webView)
+            webView.stopLoading()
+        }
 
         guard let target = IsolatedHTMLLoadTarget(
             documentURL: documentURL,
@@ -410,6 +413,7 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
         in webView: WKWebView,
         detachDelegates: Bool = false
     ) {
+        guard teardownNavigation == nil else { return }
         webView.stopLoading()
         webView.configuration.defaultWebpagePreferences.allowsContentJavaScript = false
         if detachDelegates {
@@ -450,6 +454,7 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
     }
 
     private func clearPendingNavigationState() {
+        loadAfterTeardown = nil
         activeNavigation = nil
         activeNavigationGeneration = 0
         hasPendingActiveNavigation = false
@@ -488,7 +493,13 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
             transition(to: .failed(.ruleListUnavailable))
             return
         }
-        teardownNavigation = nil
+        // WebKit can refuse a file load while it commits about:blank.
+        // Keep only the latest request until that navigation ends.
+        if teardownNavigation != nil {
+            loadAfterTeardown = target
+            transition(to: .preparing)
+            return
+        }
         syncWebViewPreferences(on: webView)
         activeNavigationGeneration = generation
         let navigation: WKNavigation?
@@ -555,9 +566,9 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
     ) -> (policy: WKNavigationActionPolicy, allowsJavaScript: Bool) {
         guard self.webView === webView, let url else { return (.cancel, false) }
         let blank = url.absoluteString.lowercased() == "about:blank"
-        // Allow the controller to unload an old page even after a rule compilation failure.
-        if teardownNavigation != nil, isMainFrame, blank, !download {
-            return (.allow, false)
+        // The outgoing page must not reload over the pending teardown.
+        if teardownNavigation != nil {
+            return (isMainFrame && blank && !download ? .allow : .cancel, false)
         }
         guard hasInstalledContentRules, let activeDocumentURL, let activeLibraryRootURL else {
             return (.cancel, false)
@@ -586,6 +597,7 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
         }
 
         guard self.webView === webView,
+              teardownNavigation == nil,
               hasInstalledContentRules,
               navigationResponse.isForMainFrame,
               let responseURL = navigationResponse.response.url,
@@ -643,9 +655,22 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
         completionHandler(.cancelAuthenticationChallenge, nil)
     }
 
+    private func finishTeardown(in webView: WKWebView) {
+        guard self.webView === webView else { return }
+        teardownNavigation = nil
+        guard let target = loadAfterTeardown else { return }
+        loadAfterTeardown = nil
+        guard IsolatedHTMLLoadTarget(documentURL: target.documentURL, libraryRootURL: target.libraryRootURL) == target else {
+            unloadActivePageIfNeeded(in: webView)
+            transition(to: .failed(.documentOutsideAllowedRoot))
+            return
+        }
+        performLoad(in: webView, target: target, generation: requestGeneration)
+    }
+
     public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         if let teardownNavigation, navigation === teardownNavigation {
-            self.teardownNavigation = nil
+            finishTeardown(in: webView)
             return
         }
 
@@ -683,6 +708,7 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
     public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         guard self.webView === webView else { return }
         clearPendingNavigationState()
+        teardownNavigation = nil
         transition(to: .failed(.webContentProcessTerminated))
     }
 
@@ -692,7 +718,7 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
         error: Error
     ) {
         if let teardownNavigation, navigation === teardownNavigation {
-            self.teardownNavigation = nil
+            finishTeardown(in: webView)
             return
         }
 

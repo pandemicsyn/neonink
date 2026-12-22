@@ -669,11 +669,46 @@ final class HTMLInteractionPolicyTests: XCTestCase {
         XCTAssertEqual(controller.state, .failed(.loadFailed))
         XCTAssertEqual(failures, 1)
         XCTAssertTrue(finished.isEmpty)
+        // Retry immediately, before WebKit can finish unloading the rejected page.
         controller.retry()
+        XCTAssertEqual(controller.state, .preparing)
+        let reload = controller.navigationDecision(in: webView, url: file, isMainFrame: true, download: false, type: .reload)
+        XCTAssertEqual(reload.policy, .cancel)
+        let resubmitted = await waitUntil { controller.state == .loaded(file) }
+        XCTAssertTrue(resubmitted)
         webView.finalURL = file
         controller.webView(webView, didFinish: nil)
         XCTAssertEqual(finished, [file])
         XCTAssertEqual(controller.state, .loaded(file))
+    }
+
+    func testRecoveryRevalidatesOnlyTheLatestQueuedReportAfterTeardown() async throws {
+        let (workspace, ruleStore) = try makeWorkspace("QueuedReport")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Library", isDirectory: true)
+        let first = try write("<p id='out'>first</p>", to: "first.html", in: root)
+        let next = try write("<p>next</p>", to: "next.html", in: root)
+        let outside = try write("<p>outside</p>", to: "outside.html", in: workspace)
+        var submitted: [URL] = []
+        let (webView, controller) = makePreview(ruleStore: ruleStore, loadHandler: { view, file, library in
+            submitted.append(file)
+            view.loadFileURL(file, allowingReadAccessTo: library)
+        })
+        defer { controller.invalidate() }
+        controller.load(documentURL: first, libraryRootURL: root)
+        await waitForOut("first", in: webView, "Initial report must load.")
+
+        controller.load(documentURL: outside, libraryRootURL: root)
+        XCTAssertEqual(controller.state, .failed(.documentOutsideAllowedRoot))
+        controller.load(documentURL: first, libraryRootURL: root)
+        controller.load(documentURL: next, libraryRootURL: root)
+        XCTAssertEqual(controller.state, .preparing)
+        try FileManager.default.removeItem(at: next)
+        try FileManager.default.createSymbolicLink(at: next, withDestinationURL: outside)
+
+        let rejected = await waitUntil { controller.state == .failed(.documentOutsideAllowedRoot) }
+        XCTAssertTrue(rejected)
+        XCTAssertEqual(submitted, [first])
     }
 
     func testRefusedFileNavigationFailsWithoutWaitingForADelegateCallbackAndCanRetry() async throws {
