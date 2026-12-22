@@ -1,9 +1,38 @@
 import Foundation
 @testable import NeonInkCore
+@testable import NeonInkMCP
 import Synchronization
 import XCTest
 
 final class MCPServiceLifetimeTests: XCTestCase {
+    func testEndpointCanCancelReplacementAtAtomicRename() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let notes = root.appendingPathComponent("Notes")
+        try FileManager.default.createDirectory(at: notes, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LibraryRecord(displayName: "Notes", rootPath: notes.path)
+        let report = notes.appendingPathComponent("report.html")
+        let original = Data("<p>Original</p>".utf8)
+        try original.write(to: report)
+        let lifetime = MCPServiceLifetime()
+
+        XCTAssertThrowsError(try MCPWriteService.apply(
+            library: library, path: "report.html",
+            expectedRevision: DocumentRevisionHasher.sha256Hex(data: original),
+            content: "<p>Replacement</p>", sectionID: nil, preview: false,
+            stateURL: root.appendingPathComponent("App/state.json"),
+            beforeAtomicRename: {
+                lifetime.invalidate()
+                try lifetime.check()
+            },
+            resolveSection: { _, _ in throw MCPAccessError.accessDenied },
+            reauthorize: { library }
+        )) { XCTAssertTrue($0 is CancellationError) }
+        XCTAssertThrowsError(try lifetime.check())
+        XCTAssertEqual(try Data(contentsOf: report), original)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: notes.path), ["report.html"])
+    }
+
     func testRetiringAnEndpointPreventsQueuedReviewAndStagedWrite() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let notes = root.appendingPathComponent("Notes")

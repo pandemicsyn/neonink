@@ -203,7 +203,7 @@ func decodeCanonicalUUID<K: CodingKey>(
     return uuid
 }
 
-func truncateUTF8Scalars(_ text: String, maxBytes: Int) -> (text: String, truncated: Bool) {
+package func truncateUTF8Scalars(_ text: String, maxBytes: Int) -> (text: String, truncated: Bool) {
     guard maxBytes > 0 else {
         return ("", !text.isEmpty)
     }

@@ -1,4 +1,5 @@
 import Foundation
+import NeonInkCore
 
 /// Live `MCPToolHandler` wired to `MCPAccessStore`, `MCPReadService`,
 /// `MCPWriteService`, `MCPReviewQueue`, and `MCPFeedbackService`.
@@ -359,7 +360,7 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
         try execute(libraryIDForConflictCheck: libraryID, requireWriteForConflictCheck: true) {
             let library = try accessStore.authorize(libraryID: libraryID, write: true)
             let store = accessStore
-            let result = try MCPWriteService.applyInternal(
+            let result = try MCPWriteService.apply(
                 library: library,
                 path: path,
                 expectedRevision: expectedRevision,
@@ -368,7 +369,7 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
                 preview: preview,
                 stateURL: stateURL,
                 limits: writeLimits,
-                hooks: MCPWriteHooks(beforeAtomicRename: { try lifetime?.check() }),
+                beforeAtomicRename: { try lifetime?.check() },
                 resolveSection: { data, resolvedSectionID in
                     try MCPReadService.sectionRange(in: data, sectionID: resolvedSectionID)
                 },

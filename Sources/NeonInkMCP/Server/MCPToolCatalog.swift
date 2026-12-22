@@ -1,5 +1,6 @@
 import Foundation
 import MCP
+import NeonInkCore
 
 /// Authoritative MCP tool discovery definitions and JSON Schemas for all supported Neon Ink tools.
 public enum MCPToolCatalog {

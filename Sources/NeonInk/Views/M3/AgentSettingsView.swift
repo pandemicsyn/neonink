@@ -1,5 +1,6 @@
 import AppKit
 import NeonInkCore
+import NeonInkMCP
 import SwiftUI
 
 struct AgentSettingsView: View {
