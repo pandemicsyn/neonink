@@ -2,14 +2,21 @@
 # Run CI-equivalent local verification in order, failing fast with one build.
 set -euo pipefail
 
-if [[ $# -gt 0 ]]; then
-    if [[ $# -eq 1 && ( "$1" == "-h" || "$1" == "--help" ) ]]; then
-        printf 'Usage: script/verify\n\nRuns in order (fail fast, single build):\n  1. script/format.sh --lint\n  2. script/test --serial\n  3. python3 -B -m unittest discover -s script\n'
-        exit 0
-    fi
-    echo "error: unexpected arguments: $*" >&2
-    exit 2
-fi
+TEST_ARGS=()
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --serial) TEST_ARGS+=("--serial") ;;
+        -h|--help)
+            printf 'Usage: script/verify [--serial]\n\nRuns in order (fail fast, single build):\n  1. script/format.sh --lint\n  2. script/test (or script/test --serial)\n  3. python3 -B -m unittest discover -s script\n'
+            exit 0
+            ;;
+        *)
+            echo "error: unexpected arguments: $*" >&2
+            exit 2
+            ;;
+    esac
+    shift
+done
 
 D="${BASH_SOURCE[0]}"; [[ "$D" == */* ]] && D="${D%/*}" || D="."
 ROOT="$(cd "$D/.." && pwd)"
@@ -17,7 +24,12 @@ cd "$ROOT"
 
 echo "==> [1/3] script/format.sh --lint"
 "$ROOT/script/format.sh" --lint
-echo "==> [2/3] script/test --serial"
-"$ROOT/script/test" --serial
+if [[ ${#TEST_ARGS[@]} -gt 0 ]]; then
+    echo "==> [2/3] script/test ${TEST_ARGS[*]}"
+    "$ROOT/script/test" "${TEST_ARGS[@]}"
+else
+    echo "==> [2/3] script/test"
+    "$ROOT/script/test"
+fi
 echo "==> [3/3] python3 -B -m unittest discover -s script"
 python3 -B -m unittest discover -s script

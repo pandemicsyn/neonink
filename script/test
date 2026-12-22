@@ -1,88 +1,437 @@
-#!/usr/bin/env bash
-# Build debug tests once, then run NeonInkAppTests alongside core + Swift Testing.
-set -euo pipefail
+#!/usr/bin/env python3
+"""Build debug tests once, then run sharded XCTest workers alongside Swift Testing."""
 
-usage() {
-    cat <<'EOF'
-Usage: script/test [--serial] [--skip-build]
+from __future__ import annotations
 
-Build debug tests once (swift build --build-tests -Xswiftc -warnings-as-errors),
-then run xcrun xctest .build/debug/NeonInkAppTests.xctest alongside
-swift test --skip-build --skip NeonInkAppTests (serial fallback without bundle/xcrun).
-  --serial      Run canonical serial swift test --skip-build
-  --skip-build  Reuse prebuilt debug test products without rebuilding
-  -h, --help    Show this help
-EOF
+import argparse
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from pathlib import Path
+
+ROOT = Path(os.path.abspath(__file__)).parents[1]
+BUILD_CMD = ("swift", "build", "--build-tests", "-Xswiftc", "-warnings-as-errors")
+SERIAL_CMD = ("swift", "test", "--skip-build")
+SWIFT_TESTING_CMD = ("swift", "test", "--skip-build", "--disable-xctest")
+
+CLASS_DECL_RE = re.compile(
+    r"^\s*(?:@[\w.]+(?:\([^)]*\))?\s+)*"
+    r"(?:(?:public|internal|private|fileprivate|open|final|nonisolated)\s+)*"
+    r"class\s+([A-Za-z_]\w*)\s*:\s*([^{]+)",
+    re.MULTILINE,
+)
+OBJC_RENAMED_XCTEST_RE = re.compile(
+    r"@objc\([^)]+\)[\s\S]{0,200}?\bclass\s+[A-Za-z_]\w*\s*:[^{]*\bXCTestCase\b"
+)
+TEST_METHOD_RE = re.compile(r"\bfunc\s+test[A-Za-z0-9_]*\s*\(")
+XCTEST_SUMMARY_RE = re.compile(
+    r"Executed\s+(\d+)\s+tests?,\s+with\s+(?:(\d+)\s+tests?\s+skipped\s+and\s+)?(\d+)\s+failures?"
+)
+ST_SUMMARY_RE = re.compile(r"Test run with\s+(\d+)\s+tests?\b")
+
+# Empirical weights (seconds) for the heaviest suites so greedy LPT bin-packing
+# spreads them across separate shards even on the first run.
+HEAVY_SUITE_WEIGHTS: dict[str, float] = {
+    "NeonInkTests.STLAssetWatcherTests": 7.25,
+    "NeonInkAppTests.HTMLPassageActiveScriptBridgeTests": 2.48,
+    "NeonInkAppTests.ReviewVisibilityTests": 2.01,
+    "NeonInkTests.LibraryChangeMonitorTests": 1.91,
+    "NeonInkTests.HTMLInteractionPolicyTests": 1.90,
+    "NeonInkAppTests.STLPreviewTests": 1.74,
+    "NeonInkTests.MermaidWebViewRendererTests": 1.52,
+    "NeonInkTests.EditorDraftStoreTests": 1.39,
+    "NeonInkAppTests.ReaderAuroraTests": 1.12,
+    "NeonInkAppTests.AppStoreMCPReviewTests": 1.08,
+    "NeonInkAppTests.MCPEmbeddedHTTPJourneyTests": 1.06,
+    "NeonInkAppTests.HTMLPassageLifecycleTests": 1.02,
+    "NeonInkAppTests.AccessibilityAndKeyboardTests": 0.96,
+    "NeonInkAppTests.AppStoreM4LifecycleTests": 0.95,
+    "NeonInkAppTests.EditorRenameLifecycleTests": 0.90,
 }
 
-SERIAL=0 SKIP_BUILD=0
-while [[ $# -gt 0 ]]; do
-    case "$1" in
-        --serial) SERIAL=1 ;;
-        --skip-build) SKIP_BUILD=1 ;;
-        -h|--help) usage; exit 0 ;;
-        *) echo "error: unknown option: $1" >&2; exit 2 ;;
-    esac
-    shift
-done
 
-D="${BASH_SOURCE[0]}"; [[ "$D" == */* ]] && D="${D%/*}" || D="."
-cd "$(cd "$D/.." && pwd)"
+@dataclass(frozen=True)
+class Job:
+    group: str
+    label: str
+    cmd: tuple[str, ...]
+    kind: str  # "xctest" | "swift-testing"
 
-if [[ $SKIP_BUILD -eq 0 ]]; then
-    echo "==> swift build --build-tests -Xswiftc -warnings-as-errors"
-    swift build --build-tests -Xswiftc -warnings-as-errors
-fi
 
-BUNDLE=".build/debug/NeonInkAppTests.xctest"
-if [[ $SERIAL -eq 1 ]]; then
-    echo "==> swift test --skip-build"
-    exec swift test --skip-build
-fi
-if [[ ! -d "$BUNDLE" || ! -f "$BUNDLE/Contents/MacOS/NeonInkAppTests" ]] || ! command -v xcrun >/dev/null 2>&1; then
-    echo "Note: $BUNDLE or xcrun unavailable; falling back to serial swift test --skip-build." >&2
-    exec swift test --skip-build
-fi
+@dataclass
+class JobResult:
+    job: Job
+    returncode: int
+    duration: float
+    log_path: Path
 
-TMP_DIR="$(mktemp -d)"
-APP_PID="" CORE_PID=""
-trap 'rm -rf "$TMP_DIR"' EXIT
-on_signal() { kill ${APP_PID:+$APP_PID} ${CORE_PID:+$CORE_PID} 2>/dev/null || true; wait 2>/dev/null || true; exit "$1"; }
-trap 'on_signal 130' INT
-trap 'on_signal 143' TERM
 
-show_result() {
-    local label="$1" status="$2" log="$3"
-    if [[ $status -eq 0 ]]; then
-        echo "PASS $label"
-        # SwiftPM also prints totals for filtered-out bundles. Keep only the
-        # populated bundle summaries, plus the separate Swift Testing result.
-        awk '
-            /Test Suite .*NeonInk(App)?Tests(\.xctest)?.* passed/ { suite = $0; next }
-            /Executed [0-9]+ tests?/ {
-                if (suite && /Executed [1-9]/) { print suite; print; found = 1 }
-                suite = ""
+def default_workers() -> int:
+    env_raw = os.environ.get("NEONINK_TEST_WORKERS", "").strip()
+    if env_raw:
+        try:
+            value = int(env_raw)
+            if value >= 1:
+                return value
+        except ValueError:
+            pass
+    cpus = os.cpu_count() or 2
+    return max(2, min(cpus, 6))
+
+
+def discover_xctest_bundles(root: Path) -> list[tuple[str, Path]]:
+    debug_dir = root / ".build" / "debug"
+    if not debug_dir.is_dir():
+        return []
+    bundles: list[tuple[str, Path]] = []
+    for entry in sorted(debug_dir.glob("*.xctest")):
+        name = entry.stem
+        binary = entry / "Contents" / "MacOS" / name
+        if entry.is_dir() and binary.is_file():
+            bundles.append((name, entry))
+    return bundles
+
+
+def discover_xctest_suites(tests_dir: Path, target: str) -> list[tuple[str, float]] | None:
+    """Return [(Target.SuiteName, weight), ...] or None if discovery should fall back."""
+    target_dir = tests_dir / target
+    if not target_dir.is_dir():
+        return None
+    swift_files = sorted(target_dir.rglob("*.swift"))
+    if not swift_files:
+        return None
+
+    parents: dict[str, set[str]] = {}
+    method_counts: dict[str, int] = {}
+    for path in swift_files:
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            return None
+        if OBJC_RENAMED_XCTEST_RE.search(text):
+            return None
+        file_methods = len(TEST_METHOD_RE.findall(text))
+        matches = list(CLASS_DECL_RE.finditer(text))
+        for idx, match in enumerate(matches):
+            cls_name = match.group(1)
+            bases = {
+                token.strip().split("<", 1)[0].split(".")[-1]
+                for token in match.group(2).split(",")
+                if token.strip()
             }
-            /Test run with [1-9][0-9]* tests?/ { print; found = 1 }
-            END { exit !found }
-        ' "$log" \
-            || { [[ -s "$log" ]] && cat "$log" || echo "  (no output)"; }
-    else
-        echo "FAIL $label (exit $status)" >&2
-        [[ -s "$log" ]] && cat "$log" >&2 || echo "  (no output)" >&2
-    fi
-}
+            parents.setdefault(cls_name, set()).update(bases)
+            # Attribute approximate test count for weighting.
+            end = matches[idx + 1].start() if idx + 1 < len(matches) else len(text)
+            span_methods = len(TEST_METHOD_RE.findall(text[match.start() : end]))
+            method_counts[cls_name] = method_counts.get(cls_name, 0) + (
+                span_methods if len(matches) > 1 else file_methods
+            )
 
-echo "==> Running concurrently: xcrun xctest $BUNDLE | swift test --skip-build --skip NeonInkAppTests"
-xcrun xctest "$BUNDLE" >"$TMP_DIR/app.log" 2>&1 & APP_PID=$!
-swift test --skip-build --skip NeonInkAppTests >"$TMP_DIR/core.log" 2>&1 & CORE_PID=$!
+    # Transitive closure of XCTestCase subclasses.
+    xctest_classes: set[str] = set()
+    changed = True
+    while changed:
+        changed = False
+        for cls_name, bases in parents.items():
+            if cls_name not in xctest_classes and ("XCTestCase" in bases or bases & xctest_classes):
+                xctest_classes.add(cls_name)
+                changed = True
 
-APP_STATUS=0; wait "$APP_PID" || APP_STATUS=$?
-CORE_STATUS=0; wait "$CORE_PID" || CORE_STATUS=$?
+    if not xctest_classes:
+        return None
 
-show_result "NeonInkAppTests" "$APP_STATUS" "$TMP_DIR/app.log"
-show_result "core + Swift Testing" "$CORE_STATUS" "$TMP_DIR/core.log"
+    weighted: list[tuple[str, float]] = []
+    for cls_name in sorted(xctest_classes):
+        spec = f"{target}.{cls_name}"
+        count = method_counts.get(cls_name, 0)
+        weight = HEAVY_SUITE_WEIGHTS.get(spec, max(0.15, 0.03 * count))
+        weighted.append((spec, weight))
+    return weighted
 
-STATUS=$(( APP_STATUS ? APP_STATUS : CORE_STATUS ))
-if [[ $STATUS -ne 0 ]]; then exit "$STATUS"; fi
-echo "All tests passed."
+
+def pack_shards(weighted_suites: list[tuple[str, float]], shard_count: int) -> list[list[str]]:
+    count = max(1, min(shard_count, len(weighted_suites)))
+    bins: list[list[str]] = [[] for _ in range(count)]
+    loads = [0.0] * count
+    for spec, weight in sorted(weighted_suites, key=lambda item: (-item[1], item[0])):
+        idx = min(range(count), key=lambda i: (loads[i], len(bins[i]), i))
+        bins[idx].append(spec)
+        loads[idx] += weight
+    return [bucket for bucket in bins if bucket]
+
+
+def allocate_shards(bundle_weights: list[tuple[str, float]], total_workers: int) -> dict[str, int]:
+    """Distribute total_workers across bundles proportionally to weight (min 1 each)."""
+    if not bundle_weights:
+        return {}
+    workers = max(len(bundle_weights), total_workers)
+    counts = {name: 1 for name, _ in bundle_weights}
+    remaining = workers - len(bundle_weights)
+    for _ in range(remaining):
+        # Give the next worker to the bundle with the highest estimated load per shard.
+        target = max(
+            bundle_weights,
+            key=lambda item: (item[1] / counts[item[0]], item[0]),
+        )[0]
+        counts[target] += 1
+    return counts
+
+
+def build_jobs(root: Path, workers: int) -> list[Job] | None:
+    if shutil.which("xcrun") is None:
+        return None
+    bundles = discover_xctest_bundles(root)
+    if not bundles:
+        return None
+
+    # Ensure every Tests/<Dir> with Swift files has a compiled bundle so we never miss a target.
+    tests_dir = root / "Tests"
+    bundle_names = {name for name, _ in bundles}
+    if tests_dir.is_dir():
+        for child in sorted(tests_dir.iterdir()):
+            if child.is_dir() and any(child.rglob("*.swift")) and child.name not in bundle_names:
+                return None
+
+    discovered: dict[str, list[tuple[str, float]] | None] = {}
+    bundle_totals: list[tuple[str, float]] = []
+    for name, _ in bundles:
+        suites = discover_xctest_suites(tests_dir, name)
+        discovered[name] = suites
+        total_weight = sum(w for _, w in suites) if suites else 1.0
+        bundle_totals.append((name, total_weight))
+
+    shard_plan = allocate_shards(bundle_totals, workers)
+    jobs: list[Job] = []
+    for name, bundle_path in bundles:
+        rel_bundle = os.path.relpath(bundle_path, root)
+        suites = discovered[name]
+        desired = shard_plan.get(name, 1)
+        if suites and desired > 1 and len(suites) > 1:
+            shards = pack_shards(suites, desired)
+            for idx, shard in enumerate(shards, start=1):
+                jobs.append(
+                    Job(
+                        group=name,
+                        label=f"{name}[{idx}/{len(shards)}]",
+                        cmd=("xcrun", "xctest", "-XCTest", ",".join(shard), rel_bundle),
+                        kind="xctest",
+                    )
+                )
+        else:
+            jobs.append(
+                Job(
+                    group=name,
+                    label=name,
+                    cmd=("xcrun", "xctest", rel_bundle),
+                    kind="xctest",
+                )
+            )
+
+    jobs.append(
+        Job(
+            group="Swift Testing",
+            label="Swift Testing",
+            cmd=SWIFT_TESTING_CMD,
+            kind="swift-testing",
+        )
+    )
+    return jobs
+
+
+def parse_xctest_totals(text: str) -> tuple[int, int, int] | None:
+    """Return (executed, skipped, failures) from the final summary line, or None."""
+    matches = XCTEST_SUMMARY_RE.findall(text)
+    if not matches:
+        return None
+    executed, skipped, failures = matches[-1]
+    return int(executed), int(skipped or 0), int(failures)
+
+
+def parse_swift_testing_totals(text: str) -> int | None:
+    matches = ST_SUMMARY_RE.findall(text)
+    if not matches:
+        return None
+    return sum(int(m) for m in matches)
+
+
+def run_jobs(jobs: list[Job], root: Path) -> int:
+    active: list[subprocess.Popen[bytes]] = []
+    interrupted_code: list[int] = []
+
+    def stop_children(signum: int, _frame: object) -> None:
+        code = 130 if signum == signal.SIGINT else 143
+        if not interrupted_code:
+            interrupted_code.append(code)
+        for proc in list(active):
+            if proc.poll() is None:
+                try:
+                    proc.terminate()
+                except OSError:
+                    pass
+
+    prev_int = signal.signal(signal.SIGINT, stop_children)
+    prev_term = signal.signal(signal.SIGTERM, stop_children)
+
+    try:
+        with tempfile.TemporaryDirectory(prefix="neonink-test-") as tmp:
+            tmp_dir = Path(tmp)
+
+            def execute(item: tuple[int, Job]) -> JobResult:
+                idx, job = item
+                log_path = tmp_dir / f"job-{idx}.log"
+                started = time.monotonic()
+                with log_path.open("wb") as log_file:
+                    proc = subprocess.Popen(
+                        job.cmd,
+                        cwd=root,
+                        stdout=log_file,
+                        stderr=subprocess.STDOUT,
+                    )
+                    active.append(proc)
+                    rc = proc.wait()
+                return JobResult(job=job, returncode=rc, duration=time.monotonic() - started, log_path=log_path)
+
+            with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
+                results = list(pool.map(execute, enumerate(jobs)))
+
+            if interrupted_code:
+                return interrupted_code[0]
+
+            groups: list[str] = []
+            by_group: dict[str, list[JobResult]] = {}
+            for res in results:
+                if res.job.group not in by_group:
+                    groups.append(res.job.group)
+                    by_group[res.job.group] = []
+                by_group[res.job.group].append(res)
+
+            exit_code = 0
+            for group in groups:
+                group_results = by_group[group]
+                failed = [r for r in group_results if r.returncode != 0]
+                if failed:
+                    if exit_code == 0:
+                        exit_code = failed[0].returncode
+                    for res in failed:
+                        print(f"FAIL {res.job.label} (exit {res.returncode})", file=sys.stderr)
+                        text = res.log_path.read_text(encoding="utf-8", errors="replace")
+                        if text.strip():
+                            sys.stderr.write(text)
+                            if not text.endswith("\n"):
+                                sys.stderr.write("\n")
+                        else:
+                            print("  (no output)", file=sys.stderr)
+                    continue
+
+                max_dur = max(r.duration for r in group_results)
+                if group_results[0].job.kind == "xctest":
+                    total_exec = 0
+                    total_skip = 0
+                    parsed_all = True
+                    for res in group_results:
+                        text = res.log_path.read_text(encoding="utf-8", errors="replace")
+                        totals = parse_xctest_totals(text)
+                        if totals is None:
+                            parsed_all = False
+                            break
+                        total_exec += totals[0]
+                        total_skip += totals[1]
+                    shard_note = f" across {len(group_results)} shards" if len(group_results) > 1 else ""
+                    if parsed_all:
+                        skip_note = f", {total_skip} skipped" if total_skip else ""
+                        print(f"PASS {group} ({total_exec} tests{skip_note}{shard_note} in {max_dur:.2f}s)")
+                    else:
+                        print(f"PASS {group}{shard_note} ({max_dur:.2f}s)")
+                        for res in group_results:
+                            text = res.log_path.read_text(encoding="utf-8", errors="replace")
+                            if text.strip():
+                                sys.stdout.write(text)
+                else:
+                    text = group_results[0].log_path.read_text(encoding="utf-8", errors="replace")
+                    total_st = parse_swift_testing_totals(text)
+                    if total_st is not None:
+                        print(f"PASS {group} ({total_st} tests in {max_dur:.2f}s)")
+                    else:
+                        print(f"PASS {group} ({max_dur:.2f}s)")
+                        if text.strip():
+                            sys.stdout.write(text)
+
+            if exit_code == 0:
+                print("All tests passed.")
+            return exit_code
+    finally:
+        for proc in active:
+            if proc.poll() is None:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+                proc.wait()
+        signal.signal(signal.SIGINT, prev_int)
+        signal.signal(signal.SIGTERM, prev_term)
+
+
+def parse_args(argv: list[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="script/test",
+        description=(
+            "Build debug tests once (swift build --build-tests -Xswiftc -warnings-as-errors), "
+            "then run sharded xcrun xctest workers concurrently with Swift Testing."
+        ),
+    )
+    parser.add_argument("--serial", action="store_true", help="Run canonical serial swift test --skip-build")
+    parser.add_argument(
+        "--skip-build", action="store_true", help="Reuse prebuilt debug test products without rebuilding"
+    )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=None,
+        metavar="N",
+        help="Total concurrent XCTest shard workers (default: min(max(2, CPUs), 6) or NEONINK_TEST_WORKERS)",
+    )
+    args = parser.parse_args(argv)
+    if args.workers is not None and args.workers < 1:
+        parser.error("--workers must be >= 1")
+    return args
+
+
+def main(argv: list[str] | None = None, root: Path = ROOT) -> int:
+    args = parse_args(argv)
+
+    if not args.skip_build:
+        print(f"==> {' '.join(BUILD_CMD)}", flush=True)
+        rc = subprocess.run(BUILD_CMD, cwd=root, check=False).returncode
+        if rc != 0:
+            return rc
+
+    if args.serial:
+        print(f"==> {' '.join(SERIAL_CMD)}", flush=True)
+        return subprocess.run(SERIAL_CMD, cwd=root, check=False).returncode
+
+    workers = args.workers if args.workers is not None else default_workers()
+    jobs = build_jobs(root, workers)
+    if jobs is None:
+        print(
+            "Note: sharded XCTest runner unavailable; falling back to serial swift test --skip-build.",
+            file=sys.stderr,
+        )
+        return subprocess.run(SERIAL_CMD, cwd=root, check=False).returncode
+
+    xctest_count = sum(1 for j in jobs if j.kind == "xctest")
+    print(
+        f"==> Running concurrently: {xctest_count} XCTest shard(s) + Swift Testing",
+        flush=True,
+    )
+    return run_jobs(jobs, root)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

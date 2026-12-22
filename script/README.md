@@ -14,7 +14,8 @@ Fast incremental checks with `-warnings-as-errors` during active work.
 
 Full debug test run from a single warnings-as-errors build.
 
-- `script/test` builds debug tests once, then runs `NeonInkAppTests` via `xcrun xctest` concurrently with `swift test` for core and Swift Testing suites.
+- `script/test` builds debug tests once, then shards `NeonInkTests` and `NeonInkAppTests` XCTest suites across concurrent `xcrun xctest` workers alongside a single Swift Testing pass (`swift test --skip-build --disable-xctest`).
+- `script/test --workers N` (or `NEONINK_TEST_WORKERS=N`) overrides the total XCTest shard count (defaults to `min(max(2, CPUs), 6)`).
 - `script/test --serial` runs the canonical serial `swift test --skip-build` pass after building.
 - `script/test --skip-build` reuses prebuilt debug test products. Only use it when your current edits are already compiled.
 
@@ -23,7 +24,7 @@ Full debug test run from a single warnings-as-errors build.
 Explicitly runs the full app checks in order, failing fast with one build. Content-only PRs skip the Mac CI workflow. The separate site workflow still covers published docs.
 
 1. `script/format.sh --lint`
-2. `script/test --serial` (warnings-as-errors build and canonical serial Swift suite)
+2. `script/test` (warnings-as-errors build and sharded Swift suite; pass `--serial` for the serial SwiftPM pass)
 3. `python3 -B -m unittest discover -s script`
 
 ## Reader corpus
