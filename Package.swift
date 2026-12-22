@@ -6,6 +6,7 @@ let package = Package(
     platforms: [.macOS("27.0")],
     products: [
         .library(name: "NeonInkCore", targets: ["NeonInkCore"]),
+        .library(name: "NeonInkKit", targets: ["NeonInkKit"]),
         .library(name: "NeonInkMCP", targets: ["NeonInkMCP"]),
         .executable(name: "NeonInk", targets: ["NeonInk"])
     ],
@@ -38,10 +39,13 @@ let package = Package(
                 .product(name: "NIOPosix", package: "swift-nio")
             ]
         ),
+        .target(name: "NeonInkKit", dependencies: ["NeonInkCore"]),
+        .testTarget(name: "NeonInkKitTests", dependencies: ["NeonInkKit", "NeonInkCore"]),
         .executableTarget(
             name: "NeonInk",
             dependencies: [
                 "NeonInkCore",
+                "NeonInkKit",
                 "NeonInkMCP",
                 .product(name: "Sparkle", package: "Sparkle"),
                 .product(name: "SentrySPM", package: "sentry-cocoa"),
