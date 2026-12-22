@@ -6,11 +6,12 @@ Neon Ink targets macOS 27.0 and opens multiple directories in place. Each direct
 
 | Component | Responsibility |
 |---|---|
-| Mac app | SwiftUI library navigation, AppKit MarkdownKit reader, TextKit 2 Markdown source editor, review inspector and conflict merge UI |
-| NeonInkKit | In-process document opening and refresh, including last-read comparison selection |
+| NeonInk | Mac app with library navigation, reader, source editor and review UI |
+| NeonInkKit | Workspace APIs for libraries, document reads, search, editing, review and agent submissions |
+| NeonInkCore | Markdown parsing, search indexing, annotations, review state, draft recovery and atomic writes |
 | NeonInkDocuments | Library records, document IDs, contained path resolution, bounded source and byte revisions |
-| NeonInkCore | Root permissions, Markdown structure, search, annotations, review baselines, human approval, recoverable drafts and atomic writes |
-| Local MCP server | Opt-in Streamable HTTP endpoint in the Mac app sharing its access store, write locks, review queue and shared comment store |
+| NeonInkRendering | Markdown rendering, live previews, Mermaid diagrams and isolated HTML previews on macOS |
+| NeonInkMCP | Local Streamable HTTP server and MCP tools for agent access |
 | Local SQLite index | Disposable, rebuildable FTS5 index for titles, headings, text search, outgoing links and backlinks |
 | Isolated HTML preview | Non-persistent `WKWebView` with an app-wide JavaScript setting, fail-closed remote blocking and a private `WKContentWorld` bridge for passage selection and highlights |
 
@@ -22,7 +23,7 @@ AppStore checks the load token, current selection and root again before publishi
 
 The standalone NeonInkDocuments library uses Foundation and CryptoKit. Call `DocumentSource.load(documentID:in:)` off the main thread with an already authorized library. It checks ownership and resolves a regular file inside the canonical root. It retains up to 2 MiB for normal reads or a 64 KiB source excerpt on fallback. Hashing still reads the entire file. Path checks precede opening the file and do not guard against concurrent path replacement.
 
-The iOS SDK check covers this library and a public API consumer. Building NeonInkKit for iPhoneOS still pulls in NeonInkCore, where `Editing/LivePreviewMarkup.swift` imports AppKit. Core also includes Mac bookmark handling, rendering and a MarkdownKit tree in `LoadedDocument`. An iOS reader would need folder authorization, platform presentation and further separation to reuse Kit’s review workflow.
+NeonInkKit, NeonInkCore and NeonInkDocuments compiled for iOS devices and simulators in a one-time check with a minimum deployment target of iOS 18.4. The check did not build an iOS app or test runtime behavior.
 
 ## Mermaid diagrams
 
