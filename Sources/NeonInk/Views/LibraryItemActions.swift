@@ -194,21 +194,44 @@ extension AppStore {
                 try checkReady(library)
                 saveImmediately()
                 let state = persistence.fileURL
-                let window = NSApp.keyWindow
-                let sheet = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 300, height: 70), styleMask: [.titled], backing: .buffered, defer: false)
-                sheet.title = "Organizing “\(id.fileName)”…"
-                let progress = NSProgressIndicator(frame: NSRect(x: 20, y: 25, width: 260, height: 18))
-                progress.startAnimation(nil)
-                sheet.contentView?.addSubview(progress)
-                window?.beginSheet(sheet, completionHandler: nil)
-                defer { window?.endSheet(sheet) }
-                let receipt = try await Task.detached { try plan.execute(stateURL: state) }.value
+                let receipt = try await performItemWrite(name: id.fileName) {
+                    try plan.execute(stateURL: state)
+                }
                 if let receipt { lastTrashedItem = receipt }
                 if action != .copy { remapSelection(plan) }
                 if action != .trash { expandDestination(libraryID: id.libraryID, directory: directory) }
                 try await reconcileItemChange(id.libraryID)
             } catch { showItemError(error) }
         }
+    }
+
+    /// Keep typing and clicks out of the reader during the commit without
+    /// flashing a sheet on ordinary renames. Await dismissal before reporting errors.
+    private func performItemWrite<Result: Sendable>(
+        name: String, operation: @escaping @Sendable () throws -> Result
+    ) async throws -> Result {
+        guard let window = NSApp.keyWindow, window.attachedSheet == nil else { throw ItemOperationError.unavailable }
+        let monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]) { event in
+            event.window === window ? nil : event
+        }
+        defer { if let monitor { NSEvent.removeMonitor(monitor) } }
+        var panel: NSPanel?
+        let presentation = Task { @MainActor in
+            do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+            guard !Task.isCancelled, window.attachedSheet == nil else { return }
+            let sheet = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 300, height: 70), styleMask: [.titled], backing: .buffered, defer: false)
+            sheet.title = "Organizing “\(name)”…"
+            let progress = NSProgressIndicator(frame: NSRect(x: 20, y: 25, width: 260, height: 18))
+            progress.startAnimation(nil)
+            sheet.contentView?.addSubview(progress)
+            panel = sheet
+            _ = await window.beginSheet(sheet)
+        }
+        let result = await Task.detached(priority: .userInitiated, operation: operation).result
+        presentation.cancel()
+        if let panel { window.endSheet(panel) }
+        await presentation.value
+        return try result.get()
     }
 
     private func checkReady(_ original: LibraryRecord) throws {
@@ -307,7 +330,7 @@ extension AppStore {
                 try checkReady(library)
                 guard receipt.matches(library) else { throw ItemOperationError.changed }
                 let state = persistence.fileURL
-                try await Task.detached { try receipt.restore(stateURL: state) }.value
+                try await performItemWrite(name: receipt.source) { try receipt.restore(stateURL: state) }
                 lastTrashedItem = nil
                 try await reconcileItemChange(library.id)
             } catch { showItemError(error) }
