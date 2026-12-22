@@ -13,10 +13,10 @@ extension BearImport {
     }
 
     static func safe(_ path: String) -> Bool {
-        let parts = path.components(separatedBy: "/")
+        let parts = LibraryFileSystem.pathComponents(path)
         return path.utf8.count <= 900 && parts.count <= 32 &&
             path.rangeOfCharacter(from: .controlCharacters) == nil &&
-            !path.contains("\\") && !path.contains(":") &&
+            !path.unicodeScalars.contains("\\") && !path.unicodeScalars.contains(":") &&
             parts.allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." && $0.utf8.count <= 255 }
     }
 
@@ -36,7 +36,7 @@ extension BearImport {
     }
 
     static func parent(_ url: URL) throws -> FileHandle {
-        guard safe(url.lastPathComponent), !url.lastPathComponent.hasPrefix(".") else { throw Failure.unsafePath }
+        guard safe(url.lastPathComponent), url.lastPathComponent.unicodeScalars.first != "." else { throw Failure.unsafePath }
         let handle = try openURL(url.deletingLastPathComponent())
         var value = stat()
         guard try info(handle).st_mode & S_IFMT == S_IFDIR else { throw Failure.unsafePath }
@@ -134,13 +134,13 @@ extension BearImport.Preview {
             for path in paths {
                 try Task.checkCancellation()
                 var prefix = stage
-                for part in path.split(separator: "/").dropLast() {
+                for part in LibraryFileSystem.pathComponents(path).dropLast() {
                     let previous = prefix
                     prefix += "/" + part
                     if directories[prefix] == nil {
                         let parent = try openDirectory(previous)
                         defer { try? parent.close() }
-                        guard mkdirat(parent.fileDescriptor, String(part), 0o700) == 0 else { throw BearImport.Failure.write }
+                        guard mkdirat(parent.fileDescriptor, part, 0o700) == 0 else { throw BearImport.Failure.write }
                         try record(prefix, directory: true)
                     }
                 }

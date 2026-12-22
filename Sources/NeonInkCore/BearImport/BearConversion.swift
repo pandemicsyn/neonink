@@ -99,9 +99,9 @@ extension BearImport.Plan {
         guard !target.contains(":"), !target.hasPrefix("#") else { return nil }
         let raw = target.trimmingCharacters(in: CharacterSet(charactersIn: "<>"))
         let decoded = raw.components(separatedBy: "#")[0].removingPercentEncoding ?? raw
-        var parts = source.split(separator: "/").dropLast().map(String.init)
-        if !decoded.hasPrefix("/") {
-            for part in decoded.components(separatedBy: "/") where part != "." {
+        var parts = LibraryFileSystem.pathComponents(source).dropLast()
+        if decoded.unicodeScalars.first != "/" {
+            for part in LibraryFileSystem.pathComponents(decoded) where part != "." {
                 if part == ".." {
                     if parts.popLast() == nil { warnings.append(.missing(source, target)); return nil }
                 } else { parts.append(part) }
@@ -125,8 +125,8 @@ extension BearImport.Plan {
     }
 
     private func relative(_ path: String, from output: String) -> String {
-        var base = output.split(separator: "/").dropLast()
-        var destination = path.split(separator: "/")[...]
+        var base = LibraryFileSystem.pathComponents(output).dropLast()
+        var destination = LibraryFileSystem.pathComponents(path)[...]
         while !base.isEmpty, base.first == destination.first {
             base = base.dropFirst()
             destination = destination.dropFirst()

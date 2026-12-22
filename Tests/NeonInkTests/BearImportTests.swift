@@ -102,6 +102,23 @@ final class BearImportTests: XCTestCase {
                        "# Heading\n#work/projects #meeting-notes #meeting-notes #tag-2026\n`#2026#` [Other](../Other.md) ![](../img.png)")
     }
 
+    func testNestedBundlePreservesLeadingCombiningMarksInNoteAndAssetNames() throws {
+        let name = "Folder/\u{0301}Trip"
+        let asset = "\u{0301}Sky.png"
+        try put("Map.md", "# Map")
+        try put(name + ".textbundle/text.md", "[[Map]] ![](assets/%CC%81Sky.png)")
+        try put(name + ".textbundle/assets/" + asset, "image")
+
+        let plan = try BearImport.preview(source: source, destination: destination)
+        XCTAssertTrue(plan.warnings.isEmpty)
+        XCTAssertEqual(Set(plan.paths), ["Map.md", name + ".md", name + "-assets/" + asset])
+        try plan.commit()
+        let note = try String(contentsOf: destination.appendingPathComponent(name + ".md"), encoding: .utf8)
+        XCTAssertEqual(note.removingPercentEncoding, "[Map](../Map.md) ![](\u{0301}Trip-assets/\(asset))")
+        let image = destination.appendingPathComponent(name + "-assets/" + asset)
+        XCTAssertEqual(try Data(contentsOf: image), Data("image".utf8))
+    }
+
     func testBundleRetryAndCleanupFailure() throws {
         try put("A.textbundle/text.markdown", "Hi")
         let plan = try BearImport.preview(source: source.appendingPathComponent("A.textbundle"), destination: destination)
