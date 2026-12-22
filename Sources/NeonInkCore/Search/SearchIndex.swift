@@ -224,17 +224,23 @@ public actor SearchIndex {
         }
     }
 
-    /// Matches a literal token phrase. FTS operators in user input have no special meaning.
+    /// FTS5 treats only the last token as a prefix when the star follows the closing quote.
+    /// Keep all user input inside the quotes so it cannot introduce search operators.
+    private static func prefixPhrase(for query: String) -> String? {
+        let input = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !input.isEmpty, !input.utf8.contains(0) else { return nil }
+        return "\"" + input.replacingOccurrences(of: "\"", with: "\"\"") + "\"*"
+    }
+
+    /// Matches consecutive words, allowing a prefix for the final word.
     public func search(
         _ query: String,
         allowedLibraryIDs: Set<UUID>,
         limit: Int = 100
     ) throws -> [SearchResult] {
-        let input = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !allowedLibraryIDs.isEmpty, limit > 0, !input.isEmpty, !input.utf8.contains(0) else {
+        guard !allowedLibraryIDs.isEmpty, limit > 0, let phrase = Self.prefixPhrase(for: query) else {
             return []
         }
-        let phrase = "\"" + input.replacingOccurrences(of: "\"", with: "\"\"") + "\""
         let sortedAllowed = allowedLibraryIDs.map(\.uuidString).sorted()
         let placeholders = Array(repeating: "?", count: sortedAllowed.count).joined(separator: ",")
         let bindings: [SQLiteBinding] = [.text(phrase)]
@@ -269,14 +275,12 @@ public actor SearchIndex {
         allowedLibraryIDs: Set<UUID>,
         limit: Int = 100
     ) throws -> [SearchSnippetResult] {
-        let input = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !allowedLibraryIDs.isEmpty, limit > 0, !input.isEmpty, !input.utf8.contains(0) else {
+        guard !allowedLibraryIDs.isEmpty, limit > 0, let phrase = Self.prefixPhrase(for: query) else {
             return []
         }
 
         let startMarker = "\u{1E}"
         let endMarker = "\u{1F}"
-        let phrase = "\"" + input.replacingOccurrences(of: "\"", with: "\"\"") + "\""
         let sortedAllowed = allowedLibraryIDs.map(\.uuidString).sorted()
         let placeholders = Array(repeating: "?", count: sortedAllowed.count).joined(separator: ",")
         let bindings: [SQLiteBinding] = [
