@@ -6,6 +6,8 @@ On first launch, press Return for **Get started**. Use **←** and **→** to pr
 
 Press **⌘K** to find a document by name or path. Use the arrow keys to select a match and Return to open it. Escape closes Quick Open without changing documents. If a search starts in your current library and has no match there, **Elsewhere** lists matching files from other libraries. Choosing a specific library keeps the results there until you expand the search. The complete path appears below the list. Press **⌘Return** to reveal that file in Finder.
 
+In the source build, select a library or folder and press **⌘N** for a new note or **⇧⌘N** for a new folder. Type the name in the sidebar. Return creates the item and Escape cancels.
+
 ## Reader shortcuts
 
 | To do this | Press |

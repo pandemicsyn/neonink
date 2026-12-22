@@ -718,6 +718,10 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
         columns.visibility = .all
         columns.reserveInspectorSpace(true)
         XCTAssertEqual(columns.visibility, .doubleColumn)
+        columns.reserveInspectorSpace(true, creating: true)
+        XCTAssertEqual(columns.visibility, .all)
+        columns.reserveInspectorSpace(true, creating: false)
+        XCTAssertEqual(columns.visibility, .doubleColumn)
         columns.reserveInspectorSpace(false)
         XCTAssertEqual(columns.visibility, .all)
         columns.visibility = .doubleColumn
@@ -727,6 +731,8 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
         columns.visibility = .all
         columns.reserveInspectorSpace(true)
         columns.visibility = .detailOnly
+        columns.reserveInspectorSpace(true, creating: true)
+        XCTAssertEqual(columns.visibility, .all)
         columns.reserveInspectorSpace(false)
         XCTAssertEqual(columns.visibility, .detailOnly)
     }

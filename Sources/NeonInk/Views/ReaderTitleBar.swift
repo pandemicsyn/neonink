@@ -203,6 +203,7 @@ struct KeyboardHelp: View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Keyboard Shortcuts").font(.title2.bold())
             ForEach([
+                ("New Note", "⌘N"), ("New Folder", "⇧⌘N"),
                 ("Quick Open", "⌘K"), ("Search text", "⌥⌘F"), ("Inbox", "⇧⌘I"),
                 ("Find in Document", "⌘F"), ("Live Preview or Read", "⌥⌘E"), ("Toggle Source", "⌥⌘U"),
                 ("Toggle Task in Live", "⌥⌘↩"), ("Show or Hide Inspector", "⌥⌘O"),

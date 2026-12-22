@@ -153,6 +153,8 @@ public struct DocumentSnapshot: Hashable, Identifiable, Sendable {
 public struct LibrarySnapshot: Equatable, Sendable {
     /// Identity of the directory pinned during discovery. Synthetic snapshots may omit it.
     public let scannedRootIdentity: FilesystemIdentity?
+    /// Visible directory paths, including those without supported documents.
+    public internal(set) var folders: Set<String> = []
     /// Only a completed filesystem scan can supply the inventory used for search.
     var scannedExclusions: [String]?
     public let libraryID: UUID

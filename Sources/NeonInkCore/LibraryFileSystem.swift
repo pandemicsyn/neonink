@@ -334,6 +334,11 @@ public extension LibraryFileSystem {
     }
 
     static func scanLibrary(_ library: LibraryRecord) -> Result<[DocumentItem], LibraryScanError> {
+        var folders = Set<String>()
+        return scanLibrary(library, folders: &folders)
+    }
+
+    static func scanLibrary(_ library: LibraryRecord, folders: inout Set<String>) -> Result<[DocumentItem], LibraryScanError> {
         let canonicalRoot = canonicalDirectoryURL(for: library.rootURL)
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: canonicalRoot.path, isDirectory: &isDir) else {
@@ -349,6 +354,7 @@ public extension LibraryFileSystem {
         let normalized = normalizedExclusions(library.exclusions)
         let resourceKeys: [URLResourceKey] = [
             .isDirectoryKey,
+            .isPackageKey,
             .isRegularFileKey,
             .isSymbolicLinkKey,
             .fileSizeKey,
@@ -420,6 +426,8 @@ public extension LibraryFileSystem {
             if values.isDirectory == true {
                 if isPathExcluded(relativePath: relPath, normalizedExclusions: normalized, isDirectory: true) {
                     enumerator.skipDescendants()
+                } else if values.isPackage != true {
+                    folders.insert(relPath)
                 }
                 continue
             }
@@ -460,7 +468,7 @@ public extension LibraryFileSystem {
         return .success(items)
     }
 
-    static func buildFolderTree(for libraryID: UUID, from items: [DocumentItem]) -> [FolderNode] {
+    static func buildFolderTree(for libraryID: UUID, from items: [DocumentItem], folders: Set<String> = []) -> [FolderNode] {
         final class BuilderNode {
             let name: String
             let relativePath: String
@@ -488,12 +496,8 @@ public extension LibraryFileSystem {
         }
 
         let root = BuilderNode(name: "", relativePath: "")
-        for item in items {
-            let dir = item.directoryPath
-            guard !dir.isEmpty else {
-                root.directCount += 1
-                continue
-            }
+        func directory(_ dir: String) -> BuilderNode {
+            guard !dir.isEmpty else { return root }
             let components = dir.split(separator: "/").map(String.init)
             var current = root
             var accumulated = ""
@@ -507,8 +511,10 @@ public extension LibraryFileSystem {
                     current = next
                 }
             }
-            current.directCount += 1
+            return current
         }
+        for path in folders { _ = directory(path) }
+        for item in items { directory(item.directoryPath).directCount += 1 }
 
         return root.children.values
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }

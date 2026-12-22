@@ -30,6 +30,26 @@ public final class MarkdownSourceTextView: NSTextView {
     /// Dedicated fallback undo manager when not attached to a window or delegate.
     public var fallbackUndoManager: UndoManager?
 
+    /// SwiftUI can update the representable before AppKit attaches its scroll view.
+    /// Wait for both events and finish the handoff outside the current layout pass.
+    var pendingFocus: ((MarkdownSourceTextView) -> Void)? {
+        didSet { scheduleFocusIfAttached() }
+    }
+
+    override public func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        scheduleFocusIfAttached()
+    }
+
+    private func scheduleFocusIfAttached() {
+        guard pendingFocus != nil, window != nil, isEditable else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, window != nil, isEditable, let focus = pendingFocus else { return }
+            pendingFocus = nil
+            focus(self)
+        }
+    }
+
     /// Invoked on `Cmd+S` when this text view is first responder and not in IME composition.
     public var onSaveShortcut: (() -> Void)?
 
@@ -601,6 +621,7 @@ public final class EditorUndoController {
         if let view = textView, scrollView.documentView === view {
             scrollView.documentView = nil
         }
+        textView?.pendingFocus = nil
         textView?.delegate = nil
         textView?.onOpenLink = nil
         textView?.onSaveShortcut = nil
@@ -744,6 +765,7 @@ public struct EditorTextViewBridge: NSViewRepresentable {
     public let centerColumnWidth: Bool
     public let accessibilityLabel: String
     public let pendingCommand: EditorCommandRequest?
+    private let initialFocus: ((MarkdownSourceTextView) -> Void)?
     public let undoController: EditorUndoController?
     public let onCommandHandled: ((Int) -> Void)?
     public let onSaveShortcut: () -> Void
@@ -761,6 +783,7 @@ public struct EditorTextViewBridge: NSViewRepresentable {
         centerColumnWidth: Bool = true,
         accessibilityLabel: String = "Markdown source editor",
         pendingCommand: EditorCommandRequest? = nil,
+        initialFocus: ((MarkdownSourceTextView) -> Void)? = nil,
         undoController: EditorUndoController? = nil,
         onCommandHandled: ((Int) -> Void)? = nil,
         onSaveShortcut: @escaping () -> Void = {},
@@ -777,6 +800,7 @@ public struct EditorTextViewBridge: NSViewRepresentable {
         self.centerColumnWidth = centerColumnWidth
         self.accessibilityLabel = accessibilityLabel
         self.pendingCommand = pendingCommand
+        self.initialFocus = initialFocus
         self.undoController = undoController
         self.onCommandHandled = onCommandHandled
         self.onSaveShortcut = onSaveShortcut
@@ -867,6 +891,7 @@ public struct EditorTextViewBridge: NSViewRepresentable {
             documentID: documentID,
             undoResetRevision: undoResetRevision
         )
+        textView.pendingFocus = initialFocus
         coordinator.handlePendingCommandIfNeeded(pendingCommand)
     }
 

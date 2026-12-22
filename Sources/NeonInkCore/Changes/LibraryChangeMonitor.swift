@@ -719,7 +719,7 @@ public actor LibraryChangeMonitor {
                 updatedState.currentSnapshot = snapshot
                 states[libraryID] = updatedState
 
-                if reconciliation.hasChanges || wasUnavailable {
+                if reconciliation.hasChanges || previousSnapshot.folders != snapshot.folders || wasUnavailable {
                     emit(.updated(snapshot: snapshot, reconciliation: reconciliation))
                 }
                 finalResult = .success(

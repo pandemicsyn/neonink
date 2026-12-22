@@ -22,6 +22,10 @@ struct SidebarView: View {
     var body: some View {
         let colors = store.activeColors
         VStack(spacing: 0) {
+            if let draft = store.creation {
+                LibraryCreationView(store: store, draft: draft).id(draft.id)
+                Divider()
+            }
             ScrollView {
                 VStack(alignment: .leading, spacing: 4) {
                     allLibrariesRow(colors: colors)
@@ -786,6 +790,9 @@ private struct FolderTreeNodeView: View {
             }
             .accessibilityLabel("Folder \(node.name), \(SidebarView.documentCountLabel(node.documentCount))")
             .accessibilityHint("Filter document list to \(node.relativePath)")
+            .contextMenu {
+                CreationActions(store: store, destination: .folder(libraryID: node.libraryID, relativePath: node.relativePath))
+            }
 
             if hasChildren && isExpanded {
                 ForEach(node.children) { child in
@@ -853,6 +860,8 @@ struct LibraryActions: View {
         let status = store.mcpGrantStatus(for: library.id)
         let index = store.libraries.firstIndex { $0.id == library.id }
         let offline = store.offlineLibraryIDs.contains(library.id)
+        CreationActions(store: store, destination: .library(library.id))
+        Divider()
         Section(store.libraryLabel(for: library.id)) {
             Text(status.isBlocked ? "Agent access paused" : (status.effectiveLevel == .off ? "Agent access off in Neon Ink" : "Agents · \(status.effectiveLevel.displayName)"))
             Button("Show in Finder", systemImage: "folder") {

@@ -148,7 +148,13 @@ struct ReaderRestingView: View {
         case .emptyFolder(let folder):
             Text("No Markdown or HTML files in \(store.documentListLocation)")
                 .font(.title2).accessibilityAddTraits(.isHeader).lineLimit(3)
-            Text("Add a Markdown or HTML file to see it here.")
+            if store.canBeginCreation {
+                HStack {
+                    Button("New Note") { store.beginCreation(.note) }.buttonStyle(.borderedProminent)
+                    Button("New Folder") { store.beginCreation(.folder) }
+                }
+                .disabled(store.creation != nil)
+            }
             if let folder {
                 Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([folder]) }
             } else {

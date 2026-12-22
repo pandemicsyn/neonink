@@ -19,6 +19,32 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
 
     // MARK: - TextKit 2 Configuration & Accessibility
 
+    func testEditorFocusWaitsForWindowAndHonorsCancellation() async {
+        let view = MarkdownSourceTextView.makeTextKit2Editor(accessibilityLabel: "New note")
+        let scroll = NSScrollView()
+        scroll.documentView = view
+        view.pendingFocus = { editor in editor.window?.makeFirstResponder(editor) }
+        await Task.yield()
+        XCTAssertNotNil(view.pendingFocus)
+
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = scroll
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        XCTAssertTrue(window.firstResponder === view)
+        XCTAssertNil(view.pendingFocus)
+
+        view.pendingFocus = { _ in XCTFail("Cancelled focus request ran") }
+        view.pendingFocus = nil
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+    }
+
     func testTextViewUsesTextKit2DisablesSmartSubstitutionsAndConfiguresAccessibility() {
         let textView = MarkdownSourceTextView.makeTextKit2Editor(
             accessibilityLabel: "Markdown source editor for Migration Plan"

@@ -33,9 +33,12 @@ Neon Ink shows every [theme](themes.md) in one gallery and marks HTML files with
 
 ### Create and organize files and folders
 
-**First priority for [milestone 7](../ROADMAP.md#7-navigate-and-organize-your-workspace).** Start in an empty library, make a folder and write your first note without switching to Finder. These actions change files on disk. They leave agent permissions alone and keep your own work out of the review Inbox.
+In the source build, select a library or folder and choose **File → New Note** (`⌘N`) or **New Folder** (`⇧⌘N`). You can also right-click the destination or use the buttons in an empty library. From All Libraries, choose a library if you have more than one.
 
-- **New Note** (`⌘N`) creates a Markdown file in the selected folder and opens it ready to type. **New Folder** (`⇧⌘N`) lets you name a subfolder in place. Both work at the library root and in nested folders. Choose a destination only when the selection is ambiguous. Empty folders stay visible after relaunch.
+Name the item in the sidebar. Press Return to create it or Escape to cancel. If the name is taken, enter a different one. New notes open ready to type. Neon Ink keeps the Markdown extension you enter (`.md`, `.markdown`, `.mdown` or `.mkd`) and adds `.md` to any other name. Empty folders stay visible after relaunch. Creating an item leaves agent permissions unchanged and keeps your own work out of the review Inbox.
+
+**Also planned for [milestone 7](../ROADMAP.md#7-navigate-and-organize-your-workspace)**
+
 - **Copy and Paste** (`⌘C`, `⌘V`) work on the selected file or folder when the file list or sidebar has focus. Copies have their own history and inherit no drafts, annotations or approvals. If a name is taken, offer a unique name or cancel.
 - **Move To…** and **Rename** work from a menu or the keyboard. You can also drag an item to another folder in the library. Preview incoming links and relative links that would break, then choose which to update. Keep open documents, drafts, reading positions and review history with the originals. If a link update changes an approved document, its approval stays with the earlier revision.
 - **Move to Trash** (`⌘⌫`) deletes a file or subfolder with an option to undo. Before trashing a folder, show what it contains, including items hidden from the library view. Resolve pending edits first. If Trash is unavailable, leave the files in place. **Remove from Neon Ink** only disconnects a library and clears its local app data.

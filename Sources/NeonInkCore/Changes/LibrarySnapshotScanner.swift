@@ -132,7 +132,8 @@ public struct LibrarySnapshotScanner: Sendable {
 
         // Reuse LibraryFileSystem.scanLibrary for exclusions, symlink skipping, and format filtering.
         let discoveredItems: [DocumentItem]
-        switch LibraryFileSystem.scanLibrary(library) {
+        var folders = Set<String>()
+        switch LibraryFileSystem.scanLibrary(library, folders: &folders) {
         case .success(let items):
             if let filterDiscoveredItemsForTesting {
                 discoveredItems = filterDiscoveredItemsForTesting(items)
@@ -217,6 +218,7 @@ public struct LibrarySnapshotScanner: Sendable {
             documents: documents,
             scannedRootIdentity: pinnedRoot.identity
         )
+        snapshot.folders = folders
         snapshot.scannedExclusions = library.exclusions
         return .success(snapshot)
     }

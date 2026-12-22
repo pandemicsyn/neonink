@@ -44,6 +44,15 @@ public struct EditorPane: View {
         self.controller = controller
     }
 
+    private var newNoteFocus: ((MarkdownSourceTextView) -> Void)? {
+        guard let controller, let id = controller.newNoteFocus, controller.session.documentID == id else { return nil }
+        return { [weak controller] view in
+            guard let controller, controller.newNoteFocus == id, controller.session.documentID == id,
+                  let window = view.window, window.makeFirstResponder(view), window.firstResponder === view else { return }
+            controller.newNoteFocus = nil
+        }
+    }
+
     private var colors: ThemePaletteColors {
         themeSnapshot.colors
     }
@@ -115,6 +124,7 @@ public struct EditorPane: View {
                         ? "Markdown source editor for \(state.documentTitle)"
                         : "Live Preview editor for \(state.documentTitle)",
                     pendingCommand: pendingCommand,
+                    initialFocus: newNoteFocus,
                     undoController: undoController,
                     onCommandHandled: acknowledgeFormattingCommand,
                     onSaveShortcut: triggerStandardSave,

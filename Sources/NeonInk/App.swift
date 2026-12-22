@@ -430,6 +430,14 @@ struct NeonInkCommands: Commands {
         }
 
         CommandGroup(replacing: .newItem) {
+            Group {
+                Button("New Note") { openMainReaderWindow(); store.beginCreation(.note) }
+                    .keyboardShortcut("n")
+                Button("New Folder") { openMainReaderWindow(); store.beginCreation(.folder) }
+                    .keyboardShortcut("n", modifiers: [.command, .shift])
+            }
+            .disabled(store.creation != nil || !store.canBeginCreation)
+            Divider()
             Button("Add Library…") {
                 openMainReaderWindow()
                 store.presentAddLibraryPanel()
@@ -790,7 +798,18 @@ struct WorkspaceColumns {
     var visibility: NavigationSplitViewVisibility = .automatic
     private var prior: NavigationSplitViewVisibility?
 
-    mutating func reserveInspectorSpace(_ reserve: Bool) {
+    private var beforeCreation: NavigationSplitViewVisibility?
+
+    mutating func reserveInspectorSpace(_ reserve: Bool, creating: Bool = false) {
+        if creating {
+            if beforeCreation == nil { beforeCreation = visibility }
+            visibility = .all
+            return
+        }
+        if let beforeCreation {
+            visibility = beforeCreation
+            self.beforeCreation = nil
+        }
         if reserve {
             guard prior == nil, visibility == .automatic || visibility == .all else { return }
             prior = visibility
@@ -938,7 +957,10 @@ struct MainContentView: View {
                     isNarrow = narrow
                 }
                 .onChange(of: isNarrow && store.showOutline && store.currentDocumentID != nil, initial: true) { _, reserve in
-                    columns.reserveInspectorSpace(reserve)
+                    columns.reserveInspectorSpace(reserve, creating: store.creation != nil)
+                }
+                .onChange(of: store.creation?.id, initial: true) { _, id in
+                    columns.reserveInspectorSpace(isNarrow && store.showOutline && store.currentDocumentID != nil, creating: id != nil)
                 }
             }
         }
