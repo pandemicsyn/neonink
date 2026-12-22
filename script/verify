@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run macOS checks and script tests. CI also runs script/check-ios-documents.
+# Run macOS checks and script tests.
 set -euo pipefail
 
 TEST_ARGS=()

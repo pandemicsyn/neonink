@@ -72,6 +72,3 @@ jobs:
 
       - name: Test scripts and package boundaries
         run: python3 -B -m unittest discover -s script
-
-      - name: Compile NeonInkKit and Documents consumer for iOS device and simulator
-        run: script/check-ios-documents

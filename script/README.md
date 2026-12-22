@@ -10,11 +10,11 @@ Fast incremental checks with `-warnings-as-errors` during active work.
 - `script/check <area>` targets one area (`reader`, `editor`, `review`, `mcp`, `stl`, `mermaid`, `search` or `library`).
 - `script/check --filter REGEX` runs an incremental `swift test` with a custom filter regex.
 
-## `script/check-ios-documents`
+## Portability
 
-With full Xcode selected and both iOS SDKs installed, run `script/check-ios-documents`. CI runs the same command after macOS tests. It builds NeonInkKit (including Core and Documents) for arm64 iOS 18.4 and its simulator with warnings as errors. For each SDK it also compiles [a standalone Markdown reader](ReadMarkdown.swift) against the public Documents API. This checks compilation only. It does not link or run an iOS app.
+`script/verify` and CI check SwiftPM dependencies and direct imports for Documents, Core and Kit. Run just these checks with `python3 -B -m unittest script/test_portability.py` from the repository root.
 
-Run `python3 -B -m unittest script/test_portability.py` from the repository root to check the SwiftPM dependencies and direct imports of Documents, Core and Kit. This also runs in `script/verify` and CI. It uses the selected Xcode toolchain’s SwiftParser to inspect all conditional branches. Review changes to the allowlists in [test_portability.py](test_portability.py) when introducing dependencies.
+`script/check-ios-documents` is manual only. With both iOS SDKs installed, it compiles NeonInkKit and a [Documents client](ReadMarkdown.swift) for arm64 iOS 18.4 device and simulator. It does not link or run an app.
 
 ## `script/test`
 
