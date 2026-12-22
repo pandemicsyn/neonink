@@ -507,8 +507,6 @@ public final class AppStore {
 
     private let searchSession: SearchSessionController
     var pendingFullSearchResyncLibraryIDs: Set<UUID> = []
-    private var searchDebounceTask: Task<Void, Never>?
-    private var backlinksTask: Task<Void, Never>?
 
     private var didLoadAuthoritativeStateOnLaunch: Bool = false
     var monitoringGeneration: UInt64 = 0
@@ -848,10 +846,7 @@ public final class AppStore {
         monitorEventsTask = nil
         monitoringReadyTask?.cancel()
         monitoringReadyTask = nil
-        searchDebounceTask?.cancel()
-        searchDebounceTask = nil
-        backlinksTask?.cancel()
-        backlinksTask = nil
+        searchSession.cancelPendingQueries()
         for task in humanSaveRescanTasks.values {
             task.cancel()
         }
@@ -1428,7 +1423,9 @@ public final class AppStore {
 
     public func updateSearchQuery(_ newQuery: String) {
         searchQuery = newQuery
-        scheduleDebouncedSearch()
+        searchSession.scheduleSearch(query: newQuery) { [weak self] in
+            self?.executeSearchNow()
+        }
     }
 
     public func updateSearchScope(_ newScope: FullTextSearchScope) {
@@ -1438,23 +1435,7 @@ public final class AppStore {
         }
     }
 
-    private func scheduleDebouncedSearch() {
-        searchDebounceTask?.cancel()
-        let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            searchSession.invalidateSearchQueriesAndSetIdleIfNotRebuilding()
-            return
-        }
-        searchSession.setSearchingIfNotRebuilding()
-        searchDebounceTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(140))
-            guard !Task.isCancelled, let self else { return }
-            self.executeSearchNow()
-        }
-    }
-
     public func executeSearchNow() {
-        searchDebounceTask?.cancel()
         var modifiedByDocID: [DocumentID: Date] = [:]
         for docs in documentsByLibrary.values {
             for doc in docs {
@@ -1497,8 +1478,7 @@ public final class AppStore {
     }
 
     public func refreshBacklinksForCurrentDocument() {
-        backlinksTask?.cancel()
-        backlinksTask = searchSession.refreshBacklinks(
+        searchSession.refreshBacklinks(
             for: currentDocumentID,
             libraries: libraries,
             offlineLibraryIDs: offlineLibraryIDs,
@@ -1556,10 +1536,6 @@ public final class AppStore {
     /// libraries without unlinking a live database handle and without touching user files or review history.
     /// Overlapping rebuild requests coalesce cleanly inside `SearchIndexCoordinator`.
     public func rebuildSearchIndex() {
-        searchDebounceTask?.cancel()
-        backlinksTask?.cancel()
-        backlinksTask = nil
-
         let currentLibraries = libraries
         _ = searchSession.rebuildSearchIndex(
             libraries: currentLibraries,

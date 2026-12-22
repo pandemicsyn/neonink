@@ -23,6 +23,60 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
         return fileURL
     }
 
+    // MARK: - Full-text query lifecycle
+
+    @MainActor
+    func testTypingInvalidatesInFlightSearchBeforeLatestDebounceFires() async throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let session = SearchSessionController(coordinator: SearchIndexCoordinator(
+            databaseURL: root.appendingPathComponent("search.sqlite")
+        ))
+        var states: [FullTextSearchState] = []
+        session.onSearchStateChange = { states.append($0) }
+        let old = try XCTUnwrap(session.executeSearch(
+            query: "old", scope: .allLibraries,
+            libraries: [LibraryRecord(displayName: "Notes", rootPath: root.path)],
+            offlineLibraryIDs: [], modifiedDatesByDocumentID: [:]
+        ))
+        let replaced = try XCTUnwrap(session.scheduleSearch(query: "n") { XCTFail("Superseded") })
+        var runs = 0
+        let latest = try XCTUnwrap(session.scheduleSearch(query: "new") { runs += 1 })
+
+        await old.value
+        await replaced.value
+        await latest.value
+        XCTAssertTrue(replaced.isCancelled)
+        XCTAssertEqual(runs, 1)
+        XCTAssertEqual(states, [.searching, .searching, .searching])
+    }
+
+    @MainActor
+    func testClearImmediateSearchAndShutdownCancelDebounce() async throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let session = SearchSessionController(coordinator: SearchIndexCoordinator(
+            databaseURL: root.appendingPathComponent("search.sqlite")
+        ))
+        let cleared = try XCTUnwrap(session.scheduleSearch(query: "a") { XCTFail("Cleared") })
+        XCTAssertNil(session.scheduleSearch(query: "  \n") { XCTFail("Blank query") })
+        XCTAssertEqual(session.searchState, .idle)
+
+        let submitted = try XCTUnwrap(session.scheduleSearch(query: "b") { XCTFail("Already submitted") })
+        session.executeSearch(
+            query: "b", scope: .allLibraries, libraries: [],
+            offlineLibraryIDs: [], modifiedDatesByDocumentID: [:]
+        )
+        XCTAssertEqual(session.searchState, .results([]))
+
+        let stopped = try XCTUnwrap(session.scheduleSearch(query: "c") { XCTFail("Stopped") })
+        session.cancelPendingQueries()
+        for task in [cleared, submitted, stopped] {
+            XCTAssertTrue(task.isCancelled)
+            await task.value
+        }
+    }
+
     // MARK: - 1. Mid-Rebuild Updates After Disk Scan Drain Cleanly
 
     func testRebuildDrainsLateUpdatesAfterDiskScanWithHasPendingWorkFalseBacklinksAndQueries() async throws {
