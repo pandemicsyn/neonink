@@ -78,6 +78,19 @@ final class LibraryItemOperationTests: XCTestCase {
         XCTAssertThrowsError(try LibraryItemPlan(library: record, source: "Field", action: .trash))
     }
 
+    func testDescendantCheckRespectsPinnedVolumeCaseSensitivity() throws {
+        XCTAssertFalse(LibraryItemPlan.isDescendant("a/A", of: "A", caseSensitive: true))
+        XCTAssertTrue(LibraryItemPlan.isDescendant("a/A", of: "A", caseSensitive: false))
+        for sensitive in [true, false] {
+            XCTAssertTrue(LibraryItemPlan.isDescendant("A/Child/A", of: "A", caseSensitive: sensitive))
+            XCTAssertFalse(LibraryItemPlan.isDescendant("Archive/A", of: "A", caseSensitive: sensitive))
+        }
+        for action in [LibraryItemPlan.Action.copy, .move] {
+            XCTAssertThrowsError(try LibraryItemPlan(library: library, source: "Field", action: action, destination: "Field/Day/Field"))
+            XCTAssertThrowsError(try LibraryItemPlan(library: library, source: "Field", action: action, destination: "field/Day/Field"))
+        }
+    }
+
     func testLargeTreeAndCaseOnlyRename() throws {
         for n in 0..<320 {
             try Data().write(to: root.appendingPathComponent("Field/Day/Item-\(n).md"))

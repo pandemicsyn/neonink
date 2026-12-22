@@ -74,6 +74,11 @@ public struct LibraryItemPlan: Sendable {
         return fd
     }
 
+    static func isDescendant(_ destination: String, of source: String, caseSensitive: Bool) -> Bool {
+        if caseSensitive { return destination.hasPrefix(source + "/") }
+        return destination.lowercased().hasPrefix(source.lowercased() + "/")
+    }
+
     public init(library: LibraryRecord, source: String, action: Action, destination: String? = nil) throws {
         try Self.validate(source)
         let root = try Self.root(library)
@@ -87,7 +92,7 @@ public struct LibraryItemPlan: Sendable {
         guard (action == .trash) == (destination == nil) else { throw ItemOperationError.invalid }
         if let destination {
             try Self.validate(destination)
-            guard !destination.lowercased().hasPrefix(source.lowercased() + "/") else { throw ItemOperationError.invalid }
+            guard !Self.isDescendant(destination, of: source, caseSensitive: root.isCaseSensitiveVolume) else { throw ItemOperationError.invalid }
             let parent = try Self.directory(destination.parentPath, root: root)
             defer { close(parent) }
             parentIdentity = PinnedRootIdentityGuard.captureIdentity(ofDirectoryFD: parent)

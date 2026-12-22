@@ -846,6 +846,14 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
                 }
             }
         }
+        try window.sendPaneKey("\r", 36, modifiers: .shift)
+        XCTAssertFalse(store.hasPendingReaderOpen)
+        try window.sendPaneKey(" ", 49, modifiers: .option)
+        XCTAssertFalse(store.hasPendingReaderOpen)
+        XCTAssertEqual(store.currentDocumentID, rows[16].id)
+        try window.sendPaneKey("\r", 36)
+        let opened = await waitUntil { store.currentDocumentID == rows[0].id }
+        XCTAssertTrue(opened)
     }
 
     func testPaneKeysRespectChildControlsAndRepeatedFocusRequests() async throws {
