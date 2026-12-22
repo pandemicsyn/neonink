@@ -515,8 +515,9 @@ public enum MarkdownDocumentRenderer {
         document: DocumentNode,
         outline: [OutlineHeading],
         snapshot: ResolvedThemeSnapshot,
-        contentWidth: CGFloat
+        contentWidth: CGFloat, wiki: WikiLibrary? = nil
     ) async -> RenderedMarkdownDocument {
+        let images = wiki.map(WikiImages.init)
         if Task.isCancelled {
             return .empty
         }
@@ -661,6 +662,7 @@ public enum MarkdownDocumentRenderer {
                 applyMinimumTopSpacing(baseSize * 0.65, toFirstParagraphOf: blockAttr)
             }
 
+            if let images { await embedImages(in: blockAttr, using: images, width: effectiveWidth - 2 * proseInset) }
             // Always keep links underlined and colored cleanly in both standard and extended modes.
             enforceLinkStyling(in: blockAttr, linkColor: effectiveLinkColor)
 

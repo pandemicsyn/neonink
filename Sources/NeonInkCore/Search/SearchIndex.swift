@@ -457,7 +457,7 @@ public actor SearchIndex {
                 matches[matches.count - 1].references.append(contentsOf: references)
             }
         }
-        return matches
+        return try addingWikiBacklinks(to: matches, libraryID: libraryID, target: relativePath)
     }
 
     /// Returns backlinks only when `libraryID` is both connected and allowed.
@@ -668,7 +668,7 @@ public actor SearchIndex {
 
             if !rawHrefs.isEmpty {
                 try database.run("UPDATE link_candidates SET resolved = 0 WHERE source = ?", bindings: [.int64(rowID)])
-                for rawHref in rawHrefs {
+                for rawHref in rawHrefs where WikiLink.decode(rawHref) == nil {
                     if let target = SearchLinkResolver.resolveLocalLink(
                         href: rawHref,
                         from: sourceDocID,
@@ -889,6 +889,17 @@ public actor SearchIndex {
                     )
                 }
                 try db.run("PRAGMA user_version = 1")
+            }
+            if version < 2 {
+                // Old indexes stored literal wiki syntax as searchable text.
+                // A null excerpt schedules extraction even for notes that
+                // previously had no outgoing links. Replacing the row cascades.
+                try db.run("""
+                INSERT OR IGNORE INTO link_candidates(source,candidate_target,raw_href,excerpts)
+                SELECT rowid, '//wiki/', '', NULL FROM content_fts
+                WHERE instr(body, '[[') OR instr(headings, '[[') OR instr(title, '[[')
+                """)
+                try db.run("PRAGMA user_version = 2")
             }
             try db.run("CREATE INDEX IF NOT EXISTS link_candidates_by_target ON link_candidates(candidate_target)")
         }

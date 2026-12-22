@@ -6,7 +6,9 @@ public struct LivePreviewDocument: Equatable, Sendable {
     public let fileURL: URL
     public let libraryRoot: URL
 
-    public init(fileURL: URL, libraryRoot: URL) {
+    public let wiki: WikiLibrary?
+    public init(fileURL: URL, libraryRoot: URL, wiki: WikiLibrary? = nil) {
+        self.wiki = wiki
         self.fileURL = fileURL
         self.libraryRoot = libraryRoot
     }
@@ -30,6 +32,7 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
     public init(document: LivePreviewDocument, theme: ResolvedThemeSnapshot) {
         media = LivePreviewMedia(document: document.fileURL, libraryRoot: document.libraryRoot,
                                  theme: MermaidThemeStyle(snapshot: theme))
+        media.wikiImages = document.wiki.map(WikiImages.init)
         markup = LivePreviewMarkup(theme: theme)
         tables = LivePreviewTables(theme: theme)
         super.init()
@@ -235,8 +238,8 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
         if LivePreviewMarkup.isIndentedCode(line) {
             return markup.codeParagraph(storage: storage, range: range)
         }
-        if LivePreviewMedia.imagePrefix(in: line) != nil {
-            return media.paragraph(line, range: range, storage: storage, active: active)
+        if LivePreviewMedia.imagePrefix(in: line) != nil, let preview = media.paragraph(line, range: range, storage: storage, active: active) {
+            return preview
         }
         let reveal = NSLocationInRange(active, range)
             || (active == storage.length && NSMaxRange(range) == active && line.last?.isNewline != true)

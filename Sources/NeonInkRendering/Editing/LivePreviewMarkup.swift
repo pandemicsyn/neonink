@@ -67,6 +67,12 @@ struct LivePreviewMarkup {
         }
 
         func visit(_ node: any Markup, depth: Int) {
+            if node is Markdown.Text, let range = span(node) {
+                for wiki in WikiLink.matches(source.substring(with: range)) {
+                    func shift(_ r: NSRange) -> NSRange { NSRange(location: r.location + range.location, length: r.length) }
+                    result.append(Token(kind: .link(wiki.href), span: shift(wiki.span), body: shift(wiki.body)))
+                }
+            }
             guard depth < 32, !(node is Markdown.Text || node is Markdown.Image || node is Markdown.CodeBlock) else { return }
             if let whole = span(node) {
                 if let heading = node as? Markdown.Heading, (1...6).contains(heading.level) {
@@ -102,6 +108,7 @@ struct LivePreviewMarkup {
                     }
                 }
             }
+            if node is Markdown.Link { return }
             for child in node.children { visit(child, depth: depth + 1) }
         }
 

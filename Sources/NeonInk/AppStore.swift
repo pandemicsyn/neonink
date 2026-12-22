@@ -78,7 +78,10 @@ public final class AppStore {
     public var libraries: [LibraryRecord] = []
     private(set) var documentLocations = DocumentLocations()
     public var documentsByLibrary: [UUID: [DocumentItem]] = [:] {
-        didSet { documentLocations = DocumentLocations(documentsByLibrary) }
+        didSet {
+            documentLocations = DocumentLocations(documentsByLibrary)
+            wikiIndexes.removeAll()
+        }
     }
 
     public var folderTreesByLibrary: [UUID: [FolderNode]] = [:]
@@ -104,6 +107,8 @@ public final class AppStore {
     var expandedLibraryIDs: Set<UUID> = []
     var expandedFolderIDs: Set<String> = []
     let backlinkNavigation = BacklinkNavigation()
+    var wikiIndexes: [UUID: Task<WikiIndex, Never>] = [:]
+    var wikiTask: Task<Void, Never>?
     var pendingLinkChoice: LinkChoice?
     let recentCursor = DocumentListSelection<RecentlyChangedRowItem>()
     let inboxCursor = DocumentListSelection<ReviewInboxRowItem>()
@@ -3309,13 +3314,14 @@ public final class AppStore {
         let renderRevision = (loadedDocument?.id == renderDocumentID) ? loadedDocument?.contentRevision : nil
         let trace = CrashReporting.beginRender(byteCount: Int(loadedDocument?.fileSizeBytes ?? 0))
 
+        let wiki = renderDocumentID.flatMap { id in library(for: id.libraryID).map { WikiLibrary(library: $0, source: id) } }
         renderTask = Task { [weak self] in
             let rendered = await Task.detached(priority: .userInitiated) {
                 await MarkdownDocumentRenderer.render(
                     document: document,
                     outline: outline,
                     snapshot: snapshot,
-                    contentWidth: width
+                    contentWidth: width, wiki: wiki
                 )
             }.value
             guard !Task.isCancelled,
@@ -3334,6 +3340,9 @@ public final class AppStore {
             }
             trace?.finish(cancelled: false)
             self.renderedDocument = rendered
+            if case .headingSlug(let slug) = self.pendingScrollTarget, rendered.heading(forSlug: slug) == nil {
+                self.showBanner("Heading “\(slug)” was not found in this document.", kind: .warning)
+            }
             if let renderDocumentID, let renderRevision {
                 self.renderedDocumentBinding = RenderedDocumentBinding(
                     documentID: renderDocumentID,
@@ -3501,6 +3510,10 @@ public final class AppStore {
 
     public func handleLinkTap(rawHref: String) {
         guard let docID = currentDocumentID, let lib = library(for: docID.libraryID) else { return }
+        if let wiki = WikiLink.decode(rawHref) {
+            followWiki(wiki, source: docID, library: lib)
+            return
+        }
         do {
             if let model = try STLPreviewRequest.resolve(rawHref: rawHref, from: docID) {
                 activeSTLPreview = model

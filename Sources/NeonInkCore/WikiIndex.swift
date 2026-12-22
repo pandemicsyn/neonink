@@ -1,0 +1,101 @@
+import Darwin
+import Foundation
+
+/// Immutable inventory for navigation, backlinks and move previews.
+public struct WikiIndex: Sendable {
+    private var names: [String: [String]] = [:]
+
+    public init(paths: some Sequence<String>, aliases: [String: [String]] = [:]) {
+        for path in paths {
+            let name = (path as NSString).lastPathComponent
+            names[name.lowercased(), default: []].append(path)
+            if DocumentFormat.from(fileExtension: (name as NSString).pathExtension) == .markdown {
+                names[(name as NSString).deletingPathExtension.lowercased(), default: []].append(path)
+                for alias in aliases[path] ?? [] { names[alias.lowercased(), default: []].append(path) }
+            }
+        }
+    }
+
+    public func targets(_ link: WikiLink, from source: String) -> [String] {
+        let path = link.path
+        if path.isEmpty { return [source] }
+        guard !path.contains(":"), !path.contains("\\"), !path.hasPrefix("//"), !path.contains("\0") else { return [] }
+        let relative = path.hasPrefix("./") || path.hasPrefix("../")
+        let exact = relative || path.hasPrefix("/")
+        var components = relative ? source.split(separator: "/").dropLast().map(String.init) : []
+        for part in path.split(separator: "/") {
+            if part == "." { continue }
+            if part == ".." {
+                guard relative, components.popLast() != nil else { return [] }
+            } else { components.append(String(part)) }
+        }
+        guard let name = components.last else { return [] }
+        let query = components.joined(separator: "/").lowercased()
+        let matches = names[name.lowercased(), default: []].filter { candidate in
+            if !exact, components.count == 1 { return true }
+            let full = candidate.lowercased()
+            let stem = (full as NSString).deletingPathExtension
+            return full == query || stem == query || (!exact && (full.hasSuffix("/" + query) || stem.hasSuffix("/" + query)))
+        }
+        return Set(matches).sorted()
+    }
+}
+
+public struct WikiLibrary: Sendable, Equatable {
+    public let library: LibraryRecord
+    public let source: DocumentID
+
+    public init(library: LibraryRecord, source: DocumentID) {
+        self.library = library
+        self.source = source
+    }
+
+    /// Only needed for attachments. Ordinary notes use the existing scan.
+    public func attachmentIndex() -> WikiIndex {
+        guard let root = try? PinnedFileAccess.openPinnedRoot(for: library) else { return WikiIndex(paths: []) }
+        defer { root.close() }
+        let url = URL(fileURLWithPath: root.realPath, isDirectory: true)
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey]
+        guard PinnedRootIdentityGuard.matchesBoundRootIdentity(library.rootIdentity, pinnedRootFD: root.fd),
+              let files = FileManager.default.enumerator(at: url, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return WikiIndex(paths: []) }
+        let depth = url.pathComponents.count
+        var paths: [String] = []
+        let exclusions = LibraryFileSystem.normalizedExclusions(library.exclusions)
+        for case let file as URL in files {
+            if Task.isCancelled { return WikiIndex(paths: []) }
+            let path = file.pathComponents.dropFirst(depth).joined(separator: "/")
+            guard let info = try? file.resourceValues(forKeys: keys), info.isSymbolicLink != true,
+                  !PinnedFileAccess.isPathExcluded(relativePath: path, normalizedExclusions: exclusions, isCaseSensitiveVolume: root.isCaseSensitiveVolume, isDirectory: info.isDirectory == true) else {
+                files.skipDescendants()
+                continue
+            }
+            if info.isRegularFile == true, DocumentFormat.from(fileExtension: file.pathExtension) == nil { paths.append(path) }
+        }
+        return WikiIndex(paths: paths)
+    }
+
+    /// Validate the actual descriptor before displaying data or offering Finder actions.
+    public func file(_ path: String, readLimit: Int? = nil) -> (url: URL, data: Data?)? {
+        guard source.libraryID == library.id, !path.isEmpty, !path.hasPrefix("/"), !path.contains("\0"),
+              !SearchExclusions.isExcluded(relativePath: path, in: library),
+              let root = try? PinnedFileAccess.openPinnedRoot(for: library) else { return nil }
+        defer { root.close() }
+        guard PinnedRootIdentityGuard.matchesBoundRootIdentity(library.rootIdentity, pinnedRootFD: root.fd) else { return nil }
+        guard !PinnedFileAccess.isPathExcluded(relativePath: path, exclusions: library.exclusions, isCaseSensitiveVolume: root.isCaseSensitiveVolume) else { return nil }
+        var metadata = stat()
+        guard fstatat(root.fd, path, &metadata, AT_SYMLINK_NOFOLLOW_ANY | AT_RESOLVE_BENEATH) == 0,
+              metadata.st_flags & UInt32(SF_DATALESS) == 0, metadata.st_mode & S_IFMT == S_IFREG else { return nil }
+        let fd = Darwin.openat(root.fd, path, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH)
+        guard fd >= 0 else { return nil }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? handle.close() }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+              let real = PinnedFileAccess.realPathForFD(fd), real == root.realPath + "/" + path,
+              !PinnedFileAccess.hasPackageAncestorOnDisk(realRelativePath: path, pinnedRootRealPath: root.realPath, includeLeaf: false) else { return nil }
+        let url = URL(fileURLWithPath: real)
+        guard let readLimit else { return (url, nil) }
+        guard info.st_size > 0, info.st_size <= readLimit, let bytes = try? handle.read(upToCount: Int(info.st_size)), bytes.count == info.st_size else { return nil }
+        return (url, bytes)
+    }
+}

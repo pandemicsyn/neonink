@@ -856,6 +856,39 @@ final class AppStoreReaderAndReviewTests: XCTestCase {
 
     // MARK: - Relative URLs
 
+    func testWikiChoiceRevalidatesBeforeNavigation() async throws {
+        let workspace = try makeTempDirectory(prefix: "WikiChoice")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let folder = workspace.appendingPathComponent("Library")
+        try writeUTF8("# Start\n\n[[Plan#Status]]", to: "Start.md", in: folder)
+        let removed = try writeUTF8("# First", to: "A/Plan.md", in: folder)
+        try writeUTF8("# Second\n\n## Status", to: "B/Plan.md", in: folder)
+        try writeUTF8("attachment", to: "Files/Notes.txt", in: folder)
+        let library = LibraryRecord(displayName: "Notes", rootPath: folder.path)
+        let (store, _, _) = try makeStore(appSupportDir: workspace.appendingPathComponent("Profile"), libraries: [library])
+        store.documentsByLibrary[library.id] = try LibraryFileSystem.scanLibrary(library).get()
+        let start = DocumentID(libraryID: library.id, relativePath: "Start.md")
+        store.openDocument(start)
+        await flushDocumentWork(store)
+        func follow(_ raw: String) async throws {
+            store.handleLinkTap(rawHref: try XCTUnwrap(WikiLink.matches(raw).first).href)
+            await store.wikiTask?.value
+        }
+        try await follow("![[Notes.txt]]")
+        XCTAssertEqual(store.pendingLinkChoice?.candidates.first?.relativePath, "Files/Notes.txt")
+        store.pendingLinkChoice = nil
+        try await follow("[[Plan#Status]]")
+        let choice = try XCTUnwrap(store.pendingLinkChoice)
+        XCTAssertEqual(choice.candidates.map(\.relativePath), ["A/Plan.md", "B/Plan.md"])
+        try FileManager.default.removeItem(at: removed)
+        store.followLink(choice.candidates[0], from: choice)
+        XCTAssertEqual(store.currentDocumentID, start)
+        try await follow("[[B/Plan#Status|Today]]")
+        await flushDocumentWork(store)
+        XCTAssertEqual(store.currentDocumentID?.relativePath, "B/Plan.md")
+        XCTAssertTrue(store.canGoBack)
+    }
+
     func testImplicitLinkAsksBeforeOpeningAndNeverSubstitutesAnotherTarget() async throws {
         let workspace = try makeTempDirectory(prefix: "LinkChoice")
         defer { try? FileManager.default.removeItem(at: workspace) }

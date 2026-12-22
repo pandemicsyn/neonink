@@ -28,7 +28,9 @@ Neon Ink shows every [theme](themes.md) in one gallery and marks HTML files with
 - In the source build, **Search text** lets you type just the start of the last word. Try `roll` to find “rollback” and “rollout”, or `release pla` to find “release plan”. Earlier words must match in order with no words in between.
 - If a link omits the extension and both the .md and .markdown files exist, choose the intended file before opening it.
 - Follow relative Markdown links and inspect references in **Backlinks** (`⌥⌘B`) in the local index. Each reference shows the surrounding passage or its heading. Select a reference to open it, then use Back to return to your paragraph.
-- **Planned for milestone 7.** [File and folder management](#create-and-organize-files-and-folders), [Obsidian vaults](#import-obsidian-vaults), [Bear imports](#import-from-bear), wiki links, favorites, pins and [smart collections with nested tags](#tags-and-smart-collections).
+- **Follow wiki links in any Markdown library.** Click `[[Iceland]]` in Read or Command-click in Live. Use `[[Trips/Iceland#Route|Directions]]` to give a section a shorter label or `[[#Route]]` to stay in this note. Include `.md` or `.markdown` if you like. For a relative path, start with `./` or `../`. When several paths match, choose one. Backlinks include only unambiguous references.
+- **Include a local image.** Put `![[Blue hour.png|480]]` on its own line for a 480-point preview, or use `480x320` to set both dimensions. Follow `![[Map.pdf]]` to open the PDF or reveal it in Finder. Some file types offer only Reveal in Finder. A section embed like `![[Iceland#Route]]` links to the original section. Comparisons keep the saved reference.
+- **Planned for milestone 7.** [File and folder management](#create-and-organize-files-and-folders), [Obsidian vaults](#import-obsidian-vaults), [Bear imports](#import-from-bear), favorites, pins and [smart collections with nested tags](#tags-and-smart-collections).
 - **Future ideas.** Recents, YAML frontmatter filters, broken-link and unlinked-mention discovery, templates, daily notes and global quick capture.
 
 ### Create and organize files and folders
@@ -149,7 +151,7 @@ Diagrams render locally with a bundled copy of Mermaid. Turning off JavaScript i
 | GeoJSON | Interactive maps |
 | Excalidraw | Drawing previews |
 
-Ordinary relative links open local STL models. Beyond the [image and file attachments planned for milestone 7](#import-obsidian-vaults), a future version could show interactive previews directly in a note.
+Ordinary relative links open local STL models. A future version could show interactive previews directly in a note.
 
 ```markdown
 # Print iteration 3
