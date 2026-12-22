@@ -50,9 +50,43 @@ struct SearchIndexTests {
             for query in ["cafe", "Migration", "\"Swift\" OR SQLite: FTS5*", "FTS5"] {
                 #expect(try await index.search(query, allowedLibraryIDs: [a]).count == 1)
             }
-            for query in ["", "  ", "\"*():", "Swift OR missing", "title:Café", "Swift\0missing"] {
+            for query in ["", "  ", "\"*():", "Swift OR missing", "Swift SQL", "title:Café", "Swift\0missing"] {
                 #expect(try await index.search(query, allowedLibraryIDs: [a]).isEmpty)
+                #expect(try await index.searchWithSnippets(query, allowedLibraryIDs: [a]).isEmpty)
             }
+        }
+    }
+
+    @Test func `only the last word in a search phrase matches prefixes`() async throws {
+        try await withIndex { index, _ in
+            try await index.upsert([record(a, title: "Kilo Server"), record(b, title: "KiloClaw Server")])
+
+            let results = try await index.search("kil", allowedLibraryIDs: [a, b])
+            #expect(Set(results.map(\.libraryID)) == [a, b])
+            let snippets = try await index.searchWithSnippets(" KIL ", allowedLibraryIDs: [a, b])
+            #expect(snippets.map(\.result) == results)
+            let scoped = try await index.searchWithSnippets("kilo", allowedLibraryIDs: [b])
+            #expect(scoped.map(\.result.libraryID) == [b])
+
+            let phrase = try await index.search("kilo ser", allowedLibraryIDs: [a, b])
+            #expect(phrase.map(\.libraryID) == [a])
+            for query in ["ilo", "kil ser", "server kilo", "kil* OR missing"] {
+                #expect(try await index.searchWithSnippets(query, allowedLibraryIDs: [a, b]).isEmpty)
+            }
+        }
+    }
+
+    @Test func `prefix matches keep the full heading and body highlight`() async throws {
+        try await withIndex { index, _ in
+            try await index.upsert(record(a))
+            let headings = try await index.searchWithSnippets("mig", allowedLibraryIDs: [a])
+            #expect(headings.first?.matchedHeading == "Migration")
+            #expect(headings.first?.matchedHeadingSlug == "migration")
+
+            let body = try await index.searchWithSnippets("swi", allowedLibraryIDs: [a])
+            let hit = try #require(body.first)
+            let word = (hit.snippet as NSString).range(of: "Swift")
+            #expect(hit.highlights == [.init(location: word.location, length: word.length)])
         }
     }
 
