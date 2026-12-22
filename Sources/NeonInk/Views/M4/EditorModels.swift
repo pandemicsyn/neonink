@@ -145,7 +145,7 @@ public struct EditorConflictState: Equatable, Sendable {
         diskText: String,
         diskRevisionLabel: String? = nil,
         diskModifiedAt: Date? = nil,
-        reason: String = "This file changed on disk while you were editing. Compare your draft with the disk version before saving."
+        reason: String = "This file changed while you were editing. Compare your draft with the saved file before saving."
     ) {
         self.diskText = EditorSourceNormalizer.normalizeToLF(diskText)
         self.diskRevisionLabel = diskRevisionLabel

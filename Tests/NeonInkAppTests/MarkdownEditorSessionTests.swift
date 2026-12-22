@@ -406,7 +406,7 @@ final class MarkdownEditorSessionTests: XCTestCase {
         let mergedText = "# Migration\n\n## Rollout\n\nHuman edited rollout notes.\nAgent added rollback checklist.\n"
         session.updateText(mergedText)
 
-        // Before the human clicks "Save Reviewed Draft", a THIRD edit lands on disk (revision C).
+        // Before the human clicks "Save Draft to File", a THIRD edit lands on disk (revision C).
         let thirdEditText = "# Migration\n\n## Rollout\n\nThird external edit from another agent.\n"
         _ = try writeUTF8(thirdEditText, to: "migration.md", in: workspace)
         let thirdRevC = DocumentRevisionHasher.sha256Hex(data: Data(thirdEditText.utf8))
@@ -417,6 +417,7 @@ final class MarkdownEditorSessionTests: XCTestCase {
         XCTAssertEqual(session.saveState, .conflict)
         XCTAssertEqual(session.comparedDiskRevision, thirdRevC)
         XCTAssertEqual(session.conflict?.diskText, thirdEditText)
+        XCTAssertEqual(session.statusMessage, "The file changed again before we could save. Check the latest changes before saving.")
         XCTAssertEqual(session.text, mergedText)
         XCTAssertEqual(try String(contentsOf: fileURL, encoding: .utf8), thirdEditText)
 

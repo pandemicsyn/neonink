@@ -81,7 +81,7 @@ struct AgentSettingsView: View {
                         clientSetupSection.padding(.top, 8)
                     } label: {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("Connect a client").font(.headline)
+                            Text("Connect an agent app").font(.headline)
                             Text(connectionStatus).font(.callout).foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
@@ -122,8 +122,8 @@ struct AgentSettingsView: View {
             feedbackResetTask?.cancel()
             feedbackResetTask = nil
         }
-        .alert("Rotate Access Token?", isPresented: $isRotateConfirmationPresented) {
-            Button("Rotate Token", role: .destructive) {
+        .alert("Replace the access token?", isPresented: $isRotateConfirmationPresented) {
+            Button("Replace Token", role: .destructive) {
                 tokenCopyFeedback = nil
                 Task {
                     await agentServer.rotateToken()
@@ -150,13 +150,13 @@ struct AgentSettingsView: View {
                 "This deletes the token from Keychain and turns off MCP Server. Connected agents will immediately lose access."
             )
         }
-        .alert("Reset Sharing Settings?", isPresented: $confirmResetSharing) {
-            Button("Reset Sharing", role: .destructive) {
+        .alert("Reset sharing settings?", isPresented: $confirmResetSharing) {
+            Button("Reset Sharing Settings", role: .destructive) {
                 _ = store.resetAllMCPAccessGrants()
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("All libraries will become private. You can share them again individually.")
+            Text("Agent access is blocked because Neon Ink can’t read the saved permissions. Resetting clears permissions for every library. You can then share libraries again.")
         }
         .sheet(item: $editingSharingLibrary) { library in
             LibrarySharingSettingsView(store: store, library: library) {
@@ -173,9 +173,9 @@ struct AgentSettingsView: View {
 
     private var connectionStatus: String {
         if !agentServer.hasToken { return tokenStatusSummary }
-        if agentServer.isPaused { return "Resume the server before connecting a client." }
+        if agentServer.isPaused { return "Resume the server before connecting an agent app." }
         if !serving { return "Turn on the local server to connect. Your saved permissions will apply." }
-        return "Choose a client and configure it with the token from Keychain."
+        return "Choose an agent app and set it up with the token from Keychain."
     }
 
     private var topBar: some View {
@@ -237,7 +237,7 @@ struct AgentSettingsView: View {
             .toggleStyle(.switch)
             .labelsHidden()
             .disabled(agentServer.isBusy)
-            .accessibilityLabel("Enable MCP Server")
+            .accessibilityLabel("Enable the local MCP server")
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 14)
@@ -294,7 +294,7 @@ struct AgentSettingsView: View {
 
                 // Endpoint row
                 HStack(alignment: .center, spacing: 12) {
-                    Text("Endpoint")
+                    Text("Server URL")
                         .font(.subheadline)
                         .frame(width: 110, alignment: .leading)
 
@@ -326,7 +326,7 @@ struct AgentSettingsView: View {
                     }
                     .controlSize(.small)
                     .buttonStyle(.bordered)
-                    .accessibilityLabel("Copy MCP Endpoint URL")
+                    .accessibilityLabel("Copy Server URL")
                 }
 
                 // Port row
@@ -457,7 +457,7 @@ struct AgentSettingsView: View {
                             .foregroundStyle(.orange)
                             .padding(.top, 1)
                             .accessibilityHidden(true)
-                        Text("Neon Ink couldn't read the token from Keychain. Unlock your login keychain and try again, or rotate the token.")
+                        Text("Neon Ink couldn't read the token from Keychain. Unlock your login keychain and try again, or replace the token.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -490,12 +490,12 @@ struct AgentSettingsView: View {
                             Button {
                                 isRotateConfirmationPresented = true
                             } label: {
-                                Label("Rotate…", systemImage: "arrow.triangle.2.circlepath")
+                                Label("Replace…", systemImage: "arrow.triangle.2.circlepath")
                             }
                             .controlSize(.small)
                             .buttonStyle(.bordered)
                             .disabled(agentServer.isBusy)
-                            .accessibilityLabel("Rotate Access Token")
+                            .accessibilityLabel("Replace Access Token")
 
                             Button(role: .destructive) {
                                 isRevokeConfirmationPresented = true
@@ -551,11 +551,11 @@ struct AgentSettingsView: View {
         let snippet = selectedClient.snippet(port: agentServer.port)
 
         return VStack(alignment: .leading, spacing: 12) {
-            Picker("MCP Client", selection: $selectedClient) {
+            Picker("Agent app", selection: $selectedClient) {
                 ForEach(MCPClientConfiguration.allCases, id: \.self) { client in
                     Text(client.title).tag(client)
                 }
-            }.pickerStyle(.segmented).labelsHidden().accessibilityLabel("MCP Client")
+            }.pickerStyle(.segmented).labelsHidden().accessibilityLabel("Agent app")
                 .onChange(of: selectedClient) { _, _ in copiedSnippet = false }
 
             Text(AgentServicePresentation.setupStep(for: selectedClient))
@@ -588,7 +588,7 @@ struct AgentSettingsView: View {
                         .strokeBorder(Color.primary.opacity(0.10), lineWidth: 1)
                 )
 
-                Text("After reconnecting, ask the client to run list_libraries. Verify the names and permissions above. With no grants, the list should be empty.")
+                Text("After reconnecting, ask the agent to run list_libraries. Verify the names and permissions above. If you haven’t shared any libraries, the list should be empty.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -621,7 +621,7 @@ struct AgentSettingsView: View {
                             .accessibilityHidden(true)
 
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("Sharing settings need reset")
+                            Text("Neon Ink couldn’t read your sharing settings")
                                 .font(.caption.weight(.semibold))
                             Text("\(errorMessage) All libraries stay private.")
                                 .font(.caption)
@@ -632,7 +632,7 @@ struct AgentSettingsView: View {
                         Spacer(minLength: 8)
 
                         if store.canResetMCPAccessGrants {
-                            Button("Reset Sharing…") {
+                            Button("Reset Sharing Settings…") {
                                 confirmResetSharing = true
                             }
                             .controlSize(.small)

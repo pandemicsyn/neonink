@@ -351,7 +351,7 @@ public enum ReviewAnchorStatus: Equatable, Hashable, Sendable {
         case .attached:
             return nil
         case .ambiguous(let matchCount, _):
-            return matchCount > 1 ? "Ambiguous (\(matchCount))" : "Ambiguous"
+            return matchCount > 1 ? "\(matchCount) possible matches" : "Multiple matches"
         case .unavailable:
             return "Unavailable"
         case .missing:
@@ -376,7 +376,7 @@ public enum ReviewAnchorStatus: Equatable, Hashable, Sendable {
             if let detail, !detail.isEmpty {
                 return detail
             }
-            return "Quoted passage was not found in this revision."
+            return "We couldn’t find this passage in this version."
         }
     }
 }
@@ -696,7 +696,7 @@ public enum ReviewStorageRecovery: Hashable, Sendable {
     var guidance: String {
         let scope = switch self {
         case .privateNotes: "notes.json holds private notes and highlights across all libraries."
-        case .sharedComments: "threads.json holds shared comments across all libraries. Pause agent access before recovery and review any backup before sharing again."
+        case .sharedComments: "threads.json contains shared comments for all libraries. Pause agent access before restoring comments. Check the backup before sharing again."
         }
         return scope + " If a newer Neon Ink wrote this file, update first. To start empty, quit Neon Ink, move only this file to a private folder outside your libraries, then reopen the app. Keep the original for recovery."
     }

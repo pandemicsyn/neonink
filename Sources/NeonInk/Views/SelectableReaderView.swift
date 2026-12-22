@@ -1076,7 +1076,7 @@ extension SelectableReaderView.Coordinator: PassageSurfaceAdapter {
             return .failure(
                 .surfaceNotReady(
                     surface: surfaceKind,
-                    reason: "The document is still loading. Try again once rendering finishes."
+                    reason: "The document is still loading. Try again in a moment."
                 )
             )
         }

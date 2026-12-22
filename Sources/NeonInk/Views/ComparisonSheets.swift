@@ -15,8 +15,8 @@ struct ComparisonSwitch: Equatable {
 
     var title: String {
         switch target {
-        case .lastRead: return "Last Read ↔ Current"
-        case .review: return "Review Baseline ↔ Current"
+        case .lastRead: return "Compare with Last Read Version"
+        case .review: return "Compare with Review Version"
         }
     }
 

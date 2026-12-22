@@ -304,7 +304,7 @@ struct DocumentListView: View {
                 .foregroundStyle(colors.text.swiftUIColor)
                 .multilineTextAlignment(.center)
 
-            Text("The folder at \(library.rootPath) could not be reached. Reconnect it if the folder was moved or unmounted.")
+            Text("Neon Ink can’t reach \(library.rootPath). Connect the drive or choose the folder again.")
                 .font(.system(size: 12))
                 .foregroundStyle(colors.mutedText.swiftUIColor)
                 .multilineTextAlignment(.center)
@@ -339,6 +339,7 @@ struct DocumentListView: View {
     private func noDocumentsEmptyState(colors: ThemePaletteColors) -> some View {
         let hasFilter = !store.listFilterQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 
+        let location = store.documentListLocation
         return VStack(spacing: 10) {
             Spacer()
 
@@ -347,14 +348,15 @@ struct DocumentListView: View {
                 .foregroundStyle(colors.mutedText.swiftUIColor)
                 .accessibilityHidden(true)
 
-            Text(hasFilter ? "No matching documents" : "No documents found")
+            Text(hasFilter ? "No matches in \(location)" : "No Markdown or HTML files in \(location)")
+                .multilineTextAlignment(.center)
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(colors.text.swiftUIColor)
 
             Text(
                 hasFilter
-                    ? "No names or paths match in \(scopeTitle)."
-                    : "Markdown and HTML files you add here will appear automatically."
+                    ? "Try another name or clear the filter."
+                    : "Add a Markdown or HTML file to see it here."
             )
             .font(.system(size: 12))
             .foregroundStyle(colors.mutedText.swiftUIColor)

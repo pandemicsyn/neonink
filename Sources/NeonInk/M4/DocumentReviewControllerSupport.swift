@@ -62,11 +62,11 @@ enum DocumentReviewFormatting {
     static func baselineLabel(for trigger: RevisionBaselineTrigger) -> String {
         switch trigger {
         case .reviewStarted:
-            return "Review baseline"
+            return "Start of review"
         case .commentCreated:
             return "Commented revision"
         case .explicitAdvance:
-            return "Pinned baseline"
+            return "Review version"
         }
     }
 
@@ -88,25 +88,25 @@ enum DocumentReviewFormatting {
     ) -> String {
         switch reason {
         case .noBaselineSet:
-            return "No review baseline is pinned yet. Set the current revision as baseline to start tracking changes."
+            return "Choose the current version to compare it with future edits."
         case .notCaptured:
-            return "Baseline source text was not captured for this revision."
+            return "Neon Ink didn’t save a copy of this version for comparison."
         case .exceedsPerDocumentLimit(let actualBytes, let limitBytes):
             let actualKB = max(1, actualBytes / 1024)
             let limitKB = max(1, limitBytes / 1024)
-            return "Baseline source exceeded the \(limitKB) KiB per-document comparison limit (\(actualKB) KiB)."
+            return "The review version exceeded the \(limitKB) KiB per-document comparison limit (\(actualKB) KiB)."
         case .exceedsTotalBudget:
-            return "Baseline source could not be retained within the comparison storage budget."
+            return "There wasn’t enough room to keep this version for comparison."
         case .evictedForBudget:
-            return "Baseline source snapshot was evicted to stay within the storage budget."
+            return "Neon Ink removed this comparison copy to make room for newer ones."
         case .expired:
-            return "Baseline source snapshot expired."
+            return "The saved copy expired."
         case .clearedByUser:
-            return "Baseline source snapshot was cleared."
+            return "The saved copy was cleared."
         case .missingFromStorage:
-            return "Baseline source snapshot is missing from local storage."
+            return "The saved copy is missing from local storage."
         case .corruptedSnapshot:
-            return "Baseline source snapshot failed integrity verification."
+            return "Neon Ink couldn’t verify the saved copy."
         case .documentUnavailable(let presence):
             return presenceMessage(presence)
         case .staleAuthority(_, let lastObserved):
@@ -461,7 +461,7 @@ enum DocumentReviewAnchorEngine {
             }
             return ResolvedAnnotationAnchor(
                 resolution: .missing,
-                status: .missing(detail: "Quoted passage was not found in this revision. Select a passage to reattach."),
+                status: .missing(detail: "We couldn’t find this passage in this version. Select a passage to reattach."),
                 navigableRange: nil
             )
         }

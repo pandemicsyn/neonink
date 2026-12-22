@@ -958,8 +958,9 @@ final class EditorDraftCollisionTests: XCTestCase {
         // Banner/error copy must explicitly warn that autosave is paused and further edits stay in memory only.
         let renameWarning = try XCTUnwrap(session.lastDraftPersistenceError)
         XCTAssertEqual(session.statusMessage, renameWarning)
-        XCTAssertTrue(renameWarning.localizedCaseInsensitiveContains("memory only"))
-        XCTAssertTrue(renameWarning.localizedCaseInsensitiveContains("autosave is paused"))
+        XCTAssertTrue(renameWarning.localizedCaseInsensitiveContains("only in this window"))
+        XCTAssertTrue(renameWarning.localizedCaseInsensitiveContains("Draft saving paused"))
+        XCTAssertTrue(renameWarning.contains("Save or copy them before closing."))
         XCTAssertFalse(renameWarning.localizedCaseInsensitiveContains("kept safely"))
 
         // Before saving, both pre-rename draft A and destination draft B stay intact on disk.
@@ -974,7 +975,7 @@ final class EditorDraftCollisionTests: XCTestCase {
         let blockedFlush = await session.flushDraft()
         XCTAssertFalse(blockedFlush)
         let flushWarning = try XCTUnwrap(session.lastDraftPersistenceError)
-        XCTAssertTrue(flushWarning.localizedCaseInsensitiveContains("memory only"))
+        XCTAssertTrue(flushWarning.localizedCaseInsensitiveContains("only in this window"))
         XCTAssertFalse(flushWarning.localizedCaseInsensitiveContains("reopen"))
 
         // Saving commits furtherEditedA to b.md, protects docB's earlier draft, surfaces docB for recovery,

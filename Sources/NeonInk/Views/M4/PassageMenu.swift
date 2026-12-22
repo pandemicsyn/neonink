@@ -7,9 +7,9 @@ extension PassageSelectionController {
         if menu.items.contains(where: { $0 is PassageMenuItem }) { return }
         if !menu.items.isEmpty { menu.addItem(.separator()) }
         let actions: [(String, PassageActionIntent, String)] = [
-            ("Highlight", .highlight, "highlighter"),
-            ("Note…", .privateNote, "lock"),
-            ("Comment…", .sharedComment, "bubble.left")
+            ("Private Highlight", .highlight, "highlighter"),
+            ("Private Note…", .privateNote, "lock"),
+            ("Shared Comment…", .sharedComment, "bubble.left")
         ]
         for (title, intent, icon) in actions {
             let item = PassageMenuItem(title: title, action: #selector(PassageMenuItem.invoke), keyEquivalent: "")

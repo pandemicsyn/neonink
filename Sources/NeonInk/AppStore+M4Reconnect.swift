@@ -320,7 +320,7 @@ extension AppStore {
                 )
             } catch {
                 CrashReporting.record(error, operation: "review_store.mark_disconnected")
-                reviewStoreErrorMessage = "Could not persist offline state: \(error.localizedDescription)"
+                reviewStoreErrorMessage = "Neon Ink couldn’t remember that “\(targetLibrary.displayName)” is offline. \(error.localizedDescription)"
             }
         }
 
@@ -398,7 +398,7 @@ extension AppStore {
         await stopMonitoringBlockedLibraryIfNeeded(libraryID: libraryID, generation: generation)
 
         guard monitoringGeneration == generation,
-              library(for: libraryID) != nil,
+              let targetLibrary = library(for: libraryID),
               blockedMismatchedRootByLibrary[libraryID]?.fingerprint == fingerprint else {
             return
         }
@@ -411,7 +411,7 @@ extension AppStore {
                 )
             } catch {
                 CrashReporting.record(error, operation: "review_store.mark_disconnected")
-                reviewStoreErrorMessage = "Could not persist offline state: \(error.localizedDescription)"
+                reviewStoreErrorMessage = "Neon Ink couldn’t remember that “\(targetLibrary.displayName)” is offline. \(error.localizedDescription)"
             }
         }
 

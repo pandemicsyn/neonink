@@ -465,7 +465,7 @@ struct ReviewInboxRowView: View {
         let formatted = ReviewInboxPresentation.fullTimestamp(date)
         if entry.submittedAt != nil {
             return entry.isAutomaticSubmission
-                ? "Submitted via MCP write on \(formatted)"
+                ? "Written by an agent through Neon Ink on \(formatted)"
                 : "Submitted for review on \(formatted)"
         }
         return "Updated on \(formatted)"

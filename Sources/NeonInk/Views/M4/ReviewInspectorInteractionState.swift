@@ -279,7 +279,7 @@ public enum ReviewInspectorPresentation {
             return "Revision \(rev.displayLabel) is already approved."
         case .notApproved:
             return document.version.canApproveCurrentRevision
-                ? "Explicitly approve revision \(document.version.currentRevision.displayLabel) as a human reviewer."
+                ? "Approve only version \(document.version.currentRevision.displayLabel). A later edit needs new approval."
                 : "Approval is currently disabled for this document."
         case .invalidatedByChange:
             return "Approve revision \(document.version.currentRevision.displayLabel) after reviewing the latest changes."
@@ -295,7 +295,7 @@ public enum ReviewInspectorPresentation {
             return document.availability.bannerMessage ?? "Document is currently unavailable."
         }
         guard let baseline = document.version.baseline else {
-            return "Choose or capture a baseline to compare revisions."
+            return "Use the current version to compare it with later edits."
         }
         if let reason = baseline.comparisonUnavailableReason, !baseline.canCompare {
             return reason

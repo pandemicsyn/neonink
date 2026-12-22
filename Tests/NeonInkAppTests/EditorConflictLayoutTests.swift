@@ -32,13 +32,13 @@ final class EditorConflictLayoutTests: XCTestCase {
         XCTAssertTrue(layout.usesIconOnlyPaneCopyButtons)
         XCTAssertTrue(layout.usesTwoRowDiffCardHeader)
         XCTAssertEqual(layout.diffCardCopyButtonTitle, "")
-        XCTAssertEqual(layout.diffCardMergeButtonTitle, "Use Disk Change")
+        XCTAssertEqual(layout.diffCardMergeButtonTitle, "Use Saved Change")
         XCTAssertTrue(layout.stacksIncompleteDiffBanner)
         XCTAssertEqual(layout.incompleteDiffBannerLineLimit, 4)
         XCTAssertTrue(layout.usesTwoRowFooter)
         XCTAssertEqual(layout.reviewConfirmationLineLimit, 3)
-        XCTAssertEqual(layout.useDiskButtonTitle, "Discard Draft and Use Disk…")
-        XCTAssertEqual(layout.saveReviewedButtonTitle, "Save Reviewed Draft")
+        XCTAssertEqual(layout.useDiskButtonTitle, "Discard Draft and Use Saved File…")
+        XCTAssertEqual(layout.saveReviewedButtonTitle, "Save Draft to File")
     }
 
     func testCompactLayoutAt460KeepsFullRecoveryLabelsAndCompactMetrics() {
@@ -52,12 +52,12 @@ final class EditorConflictLayoutTests: XCTestCase {
         XCTAssertTrue(layout.usesIconOnlyPaneCopyButtons)
         XCTAssertTrue(layout.usesTwoRowDiffCardHeader)
         XCTAssertEqual(layout.diffCardCopyButtonTitle, "Copy")
-        XCTAssertEqual(layout.diffCardMergeButtonTitle, "Use Disk Change")
+        XCTAssertEqual(layout.diffCardMergeButtonTitle, "Use Saved Change")
         XCTAssertEqual(layout.incompleteDiffBannerLineLimit, 4)
         XCTAssertTrue(layout.usesTwoRowFooter)
         XCTAssertEqual(layout.reviewConfirmationLineLimit, 2)
-        XCTAssertEqual(layout.useDiskButtonTitle, "Discard Draft and Use Disk…")
-        XCTAssertEqual(layout.saveReviewedButtonTitle, "Save Reviewed Draft")
+        XCTAssertEqual(layout.useDiskButtonTitle, "Discard Draft and Use Saved File…")
+        XCTAssertEqual(layout.saveReviewedButtonTitle, "Save Draft to File")
     }
 
     func testMediumLayoutAt690PreventsPaneCopyWrapAndFooterClip() {
@@ -73,13 +73,13 @@ final class EditorConflictLayoutTests: XCTestCase {
         XCTAssertEqual(layout.diskCopyButtonTitle, "Copy")
         XCTAssertFalse(layout.usesTwoRowDiffCardHeader)
         XCTAssertEqual(layout.diffCardCopyButtonTitle, "Copy")
-        XCTAssertEqual(layout.diffCardMergeButtonTitle, "Use Disk Change")
+        XCTAssertEqual(layout.diffCardMergeButtonTitle, "Use Saved Change")
         XCTAssertFalse(layout.stacksIncompleteDiffBanner)
         XCTAssertEqual(layout.incompleteDiffBannerLineLimit, 3)
         XCTAssertTrue(layout.usesTwoRowFooter)
         XCTAssertEqual(layout.reviewConfirmationLineLimit, 2)
-        XCTAssertEqual(layout.useDiskButtonTitle, "Discard Draft and Use Disk…")
-        XCTAssertEqual(layout.saveReviewedButtonTitle, "Save Reviewed Draft")
+        XCTAssertEqual(layout.useDiskButtonTitle, "Discard Draft and Use Saved File…")
+        XCTAssertEqual(layout.saveReviewedButtonTitle, "Save Draft to File")
     }
 
     func testRegularLayoutAt960PreservesFullDesign() {
@@ -92,16 +92,16 @@ final class EditorConflictLayoutTests: XCTestCase {
         XCTAssertFalse(layout.usesCompactCursorMetric)
         XCTAssertFalse(layout.usesIconOnlyPaneCopyButtons)
         XCTAssertEqual(layout.draftCopyButtonTitle, "Copy Draft")
-        XCTAssertEqual(layout.diskCopyButtonTitle, "Copy On Disk")
+        XCTAssertEqual(layout.diskCopyButtonTitle, "Copy Saved Text")
         XCTAssertFalse(layout.usesTwoRowDiffCardHeader)
-        XCTAssertEqual(layout.diffCardCopyButtonTitle, "Copy On Disk")
-        XCTAssertEqual(layout.diffCardMergeButtonTitle, "Use Disk Change")
+        XCTAssertEqual(layout.diffCardCopyButtonTitle, "Copy Saved Text")
+        XCTAssertEqual(layout.diffCardMergeButtonTitle, "Use Saved Change")
         XCTAssertFalse(layout.stacksIncompleteDiffBanner)
         XCTAssertEqual(layout.incompleteDiffBannerLineLimit, 3)
         XCTAssertFalse(layout.usesTwoRowFooter)
         XCTAssertEqual(layout.reviewConfirmationLineLimit, 2)
-        XCTAssertEqual(layout.useDiskButtonTitle, "Discard Draft and Use Disk…")
-        XCTAssertEqual(layout.saveReviewedButtonTitle, "Save Reviewed Draft")
+        XCTAssertEqual(layout.useDiskButtonTitle, "Discard Draft and Use Saved File…")
+        XCTAssertEqual(layout.saveReviewedButtonTitle, "Save Draft to File")
     }
 
     func testChangeCursorWrapsAndClampsAfterMerge() {
@@ -141,6 +141,7 @@ final class EditorConflictLayoutTests: XCTestCase {
             draftText: .constant(draft),
             selection: .constant(EditorSelection(location: 0, length: 0)),
             documentID: "plans/migration-plan.md",
+            fileName: "migration-plan.md",
             conflict: conflict,
             themeSnapshot: AppearancePreferences.default.snapshot(for: .light),
             onSaveAfterReview: {},

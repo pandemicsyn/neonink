@@ -111,11 +111,11 @@ struct LibraryExclusionsEditorView: View {
         .frame(minWidth: 584, idealWidth: 640, minHeight: 508, idealHeight: 594)
         .task(id: query) { await updatePreview(query) }
         .onAppear { isInputFocused = true }
-        .alert("Allow a wider scope?", isPresented: $confirmBroaderScope) {
+        .alert("Allow access to more files in “\(library.displayName)”?", isPresented: $confirmBroaderScope) {
             Button("Save Exclusions") { save() }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Removing a rule can make current and future files available to scanning, search, Inbox checks and agents with access to this library. Files on disk stay unchanged.")
+            Text("This change can include existing and future files in search, Inbox checks and scans. Agents with access to this library may also see them. Your files stay unchanged.")
         }
         .alert("Couldn’t Save Exclusions", isPresented: Binding(
             get: { saveError != nil }, set: { if !$0 { saveError = nil } }
@@ -195,7 +195,7 @@ struct LibraryExclusionsEditorView: View {
             } else {
                 ProgressView("Checking paths locally…").controlSize(.small)
             }
-            Text("Exclusions apply to scanning, search, Inbox checks and agent access. Files stay on disk.")
+            Text("Neon Ink skips excluded files when scanning, searching and checking the Inbox. Agents can’t access them through Neon Ink. The files stay in place.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .padding(14).frame(maxWidth: .infinity, alignment: .leading)

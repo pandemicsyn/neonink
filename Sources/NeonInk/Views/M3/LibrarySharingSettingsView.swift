@@ -148,7 +148,7 @@ struct LibrarySharingSettingsView: View {
                     Divider()
                     VStack(alignment: .leading, spacing: 5) {
                         Label("Always private", systemImage: "lock").font(.headline)
-                        Text("Private notes, highlights, drafts and approvals stay on this Mac. Only you can approve revisions or resolve threads. Other filesystem tools have separate access.")
+                        Text("Private notes, highlights, drafts and approvals stay on this Mac. Only you can approve revisions or resolve threads. These permissions apply only to Neon Ink. Other tools may still have access to your files.")
                             .fixedSize(horizontal: false, vertical: true)
                             .foregroundStyle(.secondary)
                     }
@@ -171,13 +171,13 @@ struct LibrarySharingSettingsView: View {
         }) { snapshot in
             LibraryExclusionsEditorView(store: store, library: snapshot) { editingExclusions = nil }
         }
-        .alert("Reset Sharing Settings?", isPresented: $confirmsReset) {
-            Button("Reset Sharing", role: .destructive) {
+        .alert("Reset sharing settings?", isPresented: $confirmsReset) {
+            Button("Reset Sharing Settings", role: .destructive) {
                 if !store.resetAllMCPAccessGrants() { reportError() }
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("All libraries will become private. You can share them again individually.")
+            Text("Agent access is blocked because Neon Ink can’t read the saved permissions. Resetting clears permissions for every library. You can then share libraries again.")
         }
         .alert("Changes Couldn’t Be Saved", isPresented: Binding(
             get: { saveError != nil }, set: { if !$0 { saveError = nil } }
@@ -187,8 +187,8 @@ struct LibrarySharingSettingsView: View {
     private func description(for level: MCPAccessLevel) -> String {
         switch level {
         case .off: "Agents cannot see this library through Neon Ink."
-        case .readOnly: "Search and read included documents, shared comments and their quotes."
-        case .readWrite: "Also create and edit files, reply to shared comments and request review."
+        case .readOnly: "Any app with the token can search and read included files, shared comments and their quotes."
+        case .readWrite: "Any app with the token can also create and edit files, reply to shared comments and request review."
         }
     }
 
@@ -197,7 +197,7 @@ struct LibrarySharingSettingsView: View {
         if let message = store.mcpAccessStoreErrorMessage {
             Label("\(message) All libraries stay private.", systemImage: "exclamationmark.triangle")
             if store.canResetMCPAccessGrants {
-                Button("Reset Sharing…") { confirmsReset = true }
+                Button("Reset Sharing Settings…") { confirmsReset = true }
             }
         } else if status.isBlocked || isOffline || library.pendingReviewReset != nil {
             Label("Access is blocked. Reconnect the original folder or turn off its saved permission.",
@@ -220,13 +220,13 @@ struct LibrarySharingSettingsView: View {
                 .disabled(request.unavailable)
             }
             if let verified {
-                Text("\(verified.documentCount) documents · \(verified.sharedThreadCount) shared threads")
+                Text("\(verified.documentCount) \(verified.documentCount == 1 ? "document" : "documents") · \(verified.sharedThreadCount) \(verified.sharedThreadCount == 1 ? "shared thread" : "shared threads")")
                     .font(.callout).foregroundStyle(.secondary)
                 if showsPreview {
                     samples("Included", paths: verified.included)
                     samples("Excluded files and folders", paths: verified.excluded)
                     samples("Documents with shared comments", paths: verified.sharedThreadPaths)
-                    Text("Sample paths only. Hidden folders and symbolic links stay out. Previewing changes no permissions.")
+                    Text("These lists show examples only. Hidden folders and symbolic links are excluded. Previewing won’t change access.")
                         .font(.callout).foregroundStyle(.secondary)
                 }
             } else if verificationFailed {
