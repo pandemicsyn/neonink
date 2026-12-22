@@ -33,7 +33,7 @@ enum NeonInkSettingsTab: String, CaseIterable, Hashable, Sendable {
     private var keywords: String {
         switch self {
         case .reading: "font typography typeface text size line spacing measure column width"
-        case .appearance: "General Dock app icon themes light dark system colors palette import export"
+        case .appearance: "General Dock app icon themes light dark system colors palette import export landscape background empty reader motion speed light animated still plain aurora"
         case .privacy: "Sentry share diagnostics crashes errors render timings JavaScript HTML files reports previews scripts"
         case .agents: "MCP server token port connect access permissions libraries sharing exclusions"
         }

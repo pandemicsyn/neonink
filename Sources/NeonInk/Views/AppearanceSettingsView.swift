@@ -29,6 +29,8 @@ struct AppearanceSettingsView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     AppIconPicker(theme: selectedTheme)
                     Divider()
+                    ReaderLandscapeSettings(store: store)
+                    Divider()
                     themeControls
                     themeGallery
                 }
@@ -198,7 +200,6 @@ struct AppearanceSettingsView: View {
                     useExtendedPalette: useExtended,
                     isSelected: theme.id == selectedTheme.id,
                     isPreviewing: isCardPreviewing,
-                    canPreview: store.currentDocumentID != nil,
                     onSelect: {
                         store.selectTheme(id: theme.id, for: theme.appearance)
                     },
@@ -263,6 +264,11 @@ struct AppearanceSettingsView: View {
     private func exportTheme(_ theme: ThemeDefinition) {
         let panel = NSSavePanel()
         panel.title = "Export Theme"
+        let legacy = NSButton(checkboxWithTitle: "Legacy export (v1) without landscape colors", target: nil, action: nil)
+        if theme.landscape != nil {
+            legacy.sizeToFit()
+            panel.accessoryView = legacy
+        }
         panel.prompt = "Export"
         panel.allowedContentTypes = [.json]
         panel.canCreateDirectories = true
@@ -271,7 +277,7 @@ struct AppearanceSettingsView: View {
         guard panel.runModal() == .OK, let url = panel.url else { return }
 
         do {
-            let data = try ThemeJSONCodec.exportJSON(theme: theme)
+            let data = try ThemeJSONCodec.exportJSON(theme: theme, legacy: legacy.state == .on)
             try data.write(to: url, options: .atomic)
             store.showBanner("Exported “\(theme.name)” to \(url.lastPathComponent).", kind: .info)
         } catch {
@@ -344,7 +350,8 @@ private struct ThemeImportPreviewSheet: View {
             appearance: preview.theme.appearance,
             group: .custom,
             basePaletteID: preview.theme.basePaletteID,
-            overrides: preview.theme.overrides
+            overrides: preview.theme.overrides,
+            landscape: preview.theme.landscape
         )
     }
 
@@ -426,12 +433,19 @@ private struct ThemeImportPreviewSheet: View {
                         Text("Base palette: \(baseName)")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        Text("Custom color overrides: \(preview.theme.overrides.count)")
+                        Text("Custom color overrides: \(preview.theme.customColorCount)")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            if preview.theme.landscape != nil {
+                ReaderLandscapePreview(theme: preview.theme)
+                    .frame(height: 110)
+                    .background(preview.resolvedColors.readerBackground.swiftUIColor)
+                    .clipShape(.rect(cornerRadius: 10))
             }
 
             // Contrast warnings if any

@@ -7,7 +7,6 @@ struct ThemePreviewCard: View {
     let useExtendedPalette: Bool
     let isSelected: Bool
     let isPreviewing: Bool
-    var canPreview = true
     let onSelect: () -> Void
     let onPreview: () -> Void
     let onEdit: () -> Void
@@ -133,10 +132,9 @@ struct ThemePreviewCard: View {
             onSelect()
         }
 
-        Button(isPreviewing ? "Stop Previewing" : "Preview on Current Document") {
+        Button(isPreviewing ? "Stop Previewing" : "Preview in Reader") {
             onPreview()
         }
-        .disabled(!canPreview && !isPreviewing)
 
         Divider()
 

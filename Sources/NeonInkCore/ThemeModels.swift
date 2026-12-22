@@ -651,6 +651,35 @@ public struct ThemePaletteColors: Codable, Equatable, Hashable, Sendable {
 
 // MARK: - ThemeDefinition
 
+public struct LandscapePalette: Codable, Equatable, Hashable, Sendable {
+    public var primary: HexColor
+    public var secondary: HexColor
+    public var peak: HexColor
+    public var forest: HexColor
+
+    public init(primary: HexColor, secondary: HexColor, peak: HexColor, forest: HexColor) {
+        self.primary = primary
+        self.secondary = secondary
+        self.peak = peak
+        self.forest = forest
+    }
+
+    public static func automatic(for colors: ThemePaletteColors) -> Self {
+        let sky = colors.readerBackground
+        let light = sky.relativeLuminance > 0.35
+        let violet = HexColor(red: 0.51, green: 0.36, blue: 0.95)
+        let teal = HexColor(red: 0.12, green: 0.88, blue: 0.78)
+        let accent = colors.accent.rendered(over: violet, opacity: 0.75)
+        let ink = HexColor(red: 0.04, green: 0.04, blue: 0.1)
+        return Self(
+            primary: accent,
+            secondary: teal.rendered(over: accent, opacity: 0.8),
+            peak: light ? ink.rendered(over: sky, opacity: 0.22) : accent.rendered(over: sky, opacity: 0.16),
+            forest: ink.rendered(over: sky, opacity: light ? 0.53 : 0.75)
+        )
+    }
+}
+
 public struct ThemeDefinition: Codable, Identifiable, Equatable, Hashable, Sendable {
     public var id: String
     public var name: String
@@ -658,8 +687,10 @@ public struct ThemeDefinition: Codable, Identifiable, Equatable, Hashable, Senda
     public var group: ThemeGroup
     public var basePaletteID: String
     public var overrides: [ThemeColorRole: HexColor]
+    public var landscape: LandscapePalette?
 
     public var isBuiltIn: Bool { group != .custom }
+    public var customColorCount: Int { overrides.count + (landscape == nil ? 0 : 4) }
 
     public init(
         id: String,
@@ -667,7 +698,8 @@ public struct ThemeDefinition: Codable, Identifiable, Equatable, Hashable, Senda
         appearance: ThemeAppearance,
         group: ThemeGroup,
         basePaletteID: String,
-        overrides: [ThemeColorRole: HexColor] = [:]
+        overrides: [ThemeColorRole: HexColor] = [:],
+        landscape: LandscapePalette? = nil
     ) {
         self.id = id
         self.name = name
@@ -675,6 +707,7 @@ public struct ThemeDefinition: Codable, Identifiable, Equatable, Hashable, Senda
         self.group = group
         self.basePaletteID = basePaletteID
         self.overrides = overrides
+        self.landscape = landscape
     }
 }
 

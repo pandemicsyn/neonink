@@ -104,3 +104,11 @@ The longest display-link interval during jumps was 28.42 ms. Long intervals occu
 ## Welcome assets
 
 The app bundles Night Desk, a 40-second lo-fi track generated with ElevenLabs for the After Dark study. The project owner confirmed clearance for distribution with the Mac app on December 21, 2026. The still sky and ridge come from the Neon Ink site artwork.
+
+## Empty reader performance
+
+The reader starts in Still mode at 55% brightness. Animated mode targets 15 fps at 1× speed, with the sky rendered into a fixed 1400 × 480 texture. Only the lights move. The reader slows them after 30 seconds, fades them from 60 to 70 seconds, then pauses the Metal view. Input in that window restores the lights over two seconds. Use Plain as the baseline for comparisons.
+
+On December 21, 2026 an Apple M4 Pro on AC power ran the reader shader offscreen with the release compiler settings. After 20 warmup frames, 300 command buffers took a median 0.234 ms of GPU time per sky frame (95th percentile 0.365 ms). Clearing the same BGRA texture alone took 0.016 ms at the median. An 81-second fully occluded window test recorded zero draws. These measurements exclude visible window composition and do not establish battery cost.
+
+Before changing the default, compare Plain, Still and Animated in Instruments on battery with a visible window. Record CPU, GPU, energy and wakeups through the idle fade, then repeat with the window minimized, fully covered and displaying a document. Check the animation stops in each case. Repeat on Retina and external displays and with Reduce Motion and Low Power Mode.

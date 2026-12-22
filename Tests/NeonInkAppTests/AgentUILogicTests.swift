@@ -304,6 +304,7 @@ final class AgentUILogicTests: XCTestCase {
             XCTAssertEqual(NeonInkSettingsTab.fromLaunchArgument(alias), .privacy)
         }
         XCTAssertEqual(NeonInkSettingsTab.allCases.filter { $0.matches("Dock icon") }, [.appearance])
+        XCTAssertEqual(NeonInkSettingsTab.allCases.filter { $0.matches("landscape motion") }, [.appearance])
         XCTAssertEqual(NeonInkSettingsTab.allCases.filter { $0.matches("HTML files") }, [.privacy])
         for tab in NeonInkSettingsTab.allCases {
             XCTAssertEqual(NeonInkSettingsTab.fromLaunchArgument(tab.title), tab)

@@ -1017,7 +1017,11 @@ struct ReaderContainerView: View {
     @ViewBuilder
     private func readerBody(colors: ThemePaletteColors) -> some View {
         if store.currentDocumentID == nil {
-            emptyReaderState(colors: colors)
+            if let state = store.restingReader {
+                ReaderRestingView(store: store, state: state)
+            } else {
+                Color.clear
+            }
         } else if let loaded = store.loadedDocument {
             switch store.presentationMode {
             case .isolatedHTML:
@@ -1053,7 +1057,7 @@ struct ReaderContainerView: View {
             case .source:
                 selectableReaderBody(loaded: loaded, isSourceMode: true)
             case .empty:
-                emptyReaderState(colors: colors)
+                Color.clear
             }
         } else if store.isLoadingDocument {
             colors.readerBackground.swiftUIColor
@@ -1117,19 +1121,6 @@ struct ReaderContainerView: View {
                 store.handleLinkTap(rawHref: rawHref)
             }
         )
-    }
-
-    @ViewBuilder
-    private func emptyReaderState(colors: ThemePaletteColors) -> some View {
-        if store.libraries.isEmpty || store.isSearchSelected {
-            Color.clear
-        } else {
-            ContentUnavailableView {
-                Label("Select a document", systemImage: "doc.text")
-            } actions: {
-                Button("Quick Open…") { store.quickOpen() }
-            }
-        }
     }
 
     // MARK: - Right Inspector (Outline + Backlinks + Review)

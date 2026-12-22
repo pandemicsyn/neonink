@@ -57,6 +57,23 @@ struct DocumentListView: View {
 
             if store.libraries.isEmpty {
                 noLibrariesEmptyState(colors: colors)
+            } else if documents.isEmpty || selectedOfflineLibrary != nil, let state = store.restingReader {
+                switch state {
+                case .scanning, .reconnect:
+                    Spacer()
+                case .unsaved:
+                    if let library = selectedOfflineLibrary {
+                        offlineLibraryEmptyState(library: library, colors: colors)
+                    } else {
+                        noDocumentsEmptyState(colors: colors)
+                    }
+                default:
+                    Text("0 documents")
+                        .font(.callout)
+                        .foregroundStyle(colors.mutedText.swiftUIColor)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .padding(12)
+                }
             } else if let offlineLib = selectedOfflineLibrary {
                 offlineLibraryEmptyState(library: offlineLib, colors: colors)
             } else if documents.isEmpty {
@@ -337,7 +354,7 @@ struct DocumentListView: View {
             Text(
                 hasFilter
                     ? "No names or paths match in \(scopeTitle)."
-                    : "This scope does not contain any Markdown or HTML documents."
+                    : "Markdown and HTML files you add here will appear automatically."
             )
             .font(.system(size: 12))
             .foregroundStyle(colors.mutedText.swiftUIColor)

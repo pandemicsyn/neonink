@@ -538,6 +538,7 @@ public final class AppStore {
     }
 
     private var pendingOpenID: DocumentID?
+    var hasPendingReaderOpen: Bool { pendingOpenID != nil }
     private var openPreflightTask: Task<Void, Never>?
     private var documentLoadTask: Task<Void, Never>?
     var loadTask: Task<Void, Never>? { openPreflightTask ?? documentLoadTask }
@@ -3923,7 +3924,8 @@ public final class AppStore {
             appearance: source.appearance,
             group: .custom,
             basePaletteID: source.isBuiltIn ? source.id : source.basePaletteID,
-            overrides: source.overrides
+            overrides: source.overrides,
+            landscape: source.landscape
         )
         saveCustomTheme(copy, selectImmediately: false)
         return copy

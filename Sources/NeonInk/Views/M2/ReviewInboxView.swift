@@ -482,6 +482,8 @@ public struct ReviewInboxView: View {
                     .buttonStyle(.plain)
                 }
             }
+        } else if visible.isEmpty, case .caughtUp = store?.restingReader {
+            Spacer()
         } else if let emptyKind {
             emptyStateView(
                 for: emptyKind,
@@ -637,8 +639,8 @@ public struct ReviewInboxView: View {
             M2EmptyStateView(
                 systemImage: "sparkles",
                 tint: colors.accent.swiftUIColor,
-                title: "Preparing library baseline",
-                message: "Existing notes stay out of your Inbox. Documents written over MCP or submitted with a review request will appear here.",
+                title: "Checking your libraries",
+                message: "Existing notes stay out of your Inbox. New submissions from agents will appear here.",
                 colors: colors
             )
 
@@ -647,7 +649,7 @@ public struct ReviewInboxView: View {
                 systemImage: "checkmark.circle",
                 tint: colors.accent.swiftUIColor,
                 title: "Nothing waiting for review",
-                message: "All submissions in this scope have been marked reviewed in your Inbox. New MCP writes or review requests will appear here.",
+                message: "You’ve reviewed every submission here.",
                 colors: colors
             ) {
                 if reviewedCount > 0 {
@@ -762,7 +764,7 @@ public struct ReviewInboxView: View {
                 title: hasOfflineLibrariesInAllScope ? "Connected libraries are clear" : "Inbox is clear",
                 message: hasOfflineLibrariesInAllScope
                     ? "No submissions are waiting in your connected libraries. Offline libraries stay hidden until reconnected."
-                    : "Documents written over MCP automatically appear here, along with explicit review requests. Filesystem-only edits stay out of your Inbox.",
+                    : "New submissions from agents will appear here. Your own edits stay out of your Inbox.",
                 colors: colors
             )
         }
