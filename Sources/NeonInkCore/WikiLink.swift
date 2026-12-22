@@ -65,38 +65,42 @@ struct WikiPlugin: ASTPlugin {
     init(_ source: String) { lines = source.split(omittingEmptySubsequences: false, whereSeparator: { $0 == "\n" || $0 == "\r" || $0 == "\r\n" }) }
 
     func visit(_ nodes: [MarkdownNode]) -> [MarkdownNode] {
-        AST.transform(nodes) { node in
+        // AST.transform visits each paragraph before its inline children.
+        var paragraph: SourceRange?
+        var cell: SourceRange?
+        return AST.transform(nodes) { node in
+            if node is ParagraphNode { paragraph = node.range }
+            if node is TableCellNode { cell = node.range }
             if node is LinkNode || node is ImageNode { return .skipChildren(node) }
             guard let text = node as? TextNode, text.text.contains("[["), let range = text.range,
                   lines.indices.contains(range.lowerBound.line - 1), range.upperBound.line == range.lowerBound.line else { return .unchanged }
             let bytes = lines[range.lowerBound.line - 1].utf8
             let offset = max(0, range.lowerBound.column - 1)
             let length = max(0, range.upperBound.column - range.lowerBound.column)
-            // cmark can omit indentation on continuation lines from both columns.
-            let indent = bytes.prefix { $0 == 32 || $0 == 9 }.count
-            var startByte = max(indent, offset)
-            // GFM counts an escaped table separator as a single byte.
-            let extra = text.text.utf8.filter { $0 == 124 }.count
-            var raw = String(decoding: bytes.dropFirst(startByte).prefix(length + extra), as: UTF8.self)
-            // Never search other leaves for displayed text. Only correct
-            // known column shifts (indentation, GFM pipes and lazy quotes).
-            if !raw.hasPrefix(text.text), !raw.contains("\\["), !raw.contains("\\]") {
-                let prefix = String(decoding: bytes.prefix(offset), as: UTF8.self)
-                let pipes = prefix.components(separatedBy: "\\|").count - 1
-                // cmark carries the four bytes of a task marker ("[ ] ")
-                // into subsequent lines even when the marker is absent.
-                let candidates = [offset + indent, offset + pipes, offset + 1, offset + 2, offset + 3, offset - 2, offset - 4, 0]
-                for actual in candidates where actual >= 0 && actual != startByte {
-                    if actual == 0 && offset > 4 { continue }
-                    if actual < offset && offset - actual > 4 { continue }
-                    guard actual <= bytes.count,
-                          bytes.dropFirst(actual).starts(with: text.text.utf8),
-                          actual == 0 || bytes[bytes.index(bytes.startIndex, offsetBy: actual - 1)] != 92 else { continue }
-                    startByte = actual
-                    raw = text.text
-                    break
+            // cmark reuses the first line's content column for every leaf
+            // in a paragraph. Replace that prefix with this line's actual
+            // indentation and quote markers, keeping the inline byte offset.
+            var startByte = offset
+            var lengthInSource = length
+            if let paragraph, range.lowerBound.line > paragraph.lowerBound.line,
+               range.lowerBound.line <= paragraph.upperBound.line {
+                let prefix = bytes.prefix { $0 == 32 || $0 == 9 || $0 == 62 }
+                startByte = prefix.count + max(0, offset - (paragraph.lowerBound.column - 1))
+            } else if let cell, cell.lowerBound.line == range.lowerBound.line {
+                // GFM removes the backslash from each escaped pipe before
+                // parsing inlines. Map both endpoints within this cell only.
+                let cellStart = max(0, cell.lowerBound.column - 1)
+                var cursor = cellStart
+                for byte in bytes.dropFirst(cellStart) {
+                    if cursor >= startByte + lengthInSource { break }
+                    if byte == 124, cursor > cellStart, bytes[bytes.index(bytes.startIndex, offsetBy: cursor - 1)] == 92 {
+                        if cursor <= startByte { startByte += 1 }
+                        else { lengthInSource += 1 }
+                    }
+                    cursor += 1
                 }
             }
+            let raw = String(decoding: bytes.dropFirst(startByte).prefix(lengthInSource), as: UTF8.self)
             let matches = WikiLink.matches(raw)
             guard !matches.isEmpty else { return .unchanged }
             let value = text.text as NSString
