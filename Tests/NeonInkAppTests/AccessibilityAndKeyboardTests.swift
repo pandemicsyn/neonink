@@ -818,6 +818,8 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
         await store.applySuccessfulSnapshot(initial, reconciliation: nil, isInitialBaseline: true)
         let rows = store.visibleDocuments
         guard rows.count == 25 else { return XCTFail("Incomplete library") }
+        // Start below the first screen. The next row may be outside the lazy stack.
+        store.currentDocumentID = rows[16].id
         let coordinator = AppSceneCoordinator()
         let host = NSHostingView(rootView: DocumentListView(store: store).environment(coordinator))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 340, height: 320), styleMask: [.titled], backing: .buffered, defer: false)
@@ -833,7 +835,7 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
         }
         XCTAssertTrue(ready)
         for delta in [1, -1] {
-            for index in delta == 1 ? Array(1...24) : Array((0...23).reversed()) {
+            for index in delta == 1 ? Array(17...24) : Array((0...23).reversed()) {
                 try window.sendPaneKey(delta == 1 ? "\u{f701}" : "\u{f700}", delta == 1 ? 125 : 126, modifiers: [.numericPad, .function])
                 let focused = await waitUntil {
                     host.layoutSubtreeIfNeeded()

@@ -480,6 +480,7 @@ struct SidebarView: View {
                     colors: colors,
                     action: {
                         focusedLibrary = library.id
+                        store.setItemFocus(LibraryTarget(id: DocumentID(libraryID: library.id, relativePath: ""), folder: true), active: true)
                         store.selectSidebar(.library(library.id))
                     }
                 ) {
@@ -743,6 +744,7 @@ private struct FolderTreeNodeView: View {
                 colors: colors,
                 action: {
                     focused = true
+                    store.setItemFocus(LibraryTarget(id: DocumentID(libraryID: node.libraryID, relativePath: node.relativePath), folder: true), active: true)
                     store.selectSidebar(.folder(libraryID: node.libraryID, relativePath: node.relativePath))
                 }
             ) {
@@ -839,6 +841,11 @@ private struct SidebarSelectableRow<Content: View>: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onKeyPress(keys: [.return, .space]) { press in
+            guard press.modifiers.isEmpty else { return .ignored }
+            action()
+            return .handled
+        }
         .onHover { hovering in
             isHovered = hovering
         }

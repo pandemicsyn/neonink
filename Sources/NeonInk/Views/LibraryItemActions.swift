@@ -156,7 +156,13 @@ struct ItemReaderWindow: NSViewRepresentable {
             store?.itemReaderWindow = window
             // AppKit routes Edit commands before SwiftUI's key handlers. Handle
             // only the focused tree/list item and leave all text responders alone.
-            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown]) { [weak self] event in
+                // A click may activate a SwiftUI button without publishing a FocusState change.
+                // Drop the old target before the new button or text control handles the event.
+                if event.window === self?.window, event.type == .leftMouseDown || event.keyCode == 48 { // Tab
+                    self?.store?.focusedLibraryItem = nil
+                    return event
+                }
                 guard let self, let window = self.window, event.window === window, window.isKeyWindow,
                       window.attachedSheet == nil, !(window.firstResponder is NSText),
                       let store = self.store, let target = store.focusedLibraryItem,
@@ -261,13 +267,14 @@ extension AppStore {
                         plan = candidate
                         break
                     } catch ItemOperationError.occupied {
-                        let ext = (name as NSString).pathExtension
-                        let base = (name as NSString).deletingPathExtension
+                        let folder = latestSnapshotsByLibrary[id.libraryID]?.documents[id] == nil
+                        let ext = folder ? "" : (name as NSString).pathExtension
+                        let base = folder ? name : (name as NSString).deletingPathExtension
                         guard let value = await askName(base + " copy" + (ext.isEmpty ? "" : "." + ext), conflict: true, window: window) else { return }
                         name = value
                     }
                 }
-                if action != .copy, await confirmationAlert(plan).beginSheetModal(for: window) != .alertFirstButtonReturn { return }
+                if action != .copy, await confirmationAlert(plan, rename: rename).beginSheetModal(for: window) != .alertFirstButtonReturn { return }
                 try checkReady(library)
                 saveImmediately()
                 let state = persistence.fileURL
@@ -347,12 +354,13 @@ extension AppStore {
         }
     }
 
-    func confirmationAlert(_ plan: LibraryItemPlan) -> NSAlert {
+    func confirmationAlert(_ plan: LibraryItemPlan, rename: Bool = false) -> NSAlert {
         let alert = NSAlert()
         if let destination = plan.destination {
-            alert.messageText = "Move “\(plan.source)”?"
+            let verb = rename ? "Rename" : "Move"
+            alert.messageText = "\(verb) “\(plan.source)”?"
             alert.informativeText = "New path\n\(destination)\n\nLinks may break. Neon Ink won’t update them."
-            alert.addButton(withTitle: "Move")
+            alert.addButton(withTitle: verb)
         } else {
             alert.messageText = "Move “\(plan.source)” to Trash?"
             alert.informativeText = "Library → Undo Move to Trash restores the last item on disk during this session. Approvals, review baselines and Inbox requests may be lost. Shared comments stay hidden."
@@ -377,6 +385,12 @@ extension AppStore {
     func remapSelection(_ plan: LibraryItemPlan) {
         let mapping = plan.mapping
         let id = plan.library.id
+        if plan.action == .trash {
+            if let current = currentDocumentID, current.libraryID == id, plan.paths.contains(current.relativePath) {
+                clearActiveDocument()
+            }
+            showBanner("Moved “\(plan.source)” to Trash. Choose Library → Undo Move to Trash to restore it.")
+        }
         if let (token, copied) = LibraryTransfer.copied, copied.libraryID == id, plan.paths.contains(copied.relativePath) {
             LibraryTransfer.clipboard.copied = mapping[copied.relativePath].map { (token, DocumentID(libraryID: id, relativePath: $0)) }
         }
@@ -387,8 +401,8 @@ extension AppStore {
         if case .folder(id, let path) = selectedSidebar, plan.paths.contains(path) {
             selectedSidebar = mapping[path].map { .folder(libraryID: id, relativePath: $0) } ?? .library(id)
         }
-        if let cursor = documentsCursor, cursor.libraryID == id, let path = mapping[cursor.relativePath] {
-            documentsCursor = DocumentID(libraryID: id, relativePath: path)
+        if let cursor = documentsCursor, cursor.libraryID == id, plan.paths.contains(cursor.relativePath) {
+            documentsCursor = mapping[cursor.relativePath].map { DocumentID(libraryID: id, relativePath: $0) }
         }
     }
 

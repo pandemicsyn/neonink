@@ -42,6 +42,12 @@ struct DocumentListView: View {
     }
 
     var body: some View {
+        ScrollViewReader { proxy in
+            list(proxy: proxy)
+        }
+    }
+
+    private func list(proxy: ScrollViewProxy) -> some View {
         let colors = store.activeColors
         let documents = store.visibleDocuments
         let selectedIndex = focusedItem != nil || isFilterFocused
@@ -51,8 +57,8 @@ struct DocumentListView: View {
         let duplicates = store.duplicateFileNamesInVisibleList
         let isAllLibraries = (store.selectedSidebar == .allLibraries)
 
-        VStack(spacing: 0) {
-            header(documents: documents, duplicates: duplicates, colors: colors)
+        return VStack(spacing: 0) {
+            header(documents: documents, duplicates: duplicates, colors: colors, proxy: proxy)
 
             Rectangle()
                 .fill(colors.border.swiftUIColor)
@@ -82,48 +88,47 @@ struct DocumentListView: View {
             } else if documents.isEmpty {
                 noDocumentsEmptyState(colors: colors)
             } else {
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 4) {
-                            ForEach(documents) { item in
-                                let libraryName = store.libraryLabel(for: item.libraryID)
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 4) {
+                        ForEach(documents) { item in
+                            let libraryName = store.libraryLabel(for: item.libraryID)
 
-                                DocumentRowView(
-                                    item: item,
-                                    libraryName: libraryName,
-                                    isOpen: store.currentDocumentID == item.id,
-                                    isKeyboardFocused: selectedID == item.id,
-                                    isAccessibilitySelected: accessibilityID == item.id,
-                                    locations: store.documentLocations,
-                                    showLibrary: isAllLibraries,
-                                    query: store.listFilterQuery,
-                                    colors: colors
-                                ) {
-                                    isFilterFocused = false
-                                    focusedItem = item.id
-                                    keyboardSelection = item.id
-                                    store.openDocument(item.id)
-                                }
-                                .libraryItem(store, id: item.id, focused: focusedItem == item.id)
-                                .focused($focusedItem, equals: item.id)
-                                .onKeyPress(keys: [.upArrow, .downArrow]) { press in
-                                    moveSelection(press, in: documents, from: item.id, duplicates: duplicates, proxy: proxy)
-                                }
-                                .onKeyPress(.return) {
-                                    store.openDocument(item.id)
-                                    return .handled
-                                }
-                                .id(item.id)
+                            DocumentRowView(
+                                item: item,
+                                libraryName: libraryName,
+                                isOpen: store.currentDocumentID == item.id,
+                                isKeyboardFocused: selectedID == item.id,
+                                isAccessibilitySelected: accessibilityID == item.id,
+                                locations: store.documentLocations,
+                                showLibrary: isAllLibraries,
+                                query: store.listFilterQuery,
+                                colors: colors
+                            ) {
+                                isFilterFocused = false
+                                focusedItem = item.id
+                                keyboardSelection = item.id
+                                store.setItemFocus(LibraryTarget(id: item.id, folder: false), active: true)
+                                store.openDocument(item.id)
                             }
+                            .libraryItem(store, id: item.id, focused: focusedItem == item.id)
+                            .focused($focusedItem, equals: item.id)
+                            .onKeyPress(keys: [.upArrow, .downArrow]) { press in
+                                moveSelection(press, in: documents, from: item.id, duplicates: duplicates, proxy: proxy)
+                            }
+                            .onKeyPress(keys: [.return, .space]) { _ in
+                                store.openDocument(item.id)
+                                return .handled
+                            }
+                            .id(item.id)
                         }
-                        .padding(10)
                     }
-                    .onChange(of: selectedID) { _, id in
-                        if let id { proxy.scrollTo(id) }
-                    }
-                    .onChange(of: store.currentDocumentID, initial: true) { _, id in
-                        if let id, selectedID == nil { proxy.scrollTo(id) }
-                    }
+                    .padding(10)
+                }
+                .onChange(of: selectedID) { _, id in
+                    if let id { proxy.scrollTo(id) }
+                }
+                .onChange(of: store.currentDocumentID, initial: true) { _, id in
+                    if let id, selectedID == nil { proxy.scrollTo(id) }
                 }
             }
         }
@@ -136,6 +141,7 @@ struct DocumentListView: View {
             }
         }
         .onChange(of: isFilterFocused) { _, focused in
+            if focused { store.focusedLibraryItem = nil }
             if focused && keyboardSelection == nil {
                 keyboardSelection = store.listFilterQuery.isEmpty ? store.currentDocumentID : nil
             }
@@ -184,21 +190,23 @@ struct DocumentListView: View {
         return selectionIndex(in: documents, preferred: id, movingBy: key == .upArrow ? -1 : 1)
     }
 
-    private func moveSelection(_ press: KeyPress, in documents: [DocumentItem], from id: DocumentID?, duplicates: Set<String>, proxy: ScrollViewProxy? = nil) -> KeyPress.Result {
+    private func moveSelection(_ press: KeyPress, in documents: [DocumentItem], from id: DocumentID?, duplicates: Set<String>, proxy: ScrollViewProxy) -> KeyPress.Result {
         guard let previous = Self.selectionIndex(in: documents, preferred: id),
               let index = Self.arrowIndex(in: documents, from: id, key: press.key, modifiers: press.modifiers) else { return .ignored }
         let item = documents[index]
         keyboardSelection = item.id
-        if let proxy {
+        let fromFilter = isFilterFocused
+        if !fromFilter || store.listFilterQuery.isEmpty {
+            let previousTarget = store.focusedLibraryItem
             // The next lazy row may need to be mounted before SwiftUI can focus it.
             proxy.scrollTo(item.id)
             Task { @MainActor in
                 await Task.yield()
-                guard keyboardSelection == item.id, focusedItem == id else { return }
+                guard keyboardSelection == item.id, store.focusedLibraryItem == previousTarget,
+                      fromFilter ? isFilterFocused : (focusedItem == nil || focusedItem == id) else { return }
                 focusedItem = item.id
+                store.setItemFocus(LibraryTarget(id: item.id, folder: false), active: true)
             }
-        } else if store.listFilterQuery.isEmpty {
-            focusedItem = item.id
         }
         if let message = Self.selectionAnnouncement(
             for: item, from: previous, to: index, count: documents.count,
@@ -213,7 +221,7 @@ struct DocumentListView: View {
 
     // MARK: - Header
 
-    private func header(documents: [DocumentItem], duplicates: Set<String>, colors: ThemePaletteColors) -> some View {
+    private func header(documents: [DocumentItem], duplicates: Set<String>, colors: ThemePaletteColors, proxy: ScrollViewProxy) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             if store.selectedSidebar == .allLibraries || scopeSubtitle != nil {
                 Text(scopeTitle)
@@ -234,7 +242,7 @@ struct DocumentListView: View {
                     .foregroundStyle(colors.text.swiftUIColor)
                     .paneFocus(.documents, $isFilterFocused)
                     .onKeyPress(keys: [.upArrow, .downArrow]) { press in
-                        moveSelection(press, in: documents, from: keyboardSelection, duplicates: duplicates)
+                        moveSelection(press, in: documents, from: keyboardSelection, duplicates: duplicates, proxy: proxy)
                     }
                     .onSubmit {
                         // AppKit can end field editing before the submit action runs.

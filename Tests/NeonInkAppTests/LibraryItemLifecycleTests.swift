@@ -39,6 +39,8 @@ final class LibraryItemLifecycleTests: XCTestCase {
         try await store.checkHistory(copy)
         _ = try copy.execute(stateURL: persistence.fileURL)
         let move = try LibraryItemPlan(library: library, source: "Field", action: .move, destination: "Hikes")
+        XCTAssertEqual(store.confirmationAlert(move, rename: true).buttons.first?.title, "Rename")
+        XCTAssertEqual(store.confirmationAlert(move).buttons.first?.title, "Move")
         try await store.checkHistory(move)
         _ = try move.execute(stateURL: persistence.fileURL)
         let oldTarget = LibraryTarget(id: old, folder: false)
@@ -91,9 +93,17 @@ final class LibraryItemLifecycleTests: XCTestCase {
         for _ in 0..<200 where store.pendingItemScans[id] != nil || store.applyingItemScans[id, default: 0] != 0 { try await Task.sleep(for: .milliseconds(25)) }
         let remove = try LibraryItemPlan(library: library, source: "A.md", action: .trash)
         try await store.checkHistory(remove)
+        store.currentDocumentID = original
         _ = try remove.commit(stateURL: state, trashDirectory: trash)
+        store.remapSelection(remove)
+        XCTAssertNil(store.currentDocumentID)
         try await store.reconcileItemChange(id)
         for _ in 0..<200 where store.pendingItemScans[id] != nil || store.applyingItemScans[id, default: 0] != 0 { try await Task.sleep(for: .milliseconds(25)) }
+        XCTAssertEqual(store.statusBanner?.kind, .info)
+        XCTAssertTrue(store.statusBanner?.message.contains("Undo Move to Trash") == true)
+        store.currentDocumentID = duplicate
+        store.remapSelection(remove)
+        XCTAssertEqual(store.currentDocumentID, duplicate)
         XCTAssertNotNil(store.latestSnapshotsByLibrary[id]?.documents[duplicate])
         XCTAssertNil(store.latestSnapshotsByLibrary[id]?.documents[original])
         let copiedNotes = try await store.privateNoteStore.notes(for: duplicate)
@@ -135,6 +145,8 @@ final class LibraryItemLifecycleTests: XCTestCase {
         store.scanLibrary(id: id)
         await store.lastMonitoringTask?.value
         XCTAssertNil(store.pendingItemScans[id])
+        XCTAssertEqual(store.confirmationAlert(move, rename: true).buttons.first?.title, "Rename")
+        XCTAssertEqual(store.confirmationAlert(move).buttons.first?.title, "Move")
         try await store.checkHistory(move)
         _ = try move.execute(stateURL: state)
         XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("Map.md")), data)
