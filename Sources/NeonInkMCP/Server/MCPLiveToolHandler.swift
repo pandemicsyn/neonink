@@ -19,6 +19,7 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
     private let onFeedbackChange: (@Sendable (DocumentID) -> Void)?
     var lifetime: MCPServiceLifetime?
     var beforeReadReauthorizationForTesting: (@Sendable () throws -> Void)?
+    var beforeWriteDisclosureForTesting: (@Sendable () throws -> Void)?
     var beforeAutoReviewSubmitForTesting: (@Sendable () -> Void)?
     var feedbackHooksForTesting: MCPFeedbackHooks = .none
 
@@ -372,6 +373,7 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
             let (result, review) = try submissions.write(
                 libraryID: libraryID, path: path, expectedRevision: expectedRevision,
                 content: content, sectionID: sectionID, preview: preview, metadata: metadata,
+                beforeDisclosure: beforeWriteDisclosureForTesting,
                 beforeAutomaticReview: beforeAutoReviewSubmitForTesting
             )
             let (responsePath, reviewQueued, reviewWarning): (String, Bool?, String?) = switch review {
@@ -494,6 +496,11 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
             return result
         } catch let executionError as MCPToolExecutionError {
             throw executionError
+        } catch let saved as AgentDocumentSubmissions.SavedWriteAccessError {
+            throw MCPToolExecutionError(
+                code: Self.mapAccessError(saved.cause).code,
+                message: "Document changes were saved. Access could not be confirmed to return details. Do not repeat the write."
+            )
         } catch let accessError as MCPAccessError {
             throw Self.mapAccessError(accessError)
         } catch let readError as MCPReadError {

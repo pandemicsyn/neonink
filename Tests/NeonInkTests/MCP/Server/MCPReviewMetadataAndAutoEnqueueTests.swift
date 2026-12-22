@@ -581,6 +581,118 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
         XCTAssertEqual(staleErr["current_revision"]?.stringValue, rev1)
     }
 
+    func testWriteRejectsRootReplacedBetweenAuthorizationAndPinning() throws {
+        let fixture = try makeFixture()
+        defer { fixture.cleanup() }
+        let library = try fixture.accessStore.authorizeWrite(libraryID: fixture.readWriteLibrary.id)
+        let root = fixture.readWriteRoot
+        try FileManager.default.moveItem(at: root, to: fixture.rootDir.appendingPathComponent("old"))
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        XCTAssertThrowsError(try MCPWriteService.apply(
+            library: library, path: "plan.md", expectedRevision: nil, content: "New", sectionID: nil,
+            preview: false, stateURL: fixture.stateURL, resolveSection: MCPReadService.sectionRange,
+            reauthorize: { library }
+        )) { error in
+            guard case DocumentWriteError.rootIdentityChanged = error else { return XCTFail("Unexpected error: \(error)") }
+        }
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty)
+    }
+
+    func testStaleSectionConflictRechecksWriteScope() async throws {
+        let fixture = try makeFixture()
+        defer { fixture.cleanup() }
+        let id = fixture.readWriteLibrary.id
+        let path = "plan.md"
+        let file = fixture.readWriteRoot.appendingPathComponent(path)
+        try Data("# Old".utf8).write(to: file)
+        var handler = fixture.handler
+        let outline = try await handler.getOutline(.init(libraryID: id, path: path))
+        let section = try XCTUnwrap(outline.sections.first?.sectionID)
+        let current = Data("# New".utf8)
+        try current.write(to: file)
+        let request = MCPUpdateSectionRequest(
+            libraryID: id, path: path, expectedRevision: DocumentRevisionHasher.sha256Hex(data: current),
+            sectionID: section, content: "# Replacement"
+        )
+        for revoke in [false, true] {
+            handler.beforeWriteDisclosureForTesting = { [store = fixture.accessStore] in
+                if revoke { try store.setAccessLevel(.off, for: id) }
+            }
+            do {
+                _ = try await handler.updateSection(request)
+                XCTFail("Expected stale section")
+            } catch let error as MCPToolExecutionError {
+                XCTAssertEqual(error.code, revoke ? .accessDenied : .conflict)
+                XCTAssertEqual(error.currentRevision, revoke ? nil : request.expectedRevision)
+            }
+        }
+    }
+
+    func testWriteDisclosureRequiresOriginalScope() async throws {
+        enum Change: CaseIterable { case exclude, revoke, replaceRoot }
+        enum Operation: CaseIterable { case preview, unchanged, stale, alreadyExists, saved, queueFailed }
+
+        for change in Change.allCases {
+            for operation in Operation.allCases {
+                let fixture = try makeFixture()
+                defer { fixture.cleanup() }
+                let id = fixture.readWriteLibrary.id
+                let path = "report.html"
+                let saved = operation == .saved || operation == .queueFailed
+                let blocker = fixture.reviewQueue.queueDirectoryURL
+                if operation == .queueFailed {
+                    try FileManager.default.createDirectory(at: blocker.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try Data("blocker".utf8).write(to: blocker)
+                }
+                let original = "Private report"
+                let revision = DocumentRevisionHasher.sha256Hex(data: Data(original.utf8))
+                let root = fixture.readWriteRoot
+                let moved = fixture.rootDir.appendingPathComponent("old")
+                try Data(original.utf8).write(to: root.appendingPathComponent(path))
+                var handler = fixture.handler
+                handler.beforeWriteDisclosureForTesting = { [store = fixture.accessStore] in
+                    switch change {
+                    case .exclude:
+                        let persistence = PersistenceStore(fileURL: store.stateURL)
+                        var state = persistence.load()
+                        let index = try XCTUnwrap(state.libraries.firstIndex { $0.id == id })
+                        state.libraries[index].exclusions = [path]
+                        try persistence.save(state)
+                    case .revoke:
+                        try store.setAccessLevel(.off, for: id)
+                    case .replaceRoot:
+                        try FileManager.default.moveItem(at: root, to: moved)
+                        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+                        try store.setAccessLevel(.readWrite, for: id)
+                    }
+                }
+                do {
+                    if operation == .alreadyExists {
+                        _ = try await handler.createDocument(.init(libraryID: id, path: path, content: "New", preview: false))
+                    } else {
+                        _ = try await handler.replaceReport(.init(
+                            libraryID: id, path: path,
+                            expectedRevision: operation == .stale ? String(repeating: "0", count: 64) : revision,
+                            content: operation == .unchanged ? original : "New", preview: operation == .preview
+                        ))
+                    }
+                    XCTFail("Disclosed \(operation) after \(change)")
+                } catch let error as MCPToolExecutionError {
+                    XCTAssertEqual(error.code, .accessDenied)
+                    XCTAssertNil(error.currentRevision)
+                    XCTAssertFalse(error.message.contains(revision))
+                    XCTAssertFalse(error.message.contains(path))
+                    XCTAssertEqual(error.message.contains("were saved"), saved)
+                }
+                let originalRoot = change == .replaceRoot ? moved : root
+                XCTAssertEqual(try Data(contentsOf: originalRoot.appendingPathComponent(path)),
+                               Data((saved ? "New" : original).utf8))
+                if operation == .queueFailed { try FileManager.default.removeItem(at: blocker) }
+                XCTAssertEqual(try fixture.reviewQueue.pendingRequests().count, operation == .saved ? 1 : 0)
+            }
+        }
+    }
+
     // MARK: - Post-Commit Enqueue Failure Recovery Without False Write Failure
 
     func testWriteGrantDowngradeAfterCommitDeniesResponseAndSkipsReview() async throws {

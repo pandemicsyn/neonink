@@ -166,6 +166,12 @@ public enum MCPWriteService {
             stateURL: stateURL,
             limits: limits,
             hooks: hooks,
+            validatePinnedRoot: { original, active, fd in
+                guard PinnedRootIdentityGuard.matchesBoundRootIdentity(original.rootIdentity, pinnedRootFD: fd),
+                      PinnedRootIdentityGuard.matchesBoundRootIdentity(active.rootIdentity, pinnedRootFD: fd) else {
+                    throw DocumentWriteError.rootIdentityChanged(libraryID: original.id)
+                }
+            },
             reauthorize: reauthorize
         )
     }
