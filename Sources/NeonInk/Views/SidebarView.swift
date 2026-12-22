@@ -600,7 +600,7 @@ struct SidebarView: View {
                 .accessibilityValue(progress.map { "Indexing \($0.countLabel)" } ?? "")
                 .accessibilityHint("Select to browse documents in \(library.displayName)")
                 .focused($focusedLibrary, equals: library.id)
-                .contextMenu { LibraryActions(store: store, library: library) }
+                .libraryItem(store, id: DocumentID(libraryID: library.id, relativePath: ""), folder: true)
                 if isSelected || hoveredLibrary == library.id || focusedLibrary == library.id {
                     Menu { LibraryActions(store: store, library: library) } label: {
                         Image(systemName: "ellipsis.circle")
@@ -789,6 +789,7 @@ private struct FolderTreeNodeView: View {
                 .padding(.vertical, 5)
             }
             .accessibilityLabel("Folder \(node.name), \(SidebarView.documentCountLabel(node.documentCount))")
+            .libraryItem(store, id: DocumentID(libraryID: node.libraryID, relativePath: node.relativePath), folder: true)
             .accessibilityHint("Filter document list to \(node.relativePath)")
             .contextMenu {
                 CreationActions(store: store, destination: .folder(libraryID: node.libraryID, relativePath: node.relativePath))

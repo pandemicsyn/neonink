@@ -1,0 +1,111 @@
+import Foundation
+@testable import NeonInkCore
+import XCTest
+
+final class LibraryItemOperationTests: XCTestCase {
+    private let base = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+    private var root: URL { base.appendingPathComponent("Library") }
+    private var state: URL { base.appendingPathComponent("state.json") }
+    private var trash: URL { base.appendingPathComponent("Trash") }
+    private var library: LibraryRecord {
+        LibraryRecord(displayName: "Library", rootPath: root.path, exclusions: ["Private"], rootIdentity: LibraryRootIdentity.capture(at: root))
+    }
+
+    override func setUpWithError() throws {
+        for dir in [trash, root.appendingPathComponent("Field/Day"), root.appendingPathComponent("Archive")] {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        for path in ["Field/Day/A.md", "Field/Day/B.md", "Field/.DS_Store", "Field/photo.jpg"] {
+            try Data("same".utf8).write(to: root.appendingPathComponent(path))
+        }
+    }
+
+    override func tearDownWithError() throws { try FileManager.default.removeItem(at: base) }
+
+    func testCopyThenMoveCarriesOnlyOriginalIDs() async throws {
+        let scanner = LibrarySnapshotScanner()
+        let record = library
+        let before = try await scanner.scanSnapshot(for: record).get()
+        let copy = try LibraryItemPlan(library: record, source: "Field", action: .copy, destination: "Trip")
+        _ = try copy.execute(stateURL: state)
+        let move = try LibraryItemPlan(library: record, source: "Field", action: .move, destination: "Archive/Field")
+        XCTAssertEqual(move.mapping["Field/Day/A.md"], "Archive/Field/Day/A.md")
+        _ = try move.execute(stateURL: state)
+        let after = try await scanner.scanAndReconcile(record, against: before).get()
+        XCTAssertEqual(after.reconciliation?.renamed.count, 2)
+        XCTAssertEqual(after.reconciliation?.added.map(\.relativePath), ["Trip/Day/A.md", "Trip/Day/B.md"])
+        for path in ["Trip/.DS_Store", "Trip/photo.jpg", "Archive/Field/Day/A.md"] {
+            XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent(path)), Data("same".utf8))
+        }
+    }
+
+    func testTrashInventoryAndUndoRefuseConflicts() throws {
+        let hidden = root.appendingPathComponent("Field/Private/Hidden.md")
+        try FileManager.default.createDirectory(at: hidden.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data().write(to: hidden)
+        try Data().write(to: trash.appendingPathComponent("Field"))
+        XCTAssertThrowsError(try LibraryItemPlan(library: library, source: "Field", action: .copy, destination: "Copy"))
+        let plan = try LibraryItemPlan(library: library, source: "Field", action: .trash)
+        XCTAssertTrue(plan.paths.contains("Field/Private/Hidden.md"))
+        XCTAssertTrue(plan.paths.contains("Field/.DS_Store"))
+        XCTAssertThrowsError(try plan.commit(stateURL: state, trashDirectory: base.appendingPathComponent("Missing")))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: hidden.path))
+        let receipt = try XCTUnwrap(plan.commit(stateURL: state, trashDirectory: trash))
+        let occupied = root.appendingPathComponent("Field")
+        try Data().write(to: occupied)
+        XCTAssertThrowsError(try receipt.restore(stateURL: state))
+        try FileManager.default.removeItem(at: occupied)
+        try receipt.restore(stateURL: state)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: hidden.path))
+    }
+
+    func testRejectsTraversalLinksRootReplacementAndLateCollisions() throws {
+        let record = library
+        for target in ["../Other", "Field/Day/More", ".hidden", "Private", "/Other", "Archive", "A//B"] {
+            XCTAssertThrowsError(try LibraryItemPlan(library: record, source: "Field", action: .move, destination: target), target)
+        }
+        let plan = try LibraryItemPlan(library: record, source: "Field", action: .move, destination: "New")
+        let new = root.appendingPathComponent("New")
+        try Data().write(to: new)
+        XCTAssertThrowsError(try plan.execute(stateURL: state))
+        XCTAssertEqual(try Data(contentsOf: new), Data())
+        try FileManager.default.removeItem(at: new)
+        try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("Field/escape"), withDestinationURL: trash)
+        XCTAssertThrowsError(try plan.execute(stateURL: state))
+        XCTAssertThrowsError(try LibraryItemPlan(library: record, source: "Field", action: .trash))
+        try FileManager.default.moveItem(at: root, to: base.appendingPathComponent("Old"))
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("Field"), withIntermediateDirectories: true)
+        XCTAssertThrowsError(try LibraryItemPlan(library: record, source: "Field", action: .trash))
+    }
+
+    func testLargeTreeAndCaseOnlyRename() throws {
+        for n in 0..<320 {
+            try Data().write(to: root.appendingPathComponent("Field/Day/Item-\(n).md"))
+        }
+        let copy = try LibraryItemPlan(library: library, source: "Field", action: .copy, destination: "Duplicate")
+        _ = try copy.execute(stateURL: state)
+        let rename = try LibraryItemPlan(library: library, source: "Field/Day/A.md", action: .move, destination: "Field/Day/a.md")
+        _ = try rename.execute(stateURL: state)
+        let names = try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("Field/Day").path)
+        XCTAssertTrue(names.contains("a.md"))
+        XCTAssertFalse(names.contains("A.md"))
+        let files = try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("Duplicate/Day").path)
+        XCTAssertEqual(files.count, 322)
+    }
+
+    func testTreeLockExcludesDocumentWrites() throws {
+        let identity = try XCTUnwrap(library.rootIdentity?.filesystemIdentity)
+        let writer = try LibraryMutationLock.acquire(root: identity, stateURL: state, exclusive: false, timeout: 0)
+        defer { close(writer) }
+        XCTAssertThrowsError(try LibraryMutationLock.acquire(root: identity, stateURL: state, exclusive: true, timeout: 0))
+    }
+
+    func testVolumeUUIDSurvivesDeviceNumberChange() throws {
+        var record = library
+        let actual = try XCTUnwrap(record.rootIdentity)
+        let uuid = try XCTUnwrap(actual.volumeUUID)
+        record.rootIdentity = LibraryRootIdentity(systemNumber: actual.systemNumber + 1, fileNumber: actual.fileNumber, volumeUUID: uuid)
+        let plan = try LibraryItemPlan(library: record, source: "Field", action: .move, destination: "Trip")
+        _ = try plan.execute(stateURL: state)
+    }
+}

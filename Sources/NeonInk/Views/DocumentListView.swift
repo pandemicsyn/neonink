@@ -6,6 +6,7 @@ import SwiftUI
 struct DocumentListView: View {
     @Bindable var store: AppStore
     @FocusState private var isFilterFocused: Bool
+    @FocusState private var focusedItem: DocumentID?
     @Environment(AppSceneCoordinator.self) private var coordinator: AppSceneCoordinator?
     private var keyboardSelection: DocumentID? {
         get { store.documentsCursor }
@@ -98,8 +99,22 @@ struct DocumentListView: View {
                                     colors: colors
                                 ) {
                                     isFilterFocused = false
+                                    focusedItem = item.id
                                     keyboardSelection = item.id
                                     store.openDocument(item.id)
+                                }
+                                .libraryItem(store, id: item.id)
+                                .focused($focusedItem, equals: item.id)
+                                .onKeyPress(keys: [.upArrow, .downArrow]) { press in
+                                    guard press.modifiers.isEmpty,
+                                          let next = Self.selection(in: documents, preferred: item.id, movingBy: press.key == .upArrow ? -1 : 1) else { return .ignored }
+                                    keyboardSelection = next
+                                    focusedItem = next
+                                    return .handled
+                                }
+                                .onKeyPress(.return) {
+                                    store.openDocument(item.id)
+                                    return .handled
                                 }
                                 .id(item.id)
                             }
@@ -195,6 +210,7 @@ struct DocumentListView: View {
                         )
                         let item = documents[index]
                         keyboardSelection = item.id
+                        if store.listFilterQuery.isEmpty { focusedItem = item.id }
                         if let message = Self.selectionAnnouncement(
                             for: item, from: selectedIndex, to: index, count: count,
                             libraryName: store.library(for: item.libraryID)?.displayName ?? "Library",

@@ -101,6 +101,9 @@ public final class AppStore {
     var focusFirstResultIn: UUID?
     public var listFilterQuery: String = ""
     private(set) var searchOrigin: WorkspaceMiddlePane = .documents
+    var pendingItemScans: [UUID: LibrarySnapshot] = [:]
+    var organizingItem = false
+    var lastTrashedItem: LibraryItemPlan.TrashReceipt?
     var documentsCursor: DocumentID?
     var expandedLibraryIDs: Set<UUID> = []
     var expandedFolderIDs: Set<String> = []
@@ -1088,6 +1091,12 @@ public final class AppStore {
         offlineLibraryIDs.remove(libraryID)
         let previousFolders = latestSnapshotsByLibrary[libraryID]?.folders
         latestSnapshotsByLibrary[libraryID] = snapshot
+        defer {
+            if let pending = pendingItemScans[libraryID],
+               snapshot.capturedAt >= pending.capturedAt || snapshot.documents == pending.documents {
+                pendingItemScans[libraryID] = nil
+            }
+        }
 
         // A replacement can clear or supersede this scan during store reconciliation.
         func snapshotRootIsCurrent() -> Bool {
@@ -2462,6 +2471,8 @@ public final class AppStore {
         documentsByLibrary[id] = nil
         folderTreesByLibrary[id] = nil
         latestSnapshotsByLibrary[id] = nil
+        pendingItemScans[id] = nil
+        if lastTrashedItem?.libraryID == id { lastTrashedItem = nil }
         libraryBaselines = candidateBaselines
         diagramWindows.close(libraryID: id)
         offlineLibraryIDs.remove(id)

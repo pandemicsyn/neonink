@@ -399,6 +399,7 @@ struct NeonInkApp: App {
 }
 
 struct NeonInkCommands: Commands {
+    @FocusedValue(\.libraryTarget) private var itemTarget
     @FocusedValue(\.changeNavigation) private var changes
     let store: AppStore
     let coordinator: AppSceneCoordinator
@@ -507,6 +508,13 @@ struct NeonInkCommands: Commands {
         }
 
         CommandMenu("Library") {
+            if let itemTarget {
+                LibraryItemActions(store: store, target: itemTarget)
+                Divider()
+            }
+            Button("Undo Move to Trash") { store.undoTrash() }
+                .disabled(store.lastTrashedItem == nil || store.organizingItem)
+            Divider()
             if let id = store.selectedSidebar.libraryID, let library = store.library(for: id) {
                 LibraryActions(store: store, library: library)
             } else {

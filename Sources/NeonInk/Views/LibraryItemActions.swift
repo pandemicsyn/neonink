@@ -1,0 +1,316 @@
+import AppKit
+import NeonInkCore
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct LibraryTarget: Equatable {
+    let id: DocumentID
+    let folder: Bool
+    var directory: String { folder ? id.relativePath : id.directoryPath }
+    var root: Bool { id.relativePath.isEmpty }
+}
+
+extension FocusedValues {
+    @Entry var libraryTarget: LibraryTarget?
+}
+
+@MainActor
+enum LibraryTransfer {
+    static let type = UTType(exportedAs: "app.neonink.library-item", conformingTo: .data)
+    @Observable final class Clipboard {
+        var copied: (Data, DocumentID)?
+    }
+
+    static let clipboard = Clipboard()
+    static var copied: (Data, DocumentID)? { clipboard.copied }
+    static var dragged: (String, DocumentID)?
+
+    static func copy(_ id: DocumentID) -> NSItemProvider {
+        let data = Data(UUID().uuidString.utf8)
+        clipboard.copied = (data, id)
+        let provider = NSItemProvider()
+        provider.registerDataRepresentation(for: type, visibility: .ownProcess) { completion in
+            completion(data, nil)
+            return nil
+        }
+        return provider
+    }
+
+    static func paste(_ provider: NSItemProvider?, store: AppStore, target: LibraryTarget) {
+        provider?.loadDataRepresentation(forTypeIdentifier: type.identifier) { data, _ in
+            Task { @MainActor in
+                guard let (token, id) = copied, data == token, target.id.libraryID == id.libraryID else { return }
+                store.organize(id, action: .copy, directory: target.directory)
+            }
+        }
+    }
+}
+
+struct LibraryItemActions: View {
+    let store: AppStore
+    let target: LibraryTarget
+
+    var body: some View {
+        if !target.root {
+            Button("Copy", systemImage: "doc.on.doc") {
+                _ = LibraryTransfer.copy(target.id)
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setData(LibraryTransfer.copied?.0, forType: .init(LibraryTransfer.type.identifier))
+            }
+        }
+        Button("Paste", systemImage: "doc.on.clipboard") {
+            if let (token, id) = LibraryTransfer.copied, id.libraryID == target.id.libraryID,
+               NSPasteboard.general.data(forType: .init(LibraryTransfer.type.identifier)) == token {
+                store.organize(id, action: .copy, directory: target.directory)
+            } else {
+                LibraryTransfer.clipboard.copied = nil
+                NSSound.beep()
+            }
+        }.disabled(LibraryTransfer.copied?.1.libraryID != target.id.libraryID)
+        if !target.root {
+            Divider()
+            Button("Rename…", systemImage: "pencil") {
+                store.organize(target.id, action: .move, directory: target.id.directoryPath, rename: true)
+            }.keyboardShortcut("e", modifiers: [.command, .shift])
+            Button("Move To…", systemImage: "folder") {
+                store.chooseFolder(target.id)
+            }.keyboardShortcut("m", modifiers: [.command, .option, .shift])
+            Divider()
+            Button("Move to Trash…", systemImage: "trash", role: .destructive) {
+                store.organize(target.id, action: .trash)
+            }.keyboardShortcut(.delete, modifiers: .command)
+        }
+    }
+}
+
+extension View {
+    @ViewBuilder
+    func libraryItem(_ store: AppStore, id: DocumentID, folder: Bool = false) -> some View {
+        let target = LibraryTarget(id: id, folder: folder)
+        let row = focusable()
+            .focusedValue(\.libraryTarget, target)
+            .onPasteCommand(of: [LibraryTransfer.type]) { LibraryTransfer.paste($0.first, store: store, target: target) }
+            .contextMenu {
+                LibraryItemActions(store: store, target: target)
+                if target.root, let library = store.library(for: id.libraryID) {
+                    Divider()
+                    LibraryActions(store: store, library: library)
+                }
+            }
+        if target.root {
+            row.libraryDrop(store, target: target)
+        } else {
+            let source = row.onCopyCommand { [LibraryTransfer.copy(id)] }
+                .onDrag {
+                    let token = UUID().uuidString
+                    LibraryTransfer.dragged = (token, id)
+                    return NSItemProvider(object: token as NSString)
+                }
+            if folder { source.libraryDrop(store, target: target) } else { source }
+        }
+    }
+
+    private func libraryDrop(_ store: AppStore, target: LibraryTarget) -> some View {
+        dropDestination(for: String.self) { values, _ in
+            guard let (token, id) = LibraryTransfer.dragged, values == [token], id.libraryID == target.id.libraryID else { return false }
+            LibraryTransfer.dragged = nil
+            store.organize(id, action: .move, directory: target.directory)
+            return true
+        }
+    }
+}
+
+extension AppStore {
+    func chooseFolder(_ id: DocumentID) {
+        guard let library = library(for: id.libraryID) else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = false
+        panel.directoryURL = library.rootURL
+        panel.prompt = "Choose Folder"
+        panel.message = "Choose a folder in \(library.displayName)."
+        guard panel.runModal() == .OK, let path = panel.url?.standardizedFileURL.path else { return }
+        let root = library.rootURL.path
+        guard path == root || path.hasPrefix(root + "/") else { showItemError(ItemOperationError.invalid); return }
+        organize(id, action: .move, directory: String(path.dropFirst(root.count + 1)))
+    }
+
+    private func showItemError(_ error: Error) {
+        let alert = NSAlert()
+        alert.messageText = "Couldn’t organize this item"
+        alert.informativeText = error.localizedDescription
+        alert.runModal()
+    }
+
+    private func askName(_ name: String, conflict: Bool) -> String? {
+        let alert = NSAlert()
+        alert.messageText = conflict ? "Choose another name" : "Rename “\(name)”"
+        alert.informativeText = conflict ? "An item or its history already uses this name. Nothing will be replaced." : "Keep the file extension. Links to this item may break."
+        let field = NSTextField(string: name)
+        field.frame.size = NSSize(width: 320, height: 24)
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        alert.addButton(withTitle: "Continue")
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn ? field.stringValue : nil
+    }
+
+    func organize(_ id: DocumentID, action: LibraryItemPlan.Action, directory: String = "", rename: Bool = false) {
+        guard !organizingItem, let library = library(for: id.libraryID) else { return }
+        organizingItem = true
+        Task {
+            defer { organizingItem = false }
+            do {
+                var name = id.fileName
+                if rename {
+                    guard let value = askName(name, conflict: false) else { return }
+                    name = value
+                }
+                let plan: LibraryItemPlan
+                while true {
+                    guard !name.contains("/") else { throw ItemOperationError.invalid }
+                    let target = action == .trash ? nil : (directory.isEmpty ? name : directory + "/" + name)
+                    if action == .move, target == id.relativePath { return }
+                    do {
+                        let candidate = try await Task.detached {
+                            try LibraryItemPlan(library: library, source: id.relativePath, action: action, destination: target)
+                        }.value
+                        try await checkHistory(candidate)
+                        plan = candidate
+                        break
+                    } catch ItemOperationError.occupied {
+                        let ext = (name as NSString).pathExtension
+                        let base = (name as NSString).deletingPathExtension
+                        guard let value = askName(base + " copy" + (ext.isEmpty ? "" : "." + ext), conflict: true) else { return }
+                        name = value
+                    }
+                }
+                guard action == .copy || confirm(plan) else { return }
+                try checkReady(library)
+                saveImmediately()
+                let state = persistence.fileURL
+                let window = NSApp.keyWindow
+                let sheet = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 300, height: 70), styleMask: [.titled], backing: .buffered, defer: false)
+                sheet.title = "Organizing “\(id.fileName)”…"
+                let progress = NSProgressIndicator(frame: NSRect(x: 20, y: 25, width: 260, height: 18))
+                progress.startAnimation(nil)
+                sheet.contentView?.addSubview(progress)
+                window?.beginSheet(sheet, completionHandler: nil)
+                defer { window?.endSheet(sheet) }
+                let receipt = try await Task.detached { try plan.execute(stateURL: state) }.value
+                if let receipt { lastTrashedItem = receipt }
+                if action != .copy { remapSelection(plan) }
+                try await reconcileItemChange(id.libraryID)
+            } catch { showItemError(error) }
+        }
+    }
+
+    private func checkReady(_ original: LibraryRecord) throws {
+        let id = original.id
+        guard let live = library(for: id), live.rootPath == original.rootPath, live.rootIdentity == original.rootIdentity,
+              live.exclusions == original.exclusions, live.pendingReviewReset == nil,
+              latestSnapshotsByLibrary[id]?.scannedRootIdentity != nil, pendingItemScans[id] == nil,
+              live.rootIdentity != nil else { throw ItemOperationError.changed }
+        guard libraryRemovalBlocker(for: id) == nil,
+              !(currentDocumentID?.libraryID == id && documentReview.state.operations.hasInFlightOperations), !pendingEditorSaves.keys.contains(where: { $0.libraryID == id }) else {
+            throw ItemWarning(message: "Finish editing and wait for saves to complete before organizing this library.")
+        }
+    }
+
+    func checkHistory(_ plan: LibraryItemPlan) async throws {
+        try checkReady(plan.library)
+        let id = plan.library.id
+        guard let snapshot = latestSnapshotsByLibrary[id], plan.matchesSnapshot(snapshot) else { throw ItemOperationError.changed }
+        try await editorDraftStore.checkDrafts(for: plan, snapshot: snapshot)
+        guard plan.destination != nil else { return }
+        let notes = try await Set(privateNoteStore.allNotes(in: id).map(\.documentID))
+        let threads = try await Set(sharedCommentStore.allThreads(in: id).map(\.documentID))
+        for path in plan.mapping.values where DocumentFormat.from(fileExtension: (path as NSString).pathExtension) != nil {
+            let target = DocumentID(libraryID: id, relativePath: path)
+            let tracked = await revisionReviewStore?.hasTrackedRecord(for: target)
+            let review = await reviewInboxStore?.documentState(for: target)
+            guard !notes.contains(target), !threads.contains(target), tracked == false, review == nil,
+                  plan.library.readingPositions[path] == nil, snapshot.documents[target] == nil else {
+                throw ItemOperationError.occupied
+            }
+        }
+    }
+
+    private func confirm(_ plan: LibraryItemPlan) -> Bool {
+        let alert = NSAlert()
+        if let destination = plan.destination {
+            alert.messageText = "Move “\(plan.source)”?"
+            alert.informativeText = "New path\n\(destination)\n\nLinks may break. Neon Ink won’t update them."
+            alert.addButton(withTitle: "Move")
+        } else {
+            alert.messageText = "Move “\(plan.source)” to Trash?"
+            alert.informativeText = "Library → Undo Move to Trash restores the last item on disk during this session. Approvals, review baselines and Inbox requests may be lost. Shared comments stay hidden."
+            if plan.isFolder {
+                let paths = plan.paths.dropFirst()
+                alert.informativeText += "\n\n\(paths.count) items, including hidden and excluded files"
+                let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 360, height: 180))
+                scroll.hasVerticalScroller = true
+                let view = NSTextView(frame: scroll.bounds)
+                view.isEditable = false
+                view.string = paths.map { String($0.dropFirst(plan.source.count + 1)) }.joined(separator: "\n")
+                view.isVerticallyResizable = true
+                scroll.documentView = view
+                alert.accessoryView = scroll
+            }
+            alert.addButton(withTitle: "Move to Trash").hasDestructiveAction = true
+        }
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    func remapSelection(_ plan: LibraryItemPlan) {
+        let mapping = plan.mapping
+        let id = plan.library.id
+        let prefix = id.uuidString + "::"
+        for path in plan.paths where expandedFolderIDs.remove(prefix + path) != nil {
+            if let new = mapping[path] { expandedFolderIDs.insert(prefix + new) }
+        }
+        if case .folder(id, let path) = selectedSidebar, plan.paths.contains(path) {
+            selectedSidebar = mapping[path].map { .folder(libraryID: id, relativePath: $0) } ?? .library(id)
+        }
+        if let cursor = documentsCursor, cursor.libraryID == id, let path = mapping[cursor.relativePath] {
+            documentsCursor = DocumentID(libraryID: id, relativePath: path)
+        }
+    }
+
+    /// A second operation must not collapse a copy followed by a deletion into
+    /// one content-based rename. Wait for the monitor and gate on its applied snapshot.
+    private func reconcileItemChange(_ id: UUID) async throws {
+        let result = await changeMonitor.rescan(libraryID: id, forceFullHash: false)
+        guard case .success(let outcome) = result else {
+            scanLibrary(id: id)
+            throw ItemWarning(message: "The files changed on disk. Refresh the library before continuing.")
+        }
+        if let current = latestSnapshotsByLibrary[id], current.capturedAt < outcome.snapshot.capturedAt,
+           current.documents != outcome.snapshot.documents {
+            pendingItemScans[id] = outcome.snapshot
+        }
+    }
+
+    func undoTrash() {
+        guard !organizingItem, let receipt = lastTrashedItem, let library = library(for: receipt.libraryID) else { return }
+        organizingItem = true
+        Task {
+            defer { organizingItem = false }
+            do {
+                try checkReady(library)
+                guard receipt.matches(library) else { throw ItemOperationError.changed }
+                let state = persistence.fileURL
+                try await Task.detached { try receipt.restore(stateURL: state) }.value
+                lastTrashedItem = nil
+                try await reconcileItemChange(library.id)
+            } catch { showItemError(error) }
+        }
+    }
+}
+
+private struct ItemWarning: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+}

@@ -150,6 +150,8 @@ enum PinnedDocumentWriteTransaction {
         }
 
         // 4. Commit path: serialize cooperating threads and processes via outside-library lock.
+        let treeLock = try LibraryMutationLock.acquire(root: initialRoot.identity, stateURL: stateURL, exclusive: false, timeout: limits.lockTimeoutSeconds)
+        defer { Darwin.close(treeLock) }
         let fileLock = try DocumentWriteFileLock.acquire(
             rootIdentity: initialRoot.identity,
             relativePath: target.relativePath,
