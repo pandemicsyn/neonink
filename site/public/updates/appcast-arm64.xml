@@ -5,37 +5,34 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <title>Neon Ink</title>
     <sparkle:bundleIdentifier>app.neonink.NeonInk</sparkle:bundleIdentifier>
     <item>
-      <title>Neon Ink 1.0.0-beta.3</title>
-      <pubDate>Tue, 22 Dec 2026 03:00:17 GMT</pubDate>
-      <description sparkle:format="markdown">[Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 390
+      <title>Neon Ink 1.0.0-beta.4</title>
+      <pubDate>Tue, 22 Dec 2026 07:22:04 GMT</pubDate>
+      <description sparkle:format="markdown">[Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 441
 
 Already using Neon Ink? Choose **Neon Ink → Check for Updates…**.
 
-### Find your reading light
+### Review revisions faster
 
-On your first visit, choose a theme and open a folder or explore a sample note. Use the speaker button to mute the welcome music. Your folders stay private until you share them.
+Comparing two versions of a long document is faster when only a few paragraphs changed. Neon Ink skips unchanged lines at the beginning and end.
 
-Between documents, the northern lights follow your theme. They slow down when you step away and fade after a minute. In **Settings → Appearance**, adjust their brightness and speed, choose **Still** or **Plain**, or preview another theme. You can also pick a Dock icon independently.
+### Keep control of agent access
 
-### Edit Markdown in Live Preview
+If you stop sharing a library or exclude a file while an agent request is running, Neon Ink checks access again before returning document contents or conflict details.
 
-Open a Markdown file in **Live** and move the cursor into a paragraph to see its Markdown. Check off a task, follow a link with Command-click or move into a table to edit its source. Press **⌥⌘U** to switch between Live and Source. Inbox reviews open in **Read**.
+### Open the next report
 
-### Know what changed
+After Neon Ink blocks an HTML response, you can immediately open another report without getting stuck on a blank preview.
 
-- Compare your draft with the saved file if someone else edits it first. The save warning stays visible while you review the changes.
-- See which version you’re approving and who can read a comment. Later edits clear approval and leave resolved threads closed.
-- Find the search field and sidebar in smaller windows, even with a long library name.
-- Open **Help → What’s New** to revisit these notes. When the next update is available, you can finish reading before installing it.</description>
-      <sparkle:version>390</sparkle:version>
-      <sparkle:shortVersionString>1.0.0-beta.3</sparkle:shortVersionString>
+The Mac installer now opens on Still Lake, with a constellation pointing to Applications.</description>
+      <sparkle:version>441</sparkle:version>
+      <sparkle:shortVersionString>1.0.0-beta.4</sparkle:shortVersionString>
       <sparkle:channel>beta</sparkle:channel>
       <sparkle:minimumSystemVersion>27.0</sparkle:minimumSystemVersion>
       <sparkle:fullReleaseNotesLink>https://neonink.app/releases/</sparkle:fullReleaseNotesLink>
-      <enclosure url="https://github.com/pandemicsyn/neonink/releases/download/v1.0.0-beta.3/NeonInk-1.0.0-beta.3-arm64.dmg" type="application/octet-stream" length="36895136" sparkle:edSignature="xtFef2O3AkpDt9rVyOxWkHAuWhX1ZCqqnFFcJ5ZlJRYJJyKEsUSUFokBHjnupjacZG3b12Yry1iSNyGIAYwWCg=="></enclosure>
+      <enclosure url="https://github.com/pandemicsyn/neonink/releases/download/v1.0.0-beta.4/NeonInk-1.0.0-beta.4-arm64.dmg" type="application/octet-stream" length="37887656" sparkle:edSignature="MVsuIvsEZ8jghLf9ZZbAmiQ97eZbWpcYaj2SVMH6lHnLAxgexhdeeGcXeATmzgk4EQKHHqyw9FiGge9I3W2uCg=="></enclosure>
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: cJhRmIFqQoAH9cLTg+3rJEJlUV7+7nsRO80DJo1KBi/VhvZCCQeNW2GZ8U/8/vQc5ad2Z7blTp2WkgnCKFOuAg==
-length: 2820
+edSignature: tRK0hHMtcyw2O8vz0HDBZN1yVFl8Jn/OzZpSr/R7tS8KTfVf230nVUmAtcQUeWGGQZ4BuYq0BpzCE8BM6zkZDg==
+length: 2128
 -->
