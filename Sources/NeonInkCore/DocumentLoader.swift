@@ -251,7 +251,7 @@ public enum DocumentLoader {
             return loaded(fallback: source.fallbackReason)
         }
 
-        let decodedText = source.sourceText
+        let body = MarkdownMetadata.body(from: source.sourceText)
         var parser = MarkdownSource.parser(maxBytes: maxRenderBytes)
         // Both inline and reference Markdown images start with ![. No other
         // plugin runs before this one. Skip a full AST rewrite pass when that
@@ -262,7 +262,7 @@ public enum DocumentLoader {
                 libraryRootURL: library.rootURL
             ))
         }
-        let outcome = parser.parseOutcome(decodedText)
+        let outcome = parser.parseOutcome(body)
 
         switch outcome {
         case .rejected(let diagnostic):
@@ -289,7 +289,7 @@ public enum DocumentLoader {
                 }
             }
 
-            if documentNode.children.isEmpty && !decodedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if documentNode.children.isEmpty && !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 return loaded(fallback: .emptyDocument, diagnostics: diagnosticMessages)
             }
 

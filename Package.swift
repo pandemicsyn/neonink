@@ -13,6 +13,7 @@ let package = Package(
         .executable(name: "NeonInk", targets: ["NeonInk"])
     ],
     dependencies: [
+        .package(url: "https://github.com/jpsim/Yams.git", exact: "6.4.1"),
         .package(url: "https://github.com/modelcontextprotocol/swift-sdk.git", exact: "1.0.0"),
         .package(url: "https://github.com/apple/swift-nio.git", exact: "2.106.1"),
         .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.11.0"),
@@ -29,6 +30,7 @@ let package = Package(
             name: "NeonInkCore",
             dependencies: [
                 "NeonInkDocuments",
+                .product(name: "Yams", package: "Yams"),
                 .product(name: "MarkdownKit", package: "MarkdownKit"),
                 .product(name: "Markdown", package: "swift-markdown")
             ]

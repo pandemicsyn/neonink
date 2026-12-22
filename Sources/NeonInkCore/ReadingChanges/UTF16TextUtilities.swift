@@ -572,7 +572,8 @@ public enum SourceHeadingExtractor {
         var activeFenceLength: Int = 0
         var containerFence: MarkdownContainerFence?
 
-        for line in lines {
+        let bodyStart = MarkdownMetadata.frontmatterRange(in: text)?.upperBound.utf16Offset(in: text) ?? 0
+        for line in lines where line.contentRange.location >= bodyStart {
             if let fence = containerFence {
                 let state = fence.classify(line.text)
                 if state != .body { containerFence = nil }
