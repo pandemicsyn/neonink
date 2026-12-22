@@ -309,6 +309,10 @@ class BuildAppPackagingTests(unittest.TestCase):
         docs = self.root / "docs"
         docs.mkdir(parents=True)
         (docs / "releases.md").write_text("# Release notes\n\n## 1.0 beta 1\n\nFirst beta.\n")
+        welcome = self.root / "Sources/NeonInk/Welcome"
+        welcome.mkdir(parents=True)
+        for name in release.WELCOME_ASSETS:
+            (welcome / name).write_bytes(b"resource")
         icons = self.root / "Sources/NeonInk/AppIcons"
         icons.mkdir(parents=True)
         for name in release.APP_ICONS:
@@ -477,6 +481,7 @@ class BuildAppPackagingTests(unittest.TestCase):
             ("Sentry_SentryObjCInternal.bundle", resources / "Sentry_SentryObjCInternal.bundle", True),
             ("releases.md", resources / "releases.md", False),
             *((name, resources / name, False) for name in release.APP_ICONS),
+            *((name, resources / "Welcome" / name, False) for name in release.WELCOME_ASSETS),
             ("Sparkle-LICENSE", resources / "Licenses/Sparkle-LICENSE", False),
             ("swift-nio-LICENSE", resources / "Licenses/swift-nio-LICENSE", False),
             ("swift-nio-NOTICE", resources / "Licenses/swift-nio-NOTICE", False),

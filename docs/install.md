@@ -16,7 +16,7 @@ Save the [matching SHA-256 checksum](https://neonink.app/download/checksum) besi
 
 ## Open a folder
 
-Use **Choose Folder…** on the welcome screen or **File → Add Library…** and select a folder of notes. Neon Ink reads the files in place. Press **⌘K**, type part of a filename or path and press Return to open it. See [keyboard navigation and accessibility](accessibility.md) for more shortcuts.
+On first launch, **Skip setup** takes you straight to **Choose Folder…**. Use that button or **File → Add Library…** to select a folder of notes. Neon Ink reads the files in place. Press **⌘K**, type part of a filename or path and press Return to open it. See [keyboard navigation and accessibility](accessibility.md) for more shortcuts.
 
 To try a review with sample documents, [download NeonInk-Review.zip](https://neonink.app/download/samples) and unzip it. Add **Field Notes** and **Journal** from **Neon Ink Review** as separate libraries. Your **Inbox** stays empty when you add existing files.
 

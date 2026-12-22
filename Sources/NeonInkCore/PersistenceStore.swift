@@ -18,6 +18,8 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
     public var appearance: AppearancePreferences
     /// Persisted cold-start library revision baselines stored strictly outside user libraries.
     public var libraryBaselines: [UUID: LibraryBaseline]
+    /// Absent in states saved before the welcome tour was introduced.
+    public var welcomeCompleted: Bool?
     /// Latest app version that launched with this state file.
     public var lastSeenAppVersion: String?
     /// App version awaiting a one-time sidebar What's New prompt (cleared when opened or dismissed).
@@ -31,6 +33,7 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
         pinnedInspector: String? = nil,
         appearance: AppearancePreferences = .default,
         libraryBaselines: [UUID: LibraryBaseline] = [:],
+        welcomeCompleted: Bool? = nil,
         lastSeenAppVersion: String? = nil,
         pendingWhatsNewVersion: String? = nil
     ) {
@@ -41,6 +44,7 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
         self.pinnedInspector = pinnedInspector
         self.appearance = appearance
         self.libraryBaselines = libraryBaselines
+        self.welcomeCompleted = welcomeCompleted
         self.lastSeenAppVersion = lastSeenAppVersion
         self.pendingWhatsNewVersion = pendingWhatsNewVersion
     }
@@ -53,6 +57,7 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
         case pinnedInspector
         case appearance
         case libraryBaselines
+        case welcomeCompleted
         case lastSeenAppVersion
         case pendingWhatsNewVersion
     }
@@ -65,6 +70,7 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
         self.currentDocument = try container.decodeIfPresent(DocumentID.self, forKey: .currentDocument)
         self.pinnedInspector = try container.decodeIfPresent(String.self, forKey: .pinnedInspector)
         self.appearance = try container.decodeIfPresent(AppearancePreferences.self, forKey: .appearance) ?? .default
+        self.welcomeCompleted = try container.decodeIfPresent(Bool.self, forKey: .welcomeCompleted)
         self.lastSeenAppVersion = try container.decodeIfPresent(String.self, forKey: .lastSeenAppVersion)
         self.pendingWhatsNewVersion = try container.decodeIfPresent(String.self, forKey: .pendingWhatsNewVersion)
 
@@ -92,6 +98,7 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
         try container.encodeIfPresent(currentDocument, forKey: .currentDocument)
         try container.encodeIfPresent(pinnedInspector, forKey: .pinnedInspector)
         try container.encode(appearance, forKey: .appearance)
+        try container.encodeIfPresent(welcomeCompleted, forKey: .welcomeCompleted)
         try container.encodeIfPresent(lastSeenAppVersion, forKey: .lastSeenAppVersion)
         try container.encodeIfPresent(pendingWhatsNewVersion, forKey: .pendingWhatsNewVersion)
 
