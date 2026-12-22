@@ -64,15 +64,59 @@ struct WikiPlugin: ASTPlugin {
     let lines: [Substring]
     init(_ source: String) { lines = source.split(omittingEmptySubsequences: false, whereSeparator: { $0 == "\n" || $0 == "\r" || $0 == "\r\n" }) }
 
+    /// When a table interrupts a paragraph, cmark emits a range-less
+    /// paragraph and counts its bytes as part of the header. Recover only
+    /// matching subtrees' coordinates. Keep the original AST (including
+    /// references resolved elsewhere in the document) authoritative.
+    private func interruptedRanges(_ nodes: [MarkdownNode]) -> [UUID: SourceRange] {
+        var ranges: [UUID: SourceRange] = [:]
+        func copy(_ original: MarkdownNode, _ parsed: MarkdownNode, offset: Int) {
+            guard original.contentFingerprint == parsed.contentFingerprint else { return }
+            if let range = parsed.range {
+                func shift(_ point: SourceLocation) -> SourceLocation {
+                    SourceLocation(line: point.line + offset, column: point.column, source: nil)
+                }
+                ranges[original.id] = shift(range.lowerBound)..<shift(range.upperBound)
+            }
+            for (a, b) in zip(original.children, parsed.children) { copy(a, b, offset: offset) }
+        }
+        for (paragraph, table) in zip(nodes, nodes.dropFirst()) {
+            guard paragraph is ParagraphNode, paragraph.range == nil, table is TableNode,
+                  let head = table.children.first as? TableHeadNode, let range = head.range else { continue }
+            let start = range.lowerBound.line - 1
+            guard lines.indices.contains(start) else { continue }
+            var header = start
+            var remaining = range.upperBound.column - range.lowerBound.column
+            while lines.indices.contains(header), remaining > lines[header].utf8.count {
+                remaining -= lines[header].utf8.count + 1
+                header += 1
+            }
+            guard header > start, lines.indices.contains(header + 1), remaining == lines[header].utf8.count else { continue }
+            let parser = MarkdownSource.parser()
+            let prose = lines[start..<header].joined(separator: "\n")
+            if prose.contains("[["), case .parsed(let doc, _) = parser.parseOutcome(prose),
+               doc.children.count == 1, let first = doc.children.first {
+                copy(paragraph, first, offset: start)
+            }
+            if lines[header].contains("[["), case .parsed(let doc, _) = parser.parseOutcome(lines[header...header + 1].joined(separator: "\n")),
+               let first = doc.children.first as? TableNode, let parsed = first.children.first {
+                copy(head, parsed, offset: header)
+            }
+        }
+        return ranges
+    }
+
     func visit(_ nodes: [MarkdownNode]) -> [MarkdownNode] {
+        let recovered = interruptedRanges(nodes)
         // AST.transform visits each paragraph before its inline children.
         var paragraph: SourceRange?
         var cell: SourceRange?
         return AST.transform(nodes) { node in
-            if node is ParagraphNode { paragraph = node.range }
-            if node is TableCellNode { cell = node.range }
+            let sourceRange = recovered[node.id] ?? node.range
+            if node is ParagraphNode { paragraph = sourceRange }
+            if node is TableCellNode { cell = sourceRange }
             if node is LinkNode || node is ImageNode { return .skipChildren(node) }
-            guard let text = node as? TextNode, text.text.contains("[["), let range = text.range,
+            guard let text = node as? TextNode, text.text.contains("[["), let range = sourceRange,
                   lines.indices.contains(range.lowerBound.line - 1), range.upperBound.line == range.lowerBound.line else { return .unchanged }
             let bytes = lines[range.lowerBound.line - 1].utf8
             let offset = max(0, range.lowerBound.column - 1)
@@ -84,7 +128,13 @@ struct WikiPlugin: ASTPlugin {
             var lengthInSource = length
             if let paragraph, range.lowerBound.line > paragraph.lowerBound.line,
                range.lowerBound.line <= paragraph.upperBound.line {
-                let prefix = bytes.prefix { $0 == 32 || $0 == 9 || $0 == 62 }
+                // Only strip quote markers belonging to enclosing blocks.
+                let first = lines[paragraph.lowerBound.line - 1].utf8
+                var quotes = first.prefix(max(0, paragraph.lowerBound.column - 1)).count { $0 == 62 }
+                let prefix = bytes.prefix { byte in
+                    if byte == 62, quotes > 0 { quotes -= 1; return true }
+                    return byte == 32 || byte == 9
+                }
                 startByte = prefix.count + max(0, offset - (paragraph.lowerBound.column - 1))
             } else if let cell, cell.lowerBound.line == range.lowerBound.line {
                 // GFM removes the backslash from each escaped pipe before

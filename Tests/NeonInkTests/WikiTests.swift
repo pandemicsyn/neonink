@@ -65,6 +65,22 @@ final class WikiTests: XCTestCase {
         XCTAssertNotEqual(initial, WikiLibrary(library: library, source: source))
     }
 
+    func testAdjacentTableAndLiteralQuote() {
+        func targets(_ source: String) -> [String] {
+            var result: [String] = []
+            _ = MarkdownRecordExtractor.extract(source: source, fallbackTitle: "test") { href in
+                if let wiki = WikiLink.decode(href) { result.append(wiki.path) }
+            }
+            return result
+        }
+        XCTAssertEqual(targets("Related [[Map]]\n| [[Place]] |\n| --- |\n| [[Row]] |"), ["Map", "Place", "Row"])
+        XCTAssertEqual(targets("Related \\[[Skip]] `[[Code]]` [[Map]]\n| [[Place\\|City]] | `[[Skip]]` |\n| --- | --- |"), ["Map", "Place"])
+        XCTAssertEqual(targets("First\n    > [[Cafe]]"), ["Cafe"])
+        XCTAssertEqual(targets("First\n    > **See** [[Cafe]]"), ["Cafe"])
+        XCTAssertEqual(targets("First\n    > \\[[Literal]]"), [])
+        XCTAssertEqual(targets("Intro\n\nRelated [[Map]]\n| [[Place]] |\n| --- |"), ["Map", "Place"])
+    }
+
     func testContinuationAlignment() {
         let source = """
         First
@@ -255,10 +271,17 @@ final class WikiTests: XCTestCase {
         let storage = NSTextStorage(string: line)
         media.index(storage.mutableString)
         let range = NSRange(location: 0, length: storage.length)
-        defer { media.detach() }
+        // A file event can cancel the decode and empty the cache. Follow
+        // TextKit's redraw callback, including invalidations during a load.
+        var renderedLine: NSTextParagraph?
+        media.onReady = { [weak media] row in
+            guard row == range, renderedLine == nil else { return }
+            renderedLine = media?.paragraph(line, range: row, storage: storage, active: NSNotFound)
+        }
+        defer { media.onReady = nil; media.detach() }
         XCTAssertNil(media.paragraph(line, range: range, storage: storage, active: NSNotFound))
-        for _ in 0..<300 where media.isLoading { try await Task.sleep(for: .milliseconds(10)) }
-        let display = try XCTUnwrap(media.paragraph(line, range: range, storage: storage, active: NSNotFound))
+        for _ in 0..<300 where renderedLine == nil { try await Task.sleep(for: .milliseconds(10)) }
+        let display = try XCTUnwrap(renderedLine, "Live Preview never delivered the wiki thumbnail")
         XCTAssertEqual(display.attributedString.length, storage.length)
         XCTAssertEqual((display.attributedString.attribute(.attachment, at: 0, effectiveRange: nil) as? NSTextAttachment)?.image?.size, CGSize(width: 480, height: 240))
         XCTAssertNil(media.paragraph(line, range: range, storage: storage, active: 3))
