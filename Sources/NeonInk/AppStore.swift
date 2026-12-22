@@ -505,6 +505,7 @@ public final class AppStore {
     var libraryBaselines: [UUID: LibraryBaseline] = [:]
     var latestSnapshotsByLibrary: [UUID: LibrarySnapshot] = [:]
     private var activeLoadToken: UInt64 = 0
+    private var pendingHeadingCheck: (loadToken: UInt64, slug: String)?
     private var activeRenderToken: UInt64 = 0
     var reviewInboxRefreshToken: UInt64 = 0
     private var pendingViewReceipt: PendingViewReceipt?
@@ -2839,7 +2840,9 @@ public final class AppStore {
 
         let library = libraries[libIndex]
         let savedAnchor = targetAnchor ?? library.readingPositions[docID.relativePath]
+        pendingHeadingCheck = nil
         if let targetSlug, !targetSlug.isEmpty {
+            pendingHeadingCheck = (loadToken, targetSlug)
             pendingScrollTarget = .headingSlug(targetSlug)
         } else if let savedAnchor {
             pendingScrollTarget = .anchor(savedAnchor)
@@ -3344,8 +3347,13 @@ public final class AppStore {
             }
             trace?.finish(cancelled: false)
             self.renderedDocument = rendered
-            if case .headingSlug(let slug) = self.pendingScrollTarget, rendered.heading(forSlug: slug) == nil {
-                self.showBanner("Heading “\(slug)” was not found in this document.", kind: .warning)
+            // Scroll targets persist across revisions. Validate a requested
+            // heading only on the first completed render of that navigation.
+            if let check = self.pendingHeadingCheck, check.loadToken == loadToken {
+                self.pendingHeadingCheck = nil
+                if rendered.heading(forSlug: check.slug) == nil {
+                    self.showBanner("Heading “\(check.slug)” was not found in this document.", kind: .warning)
+                }
             }
             if let renderDocumentID, let renderRevision {
                 self.renderedDocumentBinding = RenderedDocumentBinding(

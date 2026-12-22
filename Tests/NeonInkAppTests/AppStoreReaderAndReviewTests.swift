@@ -856,6 +856,32 @@ final class AppStoreReaderAndReviewTests: XCTestCase {
 
     // MARK: - Relative URLs
 
+    func testWikiHeadingWarningOnlyAppliesToInitialNavigation() async throws {
+        let workspace = try makeTempDirectory(prefix: "WikiHeading")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let folder = workspace.appendingPathComponent("Library")
+        let file = try writeUTF8("# Plan", to: "Plan.md", in: folder)
+        let library = LibraryRecord(displayName: "Notes", rootPath: folder.path)
+        let (store, _, _) = try makeStore(appSupportDir: workspace.appendingPathComponent("Profile"), libraries: [library])
+        let plan = DocumentID(libraryID: library.id, relativePath: "Plan.md")
+        store.openDocument(plan)
+        await flushDocumentWork(store)
+        store.jumpToHeading(try XCTUnwrap(store.loadedDocument?.outline.first))
+        try "# Revised".write(to: file, atomically: true, encoding: .utf8)
+        store.reloadCurrentDocumentPreservingAnchor(for: plan, expectedRevision: nil)
+        await flushDocumentWork(store)
+        XCTAssertNotNil(store.renderedDocument?.heading(forSlug: "revised"))
+        XCTAssertNil(store.statusBanner)
+
+        store.openDocument(plan, targetSlug: "missing")
+        await flushDocumentWork(store)
+        XCTAssertEqual(store.statusBanner?.message, "Heading “missing” was not found in this document.")
+        store.dismissBanner()
+        store.reloadCurrentDocumentPreservingAnchor(for: plan, expectedRevision: nil)
+        await flushDocumentWork(store)
+        XCTAssertNil(store.statusBanner)
+    }
+
     func testWikiChoiceRevalidatesBeforeNavigation() async throws {
         let workspace = try makeTempDirectory(prefix: "WikiChoice")
         defer { try? FileManager.default.removeItem(at: workspace) }
