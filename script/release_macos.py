@@ -227,7 +227,7 @@ def create_disk_image(stage, dmg):
     artwork = ROOT / "installer"
     background = stage / ".background"
     background.mkdir(parents=True)
-    shutil.copyfile(artwork / "Northern-Lights.tiff", background / "Northern-Lights.tiff")
+    shutil.copyfile(artwork / "Still-Lake.tiff", background / "Still-Lake.tiff")
     shutil.copyfile(artwork / "Neon-Ink-Volume.icns", stage / ".VolumeIcon.icns")
 
     # The background alias must reference the file IDs on the actual volume.
@@ -245,11 +245,11 @@ def create_disk_image(stage, dmg):
 
 
 def verify_layout(mount):
-    for name in (".DS_Store", ".background/Northern-Lights.tiff", ".VolumeIcon.icns"):
+    for name in (".DS_Store", ".background/Still-Lake.tiff", ".VolumeIcon.icns"):
         if not (mount / name).is_file() or not (mount / name).stat().st_size:
             raise SystemExit(f"Missing installer artwork or layout: {name}")
     for name, source in ((".VolumeIcon.icns", "Neon-Ink-Volume.icns"),
-                         (".background/Northern-Lights.tiff", "Northern-Lights.tiff")):
+                         (".background/Still-Lake.tiff", "Still-Lake.tiff")):
         if (mount / name).read_bytes() != (ROOT / "installer" / source).read_bytes():
             raise SystemExit(f"Incorrect installer artwork: {name}")
     finder_layout(mount, "--verify")

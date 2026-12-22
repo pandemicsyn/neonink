@@ -14,7 +14,7 @@ if sys.argv[1:] == ["--check"]:
 
 positions = {"Neon Ink.app": (184, 201), "Applications": (536, 201)}
 mount = Path(sys.argv[1]).resolve()
-background = Alias.for_file(str(mount / ".background/Northern-Lights.tiff"))
+background = Alias.for_file(str(mount / ".background/Still-Lake.tiff"))
 background.volume.posix_path = "/Volumes/Neon Ink"
 store = str(mount / ".DS_Store")
 if sys.argv[2:] == ["--verify"]:
@@ -33,7 +33,7 @@ with DSStore.open(store, "w+") as layout:
     root["vSrn"] = ("long", 1)
     root["icvl"] = (b"type", "icnv")
     root["bwsp"] = dict(
-        WindowBounds="{{180, 140}, {720, 425}}",
+        WindowBounds="{{180, 140}, {720, 458}}",
         ShowStatusBar=False, ContainerShowSidebar=False, PreviewPaneVisibility=False,
         ShowTabView=False, ShowToolbar=False, ShowPathbar=False, ShowSidebar=False,
     )

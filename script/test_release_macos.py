@@ -19,7 +19,7 @@ class ReleaseTests(unittest.TestCase):
         stack.callback(os.chdir, Path.cwd())
         stack.enter_context(patch.object(release, "ROOT", root))
         (root / "installer").mkdir()
-        for name in ("Northern-Lights.tiff", "Neon-Ink-Volume.icns"):
+        for name in ("Still-Lake.tiff", "Neon-Ink-Volume.icns"):
             (root / "installer" / name).write_bytes(b"art")
         self.sparkle_tools = root / release.appcast.TOOLS
         self.sparkle_tools.mkdir(parents=True)

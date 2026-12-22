@@ -26,7 +26,7 @@ to **Applications**, eject the image and open the installed app.
 
 The packager writes the Finder layout and custom volume icon to a temporary
 writable image before compression and signing. Open the finished image in Finder
-and check that the Northern Lights artwork appears, the arrow points from Neon Ink
+and check that the Still Lake artwork appears, the arrow points from Neon Ink
 to Applications and both labels are readable. Check the mounted disk icon and repeat in both Light and Dark appearance.
 
 All builds verify the finished disk image and mount it read-only. The script checks
