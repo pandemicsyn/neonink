@@ -11,6 +11,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -22,11 +23,12 @@ SERIAL_CMD = ("swift", "test", "--skip-build")
 SWIFT_TESTING_CMD = ("swift", "test", "--skip-build", "--disable-xctest")
 
 CLASS_DECL_RE = re.compile(
-    r"^\s*(?:@[\w.]+(?:\([^)]*\))?\s+)*"
-    r"(?:(?:public|internal|private|fileprivate|open|final|nonisolated)\s+)*"
+    r"^(?:@[\w.]+(?:\([^)]*\))?\s+)*"
+    r"(?:(?:public|package|internal|private|fileprivate|open|final|nonisolated)\s+)*"
     r"class\s+([A-Za-z_]\w*)\s*:\s*([^{]+)",
     re.MULTILINE,
 )
+ANY_XCTEST_CLASS_RE = re.compile(r"\bclass\s+[A-Za-z_]\w*[^{;\n]*\bXCTestCase\b")
 OBJC_RENAMED_XCTEST_RE = re.compile(
     r"@objc\([^)]+\)[\s\S]{0,200}?\bclass\s+[A-Za-z_]\w*\s*:[^{]*\bXCTestCase\b"
 )
@@ -119,6 +121,7 @@ def discover_xctest_suites(tests_dir: Path, target: str) -> list[tuple[str, floa
             return None
         file_methods = len(TEST_METHOD_RE.findall(text))
         matches = list(CLASS_DECL_RE.finditer(text))
+        matched_direct_xctest = 0
         for idx, match in enumerate(matches):
             cls_name = match.group(1)
             bases = {
@@ -126,6 +129,8 @@ def discover_xctest_suites(tests_dir: Path, target: str) -> list[tuple[str, floa
                 for token in match.group(2).split(",")
                 if token.strip()
             }
+            if "XCTestCase" in bases:
+                matched_direct_xctest += 1
             parents.setdefault(cls_name, set()).update(bases)
             # Attribute approximate test count for weighting.
             end = matches[idx + 1].start() if idx + 1 < len(matches) else len(text)
@@ -133,6 +138,10 @@ def discover_xctest_suites(tests_dir: Path, target: str) -> list[tuple[str, floa
             method_counts[cls_name] = method_counts.get(cls_name, 0) + (
                 span_methods if len(matches) > 1 else file_methods
             )
+        # Fall back to unsharded execution if any nested, generic, or non-standard
+        # XCTestCase declaration was not captured by the top-level regex.
+        if len(ANY_XCTEST_CLASS_RE.findall(text)) != matched_direct_xctest:
+            return None
 
     # Transitive closure of XCTestCase subclasses.
     xctest_classes: set[str] = set()
@@ -261,15 +270,19 @@ def parse_swift_testing_totals(text: str) -> int | None:
     return sum(int(m) for m in matches)
 
 
-def run_jobs(jobs: list[Job], root: Path) -> int:
+def run_jobs(jobs: list[Job], root: Path, xctest_workers: int) -> int:
+    lock = threading.Lock()
     active: list[subprocess.Popen[bytes]] = []
     interrupted_code: list[int] = []
+    xctest_gate = threading.Semaphore(max(1, xctest_workers))
 
     def stop_children(signum: int, _frame: object) -> None:
         code = 130 if signum == signal.SIGINT else 143
-        if not interrupted_code:
-            interrupted_code.append(code)
-        for proc in list(active):
+        with lock:
+            if not interrupted_code:
+                interrupted_code.append(code)
+            running = list(active)
+        for proc in running:
             if proc.poll() is None:
                 try:
                     proc.terminate()
@@ -287,22 +300,43 @@ def run_jobs(jobs: list[Job], root: Path) -> int:
                 idx, job = item
                 log_path = tmp_dir / f"job-{idx}.log"
                 started = time.monotonic()
-                with log_path.open("wb") as log_file:
-                    proc = subprocess.Popen(
-                        job.cmd,
-                        cwd=root,
-                        stdout=log_file,
-                        stderr=subprocess.STDOUT,
-                    )
-                    active.append(proc)
-                    rc = proc.wait()
-                return JobResult(job=job, returncode=rc, duration=time.monotonic() - started, log_path=log_path)
+                acquired = False
+                if job.kind == "xctest":
+                    xctest_gate.acquire()
+                    acquired = True
+                try:
+                    with lock:
+                        if interrupted_code:
+                            return JobResult(job=job, returncode=interrupted_code[0], duration=0.0, log_path=log_path)
+                    with log_path.open("wb") as log_file:
+                        proc = subprocess.Popen(
+                            job.cmd,
+                            cwd=root,
+                            stdout=log_file,
+                            stderr=subprocess.STDOUT,
+                        )
+                        terminate_now = False
+                        with lock:
+                            active.append(proc)
+                            if interrupted_code:
+                                terminate_now = True
+                        if terminate_now and proc.poll() is None:
+                            try:
+                                proc.terminate()
+                            except OSError:
+                                pass
+                        rc = proc.wait()
+                    return JobResult(job=job, returncode=rc, duration=time.monotonic() - started, log_path=log_path)
+                finally:
+                    if acquired:
+                        xctest_gate.release()
 
             with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
                 results = list(pool.map(execute, enumerate(jobs)))
 
-            if interrupted_code:
-                return interrupted_code[0]
+            with lock:
+                if interrupted_code:
+                    return interrupted_code[0]
 
             groups: list[str] = []
             by_group: dict[str, list[JobResult]] = {}
@@ -426,11 +460,12 @@ def main(argv: list[str] | None = None, root: Path = ROOT) -> int:
         return subprocess.run(SERIAL_CMD, cwd=root, check=False).returncode
 
     xctest_count = sum(1 for j in jobs if j.kind == "xctest")
+    concurrent_xctest = min(xctest_count, workers)
     print(
-        f"==> Running concurrently: {xctest_count} XCTest shard(s) + Swift Testing",
+        f"==> Running concurrently: {xctest_count} XCTest shard(s) (max {concurrent_xctest} active) + Swift Testing",
         flush=True,
     )
-    return run_jobs(jobs, root)
+    return run_jobs(jobs, root, xctest_workers=workers)
 
 
 if __name__ == "__main__":

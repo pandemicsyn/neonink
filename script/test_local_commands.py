@@ -221,21 +221,38 @@ class LocalCommandsTests(unittest.TestCase):
         self.assertIn("PASS NeonInkAppTests (14 tests, 2 skipped across 2 shards", res.stdout)
         self.assertIn("PASS Swift Testing (4 tests", res.stdout)
 
-    def test_suite_discovery_handles_subclasses_and_objc_fallback(self):
+    def test_suite_discovery_handles_subclasses_package_and_unsafe_fallbacks(self):
         tdir = self.repo / "Tests" / "NeonInkTests"
         tdir.mkdir(parents=True)
         (tdir / "Base.swift").write_text("class SharedBase: XCTestCase {}\n", encoding="utf-8")
         (tdir / "Child.swift").write_text(
-            "final class ChildTests: SharedBase {\n    func testOne() {}\n}\n", encoding="utf-8"
+            "package final class ChildTests: SharedBase {\n    func testOne() {}\n}\n", encoding="utf-8"
         )
         suites = TEST_MOD.discover_xctest_suites(self.repo / "Tests", "NeonInkTests")
         self.assertIsNotNone(suites)
         self.assertEqual([s for s, _ in suites], ["NeonInkTests.ChildTests", "NeonInkTests.SharedBase"])
 
-        (tdir / "Renamed.swift").write_text(
-            "@objc(CustomName)\nfinal class RenamedTests: XCTestCase {}\n", encoding="utf-8"
-        )
-        self.assertIsNone(TEST_MOD.discover_xctest_suites(self.repo / "Tests", "NeonInkTests"))
+        # @objc renamed, nested, or generic XCTestCase declarations trigger safe fallback.
+        for name, body in (
+            ("Renamed.swift", "@objc(CustomName)\nfinal class RenamedTests: XCTestCase {}\n"),
+            ("Nested.swift", "enum Outer {\n    final class NestedTests: XCTestCase {}\n}\n"),
+            ("Generic.swift", "final class GenericTests<T>: XCTestCase {}\n"),
+        ):
+            extra = tdir / name
+            extra.write_text(body, encoding="utf-8")
+            try:
+                self.assertIsNone(TEST_MOD.discover_xctest_suites(self.repo / "Tests", "NeonInkTests"), name)
+            finally:
+                extra.unlink()
+
+    def test_workers_one_caps_active_xctest_concurrency(self):
+        self.make_bundles()
+        self.make_test_sources()
+        res = self.run_cmd("test", "--skip-build", "--workers", "1")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("max 1 active", res.stdout)
+        xctest_calls = [args for _, tool, args in self.invs() if tool == "xcrun"]
+        self.assertEqual(len(xctest_calls), 2)
 
     def test_failures_wait_for_all_workers_and_show_errors(self):
         self.make_bundles()
