@@ -33,7 +33,7 @@ public struct HumanMarkdownReadResult: Equatable, Sendable {
 
 /// Safe, pinned-descriptor, reauthorized Markdown reader for Neon Ink's human source editor.
 ///
-/// Reuses `MCPFileAccess.openPinnedRoot` and `MCPWritePathGuard` primitives rather than
+/// Reuses `MCPFileAccess.openPinnedRoot` and `DocumentWritePathGuard` primitives rather than
 /// duplicating POSIX traversal or containment logic:
 /// - Validates relative path syntax, hidden-segment policy, package-ancestor policy, and Markdown format.
 /// - Reauthorizes live library registration via `reauthorize` (independent of `MCPAccessStore` grants)
@@ -83,7 +83,7 @@ public enum HumanMarkdownReadService {
             let fd = Darwin.open(statePath, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
             guard fd >= 0 else {
                 cache.withLock { $0 = nil }
-                throw MCPWriteError.libraryUnavailable(libraryID: libraryID)
+                throw DocumentWriteError.libraryUnavailable(libraryID: libraryID)
             }
             defer { _ = Darwin.close(fd) }
 
@@ -91,7 +91,7 @@ public enum HumanMarkdownReadService {
             guard Darwin.fstat(fd, &stBefore) == 0,
                   (stBefore.st_mode & S_IFMT) == S_IFREG else {
                 cache.withLock { $0 = nil }
-                throw MCPWriteError.libraryUnavailable(libraryID: libraryID)
+                throw DocumentWriteError.libraryUnavailable(libraryID: libraryID)
             }
 
             let sigBefore = stateFileSignature(forFD: fd, statInfo: stBefore)
@@ -104,7 +104,7 @@ public enum HumanMarkdownReadService {
             let initialCapacity = max(0, min(Int(clamping: stBefore.st_size), 4 * 1024 * 1024))
             guard let data = readAllBytes(fromFD: fd, initialCapacity: initialCapacity) else {
                 cache.withLock { $0 = nil }
-                throw MCPWriteError.libraryUnavailable(libraryID: libraryID)
+                throw DocumentWriteError.libraryUnavailable(libraryID: libraryID)
             }
 
             var stAfter = stat()
@@ -120,7 +120,7 @@ public enum HumanMarkdownReadService {
 
             guard let liveLibrary = decodeRegisteredLibrary(id: libraryID, fromStateData: data) else {
                 cache.withLock { $0 = nil }
-                throw MCPWriteError.libraryUnavailable(libraryID: libraryID)
+                throw DocumentWriteError.libraryUnavailable(libraryID: libraryID)
             }
 
             if let sigBefore, let sigAfter, sigBefore == sigAfter {
@@ -163,7 +163,7 @@ public enum HumanMarkdownReadService {
         // 2. Reauthorize live library registration before inspecting exclusions or probing the root.
         let authorizedLibrary = try reauthorize()
         guard authorizedLibrary.id == library.id else {
-            throw MCPWriteError.rootIdentityChanged(libraryID: library.id)
+            throw DocumentWriteError.rootIdentityChanged(libraryID: library.id)
         }
 
         // 3. Pin the authorized root without following unexpected user symlinks and verify caller's
@@ -171,8 +171,8 @@ public enum HumanMarkdownReadService {
         let pinnedLive = try openPinnedAuthorizedRoot(for: authorizedLibrary, expectedLibraryID: library.id)
         defer { pinnedLive.close() }
 
-        guard let liveRootIdentity = MCPWritePathGuard.directoryIdentity(of: pinnedLive.fd) else {
-            throw MCPWriteError.libraryUnavailable(libraryID: library.id)
+        guard let liveRootIdentity = DocumentWritePathGuard.directoryIdentity(of: pinnedLive.fd) else {
+            throw DocumentWriteError.libraryUnavailable(libraryID: library.id)
         }
 
         try PinnedRootIdentityGuard.verifyBoundRootIdentity(
@@ -182,7 +182,7 @@ public enum HumanMarkdownReadService {
             expectedLibraryID: library.id
         )
 
-        let caseInsensitive = MCPWritePathGuard.isRootCaseInsensitive(rootFD: pinnedLive.fd)
+        let caseInsensitive = DocumentWritePathGuard.isRootCaseInsensitive(rootFD: pinnedLive.fd)
         try verifyRootMatchesPinned(
             library: library,
             expectedLibraryID: library.id,
@@ -193,13 +193,13 @@ public enum HumanMarkdownReadService {
 
         // 4. Enforce exclusions (exact, case-insensitive, hidden, package ancestors) against both
         //    the caller's library snapshot and the live registered library record.
-        try MCPWritePathGuard.enforceExclusions(
+        try DocumentWritePathGuard.enforceExclusions(
             relativePath: target.relativePath,
             components: target.components,
             exclusions: library.exclusions,
             caseInsensitive: caseInsensitive
         )
-        try MCPWritePathGuard.enforceExclusions(
+        try DocumentWritePathGuard.enforceExclusions(
             relativePath: target.relativePath,
             components: target.components,
             exclusions: authorizedLibrary.exclusions,
@@ -214,21 +214,21 @@ public enum HumanMarkdownReadService {
         )
 
         // 5. Walk intermediate directories strictly with O_NOFOLLOW + package-directory checks.
-        guard let parentDir = try MCPWritePathGuard.walkToParentDirectory(
+        guard let parentDir = try DocumentWritePathGuard.walkToParentDirectory(
             rootFD: openedRoot.fd,
             target: target,
             createMissing: false,
             stopOnMissingForPreview: false
         ) else {
-            throw MCPWriteError.fileNotFound(path: target.relativePath)
+            throw DocumentWriteError.fileNotFound(path: target.relativePath)
         }
         defer { parentDir.close() }
 
-        // 6. Read existing regular Markdown file bounded via shared MCPWritePathGuard primitive
+        // 6. Read existing regular Markdown file bounded via shared DocumentWritePathGuard primitive
         //    (O_NOFOLLOW | O_NONBLOCK, S_IFREG, pre- and post-read F_GETPATH confinement, exclusions,
         //    on-disk package ancestor checks, Markdown format, canonical path & filename verification,
         //    and leaf (dev, ino) + mtime captured from the exact same open FD).
-        let verified = try MCPWritePathGuard.readRegularFileBounded(
+        let verified = try DocumentWritePathGuard.readRegularFileBounded(
             in: parentDir.fd,
             fileName: target.fileName,
             relativePath: target.relativePath,
@@ -244,7 +244,7 @@ public enum HumanMarkdownReadService {
         //    change while reading.
         let postReadLibrary = try reauthorize()
         guard postReadLibrary.id == library.id else {
-            throw MCPWriteError.rootIdentityChanged(libraryID: library.id)
+            throw DocumentWriteError.rootIdentityChanged(libraryID: library.id)
         }
         try PinnedRootIdentityGuard.verifyBoundRootIdentity(
             callerLibrary: library,
@@ -263,13 +263,13 @@ public enum HumanMarkdownReadService {
         let canonicalComponents = verified.canonicalRelativePath
             .split(separator: "/", omittingEmptySubsequences: false)
             .map(String.init)
-        try MCPWritePathGuard.enforceExclusions(
+        try DocumentWritePathGuard.enforceExclusions(
             relativePath: verified.canonicalRelativePath,
             components: canonicalComponents,
             exclusions: library.exclusions,
             caseInsensitive: caseInsensitive
         )
-        try MCPWritePathGuard.enforceExclusions(
+        try DocumentWritePathGuard.enforceExclusions(
             relativePath: verified.canonicalRelativePath,
             components: canonicalComponents,
             exclusions: postReadLibrary.exclusions,
@@ -291,7 +291,7 @@ public enum HumanMarkdownReadService {
     /// Safely resolves the `(dev, ino)` identity of an existing regular Markdown file via pinned
     /// descriptors without following symlinks or bypassing registration, root identity, or exclusions.
     ///
-    /// Note: Post-save callers should prefer `MCPWriteResult.filesystemIdentity` returned directly by
+    /// Note: Post-save callers should prefer `DocumentWriteResult.filesystemIdentity` returned directly by
     /// `HumanMarkdownSaveService.save(...)`, which is captured from the committed descriptor inside
     /// the write lock and cannot race with a subsequent competing write.
     public static func verifiedRegularFileIdentity(
@@ -307,10 +307,10 @@ public enum HumanMarkdownReadService {
         }
         defer { pinnedLive.close() }
 
-        guard let liveRootIdentity = MCPWritePathGuard.directoryIdentity(of: pinnedLive.fd) else {
+        guard let liveRootIdentity = DocumentWritePathGuard.directoryIdentity(of: pinnedLive.fd) else {
             return nil
         }
-        let caseInsensitive = MCPWritePathGuard.isRootCaseInsensitive(rootFD: pinnedLive.fd)
+        let caseInsensitive = DocumentWritePathGuard.isRootCaseInsensitive(rootFD: pinnedLive.fd)
 
         do {
             try PinnedRootIdentityGuard.verifyBoundRootIdentity(
@@ -326,19 +326,19 @@ public enum HumanMarkdownReadService {
                 expectedIdentity: liveRootIdentity,
                 caseInsensitive: caseInsensitive
             )
-            try MCPWritePathGuard.enforceExclusions(
+            try DocumentWritePathGuard.enforceExclusions(
                 relativePath: target.relativePath,
                 components: target.components,
                 exclusions: library.exclusions,
                 caseInsensitive: caseInsensitive
             )
-            try MCPWritePathGuard.enforceExclusions(
+            try DocumentWritePathGuard.enforceExclusions(
                 relativePath: target.relativePath,
                 components: target.components,
                 exclusions: liveLibrary.exclusions,
                 caseInsensitive: caseInsensitive
             )
-            guard let parentDir = try MCPWritePathGuard.walkToParentDirectory(
+            guard let parentDir = try DocumentWritePathGuard.walkToParentDirectory(
                 rootFD: pinnedLive.fd,
                 target: target,
                 createMissing: false,
@@ -503,12 +503,12 @@ public enum HumanMarkdownReadService {
     // MARK: - Helpers
 
     private static func validateMarkdownTarget(path: String) throws -> ValidatedWriteTarget {
-        let target = try MCPWritePathGuard.validateTargetSyntaxAndFormat(path: path)
+        let target = try DocumentWritePathGuard.validateTargetSyntaxAndFormat(path: path)
         guard target.format == .markdown else {
-            throw MCPWriteError.unsupportedFileType(path: target.relativePath)
+            throw DocumentWriteError.unsupportedFileType(path: target.relativePath)
         }
         if MCPFileAccess.hasPackageAncestorComponent(target.components, includeLeaf: false) {
-            throw MCPWriteError.excludedPath(path: target.relativePath)
+            throw DocumentWriteError.excludedPath(path: target.relativePath)
         }
         return target
     }
@@ -520,7 +520,7 @@ public enum HumanMarkdownReadService {
         do {
             return try MCPFileAccess.openPinnedRoot(for: library)
         } catch {
-            throw MCPWriteError.libraryUnavailable(libraryID: expectedLibraryID)
+            throw DocumentWriteError.libraryUnavailable(libraryID: expectedLibraryID)
         }
     }
 
@@ -535,14 +535,14 @@ public enum HumanMarkdownReadService {
         do {
             reopened = try MCPFileAccess.openPinnedRoot(for: library)
         } catch {
-            throw MCPWriteError.rootIdentityChanged(libraryID: expectedLibraryID)
+            throw DocumentWriteError.rootIdentityChanged(libraryID: expectedLibraryID)
         }
         defer { reopened.close() }
 
-        guard let observedIdentity = MCPWritePathGuard.directoryIdentity(of: reopened.fd),
+        guard let observedIdentity = DocumentWritePathGuard.directoryIdentity(of: reopened.fd),
               observedIdentity == expectedIdentity,
-              MCPWritePathGuard.pathsMatch(reopened.realPath, expectedRealPath, isCaseSensitive: !caseInsensitive) else {
-            throw MCPWriteError.rootIdentityChanged(libraryID: expectedLibraryID)
+              DocumentWritePathGuard.pathsMatch(reopened.realPath, expectedRealPath, isCaseSensitive: !caseInsensitive) else {
+            throw DocumentWriteError.rootIdentityChanged(libraryID: expectedLibraryID)
         }
     }
 }

@@ -103,6 +103,35 @@ final class HumanMarkdownSaveServiceTests: XCTestCase {
 
     // MARK: - Public API & Basic Save
 
+    func testNeutralSaveResultRetainsMCPWireContractAndPrivateIdentity() throws {
+        let lib = library!
+        let original = Data("draft".utf8)
+        try writeBytes(original, relativePath: "plan.md")
+        let result: DocumentWriteResult = try HumanMarkdownSaveService.save(
+            library: lib,
+            path: "plan.md",
+            expectedRevision: sha256(original),
+            data: Data("edited".utf8),
+            stateURL: stateURL,
+            limits: DocumentWriteLimits(),
+            reauthorize: { lib }
+        )
+
+        XCTAssertNotNil(result.filesystemIdentity)
+        let legacy: MCPWriteResult = result
+        let bytes = try JSONEncoder().encode(legacy)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        XCTAssertEqual(Set(json.keys), [
+            "library_id", "path", "format", "operation", "preview", "applied",
+            "previous_revision", "revision", "byte_count", "diff"
+        ])
+        XCTAssertEqual(json["operation"] as? String, "replace_document")
+        let decoded = try JSONDecoder().decode(MCPWriteResult.self, from: bytes)
+        XCTAssertNil(decoded.filesystemIdentity)
+        XCTAssertEqual(decoded.revision, result.revision)
+        XCTAssertEqual(decoded.diff, result.diff)
+    }
+
     func testPublicSixParameterSignatureAndBasicSavePreservesModeAndNeverEnqueuesReview() throws {
         let saveRef: (
             LibraryRecord,

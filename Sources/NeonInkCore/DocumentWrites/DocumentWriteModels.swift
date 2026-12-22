@@ -1,14 +1,14 @@
 import Foundation
 
 /// Describes which write contract operation was requested or performed.
-public enum MCPWriteOperation: String, Codable, Equatable, Hashable, Sendable {
+public enum DocumentWriteOperation: String, Codable, Equatable, Hashable, Sendable {
     case create
     case replaceSection = "replace_section"
     case replaceDocument = "replace_document"
 }
 
-/// Configurable safety bounds for `MCPWriteService`.
-public struct MCPWriteLimits: Equatable, Hashable, Sendable {
+/// Configurable safety bounds for document writes.
+public struct DocumentWriteLimits: Equatable, Hashable, Sendable {
     /// Maximum UTF-8 byte length of incoming `content`.
     public var maxInputBytes: Int
     /// Maximum UTF-8 byte length of an existing or resulting document.
@@ -30,11 +30,11 @@ public struct MCPWriteLimits: Equatable, Hashable, Sendable {
         self.lockTimeoutSeconds = max(0.05, lockTimeoutSeconds)
     }
 
-    public static let `default` = MCPWriteLimits()
+    public static let `default` = DocumentWriteLimits()
 }
 
 /// Bounded unified diff and summary statistics returned for both previews and committed writes.
-public struct MCPWriteDiff: Codable, Equatable, Hashable, Sendable {
+public struct DocumentWriteDiff: Codable, Equatable, Hashable, Sendable {
     public let unifiedDiff: String
     public let truncated: Bool
     public let addedLines: Int
@@ -79,17 +79,17 @@ public struct MCPWriteDiff: Codable, Equatable, Hashable, Sendable {
 /// Result returned by `MCPWriteService.apply(...)` and `HumanMarkdownSaveService.save(...)`.
 /// Encoded wire JSON contains only library UUID and relative path — never host filesystem paths,
 /// inode/device identifiers, or private root metadata.
-public struct MCPWriteResult: Codable, Equatable, Hashable, Sendable {
+public struct DocumentWriteResult: Codable, Equatable, Hashable, Sendable {
     public let libraryID: UUID
     public let path: String
     public let format: DocumentFormat
-    public let operation: MCPWriteOperation
+    public let operation: DocumentWriteOperation
     public let preview: Bool
     public let applied: Bool
     public let previousRevision: String?
     public let revision: String
     public let byteCount: Int
-    public let diff: MCPWriteDiff
+    public let diff: DocumentWriteDiff
     /// Exact `(st_dev, st_ino)` identity of the committed regular file captured directly from its
     /// open descriptor inside the write transaction (`nil` for previews or JSON-decoded wire results).
     /// Omitted from `Codable` encoding so host filesystem identifiers are never exposed over MCP.
@@ -99,13 +99,13 @@ public struct MCPWriteResult: Codable, Equatable, Hashable, Sendable {
         libraryID: UUID,
         path: String,
         format: DocumentFormat,
-        operation: MCPWriteOperation,
+        operation: DocumentWriteOperation,
         preview: Bool,
         applied: Bool,
         previousRevision: String?,
         revision: String,
         byteCount: Int,
-        diff: MCPWriteDiff,
+        diff: DocumentWriteDiff,
         filesystemIdentity: FilesystemIdentity? = nil
     ) {
         self.libraryID = libraryID
@@ -139,13 +139,13 @@ public struct MCPWriteResult: Codable, Equatable, Hashable, Sendable {
         self.libraryID = try container.decode(UUID.self, forKey: .libraryID)
         self.path = try container.decode(String.self, forKey: .path)
         self.format = try container.decode(DocumentFormat.self, forKey: .format)
-        self.operation = try container.decode(MCPWriteOperation.self, forKey: .operation)
+        self.operation = try container.decode(DocumentWriteOperation.self, forKey: .operation)
         self.preview = try container.decode(Bool.self, forKey: .preview)
         self.applied = try container.decode(Bool.self, forKey: .applied)
         self.previousRevision = try container.decodeIfPresent(String.self, forKey: .previousRevision)
         self.revision = try container.decode(String.self, forKey: .revision)
         self.byteCount = try container.decode(Int.self, forKey: .byteCount)
-        self.diff = try container.decode(MCPWriteDiff.self, forKey: .diff)
+        self.diff = try container.decode(DocumentWriteDiff.self, forKey: .diff)
         self.filesystemIdentity = nil
     }
 
@@ -165,24 +165,24 @@ public struct MCPWriteResult: Codable, Equatable, Hashable, Sendable {
 }
 
 /// Categorizes why a write conflict occurred.
-public enum MCPWriteConflictReason: String, Codable, Equatable, Hashable, Sendable {
+public enum DocumentWriteConflictReason: String, Codable, Equatable, Hashable, Sendable {
     case revisionMismatch = "revision_mismatch"
     case alreadyExists = "already_exists"
     case changedBeforeCommit = "changed_before_commit"
 }
 
 /// Typed conflict payload carrying the fresh lowercase SHA-256 revision of the current bytes on disk.
-public struct MCPWriteConflict: Codable, Equatable, Hashable, Sendable {
+public struct DocumentWriteConflict: Codable, Equatable, Hashable, Sendable {
     public let libraryID: UUID
     public let path: String
-    public let reason: MCPWriteConflictReason
+    public let reason: DocumentWriteConflictReason
     public let expectedRevision: String?
     public let currentRevision: String
 
     public init(
         libraryID: UUID,
         path: String,
-        reason: MCPWriteConflictReason,
+        reason: DocumentWriteConflictReason,
         expectedRevision: String?,
         currentRevision: String
     ) {
@@ -202,10 +202,10 @@ public struct MCPWriteConflict: Codable, Equatable, Hashable, Sendable {
     }
 }
 
-/// Typed errors produced by `MCPWriteService`.
+/// Typed errors produced by document writes.
 /// Every case and `errorDescription` strictly avoids leaking host filesystem paths or private root metadata.
-public enum MCPWriteError: Error, LocalizedError, Equatable, Sendable {
-    case conflict(MCPWriteConflict)
+public enum DocumentWriteError: Error, LocalizedError, Equatable, Sendable {
+    case conflict(DocumentWriteConflict)
     case invalidPath(reason: String)
     case excludedPath(path: String)
     case symlinkNotAllowed(path: String)

@@ -65,7 +65,7 @@ enum PinnedRootIdentityGuard {
         guard let actualIdentity = captureIdentity(ofDirectoryFD: pinnedRootFD),
               matchesBoundRootIdentity(callerIdentity, liveRootIdentity: actualIdentity),
               matchesBoundRootIdentity(authorizedIdentity, liveRootIdentity: actualIdentity) else {
-            throw MCPWriteError.rootIdentityChanged(libraryID: expectedLibraryID)
+            throw DocumentWriteError.rootIdentityChanged(libraryID: expectedLibraryID)
         }
     }
 

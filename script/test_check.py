@@ -134,8 +134,8 @@ class CheckTests(unittest.TestCase):
             ("NeonInk/Views/AppearanceSettingsView.swift", "AppearanceSettingsViewTests"),
             ("NeonInkCore/ThemeCatalog.swift", "ThemeAndCodecTests"),
             ("NeonInk/M4/EditorReadingPosition.swift", "EditorViewModelsAndFormattingTests"),
+            ("NeonInkCore/MCP/Writes/MCPWriteService.swift", "HumanIOAndWriteTransactionTests"),
             ("NeonInkMCP/HTTP/MCPHTTPRouter.swift", "MCPHTTPRouterTests"),
-            ("NeonInkCore/MCP/Writes/PinnedDocumentWriteTransaction.swift", "HumanIOAndWriteTransactionTests"),
             ("NeonInkCore/Editing/HumanMarkdownSaveService.swift", "HumanIOAndWriteTransactionTests"),
             ("NeonInkCore/Editing/LivePreviewTable.swift", "LivePreviewTableTests"),
             ("NeonInkCore/Editing/LivePreviewMedia.swift", "LivePreviewMediaTests"),
@@ -176,6 +176,8 @@ class CheckTests(unittest.TestCase):
             None,
             ["Package.swift"],
             ["Sources/NeonInk/AppStore.swift"],
+            # Shared writes need both editor and MCP coverage.
+            ["Sources/NeonInkCore/DocumentWrites/PinnedDocumentWriteTransaction.swift"],
             ["Tests/NeonInkTests/DeletedTests.swift"],
             ["Tests/NeonInkTests/MCP/FakeMCPToolHandler.swift"],
             ["Tests/NeonInkTests/WrongNameTests.swift"],
