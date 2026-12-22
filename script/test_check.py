@@ -134,6 +134,7 @@ class CheckTests(unittest.TestCase):
             ("NeonInk/Views/AppearanceSettingsView.swift", "AppearanceSettingsViewTests"),
             ("NeonInkCore/ThemeCatalog.swift", "ThemeAndCodecTests"),
             ("NeonInk/M4/EditorReadingPosition.swift", "EditorViewModelsAndFormattingTests"),
+            ("NeonInkMCP/HTTP/MCPHTTPRouter.swift", "MCPHTTPRouterTests"),
             ("NeonInkCore/MCP/Writes/PinnedDocumentWriteTransaction.swift", "HumanIOAndWriteTransactionTests"),
             ("NeonInkCore/Editing/HumanMarkdownSaveService.swift", "HumanIOAndWriteTransactionTests"),
             ("NeonInkCore/Editing/LivePreviewTable.swift", "LivePreviewTableTests"),
