@@ -15,6 +15,27 @@ final class LibraryCreationTests: XCTestCase {
         return LibraryRecord(displayName: "Journal", rootPath: root.path, rootIdentity: LibraryRootIdentity.capture(at: root))
     }
 
+    func testNewNotePreservesMarkdownExtensionsAndAppendsMDToOtherTitles() throws {
+        let library = try fixture()
+        let cases = [
+            ("Field.markdown", "Field.markdown"),
+            ("Route.MDown", "Route.MDown"),
+            ("Journal.MKD", "Journal.MKD"),
+            ("Notes.MD", "Notes.MD"),
+            ("Overview", "Overview.md"),
+            ("Plan.v2", "Plan.v2.md"),
+            ("Report.html", "Report.html.md"),
+            ("Preview.HTM", "Preview.HTM.md")
+        ]
+        for (name, expected) in cases {
+            let path = try LibraryCreation.note.create(name: name, in: "", library: library, stateURL: state) { library }
+            XCTAssertEqual(path, expected)
+        }
+        let items = try LibraryFileSystem.scanLibrary(library).get()
+        XCTAssertEqual(Set(items.map(\.relativePath)), Set(cases.map(\.1)))
+        XCTAssertTrue(items.allSatisfy { $0.format == .markdown })
+    }
+
     func testBoundariesAndNoClobber() throws {
         let library = try fixture()
         let fm = FileManager.default

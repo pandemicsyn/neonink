@@ -35,7 +35,7 @@ Neon Ink shows every [theme](themes.md) in one gallery and marks HTML files with
 
 In the source build, select a library or folder and choose **File → New Note** (`⌘N`) or **New Folder** (`⇧⌘N`). You can also right-click the destination or use the buttons in an empty library. From All Libraries, choose a library if you have more than one.
 
-Name the item in the sidebar. Press Return to create it or Escape to cancel. If the name is taken, enter a different one. New notes open ready to type and get a `.md` extension automatically. Empty folders stay visible after relaunch. Creating an item leaves agent permissions unchanged and keeps your own work out of the review Inbox.
+Name the item in the sidebar. Press Return to create it or Escape to cancel. If the name is taken, enter a different one. New notes open ready to type. Neon Ink keeps the Markdown extension you enter (`.md`, `.markdown`, `.mdown` or `.mkd`) and adds `.md` to any other name. Empty folders stay visible after relaunch. Creating an item leaves agent permissions unchanged and keeps your own work out of the review Inbox.
 
 **Also planned for [milestone 7](../ROADMAP.md#7-navigate-and-organize-your-workspace)**
 

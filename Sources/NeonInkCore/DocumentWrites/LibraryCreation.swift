@@ -12,7 +12,8 @@ public enum LibraryCreation: Sendable {
         guard !trimmed.isEmpty, !trimmed.contains("/"), !trimmed.contains(":") else {
             throw DocumentWriteError.invalidPath(reason: "Enter one name without / or :.")
         }
-        let leaf = self == .note && !trimmed.lowercased().hasSuffix(".md") ? trimmed + ".md" : trimmed
+        let format = DocumentFormat.from(fileExtension: (trimmed as NSString).pathExtension)
+        let leaf = self == .note && format != .markdown ? trimmed + ".md" : trimmed
         let path = directory.isEmpty ? leaf : directory + "/" + leaf
         guard library.rootIdentity != nil else { throw DocumentWriteError.libraryUnavailable(libraryID: library.id) }
 
