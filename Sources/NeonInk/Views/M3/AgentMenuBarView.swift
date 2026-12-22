@@ -101,7 +101,7 @@ struct AgentMenuBarContent: View {
 
         Divider()
 
-        Button("Copy Endpoint URL") {
+        Button("Copy Server URL") {
             copyEndpointURL()
         }
 
@@ -133,6 +133,6 @@ struct AgentMenuBarContent: View {
     private func copyEndpointURL() {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(agentServer.endpoint, forType: .string)
-        store.showBanner("Copied MCP endpoint URL.", kind: .info)
+        store.showBanner("Server URL copied.", kind: .info)
     }
 }

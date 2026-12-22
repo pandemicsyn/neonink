@@ -199,7 +199,7 @@ final class STLMeshDecoderTests: XCTestCase {
             XCTAssertEqual(error as? STLMeshError, .triangleLimitExceeded(actualCount: 2, limitCount: 1))
             XCTAssertEqual(
                 (error as? STLMeshError)?.errorDescription,
-                "STL mesh exceeds the 1-triangle limit (at least 2 triangles)."
+                "This 3D model has too many triangles to preview. It has at least 2 triangles. The limit is 1."
             )
         }
 

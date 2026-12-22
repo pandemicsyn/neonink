@@ -142,7 +142,7 @@ private struct DocumentMenu: View {
         VStack(alignment: .leading, spacing: 10) {
             Text(store.libraryLabel(for: id.libraryID)).font(.headline)
             Text(id.relativePath).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-            Button("Reveal in Finder", systemImage: "folder") { dismiss(); store.revealInFinder(id) }
+            Button("Show in Finder", systemImage: "folder") { dismiss(); store.revealInFinder(id) }
             if !headings.isEmpty {
                 Divider()
                 TextField("Jump to heading", text: $filter)
@@ -173,7 +173,7 @@ private struct DocumentMenu: View {
                 Button("Review") { dismiss(); store.selectInspector(.review, pin: true) }
             }
             if !store.sourceEditor.isEditing {
-                Button(store.showSourceView ? "Show Rendered Reader" : "Show Source View") { dismiss(); store.toggleSourceView() }
+                Button(store.showSourceView ? "Show Formatted Document" : "Show Source") { dismiss(); store.toggleSourceView() }
                     .disabled(!store.canToggleSourceView)
                 if !store.showSourceView, id.format == .markdown {
                     Picker("Reading width", selection: Binding(

@@ -1,4 +1,5 @@
 import Foundation
+import NeonInkCore
 
 /// Injectable, strongly typed handler for all Neon Ink MCP tool operations.
 ///

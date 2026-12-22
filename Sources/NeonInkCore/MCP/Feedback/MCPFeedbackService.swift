@@ -3,7 +3,7 @@ import Foundation
 
 // MARK: - Test Hooks
 
-struct MCPFeedbackHooks: Sendable {
+package struct MCPFeedbackHooks: Sendable {
     var fileAccess: MCPFileAccess.TestHooks
     var beforeStoreRead: (@Sendable () throws -> Void)?
     var beforeReturnGetComments: (@Sendable () throws -> Void)?
@@ -33,7 +33,7 @@ struct MCPFeedbackHooks: Sendable {
         self.forceUnavailableWriteGenerationCount = forceUnavailableWriteGenerationCount
     }
 
-    static let none = MCPFeedbackHooks()
+    package static let none = MCPFeedbackHooks()
 }
 
 // MARK: - MCPFeedbackService
@@ -84,7 +84,7 @@ public struct MCPFeedbackService: Sendable {
         )
     }
 
-    init(
+    package init(
         accessStore: MCPAccessStore,
         commentStore: SharedCommentStore,
         limits: MCPFeedbackLimits = .default,

@@ -68,7 +68,7 @@ The **test Mac** needs macOS 27 or later, a fresh account and an MCP client.
 6. Check that the client saw only the shared question. The reply and preview
    should leave **Inbox** empty. Ask the client to save the preview with
    `update_section` and `preview: false`. Open **Inbox** from the menu bar.
-   Expect one submission. In **Review**, choose **Review Baseline ↔ Current**,
+   Expect one submission. In **Review**, choose **Compare with Review Version**,
    check the added sentence and **Resolve** the thread. Confirm approval is still separate.
    Choose **Approve**, then edit and save the plan outside Neon Ink. Check that
    approval clears and the thread stays resolved. Use this edit for the

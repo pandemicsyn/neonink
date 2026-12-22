@@ -222,8 +222,8 @@ public struct FullTextSearchView: View {
                             onOpenResult(results[idx])
                         }
                     }
-                    .accessibilityLabel("Full-text search query")
-                    .accessibilityHint("Search titles, headings, and body prose across documents. Press Return to open the selected result.")
+                    .accessibilityLabel("Search text")
+                    .accessibilityHint("Search titles, headings and paragraphs. Press Return to open the selected result.")
 
                 if !query.isEmpty {
                     Button {
@@ -261,7 +261,7 @@ public struct FullTextSearchView: View {
 
     private func scopeBar(resultCount: Int) -> some View {
         HStack(spacing: 8) {
-            Picker("Search scope", selection: $scope) {
+            Picker("Search in", selection: $scope) {
                 Text("All Libraries").tag(FullTextSearchScope.allLibraries)
                 ForEach(libraries) { library in
                     Text(library.isOffline ? "\(library.displayName) (Offline)" : library.displayName)
@@ -360,18 +360,20 @@ public struct FullTextSearchView: View {
                         .progressViewStyle(.linear)
                         .tint(colors.accent.swiftUIColor)
                         .frame(maxWidth: 200)
-                        .accessibilityLabel("Indexing progress")
+                        .accessibilityLabel("Preparing search")
                         .accessibilityValue("\(Int((progress * 100).rounded())) percent")
                 } else {
                     ProgressView()
                         .controlSize(.regular)
+                        .accessibilityLabel("Preparing search")
                 }
 
-                Text("Building local search index…")
+                Text("Getting search ready…")
+                    .accessibilityHidden(true)
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(colors.text.swiftUIColor)
 
-                Text(message ?? "Your library folders stay untouched while Neon Ink updates its local index.")
+                Text(message ?? "Your files stay unchanged.")
                     .font(.system(size: 12))
                     .foregroundStyle(colors.mutedText.swiftUIColor)
                     .multilineTextAlignment(.center)
@@ -396,13 +398,13 @@ public struct FullTextSearchView: View {
             .padding(20)
 
         case .noMatches(let canBroadenToAllLibraries):
-            let scopeName = scopedLibrary?.displayName ?? "your libraries"
+            let scopeName = scopedLibrary.map { "“\($0.displayName)”" } ?? "your libraries"
             M2EmptyStateView(
                 systemImage: "doc.text.magnifyingglass",
-                title: "No matches for “\(query.trimmingCharacters(in: .whitespacesAndNewlines))”",
+                title: "No matches for “\(query.trimmingCharacters(in: .whitespacesAndNewlines))” in \(scopeName)",
                 message: canBroadenToAllLibraries
-                    ? "Nothing matched in “\(scopeName)”. Try searching across all libraries or adjusting your terms."
-                    : "No indexed documents matched in \(scopeName). Try fewer terms or check library exclusions.",
+                    ? "Try another word or search all libraries."
+                    : "Try fewer words or check which files are excluded.",
                 colors: colors
             ) {
                 HStack(spacing: 8) {
@@ -441,15 +443,16 @@ public struct FullTextSearchView: View {
                         onRequestRebuildIndex()
                     } label: {
                         M2SecondaryButtonLabel(
-                            "Rebuild Index",
+                            "Rebuild Search",
                             systemImage: "arrow.clockwise",
                             colors: colors,
                             tint: .orange
                         )
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Rebuild Search Index")
-                    .accessibilityHint("Recreates the local search index without modifying library files")
+                    .help("Neon Ink will scan your libraries again. Your files won’t change.")
+                    .accessibilityLabel("Rebuild Search")
+                    .accessibilityHint("Neon Ink will scan your libraries again. Your files won’t change.")
                 }
             }
         }

@@ -1,6 +1,7 @@
 import Foundation
 import MCP
 @testable import NeonInkCore
+@testable import NeonInkMCP
 import XCTest
 
 /// Protocol-level tests verifying that `NeonInkMCPTools.makeServer(handler:)` serves

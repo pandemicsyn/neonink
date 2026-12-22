@@ -194,7 +194,7 @@ struct IsolatedHTMLPreviewView: View {
         Button {
             NSWorkspace.shared.activateFileViewerSelecting([documentURL])
         } label: {
-            Label("Reveal in Finder", systemImage: "finder")
+            Label("Show in Finder", systemImage: "finder")
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(colors.text.swiftUIColor)
                 .padding(.horizontal, 12)
@@ -210,7 +210,7 @@ struct IsolatedHTMLPreviewView: View {
         }
         .buttonStyle(.plain)
         .fixedSize()
-        .accessibilityLabel("Reveal in Finder")
+        .accessibilityLabel("Show in Finder")
         .accessibilityHint("Show this HTML file in Finder without modifying it")
     }
 

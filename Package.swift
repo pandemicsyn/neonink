@@ -6,6 +6,7 @@ let package = Package(
     platforms: [.macOS("27.0")],
     products: [
         .library(name: "NeonInkCore", targets: ["NeonInkCore"]),
+        .library(name: "NeonInkMCP", targets: ["NeonInkMCP"]),
         .executable(name: "NeonInk", targets: ["NeonInk"])
     ],
     dependencies: [
@@ -23,18 +24,25 @@ let package = Package(
         .target(
             name: "NeonInkCore",
             dependencies: [
+                .product(name: "MarkdownKit", package: "MarkdownKit"),
+                .product(name: "Markdown", package: "swift-markdown")
+            ]
+        ),
+        .target(
+            name: "NeonInkMCP",
+            dependencies: [
+                "NeonInkCore",
                 .product(name: "MCP", package: "swift-sdk"),
                 .product(name: "NIOCore", package: "swift-nio"),
                 .product(name: "NIOHTTP1", package: "swift-nio"),
-                .product(name: "NIOPosix", package: "swift-nio"),
-                .product(name: "MarkdownKit", package: "MarkdownKit"),
-                .product(name: "Markdown", package: "swift-markdown")
+                .product(name: "NIOPosix", package: "swift-nio")
             ]
         ),
         .executableTarget(
             name: "NeonInk",
             dependencies: [
                 "NeonInkCore",
+                "NeonInkMCP",
                 .product(name: "Sparkle", package: "Sparkle"),
                 .product(name: "SentrySPM", package: "sentry-cocoa"),
                 .product(name: "MarkdownKit", package: "MarkdownKit")
@@ -46,6 +54,7 @@ let package = Package(
             dependencies: [
                 .product(name: "MCP", package: "swift-sdk"),
                 "NeonInkCore",
+                "NeonInkMCP",
                 .product(name: "MarkdownKit", package: "MarkdownKit")
             ]
         ),
@@ -54,6 +63,7 @@ let package = Package(
             dependencies: [
                 "NeonInk",
                 "NeonInkCore",
+                "NeonInkMCP",
                 .product(name: "MarkdownKit", package: "MarkdownKit")
             ]
         )

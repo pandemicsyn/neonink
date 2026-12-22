@@ -606,7 +606,7 @@ final class AppStoreMCPAccessTests: XCTestCase {
         XCTAssertEqual(store.statusBanner?.kind, .warning)
         XCTAssertNotEqual(
             store.statusBanner?.message,
-            "Reset agent access settings. All libraries are now private."
+            "Sharing settings reset. All libraries are private in Neon Ink."
         )
 
         // Repair state.json, then corrupt access.json -> reset IS surfaced and succeeds.
@@ -823,6 +823,8 @@ final class AppStoreMCPAccessTests: XCTestCase {
         XCTAssertTrue(store.updateLibraryExclusions(id: lib.id, exclusions: registered.exclusions + ["plan.md"]))
         XCTAssertEqual(store.sharingEditorLibrary?.id, lib.id)
         XCTAssertFalse(store.setMCPAccessLevel(.readWrite, for: lib.id, preview: preview))
+        XCTAssertTrue(store.statusBanner?.message.contains("“Project”") == true)
+        XCTAssertTrue(store.statusBanner?.message.contains("Check which files agents can access") == true)
         XCTAssertEqual(store.mcpGrantStatus(for: lib.id), .off)
         let refreshed = try XCTUnwrap(store.library(for: lib.id))
         let updated = try await LibraryAccessPreview.load(refreshed, comments: store.sharedCommentStore)

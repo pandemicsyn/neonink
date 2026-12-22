@@ -6,32 +6,24 @@ public extension DocumentFallbackReason {
         bannerMessage(for: .markdown)
     }
 
-    func bannerMessage(for format: DocumentFormat) -> String {
-        switch (format, self) {
-        case (.html, .fileTooLarge(let actual, let limit)):
+    func bannerMessage(for format: DocumentFormat, isTruncatedExcerpt: Bool = false) -> String {
+        let excerpt = "Showing up to the first 64 KiB of source."
+        let tooLarge = format == .html ? "This HTML file is too large to preview." : "This document is too large to format."
+        switch self {
+        case .fileTooLarge(let actual, let limit):
             let actualMB = String(format: "%.2f MiB", Double(actual) / (1024 * 1024))
             let limitMB = String(format: "%.0f MiB", Double(limit) / (1024 * 1024))
-            return "HTML file exceeds the \(limitMB) isolated preview limit (\(actualMB)). Showing a bounded 64 KiB source preview."
-        case (.html, .invalidUTF8):
-            return "HTML file is not valid UTF-8 text. Showing a bounded source preview."
-        case (.html, .parserRejected(let actual, let limit)):
-            return "HTML file exceeded the \(limit) byte preview limit (\(actual) bytes). Showing a bounded source preview."
-        case (.html, .emptyDocument):
-            return "HTML file has no previewable content. Showing source."
-        case (.html, .readError(let detail)):
-            return "Could not prepare isolated HTML preview: \(detail) Showing source."
-        case (.markdown, .fileTooLarge(let actual, let limit)):
-            let actualMB = String(format: "%.2f MiB", Double(actual) / (1024 * 1024))
-            let limitMB = String(format: "%.0f MiB", Double(limit) / (1024 * 1024))
-            return "File exceeds the \(limitMB) rich rendering limit (\(actualMB)). Showing a bounded 64 KiB source preview."
-        case (.markdown, .invalidUTF8):
-            return "File is not valid UTF-8 text. Showing a bounded source preview."
-        case (.markdown, .parserRejected(let actual, let limit)):
-            return "Markdown parser rejected input (\(actual) bytes > \(limit) bytes). Showing source."
-        case (.markdown, .emptyDocument):
-            return "No renderable Markdown blocks found. Showing source."
-        case (.markdown, .readError(let detail)):
-            return "Could not load document: \(detail)"
+            return "\(tooLarge) \(excerpt) (\(actualMB) file, \(limitMB) limit)"
+        case .invalidUTF8:
+            let detail = isTruncatedExcerpt ? excerpt : "Some characters may look different."
+            return "Neon Ink can’t read this file as UTF-8 text. \(detail)"
+        case .parserRejected(let actual, let limit):
+            let detail = isTruncatedExcerpt ? excerpt : "Showing the source instead."
+            return "\(tooLarge) \(detail) (\(actual) bytes, limit \(limit) bytes)"
+        case .emptyDocument:
+            return "There’s nothing to format. Showing the source."
+        case .readError(let detail):
+            return format == .html ? "Couldn’t open the HTML preview. Showing the source. \(detail)" : "Couldn’t format this document. Showing the source. \(detail)"
         }
     }
 }
@@ -281,8 +273,10 @@ public enum DocumentLoader {
                     diagnostics: ["Input exceeded parser limit (\(actual) > \(maxBytes) bytes)."]
                 )
             case .maximumNestingDepthExceeded(let depth):
-                let message = "Maximum nesting depth \(depth) exceeded."
-                return loaded(fallback: .readError(message), diagnostics: [message])
+                return loaded(
+                    fallback: .readError("The document has too many nested sections."),
+                    diagnostics: ["Maximum nesting depth \(depth) exceeded."]
+                )
             }
 
         case .parsed(let documentNode, let diagnostics):

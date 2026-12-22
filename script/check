@@ -43,6 +43,7 @@ AREAS = {
 SOURCE_AREAS = {
     "mcp": (
         "Sources/NeonInkCore/MCP/",
+        "Sources/NeonInkMCP/",
         "Sources/NeonInk/Views/M3/",
         "Sources/NeonInk/AgentServerModel.swift",
         "Sources/NeonInk/AppStore+MCP",

@@ -154,7 +154,7 @@ struct ReviewPrivateNoteRow: View {
             }
 
             if note.canReattach && document.availability.isAvailable {
-                Button("Reattach to Selection…") {
+                Button("Move to Selected Passage…") {
                     send(.beginReattach)
                 }
             }
@@ -557,7 +557,7 @@ struct ReviewSharedThreadRow: View {
             }
 
             if thread.canReattach && document.availability.isAvailable {
-                Button("Reattach to Selection…") {
+                Button("Move to Selected Passage…") {
                     send(.beginReattach)
                 }
             }

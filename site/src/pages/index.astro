@@ -8,18 +8,20 @@ import appearanceShot from '../assets/screenshots/appearance.png';
 import Aurora from '../components/Aurora.astro';
 import Trailer from '../components/Trailer.astro';
 
+const description = 'Read and edit Markdown on your Mac. Open folders you already use and review changes from your agents in the same place.';
 const shotSizes = '(min-width: 1264px) 1200px, calc(100vw - 4rem)';
 const shotWidths = [640, 960, 1200, 1600];
 
 const firstOpen = roadmap.milestones.findIndex((m) => m.done < m.total);
 const milestones = roadmap.milestones.map((m, i) => {
 	const state = m.done === m.total ? 'done' : i === firstOpen ? 'next' : 'planned';
+	const nextLabel = m.done > 0 ? 'In progress' : 'Up next';
 	const filled = m.total ? Math.round((m.done / m.total) * 6) : 0;
 	return {
 		...m,
 		state,
 		ticks: Array.from({ length: 6 }, (_, k) => k < filled),
-		status: `${state === 'done' ? 'Done' : state === 'next' ? 'Up next' : 'Planned'} ${m.done}/${m.total}`,
+		status: `${state === 'done' ? 'Done' : state === 'next' ? nextLabel : 'Planned'} ${m.done}/${m.total}`,
 	};
 });
 
@@ -52,7 +54,7 @@ const cardStyle = (c: Record<string, string>) =>
 
 <Landing
 	title="Neon Ink — For everything you write. And everything your agents write."
-	description="A native Markdown workspace for your Mac. Beautiful to read, effortless to navigate, and built for working alongside AI agents."
+	description={description}
 >
 	<header class="site-header">
 		<nav class="wrap nav" aria-label="Main">
@@ -61,7 +63,7 @@ const cardStyle = (c: Record<string, string>) =>
 				Neon Ink
 			</a>
 			<div class="nav-links">
-				<a href="#how">Agent review</a>
+				<a href="#how">Review agent work</a>
 				<a href="#folders">Reader</a>
 				<a href="#themes">Themes</a>
 				<a href="/releases/">Release notes</a>
@@ -77,7 +79,7 @@ const cardStyle = (c: Record<string, string>) =>
 				<p class="eyebrow"><span class="md" aria-hidden="true">#</span> Neon Ink 1.0 beta 2</p>
 				<h1 class="display">For everything <em>you</em> write.<br /> And everything <em>your agents</em> write.</h1>
 				<p class="lede">
-					A native Markdown workspace for your Mac. Beautiful to read, effortless to navigate, and built for working alongside AI agents.
+					{description}
 				</p>
 				<div class="actions">
 					<a class="button primary" href="/download">
@@ -92,7 +94,7 @@ const cardStyle = (c: Record<string, string>) =>
 			</div>
 			<div class="horizon">
 				<Aurora />
-				<div class="reader" role="img" aria-label="Neon Ink showing Chasing the aurora, an Iceland field note with a local image, a camera settings table and a heading outline"></div>
+				<div class="reader" role="img" aria-label="Chasing the aurora open in Neon Ink, with a photo, camera settings table and outline."></div>
 			</div>
 		</section>
 
@@ -103,29 +105,28 @@ const cardStyle = (c: Record<string, string>) =>
 					<span class="md" aria-hidden="true">##</span>Review what your agents write.
 				</h2>
 				<p class="section-lede">
-					An agent can finish a migration plan and run benchmarks while you’re away. Follow the work from first read to sign-off right inside the document.
+					Ask a question beside the paragraph that matters. When your agent replies, check what changed before you sign off.
 				</p>
 				<ol class="timeline">
 					<li>
 						<span class="when accent">01 · Inbox</span>
-						<p>Your agent submits a Markdown migration plan and a read-only HTML benchmark report to your Inbox.</p>
+						<p>Your agent sends a migration plan and a read-only HTML report to your Inbox.</p>
 					</li>
 					<li>
-						<span class:list={['when', { accent: m4Ready }]}>02 · Annotate{m4Status && ` · ${m4Status}`}</span>
-						<p>You select the rollout paragraph and ask in a shared comment, “How do we roll back if the migration fails?” Your private notes stay on your Mac.</p>
+						<span class:list={['when', { accent: m4Ready }]}>02 · Ask a question{m4Status && ` · ${m4Status}`}</span>
+						<p>Select the rollout paragraph and ask in a shared comment, “How do we roll back if the migration fails?” Your private notes stay on your Mac.</p>
 					</li>
 					<li>
-						<span class:list={['when', { accent: m4Ready }]}>03 · Reply{m4Status && ` · ${m4Status}`}</span>
+						<span class:list={['when', { accent: m4Ready }]}>03 · Your agent replies{m4Status && ` · ${m4Status}`}</span>
 						<p>Your agent reads the plan and your shared comment, replies in the thread and submits a revision with rollback steps.</p>
 					</li>
 					<li>
 						<span class:list={['when', { accent: m4Ready }]}>04 · Approve{m4Status && ` · ${m4Status}`}</span>
-						<p>You compare against the version under review, resolve the thread and approve that revision. A later edit requires fresh approval while resolved threads stay resolved.</p>
+						<p>Compare the two versions. Resolve the thread when you have an answer. Approve the revised plan when you’re ready. Later edits clear approval and leave resolved threads closed.</p>
 					</li>
 				</ol>
 				<p class="more">
-					Agent access is optional and starts off. Turn on the local MCP server to share a project folder and receive submissions while the reader window is closed.
-					<a href="/mcp/">Connect an agent with MCP →</a>
+					Agent access is off by default. Start the local MCP server, then choose which folders to share and what your agent can do. While Neon Ink is running, your agent can send work even with the reader window closed. <a href="/mcp/">Connect an agent with MCP →</a>
 				</p>
 			</div>
 		</section>
@@ -139,9 +140,7 @@ const cardStyle = (c: Record<string, string>) =>
 						<div>
 							<h3>Open a folder. That’s your library.</h3>
 							<p>
-								Add your notes, a Git repository or one project’s docs with no agent setup required. Ordinary notes stay quiet
-								and personal edits stay out of your Inbox. Removing a library leaves the source folder intact and clears Neon Ink’s
-								local drafts, notes, comments and approvals.
+								Start with your notes or a project folder. You don’t need an agent. Personal edits stay out of your Inbox. Removing a library leaves the folder intact and deletes its drafts, private notes, comments and approvals in Neon Ink.
 							</p>
 						</div>
 					</li>
@@ -151,7 +150,7 @@ const cardStyle = (c: Record<string, string>) =>
 							<h3>Read Markdown and HTML together</h3>
 							<p>
 								Open HTML files in a read-only preview that blocks network access. You can turn off JavaScript in Settings.
-								Zoom in on a Mermaid diagram or open a linked STL model, then return to your place in the note.
+								Zoom in on a diagram or inspect a linked 3D model, then return to your place.
 							</p>
 						</div>
 					</li>
@@ -160,19 +159,16 @@ const cardStyle = (c: Record<string, string>) =>
 						<div>
 							<h3>Catch up and keep your place</h3>
 							<p>
-								Search or use Quick Open across your folders, browse personal and external edits in Recently Changed
-								and return to each library at the paragraph you were reading.
+								Find a file by name with Quick Open or search inside your documents. Recently Changed shows edits from any source. Return to a folder and pick up where you left off.
 							</p>
 						</div>
 					</li>
 					<li>
 						<span class="num">04</span>
 						<div>
-							<h3>Edit Markdown without losing work{m4Status && <span class="when"> · {m4Status}</span>}</h3>
+							<h3>Compare edits before saving{m4Status && <span class="when"> · {m4Status}</span>}</h3>
 							<p>
-								Edit Markdown in place while untouched lines keep their formatting. If an agent or another editor saves that file first,
-								your unsaved changes stay in a recoverable draft and open side by side with the version on disk so you choose what to keep.
-								HTML previews remain read-only.
+								Edit Markdown without changing the formatting of untouched lines. If the file changes before you save, compare your draft with the saved file and choose what to keep. HTML stays read-only.
 							</p>
 						</div>
 					</li>
@@ -185,8 +181,7 @@ const cardStyle = (c: Record<string, string>) =>
 				<div class="section-head">
 					<h2 class="section-title"><span class="md" aria-hidden="true">##</span>One theme for day, one for night.</h2>
 					<p>
-						Pick a light and a dark palette once and let macOS switch. Your typeface, size and reading width stay put.
-						Try any palette on this page, including a preview of Porcelain, Aurora and Silver.
+						Choose a light theme and a dark theme. Let macOS switch between them. Your font, text size and reading width stay the same. Preview themes here, including Porcelain, Aurora and Silver.
 					</p>
 				</div>
 
@@ -208,7 +203,7 @@ const cardStyle = (c: Record<string, string>) =>
 												<span class="mini-h1">Field notes</span>
 												<span class="mini-h2">Reading</span>
 												<span class="mini-text">
-													Keep <span class="mini-link">links</span> underlined and <span class="mini-code">code</span> calm.
+													See how <span class="mini-link">links</span> and <span class="mini-code">code</span> look together.
 												</span>
 												<span class="mini-swatches">
 													<span style="background:var(--c-accent)" />
@@ -236,7 +231,7 @@ const cardStyle = (c: Record<string, string>) =>
 						src={appearanceShot}
 						widths={shotWidths}
 						sizes={shotSizes}
-						alt="The app’s Appearance settings: Light Mode and Dark Mode rows of theme preview cards, with Paper and Midnight as defaults"
+						alt="Light and dark theme choices in Neon Ink, with Paper and Midnight selected."
 					/>
 					<figcaption>Settings → Appearance in the Mac app.</figcaption>
 				</figure>
@@ -280,7 +275,7 @@ const cardStyle = (c: Record<string, string>) =>
 				<p class="display closing-line">Your files, <em>beautifully</em> read.</p>
 				<div class="actions">
 					<a class="button primary" href="/download">Download for Mac</a>
-					<a class="button" href="/install/">Try your first review</a>
+					<a class="button" href="/install/">Set up your first review</a>
 				</div>
 			</div>
 		</section>

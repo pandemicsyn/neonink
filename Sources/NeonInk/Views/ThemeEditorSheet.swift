@@ -550,7 +550,7 @@ struct ThemeEditorSheet: View {
                     .lineSpacing(4)
 
                 HStack(spacing: 6) {
-                    Text("Inline token:")
+                    Text("Inline code:")
                         .font(.system(size: 12.5))
                         .foregroundStyle(colors.mutedText.swiftUIColor)
 
@@ -580,7 +580,7 @@ struct ThemeEditorSheet: View {
                     Text("•")
                         .font(.system(size: 14, weight: .bold))
                         .foregroundStyle(markerColor)
-                    Text("Selected text highlights cleanly with the palette selection token.")
+                    Text("This is how selected text looks.")
                         .font(.system(size: 12.5))
                         .foregroundStyle(colors.text.swiftUIColor)
                         .padding(.horizontal, 4)
@@ -603,7 +603,7 @@ struct ThemeEditorSheet: View {
                 RoundedRectangle(cornerRadius: 1.5)
                     .fill(quoteBarColor)
                     .frame(width: 3)
-                Text("“Switching palettes preserves reading typography and your exact scroll anchor.”")
+                Text("“Change themes and keep your place on the page.”")
                     .font(.system(size: 12.5).italic())
                     .foregroundStyle(quoteTextColor)
             }
@@ -701,7 +701,7 @@ struct ThemeEditorSheet: View {
                     .fill(colors.tableBorder.swiftUIColor)
                     .frame(width: 1)
 
-                Text("Color Token")
+                Text("Color setting")
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(colors.text.swiftUIColor)
                     .padding(.horizontal, 10)
@@ -714,13 +714,13 @@ struct ThemeEditorSheet: View {
                 .fill(colors.tableBorder.swiftUIColor)
                 .frame(height: 1)
 
-            tableRow(surface: "Reader Canvas", token: "readerBackground", colors: colors)
+            tableRow(surface: "Reader background", token: "readerBackground", colors: colors)
 
             Rectangle()
                 .fill(colors.tableBorder.swiftUIColor)
                 .frame(height: 1)
 
-            tableRow(surface: "Code Fence", token: "codeBackground", colors: colors)
+            tableRow(surface: "Code block", token: "codeBackground", colors: colors)
         }
         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
         .overlay(

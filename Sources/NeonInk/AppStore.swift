@@ -749,7 +749,7 @@ public final class AppStore {
                         _ = try await reviewInboxStore.pruneLibraries(keeping: keepIDs)
                     } catch {
                         guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
-                        let message = "Could not prune removed libraries from review store: \(error.localizedDescription)"
+                        let message = "Some Inbox records for removed libraries may still be on this Mac. \(error.localizedDescription)"
                         self.reviewStoreErrorMessage = message
                         self.showBanner(message, kind: .warning)
                     }
@@ -787,7 +787,7 @@ public final class AppStore {
                 }
             } catch {
                 guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
-                self.searchState = .error("Search index could not be opened: \(error.localizedDescription)")
+                self.searchState = .error("Neon Ink couldn’t start search. \(error.localizedDescription)")
             }
 
             await self.captureMissingLibraryRootIdentitiesInMemoryAsync(generation: generation)
@@ -938,7 +938,7 @@ public final class AppStore {
             )
 
         case .unavailable(let libraryID, let error):
-            guard library(for: libraryID) != nil else { return }
+            guard let targetLibrary = library(for: libraryID) else { return }
             scanningLibraryIDs.remove(libraryID)
             offlineLibraryIDs.insert(libraryID)
             libraryStateDidChange(libraryID)
@@ -958,7 +958,7 @@ public final class AppStore {
                     )
                 } catch {
                     CrashReporting.record(error, operation: "review_store.mark_disconnected")
-                    reviewStoreErrorMessage = "Could not persist offline state: \(error.localizedDescription)"
+                    reviewStoreErrorMessage = "Neon Ink couldn’t remember that “\(targetLibrary.displayName)” is offline. \(error.localizedDescription)"
                     showBanner(reviewStoreErrorMessage!, kind: .warning)
                 }
             }
@@ -1296,7 +1296,7 @@ public final class AppStore {
 
             if let reconciliation = effectiveReconciliation {
                 if reconciliation.removed.contains(activeDocID) {
-                    showBanner("“\(activeDocID.fileName)” was removed or excluded on disk.", kind: .warning)
+                    showBanner("“\(activeDocID.fileName)” is no longer in this library. Check the folder and its exclusions.", kind: .warning)
                 } else if reconciliation.modified.contains(activeDocID) {
                     let expectedRevision = snapshot.documents[activeDocID]?.revision
                     if expectedRevision != currentDocumentRevision || needsLoadedRefresh {

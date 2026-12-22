@@ -231,7 +231,7 @@ struct AppearanceSettingsView: View {
 
     private func presentImportPanel() {
         let panel = NSOpenPanel()
-        panel.title = "Import Theme JSON"
+        panel.title = "Import Theme"
         panel.prompt = "Import"
         panel.allowedContentTypes = [.json]
         panel.allowsMultipleSelection = false
@@ -255,7 +255,7 @@ struct AppearanceSettingsView: View {
 
         switch result {
         case .failure(let error):
-            importErrorMessage = error.localizedDescription
+            importErrorMessage = "Couldn’t import “\(url.lastPathComponent)”. \(error.localizedDescription)"
         case .success(let preview):
             pendingImport = PendingThemeImport(preview: preview)
         }
@@ -423,7 +423,7 @@ private struct ThemeImportPreviewSheet: View {
                             Image(systemName: "exclamationmark.circle.fill")
                                 .foregroundStyle(.orange)
                                 .padding(.top, 1)
-                            Text("“\(trimmedName)” matches an existing theme name. Consider choosing a unique name.")
+                            Text("There’s already a theme called “\(trimmedName)”. You can choose a different name.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }

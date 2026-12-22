@@ -1,5 +1,6 @@
 import Foundation
 import MCP
+import NeonInkCore
 
 public struct MCPServerConfiguration: Equatable, Sendable {
     /// The endpoint serves one protocol revision. Use it for both the SDK

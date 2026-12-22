@@ -118,11 +118,11 @@ struct PassageActions: View {
     var body: some View {
         HStack(spacing: 6) {
             Button("Highlight", systemImage: "highlighter") { onAction(.highlight) }
-                .disabled(!canNote).help("Save a private highlight (⇧⌘H)")
+                .disabled(!canNote).help("Save a private highlight (⇧⌘H)").accessibilityLabel("Private Highlight")
             Button("Note", systemImage: "lock") { onAction(.privateNote) }
-                .disabled(!canNote).help("Add a private note (⌥⌘N)")
+                .disabled(!canNote).help("Add a private note (⌥⌘N)").accessibilityLabel("Private Note")
             Button("Comment", systemImage: "bubble.left") { onAction(.sharedComment) }
-                .disabled(!canComment).help("Draft a comment for agents")
+                .disabled(!canComment).help("Draft a comment for agents").accessibilityLabel("Shared Comment")
         }.controlSize(.small).fixedSize()
     }
 }

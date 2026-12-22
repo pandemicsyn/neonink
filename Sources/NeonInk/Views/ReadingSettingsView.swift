@@ -27,9 +27,10 @@ struct ReadingSettingsView: View {
                 HStack {
                     Text("Reading").font(.title2.bold())
                     Spacer()
-                    Button("Reset Type Settings") {
+                    Button("Reset Text Settings") {
                         store.updateTypography { $0 = .default }
                     }.buttonStyle(.link).disabled(typography == .default)
+                        .help("Reset the typeface, text size, line spacing and column width, including your custom width.")
                 }
 
                 sample

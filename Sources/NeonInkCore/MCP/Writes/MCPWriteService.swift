@@ -56,6 +56,34 @@ public enum MCPWriteService {
         resolveSection: @Sendable (Data, String) throws -> Range<Int>,
         reauthorize: @Sendable () throws -> LibraryRecord
     ) throws -> MCPWriteResult {
+        try apply(
+            library: library,
+            path: path,
+            expectedRevision: expectedRevision,
+            content: content,
+            sectionID: sectionID,
+            preview: preview,
+            stateURL: stateURL,
+            limits: limits,
+            beforeAtomicRename: nil,
+            resolveSection: resolveSection,
+            reauthorize: reauthorize
+        )
+    }
+
+    package static func apply(
+        library: LibraryRecord,
+        path: String,
+        expectedRevision: String?,
+        content: String,
+        sectionID: String?,
+        preview: Bool,
+        stateURL: URL?,
+        limits: MCPWriteLimits = .default,
+        beforeAtomicRename: (@Sendable () throws -> Void)?,
+        resolveSection: @Sendable (Data, String) throws -> Range<Int>,
+        reauthorize: @Sendable () throws -> LibraryRecord
+    ) throws -> MCPWriteResult {
         try applyInternal(
             library: library,
             path: path,
@@ -65,7 +93,7 @@ public enum MCPWriteService {
             preview: preview,
             stateURL: stateURL,
             limits: limits,
-            hooks: .none,
+            hooks: MCPWriteHooks(beforeAtomicRename: beforeAtomicRename),
             resolveSection: resolveSection,
             reauthorize: reauthorize
         )

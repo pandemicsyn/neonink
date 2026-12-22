@@ -8,6 +8,10 @@ struct SidebarView: View {
     @State private var hoveredLibrary: UUID?
     @FocusState private var focusedLibrary: UUID?
 
+    static func documentCountLabel(_ count: Int) -> String {
+        count == 1 ? "1 document" : "\(count) documents"
+    }
+
     private var totalDocumentCount: Int {
         store.libraries.reduce(0) { partial, lib in
             partial + (store.documentsByLibrary[lib.id]?.count ?? 0)
@@ -111,9 +115,9 @@ struct SidebarView: View {
         for libraryName: String,
         hasActiveEdits: Bool = false
     ) -> String {
-        let base = "Removing “\(libraryName)” permanently deletes Neon Ink’s local data for this library, including stored drafts, private notes, shared comments, and revision approvals. Your source files and folders on disk will not be deleted or modified."
+        let base = "Removing “\(libraryName)” permanently deletes its local data in Neon Ink, including drafts, private notes, shared comments and approvals. Your files and folders stay unchanged."
         guard hasActiveEdits else { return base }
-        return "\(base) This library currently has active, saving, or pending editor changes — finish or close them before removing it."
+        return "\(base) Save or discard your edits and let any save in progress finish before removing this library."
     }
 
     // MARK: - Header & Footer
@@ -160,9 +164,9 @@ struct SidebarView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(version.isEmpty ? "Open Sparkle to review and install the update" : "Open Sparkle to review Neon Ink \(version)")
+        .help(version.isEmpty ? "View release notes and install the update" : "View release notes and install Neon Ink \(version)")
         .accessibilityLabel(version.isEmpty ? "Update available" : "Update available, \(version)")
-        .accessibilityHint("Open Sparkle to view release notes and install")
+        .accessibilityHint("View release notes and install the update")
         .accessibilityIdentifier("sidebar.updateAvailable")
     }
 
@@ -307,7 +311,7 @@ struct SidebarView: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 6)
         }
-        .accessibilityLabel("All Libraries, \(totalDocumentCount) documents")
+        .accessibilityLabel("All Libraries, \(Self.documentCountLabel(totalDocumentCount))")
         .accessibilityHint("Show documents across every library")
     }
 
@@ -341,7 +345,7 @@ struct SidebarView: View {
             .padding(.vertical, 6)
         }
         .accessibilityLabel("Search text")
-        .accessibilityHint("Full-text search across titles, headings, and document prose (⌥⌘F)")
+        .accessibilityHint("Search titles, headings and paragraphs (⌥⌘F)")
     }
 
     private func reviewInboxRow(colors: ThemePaletteColors) -> some View {
@@ -378,7 +382,7 @@ struct SidebarView: View {
             .padding(.vertical, 6)
         }
         .accessibilityLabel(
-            "Inbox, \(pendingCount) pending review, \(counts.unreadNeedsReview) unread, \(counts.readNeedsReview) read pending"
+            "Inbox, \(pendingCount) to review, \(counts.unreadNeedsReview) unread, \(counts.readNeedsReview) already opened"
         )
         .accessibilityHint("Open Inbox for agent submissions awaiting review")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
@@ -428,7 +432,7 @@ struct SidebarView: View {
             Text("No libraries added yet.")
                 .font(.system(size: 12))
                 .foregroundStyle(colors.mutedText.swiftUIColor)
-            Text("Add any local folder to read Markdown and HTML files without modifying files.")
+            Text("Choose a folder to read its Markdown and HTML files.")
                 .font(.system(size: 11))
                 .foregroundStyle(colors.mutedText.swiftUIColor.opacity(0.85))
                 .fixedSize(horizontal: false, vertical: true)
@@ -561,7 +565,7 @@ struct SidebarView: View {
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityLabel("Reconnect \(library.displayName)")
-                                .accessibilityHint("Select the moved or reconnected folder on disk")
+                                .accessibilityHint("Choose the folder in its current location")
                             }
                         }
                     }
@@ -571,7 +575,7 @@ struct SidebarView: View {
                 .accessibilityLabel(
                     (isOffline
                         ? "\(library.displayName), Offline library"
-                        : "\(library.displayName), \(docCount) documents")
+                        : "\(library.displayName), \(Self.documentCountLabel(docCount))")
                         + sharingAccessibilitySuffix
                 )
                 .accessibilityHint("Select to browse documents in \(library.displayName)")
@@ -764,7 +768,7 @@ private struct FolderTreeNodeView: View {
                 .padding(.horizontal, 6)
                 .padding(.vertical, 5)
             }
-            .accessibilityLabel("Folder \(node.name), \(node.documentCount) documents")
+            .accessibilityLabel("Folder \(node.name), \(SidebarView.documentCountLabel(node.documentCount))")
             .accessibilityHint("Filter document list to \(node.relativePath)")
 
             if hasChildren && isExpanded {
@@ -834,8 +838,8 @@ struct LibraryActions: View {
         let index = store.libraries.firstIndex { $0.id == library.id }
         let offline = store.offlineLibraryIDs.contains(library.id)
         Section(store.libraryLabel(for: library.id)) {
-            Text(status.isBlocked ? "Agent access paused" : (status.effectiveLevel == .off ? "Private on this Mac" : "Agents · \(status.effectiveLevel.displayName)"))
-            Button("Reveal in Finder", systemImage: "folder") {
+            Text(status.isBlocked ? "Agent access paused" : (status.effectiveLevel == .off ? "Agent access off in Neon Ink" : "Agents · \(status.effectiveLevel.displayName)"))
+            Button("Show in Finder", systemImage: "folder") {
                 NSWorkspace.shared.activateFileViewerSelecting([library.rootURL])
             }.disabled(offline)
             Button("Rename…", systemImage: "pencil") {

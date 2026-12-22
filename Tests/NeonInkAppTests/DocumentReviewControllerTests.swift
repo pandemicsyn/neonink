@@ -292,7 +292,7 @@ final class DocumentReviewControllerTests: XCTestCase {
         // One-click highlights bypass composer state, retain the full quote and can be undone.
         let menu = NSMenu()
         store.passageSelection.appendSelectionActions(to: menu)
-        XCTAssertEqual(menu.items.map(\.title), ["Highlight", "Note…", "Comment…"])
+        XCTAssertEqual(menu.items.map(\.title), ["Private Highlight", "Private Note…", "Shared Comment…"])
         let original = await controller.draftAnchor(for: selection)
         XCTAssertEqual(original?.quote, longRolloutParagraph)
         XCTAssertTrue(store.passageSelection.requestSelectionAction(.highlight))
@@ -588,12 +588,12 @@ final class DocumentReviewControllerTests: XCTestCase {
         XCTAssertNil(ComparisonSwitch(from: .lastRead, store: store))
         store.currentDocumentComparison = retain("independent-revision", text: v2Text)
         let toLastRead = try XCTUnwrap(ComparisonSwitch(from: .reviewBaseline, store: store))
-        XCTAssertEqual(toLastRead.title, "Last Read ↔ Current")
+        XCTAssertEqual(toLastRead.title, "Compare with Last Read Version")
         toLastRead.open(in: store)
         XCTAssertTrue(store.isDocumentChangesPresented)
         store.isDocumentChangesPresented = false
         let toReview = try XCTUnwrap(ComparisonSwitch(from: .lastRead, store: store))
-        XCTAssertEqual(toReview.title, "Review Baseline ↔ Current")
+        XCTAssertEqual(toReview.title, "Compare with Review Version")
         toReview.open(in: store)
         await controller.waitForPendingTasks()
         XCTAssertEqual(controller.comparison?.pair, .reviewBaseline)
@@ -869,6 +869,8 @@ final class DocumentReviewControllerTests: XCTestCase {
         XCTAssertEqual(noteItem?.anchorStatus.isMissing, true)
         XCTAssertEqual(noteItem?.canNavigate, false)
         XCTAssertEqual(threadItem?.anchorStatus.isAmbiguous, true)
+        XCTAssertEqual(threadItem?.anchorStatus.badgeLabel, "2 possible matches")
+        XCTAssertTrue(noteItem?.anchorStatus.detailMessage?.contains("We couldn’t find this passage") == true)
         XCTAssertEqual(threadItem?.canNavigate, false)
 
         // Reattach missing note to the new replacement section in v2.

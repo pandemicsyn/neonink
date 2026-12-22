@@ -96,11 +96,11 @@ public struct MCPReviewQueue: Sendable {
         wakeStreams.count
     }
 
-    struct VerifiedSubmissionResult: Equatable, Sendable {
-        let created: Bool
-        let canonicalPath: String
-        let format: DocumentFormat
-        let revision: String
+    package struct VerifiedSubmissionResult: Equatable, Sendable {
+        package let created: Bool
+        package let canonicalPath: String
+        package let format: DocumentFormat
+        package let revision: String
     }
 
     // MARK: - Submission (MCP Server -> Durable Queue)
@@ -112,6 +112,28 @@ public struct MCPReviewQueue: Sendable {
     /// Throws `MCPReadError.staleRevision` if the on-disk bytes no longer match `expectedRevision`,
     /// never writing a mismatched generation or replacing a pending request for another revision.
     @discardableResult
+    package func submitVerified(
+        library: LibraryRecord,
+        path: String,
+        expectedRevision: String,
+        requestedAt: Date = Date(),
+        metadata: ReviewSubmissionMetadata? = nil,
+        isAutomatic: Bool = false,
+        reauthorize: () throws -> LibraryRecord
+    ) throws -> VerifiedSubmissionResult {
+        try submitVerified(
+            library: library,
+            path: path,
+            expectedRevision: expectedRevision,
+            requestedAt: requestedAt,
+            metadata: metadata,
+            isAutomatic: isAutomatic,
+            hooks: MCPFileAccess.TestHooks(),
+            reauthorize: reauthorize
+        )
+    }
+
+    @discardableResult
     func submitVerified(
         library: LibraryRecord,
         path: String,
@@ -119,7 +141,7 @@ public struct MCPReviewQueue: Sendable {
         requestedAt: Date = Date(),
         metadata: ReviewSubmissionMetadata? = nil,
         isAutomatic: Bool = false,
-        hooks: MCPFileAccess.TestHooks = MCPFileAccess.TestHooks(),
+        hooks: MCPFileAccess.TestHooks,
         reauthorize: () throws -> LibraryRecord
     ) throws -> VerifiedSubmissionResult {
         _ = try MCPFileAccess.validateDocumentPath(path, exclusions: library.exclusions)

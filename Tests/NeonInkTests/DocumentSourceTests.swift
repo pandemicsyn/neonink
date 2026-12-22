@@ -25,6 +25,27 @@ final class DocumentSourceTests: XCTestCase {
         }
     }
 
+    func testInvalidMarkdownBannerChangesOnlyBeyondExcerptLimit() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let id = DocumentID(libraryID: library.id, relativePath: "note.md")
+        var bytes = Data(repeating: 65, count: DocumentLoader.fallbackExcerptBytes - 1)
+        bytes.append(0xFF)
+
+        for truncated in [false, true] {
+            if truncated { bytes.append(65) }
+            try bytes.write(to: root.appendingPathComponent(id.relativePath))
+            let loaded = try DocumentLoader.load(documentID: id, in: library)
+            XCTAssertEqual(loaded.isTruncatedExcerpt, truncated)
+            let reason = try XCTUnwrap(loaded.fallbackReason)
+            XCTAssertEqual(reason, .invalidUTF8)
+            let banner = reason.bannerMessage(for: loaded.format, isTruncatedExcerpt: loaded.isTruncatedExcerpt)
+            XCTAssertTrue(banner.contains(truncated ? "Showing up to the first 64 KiB of source." : "Some characters may look different."))
+        }
+    }
+
     func testMarkdownMetadataPreservesLinkOrderAndRepeatedHeadingSlugs() {
         var links: [String] = []
         let metadata = MarkdownRecordExtractor.extract(

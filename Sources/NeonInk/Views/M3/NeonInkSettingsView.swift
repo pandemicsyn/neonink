@@ -41,7 +41,7 @@ struct NeonInkSettingsView: View {
                 .listStyle(.sidebar).scrollContentBackground(.hidden)
                 .overlay(alignment: .top) {
                     if sections.isEmpty {
-                        Text("No matching settings").foregroundStyle(.secondary).padding(.top, 16)
+                        Text("No settings found. Try another word.").foregroundStyle(.secondary).padding(.top, 16)
                     }
                 }
             }
@@ -95,7 +95,7 @@ private struct PrivacySettingsView: View {
                         detail: "Scripts can run when a file opens or changes, including earlier revisions in comparisons. Network access stays blocked. Opening a file never approves a revision.",
                         isOn: $runsPreviewScripts, id: "settings.htmlPreview.javaScriptEnabled")
                 setting("Diagnostics", title: "Share diagnostics",
-                        detail: "Crashes, errors and render timings go to the developer through Sentry. Reports omit document text and error details and hide your home folder in file paths.",
+                        detail: "Send crash reports, errors and display times to the developer through Sentry. Reports leave out document text and error details and hide your home folder in file paths.",
                         isOn: $sharesDiagnostics, id: "settings.shareDiagnostics")
                     .onChange(of: sharesDiagnostics) { _, enabled in CrashReporting.setEnabled(enabled) }
             }.padding(24)
