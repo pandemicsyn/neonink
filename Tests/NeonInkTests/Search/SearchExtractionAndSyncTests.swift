@@ -682,7 +682,9 @@ struct SearchExtractionAndSyncTests {
             let summary = try await index.syncLibrary(library, snapshot: snapshot)
             #expect(summary.indexedCount == 1)
             #expect(summary.deletedCount == 1)
-            #expect(reads.withLock { $0 } == ["Later.md"])
+            let sourceID = DocumentID(libraryID: library.id, relativePath: "Source.md")
+            let verified = snapshot.documents[sourceID]?.fileVersion?.hasWriteGeneration == true
+            #expect(reads.withLock { $0.sorted() } == (verified ? ["Later.md"] : ["Later.md", "Source.md"]))
             #expect(try await index.backlinks(libraryID: library.id, relativePath: "First.md", in: [library]).isEmpty)
             let links = try await index.backlinks(libraryID: library.id, relativePath: "Later.md", in: [library])
             #expect(links.map(\.relativePath) == ["Source.md"])
@@ -692,6 +694,49 @@ struct SearchExtractionAndSyncTests {
             let repaired = try await index.syncLibrary(library, snapshot: snapshot)
             #expect(repaired.indexedCount == 2)
             #expect(try await index.backlinks(libraryID: library.id, relativePath: "Later.md", in: [library]) == links)
+        }
+    }
+
+    @Test func `matching index rows still detect edits and deletions after the scan`() async throws {
+        try await withTempWorkspace { workspace in
+            let root = workspace.appendingPathComponent("Notes")
+            let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+            let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+            try writeUTF8("[Before](A.md)", to: "Plan.md", in: root)
+            try writeUTF8("Alpha", to: "A.md", in: root)
+            try writeUTF8("Beta", to: "B.md", in: root)
+            let deleted = try writeUTF8("Vanished", to: "Gone.md", in: root)
+            let scanner = LibrarySnapshotScanner()
+            let snapshot = try await scanner.scanSnapshot(for: library).get()
+            _ = try await index.syncLibrary(library, snapshot: snapshot)
+
+            try writeUTF8("[Edited](B.md)", to: "Plan.md", in: root)
+            try FileManager.default.removeItem(at: deleted)
+            let result = try await index.syncLibrary(library, snapshot: snapshot)
+            #expect(result.indexedCount == 1)
+            #expect(result.deletedCount == 1)
+            #expect(try await index.search("Edited", in: [library]).map(\.relativePath) == ["Plan.md"])
+            #expect(try await index.search("Vanished", in: [library]).isEmpty)
+            #expect(try await index.backlinks(libraryID: library.id, relativePath: "A.md", in: [library]).isEmpty)
+            let links = try await index.backlinks(libraryID: library.id, relativePath: "B.md", in: [library])
+            #expect(links.map(\.relativePath) == ["Plan.md"])
+        }
+    }
+
+    @Test func `matching rows without write counters are read again`() async throws {
+        try await withTempWorkspace { workspace in
+            let root = workspace.appendingPathComponent("Notes")
+            let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+            let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+            try writeUTF8("Original", to: "Plan.md", in: root)
+            _ = try await index.syncLibrary(library)
+            let scanner = LibrarySnapshotScanner(readWriteGeneration: { _ in nil })
+            let snapshot = try await scanner.scanSnapshot(for: library).get()
+            let activity = Mutex<[SearchIndex.SyncActivity]>([])
+            await index.observeSyncForTesting { event in activity.withLock { $0.append(event) } }
+            let result = try await index.syncLibrary(library, snapshot: snapshot)
+            #expect(result.unchangedCount == 1)
+            #expect(activity.withLock { $0 } == [.read("Plan.md"), .hash("Plan.md")])
         }
     }
 

@@ -52,6 +52,13 @@ final class LibraryLaunchSyncTests: XCTestCase {
         XCTAssertEqual(hashes.withLock { $0.sorted() }, ["A.md", "B.md", "Plan.md", "Report.html"])
         let baseline = try XCTUnwrap(persistence.load().libraryBaselines[library.id])
         let withoutCounters = baseline.documents.values.filter { $0.fileVersion == nil }.map(\.documentID.relativePath).sorted()
+        func checkSearchActivity(including paths: [String] = []) {
+            let events = activity.withLock { $0 }
+            let reads = events.compactMap { if case .read(let path) = $0 { path } else { nil } }
+            let rehashed = events.compactMap { if case .hash(let path) = $0 { path } else { nil } }
+            XCTAssertEqual(reads.sorted(), Set(withoutCounters + paths).sorted())
+            XCTAssertEqual(rehashed.sorted(), withoutCounters)
+        }
         let initial = await first.reviewInboxStore?.documentState(for: plan)
         let originalState = try XCTUnwrap(initial)
         let authority = DocumentRevisionAuthority(reviewState: originalState)
@@ -61,7 +68,7 @@ final class LibraryLaunchSyncTests: XCTestCase {
 
         let second = try await launch()
         XCTAssertEqual(hashes.withLock { $0.sorted() }, withoutCounters)
-        XCTAssertEqual(activity.withLock { $0 }, [])
+        checkSearchActivity()
         let stillApproved = await second.revisionReviewStore?.currentApprovalStatus(for: originalState)
         XCTAssertEqual(stillApproved?.isApproved, true)
 
@@ -75,9 +82,7 @@ final class LibraryLaunchSyncTests: XCTestCase {
         XCTAssertEqual(Darwin.utimensat(AT_FDCWD, file.path, &times, 0), 0)
         let third = try await launch()
         XCTAssertEqual(hashes.withLock { $0.sorted() }, Set(withoutCounters + ["Plan.md"]).sorted())
-        let expected: [SearchIndex.SyncActivity] = withoutCounters.contains("Plan.md")
-            ? [.read("Plan.md"), .hash("Plan.md")] : [.read("Plan.md")]
-        XCTAssertEqual(activity.withLock { $0 }, expected)
+        checkSearchActivity(including: ["Plan.md"])
         let changed = await third.reviewInboxStore?.documentState(for: plan)
         let newState = try XCTUnwrap(changed)
         let approval = await third.revisionReviewStore?.currentApprovalStatus(for: newState)
@@ -94,7 +99,7 @@ final class LibraryLaunchSyncTests: XCTestCase {
         try await index.delete(libraryID: library.id, relativePath: plan.relativePath)
         _ = try await launch()
         XCTAssertEqual(hashes.withLock { $0.sorted() }, withoutCounters)
-        XCTAssertEqual(activity.withLock { $0 }, expected)
+        checkSearchActivity(including: ["Plan.md"])
         let repaired = try await index.backlinks(libraryID: library.id, relativePath: "B.md", in: [library])
         XCTAssertEqual(repaired, updatedLinks)
     }

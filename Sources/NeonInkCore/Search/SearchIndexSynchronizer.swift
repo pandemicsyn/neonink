@@ -50,11 +50,18 @@ private enum BoundedDocumentReader {
         var scannedRevision: String?
     }
 
+    enum Source {
+        case unchanged
+        case loaded(LoadedSource)
+    }
+
     static func read(
         fileURL: URL,
         maxFileBytes: Int,
-        scanned: DocumentSnapshot? = nil
-    ) -> LoadedSource? {
+        scanned: DocumentSnapshot? = nil,
+        matching indexed: SearchIndex.IndexedDocument? = nil,
+        onRead: () -> Void = {}
+    ) -> Source? {
         guard let handle = try? FileHandle(forReadingFrom: fileURL) else {
             return nil
         }
@@ -62,16 +69,21 @@ private enum BoundedDocumentReader {
 
         // Search runs asynchronously after the scan. Never attach an old hash to
         // different bytes if an editor saved or replaced the document in between.
-        guard let scanned, scanned.fileVersion?.hasWriteGeneration == true,
-              DocumentFileStat.read(handle.fileDescriptor)?.matches(scanned) == true else {
-            return read(handle: handle, maxFileBytes: maxFileBytes)
+        let verified = scanned.flatMap { document -> DocumentSnapshot? in
+            guard document.fileVersion?.hasWriteGeneration == true,
+                  DocumentFileStat.read(handle.fileDescriptor)?.matches(document) == true else { return nil }
+            return document
         }
+        if let verified, indexed?.matches(verified, maxFileBytes: maxFileBytes) == true {
+            return .unchanged
+        }
+        onRead()
         guard var loaded = read(handle: handle, maxFileBytes: maxFileBytes) else { return nil }
-        if scanned.item.fileSize == loaded.fileSizeBytes,
-           DocumentFileStat.read(handle.fileDescriptor)?.matches(scanned) == true {
-            loaded.scannedRevision = scanned.revision
+        if let verified, verified.item.fileSize == loaded.fileSizeBytes,
+           DocumentFileStat.read(handle.fileDescriptor)?.matches(verified) == true {
+            loaded.scannedRevision = verified.revision
         }
-        return loaded
+        return .loaded(loaded)
     }
 
     private static func read(handle: FileHandle, maxFileBytes: Int) -> LoadedSource? {
@@ -225,7 +237,7 @@ public extension SearchIndex {
             return try deleteAndRefreshBacklinks(canonicalPath)
         }
 
-        guard let loaded = BoundedDocumentReader.read(fileURL: fileURL, maxFileBytes: maxFileBytes) else {
+        guard case .loaded(let loaded)? = BoundedDocumentReader.read(fileURL: fileURL, maxFileBytes: maxFileBytes) else {
             return try deleteAndRefreshBacklinks(canonicalPath)
         }
 
@@ -336,18 +348,17 @@ public extension SearchIndex {
                 let scanned = inventory?[item.id]
                 let stored = existing[item.relativePath]
                 let needsExtraction = forceReindex || missingExcerpts.contains(item.relativePath)
-                if !needsExtraction, let scanned, stored?.matches(scanned, maxFileBytes: maxFileBytes) == true {
-                    unchangedCount += 1
-                    continue
-                }
 
                 try autoreleasepool {
-                    onSyncActivity?(.read(item.relativePath))
                     guard let fileURL = LibraryFileSystem.resolveDocumentURL(
                               relativePath: item.relativePath,
                               in: library.rootURL
                           ),
-                          let loaded = BoundedDocumentReader.read(fileURL: fileURL, maxFileBytes: maxFileBytes, scanned: scanned) else {
+                          let source = BoundedDocumentReader.read(
+                              fileURL: fileURL, maxFileBytes: maxFileBytes, scanned: scanned,
+                              matching: needsExtraction ? nil : stored,
+                              onRead: { onSyncActivity?(.read(item.relativePath)) }
+                          ) else {
                         if stored != nil {
                             try eraseInTransaction(libraryID: library.id, relativePath: item.relativePath)
                             changedMembershipPaths.insert(item.relativePath)
@@ -357,6 +368,10 @@ public extension SearchIndex {
                         return
                     }
 
+                    guard case .loaded(let loaded) = source else {
+                        unchangedCount += 1
+                        return
+                    }
                     let revision: String
                     if let revisionProvider {
                         revision = revisionProvider(item, loaded.revisionData)
@@ -464,7 +479,7 @@ public extension SearchIndex {
                                   relativePath: item.relativePath,
                                   in: library.rootURL
                               ),
-                              let loaded = BoundedDocumentReader.read(fileURL: fileURL, maxFileBytes: maxFileBytes) else {
+                              case .loaded(let loaded)? = BoundedDocumentReader.read(fileURL: fileURL, maxFileBytes: maxFileBytes) else {
                             librarySkipped += 1
                             return
                         }
