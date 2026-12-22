@@ -250,9 +250,8 @@ public actor SearchIndex {
         limit: Int = 100
     ) throws -> [SearchResult] {
         let scoped = Self.connectedLibraryIDs(from: libraries, allowedLibraryIDs: allowedLibraryIDs)
-        return try search(query, allowedLibraryIDs: scoped, limit: limit).filter { match in
-            guard let library = libraries.first(where: { $0.id == match.libraryID }) else { return false }
-            return !SearchExclusions.isExcluded(relativePath: match.relativePath, in: library)
+        return try connectedResults(query, libraries: libraries, scope: scoped, limit: limit, result: { $0 }) { plan in
+            try results("SELECT d.library, d.path, d.revision, d.title " + plan.sql, bindings: plan.bindings)
         }
     }
 
@@ -264,8 +263,12 @@ public actor SearchIndex {
     ) throws -> [SearchSnippetResult] {
         let filters = DocumentSearchQuery(parsing: query)
         guard let plan = Self.selection(filters, scope: allowedLibraryIDs, limit: limit) else { return [] }
+        return try snippets(plan)
+    }
+
+    private func snippets(_ plan: Selection) throws -> [SearchSnippetResult] {
         if !plan.hasText {
-            return try search(filters, allowedLibraryIDs: allowedLibraryIDs, limit: limit).map {
+            return try results("SELECT d.library, d.path, d.revision, d.title " + plan.sql, bindings: plan.bindings).map {
                 SearchSnippetResult(result: $0, matchedHeading: nil, matchedHeadingSlug: nil, snippet: "", highlights: [])
             }
         }
@@ -345,10 +348,7 @@ public actor SearchIndex {
         limit: Int = 100
     ) throws -> [SearchSnippetResult] {
         let scoped = Self.connectedLibraryIDs(from: libraries, allowedLibraryIDs: allowedLibraryIDs)
-        return try searchWithSnippets(query, allowedLibraryIDs: scoped, limit: limit).filter { match in
-            guard let library = libraries.first(where: { $0.id == match.result.libraryID }) else { return false }
-            return !SearchExclusions.isExcluded(relativePath: match.result.relativePath, in: library)
-        }
+        return try connectedResults(query, libraries: libraries, scope: scoped, limit: limit, result: { $0.result }, fetch: snippets)
     }
 
     private static func extractMatchedHeading(

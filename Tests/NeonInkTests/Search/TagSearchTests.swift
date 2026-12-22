@@ -187,3 +187,46 @@ extension TagSearchTests {
         #expect(loaded.sourceText == source)
     }
 }
+
+extension TagSearchTests {
+    @Test func `exclusions before limits`() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let index = try SearchIndex(databaseURL: root.appendingPathComponent("search.sqlite"))
+        var library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let tags = MarkdownMetadata.extract(from: "#travel/coast")
+        let paths = (0..<200).map { "Archive/\($0).md" } + ["Today.md", "Tomorrow.md"]
+        try await index.upsert(paths.map { path in
+            var record = SearchRecord(libraryID: library.id, relativePath: path, revision: "1", title: "Tides",
+                                      headings: [], body: "Blue hour", outboundLinks: [])
+            record.metadata = tags
+            return record
+        })
+        #expect(try await index.search("tag:travel", in: [library], limit: 1).first?.relativePath == "Archive/0.md")
+        library.exclusions.append("Archive")
+        for query in ["tag:travel", "tag:travel blue hou", "blue hou"] {
+            let hits = try await index.search(query, in: [library], limit: 1)
+            #expect(hits.map(\.relativePath) == ["Today.md"])
+            let rows = try await index.searchWithSnippets(query, in: [library], limit: 1)
+            #expect(rows.map(\.result) == hits)
+            if query.contains("blue") { #expect(rows.first?.highlights.isEmpty == false) }
+            #expect(try await index.search(query, in: [library], limit: 3).map(\.relativePath) == ["Today.md", "Tomorrow.md"])
+        }
+    }
+
+    @Test func `bounded header scan`() {
+        let prefix = "\u{FEFF}---\r\n"
+        let properties = "tags: [travel]\r\naliases: [海]\r\n"
+        let yaml = properties + String(repeating: "\n", count: 65536 - properties.utf8.count)
+        let header = prefix + yaml + "...  \r\n"
+        let source = header + "## Shore\r\n"
+        #expect(MarkdownMetadata.body(from: source) == "## Shore\r\n")
+        #expect(MarkdownMetadata.extract(from: source).aliases == ["海"])
+        #expect(SourceHeadingExtractor.extractMarkdownHeadings(from: source).first?.utf16Range.location == header.utf16.count)
+        let longLine = String(repeating: "海", count: 400000)
+        for malformed in [prefix + yaml, prefix + yaml + "\n---\n", prefix + longLine, "---" + longLine,
+                          prefix + yaml + "---" + longLine, prefix + String(repeating: "\n", count: 100000)] {
+            #expect(MarkdownMetadata.frontmatterRange(in: malformed) == nil)
+        }
+    }
+}

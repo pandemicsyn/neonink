@@ -118,7 +118,38 @@ extension SearchIndex {
         let hasText: Bool
     }
 
-    static func selection(_ query: DocumentSearchQuery, scope: Set<UUID>, limit: Int) -> Selection? {
+    /// Exclusions can change before the inventory catches up. Keep the ordinary
+    /// one-page query cheap, then grow subsequent pages to avoid repeated small
+    /// reads when many higher-ranked paths are no longer eligible.
+    func connectedResults<Row>(
+        _ input: String, libraries: [LibraryRecord], scope: Set<UUID>, limit: Int,
+        result: (Row) -> SearchResult, fetch: (Selection) throws -> [Row]
+    ) throws -> [Row] {
+        let query = DocumentSearchQuery(parsing: input)
+        var rules: [UUID: [String]] = [:]
+        for library in libraries where scope.contains(library.id) {
+            rules[library.id] = LibraryFileSystem.normalizedExclusions(library.exclusions)
+        }
+        var matches: [Row] = []
+        var offset = 0
+        var size = min(limit, 1024)
+        while let plan = Self.selection(query, scope: scope, limit: size, offset: offset) {
+            let page = try fetch(plan)
+            for row in page {
+                let item = result(row)
+                guard let exclusions = rules[item.libraryID],
+                      !LibraryFileSystem.isPathExcluded(relativePath: item.relativePath, normalizedExclusions: exclusions) else { continue }
+                matches.append(row)
+                if matches.count == limit { return matches }
+            }
+            if page.count < size { break }
+            offset += page.count
+            size = min(1024, max(64, size * 2))
+        }
+        return matches
+    }
+
+    static func selection(_ query: DocumentSearchQuery, scope: Set<UUID>, limit: Int, offset: Int = 0) -> Selection? {
         let phrase = prefixPhrase(for: query.text)
         let count = query.requiredTags.count + query.excludedTags.count
         guard !scope.isEmpty, limit > 0, count <= 64, !query.text.utf8.contains(0),
@@ -145,8 +176,8 @@ extension SearchIndex {
                 bindings.append(.text(MarkdownMetadata.key(tag)))
             }
         }
-        let sql = "FROM \(from) WHERE \(clauses.joined(separator: " AND ")) ORDER BY \(order) LIMIT ?"
-        return Selection(sql: sql, bindings: bindings + [.int64(Int64(limit))], hasText: phrase != nil)
+        let sql = "FROM \(from) WHERE \(clauses.joined(separator: " AND ")) ORDER BY \(order) LIMIT ? OFFSET ?"
+        return Selection(sql: sql, bindings: bindings + [.int64(Int64(limit)), .int64(Int64(offset))], hasText: phrase != nil)
     }
 
     public func search(_ query: DocumentSearchQuery, allowedLibraryIDs: Set<UUID>, limit: Int = 100) throws -> [SearchResult] {

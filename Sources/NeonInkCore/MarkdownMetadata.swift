@@ -17,28 +17,47 @@ public struct MarkdownMetadata: Sendable, Equatable {
     }
 
     private static func frontmatter(_ source: String) -> (range: Range<String.Index>, mapping: Node.Mapping)? {
-        let input = source.dropFirst(source.first == "\u{FEFF}" ? 1 : 0)
-        guard input.hasPrefix("---"), let newline = input.firstIndex(where: \.isNewline),
-              input[..<newline].trimmingCharacters(in: .whitespaces) == "---" else { return nil }
-        let start = input.index(after: newline)
-        var cursor = start
-        // Bound work on ordinary thematic breaks and malformed headers.
-        while cursor < input.endIndex, input.utf8.distance(from: start, to: cursor) <= 65536 {
-            let end = input[cursor...].firstIndex(where: \.isNewline) ?? input.endIndex
-            let line = input[cursor..<end]
-            let next = end == input.endIndex ? end : input.index(after: end)
-            if line.hasPrefix("---") || line.hasPrefix("...") {
-                let delimiter = line.trimmingCharacters(in: .whitespaces)
-                if delimiter == "---" || delimiter == "..." {
-                    let yaml = input[start..<cursor]
-                    // Yams resolves anchors while composing. Alias graphs used as
-                    // mapping keys can require exponential hashing even in tiny files.
-                    guard isBoundedHeader(yaml),
-                          let mapping = try? Yams.compose(yaml: String(yaml))?.mapping else { return nil }
-                    return (source.startIndex..<next, mapping)
-                }
+        let bytes = source.utf8
+        var cursor = bytes.startIndex
+        if bytes.starts(with: "\u{FEFF}".utf8) { bytes.formIndex(&cursor, offsetBy: 3) }
+        guard bytes[cursor...].starts(with: "---".utf8) else { return nil }
+
+        // Scan bytes so a missing newline (even on the closing delimiter) cannot
+        // make us walk a multi-megabyte line. Only slice the source at line starts.
+        func readLine(through bound: String.Index) -> Substring.UTF8View? {
+            let start = cursor
+            while cursor < bound, bytes[cursor] != 10, bytes[cursor] != 13 {
+                bytes.formIndex(after: &cursor)
             }
-            cursor = next
+            let end = cursor
+            if cursor < bytes.endIndex {
+                guard cursor < bound else { return nil }
+                let cr = bytes[cursor] == 13
+                bytes.formIndex(after: &cursor)
+                if cr, cursor < bytes.endIndex, bytes[cursor] == 10 { bytes.formIndex(after: &cursor) }
+            }
+            return bytes[start..<end]
+        }
+
+        let maxBytes = 65536
+        let openingBound = bytes.index(cursor, offsetBy: maxBytes, limitedBy: bytes.endIndex) ?? bytes.endIndex
+        guard let opening = readLine(through: openingBound),
+              String(decoding: opening, as: UTF8.self).trimmingCharacters(in: .whitespaces) == "---" else { return nil }
+        let start = cursor
+        let lastStart = bytes.index(start, offsetBy: maxBytes, limitedBy: bytes.endIndex) ?? bytes.endIndex
+        // Allow a full payload plus one bounded closing line, including trailing spaces.
+        let bound = bytes.index(lastStart, offsetBy: maxBytes, limitedBy: bytes.endIndex) ?? bytes.endIndex
+        while cursor < bytes.endIndex, cursor <= lastStart {
+            let lineStart = cursor
+            guard let line = readLine(through: bound) else { return nil }
+            guard line.starts(with: "---".utf8) || line.starts(with: "...".utf8) else { continue }
+            let delimiter = String(decoding: line, as: UTF8.self).trimmingCharacters(in: .whitespaces)
+            guard delimiter == "---" || delimiter == "..." else { continue }
+            let yaml = source[start..<lineStart]
+            // Alias graphs used as mapping keys can require exponential hashing.
+            guard isBoundedHeader(yaml),
+                  let mapping = try? Yams.compose(yaml: String(yaml))?.mapping else { return nil }
+            return (source.startIndex..<cursor, mapping)
         }
         return nil
     }
