@@ -39,7 +39,7 @@ public enum MCPReadService {
         path: String,
         maxBytes: Int = defaultMaxFileBytes
     ) throws -> MCPRawDocument {
-        try MCPFileAccess.readRaw(library: library, path: path, maxBytes: maxBytes)
+        try MCPFileAccess.readRaw(library: library, path: path, maxBytes: maxBytes, expectedRootIdentity: library.rootIdentity)
     }
 
     /// Resolves the canonical on-disk relative path (exact on-disk casing and NFC normalization)
@@ -59,7 +59,7 @@ public enum MCPReadService {
         expectedRevision: String? = nil,
         maxBytes: Int = defaultMaxFileBytes
     ) throws -> MCPDocumentReadResult {
-        let raw = try MCPFileAccess.readRaw(library: library, path: path, maxBytes: maxBytes)
+        let raw = try MCPFileAccess.readRaw(library: library, path: path, maxBytes: maxBytes, expectedRootIdentity: library.rootIdentity)
         if let expectedRevision, expectedRevision != raw.revision {
             throw MCPReadError.staleRevision(
                 expectedRevision: expectedRevision,
@@ -124,7 +124,7 @@ public enum MCPReadService {
         for library in selectedLibraries {
             let pinnedRoot: MCPFileAccess.PinnedRoot
             do {
-                pinnedRoot = try MCPFileAccess.openPinnedRoot(for: library)
+                pinnedRoot = try MCPFileAccess.openPinnedRoot(for: library, expectedRootIdentity: library.rootIdentity)
             } catch {
                 if libraryID != nil {
                     throw error
@@ -192,7 +192,7 @@ public enum MCPReadService {
                 let pinnedRoot: MCPFileAccess.PinnedRoot
                 if let existing = pinnedByLibrary[entry.library.id] {
                     pinnedRoot = existing
-                } else if let opened = try? MCPFileAccess.openPinnedRoot(for: entry.library) {
+                } else if let opened = try? MCPFileAccess.openPinnedRoot(for: entry.library, expectedRootIdentity: entry.library.rootIdentity) {
                     pinnedByLibrary[entry.library.id] = opened
                     pinnedRoot = opened
                 } else {
@@ -240,7 +240,7 @@ public enum MCPReadService {
         expectedRevision: String? = nil,
         maxBytes: Int = defaultMaxFileBytes
     ) throws -> MCPOutlineResult {
-        let raw = try MCPFileAccess.readRaw(library: library, path: path, maxBytes: maxBytes)
+        let raw = try MCPFileAccess.readRaw(library: library, path: path, maxBytes: maxBytes, expectedRootIdentity: library.rootIdentity)
         if let expectedRevision, expectedRevision != raw.revision {
             throw MCPReadError.staleRevision(
                 expectedRevision: expectedRevision,
@@ -306,7 +306,7 @@ public enum MCPReadService {
         expectedRevision: String? = nil,
         maxBytes: Int = defaultMaxFileBytes
     ) throws -> MCPSectionReadResult {
-        let raw = try MCPFileAccess.readRaw(library: library, path: path, maxBytes: maxBytes)
+        let raw = try MCPFileAccess.readRaw(library: library, path: path, maxBytes: maxBytes, expectedRootIdentity: library.rootIdentity)
         guard raw.format == .markdown else {
             throw MCPReadError.unsupportedOperation(
                 "Section reads are only supported for Markdown documents."
@@ -371,7 +371,7 @@ public enum MCPReadService {
         for library in selectedLibraries {
             let pinnedRoot: MCPFileAccess.PinnedRoot
             do {
-                pinnedRoot = try MCPFileAccess.openPinnedRoot(for: library)
+                pinnedRoot = try MCPFileAccess.openPinnedRoot(for: library, expectedRootIdentity: library.rootIdentity)
             } catch {
                 if libraryID != nil {
                     throw error
@@ -456,7 +456,7 @@ public enum MCPReadService {
             path,
             exclusions: library.exclusions
         )
-        let pinnedRoot = try MCPFileAccess.openPinnedRoot(for: library)
+        let pinnedRoot = try MCPFileAccess.openPinnedRoot(for: library, expectedRootIdentity: library.rootIdentity)
         defer { pinnedRoot.close() }
 
         // Validate target exists as a non-excluded, non-symlink regular file and capture its live revision.

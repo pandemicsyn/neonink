@@ -18,6 +18,7 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
     private let feedbackLimits: MCPFeedbackLimits
     private let onFeedbackChange: (@Sendable (DocumentID) -> Void)?
     var lifetime: MCPServiceLifetime?
+    var beforeReadReauthorizationForTesting: (@Sendable () throws -> Void)?
     var beforeAutoReviewSubmitForTesting: (@Sendable () -> Void)?
     var feedbackHooksForTesting: MCPFeedbackHooks = .none
 
@@ -77,9 +78,18 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
         }
     }
 
-    public func listDocuments(_ request: MCPListDocumentsRequest) async throws -> MCPListDocumentsResponse {
+    private func withReadScope<T>(_ id: UUID, _ read: (LibraryRecord) throws -> T) throws -> T {
         try execute {
-            let library = try accessStore.authorize(libraryID: request.libraryID, write: false)
+            let library = try accessStore.authorizeRead(libraryID: id)
+            // Errors can carry sensitive metadata too, including the current revision.
+            let result = Result { try read(library) }
+            _ = try refreshedReadLibrary(library)
+            return try result.get()
+        }
+    }
+
+    public func listDocuments(_ request: MCPListDocumentsRequest) async throws -> MCPListDocumentsResponse {
+        try withReadScope(request.libraryID) { library in
             let result = try MCPReadService.listDocuments(
                 in: library,
                 pathPrefix: request.pathPrefix,
@@ -88,8 +98,6 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
                 limit: request.limit,
                 offset: request.offset
             )
-            // Re-authorize before returning any document metadata in case access was revoked mid-scan.
-            _ = try accessStore.authorize(libraryID: request.libraryID, write: false)
 
             let documents = result.documents.map { item in
                 MCPWireDocumentSummary(
@@ -111,85 +119,86 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
         }
     }
 
+    private func refreshedReadLibrary(_ library: LibraryRecord) throws -> LibraryRecord {
+        try beforeReadReauthorizationForTesting?()
+        let refreshed = try accessStore.authorizeRead(libraryID: library.id)
+        guard LibraryScopeID(library) == LibraryScopeID(refreshed) else {
+            throw MCPAccessError.accessDenied
+        }
+        return refreshed
+    }
+
     public func search(_ request: MCPSearchRequest) async throws -> MCPSearchResponse {
         try execute {
-            let scopedLibraries: [LibraryRecord]
-            var displayNamesByID: [UUID: String]
-
-            if let targetLibraryID = request.libraryID {
-                let authorized = try accessStore.authorize(libraryID: targetLibraryID, write: false)
-                scopedLibraries = [authorized]
-                displayNamesByID = [authorized.id: authorized.displayName]
-            } else {
-                let grants = try accessStore.sharedLibraryGrants()
-                if grants.isEmpty {
-                    return MCPSearchResponse(query: request.query, matches: [], truncated: false)
-                }
-                scopedLibraries = grants.map(\.library)
-                displayNamesByID = Dictionary(
-                    uniqueKeysWithValues: grants.map { ($0.library.id, $0.library.displayName) }
-                )
-            }
-
-            let result = try MCPReadService.search(
-                query: request.query,
-                in: scopedLibraries,
-                libraryID: request.libraryID,
-                format: request.format,
-                limit: request.limit,
-                maxFileBytes: limits.maxContentBytes
-            )
-
-            // Re-verify authorization immediately before returning sensitive search snippets.
-            let allowedIDs: Set<UUID>
-            if let targetLibraryID = request.libraryID {
-                let refreshed = try accessStore.authorize(libraryID: targetLibraryID, write: false)
-                allowedIDs = [refreshed.id]
-                displayNamesByID[refreshed.id] = refreshed.displayName
-            } else {
-                let refreshedGrants = try accessStore.sharedLibraryGrants()
-                allowedIDs = Set(refreshedGrants.map(\.library.id))
-                displayNamesByID = Dictionary(
-                    uniqueKeysWithValues: refreshedGrants.map { ($0.library.id, $0.library.displayName) }
-                )
-            }
-
-            let matches: [MCPSearchMatch] = result.hits.compactMap { hit in
-                guard allowedIDs.contains(hit.libraryID) else {
-                    return nil
-                }
-                return MCPSearchMatch(
-                    libraryID: hit.libraryID,
-                    libraryName: displayNamesByID[hit.libraryID] ?? "",
-                    path: hit.path,
-                    title: hit.title,
-                    format: hit.format,
-                    headingPath: hit.matchedHeading.map { [$0] } ?? [],
-                    snippet: hit.snippet,
-                    score: Double(hit.score),
-                    revision: hit.revision,
-                    sectionID: hit.sectionID,
-                    line: hit.line
-                )
-            }
-
-            return MCPSearchResponse(
-                query: result.query,
-                matches: matches,
-                truncated: result.truncated
-            )
+            let libraries = try request.libraryID.map { [try accessStore.authorizeRead(libraryID: $0)] }
+                ?? accessStore.sharedReadLibraries()
+            return try search(request, libraries: libraries)
         }
     }
 
+    private func search(
+        _ request: MCPSearchRequest,
+        libraries: [LibraryRecord],
+        canRetry: Bool = true
+    ) throws -> MCPSearchResponse {
+        guard !libraries.isEmpty else {
+            return MCPSearchResponse(query: request.query, matches: [], truncated: false)
+        }
+        let result = try MCPReadService.search(
+            query: request.query,
+            in: libraries,
+            libraryID: request.libraryID,
+            format: request.format,
+            limit: request.limit,
+            maxFileBytes: limits.maxContentBytes
+        )
+
+        let allowed: [LibraryRecord]
+        if request.libraryID != nil {
+            allowed = [try refreshedReadLibrary(libraries[0])]
+        } else {
+            try beforeReadReauthorizationForTesting?()
+            let original = Set(libraries.map(LibraryScopeID.init))
+            allowed = try accessStore.sharedReadLibraries().filter { original.contains(LibraryScopeID($0)) }
+            // A removed library may have displaced visible hits or set the truncation bit.
+            if result.truncated, allowed.count != libraries.count {
+                guard canRetry else { throw MCPAccessError.accessDenied }
+                return try search(request, libraries: allowed, canRetry: false)
+            }
+        }
+
+        let names = Dictionary(uniqueKeysWithValues: allowed.map { ($0.id, $0.displayName) })
+        let matches: [MCPSearchMatch] = result.hits.compactMap { hit in
+            guard let name = names[hit.libraryID] else { return nil }
+            return MCPSearchMatch(
+                libraryID: hit.libraryID,
+                libraryName: name,
+                path: hit.path,
+                title: hit.title,
+                format: hit.format,
+                headingPath: hit.matchedHeading.map { [$0] } ?? [],
+                snippet: hit.snippet,
+                score: Double(hit.score),
+                revision: hit.revision,
+                sectionID: hit.sectionID,
+                line: hit.line
+            )
+        }
+
+        return MCPSearchResponse(
+            query: result.query,
+            matches: matches,
+            truncated: result.truncated
+        )
+    }
+
     public func getOutline(_ request: MCPGetOutlineRequest) async throws -> MCPGetOutlineResponse {
-        try execute {
-            let library = try accessStore.authorize(libraryID: request.libraryID, write: false)
+        try withReadScope(request.libraryID) { library in
             let result = try MCPReadService.outline(
                 library: library,
                 path: request.path,
                 maxBytes: limits.maxContentBytes
             )
-            _ = try accessStore.authorize(libraryID: request.libraryID, write: false)
 
             let sections = result.sections.map { section in
                 MCPWireOutlineSection(
@@ -216,14 +225,12 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
     }
 
     public func readDocument(_ request: MCPReadDocumentRequest) async throws -> MCPReadDocumentResponse {
-        try execute {
-            let library = try accessStore.authorize(libraryID: request.libraryID, write: false)
+        try withReadScope(request.libraryID) { library in
             let result = try MCPReadService.readDocument(
                 library: library,
                 path: request.path,
                 maxBytes: limits.maxContentBytes
             )
-            _ = try accessStore.authorize(libraryID: request.libraryID, write: false)
 
             let finalContent: String
             let truncated: Bool
@@ -248,8 +255,7 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
     }
 
     public func readSection(_ request: MCPReadSectionRequest) async throws -> MCPReadSectionResponse {
-        try execute(libraryIDForConflictCheck: request.libraryID, requireWriteForConflictCheck: false) {
-            let library = try accessStore.authorize(libraryID: request.libraryID, write: false)
+        try withReadScope(request.libraryID) { library in
             let result = try MCPReadService.readSection(
                 library: library,
                 path: request.path,
@@ -257,7 +263,6 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
                 expectedRevision: request.expectedRevision,
                 maxBytes: limits.maxContentBytes
             )
-            _ = try accessStore.authorize(libraryID: request.libraryID, write: false)
 
             return MCPReadSectionResponse(
                 libraryID: result.libraryID,
@@ -278,15 +283,13 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
     }
 
     public func getBacklinks(_ request: MCPGetBacklinksRequest) async throws -> MCPGetBacklinksResponse {
-        try execute {
-            let library = try accessStore.authorize(libraryID: request.libraryID, write: false)
+        try withReadScope(request.libraryID) { library in
             let result = try MCPReadService.backlinks(
                 library: library,
                 path: request.path,
                 limit: request.limit,
                 maxFileBytes: limits.maxContentBytes
             )
-            _ = try accessStore.authorize(libraryID: request.libraryID, write: false)
 
             let items = result.backlinks.map { entry in
                 MCPBacklinkItem(

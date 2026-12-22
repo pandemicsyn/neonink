@@ -1,0 +1,137 @@
+import Foundation
+import NeonInkCore
+@testable import NeonInkMCP
+import XCTest
+
+final class MCPReadScopeTests: XCTestCase {
+    private struct Fixture: Sendable {
+        let workspace: URL
+        let primary: LibraryRecord
+        let other: LibraryRecord
+        let store: MCPAccessStore
+
+        init() throws {
+            workspace = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            primary = LibraryRecord(displayName: "Primary", rootPath: workspace.appendingPathComponent("A").path)
+            other = LibraryRecord(displayName: "Other", rootPath: workspace.appendingPathComponent("B").path)
+            store = MCPAccessStore(stateURL: workspace.appendingPathComponent("state.json"))
+            for library in [primary, other] {
+                let root = URL(fileURLWithPath: library.rootPath)
+                try FileManager.default.createDirectory(at: root.appendingPathComponent("private"), withIntermediateDirectories: true)
+                try Data("# Needle\n\n[Target](../target.md)".utf8).write(to: root.appendingPathComponent("private/source.md"))
+                try Data("# Target".utf8).write(to: root.appendingPathComponent("target.md"))
+            }
+            try save(primary)
+            try store.setAccessLevel(.readOnly, for: primary.id)
+            try store.setAccessLevel(.readOnly, for: other.id)
+        }
+
+        func save(_ library: LibraryRecord) throws {
+            try PersistenceStore(fileURL: store.stateURL).save(AppStateSnapshot(
+                libraries: [library, other], selectedSidebar: .library(library.id),
+                currentDocument: nil, appearance: .default, libraryBaselines: [:]
+            ))
+        }
+
+        var handler: MCPLiveToolHandler { MCPLiveToolHandler(stateURL: store.stateURL) }
+
+        var excludingSource: MCPLiveToolHandler {
+            var handler = handler
+            handler.beforeReadReauthorizationForTesting = {
+                var updated = primary
+                updated.exclusions.append("private")
+                try save(updated)
+            }
+            return handler
+        }
+    }
+
+    func testExclusionSuppressesContentMetadataAndConflictRevision() async throws {
+        let fixture = try Fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.workspace) }
+        let id = fixture.primary.id
+        let path = "private/source.md"
+        let outline = try await fixture.handler.getOutline(.init(libraryID: id, path: path))
+        let section = try XCTUnwrap(outline.sections.first?.sectionID)
+        let stale = MCPReadSectionRequest(
+            libraryID: id, path: path, sectionID: section, expectedRevision: String(repeating: "0", count: 64)
+        )
+        do {
+            _ = try await fixture.handler.readSection(stale)
+            XCTFail("Expected a revision conflict")
+        } catch let error as MCPToolExecutionError {
+            XCTAssertEqual(error.code, .conflict)
+            XCTAssertEqual(error.currentRevision, outline.revision)
+        }
+        let handler = fixture.excludingSource
+        func denied(_ operation: () async throws -> some Any, line: UInt = #line) async throws {
+            try fixture.save(fixture.primary)
+            do {
+                _ = try await operation()
+                XCTFail("Returned a stale result", line: line)
+            } catch let error as MCPToolExecutionError {
+                XCTAssertEqual(error.code, .accessDenied, line: line)
+                XCTAssertNil(error.currentRevision, line: line)
+            }
+        }
+
+        try await denied { try await handler.readDocument(.init(libraryID: id, path: path)) }
+        try await denied { try await handler.listDocuments(.init(libraryID: id)) }
+        try await denied { try await handler.getOutline(.init(libraryID: id, path: path)) }
+        try await denied { try await handler.readSection(.init(libraryID: id, path: path, sectionID: section)) }
+        try await denied {
+            try await handler.readSection(stale)
+        }
+        try await denied { try await handler.getBacklinks(.init(libraryID: id, path: "target.md")) }
+        try await denied { try await handler.search(.init(query: "Needle", libraryID: id)) }
+    }
+
+    func testSearchKeepsUnchangedLibraryAndRecomputesTruncation() async throws {
+        let fixture = try Fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.workspace) }
+        for limit in [1, 20] {
+            try fixture.save(fixture.primary)
+            let request = MCPSearchRequest(query: "Needle", limit: limit)
+            let baseline = try await fixture.handler.search(request)
+            XCTAssertEqual(baseline.matches.count, min(limit, 2))
+            XCTAssertEqual(baseline.truncated, limit == 1)
+            let result = try await fixture.excludingSource.search(request)
+            XCTAssertEqual(result.matches.map(\.libraryID), [fixture.other.id])
+            XCTAssertFalse(result.truncated)
+        }
+    }
+
+    func testRegrantAtSamePathDoesNotReleaseOldRootData() async throws {
+        let fixture = try Fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.workspace) }
+        let original = try fixture.store.authorizeRead(libraryID: fixture.primary.id)
+        var handler = fixture.handler
+        handler.beforeReadReauthorizationForTesting = {
+            let root = URL(fileURLWithPath: fixture.primary.rootPath)
+            try FileManager.default.moveItem(at: root, to: fixture.workspace.appendingPathComponent("old"))
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+            try fixture.store.setAccessLevel(.readOnly, for: fixture.primary.id)
+        }
+        do {
+            _ = try await handler.readDocument(.init(libraryID: fixture.primary.id, path: "private/source.md"))
+            XCTFail("Returned old root content")
+        } catch let error as MCPToolExecutionError {
+            XCTAssertEqual(error.code, .accessDenied)
+        }
+        _ = try fixture.store.authorize(libraryID: fixture.primary.id, write: false)
+        let replacement = URL(fileURLWithPath: fixture.primary.rootPath).appendingPathComponent("target.md")
+        try Data("# Replacement".utf8).write(to: replacement)
+        XCTAssertThrowsError(try MCPReadService.readDocument(library: original, path: "target.md"))
+    }
+
+    func testSearchDropsRevokedLibrary() async throws {
+        let fixture = try Fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.workspace) }
+        var handler = fixture.handler
+        handler.beforeReadReauthorizationForTesting = {
+            try fixture.store.setAccessLevel(.off, for: fixture.primary.id)
+        }
+        let result = try await handler.search(.init(query: "Needle"))
+        XCTAssertEqual(result.matches.map(\.libraryID), [fixture.other.id])
+    }
+}
