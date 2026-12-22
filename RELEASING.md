@@ -1,6 +1,8 @@
 # Neon Ink macOS betas
 
-To build a beta, use macOS 27 or later, Xcode 27 or later and Python 3.9 or later.
+To build a beta, use macOS 27 or later, Xcode 27 or later, Python 3.9 or later and
+[uv](https://docs.astral.sh/uv/). The first build needs network access for uv
+to fetch the pinned Finder layout dependencies and Python 3.11+ if needed.
 Build on the architecture you want to distribute. Each DMG contains one architecture.
 
 The current release line is **1.0 beta**. Use `1.0.0-beta.N`, incrementing N for
@@ -21,6 +23,11 @@ open *.dmg
 The default uses the current working tree and ad hoc signing. Repeating a version
 replaces its local artifacts. Use this for local testing only. Drag **Neon Ink**
 to **Applications**, eject the image and open the installed app.
+
+The packager writes the Finder layout and custom volume icon to a temporary
+writable image before compression and signing. Open the finished image in Finder
+and check that the Northern Lights artwork appears, the arrow points from Neon Ink
+to Applications and both labels are readable. Check the mounted disk icon and repeat in both Light and Dark appearance.
 
 All builds verify the finished disk image and mount it read-only. The script checks
 the Applications shortcut, app signature, version, commit, update and crash
