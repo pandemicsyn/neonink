@@ -3,6 +3,65 @@ import NeonInkCore
 import XCTest
 
 final class ThemeAndCodecTests: XCTestCase {
+    func testLandscapeRoundTripAndLegacyExport() throws {
+        var theme = try XCTUnwrap(ThemeCatalog.builtInTheme(id: "midnight"))
+        let automatic = try ThemeJSONCodec.exportJSON(theme: theme)
+        XCTAssertEqual(try JSONDecoder().decode(ThemeExportPayload.self, from: automatic).schemaVersion, 1)
+        let original = try JSONEncoder().encode(theme)
+        XCTAssertNil(try JSONDecoder().decode(ThemeDefinition.self, from: original).landscape)
+        let palette = LandscapePalette.automatic(for: ThemeCatalog.resolveColors(for: theme))
+        theme.landscape = palette
+        XCTAssertEqual(theme.customColorCount, theme.overrides.count + 4)
+        let data = try ThemeJSONCodec.exportJSON(theme: theme)
+        XCTAssertEqual(try JSONDecoder().decode(ThemeExportPayload.self, from: data).schemaVersion, 2)
+        let preview = try ThemeJSONCodec.validateAndPreview(data: data, existingCustomThemes: []).get()
+        XCTAssertEqual(preview.theme.landscape, palette)
+        let saved = try JSONEncoder().encode(preview.theme)
+        XCTAssertEqual(try JSONDecoder().decode(ThemeDefinition.self, from: saved), preview.theme)
+        XCTAssertEqual(try ThemeJSONCodec.exportJSON(theme: theme, legacy: true), automatic)
+    }
+
+    func testAutomaticLandscapeProducesOpaqueHandpickedDefaults() throws {
+        var colors = ThemeCatalog.resolveColors(for: try XCTUnwrap(ThemeCatalog.builtInTheme(id: "ember")))
+        colors.accent = try XCTUnwrap(HexColor("#12345644"))
+        colors.readerBackground = try XCTUnwrap(HexColor("#12345611"))
+        let palette = LandscapePalette.automatic(for: colors)
+        for color in [palette.primary, palette.secondary, palette.peak, palette.forest] {
+            XCTAssertEqual(color.alpha, 1)
+        }
+    }
+
+    func testLandscapeImportRejectsMissingInvalidAndExtraColorsAndPreferences() throws {
+        let valid = ["primary": "#FFF", "secondary": "#abc123", "peak": "#123456", "forest": "#342"]
+        func result(_ palette: [String: String]?, version: Int = 2) throws -> Result<ThemeImportPreview, ThemeImportError> {
+            var root: [String: Any] = [
+                "schemaVersion": version, "name": "Dawn", "appearance": "light",
+                "basePalette": "paper", "colors": [String: String]()
+            ]
+            root["landscape"] = palette
+            let data = try JSONSerialization.data(withJSONObject: root)
+            return ThemeJSONCodec.validateAndPreview(data: data, existingCustomThemes: [])
+        }
+        XCTAssertEqual(try result(nil), .failure(.missingField("landscape")))
+        XCTAssertThrowsError(try result(valid, version: 1).get())
+        for key in valid.keys {
+            var changed = valid
+            changed[key] = nil
+            XCTAssertEqual(try result(changed), .failure(.missingField("landscape.\(key)")))
+            changed[key] = "#11223344"
+            XCTAssertThrowsError(try result(changed).get())
+            changed[key] = "#112233FF"
+            XCTAssertNoThrow(try result(changed).get())
+            changed[key] = "red"
+            XCTAssertEqual(try result(changed), .failure(.invalidColorValue(role: "landscape.\(key)", value: "red")))
+        }
+        for key in ["sky", "speed", "audio", "motion"] {
+            var changed = valid
+            changed[key] = "#fff"
+            XCTAssertEqual(try result(changed), .failure(.unknownColorRole("landscape.\(key)")))
+        }
+    }
+
     // MARK: - Built-in Palettes & WCAG AA Contrast
 
     func testAllBuiltInPalettesExistWithCorrectAppearanceAndWCAGContrast() {
@@ -295,9 +354,9 @@ final class ThemeAndCodecTests: XCTestCase {
 
     func testThemeJSONCodecRejectsInvalidSchemaValuesSizesAndUnsafeContent() {
         // 1. Unsupported schemaVersion
-        let schemaV2 = """
+        let schemaV3 = """
         {
-          "schemaVersion": 2,
+          "schemaVersion": 3,
           "name": "Future Theme",
           "appearance": "dark",
           "basePalette": "midnight",
@@ -305,8 +364,8 @@ final class ThemeAndCodecTests: XCTestCase {
         }
         """
         XCTAssertEqual(
-            ThemeJSONCodec.validateAndPreview(data: Data(schemaV2.utf8), existingCustomThemes: []),
-            .failure(.unsupportedSchemaVersion(2))
+            ThemeJSONCodec.validateAndPreview(data: Data(schemaV3.utf8), existingCustomThemes: []),
+            .failure(.unsupportedSchemaVersion(3))
         )
 
         // 2. Invalid hex strings

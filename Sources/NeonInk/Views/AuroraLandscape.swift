@@ -8,7 +8,7 @@ struct AuroraLandscape: View {
     @State private var pipeline: AuroraPipeline?
     @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
 
-    private static let ridge = artwork("ridge")
+    static let ridge = artwork("ridge")
     private static let still = artwork("aurora")
 
     private static func artwork(_ name: String) -> Image? {
@@ -53,20 +53,43 @@ struct AuroraLandscape: View {
     }
 }
 
-private struct AuroraSky: NSViewRepresentable {
+struct ReaderSkyStyle {
+    var uniforms: AuroraPipeline.Uniforms
+    let speed: Double
+
+    init(background: Color, primary: Color, secondary: Color, speed: Double) {
+        func rgb(_ color: Color) -> SIMD3<Float> {
+            let c = color.resolve(in: EnvironmentValues())
+            return SIMD3(c.red, c.green, c.blue)
+        }
+        let base = rgb(background)
+        let a = rgb(primary) - base
+        let b = rgb(secondary) - base
+        uniforms = AuroraPipeline.Uniforms(timeAndIntensity: .zero, green: a, blue: (a + b) * 0.22, purple: b, background: base)
+        self.speed = speed
+    }
+}
+
+struct AuroraSky: NSViewRepresentable {
     let pipeline: AuroraPipeline
     let paused: Bool
 
+    var reader: ReaderSkyStyle?
+    var firstFrame: (@MainActor @Sendable () -> Void)?
+
     func makeNSView(context: Context) -> AuroraCanvas {
-        AuroraCanvas(pipeline: pipeline, paused: paused)
+        let canvas = AuroraCanvas(pipeline: pipeline, paused: paused, reader: reader)
+        canvas.firstFrame = firstFrame
+        return canvas
     }
 
     func updateNSView(_ canvas: AuroraCanvas, context: Context) {
+        canvas.reader = reader
         canvas.motionPaused = paused
     }
 
     static func dismantleNSView(_ canvas: AuroraCanvas, coordinator: ()) {
-        canvas.motionPaused = true
+        canvas.stop()
     }
 }
 
@@ -89,20 +112,26 @@ struct AuroraClock {
     }
 }
 
-private final class AuroraCanvas: MTKView {
+final class AuroraCanvas: MTKView {
+    var reader: ReaderSkyStyle?
+    var firstFrame: (@MainActor @Sendable () -> Void)?
+    private var idle = ReaderSkyClock()
+    private var monitor: Any?
+    private var sleeping = false
     private let pipeline: AuroraPipeline
     private var clock = AuroraClock()
     var motionPaused: Bool {
         didSet { updatePlayback() }
     }
 
-    init(pipeline: AuroraPipeline, paused: Bool) {
+    init(pipeline: AuroraPipeline, paused: Bool, reader: ReaderSkyStyle?) {
+        self.reader = reader
         self.pipeline = pipeline
         motionPaused = paused
         super.init(frame: .zero, device: pipeline.state.device)
         colorspace = CGColorSpace(name: CGColorSpace.sRGB)
         isPaused = true
-        preferredFramesPerSecond = 30
+        preferredFramesPerSecond = reader == nil ? 30 : 15
         autoResizeDrawable = false
         // Keep fragment work constant even on Retina or when maximizing the window.
         drawableSize = CGSize(width: 1400, height: 480)
@@ -118,10 +147,37 @@ private final class AuroraCanvas: MTKView {
         super.viewDidMoveToWindow()
         let center = NotificationCenter.default
         center.removeObserver(self, name: NSWindow.didChangeOcclusionStateNotification, object: nil)
+        removeMonitor()
         if let window {
+            if reader != nil {
+                monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel, .leftMouseDragged]) { [weak self] event in
+                    MainActor.assumeIsolated { self?.receive(event) }
+                    return event
+                }
+            }
             center.addObserver(self, selector: #selector(updatePlayback), name: NSWindow.didChangeOcclusionStateNotification, object: window)
         }
         updatePlayback()
+    }
+
+    private func receive(_ event: NSEvent) {
+        guard let reader, let window, event.window === window, window.occlusionState.contains(.visible),
+              !motionPaused, !isHiddenOrHasHiddenAncestor else { return }
+        idle.interact(at: CACurrentMediaTime(), speed: reader.speed)
+        if sleeping {
+            sleeping = false
+            updatePlayback()
+        }
+    }
+
+    private func removeMonitor() {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+    }
+
+    func stop() {
+        motionPaused = true
+        removeMonitor()
     }
 
     override func viewDidHide() {
@@ -138,7 +194,8 @@ private final class AuroraCanvas: MTKView {
         let visible = window?.occlusionState.contains(.visible) == true && !isHiddenOrHasHiddenAncestor
         let running = visible && !motionPaused
         clock.setRunning(running, at: CACurrentMediaTime())
-        isPaused = !running
+        idle.setVisible(running, at: CACurrentMediaTime())
+        isPaused = !running || sleeping
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -147,14 +204,31 @@ private final class AuroraCanvas: MTKView {
               let commands = pipeline.queue.makeCommandBuffer(),
               let pass = currentRenderPassDescriptor, let drawable = currentDrawable,
               let encoder = commands.makeRenderCommandEncoder(descriptor: pass) else { return }
-        var uniforms = AuroraPipeline.Uniforms(timeAndIntensity: clock.frame(at: CACurrentMediaTime()))
+        let now = CACurrentMediaTime()
+        var uniforms = reader?.uniforms ?? AuroraPipeline.Uniforms(timeAndIntensity: clock.frame(at: now))
+        if let reader { uniforms.timeAndIntensity = idle.frame(at: now, speed: reader.speed) }
         encoder.setRenderPipelineState(pipeline.state)
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout<AuroraPipeline.Uniforms>.stride, index: 0)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         encoder.endEncoding()
+        if let firstFrame {
+            self.firstFrame = nil
+            commands.addCompletedHandler { [weak self] buffer in
+                guard buffer.status == .completed else { return }
+                Task { @MainActor in
+                    guard self?.motionPaused == false else { return }
+                    firstFrame()
+                }
+            }
+        }
         commands.present(drawable)
         commands.commit()
-        let alpha = CGFloat(uniforms.timeAndIntensity.y)
+        if reader != nil, idle.isAsleep(at: now) {
+            sleeping = true
+            isPaused = true
+        }
+        let entrance = CGFloat(clock.frame(at: now).y)
+        let alpha = reader == nil ? entrance : (sleeping ? 0 : min(1, entrance * 6))
         if alphaValue != alpha { alphaValue = alpha }
     }
 }

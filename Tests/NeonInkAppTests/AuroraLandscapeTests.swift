@@ -17,10 +17,41 @@ final class AuroraLandscapeTests: XCTestCase {
         XCTAssertEqual(clock.frame(at: 202), SIMD2(3, 1))
     }
 
+    func testReaderSlowsFadesAndWakesFromInterruptedFade() {
+        var clock = ReaderSkyClock()
+        clock.setVisible(true, at: 0)
+        XCTAssertEqual(clock.frame(at: 0, speed: 1), SIMD2(0, 1))
+        XCTAssertEqual(clock.frame(at: 40, speed: 1), SIMD2(33, 1))
+        XCTAssertEqual(clock.frame(at: 65, speed: 1), SIMD2(40.5, 0.5))
+        clock.interact(at: 65, speed: 1)
+        clock.interact(at: 65.5, speed: 1)
+        XCTAssertEqual(clock.brightness(at: 66), 0.75)
+        XCTAssertEqual(clock.brightness(at: 67), 1)
+        XCTAssertFalse(clock.isAsleep(at: 135))
+        XCTAssertTrue(clock.isAsleep(at: 135.5))
+        XCTAssertEqual(clock.brightness(at: 150), 0)
+        clock.interact(at: 150, speed: 1)
+        XCTAssertFalse(clock.isAsleep(at: 150))
+        XCTAssertEqual(clock.brightness(at: 151), 0.5)
+    }
+
+    func testHiddenTimeDoesNotAdvanceMotionOrResetDeadline() {
+        var clock = ReaderSkyClock()
+        clock.setVisible(true, at: 10)
+        _ = clock.frame(at: 10, speed: 2)
+        XCTAssertEqual(clock.frame(at: 11, speed: 2).x, 2)
+        clock.setVisible(false, at: 11)
+        clock.setVisible(true, at: 90)
+        XCTAssertEqual(clock.frame(at: 90, speed: 2), SIMD2(2, 0))
+        XCTAssertTrue(clock.isAsleep(at: 90))
+    }
+
     func testShaderCompilesOnMetal() async throws {
         try XCTSkipIf(MTLCreateSystemDefaultDevice() == nil, "Metal unavailable")
         let pipeline = await AuroraPipeline.prepare()
+        let cached = await AuroraPipeline.prepare()
         XCTAssertNotNil(pipeline)
-        XCTAssertEqual(MemoryLayout<AuroraPipeline.Uniforms>.stride, 64)
+        XCTAssertTrue(pipeline?.state === cached?.state)
+        XCTAssertEqual(MemoryLayout<AuroraPipeline.Uniforms>.stride, 80)
     }
 }

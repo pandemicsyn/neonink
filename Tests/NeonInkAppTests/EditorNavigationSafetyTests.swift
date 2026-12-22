@@ -374,6 +374,10 @@ final class EditorNavigationSafetyTests: XCTestCase {
         await editor.waitForDraftProbe()
         XCTAssertFalse(editor.hasRecoverableDraft)
 
+        store.clearActiveDocument()
+        store.dismissBanner()
+        XCTAssertEqual(store.restingReader, .unsaved(docA))
+        XCTAssertNil(store.restingReader?.scene)
         XCTAssertTrue(editor.recoverUnpersistedBuffer())
         await flushDocumentWork(store)
         XCTAssertEqual(store.currentDocumentID, docA)

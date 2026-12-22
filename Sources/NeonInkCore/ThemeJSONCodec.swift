@@ -9,19 +9,22 @@ public struct ThemeExportPayload: Codable, Equatable, Sendable {
     public var appearance: ThemeAppearance
     public var basePalette: String
     public var colors: [String: String]
+    public var landscape: LandscapePalette?
 
     public init(
-        schemaVersion: Int = ThemeJSONCodec.currentSchemaVersion,
+        schemaVersion: Int? = nil,
         name: String,
         appearance: ThemeAppearance,
         basePalette: String,
-        colors: [String: String]
+        colors: [String: String],
+        landscape: LandscapePalette? = nil
     ) {
-        self.schemaVersion = schemaVersion
+        self.schemaVersion = schemaVersion ?? (landscape == nil ? 1 : ThemeJSONCodec.currentSchemaVersion)
         self.name = name
         self.appearance = appearance
         self.basePalette = basePalette
         self.colors = colors
+        self.landscape = landscape
     }
 }
 
@@ -44,7 +47,7 @@ public enum ThemeImportError: Error, LocalizedError, Equatable, Sendable {
         case .invalidJSON(let detail):
             return "Invalid theme JSON: \(detail)"
         case .unsupportedSchemaVersion(let version):
-            return "Unsupported theme file version \(version). This version of Neon Ink supports schema version \(ThemeJSONCodec.currentSchemaVersion)."
+            return "Unsupported theme file version \(version). This version of Neon Ink supports theme files in versions 1 and 2."
         case .missingField(let field):
             return "Theme file is missing required field '\(field)'."
         case .invalidName(let detail):
@@ -92,7 +95,7 @@ public struct ThemeImportPreview: Equatable, Sendable {
 // MARK: - ThemeJSONCodec
 
 public enum ThemeJSONCodec {
-    public static let currentSchemaVersion = 1
+    public static let currentSchemaVersion = 2
     public static let maxPayloadBytes = 64 * 1024
 
     private static let allowedTopLevelKeys: Set<String> = [
@@ -118,7 +121,7 @@ public enum ThemeJSONCodec {
         "~/"
     ]
 
-    public static func exportJSON(theme: ThemeDefinition) throws -> Data {
+    public static func exportJSON(theme: ThemeDefinition, legacy: Bool = false) throws -> Data {
         let basePaletteID = ThemeCatalog.builtInTheme(id: theme.basePaletteID)?.id
             ?? ThemeCatalog.defaultThemeID(for: theme.appearance)
 
@@ -127,12 +130,13 @@ public enum ThemeJSONCodec {
             encodedColors[role.rawValue] = color.hex
         }
 
+        let landscape = legacy ? nil : theme.landscape
         let payload = ThemeExportPayload(
-            schemaVersion: currentSchemaVersion,
             name: theme.name,
             appearance: theme.appearance,
             basePalette: basePaletteID,
-            colors: encodedColors
+            colors: encodedColors,
+            landscape: landscape
         )
 
         let encoder = JSONEncoder()
@@ -174,15 +178,45 @@ public enum ThemeJSONCodec {
         guard let schemaVersion = exactInteger(from: rawSchemaVersion) else {
             return .failure(.invalidJSON("'schemaVersion' must be an integer."))
         }
-        guard schemaVersion == currentSchemaVersion else {
+        guard schemaVersion == 1 || schemaVersion == currentSchemaVersion else {
             return .failure(.unsupportedSchemaVersion(schemaVersion))
         }
 
-        // Enforce strict allow-list of top-level keys for schema v1.
-        for key in root.keys.sorted() where !allowedTopLevelKeys.contains(key) {
+        let allowedKeys = schemaVersion == 1 ? allowedTopLevelKeys : allowedTopLevelKeys.union(["landscape"])
+        for key in root.keys.sorted() where !allowedKeys.contains(key) {
             return .failure(
                 .unsafeContentDetected("Unexpected or disallowed top-level key '\(key)'.")
             )
+        }
+
+        var landscape: LandscapePalette?
+        if schemaVersion == 2 {
+            guard let raw = root["landscape"] else { return .failure(.missingField("landscape")) }
+            guard let values = raw as? [String: Any] else {
+                return .failure(.invalidJSON("Landscape colors must be an object."))
+            }
+            let roles = ["primary", "secondary", "peak", "forest"]
+            for key in values.keys.sorted() where !roles.contains(key) {
+                return .failure(.unknownColorRole("landscape.\(key)"))
+            }
+            func color(_ role: String) throws(ThemeImportError) -> HexColor {
+                guard let value = values[role] else { throw .missingField("landscape.\(role)") }
+                guard let string = value as? String, let color = HexColor(string) else {
+                    throw .invalidColorValue(role: "landscape.\(role)", value: String(describing: value))
+                }
+                guard color.alpha == 1 else {
+                    throw .invalidJSON("Landscape colors must be opaque. Remove transparency from ‘\(role)’.")
+                }
+                return color
+            }
+            do {
+                landscape = try LandscapePalette(
+                    primary: color("primary"), secondary: color("secondary"),
+                    peak: color("peak"), forest: color("forest")
+                )
+            } catch {
+                return .failure(error)
+            }
         }
 
         // Validate name.
@@ -262,7 +296,8 @@ public enum ThemeJSONCodec {
             appearance: appearance,
             group: .custom,
             basePaletteID: basePaletteID,
-            overrides: overrides
+            overrides: overrides,
+            landscape: landscape
         )
 
         let resolvedColors = ThemeCatalog.resolveColors(for: importedTheme)

@@ -89,6 +89,24 @@ final class AppearanceSettingsViewTests: XCTestCase {
         XCTAssertTrue(persistence.load().appearance.useExtendedLightPalette)
     }
 
+    func testDuplicateAndLivePreviewKeepHandpickedLandscape() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let persistence = PersistenceStore(fileURL: root.appendingPathComponent("state.json"))
+        let store = AppStore(persistence: persistence, autoLaunchRestore: false)
+        var source = try XCTUnwrap(ThemeCatalog.builtInTheme(id: "ember"))
+        source.landscape = .automatic(for: ThemeCatalog.resolveColors(for: source))
+        source.landscape?.primary = try XCTUnwrap(HexColor("#F4637A"))
+        let custom = store.duplicateTheme(source)
+        XCTAssertEqual(custom.landscape, source.landscape)
+        XCTAssertEqual(persistence.load().appearance.customThemes.first?.landscape, source.landscape)
+        let original = store.activeThemeSnapshot
+        store.beginLivePreview(theme: custom, useExtendedPalette: false)
+        XCTAssertEqual(store.activeThemeSnapshot.theme.landscape, source.landscape)
+        store.endLivePreview()
+        XCTAssertEqual(store.activeThemeSnapshot, original)
+    }
+
     func testPreviewKeepsSelectionOnSavedTheme() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

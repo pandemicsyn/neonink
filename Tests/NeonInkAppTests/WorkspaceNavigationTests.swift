@@ -22,6 +22,102 @@ final class WorkspaceNavigationTests: XCTestCase {
         return AppStore(persistence: PersistenceStore(fileURL: folder.appendingPathComponent("state.json")), autoLaunchRestore: false)
     }
 
+    func testReaderDefersToOpeningAndOfflineStates() throws {
+        let store = try makeStore()
+        XCTAssertNil(store.restingReader)
+        store.libraries = [field]
+        store.selectedSidebar = .folder(libraryID: field.id, relativePath: "Trips")
+        XCTAssertEqual(store.restingReader, .emptyFolder(field.rootURL.appendingPathComponent("Trips", isDirectory: true)))
+        store.scanningLibraryIDs = [field.id]
+        XCTAssertEqual(store.restingReader, .scanning)
+        store.scanningLibraryIDs = []
+        store.offlineLibraryIDs = [field.id]
+        XCTAssertEqual(store.restingReader, .reconnect(field.id))
+        store.offlineLibraryIDs = []
+        let note = file("Trips/Aurora.md")
+        store.documentsByLibrary[field.id] = [note]
+        XCTAssertEqual(store.restingReader, .quickOpen)
+        store.offlineLibraryIDs = [field.id]
+        XCTAssertEqual(store.restingReader, .reconnect(field.id))
+        store.offlineLibraryIDs = []
+        store.statusBanner = StatusBanner(kind: .warning, message: "Try again")
+        XCTAssertEqual(store.restingReader, .quickOpen)
+        store.statusBanner = nil
+        store.isLoadingDocument = true
+        XCTAssertNil(store.restingReader)
+        store.isLoadingDocument = false
+        store.currentDocumentID = note.id
+        for pane in [WorkspaceMiddlePane.documents, .search, .recentlyChanged, .reviewInbox] {
+            store.middlePane = pane
+            XCTAssertNil(store.restingReader)
+            XCTAssertEqual(store.currentDocumentID, note.id)
+        }
+    }
+
+    func testRestingReaderSeparatesSearchFromTheNameFilter() throws {
+        let store = try makeStore()
+        store.libraries = [field, studio]
+        store.listFilterQuery = " Ice "
+        XCTAssertEqual(store.restingReader, .noNames("Ice", partial: false))
+        store.offlineLibraryIDs = [field.id]
+        XCTAssertEqual(store.restingReader, .noNames("Ice", partial: true))
+        store.offlineLibraryIDs = []
+        store.scanningLibraryIDs = [studio.id]
+        XCTAssertEqual(store.restingReader, .noNames("Ice", partial: true))
+        store.scanningLibraryIDs = []
+        store.middlePane = .search
+        store.searchScope = .library(studio.id)
+        store.searchQuery = "green"
+        store.searchState = .searching
+        XCTAssertEqual(store.restingReader, .listGuidance(.search))
+        store.searchState = .error("Try again")
+        XCTAssertNil(store.restingReader)
+        store.searchState = .results([])
+        XCTAssertEqual(store.restingReader, .noText("green", canBroaden: true))
+        store.updateSearchQuery("")
+        XCTAssertEqual(store.restingReader, .listGuidance(.search))
+        store.middlePane = .documents
+        XCTAssertEqual(store.restingReader, .noNames("Ice", partial: false))
+    }
+
+    func testReaderOnlyCelebratesAConfirmedClearInbox() throws {
+        let store = try makeStore()
+        store.libraries = [field]
+        store.middlePane = .reviewInbox
+        XCTAssertEqual(store.restingReader, .listGuidance(.lake))
+        store.reviewBaselineEstablished = true
+        XCTAssertEqual(store.restingReader, .caughtUp(reviewed: 0))
+        store.isRefreshingReviewInbox = true
+        XCTAssertEqual(store.restingReader, .listGuidance(.lake))
+        store.isRefreshingReviewInbox = false
+        store.offlineLibraryIDs = [field.id]
+        XCTAssertNil(store.restingReader)
+        store.offlineLibraryIDs = []
+        store.reviewStoreErrorMessage = "Unavailable"
+        XCTAssertNil(store.restingReader)
+        store.reviewStoreErrorMessage = nil
+        store.reviewInboxEntries = [
+            ReviewInboxRowItem(documentID: file("Trip.md").id, title: "Trip", libraryName: field.displayName,
+                               readState: .read, reviewState: .needsReview, isReviewRequested: true)
+        ]
+        store.reviewInboxFilter = .unread
+        XCTAssertNil(store.restingReader)
+        store.reviewInboxFilter = .needsReview
+        XCTAssertEqual(store.restingReader, .quickOpen)
+    }
+
+    func testReaderNamesTheActiveChangeFilter() throws {
+        let store = try makeStore()
+        store.libraries = [field]
+        store.middlePane = .recentlyChanged
+        store.showOnlyChangesSinceReading = true
+        XCTAssertEqual(store.restingReader, .noChanges)
+        store.showOnlyChangesSinceReading = false
+        XCTAssertEqual(store.restingReader, .noRecent(nil, canBroaden: false))
+        store.scanningLibraryIDs = [field.id]
+        XCTAssertEqual(store.restingReader, .listGuidance(.pines))
+    }
+
     func testIdentityKeepsDistinctAncestorWithRepeatedTailsAndSameStem() throws {
         let trips = ["Northern Iceland", "Southern Iceland", "East Greenland", "West Greenland"]
         let files = trips.map { file("Expeditions/2027/\($0)/Internal/Field team/Photography/Equipment.md") }

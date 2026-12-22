@@ -80,9 +80,13 @@ struct RecentlyChangedView: View {
     var body: some View {
         let currentItems = items
         let currentEmptyKind = emptyStateKind
+        let readerExplains: Bool = switch store?.restingReader {
+        case .noChanges, .noRecent: true
+        default: false
+        }
 
         VStack(spacing: 0) {
-            header(documentCount: currentItems.count, showCount: currentEmptyKind == nil)
+            header(documentCount: currentItems.count, showCount: currentEmptyKind == nil || readerExplains)
 
             Rectangle()
                 .fill(colors.border.swiftUIColor)
@@ -102,7 +106,11 @@ struct RecentlyChangedView: View {
                     .help("Only previously read files with newer revisions. A first scan creates no review requests.")
                     .frame(maxWidth: .infinity, alignment: .leading).padding(12)
             }
-            contentArea(items: currentItems, emptyKind: currentEmptyKind)
+            if readerExplains {
+                Spacer()
+            } else {
+                contentArea(items: currentItems, emptyKind: currentEmptyKind)
+            }
 
             Rectangle()
                 .fill(colors.border.swiftUIColor)

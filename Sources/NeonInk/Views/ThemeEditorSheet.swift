@@ -30,8 +30,15 @@ struct ThemeEditorSheet: View {
 
     @State private var themeName: String
     @State private var overrides: [ThemeColorRole: HexColor]
-    @State private var undoStack: [[ThemeColorRole: HexColor]] = []
-    @State private var lastEditedRole: ThemeColorRole?
+    @State private var landscape: LandscapePalette?
+    @State private var showsLandscape = false
+    @State private var undoStack: [ThemeDefinition] = []
+    private enum EditedRole: Equatable {
+        case theme(ThemeColorRole)
+        case landscape(WritableKeyPath<LandscapePalette, HexColor>)
+    }
+
+    @State private var lastEditedRole: EditedRole?
     @State private var lastEditTime: Date = .distantPast
     private enum Field: Hashable {
         case hex(ThemeColorRole), well(ThemeColorRole)
@@ -42,7 +49,7 @@ struct ThemeEditorSheet: View {
     @State private var section: ThemeColorSection = .reader
     @State private var showsExtendedColors = false
     @State private var invalidEntries: [ThemeColorRole: String] = [:]
-    @State private var previewOnDocument: Bool = false
+    @State private var previewInReader: Bool = false
     @State private var previewExtendedPalette: Bool
 
     init(store: AppStore, mode: ThemeEditorMode) {
@@ -61,10 +68,12 @@ struct ThemeEditorSheet: View {
             self.headerTitle = "New \(source.appearance.displayName) Theme"
             self.headerSubtitle = "Based on \(source.name)"
             _themeName = State(initialValue: ThemeCatalog.uniqueCustomName(basedOn: source.name, existingNames: existingNames))
+            _landscape = State(initialValue: source.landscape)
             _overrides = State(initialValue: source.overrides)
             _previewExtendedPalette = State(initialValue: useExtended)
 
         case .edit(let theme, let useExtended):
+            _landscape = State(initialValue: theme.landscape)
             if theme.isBuiltIn {
                 let existingNames = ThemeCatalog.themes(
                     for: theme.appearance,
@@ -115,7 +124,8 @@ struct ThemeEditorSheet: View {
             appearance: appearance,
             group: .custom,
             basePaletteID: basePaletteID,
-            overrides: overrides
+            overrides: overrides,
+            landscape: landscape
         )
     }
 
@@ -150,7 +160,7 @@ struct ThemeEditorSheet: View {
             case nil: break
             }
         }
-        .onChange(of: previewOnDocument) { _, isEnabled in
+        .onChange(of: previewInReader) { _, isEnabled in
             if isEnabled {
                 store.beginLivePreview(theme: draftTheme, useExtendedPalette: previewExtendedPalette)
             } else {
@@ -224,20 +234,19 @@ struct ThemeEditorSheet: View {
             } label: {
                 Label("Reset All", systemImage: "arrow.counterclockwise")
             }
-            .disabled(overrides.isEmpty && invalidEntries.isEmpty)
+            .disabled(overrides.isEmpty && invalidEntries.isEmpty && landscape == nil)
             .help("Reset all color overrides back to the base palette")
 
-            if !overrides.isEmpty {
-                Text("\(overrides.count) customized")
+            if draftTheme.customColorCount > 0 {
+                Text("\(draftTheme.customColorCount) customized")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
 
             Spacer()
 
-            Toggle("Preview on Current Document", isOn: $previewOnDocument)
+            Toggle("Preview in Reader", isOn: $previewInReader)
                 .toggleStyle(.checkbox)
-                .disabled(store.currentDocumentID == nil)
 
             Divider()
                 .frame(height: 18)
@@ -291,6 +300,14 @@ struct ThemeEditorSheet: View {
                 }
                 ScrollView {
                     VStack(alignment: .leading, spacing: 6) {
+                        DisclosureGroup("Landscape", isExpanded: $showsLandscape) {
+                            landscapeControls
+                        }
+                        .onChange(of: showsLandscape) { _, expanded in
+                            if expanded { selectedRole = nil }
+                        }
+                        .padding(.vertical, 6)
+                        Divider()
                         ForEach(section.roles) { role in
                             colorPickerRow(role: role, currentHex: colors[role])
                         }
@@ -305,6 +322,51 @@ struct ThemeEditorSheet: View {
             }
         }
         .padding(14)
+    }
+
+    private var landscapeControls: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Picker("Landscape colors", selection: Binding(
+                get: { landscape != nil },
+                set: { setLandscape($0 ? .automatic(for: resolvedColors) : nil) }
+            )) {
+                Text("Automatic").tag(false)
+                Text("Handpicked").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            if landscape != nil {
+                landscapeWell("Primary aurora", \.primary)
+                landscapeWell("Secondary aurora", \.secondary)
+                landscapeWell("Distant peaks", \.peak)
+                landscapeWell("Forest", \.forest)
+            } else {
+                Text("The landscape follows your reading background and accent.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 6)
+    }
+
+    private func landscapeWell(_ label: String, _ path: WritableKeyPath<LandscapePalette, HexColor>) -> some View {
+        ColorPicker(label, selection: Binding(
+            get: { (landscape ?? .automatic(for: resolvedColors))[keyPath: path].swiftUIColor },
+            set: { color in
+                guard var palette = landscape else { return }
+                let picked = HexColor(nsColor: NSColor(color))
+                palette[keyPath: path] = HexColor(red: picked.red, green: picked.green, blue: picked.blue)
+                setLandscape(palette, role: .landscape(path))
+            }
+        ), supportsOpacity: false)
+    }
+
+    private func setLandscape(_ palette: LandscapePalette?, role: EditedRole? = nil) {
+        selectedRole = nil
+        guard landscape != palette else { return }
+        recordEdit(role)
+        landscape = palette
+        syncLivePreviewIfNeeded()
     }
 
     private func colorPickerRow(role: ThemeColorRole, currentHex: HexColor) -> some View {
@@ -377,7 +439,14 @@ struct ThemeEditorSheet: View {
                     .controlSize(.small)
             }
 
-            ThemeWorkspacePreview(colors: colors, extended: previewExtendedPalette, role: selectedRole)
+            if showsLandscape, selectedRole == nil {
+                ReaderLandscapePreview(theme: draftTheme)
+                    .frame(height: 180)
+                    .background(colors.readerBackground.swiftUIColor)
+                    .clipShape(.rect(cornerRadius: 10))
+            } else {
+                ThemeWorkspacePreview(colors: colors, extended: previewExtendedPalette, role: selectedRole)
+            }
             ScrollView {
                 contrastBanner(report: contrastReport)
                 liveSampleDocument(colors: colors)
@@ -746,16 +815,20 @@ struct ThemeEditorSheet: View {
         )
     }
 
-    private func setColor(_ hex: HexColor, for role: ThemeColorRole) {
-        guard resolvedColors[role] != hex else { return }
-
+    private func recordEdit(_ role: EditedRole?) {
         let now = Date()
-        let shouldCoalesce = (lastEditedRole == role) && (now.timeIntervalSince(lastEditTime) < 0.6)
+        let shouldCoalesce = role != nil && lastEditedRole == role && now.timeIntervalSince(lastEditTime) < 0.6
         if !shouldCoalesce {
             pushUndoSnapshot()
         }
         lastEditedRole = role
         lastEditTime = now
+    }
+
+    private func setColor(_ hex: HexColor, for role: ThemeColorRole) {
+        selectedRole = role
+        guard resolvedColors[role] != hex else { return }
+        recordEdit(.theme(role))
 
         if hex == baseColors[role] {
             overrides.removeValue(forKey: role)
@@ -776,9 +849,10 @@ struct ThemeEditorSheet: View {
 
     private func resetAllOverrides() {
         invalidEntries.removeAll()
-        guard !overrides.isEmpty else { return }
+        guard !overrides.isEmpty || landscape != nil else { return }
         pushUndoSnapshot()
         lastEditedRole = nil
+        landscape = nil
         overrides.removeAll()
         syncLivePreviewIfNeeded()
     }
@@ -786,39 +860,33 @@ struct ThemeEditorSheet: View {
     private func undoLastChange() {
         guard let previous = undoStack.popLast() else { return }
         lastEditedRole = nil
-        overrides = previous
+        overrides = previous.overrides
+        landscape = previous.landscape
         syncLivePreviewIfNeeded()
     }
 
     private func pushUndoSnapshot() {
-        undoStack.append(overrides)
+        undoStack.append(draftTheme)
         if undoStack.count > 100 {
             undoStack.removeFirst(undoStack.count - 100)
         }
     }
 
     private func syncLivePreviewIfNeeded() {
-        guard previewOnDocument else { return }
+        guard previewInReader else { return }
         store.beginLivePreview(theme: draftTheme, useExtendedPalette: previewExtendedPalette)
     }
 
     private func saveAndClose() {
         guard canSave else { return }
-        let finalTheme = ThemeDefinition(
-            id: themeID,
-            name: trimmedName,
-            appearance: appearance,
-            group: .custom,
-            basePaletteID: basePaletteID,
-            overrides: overrides
-        )
-        previewOnDocument = false
+        let finalTheme = draftTheme
+        previewInReader = false
         store.saveCustomTheme(finalTheme, selectImmediately: true)
         dismiss()
     }
 
     private func cancelAndClose() {
-        previewOnDocument = false
+        previewInReader = false
         store.endLivePreview()
         dismiss()
     }

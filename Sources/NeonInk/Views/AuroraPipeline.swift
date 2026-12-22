@@ -5,8 +5,15 @@ struct AuroraPipeline: Sendable {
     let state: any MTLRenderPipelineState
     let queue: any MTLCommandQueue
 
-    @concurrent
+    /// Share the in-flight compilation as well as its result across windows and previews.
+    private static let shared = Task { await compile() }
+
     static func prepare() async -> AuroraPipeline? {
+        await shared.value
+    }
+
+    @concurrent
+    private static func compile() async -> AuroraPipeline? {
         guard let device = MTLCreateSystemDefaultDevice(),
               let queue = device.makeCommandQueue(),
               let library = try? await device.makeLibrary(source: shader, options: nil) else { return nil }
@@ -23,6 +30,7 @@ struct AuroraPipeline: Sendable {
         var green = SIMD3<Float>(30, 230, 151)
         var blue = SIMD3<Float>(12, 80, 119)
         var purple = SIMD3<Float>(115, 40, 152)
+        var background = SIMD3<Float>(repeating: -1)
     }
 
     /// Metal port of site/src/scripts/aurora.frag.
@@ -32,7 +40,7 @@ struct AuroraPipeline: Sendable {
 
     struct Uniforms {
         float2 timeAndIntensity;
-        float3 green, blue, purple;
+        float3 green, blue, purple, background;
     };
 
     struct Vertex {
@@ -73,6 +81,10 @@ struct AuroraPipeline: Sendable {
         float3 lights = curtain(x, y, 0., seconds) * u.green
                       + curtain(x, y, 1., seconds) * u.blue
                       + curtain(x, y, 2., seconds) * u.purple;
+        if (u.background.x >= 0.) {
+            // Reader colours are offsets from the paper so light themes can darken.
+            return float4(saturate(u.background + lights * u.timeAndIntensity.y), 1.);
+        }
         return float4((sky + lights) / 255., 1.);
     }
     """

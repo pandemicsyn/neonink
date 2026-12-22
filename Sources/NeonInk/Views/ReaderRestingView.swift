@@ -1,0 +1,201 @@
+import AppKit
+import NeonInkCore
+import SwiftUI
+
+/// Only these states move guidance from an empty list to the reader. A nil
+/// value leaves the list in charge, including when a document stays open.
+enum ReaderRestingState: Equatable {
+    case quickOpen
+    case emptyFolder(URL?)
+    case noNames(String, partial: Bool)
+    case noText(String, canBroaden: Bool)
+    case caughtUp(reviewed: Int)
+    case noChanges
+    case noRecent(String?, canBroaden: Bool)
+    case reconnect(UUID)
+    case scanning
+    case listGuidance(ReaderLandscapeScene)
+    case unsaved(DocumentID)
+
+    var scene: ReaderLandscapeScene? {
+        switch self {
+        case .quickOpen: .ridge
+        case .emptyFolder: .clearing
+        case .noNames, .noText: .search
+        case .caughtUp: .lake
+        case .noRecent, .noChanges: .pines
+        case .scanning: .clearing
+        case .listGuidance(let scene): scene
+        case .reconnect, .unsaved: nil
+        }
+    }
+}
+
+extension AppStore {
+    var restingReader: ReaderRestingState? {
+        guard currentDocumentID == nil, loadedDocument == nil, !isPresentingWhatsNew,
+              !isLoadingDocument, !isRenderingDocument, !hasPendingReaderOpen,
+              !sourceEditor.isEditing,
+              !libraries.isEmpty else { return nil }
+
+        if sourceEditor.hasUnpersistedBuffer, let id = sourceEditor.unpersistedBufferDocumentID {
+            return .unsaved(id)
+        }
+
+        switch middlePane {
+        case .documents:
+            let selected = selectedSidebar.libraryID
+            let candidates = libraries.filter { selected == nil || $0.id == selected }
+            if let id = selected, offlineLibraryIDs.contains(id) { return .reconnect(id) }
+            if !visibleDocuments.isEmpty { return .quickOpen }
+            let scanning = candidates.contains { scanningLibraryIDs.contains($0.id) }
+            let offline = candidates.first { offlineLibraryIDs.contains($0.id) }
+            let query = listFilterQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !query.isEmpty { return .noNames(query, partial: scanning || offline != nil) }
+            if scanning { return .scanning }
+            if let offline { return .reconnect(offline.id) }
+            guard candidates.count == 1, let library = candidates.first else { return .emptyFolder(nil) }
+            if case .folder(_, let path) = selectedSidebar {
+                return .emptyFolder(library.rootURL.appendingPathComponent(path, isDirectory: true))
+            }
+            return .emptyFolder(library.rootURL)
+        case .search:
+            let state = FullTextSearchPresentation.emptyState(
+                query: searchQuery, scope: searchScope, libraries: searchLibraryOptions, state: searchState
+            )
+            if case .noMatches(let broaden) = state {
+                return .noText(searchQuery.trimmingCharacters(in: .whitespacesAndNewlines), canBroaden: broaden)
+            }
+            switch state {
+            case nil: return .quickOpen
+            case .idle, .indexing, .searching: return .listGuidance(.search)
+            default: return nil
+            }
+        case .reviewInbox:
+            guard reviewStoreErrorMessage == nil else { return nil }
+            let scope = FullTextSearchPresentation.resolvedScope(reviewInboxScope, availableLibraries: searchLibraryOptions)
+            // Partial results must never imply that offline libraries are clear.
+            guard scope.libraryID.map({ !offlineLibraryIDs.contains($0) }) ?? offlineLibraryIDs.isEmpty else { return nil }
+            let scanning = scope.libraryID.map(scanningLibraryIDs.contains) ?? !scanningLibraryIDs.isEmpty
+            if isRefreshingReviewInbox || scanning { return .listGuidance(.lake) }
+            let state = ReviewInboxPresentation.emptyState(
+                hasConnectedLibraries: true, baselineEstablished: reviewBaselineEstablished,
+                allEntries: reviewInboxEntries,
+                visibleEntries: ReviewInboxPresentation.filteredEntries(reviewInboxEntries, filter: reviewInboxFilter, scopeLibraryID: scope.libraryID),
+                filter: reviewInboxFilter, scopeLibraryID: scope.libraryID
+            )
+            switch state {
+            case .awaitingBaseline: return .listGuidance(.lake)
+            case .emptyInbox: return .caughtUp(reviewed: 0)
+            case .allCaughtUp(let count): return .caughtUp(reviewed: count)
+            case nil: return .quickOpen
+            default: return nil
+            }
+        case .recentlyChanged:
+            let state = RecentlyChangedPresentation.emptyState(
+                libraries: searchLibraryOptions, scope: recentlyChangedScope, visibleItems: recentFeed,
+                scanningLibraryIDs: scanningLibraryIDs, isLoading: isLoadingRecentlyChanged,
+                showOnlyChangesSinceReading: showOnlyChangesSinceReading
+            )
+            switch state {
+            case .scanning, .loading: return .listGuidance(.pines)
+            case .noNewChanges: return .noChanges
+            case .noDocuments(let name, let broaden): return .noRecent(name, canBroaden: broaden)
+            case nil: return .quickOpen
+            default: return nil
+            }
+        }
+    }
+}
+
+struct ReaderRestingView: View {
+    let store: AppStore
+    let state: ReaderRestingState
+    @Environment(AppSceneCoordinator.self) private var coordinator: AppSceneCoordinator?
+
+    var body: some View {
+        ZStack {
+            if let scene = state.scene {
+                ReaderLandscape(store: store, scene: scene)
+            }
+            VStack(spacing: 12) {
+                content
+            }
+            .foregroundStyle(store.activeColors.text.swiftUIColor)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: 360)
+            .padding(20)
+            .padding(.bottom, 72)
+        }
+    }
+
+    @ViewBuilder private var content: some View {
+        switch state {
+        case .quickOpen:
+            Button("Quick Open   ⌘K") { store.quickOpen() }
+                .accessibilityLabel("Quick Open")
+        case .emptyFolder(let folder):
+            Text(folder == nil ? "Your libraries are empty" : "No notes here yet").font(.title2).accessibilityAddTraits(.isHeader)
+            Text("Markdown and HTML files you add here will appear automatically.")
+            if let folder {
+                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([folder]) }
+            } else {
+                Button("Add Library…") { store.presentAddLibraryPanel() }
+            }
+        case .noNames(let query, let partial):
+            Text("No names or paths match “\(query)”").font(.title2).accessibilityAddTraits(.isHeader).lineLimit(3)
+            if partial { Text("Some folders are offline or still being checked.") }
+            Button("Clear Filter") {
+                store.listFilterQuery = ""
+                coordinator?.requestedPaneFocus = .documents
+            }
+            Button("Search inside files") {
+                store.searchFilteredText()
+                coordinator?.requestedPaneFocus = .search
+            }
+        case .noText(let query, let broaden):
+            Text("No matches for “\(query)”").font(.title2).accessibilityAddTraits(.isHeader).lineLimit(3)
+            Button("Clear Search") {
+                store.updateSearchQuery("")
+                coordinator?.requestedPaneFocus = .search
+            }
+            if broaden {
+                Button("Search All Libraries") { store.updateSearchScope(.allLibraries) }
+            }
+        case .caughtUp(let reviewed):
+            Text("All caught up").font(.title2).accessibilityAddTraits(.isHeader)
+            Text("Nothing needs your review right now.")
+            if reviewed > 0 {
+                Button("View Reviewed") { store.reviewInboxFilter = .reviewed }
+            }
+        case .noChanges:
+            Text("No new changes").font(.title2).accessibilityAddTraits(.isHeader)
+            Text("This list only shows files that changed after you read them.")
+            Button("Show All Changes") { store.showOnlyChangesSinceReading = false }
+        case .noRecent(let name, let broaden):
+            Text("No recent changes").font(.title2).accessibilityAddTraits(.isHeader)
+            Text(name.map { "Markdown and HTML files in “\($0)” will appear here." }
+                ?? "Markdown and HTML files in your connected libraries will appear here.")
+            if broaden {
+                Button("Show All Libraries") { store.updateRecentlyChangedScope(.allLibraries) }
+            } else {
+                Button("Browse Libraries") { store.selectSidebar(.allLibraries) }
+            }
+        case .reconnect(let id):
+            Text("“\(store.libraryLabel(for: id))” is offline").font(.title2).accessibilityAddTraits(.isHeader)
+            if let library = store.library(for: id) {
+                Text(library.rootPath).lineLimit(2).truncationMode(.middle).help(library.rootPath)
+            }
+            Text("If the folder moved, choose its new location. If it’s on a drive, connect the drive first.")
+            Button("Reconnect Folder…") { store.presentReconnectPanel(for: id) }
+        case .unsaved(let id):
+            Text("Unsaved edits").font(.title2).accessibilityAddTraits(.isHeader)
+            Text("Your changes to “\(id.fileName)” are still in memory. Return to the editor to save them.")
+            Button("Return to Editor") { _ = store.sourceEditor.recoverUnpersistedBuffer() }
+        case .listGuidance:
+            EmptyView()
+        case .scanning:
+            ProgressView("Looking for notes…")
+        }
+    }
+}

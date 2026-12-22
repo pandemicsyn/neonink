@@ -289,7 +289,10 @@ public struct FullTextSearchView: View {
 
     @ViewBuilder
     private func contentArea(results: [SearchResultRowItem]) -> some View {
-        if let emptyKind = emptyStateKind {
+        if case .noText = store?.restingReader {
+            // The scope bar already shows the match count.
+            Spacer()
+        } else if let emptyKind = emptyStateKind {
             emptyStateView(for: emptyKind)
         } else {
             let safeIndex = M2KeyboardNavigation.clampedIndex(keyboardSelectedIndex, count: results.count) ?? 0
