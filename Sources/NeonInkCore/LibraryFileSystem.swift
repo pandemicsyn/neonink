@@ -30,12 +30,8 @@ public enum ResolvedLink: Equatable, Sendable {
     case blocked(reason: String)
 }
 
-public enum LibraryFileSystem {
-    public static func canonicalDirectoryURL(for url: URL) -> URL {
-        url.standardizedFileURL.resolvingSymlinksInPath().standardizedFileURL
-    }
-
-    public static func filesystemIdentity(of url: URL) -> FilesystemIdentity? {
+public extension LibraryFileSystem {
+    static func filesystemIdentity(of url: URL) -> FilesystemIdentity? {
         let canonical = canonicalDirectoryURL(for: url)
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: canonical.path),
               (attrs[.type] as? FileAttributeType) == .typeDirectory,
@@ -47,7 +43,7 @@ public enum LibraryFileSystem {
     }
 
     /// Returns the filesystem identity (device + inode) for a regular file without following a leaf symlink.
-    public static func fileIdentity(of url: URL) -> FilesystemIdentity? {
+    static func fileIdentity(of url: URL) -> FilesystemIdentity? {
         let standardized = url.standardizedFileURL
         let canonicalParent = canonicalDirectoryURL(for: standardized.deletingLastPathComponent())
         let canonicalFile = canonicalParent.appendingPathComponent(standardized.lastPathComponent, isDirectory: false)
@@ -63,7 +59,7 @@ public enum LibraryFileSystem {
     }
 
     /// Normalizes library exclusion patterns (trimming whitespace, leading `./`, and leading/trailing slashes).
-    public static func normalizedExclusions(_ exclusions: [String]) -> [String] {
+    static func normalizedExclusions(_ exclusions: [String]) -> [String] {
         var seen: Set<String> = []
         var result: [String] = []
         for raw in exclusions {
@@ -80,7 +76,7 @@ public enum LibraryFileSystem {
 
     /// Returns true if `relativePath` (relative to a library root) should be excluded under hidden-path
     /// rules or `exclusions` (supports component names, relative subpath prefixes, and shell globs).
-    public static func isPathExcluded(
+    static func isPathExcluded(
         relativePath: String,
         exclusions: [String],
         isDirectory: Bool = false
@@ -92,7 +88,7 @@ public enum LibraryFileSystem {
         )
     }
 
-    static func isPathExcluded(
+    internal static func isPathExcluded(
         relativePath: String,
         normalizedExclusions: [String],
         isDirectory: Bool = false
@@ -151,13 +147,7 @@ public enum LibraryFileSystem {
         return false
     }
 
-    /// Resolves a `DocumentID` within its owning `LibraryRecord`.
-    public static func resolveDocumentURL(for documentID: DocumentID, in library: LibraryRecord) -> URL? {
-        guard documentID.libraryID == library.id else { return nil }
-        return resolveDocumentURL(relativePath: documentID.relativePath, in: library.rootURL)
-    }
-
-    public static func isDirectoryAvailable(_ url: URL) -> Bool {
+    static func isDirectoryAvailable(_ url: URL) -> Bool {
         var isDir: ObjCBool = false
         let canonical = canonicalDirectoryURL(for: url)
         guard FileManager.default.fileExists(atPath: canonical.path, isDirectory: &isDir),
@@ -168,15 +158,7 @@ public enum LibraryFileSystem {
         return true
     }
 
-    /// Checks whether `candidate` is equal to or strictly inside `root` by path components.
-    public static func pathComponentsContain(root: URL, candidate: URL) -> Bool {
-        let rootParts = canonicalDirectoryURL(for: root).pathComponents
-        let candidateParts = candidate.standardizedFileURL.pathComponents
-        guard candidateParts.count >= rootParts.count else { return false }
-        return Array(candidateParts.prefix(rootParts.count)) == rootParts
-    }
-
-    public static func relativePath(from root: URL, to target: URL) -> String? {
+    static func relativePath(from root: URL, to target: URL) -> String? {
         let canonicalRoot = canonicalDirectoryURL(for: root)
         let standardizedTarget = target.standardizedFileURL
         let rootParts = canonicalRoot.pathComponents
@@ -188,7 +170,7 @@ public enum LibraryFileSystem {
         return targetParts.dropFirst(rootParts.count).joined(separator: "/")
     }
 
-    public static func detectOverlap(
+    static func detectOverlap(
         candidateURL: URL,
         existingLibraries: [LibraryRecord],
         ignoringLibraryID: UUID? = nil
@@ -218,26 +200,8 @@ public enum LibraryFileSystem {
         return nil
     }
 
-    /// Strictly resolves a document relative path within `libraryRoot`.
-    /// Rejects path traversal (`..`), symlinks pointing outside `libraryRoot`, and non-regular files.
-    public static func resolveDocumentURL(relativePath: String, in libraryRoot: URL) -> URL? {
-        guard !relativePath.isEmpty, !relativePath.hasPrefix("/") else { return nil }
-        let canonicalRoot = canonicalDirectoryURL(for: libraryRoot)
-        let candidate = canonicalRoot.appendingPathComponent(relativePath).standardizedFileURL
-        guard pathComponentsContain(root: canonicalRoot, candidate: candidate) else { return nil }
-
-        let resolved = candidate.resolvingSymlinksInPath().standardizedFileURL
-        guard pathComponentsContain(root: canonicalRoot, candidate: resolved) else { return nil }
-
-        guard let values = try? resolved.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
-              values.isRegularFile == true else {
-            return nil
-        }
-        return resolved
-    }
-
     /// Resolves a local asset (e.g., image) relative to `documentURL` strictly inside `libraryRoot`.
-    public static func resolveLocalAssetURL(
+    static func resolveLocalAssetURL(
         source: String,
         relativeTo documentURL: URL,
         in libraryRoot: URL
@@ -273,7 +237,7 @@ public enum LibraryFileSystem {
         return resolved
     }
 
-    public static func resolveLink(
+    static func resolveLink(
         href: String,
         from document: DocumentID,
         in library: LibraryRecord
@@ -354,7 +318,7 @@ public enum LibraryFileSystem {
         return .libraryDocument(first, fragment: fragment)
     }
 
-    static func isTransientNotFoundError(_ error: Error) -> Bool {
+    internal static func isTransientNotFoundError(_ error: Error) -> Bool {
         let nsError = error as NSError
         if nsError.domain == NSCocoaErrorDomain &&
             (nsError.code == CocoaError.fileReadNoSuchFile.rawValue || nsError.code == CocoaError.fileNoSuchFile.rawValue) {
@@ -369,7 +333,7 @@ public enum LibraryFileSystem {
         return false
     }
 
-    public static func scanLibrary(_ library: LibraryRecord) -> Result<[DocumentItem], LibraryScanError> {
+    static func scanLibrary(_ library: LibraryRecord) -> Result<[DocumentItem], LibraryScanError> {
         let canonicalRoot = canonicalDirectoryURL(for: library.rootURL)
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: canonicalRoot.path, isDirectory: &isDir) else {
@@ -496,7 +460,7 @@ public enum LibraryFileSystem {
         return .success(items)
     }
 
-    public static func buildFolderTree(for libraryID: UUID, from items: [DocumentItem]) -> [FolderNode] {
+    static func buildFolderTree(for libraryID: UUID, from items: [DocumentItem]) -> [FolderNode] {
         final class BuilderNode {
             let name: String
             let relativePath: String

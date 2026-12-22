@@ -8,18 +8,21 @@ Neon Ink targets macOS 27.0 and opens multiple directories in place. Each direct
 |---|---|
 | Mac app | SwiftUI library navigation, AppKit MarkdownKit reader, TextKit 2 Markdown source editor, review inspector and conflict merge UI |
 | NeonInkKit | In-process document opening and refresh, including last-read comparison selection |
-| NeonInkCore | Root permissions, relative paths, file revisions, Markdown structure, search, annotations, review baselines, human approval, recoverable drafts and atomic writes |
+| NeonInkDocuments | Library records, document IDs, contained path resolution, bounded source and byte revisions |
+| NeonInkCore | Root permissions, Markdown structure, search, annotations, review baselines, human approval, recoverable drafts and atomic writes |
 | Local MCP server | Opt-in Streamable HTTP endpoint in the Mac app sharing its access store, write locks, review queue and shared comment store |
 | Local SQLite index | Disposable, rebuildable FTS5 index for titles, headings, text search, outgoing links and backlinks |
 | Isolated HTML preview | Non-persistent `WKWebView` with an app-wide JavaScript setting, fail-closed remote blocking and a private `WKContentWorld` bridge for passage selection and highlights |
 
 ## Opening and refreshing documents
 
-The Mac app authorizes the library root and passes its record and document ID to `WorkspaceDocument.read`. On refresh it also supplies the previous revision, source and any comparison after reconciling renames. Kit checks library membership, calls Core’s `DocumentLoader` once off the main actor and reads the existing review store without advancing read state. Core resolves the path and binds the revision to the same file bytes used for parsing or bounded source fallback. Kit keeps no second document cache.
+The Mac app authorizes the library root and passes its record and document ID to `WorkspaceDocument.read`. On refresh it also supplies the previous revision, source and any comparison after reconciling renames. Kit checks library membership, calls Core’s `DocumentLoader` once off the main actor and reads the existing review store without advancing read state. Core calls NeonInkDocuments, which resolves the path and binds the revision to the same file bytes used for parsing or bounded source fallback. Kit keeps no second document cache.
 
 AppStore checks the load token, current selection and root again before publishing a result. It owns navigation, anchor remapping, rendering, editor reconciliation and successful-view receipts. Cancellation discards obsolete results but cannot interrupt a synchronous Core read already in progress.
 
-Kit depends only on Core. The package still targets macOS 27. Core includes AppKit rendering and exposes a MarkdownKit syntax tree through `LoadedDocument`. An iOS client would need those dependencies separated or adapted, platform-specific folder authorization and its own reader.
+The standalone NeonInkDocuments library uses Foundation and CryptoKit. Call `DocumentSource.load(documentID:in:)` off the main thread with an already authorized library. It checks ownership and resolves a regular file inside the canonical root. It retains up to 2 MiB for normal reads or a 64 KiB source excerpt on fallback. Hashing still reads the entire file. Path checks precede opening the file and do not guard against concurrent path replacement.
+
+The iOS SDK check covers this library and a public API consumer. Building NeonInkKit for iPhoneOS still pulls in NeonInkCore, where `Editing/LivePreviewMarkup.swift` imports AppKit. Core also includes Mac bookmark handling, rendering and a MarkdownKit tree in `LoadedDocument`. An iOS reader would need folder authorization, platform presentation and further separation to reuse Kit’s review workflow.
 
 ## Mermaid diagrams
 
