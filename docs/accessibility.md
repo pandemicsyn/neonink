@@ -15,7 +15,7 @@ In the source build, select a library or folder and press **⌘N** for a new not
 | Focus the document filter | ⇧⌘L |
 | Copy or paste a focused library item | ⌘C or ⌘V |
 | Rename a file or folder | ⇧⌘E |
-| Move a file or folder | ⌥⇧⌘M |
+| Move a file or folder | ⇧⌘J |
 | Move a file or folder to Trash | ⌘⌫ |
 | Open the Inbox or Recently Changed | ⇧⌘I or ⇧⌘R |
 | Search inside library documents | ⌥⌘F |

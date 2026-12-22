@@ -83,7 +83,7 @@ struct LibraryItemActions: View {
             }.keyboardShortcut("e", modifiers: [.command, .shift])
             Button("Move To…", systemImage: "folder") {
                 store.chooseFolder(target.id)
-            }.keyboardShortcut("m", modifiers: [.command, .option, .shift])
+            }.keyboardShortcut("j", modifiers: [.command, .shift])
             Divider()
             Button("Move to Trash…", systemImage: "trash", role: .destructive) {
                 store.organize(target.id, action: .trash)
@@ -116,11 +116,10 @@ extension View {
                 }
             }
         if target.root {
-            row.libraryDrop(store, target: target)
+            row.libraryDrop(store, target: target).folderFrame(id)
         } else {
             let source = row.onCopyCommand { [LibraryTransfer.copyProvider(id)] }
-                .onDrag { LibraryTransfer.drag(id) }
-            if folder { source.libraryDrop(store, target: target) } else { source }
+            if folder { source.libraryDrop(store, target: target).folderFrame(id) } else { source.onDrag { LibraryTransfer.drag(id) } }
         }
     }
 
@@ -191,6 +190,18 @@ struct ItemReaderWindow: NSViewRepresentable {
 }
 
 extension AppStore {
+    func selectFolderRow(_ id: DocumentID) {
+        let selection: SidebarSelection = id.relativePath.isEmpty ? .library(id.libraryID) : .folder(libraryID: id.libraryID, relativePath: id.relativePath)
+        selectSidebar(selection)
+        // The previous SwiftUI focus can clear during sidebar selection.
+        Task { @MainActor in
+            await Task.yield()
+            guard selectedSidebar == selection, middlePane == .documents, creation == nil,
+                  focusedLibraryItem == nil, !(itemReaderWindow?.firstResponder is NSText) else { return }
+            setItemFocus(LibraryTarget(id: id, folder: true), active: true)
+        }
+    }
+
     func setItemFocus(_ target: LibraryTarget, active: Bool) {
         if active { focusedLibraryItem = target }
         else if focusedLibraryItem == target { focusedLibraryItem = nil }

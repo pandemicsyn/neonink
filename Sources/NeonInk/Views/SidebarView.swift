@@ -63,6 +63,7 @@ struct SidebarView: View {
                 .padding(.horizontal, 10)
                 .padding(.bottom, 12)
             }
+            .modifier(SidebarFolderDrag(store: store))
 
             if store.availableUpdate != nil || store.shouldShowWhatsNewSidebarEntry {
                 Rectangle()
@@ -480,8 +481,7 @@ struct SidebarView: View {
                     colors: colors,
                     action: {
                         focusedLibrary = library.id
-                        store.setItemFocus(LibraryTarget(id: DocumentID(libraryID: library.id, relativePath: ""), folder: true), active: true)
-                        store.selectSidebar(.library(library.id))
+                        store.selectFolderRow(DocumentID(libraryID: library.id, relativePath: ""))
                     }
                 ) {
                     VStack(alignment: .leading, spacing: 5) {
@@ -744,8 +744,7 @@ private struct FolderTreeNodeView: View {
                 colors: colors,
                 action: {
                     focused = true
-                    store.setItemFocus(LibraryTarget(id: DocumentID(libraryID: node.libraryID, relativePath: node.relativePath), folder: true), active: true)
-                    store.selectSidebar(.folder(libraryID: node.libraryID, relativePath: node.relativePath))
+                    store.selectFolderRow(DocumentID(libraryID: node.libraryID, relativePath: node.relativePath))
                 }
             ) {
                 HStack(spacing: 5) {

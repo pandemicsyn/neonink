@@ -5,6 +5,33 @@ import XCTest
 
 @MainActor
 final class LibraryItemLifecycleTests: XCTestCase {
+    func testFolderDragTargetsOnlyVisibleDestinationsInTheSameTree() {
+        let library = UUID()
+        func item(_ name: String) -> DocumentID { DocumentID(libraryID: library, relativePath: name) }
+        let root = item("")
+        let archive = item("Archive")
+        let routes = item("Routes")
+        let child = item("Archive/First")
+        let other = DocumentID(libraryID: UUID(), relativePath: "Other")
+        let rows = [root, archive, routes, child, other, item("Hidden")]
+        let frames = Dictionary(uniqueKeysWithValues: rows.enumerated().map { index, id in
+            (id, CGRect(x: 0, y: index * 30, width: 100, height: 26))
+        })
+        func drop(_ source: DocumentID, _ y: CGFloat) -> DocumentID? {
+            SidebarFolderDrag.destination(for: source, at: CGPoint(x: 12, y: y), frames: frames, size: CGSize(width: 100, height: 150))
+        }
+        XCTAssertEqual(drop(archive, 64), routes)
+        XCTAssertEqual(drop(child, 5), root)
+        XCTAssertNil(drop(archive, 95))
+        XCTAssertNil(drop(child, 36))
+        XCTAssertNil(drop(root, 64))
+        XCTAssertNil(drop(archive, 36))
+        XCTAssertNil(drop(archive, 59))
+        XCTAssertNil(drop(archive, 128))
+        XCTAssertNil(drop(archive, 154))
+        XCTAssertNil(drop(item("Removed"), 64))
+    }
+
     func testFolderMoveCarriesStateWhileCopyStartsCleanAndTrashProtectsDraft() async throws {
         let base = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: base) }
