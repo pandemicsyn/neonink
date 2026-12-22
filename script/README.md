@@ -1,6 +1,6 @@
 # Local development scripts
 
-Run the commands below from the repository root. They also work from other directories when invoked by their full path. Use `script/format.sh` to apply SwiftFormat fixes.
+Run the commands below from the repository root. They also work from other directories when invoked by their full path. Use `script/format.sh` to apply SwiftFormat fixes; it caches the pinned binary across worktrees in `~/Library/Caches/neonink/tools` (or `NEONINK_TOOL_CACHE_DIR`), falling back to `.build/tools`.
 
 ## `script/check`
 
