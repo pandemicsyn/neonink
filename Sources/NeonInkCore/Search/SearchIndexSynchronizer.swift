@@ -168,6 +168,61 @@ private enum BoundedDocumentReader {
     }
 }
 
+/// Workers only see the immutable inventory and the rows read at the start
+/// of the transaction. No SQLite handle or mutable index state crosses threads.
+private struct SearchDocumentPreparation: Sendable {
+    enum Result: Sendable {
+        case unavailable
+        case unchanged(excerptSource: String? = nil)
+        case replace(SearchRecord, excerptSource: String?)
+    }
+
+    let library: LibraryRecord
+    let root: URL
+    let paths: Set<String>
+    let inventory: [DocumentID: DocumentSnapshot]?
+    let existing: [String: SearchIndex.IndexedDocument]
+    let missingExcerpts: Set<String>
+    let maxFileBytes: Int
+    let forceReindex: Bool
+    let revisionProvider: (@Sendable (DocumentItem, Data) -> String)?
+    let activity: (@Sendable (SearchIndex.SyncActivity) -> Void)?
+
+    func prepare(_ item: DocumentItem) -> Result {
+        let path = item.relativePath
+        let stored = existing[path]
+        let needsExtraction = forceReindex || missingExcerpts.contains(path)
+        guard let fileURL = LibraryFileSystem.resolveDocumentURL(relativePath: path, in: root),
+              fileURL.path == root.appendingPathComponent(path, isDirectory: false).path,
+              let source = BoundedDocumentReader.read(
+                  fileURL: fileURL, maxFileBytes: maxFileBytes, scanned: inventory?[item.id],
+                  matching: needsExtraction ? nil : stored,
+                  onRead: { activity?(.read(path)) }
+              ) else { return .unavailable }
+        guard case .loaded(let loaded) = source else { return .unchanged() }
+
+        let revision: String
+        if let revisionProvider {
+            revision = revisionProvider(item, loaded.revisionData)
+        } else if !loaded.isTruncatedExcerpt, let verified = loaded.scannedRevision {
+            revision = verified
+        } else {
+            activity?(.hash(path))
+            revision = SearchRecord.contentRevision(for: loaded.revisionData)
+        }
+
+        let excerptSource = loaded.isTruncatedExcerpt ? loaded.scannedRevision : nil
+        if !needsExtraction, stored?.revision == revision {
+            return .unchanged(excerptSource: excerptSource)
+        }
+        let record = SearchRecord.make(
+            item: item, library: library, revision: revision,
+            source: loaded.source, discoveredPaths: paths
+        )
+        return .replace(record, excerptSource: excerptSource)
+    }
+}
+
 public extension SearchIndex {
     /// Incrementally updates or deletes a single document inside `library`, converging backlinks
     /// from unchanged referring documents when target membership changes (appears, disappears,
@@ -287,7 +342,7 @@ public extension SearchIndex {
 
     /// Incrementally synchronizes one connected library against its current files and exclusions.
     /// - A fresh scanner snapshot supplies the inventory and whole-file revisions on launch.
-    /// - Streams changed files one at a time inside a single atomic SQLite transaction.
+    /// - Prepares bounded batches of changed files and commits in a single SQLite transaction.
     /// - Skips parsing unchanged documents whose revision matches the indexed revision (unless `forceReindex` is true).
     /// - Removes deleted or newly excluded documents and converges backlinks for unchanged referring
     ///   documents whose targets appeared, disappeared, moved, or changed exclusion status.
@@ -317,117 +372,83 @@ public extension SearchIndex {
                 !SearchExclusions.isExcluded(relativePath: $0.relativePath, in: library)
             }
         }
-        let discoveredPaths = Set(allowedItems.map(\.relativePath))
+        return try performTransaction {
+            try indexDocuments(
+                allowedItems, in: library, inventory: inventory,
+                maxFileBytes: maxFileBytes, forceReindex: forceReindex,
+                revisionProvider: revisionProvider
+            )
+        }
+    }
 
-        var indexedCount = 0
-        var unchangedCount = 0
-        var deletedCount = 0
-        var skippedCount = 0
-        var totalIndexed = 0
+    private func indexDocuments(
+        _ items: [DocumentItem], in library: LibraryRecord,
+        inventory: [DocumentID: DocumentSnapshot]?,
+        maxFileBytes: Int, forceReindex: Bool,
+        revisionProvider: (@Sendable (DocumentItem, Data) -> String)?
+    ) throws -> SearchSyncSummary {
+        let paths = Set(items.map(\.relativePath))
+        let existing = try indexedDocuments(for: library.id)
+        let preparation = SearchDocumentPreparation(
+            library: library, root: LibraryFileSystem.canonicalDirectoryURL(for: library.rootURL),
+            paths: paths, inventory: inventory, existing: existing,
+            missingExcerpts: try needsLinkExcerpts(in: library.id),
+            maxFileBytes: maxFileBytes, forceReindex: forceReindex,
+            revisionProvider: revisionProvider, activity: onSyncActivity
+        )
+        var changedMembership = Set(existing.keys).subtracting(paths)
+        var upserted = Set<String>()
+        var unavailable = Set<String>()
+        var deleted = changedMembership.count
+        var unchanged = 0
 
-        try performTransaction {
-            let existing = try indexedDocuments(for: library.id)
-            let missingExcerpts = try needsLinkExcerpts(in: library.id)
-            var changedMembershipPaths = Set<String>()
-            var upsertedPaths = Set<String>()
-
-            let missingPaths = existing.keys
-                .filter { !discoveredPaths.contains($0) }
-                .sorted()
-            for relativePath in missingPaths {
-                try eraseInTransaction(libraryID: library.id, relativePath: relativePath)
-                changedMembershipPaths.insert(relativePath)
-                deletedCount += 1
-            }
-
-            for item in allowedItems {
-                if Task.isCancelled {
-                    throw LibraryScanError.cancelled
-                }
-
-                let scanned = inventory?[item.id]
-                let stored = existing[item.relativePath]
-                let needsExtraction = forceReindex || missingExcerpts.contains(item.relativePath)
-
-                try autoreleasepool {
-                    guard let fileURL = LibraryFileSystem.resolveDocumentURL(
-                              relativePath: item.relativePath,
-                              in: library.rootURL
-                          ),
-                          let source = BoundedDocumentReader.read(
-                              fileURL: fileURL, maxFileBytes: maxFileBytes, scanned: scanned,
-                              matching: needsExtraction ? nil : stored,
-                              onRead: { onSyncActivity?(.read(item.relativePath)) }
-                          ) else {
-                        if stored != nil {
-                            try eraseInTransaction(libraryID: library.id, relativePath: item.relativePath)
-                            changedMembershipPaths.insert(item.relativePath)
-                            deletedCount += 1
-                        }
-                        skippedCount += 1
-                        return
-                    }
-
-                    guard case .loaded(let loaded) = source else {
-                        unchangedCount += 1
-                        return
-                    }
-                    let revision: String
-                    if let revisionProvider {
-                        revision = revisionProvider(item, loaded.revisionData)
-                    } else if !loaded.isTruncatedExcerpt, let verified = loaded.scannedRevision {
-                        revision = verified
-                    } else {
-                        onSyncActivity?(.hash(item.relativePath))
-                        revision = SearchRecord.contentRevision(for: loaded.revisionData)
-                    }
-
-                    if !needsExtraction, stored?.revision == revision {
-                        unchangedCount += 1
-                    } else {
-                        let extracted = SearchRecord.make(
-                            item: item,
-                            library: library,
-                            revision: revision,
-                            source: loaded.source
-                        )
-                        try replaceInTransaction(extracted)
-                        upsertedPaths.insert(item.relativePath)
-                        indexedCount += 1
-                        if stored == nil {
-                            changedMembershipPaths.insert(item.relativePath)
-                        }
-                    }
-
-                    if loaded.isTruncatedExcerpt, let sourceRevision = loaded.scannedRevision {
-                        try setExcerptSourceRevision(sourceRevision, for: item.id)
-                    }
-                }
-            }
-
-            if !changedMembershipPaths.isEmpty {
-                try refreshBacklinksInTransaction(
-                    in: library,
-                    changedTargetPaths: changedMembershipPaths,
-                    excludingSourcePaths: upsertedPaths
-                )
-            }
-
-            totalIndexed = try documentCount(for: library.id)
+        for path in changedMembership.sorted() {
+            try eraseInTransaction(libraryID: library.id, relativePath: path)
         }
 
+        try SearchDocumentBatches.process(
+            items, serial: revisionProvider != nil, prepare: preparation.prepare
+        ) { item, result in
+            let path = item.relativePath
+            switch result {
+            case .unavailable:
+                unavailable.insert(path)
+                if existing[path] != nil {
+                    try eraseInTransaction(libraryID: library.id, relativePath: path)
+                    deleted += 1
+                }
+            case .unchanged(let source):
+                unchanged += 1
+                if let source { try setExcerptSourceRevision(source, for: item.id) }
+            case .replace(let record, let source):
+                try replaceInTransaction(record)
+                if let source { try setExcerptSourceRevision(source, for: item.id) }
+                upserted.insert(path)
+                if existing[path] == nil { changedMembership.insert(path) }
+            }
+        }
+
+        if unchanged > 0, !changedMembership.isEmpty {
+            try refreshBacklinksInTransaction(
+                in: library, changedTargetPaths: changedMembership, excludingSourcePaths: upserted
+            )
+        }
+        // A target may have disappeared since discovery. Recheck even freshly
+        // extracted sources that matched it in the inventory.
+        if !unavailable.isEmpty {
+            try refreshBacklinksInTransaction(
+                in: library, changedTargetPaths: unavailable, excludingSourcePaths: []
+            )
+        }
         return SearchSyncSummary(
-            libraryID: library.id,
-            indexedCount: indexedCount,
-            unchangedCount: unchangedCount,
-            deletedCount: deletedCount,
-            skippedCount: skippedCount,
-            totalIndexedInLibrary: totalIndexed
+            libraryID: library.id, indexedCount: upserted.count, unchangedCount: unchanged,
+            deletedCount: deleted, skippedCount: unavailable.count,
+            totalIndexedInLibrary: try documentCount(for: library.id)
         )
     }
 
     /// Rebuilds the entire search index from scratch across all currently available libraries.
-    /// Streams documents one at a time inside a single atomic SQLite transaction so large
+    /// Processes bounded batches inside a single atomic SQLite transaction so large
     /// libraries do not accumulate all document bodies in memory, while rolling back cleanly
     /// if any write or cancellation error occurs.
     ///
@@ -466,48 +487,11 @@ public extension SearchIndex {
                     !SearchExclusions.isExcluded(relativePath: $0.relativePath, in: library)
                 }
 
-                var libraryIndexed = 0
-                var librarySkipped = 0
-
-                for item in allowedItems {
-                    if Task.isCancelled {
-                        throw LibraryScanError.cancelled
-                    }
-
-                    try autoreleasepool {
-                        guard let fileURL = LibraryFileSystem.resolveDocumentURL(
-                                  relativePath: item.relativePath,
-                                  in: library.rootURL
-                              ),
-                              case .loaded(let loaded)? = BoundedDocumentReader.read(fileURL: fileURL, maxFileBytes: maxFileBytes) else {
-                            librarySkipped += 1
-                            return
-                        }
-
-                        let revision = revisionProvider?(item, loaded.revisionData)
-                            ?? SearchRecord.contentRevision(for: loaded.revisionData)
-                        let extracted = SearchRecord.make(
-                            item: item,
-                            library: library,
-                            revision: revision,
-                            source: loaded.source
-                        )
-                        try replaceInTransaction(extracted)
-                        libraryIndexed += 1
-                    }
-                }
-
-                let libraryTotal = try documentCount(for: library.id)
-                summaries.append(
-                    SearchSyncSummary(
-                        libraryID: library.id,
-                        indexedCount: libraryIndexed,
-                        unchangedCount: 0,
-                        deletedCount: 0,
-                        skippedCount: librarySkipped,
-                        totalIndexedInLibrary: libraryTotal
-                    )
-                )
+                summaries.append(try indexDocuments(
+                    allowedItems, in: library, inventory: nil,
+                    maxFileBytes: maxFileBytes, forceReindex: true,
+                    revisionProvider: revisionProvider
+                ))
             }
 
             totalIndexedDocuments = try documentCount()

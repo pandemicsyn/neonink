@@ -500,7 +500,7 @@ public actor SearchIndex {
 
     /// An oversized document's public search revision describes the indexed excerpt.
     /// Keep its verified whole-file revision separately for matching scanner snapshots.
-    struct IndexedDocument {
+    struct IndexedDocument: Sendable {
         let revision: String
         let excerptSourceRevision: String?
 
@@ -583,7 +583,7 @@ public actor SearchIndex {
 
     // MARK: - Internal Helpers for Synchronizer
 
-    func performTransaction(_ operation: () throws -> Void) throws {
+    func performTransaction<Result>(_ operation: () throws -> Result) throws -> Result {
         try database.transaction(operation)
     }
 

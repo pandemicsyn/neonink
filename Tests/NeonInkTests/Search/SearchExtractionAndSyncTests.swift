@@ -663,6 +663,93 @@ struct SearchExtractionAndSyncTests {
         }
     }
 
+    @Test func `inventory resolution agrees with live links and preserves ambiguous and escaped fallbacks`() async throws {
+        try await withTempWorkspace { workspace in
+            let root = workspace.appendingPathComponent("Notes")
+            var library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+            library.exclusions = ["Private"]
+            let sourcePath = "Projects/Plan.md"
+            let source = """
+            # Site  visit
+            [Nearby](List.md) [Other](../Reports/Photo-1.md) [Again](List.md)
+            [Unicode](../Caf%C3%A9.md) [Space](../Trip%20notes.md) [Implicit](../A)
+            [Anchor](List.md#map) [Outside](../../Elsewhere.md) [Private](../Private/Draft.md)
+            [Missing](Lost.md) [Self](Plan.md) [Remote](https://example.org/)
+            """
+            try writeUTF8(source, to: sourcePath, in: root)
+            for path in ["Projects/List.md", "Reports/Photo-1.md", "Café.md", "Trip notes.md", "A.md", "A.markdown", "Private/Draft.md"] {
+                try writeUTF8("title", to: path, in: root)
+            }
+            let item = makeItem(relativePath: sourcePath, in: library)
+            let paths = Set(try LibraryFileSystem.scanLibrary(library).get().map(\.relativePath))
+            func target(_ href: String) -> String? {
+                SearchLinkResolver.scannedTarget(href, from: item.id, in: paths)
+            }
+            #expect(target("List.md") == "Projects/List.md")
+            #expect(target("../Reports/Photo-1.md") == "Reports/Photo-1.md")
+            for href in ["../A", "../Caf%C3%A9.md", "../Trip%20notes.md", "List.md#map", "List.md?v=2",
+                         "../../A.md", "sub/../List.md", "../Private/Draft.md", "Lost.md", "Plan.md", "/A.md"] {
+                #expect(target(href) == nil)
+            }
+            let normal = SearchRecord.make(item: item, library: library, revision: "rev", source: source)
+            let fast = SearchRecord.make(item: item, library: library, revision: "rev", source: source, discoveredPaths: paths)
+            #expect(fast == normal)
+        }
+    }
+
+    @Test func `whitespace shortcuts preserve blocks inline spacing and Unicode`() {
+        for clean in ["", "A", "12. Costs (EUR)", "One two three", "0 / 1 + 2 = 2"] {
+            #expect(WhitespaceNormalizer.block(clean) == clean)
+            #expect(WhitespaceNormalizer.inline(clean) == clean)
+        }
+        let raw = "  A  B\tC\n\n  D\u{00a0}東京\u{3000}👩‍💻   "
+        #expect(WhitespaceNormalizer.block(raw) == "A B C\nD 東京 👩‍💻")
+        #expect(WhitespaceNormalizer.inline(raw) == "A B C D 東京 👩‍💻")
+        #expect(WhitespaceNormalizer.inline("one \t  two ") == "one two")
+    }
+
+    @Test func `parallel preparation limits batches and writes in document order`() throws {
+        let id = UUID()
+        let items = (0..<300).map { i in
+            let path = "Doc-\(i).md"
+            return DocumentItem(
+                id: DocumentID(libraryID: id, relativePath: path), title: path, fileName: path, relativePath: path,
+                directoryPath: "", format: .markdown,
+                fileSize: i == 151 ? SearchDocumentBatches.byteBudget + 1 : Int64(i + 1), modifiedAt: nil
+            )
+        }
+        #expect(SearchDocumentBatches.endIndex(in: items, startingAt: 0) == SearchDocumentBatches.maximumCount)
+        #expect(SearchDocumentBatches.endIndex(in: items, startingAt: 128) == 151)
+        #expect(SearchDocumentBatches.endIndex(in: items, startingAt: 151) == 152)
+        var writes: [String] = []
+        try SearchDocumentBatches.process(items, serial: false, prepare: { $0.relativePath }) { item, prepared in
+            #expect(item.relativePath == prepared)
+            writes.append(prepared)
+        }
+        #expect(writes == items.map(\.relativePath))
+    }
+
+    @Test func `freshly extracted links converge when the target vanishes after discovery`() async throws {
+        try await withTempWorkspace { workspace in
+            let root = workspace.appendingPathComponent("Notes")
+            let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+            let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+            let target = try writeUTF8("Destination", to: "Target.md", in: root)
+            for i in 0..<140 {
+                try writeUTF8("Source \(i) [destination](Target.md)", to: "Source-\(i).md", in: root)
+            }
+            let snapshot = try await LibrarySnapshotScanner().scanSnapshot(for: library).get()
+            try FileManager.default.removeItem(at: target)
+            let summary = try await index.syncLibrary(library, snapshot: snapshot)
+            #expect(summary.indexedCount == 140)
+            #expect(summary.skippedCount == 1)
+            #expect(try await index.backlinks(libraryID: library.id, relativePath: "Target.md", in: [library]).isEmpty)
+            try writeUTF8("Destination", to: "Target.md", in: root)
+            _ = try await index.syncDocument(relativePath: "Target.md", in: library)
+            #expect(try await index.backlinks(libraryID: library.id, relativePath: "Target.md", in: [library]).count == 140)
+        }
+    }
+
     @Test func `snapshot sync checks SQLite independently and resolves links from unchanged sources`() async throws {
         try await withTempWorkspace { workspace in
             let root = workspace.appendingPathComponent("Notes")
