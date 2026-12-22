@@ -1,5 +1,6 @@
 import Foundation
 import NeonInkCore
+import NeonInkKit
 
 // MARK: - Revision comparisons
 
@@ -291,33 +292,22 @@ public struct ReviewSelectionContext: Equatable, Hashable, Sendable {
 /// Explicit audience choice for creating or identifying annotations.
 ///
 /// Always defaults to `.privateNote` so feedback is never implicitly shared with agents.
-public enum ReviewAnnotationAudience: String, CaseIterable, Equatable, Hashable, Sendable {
-    case privateNote
-    case sharedComment
+public typealias ReviewAnnotationAudience = NeonInkKit.ReviewAnnotationAudience
+public typealias ReviewAnnotationTarget = NeonInkKit.ReviewAnnotationTarget
 
-    public var shortLabel: String {
+public extension ReviewAnnotationAudience {
+    var shortLabel: String {
         switch self {
         case .privateNote: return "Private"
         case .sharedComment: return "Shared"
         }
     }
 
-    public var accessibilityLabel: String {
+    var accessibilityLabel: String {
         switch self {
         case .privateNote: return "Private note or highlight"
         case .sharedComment: return "Shared comment"
         }
-    }
-}
-
-/// Stable identifier pairing an annotation UUID with its explicit kind.
-public struct ReviewAnnotationTarget: Equatable, Hashable, Sendable {
-    public let id: UUID
-    public let kind: ReviewAnnotationAudience
-
-    public init(id: UUID, kind: ReviewAnnotationAudience) {
-        self.id = id
-        self.kind = kind
     }
 }
 
