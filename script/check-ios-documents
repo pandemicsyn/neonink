@@ -5,11 +5,11 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
 for sdk in iphoneos iphonesimulator; do
-    triple=arm64-apple-ios17.0
+    triple=arm64-apple-ios18.4
     if [[ "$sdk" == iphonesimulator ]]; then triple+=-simulator; fi
     path="$(xcrun --sdk "$sdk" --show-sdk-path)"
-    args=(--target NeonInkDocuments --triple "$triple" --sdk "$path")
-    echo "Building NeonInkDocuments and Markdown consumer for $triple"
+    args=(--target NeonInkKit --triple "$triple" --sdk "$path")
+    echo "Building NeonInkKit and Markdown consumer for $triple"
     swift build "${args[@]}" -Xswiftc -warnings-as-errors
     bin="$(swift build "${args[@]}" --show-bin-path)"
     xcrun swiftc -swift-version 6 -warnings-as-errors -target "$triple" -sdk "$path" \

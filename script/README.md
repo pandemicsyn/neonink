@@ -12,7 +12,9 @@ Fast incremental checks with `-warnings-as-errors` during active work.
 
 ## `script/check-ios-documents`
 
-With full Xcode selected and both iOS SDKs installed, run `script/check-ios-documents`. It builds the SwiftPM target and compiles [a Markdown reader](ReadMarkdown.swift) against its public API for arm64 iPhoneOS and iPhoneSimulator. iOS 17 is the compile check baseline. This does not link or run an app. To probe the remaining Mac dependencies, run `swift build --target NeonInkKit --triple arm64-apple-ios17.0 --sdk "$(xcrun --sdk iphoneos --show-sdk-path)"` (currently expected to fail in Core).
+With full Xcode selected and both iOS SDKs installed, run `script/check-ios-documents`. CI runs the same command after macOS tests. It builds NeonInkKit (including Core and Documents) for arm64 iOS 18.4 and its simulator with warnings as errors. For each SDK it also compiles [a standalone Markdown reader](ReadMarkdown.swift) against the public Documents API. This checks compilation only. It does not link or run an iOS app.
+
+Run `python3 -B -m unittest script/test_portability.py` from the repository root to check the SwiftPM dependencies and direct imports of Documents, Core and Kit. This also runs in `script/verify` and CI. It uses the selected Xcode toolchain’s SwiftParser to inspect all conditional branches. Review changes to the allowlists in [test_portability.py](test_portability.py) when introducing dependencies.
 
 ## `script/test`
 
