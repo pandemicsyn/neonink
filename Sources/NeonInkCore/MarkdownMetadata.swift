@@ -55,7 +55,7 @@ public struct MarkdownMetadata: Sendable, Equatable {
             guard delimiter == "---" || delimiter == "..." else { continue }
             let yaml = source[start..<lineStart]
             // Alias graphs used as mapping keys can require exponential hashing.
-            guard isBoundedHeader(yaml),
+            guard isBoundedHeader(yaml), hasNoYAMLReferences(yaml),
                   let mapping = try? Yams.compose(yaml: String(yaml))?.mapping else { return nil }
             return (source.startIndex..<cursor, mapping)
         }
@@ -65,7 +65,6 @@ public struct MarkdownMetadata: Sendable, Equatable {
     /// Conservative preflight before composing an untrusted YAML tree. Bound
     /// both block indentation and flow collections, including complex keys.
     private static func isBoundedHeader(_ yaml: Substring) -> Bool {
-        guard !(yaml.utf8.contains(38) && yaml.utf8.contains(42)) else { return false }
         var collections = 0
         for line in yaml.split(whereSeparator: \.isNewline) {
             if line.prefix(while: { $0.isWhitespace || $0 == "-" || $0 == "?" }).count > 64 { return false }
@@ -75,6 +74,36 @@ public struct MarkdownMetadata: Sendable, Equatable {
             }
         }
         return true
+    }
+
+    /// Yams resolves aliases during composition and exposes no public token stream.
+    /// The reserved @ cannot start a YAML token, but is legal in scalar text,
+    /// comments and tag URIs. The probe contains no anchors or aliases. Only
+    /// read values and offsets from the original after this check succeeds.
+    private static func hasNoYAMLReferences(_ yaml: Substring) -> Bool {
+        let anchor = UInt8(ascii: "&")
+        let alias = UInt8(ascii: "*")
+        let reserved = UInt8(ascii: "@")
+        guard yaml.utf8.contains(anchor) || yaml.utf8.contains(alias) else { return true }
+        let probe = yaml.utf8.map { $0 == anchor || $0 == alias ? reserved : $0 }
+        do {
+            return try Yams.compose(yaml: String(decoding: probe, as: UTF8.self))?.mapping != nil
+        } catch YamlError.duplicatedKeysInMapping {
+            // Distinct keys such as 'A&B' and 'A@B' may now look identical.
+            // Retry once with distinct escapes, all still forbidden at token start.
+            var escaped: [UInt8] = []
+            for byte in yaml.utf8 {
+                switch byte {
+                case anchor: escaped.append(contentsOf: "@a".utf8)
+                case alias: escaped.append(contentsOf: "@b".utf8)
+                case reserved: escaped.append(contentsOf: "@@".utf8)
+                default: escaped.append(byte)
+                }
+            }
+            return (try? Yams.compose(yaml: String(decoding: escaped, as: UTF8.self))?.mapping) != nil
+        } catch {
+            return false
+        }
     }
 
     public static func extract(from source: String) -> MarkdownMetadata {
