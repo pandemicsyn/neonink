@@ -841,7 +841,7 @@ private struct SidebarSelectableRow<Content: View>: View {
         }
         .buttonStyle(.plain)
         .onKeyPress(keys: [.return, .space]) { press in
-            guard press.modifiers.isEmpty else { return .ignored }
+            guard press.modifiers.subtracting(.capsLock).isEmpty else { return .ignored }
             action()
             return .handled
         }

@@ -116,7 +116,7 @@ struct DocumentListView: View {
                                 moveSelection(press, in: documents, from: item.id, duplicates: duplicates, proxy: proxy)
                             }
                             .onKeyPress(keys: [.return, .space]) { press in
-                                guard press.modifiers.isEmpty else { return .ignored }
+                                guard press.modifiers.subtracting(.capsLock).isEmpty else { return .ignored }
                                 store.openDocument(item.id)
                                 return .handled
                             }

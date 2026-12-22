@@ -230,8 +230,10 @@ extension AppStore {
         panel.message = "Choose a folder in \(library.displayName)."
         guard panel.runModal() == .OK, let path = panel.url?.standardizedFileURL.path else { return }
         let root = library.rootURL.path
-        guard path == root || path.hasPrefix(root + "/") else { showItemError(ItemOperationError.invalid); return }
-        organize(id, action: .move, directory: String(path.dropFirst(root.count + 1)))
+        let rootComponents = (root as NSString).pathComponents
+        let components = (path as NSString).pathComponents
+        guard components.starts(with: rootComponents) else { showItemError(ItemOperationError.invalid); return }
+        organize(id, action: .move, directory: components.dropFirst(rootComponents.count).joined(separator: "/"))
     }
 
     private func showItemError(_ error: Error) {
@@ -268,7 +270,7 @@ extension AppStore {
                 }
                 let plan: LibraryItemPlan
                 while true {
-                    guard !name.contains("/") else { throw ItemOperationError.invalid }
+                    guard !name.unicodeScalars.contains("/") else { throw ItemOperationError.invalid }
                     let target = action == .trash ? nil : (directory.isEmpty ? name : directory + "/" + name)
                     if action == .move, target == id.relativePath { return }
                     do {
@@ -383,7 +385,7 @@ extension AppStore {
                 scroll.hasVerticalScroller = true
                 let view = NSTextView(frame: scroll.bounds)
                 view.isEditable = false
-                view.string = paths.map { String($0.dropFirst(plan.source.count + 1)) }.joined(separator: "\n")
+                view.string = paths.map { String($0.unicodeScalars.dropFirst(plan.source.unicodeScalars.count + 1)) }.joined(separator: "\n")
                 view.isVerticallyResizable = true
                 scroll.documentView = view
                 alert.accessoryView = scroll

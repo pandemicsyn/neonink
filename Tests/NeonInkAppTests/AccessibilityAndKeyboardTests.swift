@@ -851,6 +851,14 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
         try window.sendPaneKey(" ", 49, modifiers: .option)
         XCTAssertFalse(store.hasPendingReaderOpen)
         XCTAssertEqual(store.currentDocumentID, rows[16].id)
+        for (key, code) in [("\r", UInt16(36)), (" ", UInt16(49))] {
+            try window.sendPaneKey(key, code, modifiers: [.capsLock, .shift])
+            XCTAssertFalse(store.hasPendingReaderOpen)
+            try window.sendPaneKey(key, code, modifiers: .capsLock)
+            XCTAssertTrue(store.hasPendingReaderOpen)
+            store.clearActiveDocument()
+            XCTAssertFalse(store.hasPendingReaderOpen)
+        }
         try window.sendPaneKey("\r", 36)
         let opened = await waitUntil { store.currentDocumentID == rows[0].id }
         XCTAssertTrue(opened)

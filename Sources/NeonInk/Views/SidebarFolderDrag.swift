@@ -71,7 +71,7 @@ struct SidebarFolderDrag: ViewModifier {
               let target = frames.first(where: { $0.value.contains(point) })?.key,
               source.libraryID == target.libraryID, !source.relativePath.isEmpty,
               source != target, source.directoryPath != target.relativePath,
-              !target.relativePath.hasPrefix(source.relativePath + "/") else { return nil }
+              !LibraryItemPlan.isDescendant(target.relativePath, of: source.relativePath, caseSensitive: true) else { return nil }
         return target
     }
 }

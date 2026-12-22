@@ -82,13 +82,28 @@ final class LibraryItemOperationTests: XCTestCase {
         XCTAssertFalse(LibraryItemPlan.isDescendant("a/A", of: "A", caseSensitive: true))
         XCTAssertTrue(LibraryItemPlan.isDescendant("a/A", of: "A", caseSensitive: false))
         for sensitive in [true, false] {
+            XCTAssertTrue(LibraryItemPlan.isDescendant("Cafe\u{0301}/\u{0301}Photos", of: "Café", caseSensitive: sensitive))
             XCTAssertTrue(LibraryItemPlan.isDescendant("A/Child/A", of: "A", caseSensitive: sensitive))
             XCTAssertFalse(LibraryItemPlan.isDescendant("Archive/A", of: "A", caseSensitive: sensitive))
         }
         for action in [LibraryItemPlan.Action.copy, .move] {
+            for path in ["Field/\u{0301}Photos", "Archive//\u{0301}Photos", "./\u{0301}Photos", "Archive/../\u{0301}Photos", "/\u{0301}Photos"] {
+                XCTAssertThrowsError(try LibraryItemPlan(library: library, source: "Field", action: action, destination: path)) { error in
+                    guard case ItemOperationError.invalid = error else { return XCTFail("Expected invalid path, got \(error)") }
+                }
+            }
             XCTAssertThrowsError(try LibraryItemPlan(library: library, source: "Field", action: action, destination: "Field/Day/Field"))
             XCTAssertThrowsError(try LibraryItemPlan(library: library, source: "Field", action: action, destination: "field/Day/Field"))
         }
+    }
+
+    func testCopyPreservesLeadingCombiningMarkInChildName() throws {
+        let name = "\u{0301}Photos"
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("Field/" + name), withIntermediateDirectories: false)
+        let plan = try LibraryItemPlan(library: library, source: "Field", action: .copy, destination: "Archive/Field")
+        XCTAssertEqual(plan.mapping["Field/" + name], "Archive/Field/" + name)
+        _ = try plan.execute(stateURL: state)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("Archive/Field/" + name).path))
     }
 
     func testLargeTreeAndCaseOnlyRename() throws {

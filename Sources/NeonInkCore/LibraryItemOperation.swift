@@ -26,7 +26,7 @@ public struct LibraryItemPlan: Sendable {
     public var paths: [String] { entries.keys.sorted() }
     public var mapping: [String: String] {
         guard let destination else { return [:] }
-        return Dictionary(uniqueKeysWithValues: paths.map { ($0, destination + $0.dropFirst(source.count)) })
+        return Dictionary(uniqueKeysWithValues: paths.map { ($0, destination + $0.itemSuffix(after: source)) })
     }
 
     private struct Entry: Equatable, Sendable {
@@ -45,15 +45,15 @@ public struct LibraryItemPlan: Sendable {
 
     public func matchesSnapshot(_ snapshot: LibrarySnapshot) -> Bool {
         guard snapshot.libraryID == library.id, snapshot.scannedRootIdentity == liveRoot else { return false }
-        for (id, document) in snapshot.documents where id.relativePath == source || id.relativePath.hasPrefix(source + "/") {
+        for (id, document) in snapshot.documents where id.relativePath == source || Self.isDescendant(id.relativePath, of: source, caseSensitive: true) {
             guard let entry = entries[id.relativePath], entry.inode == document.filesystemIdentity?.fileNumber else { return false }
         }
         return isFolder || snapshot.documents[DocumentID(libraryID: library.id, relativePath: source)] != nil
     }
 
     private static func validate(_ path: String) throws {
-        guard !path.contains(":"), !path.contains("\\"), !path.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
-              path.split(separator: "/", omittingEmptySubsequences: false).allSatisfy({
+        guard !path.unicodeScalars.contains(":"), !path.unicodeScalars.contains("\\"), !path.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
+              path.itemComponents.allSatisfy({
                   !$0.isEmpty && $0 != "." && $0 != ".." && $0.utf8.count <= 255
               }) else { throw ItemOperationError.invalid }
     }
@@ -74,9 +74,12 @@ public struct LibraryItemPlan: Sendable {
         return fd
     }
 
-    static func isDescendant(_ destination: String, of source: String, caseSensitive: Bool) -> Bool {
-        if caseSensitive { return destination.hasPrefix(source + "/") }
-        return destination.lowercased().hasPrefix(source.lowercased() + "/")
+    package static func isDescendant(_ destination: String, of source: String, caseSensitive: Bool) -> Bool {
+        let parent = source.itemComponents
+        let child = destination.itemComponents
+        return child.count > parent.count && child.starts(with: parent) { lhs, rhs in
+            caseSensitive ? lhs == rhs : lhs.lowercased() == rhs.lowercased()
+        }
     }
 
     public init(library: LibraryRecord, source: String, action: Action, destination: String? = nil) throws {
@@ -127,13 +130,13 @@ public struct LibraryItemPlan: Sendable {
                     throw ItemOperationError.restrictedCopy
                 }
             }
-            let targets = [path] + (destination.map { [$0 + path.dropFirst(source.count)] } ?? [])
+            let targets = [path] + (destination.map { [$0 + path.itemSuffix(after: source)] } ?? [])
             let finderMetadata = path != source && !entry.folder && path.itemName == ".DS_Store"
             if !finderMetadata && (action != .trash || path == source) {
                 guard info.st_flags & UInt32(UF_HIDDEN) == 0,
                       !entry.folder || !PinnedFileAccess.isPackageDirectory(atRealPath: root.realPath + "/" + path), targets.allSatisfy({ target in
-                          !target.split(separator: "/").contains(where: { $0.hasPrefix(".") }) &&
-                              !PinnedFileAccess.hasPackageAncestorComponent(target.components(separatedBy: "/"), includeLeaf: entry.folder) &&
+                          !target.itemComponents.contains(where: { $0.unicodeScalars.first == "." }) &&
+                              !PinnedFileAccess.hasPackageAncestorComponent(target.itemComponents, includeLeaf: entry.folder) &&
                               !PinnedFileAccess.isPathExcluded(relativePath: target, exclusions: library.exclusions,
                                                                isCaseSensitiveVolume: root.isCaseSensitiveVolume, isDirectory: entry.folder)
                       }) else { throw ItemOperationError.unsafe }
@@ -234,7 +237,7 @@ public struct LibraryItemPlan: Sendable {
         defer { close(fd); unlinkat(to, staging, AT_REMOVEDIR) }
         do {
             for path in paths {
-                let target = "item" + path.dropFirst(source.count)
+                let target = "item" + path.itemSuffix(after: source)
                 if entries[path]?.folder == true {
                     let parent = openat(fd, target.parentPath.isEmpty ? "." : target.parentPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
                     guard parent >= 0 else { throw ItemOperationError.unavailable }
@@ -256,7 +259,7 @@ public struct LibraryItemPlan: Sendable {
             for path in paths.reversed() where entries[path]?.folder == true {
                 let input = try Self.directory(path, root: root)
                 defer { close(input) }
-                let output = openat(fd, "item" + path.dropFirst(source.count), O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
+                let output = openat(fd, "item" + path.itemSuffix(after: source), O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
                 guard output >= 0 else { throw ItemOperationError.unavailable }
                 defer { close(output) }
                 guard fcopyfile(input, output, nil, copyfile_flags_t(COPYFILE_XATTR | COPYFILE_STAT)) == 0 else { throw ItemOperationError.unavailable }
@@ -287,7 +290,7 @@ public struct LibraryItemPlan: Sendable {
             defer { close(to) }
             guard let parent, PinnedRootIdentityGuard.captureIdentity(ofDirectoryFD: to) == parent else { throw ItemOperationError.changed }
             for (path, entry) in plan.entries {
-                let item = url.path + path.dropFirst(source.count)
+                let item = url.path + path.itemSuffix(after: source)
                 let fd = open(item, O_EVTONLY | O_NOFOLLOW_ANY | O_CLOEXEC)
                 guard fd >= 0 else { throw ItemOperationError.changed }
                 defer { close(fd) }
@@ -302,6 +305,17 @@ public struct LibraryItemPlan: Sendable {
 }
 
 private extension String {
+    /// A combining mark can join the slash in a Swift Character. Split on
+    /// the actual separator and keep empty components for validation.
+    var itemComponents: [String] {
+        unicodeScalars.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+    }
+
+    /// Inventory paths are built by appending names to the exact source.
+    func itemSuffix(after source: String) -> String {
+        String(unicodeScalars.dropFirst(source.unicodeScalars.count))
+    }
+
     var parentPath: String { (self as NSString).deletingLastPathComponent }
     var itemName: String { (self as NSString).lastPathComponent }
 }
