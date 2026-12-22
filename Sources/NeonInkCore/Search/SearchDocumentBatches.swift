@@ -1,5 +1,5 @@
 import Foundation
-import Synchronization
+import os
 
 /// Prepare records off the index actor's isolated state. Only the caller writes
 /// SQLite, in discovery order, without yielding its transaction to another task.
@@ -39,8 +39,8 @@ enum SearchDocumentBatches {
             } else {
                 // Claim large documents first to avoid leaving one worker with all
                 // the long reads at the end of a batch. Each parser is local to a file.
-                let pending = Mutex(batch.indices.sorted { batch[$0].fileSize < batch[$1].fileSize })
-                let ready = Mutex([(Int, Record)]())
+                let pending = OSAllocatedUnfairLock(initialState: batch.indices.sorted { batch[$0].fileSize < batch[$1].fileSize })
+                let ready = OSAllocatedUnfairLock(initialState: [(Int, Record)]())
                 DispatchQueue.concurrentPerform(iterations: workers) { _ in
                     while let position = pending.withLock({ $0.popLast() }) {
                         let record = autoreleasepool { prepare(batch[position]) }
