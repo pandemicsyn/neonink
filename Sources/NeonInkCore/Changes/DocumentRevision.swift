@@ -2,6 +2,52 @@ import CryptoKit
 import Darwin
 import Foundation
 
+/// Extra evidence for reusing a content revision. Date alone loses sub-microsecond
+/// precision, and an in-place edit can restore both the original size and mtime.
+struct DocumentFileVersion: Codable, Hashable, Sendable {
+    let modifiedSeconds: Int
+    let modifiedNanoseconds: Int
+    let inodeGeneration: UInt32
+    let writeGeneration: UInt32?
+
+    var modifiedAt: Date {
+        Date(timeIntervalSince1970: Double(modifiedSeconds) + Double(modifiedNanoseconds) / 1_000_000_000)
+    }
+
+    var hasWriteGeneration: Bool { (writeGeneration ?? 0) != 0 }
+}
+
+/// All fields come from the same open regular file, including the data write counter.
+struct DocumentFileStat: Equatable {
+    let identity: FilesystemIdentity
+    let fileSize: Int64
+    let version: DocumentFileVersion
+
+    init(_ st: stat, writeGeneration: UInt32?) {
+        identity = FilesystemIdentity(systemNumber: UInt64(bitPattern: Int64(st.st_dev)), fileNumber: UInt64(st.st_ino))
+        fileSize = Int64(st.st_size)
+        version = DocumentFileVersion(
+            modifiedSeconds: st.st_mtimespec.tv_sec,
+            modifiedNanoseconds: st.st_mtimespec.tv_nsec,
+            inodeGeneration: st.st_gen,
+            writeGeneration: writeGeneration
+        )
+    }
+
+    static func read(
+        _ fd: Int32,
+        generation: (Int32) -> UInt32? = PinnedFileAccess.dataWriteGenerationCount
+    ) -> Self? {
+        var st = stat()
+        guard Darwin.fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { return nil }
+        return Self(st, writeGeneration: generation(fd))
+    }
+
+    func matches(_ document: DocumentSnapshot) -> Bool {
+        identity == document.filesystemIdentity && fileSize == document.item.fileSize && version == document.fileVersion
+    }
+}
+
 /// Lightweight, Codable revision and filesystem-identity record for a single document.
 /// Integration can persist these outside user libraries and feed them back into `LibraryBaseline`
 /// for cold-start reconciliation on launch.
@@ -12,6 +58,7 @@ public struct DocumentRevisionMetadata: Hashable, Codable, Sendable {
     public let filesystemIdentity: FilesystemIdentity?
     public let fileSize: Int64
     public let modifiedAt: Date?
+    var fileVersion: DocumentFileVersion?
 
     public init(
         documentID: DocumentID,
@@ -34,6 +81,7 @@ public struct DocumentRevisionMetadata: Hashable, Codable, Sendable {
         case fileNumber
         case fileSize
         case modifiedAt
+        case fileVersion
     }
 
     public init(from decoder: Decoder) throws {
@@ -49,6 +97,8 @@ public struct DocumentRevisionMetadata: Hashable, Codable, Sendable {
         }
         self.fileSize = try container.decodeIfPresent(Int64.self, forKey: .fileSize) ?? 0
         self.modifiedAt = try container.decodeIfPresent(Date.self, forKey: .modifiedAt)
+        // An old or incomplete cache entry only costs a rehash, never the whole workspace.
+        self.fileVersion = try? container.decodeIfPresent(DocumentFileVersion.self, forKey: .fileVersion)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -61,6 +111,7 @@ public struct DocumentRevisionMetadata: Hashable, Codable, Sendable {
         }
         try container.encode(fileSize, forKey: .fileSize)
         try container.encodeIfPresent(modifiedAt, forKey: .modifiedAt)
+        try container.encodeIfPresent(fileVersion, forKey: .fileVersion)
     }
 }
 
@@ -70,17 +121,21 @@ public struct DocumentSnapshot: Hashable, Identifiable, Sendable {
     /// Stable lowercase 64-character SHA-256 hex digest of the raw file bytes.
     public let revision: String
     public let filesystemIdentity: FilesystemIdentity?
+    /// Only set for a stable read or validated cache hit.
+    var fileVersion: DocumentFileVersion?
 
     public var id: DocumentID { item.id }
 
     public var metadata: DocumentRevisionMetadata {
-        DocumentRevisionMetadata(
+        var result = DocumentRevisionMetadata(
             documentID: item.id,
             revision: revision,
             filesystemIdentity: filesystemIdentity,
             fileSize: item.fileSize,
             modifiedAt: item.modifiedAt
         )
+        if fileVersion?.hasWriteGeneration == true { result.fileVersion = fileVersion }
+        return result
     }
 
     public init(
@@ -98,6 +153,8 @@ public struct DocumentSnapshot: Hashable, Identifiable, Sendable {
 public struct LibrarySnapshot: Equatable, Sendable {
     /// Identity of the directory pinned during discovery. Synthetic snapshots may omit it.
     public let scannedRootIdentity: FilesystemIdentity?
+    /// Only a completed filesystem scan can supply the inventory used for search.
+    var scannedExclusions: [String]?
     public let libraryID: UUID
     public let rootPath: String
     public let capturedAt: Date

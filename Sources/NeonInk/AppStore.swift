@@ -1267,7 +1267,7 @@ public final class AppStore {
         // The review-store await above can interleave with removal or reordering.
         guard snapshotRootIsCurrent(), let currentLibrary = library(for: libraryID) else { return }
         scheduleSearchSync(
-            for: currentLibrary, reconciliation: effectiveReconciliation, initialBaseline: effectiveIsInitialBaseline
+            for: currentLibrary, snapshot: snapshot, reconciliation: effectiveReconciliation, initialBaseline: effectiveIsInitialBaseline
         )
 
         await refreshReviewInboxFromStore()
@@ -1490,6 +1490,7 @@ public final class AppStore {
 
     private func scheduleSearchSync(
         for library: LibraryRecord,
+        snapshot: LibrarySnapshot,
         reconciliation: LibraryReconciliation?,
         initialBaseline: Bool
     ) {
@@ -1498,6 +1499,7 @@ public final class AppStore {
         let libraryID = library.id
         lastSearchSyncTask = searchSession.indexSnapshot(
             for: library,
+            snapshot: snapshot,
             reconciliation: reconciliation,
             initialBaseline: initialBaseline,
             pendingFullSync: &pendingFullSearchResyncLibraryIDs,

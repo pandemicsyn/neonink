@@ -93,6 +93,17 @@ public actor SearchIndex {
     private let database: SearchDatabase
     private var pendingRecoveryID: UUID?
 
+    enum SyncActivity: Equatable, Sendable {
+        case read(String)
+        case hash(String)
+    }
+
+    private(set) var onSyncActivity: (@Sendable (SyncActivity) -> Void)?
+
+    func observeSyncForTesting(_ observer: @escaping @Sendable (SyncActivity) -> Void) {
+        onSyncActivity = observer
+    }
+
     public static func defaultDatabaseURL() -> URL {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
@@ -484,16 +495,43 @@ public actor SearchIndex {
     }
 
     public func indexedRevisions(for libraryID: UUID) throws -> [String: String] {
-        var revisions: [String: String] = [:]
+        try indexedDocuments(for: libraryID).mapValues(\.revision)
+    }
+
+    /// An oversized document's public search revision describes the indexed excerpt.
+    /// Keep its verified whole-file revision separately for matching scanner snapshots.
+    struct IndexedDocument {
+        let revision: String
+        let excerptSourceRevision: String?
+
+        func matches(_ scanned: DocumentSnapshot, maxFileBytes: Int) -> Bool {
+            guard scanned.fileVersion != nil else { return false }
+            let expected = scanned.item.fileSize > maxFileBytes ? excerptSourceRevision : revision
+            return expected == scanned.revision
+        }
+    }
+
+    func indexedDocuments(for libraryID: UUID) throws -> [String: IndexedDocument] {
+        var revisions: [String: IndexedDocument] = [:]
         try database.run(
-            "SELECT path, revision FROM documents WHERE library = ?",
+            "SELECT path, revision, excerpt_source_revision FROM documents WHERE library = ?",
             [libraryID.uuidString]
         ) { statement in
             let path = SearchDatabase.text(statement, 0)
-            let revision = SearchDatabase.text(statement, 1)
-            revisions[path] = revision
+            let source = SearchDatabase.text(statement, 2)
+            revisions[path] = IndexedDocument(
+                revision: SearchDatabase.text(statement, 1),
+                excerptSourceRevision: source.isEmpty ? nil : source
+            )
         }
         return revisions
+    }
+
+    func setExcerptSourceRevision(_ revision: String, for id: DocumentID) throws {
+        try database.run(
+            "UPDATE documents SET excerpt_source_revision = ? WHERE library = ? AND path = ?",
+            [revision, id.libraryID.uuidString, id.relativePath]
+        )
     }
 
     public func indexedLibraryIDs() throws -> Set<UUID> {
@@ -799,10 +837,18 @@ public actor SearchIndex {
                 """
                 CREATE TABLE IF NOT EXISTS documents (
                     id INTEGER PRIMARY KEY, library TEXT NOT NULL, path TEXT NOT NULL,
-                    revision TEXT NOT NULL, title TEXT NOT NULL, UNIQUE(library, path)
+                    revision TEXT NOT NULL, title TEXT NOT NULL, excerpt_source_revision TEXT,
+                    UNIQUE(library, path)
                 )
                 """
             )
+            var hasExcerptSourceRevision = false
+            try db.run("PRAGMA table_info(documents)") { row in
+                if SearchDatabase.text(row, 1) == "excerpt_source_revision" { hasExcerptSourceRevision = true }
+            }
+            if !hasExcerptSourceRevision {
+                try db.run("ALTER TABLE documents ADD COLUMN excerpt_source_revision TEXT")
+            }
             try db.run("CREATE VIRTUAL TABLE IF NOT EXISTS content_fts USING fts5(title, headings, body)")
             try db.run(
                 """

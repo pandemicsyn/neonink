@@ -1,7 +1,8 @@
 import CryptoKit
 import Foundation
-import NeonInkCore
+@testable import NeonInkCore
 import SQLite3
+import Synchronization
 import Testing
 
 struct SearchExtractionAndSyncTests {
@@ -103,8 +104,10 @@ struct SearchExtractionAndSyncTests {
             defer { sqlite3_close(connection) }
             try #require(sqlite3_exec(connection, "ALTER TABLE link_candidates DROP COLUMN resolved", nil, nil, nil) == SQLITE_OK)
             try #require(sqlite3_exec(connection, "ALTER TABLE link_candidates DROP COLUMN excerpts", nil, nil, nil) == SQLITE_OK)
+            try #require(sqlite3_exec(connection, "ALTER TABLE documents DROP COLUMN excerpt_source_revision", nil, nil, nil) == SQLITE_OK)
             let reopened = try SearchIndex(databaseURL: database)
-            let refreshed = try await reopened.syncLibrary(library)
+            let snapshot = try await LibrarySnapshotScanner().scanSnapshot(for: library).get()
+            let refreshed = try await reopened.syncLibrary(library, snapshot: snapshot)
             #expect(refreshed.indexedCount == 2)
             #expect(refreshed.unchangedCount == 1)
             let upgraded = try await references(reopened)
@@ -660,7 +663,119 @@ struct SearchExtractionAndSyncTests {
         }
     }
 
+    @Test func `snapshot sync checks SQLite independently and resolves links from unchanged sources`() async throws {
+        try await withTempWorkspace { workspace in
+            let root = workspace.appendingPathComponent("Notes")
+            let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+            let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+            let scanner = LibrarySnapshotScanner()
+            try writeUTF8("[Existing](First.md) and [Future](Later.md)", to: "Source.md", in: root)
+            let first = try writeUTF8("First", to: "First.md", in: root)
+            _ = try await index.syncLibrary(library)
+            try FileManager.default.removeItem(at: first)
+            try writeUTF8("Later", to: "Later.md", in: root)
+            let snapshot = try await scanner.scanSnapshot(for: library).get()
+            let reads = Mutex<[String]>([])
+            await index.observeSyncForTesting { event in
+                if case .read(let path) = event { reads.withLock { $0.append(path) } }
+            }
+            let summary = try await index.syncLibrary(library, snapshot: snapshot)
+            #expect(summary.indexedCount == 1)
+            #expect(summary.deletedCount == 1)
+            #expect(reads.withLock { $0 } == ["Later.md"])
+            #expect(try await index.backlinks(libraryID: library.id, relativePath: "First.md", in: [library]).isEmpty)
+            let links = try await index.backlinks(libraryID: library.id, relativePath: "Later.md", in: [library])
+            #expect(links.map(\.relativePath) == ["Source.md"])
+
+            // Simulate an empty database alongside a complete, current library baseline.
+            try await index.reset()
+            let repaired = try await index.syncLibrary(library, snapshot: snapshot)
+            #expect(repaired.indexedCount == 2)
+            #expect(try await index.backlinks(libraryID: library.id, relativePath: "Later.md", in: [library]) == links)
+        }
+    }
+
+    @Test func `snapshot digest cannot label different bytes and exclusions supersede an old scan`() async throws {
+        try await withTempWorkspace { workspace in
+            let root = workspace.appendingPathComponent("Notes")
+            var library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+            let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+            try writeUTF8("before", to: "Plan.md", in: root)
+            let snapshot = try await LibrarySnapshotScanner().scanSnapshot(for: library).get()
+            try writeUTF8("edited", to: "Plan.md", in: root)
+            let activity = Mutex<[SearchIndex.SyncActivity]>([])
+            await index.observeSyncForTesting { event in activity.withLock { $0.append(event) } }
+            _ = try await index.syncLibrary(library, snapshot: snapshot)
+            #expect(activity.withLock { $0 } == [.read("Plan.md"), .hash("Plan.md")])
+            let current = try await index.search("edited", in: [library])
+            #expect(current.map(\.revision) == [SearchRecord.contentRevision(for: "edited")])
+            library.exclusions.append("Plan.md")
+            try writeUTF8("included", to: "New.md", in: root)
+            _ = try await index.syncLibrary(library, snapshot: snapshot)
+            let remaining = try await index.indexedRevisions(for: library.id)
+            #expect(Set(remaining.keys) == ["New.md"])
+        }
+    }
+
+    @Test func `snapshot sync preserves the index when the scanned library folder was replaced`() async throws {
+        try await withTempWorkspace { workspace in
+            let root = workspace.appendingPathComponent("Notes")
+            let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+            let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+            try writeUTF8("original", to: "Plan.md", in: root)
+            let snapshot = try await LibrarySnapshotScanner().scanSnapshot(for: library).get()
+            _ = try await index.syncLibrary(library, snapshot: snapshot)
+            try FileManager.default.moveItem(at: root, to: workspace.appendingPathComponent("Moved"))
+            try writeUTF8("replacement", to: "Other.md", in: root)
+            await #expect(throws: LibraryScanError.folderUnavailable(library.rootPath)) {
+                try await index.syncLibrary(library, snapshot: snapshot)
+            }
+            let remaining = try await index.indexedRevisions(for: library.id)
+            #expect(Set(remaining.keys) == ["Plan.md"])
+        }
+    }
+
     // MARK: - Oversized & Invalid UTF-8 Resilience
+
+    @Test func `launch remembers the source of an oversized excerpt without changing its search revision`() async throws {
+        try await withTempWorkspace { workspace in
+            let root = workspace.appendingPathComponent("Reports")
+            let database = workspace.appendingPathComponent("search.sqlite")
+            let library = LibraryRecord(displayName: "Reports", rootPath: root.path)
+            let scanner = LibrarySnapshotScanner()
+            let padding = String(repeating: " ", count: DocumentLoader.defaultMaxRenderBytes)
+            try writeUTF8("Heading\n" + padding + "tailone", to: "Large.md", in: root)
+            let first = try await scanner.scanSnapshot(for: library).get()
+            let index = try SearchIndex(databaseURL: database)
+            // A previous caller indexing the full file with a higher limit cannot
+            // stand in for the bounded excerpt used at launch.
+            let wholeRevision = try #require(first.documents.values.first?.revision)
+            try await index.upsert(SearchRecord(
+                libraryID: library.id, relativePath: "Large.md", revision: wholeRevision,
+                title: "Large", headings: [], body: "Heading tailone", outboundLinks: []
+            ))
+            _ = try await index.syncLibrary(library, snapshot: first)
+            let revisions = try await index.indexedRevisions(for: library.id)
+            #expect(revisions["Large.md"] != wholeRevision)
+            #expect(try await index.search("tailone", in: [library]).isEmpty)
+
+            let reopened = try SearchIndex(databaseURL: database)
+            let reads = Mutex(0)
+            await reopened.observeSyncForTesting { event in
+                if case .read = event { reads.withLock { $0 += 1 } }
+            }
+            _ = try await reopened.syncLibrary(library, snapshot: first)
+            let supported = first.documents.values.first?.fileVersion?.hasWriteGeneration == true
+            #expect(reads.withLock { $0 } == (supported ? 0 : 1))
+            try writeUTF8("Heading\n" + padding + "tailtwo", to: "Large.md", in: root)
+            let next = try await scanner.scanSnapshot(for: library).get()
+            let updated = try await reopened.syncLibrary(library, snapshot: next)
+            #expect(updated.unchangedCount == 1)
+            #expect(try await reopened.indexedRevisions(for: library.id) == revisions)
+            _ = try await reopened.syncLibrary(library, snapshot: next)
+            #expect(reads.withLock { $0 } == (supported ? 1 : 3))
+        }
+    }
 
     @Test func `sync handles oversized and invalid UTF 8 files safely`() async throws {
         try await withTempWorkspace { workspace in

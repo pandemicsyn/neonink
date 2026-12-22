@@ -106,12 +106,11 @@ public actor LibraryChangeMonitor {
         var watchedRootIdentity: FilesystemIdentity?
         var watcher: (any LibraryObservation)?
         var currentSnapshot: LibrarySnapshot?
-        var fileCache: [DocumentID: LibrarySnapshotScanner.CachedFileEntry] = [:]
         var pendingColdStartBaseline: LibraryBaseline?
         var unavailableError: LibraryScanError?
         var latestEvent: (sequence: UInt64, event: LibraryChangeEvent)?
         var isScanning: Bool = false
-        var activeScanTask: Task<Result<LibrarySnapshotScanner.ScanData, LibraryScanError>, Never>?
+        var activeScanTask: Task<Result<LibrarySnapshot, LibraryScanError>, Never>?
         var activeScanNeedsFullScan: Bool = false
         var activeScanDirtyPaths: Set<String> = []
         var debounceTask: Task<Void, Never>?
@@ -305,7 +304,8 @@ public actor LibraryChangeMonitor {
             expectedGeneration: nextGeneration,
             dirtyRelativePaths: nil,
             preScanEventIDForWatcher: preScanEventID,
-            alwaysEmitUnavailable: true
+            alwaysEmitUnavailable: true,
+            launchBaseline: baseline
         )
     }
 
@@ -612,7 +612,8 @@ public actor LibraryChangeMonitor {
         expectedGeneration: UInt64,
         dirtyRelativePaths: Set<String>?,
         preScanEventIDForWatcher: UInt64?,
-        alwaysEmitUnavailable: Bool
+        alwaysEmitUnavailable: Bool,
+        launchBaseline: LibraryBaseline? = nil
     ) async -> Result<LibraryScanOutcome, LibraryScanError> {
         guard var state = states[libraryID], state.generation == expectedGeneration else {
             return .failure(.cancelled)
@@ -627,15 +628,17 @@ public actor LibraryChangeMonitor {
         state.activeScanDirtyPaths = thisScanDirtyPaths
 
         let library = state.library
-        let previousCache = state.fileCache
-        let scanner = self.scanner
-
-        let scanTask = Task<Result<LibrarySnapshotScanner.ScanData, LibraryScanError>, Never> {
-            await scanner.scanSnapshotData(
-                for: library,
-                previousCache: previousCache,
-                dirtyRelativePaths: dirtyRelativePaths
-            )
+        let cache: LibrarySnapshotScanner.RevisionCache?
+        if let launchBaseline {
+            cache = .coldStart(launchBaseline)
+        } else if let dirtyRelativePaths, let previous = state.currentSnapshot {
+            cache = .live(previous, dirtyPaths: dirtyRelativePaths)
+        } else {
+            // Explicit refresh, dropped events and error recovery always rehash.
+            cache = nil
+        }
+        let scanTask = Task { [scanner] in
+            await scanner.scanSnapshot(for: library, reusing: cache)
         }
         state.activeScanTask = scanTask
         states[libraryID] = state
@@ -697,54 +700,51 @@ public actor LibraryChangeMonitor {
             }
             finalResult = .failure(error)
 
-        case .success(let scanData):
+        case .success(let snapshot):
             let wasUnavailable = (updatedState.unavailableError != nil)
             updatedState.unavailableError = nil
 
             ensureWatcherActive(
                 state: &updatedState,
-                rootPath: scanData.snapshot.rootPath,
-                rootIdentity: scanData.rootIdentity,
+                rootPath: snapshot.rootPath,
+                rootIdentity: snapshot.scannedRootIdentity,
                 sinceEventID: preScanEventIDForWatcher
             )
 
             if let previousSnapshot = updatedState.currentSnapshot {
                 let reconciliation = LibraryReconciler.reconcile(
                     previous: previousSnapshot,
-                    current: scanData.snapshot
+                    current: snapshot
                 )
-                updatedState.currentSnapshot = scanData.snapshot
-                updatedState.fileCache = scanData.cache
+                updatedState.currentSnapshot = snapshot
                 states[libraryID] = updatedState
 
                 if reconciliation.hasChanges || wasUnavailable {
-                    emit(.updated(snapshot: scanData.snapshot, reconciliation: reconciliation))
+                    emit(.updated(snapshot: snapshot, reconciliation: reconciliation))
                 }
                 finalResult = .success(
-                    LibraryScanOutcome(snapshot: scanData.snapshot, reconciliation: reconciliation)
+                    LibraryScanOutcome(snapshot: snapshot, reconciliation: reconciliation)
                 )
             } else if let coldStartBaseline = updatedState.pendingColdStartBaseline {
                 let reconciliation = LibraryReconciler.reconcile(
                     baseline: coldStartBaseline,
-                    current: scanData.snapshot
+                    current: snapshot
                 )
-                updatedState.currentSnapshot = scanData.snapshot
-                updatedState.fileCache = scanData.cache
+                updatedState.currentSnapshot = snapshot
                 updatedState.pendingColdStartBaseline = nil
                 states[libraryID] = updatedState
 
-                emit(.coldStart(snapshot: scanData.snapshot, reconciliation: reconciliation))
+                emit(.coldStart(snapshot: snapshot, reconciliation: reconciliation))
                 finalResult = .success(
-                    LibraryScanOutcome(snapshot: scanData.snapshot, reconciliation: reconciliation)
+                    LibraryScanOutcome(snapshot: snapshot, reconciliation: reconciliation)
                 )
             } else {
-                updatedState.currentSnapshot = scanData.snapshot
-                updatedState.fileCache = scanData.cache
+                updatedState.currentSnapshot = snapshot
                 states[libraryID] = updatedState
 
-                emit(.baseline(scanData.snapshot))
+                emit(.baseline(snapshot))
                 finalResult = .success(
-                    LibraryScanOutcome(snapshot: scanData.snapshot, reconciliation: nil)
+                    LibraryScanOutcome(snapshot: snapshot, reconciliation: nil)
                 )
             }
         }

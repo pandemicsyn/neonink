@@ -553,6 +553,7 @@ public actor SearchIndexCoordinator {
         var library: LibraryRecord
         var requiresFullSync: Bool
         var dirtyPaths: Set<String>
+        var snapshot: LibrarySnapshot?
     }
 
     private struct PendingRebuildRequest {
@@ -651,7 +652,8 @@ public actor SearchIndexCoordinator {
     public func enqueueSync(
         for library: LibraryRecord,
         reconciliation: LibraryReconciliation?,
-        forceFullSync: Bool
+        forceFullSync: Bool,
+        snapshot: LibrarySnapshot? = nil
     ) async throws {
         guard !removedLibraryIDs.contains(library.id) else { return }
 
@@ -679,6 +681,7 @@ public actor SearchIndexCoordinator {
 
         if var existing = pendingWorkByLibrary[library.id] {
             existing.library = library
+            existing.snapshot = nil
             existing.requiresFullSync = existing.requiresFullSync || needsFull
             if !existing.requiresFullSync {
                 existing.dirtyPaths.formUnion(incomingPaths)
@@ -694,7 +697,9 @@ public actor SearchIndexCoordinator {
             pendingWorkByLibrary[library.id] = PendingLibraryWork(
                 library: library,
                 requiresFullSync: needsFull,
-                dirtyPaths: needsFull ? [] : incomingPaths
+                dirtyPaths: needsFull ? [] : incomingPaths,
+                // Queued and coalesced work must observe edits made after the scan.
+                snapshot: needsFull && !isRebuilding && !activeLibraryWorkers.contains(library.id) ? snapshot : nil
             )
         }
 
@@ -1124,7 +1129,7 @@ public actor SearchIndexCoordinator {
                 }
 
                 if work.requiresFullSync {
-                    _ = try await activeIndex.syncLibrary(work.library)
+                    _ = try await activeIndex.syncLibrary(work.library, snapshot: work.snapshot)
                     if removedLibraryIDs.contains(libraryID) {
                         pendingWorkByLibrary.removeValue(forKey: libraryID)
                         try? await activeIndex.removeLibrary(libraryID)

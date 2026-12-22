@@ -47,18 +47,34 @@ private enum BoundedDocumentReader {
         let revisionData: Data
         let isTruncatedExcerpt: Bool
         let fileSizeBytes: Int64
+        var scannedRevision: String?
     }
 
     static func read(
         fileURL: URL,
         maxFileBytes: Int,
-        excerptBytes: Int = DocumentLoader.fallbackExcerptBytes
+        scanned: DocumentSnapshot? = nil
     ) -> LoadedSource? {
         guard let handle = try? FileHandle(forReadingFrom: fileURL) else {
             return nil
         }
         defer { try? handle.close() }
 
+        // Search runs asynchronously after the scan. Never attach an old hash to
+        // different bytes if an editor saved or replaced the document in between.
+        guard let scanned, scanned.fileVersion?.hasWriteGeneration == true,
+              DocumentFileStat.read(handle.fileDescriptor)?.matches(scanned) == true else {
+            return read(handle: handle, maxFileBytes: maxFileBytes)
+        }
+        guard var loaded = read(handle: handle, maxFileBytes: maxFileBytes) else { return nil }
+        if scanned.item.fileSize == loaded.fileSizeBytes,
+           DocumentFileStat.read(handle.fileDescriptor)?.matches(scanned) == true {
+            loaded.scannedRevision = scanned.revision
+        }
+        return loaded
+    }
+
+    private static func read(handle: FileHandle, maxFileBytes: Int) -> LoadedSource? {
         guard let rawSize = try? handle.seekToEnd() else {
             return nil
         }
@@ -69,7 +85,7 @@ private enum BoundedDocumentReader {
             return nil
         }
 
-        let effectiveExcerptBytes = max(0, min(maxFileBytes, excerptBytes))
+        let effectiveExcerptBytes = max(0, min(maxFileBytes, DocumentLoader.fallbackExcerptBytes))
 
         if rawSize > UInt64(maxFileBytes) {
             let excerpt: Data
@@ -78,7 +94,7 @@ private enum BoundedDocumentReader {
             } catch {
                 return nil
             }
-            guard let decoded = decodeUTF8Prefix(excerpt) else {
+            guard excerpt.count == effectiveExcerptBytes, let decoded = decodeUTF8Prefix(excerpt) else {
                 return nil
             }
             var revisionBytes = Data("excerpt:\(fileSize):".utf8)
@@ -258,19 +274,36 @@ public extension SearchIndex {
     }
 
     /// Incrementally synchronizes one connected library against its current files and exclusions.
+    /// - A fresh scanner snapshot supplies the inventory and whole-file revisions on launch.
     /// - Streams changed files one at a time inside a single atomic SQLite transaction.
     /// - Skips parsing unchanged documents whose revision matches the indexed revision (unless `forceReindex` is true).
     /// - Removes deleted or newly excluded documents and converges backlinks for unchanged referring
     ///   documents whose targets appeared, disappeared, moved, or changed exclusion status.
     func syncLibrary(
         _ library: LibraryRecord,
+        snapshot: LibrarySnapshot? = nil,
         maxFileBytes: Int = DocumentLoader.defaultMaxRenderBytes,
         forceReindex: Bool = false,
         revisionProvider: (@Sendable (DocumentItem, Data) -> String)? = nil
     ) throws -> SearchSyncSummary {
-        let scannedItems = try LibraryFileSystem.scanLibrary(library).get()
-        let allowedItems = scannedItems.filter {
-            !SearchExclusions.isExcluded(relativePath: $0.relativePath, in: library)
+        let inventory: [DocumentID: DocumentSnapshot]?
+        let allowedItems: [DocumentItem]
+        if let snapshot, !forceReindex, revisionProvider == nil,
+           maxFileBytes == DocumentLoader.defaultMaxRenderBytes,
+           snapshot.libraryID == library.id, snapshot.scannedExclusions == library.exclusions,
+           let root = snapshot.scannedRootIdentity {
+            // The library can be disconnected or replaced while waiting for the index.
+            guard snapshot.rootPath == LibraryFileSystem.canonicalDirectoryURL(for: library.rootURL).path,
+                  root == LibraryFileSystem.filesystemIdentity(of: library.rootURL) else {
+                throw LibraryScanError.folderUnavailable(library.rootPath)
+            }
+            inventory = snapshot.documents
+            allowedItems = snapshot.documents.values.map(\.item)
+        } else {
+            inventory = nil
+            allowedItems = try LibraryFileSystem.scanLibrary(library).get().filter {
+                !SearchExclusions.isExcluded(relativePath: $0.relativePath, in: library)
+            }
         }
         let discoveredPaths = Set(allowedItems.map(\.relativePath))
 
@@ -281,12 +314,12 @@ public extension SearchIndex {
         var totalIndexed = 0
 
         try performTransaction {
-            let existingRevisions = try indexedRevisions(for: library.id)
+            let existing = try indexedDocuments(for: library.id)
             let missingExcerpts = try needsLinkExcerpts(in: library.id)
             var changedMembershipPaths = Set<String>()
             var upsertedPaths = Set<String>()
 
-            let missingPaths = existingRevisions.keys
+            let missingPaths = existing.keys
                 .filter { !discoveredPaths.contains($0) }
                 .sorted()
             for relativePath in missingPaths {
@@ -300,13 +333,22 @@ public extension SearchIndex {
                     throw LibraryScanError.cancelled
                 }
 
+                let scanned = inventory?[item.id]
+                let stored = existing[item.relativePath]
+                let needsExtraction = forceReindex || missingExcerpts.contains(item.relativePath)
+                if !needsExtraction, let scanned, stored?.matches(scanned, maxFileBytes: maxFileBytes) == true {
+                    unchangedCount += 1
+                    continue
+                }
+
                 try autoreleasepool {
+                    onSyncActivity?(.read(item.relativePath))
                     guard let fileURL = LibraryFileSystem.resolveDocumentURL(
                               relativePath: item.relativePath,
                               in: library.rootURL
                           ),
-                          let loaded = BoundedDocumentReader.read(fileURL: fileURL, maxFileBytes: maxFileBytes) else {
-                        if existingRevisions[item.relativePath] != nil {
+                          let loaded = BoundedDocumentReader.read(fileURL: fileURL, maxFileBytes: maxFileBytes, scanned: scanned) else {
+                        if stored != nil {
                             try eraseInTransaction(libraryID: library.id, relativePath: item.relativePath)
                             changedMembershipPaths.insert(item.relativePath)
                             deletedCount += 1
@@ -315,27 +357,35 @@ public extension SearchIndex {
                         return
                     }
 
-                    let revision = revisionProvider?(item, loaded.revisionData)
-                        ?? SearchRecord.contentRevision(for: loaded.revisionData)
-                    let existingRevision = existingRevisions[item.relativePath]
-
-                    if !forceReindex, existingRevision == revision, !missingExcerpts.contains(item.relativePath) {
-                        unchangedCount += 1
-                        return
+                    let revision: String
+                    if let revisionProvider {
+                        revision = revisionProvider(item, loaded.revisionData)
+                    } else if !loaded.isTruncatedExcerpt, let verified = loaded.scannedRevision {
+                        revision = verified
+                    } else {
+                        onSyncActivity?(.hash(item.relativePath))
+                        revision = SearchRecord.contentRevision(for: loaded.revisionData)
                     }
 
-                    let extracted = SearchRecord.make(
-                        item: item,
-                        library: library,
-                        revision: revision,
-                        source: loaded.source
-                    )
-                    try replaceInTransaction(extracted)
-                    upsertedPaths.insert(item.relativePath)
-                    indexedCount += 1
+                    if !needsExtraction, stored?.revision == revision {
+                        unchangedCount += 1
+                    } else {
+                        let extracted = SearchRecord.make(
+                            item: item,
+                            library: library,
+                            revision: revision,
+                            source: loaded.source
+                        )
+                        try replaceInTransaction(extracted)
+                        upsertedPaths.insert(item.relativePath)
+                        indexedCount += 1
+                        if stored == nil {
+                            changedMembershipPaths.insert(item.relativePath)
+                        }
+                    }
 
-                    if existingRevision == nil {
-                        changedMembershipPaths.insert(item.relativePath)
+                    if loaded.isTruncatedExcerpt, let sourceRevision = loaded.scannedRevision {
+                        try setExcerptSourceRevision(sourceRevision, for: item.id)
                     }
                 }
             }
