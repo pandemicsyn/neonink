@@ -28,9 +28,11 @@ cd neonink
 swift run NeonInk
 ```
 
+On first launch, choose **Get started** to preview a reading theme, **Skip setup** to go straight to the folder picker screen, or **Explore a sample note** to read without adding a library. Night Desk plays quietly during setup. **Mute music** remembers your choice. **Pause motion** freezes the northern lights. The landscape stays still with Reduce Motion or Low Power Mode enabled.
+
 ## Start with your own notes
 
-Use **Choose Folder…** on the welcome screen or **File → Add Library…**. Add a personal notebook, an entire Git repository or just one project’s docs. Edit Markdown in Neon Ink or keep using Finder, Git and your favorite editor. Removing a library leaves your source files intact and deletes its local review data and drafts.
+Use **Choose Folder…** or **File → Add Library…**. Add a personal notebook, an entire Git repository or just one project’s docs. Edit Markdown in Neon Ink or keep using Finder, Git and your favorite editor. Removing a library leaves your source files intact and deletes its local review data and drafts.
 
 - **Find the right document.** Search the text of one library or all of them, use Quick Open for filenames or follow backlinks to related notes.
 - **Edit in Live Preview.** In the current source build, editable Markdown normally opens in **Live**. Move the caret into a paragraph to reveal its formatting. Click a task to check it off, or click a table, picture or Mermaid diagram to edit its Markdown. **Source** shows every marker and shares undo with Live. Choose **Read** to review the saved document and annotate passages. Press **⌘S** to save. Drafts remain recoverable, and a conflict opens in Diff. HTML previews stay read-only.

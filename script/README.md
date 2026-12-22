@@ -100,3 +100,7 @@ Three separate live runs opened the same dense survey on a Mac mini with an M4 P
 | Jump to 50% and 85% | 9 | 10 |
 
 The longest display-link interval during jumps was 28.42 ms. Long intervals occurred even at idle, so these counts alone cannot identify the cause of a delay. In separate instrumented runs, the first jump spent about 17 ms preparing previously unseen glyphs and 5 ms scrolling to the new viewport. Switching to line-fragment lookup or `scrollRangeToVisible` did not reduce that first jump. Measure this case separately when evaluating changes to large-document layout.
+
+## Welcome assets
+
+The app bundles Night Desk, a 40-second lo-fi track generated with ElevenLabs for the After Dark study. The project owner confirmed clearance for distribution with the Mac app on December 21, 2026. The still sky and ridge come from the Neon Ink site artwork.

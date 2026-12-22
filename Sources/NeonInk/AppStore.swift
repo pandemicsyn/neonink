@@ -71,6 +71,7 @@ public final class AppStore {
     public var reviewStoreErrorMessage: String?
     public var revisionReviewStoreErrorMessage: String?
 
+    let welcomeFlow: WelcomeFlow
     public var libraries: [LibraryRecord] = []
     private(set) var documentLocations = DocumentLocations()
     public var documentsByLibrary: [UUID: [DocumentItem]] = [:] {
@@ -597,6 +598,10 @@ public final class AppStore {
             snapshot = persistence.load()
             self.didLoadAuthoritativeStateOnLaunch = false
         }
+        // A pre-tour snapshot belongs to a returning user, even with no folders left.
+        self.welcomeFlow = WelcomeFlow(
+            isComplete: !snapshot.libraries.isEmpty || (snapshot.welcomeCompleted ?? (loadResult != .missing))
+        )
         self.libraries = snapshot.libraries
         self.selectedSidebar = snapshot.selectedSidebar
         self.currentDocumentID = snapshot.currentDocument
@@ -618,6 +623,7 @@ public final class AppStore {
         )
         self.whatsNewUpgradeState = upgradeState
         self.systemColorScheme = Self.detectSystemAppearance()
+        welcomeFlow.onComplete = { [weak self] in self?.saveImmediately() }
         configureSearchSessionCallbacks()
         refreshMCPAccessState()
         if upgradeStateChanged, loadResult != .invalid, self.didLoadAuthoritativeStateOnLaunch || autoLaunchRestore {
@@ -1347,6 +1353,7 @@ public final class AppStore {
             pinnedInspector: pinnedInspector?.rawValue,
             appearance: appearance,
             libraryBaselines: libraryBaselines,
+            welcomeCompleted: welcomeFlow.isComplete,
             lastSeenAppVersion: whatsNewUpgradeState.lastSeenAppVersion,
             pendingWhatsNewVersion: whatsNewUpgradeState.pendingWhatsNewVersion
         )
@@ -2229,6 +2236,7 @@ public final class AppStore {
         )
         if libraries.isEmpty { focusFirstResultIn = record.id }
         libraries.append(record)
+        welcomeFlow.complete(persistImmediately: false)
         middlePane = .documents
         selectedSidebar = .library(record.id)
         saveImmediately()

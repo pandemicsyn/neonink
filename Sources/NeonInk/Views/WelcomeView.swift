@@ -5,40 +5,170 @@ import SwiftUI
 
 struct WelcomeView: View {
     let store: AppStore
-    @FocusState private var chooseFocused: Bool
     @State private var showSample = false
+    @State private var selection = 0
+    @State private var paused = false
+    @State private var music = WelcomeMusic()
+    @AppStorage("NeonInk.welcomeMuted") private var muted = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.appearsActive) private var active
+    @FocusState private var primaryFocused: Bool
+
+    private var flow: WelcomeFlow { store.welcomeFlow }
+    private var opening: Bool { flow.step == .welcome }
 
     var body: some View {
-        let colors = store.activeColors
-        VStack(spacing: 14) {
-            Image(nsImage: NSApp.applicationIconImage)
-                .resizable().frame(width: 92, height: 92).accessibilityHidden(true)
-            Text("Open a folder you already use")
-                .font(.largeTitle.weight(.semibold)).accessibilityAddTraits(.isHeader)
-            Text("Read Markdown and HTML files where they live.\nAdding a folder leaves your files unchanged.")
-                .multilineTextAlignment(.center).lineSpacing(4)
-                .foregroundStyle(colors.mutedText.swiftUIColor)
-            Button {
-                store.presentAddLibraryPanel()
-                chooseFocused = true
-            } label: {
-                Label("Choose Folder…", systemImage: "folder")
+        ZStack {
+            AuroraLandscape(paused: paused || showSample || flow.isComplete)
+                .opacity(opening ? 1 : 0.36)
+            RadialGradient(colors: [.black.opacity(0.56), .clear], center: .center, startRadius: 24, endRadius: 370)
+                .allowsHitTesting(false)
+            VStack(spacing: 24) {
+                switch flow.step {
+                case .welcome:
+                    HStack(spacing: 9) {
+                        Image(nsImage: AppIcon.neon.image ?? NSApp.applicationIconImage)
+                            .resizable().frame(width: 46, height: 46).accessibilityHidden(true)
+                        Text("Neon Ink").font(.system(size: 27, weight: .semibold))
+                    }
+                    heading("Welcome", size: 80)
+                    Text("For everything you write.\nAnd everything your agents write.")
+                        .font(.system(size: 21)).lineSpacing(5)
+                    primary("Get started", action: flow.advance)
+                case .appearance:
+                    heading("Find your reading light")
+                    WelcomePaletteView(store: store, selection: $selection)
+                    primary("Continue") {
+                        WelcomePaletteView.apply(selection, to: store)
+                        selection = 0
+                        flow.advance()
+                    }
+                case .folder:
+                    Image(systemName: "folder").font(.system(size: 46, weight: .light))
+                        .foregroundStyle(.pink.gradient).accessibilityHidden(true)
+                    heading("Open a folder you already use")
+                    Text("Read Markdown and HTML files where they live.\nAdding a folder leaves your files unchanged.")
+                        .font(.title3).lineSpacing(4)
+                    primary("Choose Folder…") {
+                        store.presentAddLibraryPanel()
+                        primaryFocused = true
+                    }
+                    Label("New folders stay private until you share them with agents.", systemImage: "lock")
+                    if let banner = store.statusBanner { Text(banner.message).frame(maxWidth: 440) }
+                }
+                Button("Explore a sample note") {
+                    music.stop(fade: true)
+                    flow.complete()
+                    showSample = true
+                }
+                .buttonStyle(.plain).underline()
             }
-            .buttonStyle(.borderedProminent).controlSize(.large)
-            .keyboardShortcut(.defaultAction).focused($chooseFocused)
-            .padding(.top, 12)
-            Button("Explore a sample note") { showSample = true }.buttonStyle(.link)
-            Divider().frame(width: 340).padding(.top, 30)
-            Label("Agent access stays off until you enable it.", systemImage: "lock")
-                .foregroundStyle(colors.mutedText.swiftUIColor)
-            if let banner = store.statusBanner { Text(banner.message).frame(maxWidth: 440) }
+            .multilineTextAlignment(.center)
+            .shadow(color: .black.opacity(0.5), radius: 6)
+            .padding(.bottom, 14)
+            VStack {
+                controls
+                Spacer()
+                if !flow.isComplete {
+                    HStack(spacing: 7) {
+                        ForEach([WelcomeFlow.Step.welcome, .appearance, .folder], id: \.self) { step in
+                            Capsule().fill(.white.opacity(step == flow.step ? 1 : 0.4))
+                                .frame(width: step == flow.step ? 23 : 6, height: 6)
+                        }
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Step \(opening ? 1 : flow.step == .appearance ? 2 : 3) of 3")
+                }
+            }
+            .padding(26)
         }
-        .padding(34)
-        .frame(minWidth: 500, maxWidth: .infinity, minHeight: 440, maxHeight: .infinity)
-        .foregroundStyle(colors.text.swiftUIColor)
-        .background(colors.readerBackground.swiftUIColor)
-        .onAppear { chooseFocused = true }
+        .background(Color(red: 0.024, green: 0.027, blue: 0.1))
+        .foregroundStyle(.white)
+        .environment(\.colorScheme, .dark)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.32), value: flow.step)
+        .onAppear {
+            primaryFocused = true
+        }
+        .onChange(of: active, initial: true) { _, visible in
+            if !visible {
+                music.stop()
+            } else if flow.shouldStartMusic(active: visible, muted: muted), let url = WelcomeResources.soundtrack {
+                music.toggle(url)
+            }
+        }
+        .onChange(of: flow.step) { primaryFocused = true }
+        .onDisappear { music.stop(fade: active) }
         .sheet(isPresented: $showSample) { SampleNote(theme: store.activeThemeSnapshot) }
+    }
+
+    private var controls: some View {
+        HStack(spacing: 16) {
+            if flow.canGoBack {
+                Button("Back", systemImage: "chevron.left") {
+                    selection = 0
+                    flow.back()
+                }
+            }
+            Spacer()
+            if !reduceMotion, !flow.isComplete {
+                Button(paused ? "Play motion" : "Pause motion", systemImage: paused ? "play" : "pause") {
+                    paused.toggle()
+                }
+            }
+            if !flow.isComplete, let url = WelcomeResources.soundtrack {
+                if music.failed { Text("Music unavailable") }
+                if !muted, !music.isPlaying {
+                    Button("Replay", systemImage: "play") { music.toggle(url) }
+                }
+                Button(muted ? "Unmute music" : "Mute music", systemImage: muted ? "speaker.slash" : "speaker.wave.2") {
+                    muted.toggle()
+                    if muted { music.stop() } else { music.toggle(url) }
+                }
+            }
+            if flow.step != .folder {
+                Button("Skip setup") {
+                    music.stop(fade: true)
+                    flow.skip()
+                }
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func heading(_ title: LocalizedStringKey, size: CGFloat = 42) -> some View {
+        Text(title).font(.system(size: size, design: .serif))
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private func primary(_ title: LocalizedStringKey, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).font(.system(size: 17, weight: .semibold))
+                .padding(.horizontal, 30).frame(height: 46)
+                .foregroundStyle(Color(red: 0.12, green: 0.07, blue: 0.16))
+                .background(.white, in: Capsule())
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .keyboardShortcut(.defaultAction)
+        .focused($primaryFocused)
+        .background {
+            // Keep Return on the primary action while arrows browse the preview.
+            Group {
+                if opening {
+                    Button("Next step", action: flow.advance).keyboardShortcut(.rightArrow, modifiers: [])
+                } else if flow.step == .appearance {
+                    let count = WelcomePaletteView.themes.count + 1
+                    Button("Previous theme") { selection = (selection + count - 1) % count }
+                        .keyboardShortcut(.leftArrow, modifiers: [])
+                    Button("Next theme") { selection = (selection + 1) % count }
+                        .keyboardShortcut(.rightArrow, modifiers: [])
+                } else if flow.canGoBack {
+                    Button("Previous step", action: flow.back).keyboardShortcut(.leftArrow, modifiers: [])
+                }
+            }
+            .hidden()
+            .accessibilityHidden(true)
+        }
     }
 }
 

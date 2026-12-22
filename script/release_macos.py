@@ -17,6 +17,7 @@ from appcast import BUNDLE_ID, REPO
 
 ROOT = Path(__file__).resolve().parents[1]
 ICONS_DIR = Path("Sources/NeonInk/AppIcons")
+WELCOME_ASSETS = ("aurora.png", "ridge.png", "Night-Desk.mp3")
 APP_ICONS = (
     "Paper.icns", "Parchment.icns", "SeaGlass.icns", "Daybreak.icns", "Porcelain.icns",
     "Midnight.icns", "Ember.icns", "DeepWater.icns", "Neon.icns", "Aurora.icns", "Silver.icns",
@@ -167,6 +168,9 @@ def build_app(stage, version, commit, identity):
     shutil.copy2(binary_dir / "NeonInk", contents / "MacOS/NeonInk")
     for bundle in RESOURCE_BUNDLES:
         shutil.copytree(binary_dir / bundle, resources / bundle)
+    (resources / "Welcome").mkdir()
+    for name in WELCOME_ASSETS:
+        shutil.copy2(ROOT / "Sources/NeonInk/Welcome" / name, resources / "Welcome" / name)
     icons = ROOT / ICONS_DIR
     for name in APP_ICONS:
         shutil.copy2(icons / name, resources / name)
@@ -270,6 +274,7 @@ def verify_installer(dmg, dsym, version, build, commit, identity="-"):
                 contents / "Frameworks/Sparkle.framework/Sparkle",
                 resources / "releases.md",
                 *(resources / name for name in APP_ICONS),
+                *(resources / "Welcome" / name for name in WELCOME_ASSETS),
                 licenses / "LICENSE",
                 licenses / "MarkdownKit-LICENSE",
                 licenses / "THIRD_PARTY_NOTICES.md",
