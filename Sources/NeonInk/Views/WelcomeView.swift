@@ -47,7 +47,7 @@ struct WelcomeView: View {
                     Image(systemName: "folder").font(.system(size: 46, weight: .light))
                         .foregroundStyle(.pink.gradient).accessibilityHidden(true)
                     heading("Open a folder you already use")
-                    Text("Read Markdown and HTML files where they live.\nAdding a folder leaves your files unchanged.")
+                    Text("Choose a folder to read its Markdown and HTML files.\nYour files stay in place.")
                         .font(.title3).lineSpacing(4)
                     primary("Choose Folder…") {
                         store.presentAddLibraryPanel()
