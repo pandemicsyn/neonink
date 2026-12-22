@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prepare disposable libraries for a second Mac, without bundling local edits.
+# Prepare disposable libraries for release checks, without bundling local edits.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p .build

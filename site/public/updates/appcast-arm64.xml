@@ -5,17 +5,37 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <title>Neon Ink</title>
     <sparkle:bundleIdentifier>app.neonink.NeonInk</sparkle:bundleIdentifier>
     <item>
-      <title>Neon Ink 1.0.0-beta.2</title>
-      <pubDate>Mon, 21 Dec 2026 15:41:49 GMT</pubDate>
-      <sparkle:version>328</sparkle:version>
-      <sparkle:shortVersionString>1.0.0-beta.2</sparkle:shortVersionString>
+      <title>Neon Ink 1.0.0-beta.3</title>
+      <pubDate>Tue, 22 Dec 2026 03:00:17 GMT</pubDate>
+      <description sparkle:format="markdown">[Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 390
+
+Already using Neon Ink? Choose **Neon Ink → Check for Updates…**.
+
+### Find your reading light
+
+On your first visit, choose a theme and open a folder or explore a sample note. Use the speaker button to mute the welcome music. Your folders stay private until you share them.
+
+Between documents, the northern lights follow your theme. They slow down when you step away and fade after a minute. In **Settings → Appearance**, adjust their brightness and speed, choose **Still** or **Plain**, or preview another theme. You can also pick a Dock icon independently.
+
+### Edit Markdown in Live Preview
+
+Open a Markdown file in **Live** and move the cursor into a paragraph to see its Markdown. Check off a task, follow a link with Command-click or move into a table to edit its source. Press **⌥⌘U** to switch between Live and Source. Inbox reviews open in **Read**.
+
+### Know what changed
+
+- Compare your draft with the saved file if someone else edits it first. The save warning stays visible while you review the changes.
+- See which version you’re approving and who can read a comment. Later edits clear approval and leave resolved threads closed.
+- Find the search field and sidebar in smaller windows, even with a long library name.
+- Open **Help → What’s New** to revisit these notes. When the next update is available, you can finish reading before installing it.</description>
+      <sparkle:version>390</sparkle:version>
+      <sparkle:shortVersionString>1.0.0-beta.3</sparkle:shortVersionString>
       <sparkle:channel>beta</sparkle:channel>
       <sparkle:minimumSystemVersion>27.0</sparkle:minimumSystemVersion>
       <sparkle:fullReleaseNotesLink>https://neonink.app/releases/</sparkle:fullReleaseNotesLink>
-      <enclosure url="https://github.com/pandemicsyn/neonink/releases/download/v1.0.0-beta.2/NeonInk-1.0.0-beta.2-arm64.dmg" type="application/octet-stream" length="30071868" sparkle:edSignature="YWf0CjudCBMIReHmducTIIQgvgIHw4GEFw17kIzi/v+fPa5NaeHFRCvjiwdMBkf1EDnCSVP39tTbxRAiN2P+Dg=="></enclosure>
+      <enclosure url="https://github.com/pandemicsyn/neonink/releases/download/v1.0.0-beta.3/NeonInk-1.0.0-beta.3-arm64.dmg" type="application/octet-stream" length="36895136" sparkle:edSignature="xtFef2O3AkpDt9rVyOxWkHAuWhX1ZCqqnFFcJ5ZlJRYJJyKEsUSUFokBHjnupjacZG3b12Yry1iSNyGIAYwWCg=="></enclosure>
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: ikM7G06+x/HxHKxkT8Yao9jCLxbILKnzOmG5gXk3QzF2bWA3I71ZLkMiZYtKYAhqGE15ZmcQg3EpGJJz619CDw==
-length: 1271
+edSignature: cJhRmIFqQoAH9cLTg+3rJEJlUV7+7nsRO80DJo1KBi/VhvZCCQeNW2GZ8U/8/vQc5ad2Z7blTp2WkgnCKFOuAg==
+length: 2820
 -->
