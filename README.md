@@ -4,7 +4,7 @@
 
 A native Markdown workspace for your Mac. Beautiful to read, effortless to navigate, and built for working alongside AI agents.
 
-[Download Neon Ink 1.0 beta 3](https://neonink.app/download) for Apple silicon Macs running macOS 27 or later. [Installation and first review](https://neonink.app/install/)
+[Download Neon Ink 1.0 beta 4](https://neonink.app/download) for Apple silicon Macs running macOS 27 or later. [Installation and first review](https://neonink.app/install/)
 
 [neonink.app](https://neonink.app) · [Product vision](PRODUCT.md) · [Roadmap](ROADMAP.md)
 

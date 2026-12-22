@@ -1,5 +1,25 @@
 # Release notes
 
+## 1.0 beta 4
+
+[Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 441
+
+Already using Neon Ink? Choose **Neon Ink → Check for Updates…**.
+
+### Review revisions faster
+
+Comparing two versions of a long document is faster when only a few paragraphs changed. Neon Ink skips unchanged lines at the beginning and end.
+
+### Keep control of agent access
+
+If you stop sharing a library or exclude a file while an agent request is running, Neon Ink checks access again before returning document contents or conflict details.
+
+### Open the next report
+
+After Neon Ink blocks an HTML response, you can immediately open another report without getting stuck on a blank preview.
+
+The Mac installer now opens on Still Lake, with a constellation pointing to Applications.
+
 ## 1.0 beta 3
 
 [Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 390
