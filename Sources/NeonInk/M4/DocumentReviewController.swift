@@ -1053,7 +1053,7 @@ public final class DocumentReviewController {
                 priorText: priorText,
                 currentText: result.currentText,
                 priorLabel: "Review version (\(priorShort))",
-                currentLabel: "Current Revision (\(currentShort))"
+                currentLabel: "Current version (\(currentShort))"
             )
             clearVersionFailureIfPresent(documentKey: documentKey)
         }

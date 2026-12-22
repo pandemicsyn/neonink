@@ -1064,7 +1064,7 @@ public final class AppEditorController {
             store.documentReview.comparison = ReviewBaselineSheet(
                 pair: .draft, title: disk.id.fileName, relativePath: disk.id.relativePath, format: disk.format,
                 priorText: controller.session.text, currentText: disk.sourceText,
-                priorLabel: "Draft", currentLabel: "Disk (\(disk.contentRevision.prefix(8)))"
+                priorLabel: "Draft", currentLabel: "Saved file (\(disk.contentRevision.prefix(8)))"
             )
         }
     }
