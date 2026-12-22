@@ -205,7 +205,7 @@ enum MarkdownEditorDiskSaveResult: Sendable {
 /// a dedicated non-cooperative `DispatchQueue` via `withCheckedContinuation`, so reads and saves
 /// safely share a single actor instance without blocking concurrent reads or starving Swift
 /// concurrency's cooperative thread pool.
-actor MarkdownEditorDiskIO {
+package actor MarkdownEditorDiskIO {
     private enum BlockingSaveOutcome: Sendable {
         case saved(DocumentWriteResult)
         case writeError(DocumentWriteError)
@@ -234,7 +234,7 @@ actor MarkdownEditorDiskIO {
         )
     }
 
-    static func validateRelativeMarkdownPath(
+    package static func validateRelativeMarkdownPath(
         _ path: String
     ) -> Result<[String], MarkdownEditorOpenRejection> {
         do {

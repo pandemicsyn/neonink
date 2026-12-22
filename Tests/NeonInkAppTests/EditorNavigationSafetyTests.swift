@@ -1,6 +1,7 @@
 import Foundation
 @testable import NeonInk
 import NeonInkCore
+@testable import NeonInkKit
 import XCTest
 
 @MainActor

@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import NeonInkCore
+import NeonInkKit
 import Observation
 
 enum MarkdownWorkspaceMode: Hashable {

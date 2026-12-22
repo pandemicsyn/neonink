@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 @testable import NeonInk
 @testable import NeonInkCore
+import NeonInkKit
 import SwiftUI
 import XCTest
 

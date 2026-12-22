@@ -3,6 +3,7 @@ import Darwin
 import Foundation
 @testable import NeonInk
 @testable import NeonInkCore
+import NeonInkKit
 import os
 import XCTest
 
@@ -229,7 +230,7 @@ final class HumanSaveRescanTests: XCTestCase {
         await store.applySuccessfulSnapshot(baseline.snapshot, reconciliation: nil, isInitialBaseline: true)
         let text = "# Written by me\n"
         try writeUTF8(text, to: id.relativePath, in: harness.libraryRoot)
-        let saved = AppStore.EditorSaveReceipt(revision: sha256(text), data: Data(text.utf8))
+        let saved = EditorSaveReceipt(revision: sha256(text), data: Data(text.utf8))
         var entered = harness.barrier.enteredStream.makeAsyncIterator()
         harness.barrier.armForNextScan()
         store.reloadAfterHumanSave(id, saved: saved)

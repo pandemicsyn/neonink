@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import NeonInkCore
+import NeonInkKit
 import SwiftUI
 
 /// Composable M4 native Markdown source editor pane backed by TextKit 2.
