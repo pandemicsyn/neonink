@@ -856,6 +856,106 @@ final class AppStoreReaderAndReviewTests: XCTestCase {
 
     // MARK: - Relative URLs
 
+    func testWikiHeadingWarningOnlyAppliesToInitialNavigation() async throws {
+        let workspace = try makeTempDirectory(prefix: "WikiHeading")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let folder = workspace.appendingPathComponent("Library")
+        let file = try writeUTF8("# Plan", to: "Plan.md", in: folder)
+        let library = LibraryRecord(displayName: "Notes", rootPath: folder.path)
+        let (store, _, _) = try makeStore(appSupportDir: workspace.appendingPathComponent("Profile"), libraries: [library])
+        let plan = DocumentID(libraryID: library.id, relativePath: "Plan.md")
+        store.openDocument(plan)
+        await flushDocumentWork(store)
+        store.jumpToHeading(try XCTUnwrap(store.loadedDocument?.outline.first))
+        try "# Revised".write(to: file, atomically: true, encoding: .utf8)
+        store.reloadCurrentDocumentPreservingAnchor(for: plan, expectedRevision: nil)
+        await flushDocumentWork(store)
+        XCTAssertNotNil(store.renderedDocument?.heading(forSlug: "revised"))
+        XCTAssertNil(store.statusBanner)
+
+        store.openDocument(plan, targetSlug: "missing")
+        await flushDocumentWork(store)
+        XCTAssertEqual(store.statusBanner?.message, "Heading “missing” was not found in this document.")
+        store.dismissBanner()
+        store.reloadCurrentDocumentPreservingAnchor(for: plan, expectedRevision: nil)
+        await flushDocumentWork(store)
+        XCTAssertNil(store.statusBanner)
+    }
+
+    func testWikiExtensionlessAttachmentsAreRevealOnlyAndYieldToNotesAndAliases() async throws {
+        let workspace = try makeTempDirectory(prefix: "WikiAttachment")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let folder = workspace.appendingPathComponent("Library")
+        try writeUTF8("# Start", to: "Start.md", in: folder)
+        try writeUTF8("# Plan", to: "Plan.md", in: folder)
+        try writeUTF8("---\naliases: [Guide]\n---\n# Routes", to: "Routes.md", in: folder)
+        for path in ["Files/README", "Private/README", "Plan", "Guide"] {
+            try writeUTF8("attachment", to: path, in: folder)
+        }
+        let library = LibraryRecord(displayName: "Notes", rootPath: folder.path, exclusions: ["Private"])
+        let (store, _, _) = try makeStore(appSupportDir: workspace.appendingPathComponent("Profile"), libraries: [library])
+        store.documentsByLibrary[library.id] = try LibraryFileSystem.scanLibrary(library).get()
+        let start = DocumentID(libraryID: library.id, relativePath: "Start.md")
+        store.openDocument(start)
+        await flushDocumentWork(store)
+        let index = try await store.searchCoordinator.openIndex().index
+        _ = try await index.syncLibrary(library)
+        func follow(_ raw: String) async throws {
+            store.handleLinkTap(rawHref: try XCTUnwrap(WikiLink.matches(raw).first).href)
+            await store.wikiTask?.value
+            await flushDocumentWork(store)
+        }
+
+        try await follow("[[README]]")
+        let attachment = try XCTUnwrap(store.pendingLinkChoice?.candidates.first)
+        XCTAssertEqual(store.pendingLinkChoice?.candidates.map(\.relativePath), ["Files/README"])
+        XCTAssertTrue(attachment.isWikiAttachment)
+        XCTAssertFalse(attachment.canOpenWikiAttachment)
+        XCTAssertEqual(store.currentDocumentID, start)
+        store.pendingLinkChoice = nil
+        try await follow("[[Plan]]")
+        XCTAssertNil(store.pendingLinkChoice)
+        XCTAssertEqual(store.currentDocumentID?.relativePath, "Plan.md")
+        try await follow("[[Guide]]")
+        XCTAssertNil(store.pendingLinkChoice)
+        XCTAssertEqual(store.currentDocumentID?.relativePath, "Routes.md")
+    }
+
+    func testWikiChoiceRevalidatesBeforeNavigation() async throws {
+        let workspace = try makeTempDirectory(prefix: "WikiChoice")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let folder = workspace.appendingPathComponent("Library")
+        try writeUTF8("# Start\n\n[[Plan#Status]]", to: "Start.md", in: folder)
+        let removed = try writeUTF8("# First", to: "A/Plan.md", in: folder)
+        try writeUTF8("---\r\naliases: [Current]\r\ntags: [travel]\r\n---\r\n# Second\r\n\r\n## Status", to: "B/Plan.md", in: folder)
+        try writeUTF8("attachment", to: "Files/Notes.txt", in: folder)
+        let library = LibraryRecord(displayName: "Notes", rootPath: folder.path)
+        let (store, _, _) = try makeStore(appSupportDir: workspace.appendingPathComponent("Profile"), libraries: [library])
+        store.documentsByLibrary[library.id] = try LibraryFileSystem.scanLibrary(library).get()
+        let start = DocumentID(libraryID: library.id, relativePath: "Start.md")
+        store.openDocument(start)
+        await flushDocumentWork(store)
+        func follow(_ raw: String) async throws {
+            store.handleLinkTap(rawHref: try XCTUnwrap(WikiLink.matches(raw).first).href)
+            await store.wikiTask?.value
+        }
+        let index = try await store.searchCoordinator.openIndex().index
+        _ = try await index.syncLibrary(library)
+        try await follow("![[Notes.txt]]")
+        XCTAssertEqual(store.pendingLinkChoice?.candidates.first?.relativePath, "Files/Notes.txt")
+        store.pendingLinkChoice = nil
+        try await follow("[[Plan#Status]]")
+        let choice = try XCTUnwrap(store.pendingLinkChoice)
+        XCTAssertEqual(choice.candidates.map(\.relativePath), ["A/Plan.md", "B/Plan.md"])
+        try FileManager.default.removeItem(at: removed)
+        store.followLink(choice.candidates[0], from: choice)
+        XCTAssertEqual(store.currentDocumentID, start)
+        try await follow("[[Current#Status|Today]]")
+        await flushDocumentWork(store)
+        XCTAssertEqual(store.currentDocumentID?.relativePath, "B/Plan.md")
+        XCTAssertTrue(store.canGoBack)
+    }
+
     func testImplicitLinkAsksBeforeOpeningAndNeverSubstitutesAnotherTarget() async throws {
         let workspace = try makeTempDirectory(prefix: "LinkChoice")
         defer { try? FileManager.default.removeItem(at: workspace) }

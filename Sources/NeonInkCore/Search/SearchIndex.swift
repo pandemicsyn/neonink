@@ -457,7 +457,7 @@ public actor SearchIndex {
                 matches[matches.count - 1].references.append(contentsOf: references)
             }
         }
-        return matches
+        return try addingWikiBacklinks(to: matches, libraryID: libraryID, target: relativePath)
     }
 
     /// Returns backlinks only when `libraryID` is both connected and allowed.
@@ -668,7 +668,7 @@ public actor SearchIndex {
 
             if !rawHrefs.isEmpty {
                 try database.run("UPDATE link_candidates SET resolved = 0 WHERE source = ?", bindings: [.int64(rowID)])
-                for rawHref in rawHrefs {
+                for rawHref in rawHrefs where WikiLink.decode(rawHref) == nil {
                     if let target = SearchLinkResolver.resolveLocalLink(
                         href: rawHref,
                         from: sourceDocID,
@@ -889,6 +889,30 @@ public actor SearchIndex {
                     )
                 }
                 try db.run("PRAGMA user_version = 1")
+            }
+            if version < 2 {
+                // A tags-only build may already have indexed unchanged notes.
+                // Refresh wiki syntax and likely rejected properties. The old
+                // YAML guard rejected headers containing both & and *. Markdown
+                // may consume one marker and parse the header as Setext text,
+                // so inspect both indexed fields for surviving punctuation.
+                try db.run("""
+                UPDATE documents SET metadata_ready = 0 WHERE id IN (
+                    SELECT rowid FROM content_fts
+                    WHERE instr(body, '[[') OR instr(headings, '[[') OR instr(title, '[[')
+                )
+                """)
+                try db.run("""
+                UPDATE documents SET metadata_ready = 0
+                WHERE metadata_ready = 1 AND path NOT LIKE '%.html' AND path NOT LIKE '%.htm'
+                AND id IN (
+                    SELECT rowid FROM content_fts
+                    WHERE content_fts MATCH '{headings body} : (aliases OR tags)'
+                      AND (instr(headings, ':') OR instr(body, ':'))
+                      AND (instr(headings, '&') OR instr(body, '&') OR instr(headings, '*') OR instr(body, '*'))
+                )
+                """)
+                try db.run("PRAGMA user_version = 2")
             }
             try db.run("CREATE INDEX IF NOT EXISTS link_candidates_by_target ON link_candidates(candidate_target)")
         }

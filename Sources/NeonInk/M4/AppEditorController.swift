@@ -70,7 +70,7 @@ public final class AppEditorController {
     var livePreviewDocument: LivePreviewDocument? {
         guard mode == .live, let store, let document = store.loadedDocument,
               document.id == session.documentID, let library = store.library(for: document.id.libraryID) else { return nil }
-        return LivePreviewDocument(fileURL: document.fileURL, libraryRoot: library.rootURL)
+        return LivePreviewDocument(fileURL: document.fileURL, libraryRoot: library.rootURL, wiki: WikiLibrary(library: library, source: document.id))
     }
 
     /// Source and Live share the same editor, session and undo stack. Only Read

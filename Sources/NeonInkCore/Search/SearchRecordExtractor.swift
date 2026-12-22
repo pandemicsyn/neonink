@@ -57,6 +57,12 @@ public extension SearchRecord {
         var resolvedHrefs: [String: String] = [:]
 
         func recordLink(_ trimmed: String) {
+            if let wiki = WikiLink.decode(trimmed) {
+                let key = WikiIndex.candidateKey(wiki.path)
+                let candidate = SearchLinkCandidate(candidateTarget: key, rawHref: trimmed)
+                if seenCandidates.insert(candidate).inserted { linkCandidates.append(candidate) }
+                return
+            }
             let known = SearchLinkResolver.scannedTarget(trimmed, from: documentID, in: discoveredPaths)
             if known == nil {
                 for candidateTarget in SearchLinkResolver.candidateTargets(

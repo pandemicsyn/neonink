@@ -7,7 +7,9 @@ enum MarkdownRecordExtractor {
         fallbackTitle: String,
         recordLink: (String) -> Void
     ) -> ExtractedDocumentContent {
-        let outcome = MarkdownSource.parser().parseOutcome(source)
+        var parser = MarkdownSource.parser()
+        if source.contains("[[") { parser.plugins.append(WikiPlugin(source)) }
+        let outcome = parser.parseOutcome(source)
         switch outcome {
         case .parsed(let documentNode, _):
             return extractFromAST(

@@ -57,6 +57,7 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
         static func imageKey(_ line: String) -> String { "image\0\(line)" }
     }
 
+    var wikiImages: WikiImages?
     private let document: URL
     private let libraryRoot: URL
     private let theme: MermaidThemeStyle
@@ -113,6 +114,7 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
         for task in loading.values { task.cancel() }
         loading.removeAll()
         imageMonitor = nil
+        resetWikiImages()
         for line in observedLines { images.removeObject(forKey: RequestPayload.imageKey(line) as NSString) }
         observedLines.removeAll()
         failed.removeAll()
@@ -314,10 +316,15 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
         }
     }
 
+    private func resetWikiImages() {
+        if let wikiImages { self.wikiImages = WikiImages(wikiImages.context) }
+    }
+
     private func observeImage(path: String, line: String) async {
         if imageMonitor == nil {
             imageMonitor = LivePreviewImageMonitor(document: document, root: libraryRoot) { [weak self] monitor, lines in
                 guard let self, self.imageMonitor === monitor else { return }
+                self.resetWikiImages()
                 for line in lines { self.invalidateImage(line) }
             }
         }
@@ -392,6 +399,14 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
                     image = nil
                 }
             case .image(let sourcePath, let lineKey, _):
+                if let link = WikiLink.decode(sourcePath) {
+                    await self?.observeImage(path: sourcePath, line: lineKey)
+                    guard !Task.isCancelled else { return }
+                    if let cg = await self?.wikiImages?.thumbnail(link) {
+                        image = NSImage(cgImage: cg, size: link.displaySize(CGSize(width: cg.width, height: cg.height)))
+                    } else { image = nil }
+                    break
+                }
                 await self?.observeImage(path: sourcePath, line: lineKey)
                 guard !Task.isCancelled else { return }
                 if let cg = await Self.loadThumbnail(
@@ -705,6 +720,7 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
 
     static func extractImageSource(from line: String) -> String? {
         guard imagePrefix(in: line) != nil else { return nil }
+        if let wiki = WikiLink.matches(line).first, wiki.isImage, wiki.raw == line.trimmingCharacters(in: .whitespacesAndNewlines) { return wiki.href }
         let document = Markdown.Document(parsing: line, options: [.disableSmartOpts])
         guard document.childCount == 1, let paragraph = document.child(at: 0) as? Markdown.Paragraph,
               paragraph.childCount == 1, let image = paragraph.child(at: 0) as? Markdown.Image,
@@ -767,7 +783,12 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
         guard let source = CGImageSourceCreateWithURL(
             url as CFURL,
             [kCGImageSourceShouldCache: false] as CFDictionary
-        ), CGImageSourceGetCount(source) > 0 else { return nil }
+        ) else { return nil }
+        return thumbnail(source, maxPixelDimension: maxPixelDimension, maxPixels: maxPixels, maxThumbnailPixelSize: maxThumbnailPixelSize)
+    }
+
+    nonisolated static func thumbnail(_ source: CGImageSource, maxPixelDimension: Int = maxImagePixelDimension, maxPixels: Int = maxImagePixels, maxThumbnailPixelSize: Int = maxThumbnailPixelSize) -> CGImage? {
+        guard CGImageSourceGetCount(source) > 0 else { return nil }
 
         guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let pixelWidth = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,

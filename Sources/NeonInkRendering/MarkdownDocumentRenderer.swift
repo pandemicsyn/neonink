@@ -150,6 +150,10 @@ public struct RenderedMarkdownDocument: @unchecked Sendable {
     }
 
     public func heading(forSlug slug: String) -> RenderedHeading? {
+        if slug.contains("#") {
+            let path = slug.components(separatedBy: "#").map(OutlineHeading.makeSlug)
+            return headings.first { $0.outline.headingPath.suffix(path.count).map(OutlineHeading.makeSlug) == path }
+        }
         if let exact = headings.first(where: { $0.outline.slug == slug }) {
             return exact
         }
@@ -515,7 +519,7 @@ public enum MarkdownDocumentRenderer {
         document: DocumentNode,
         outline: [OutlineHeading],
         snapshot: ResolvedThemeSnapshot,
-        contentWidth: CGFloat
+        contentWidth: CGFloat, images: WikiImages? = nil
     ) async -> RenderedMarkdownDocument {
         if Task.isCancelled {
             return .empty
@@ -661,6 +665,7 @@ public enum MarkdownDocumentRenderer {
                 applyMinimumTopSpacing(baseSize * 0.65, toFirstParagraphOf: blockAttr)
             }
 
+            if let images { await embedImages(in: blockAttr, using: images, width: effectiveWidth - 2 * proseInset) }
             // Always keep links underlined and colored cleanly in both standard and extended modes.
             enforceLinkStyling(in: blockAttr, linkColor: effectiveLinkColor)
 

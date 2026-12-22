@@ -230,3 +230,49 @@ extension TagSearchTests {
         }
     }
 }
+
+extension TagSearchTests {
+    @Test func `punctuation inside YAML values and comments`() {
+        for property in [
+            "title: R&D * Lab",
+            "title: !foo*bar x",
+            "title: !<tag:a*b> x",
+            "'@': at\n'&': and",
+            "'&': and\n'*': star",
+            "'@': at\n'&': and\n'*': star\n'`': tick",
+            "title: '&lab'\nsubtitle: \"*lab\"",
+            "title: 'Sam''s *lab' # &lab",
+            "# &lab and *lab\ntitle: Shore",
+            "title: |\n  &lab\n  *lab",
+            "title: [\"&lab\", '*lab']"
+        ] {
+            let header = "---\r\n\(property)\r\ntags: [travel]\r\naliases: [Coast]\r\n---\r\n"
+            let source = header + "## Shore\r\n#light"
+            let metadata = MarkdownMetadata.extract(from: source)
+            #expect(metadata.tags == ["travel", "light"])
+            #expect(metadata.aliases == ["Coast"])
+            #expect(MarkdownMetadata.body(from: source) == "## Shore\r\n#light")
+            #expect(SourceHeadingExtractor.extractMarkdownHeadings(from: source).first?.utf16Range.location == header.utf16.count)
+        }
+        let source = "---\naliases: [R&D * Lab, '&first', \"*second\"]\n---"
+        #expect(MarkdownMetadata.extract(from: source).aliases == ["R&D * Lab", "&first", "*second"])
+    }
+
+    @Test func `rejects YAML references before composition`() {
+        for property in [
+            "title: &lab Research",
+            "nested: {'&': and, '*': star}\ntitle: &lab Research\nother: *lab",
+            "title: *missing",
+            "title: &lab Research\nother: *lab",
+            "items: [&lab Research, *lab]",
+            "items: {one: &lab [a, b], two: *lab}",
+            "title: &lab Research\n? *lab\n: key",
+            "title: 'unterminated &lab *lab"
+        ] {
+            let source = "---\n\(property)\ntags: [travel]\naliases: [Coast]\n---\n## Shore"
+            #expect(MarkdownMetadata.frontmatterRange(in: source) == nil)
+            #expect(MarkdownMetadata.body(from: source) == source)
+            #expect(MarkdownMetadata.extract(from: source).aliases.isEmpty)
+        }
+    }
+}

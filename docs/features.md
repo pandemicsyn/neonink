@@ -28,7 +28,9 @@ Neon Ink shows every [theme](themes.md) in one gallery and marks HTML files with
 - In the source build, **Search text** lets you type just the start of the last word. Try `roll` to find “rollback” and “rollout”, or `release pla` to find “release plan”. Earlier words must match in order with no words in between.
 - If a link omits the extension and both the .md and .markdown files exist, choose the intended file before opening it.
 - Follow relative Markdown links and inspect references in **Backlinks** (`⌥⌘B`) in the local index. Each reference shows the surrounding passage or its heading. Select a reference to open it, then use Back to return to your paragraph.
-- **Planned for milestone 7.** [File and folder management](#create-and-organize-files-and-folders), [Obsidian vaults](#import-obsidian-vaults), [Bear imports](#import-from-bear), wiki links, favorites, pins and [smart collections with nested tags](#tags-and-smart-collections).
+- **Follow wiki links in any Markdown library.** Click `[[Iceland]]` in Read or Command-click in Live. Use `[[Trips/Iceland#Route|Directions]]` to give a section a shorter label or `[[#Route]]` to stay in this note. Use a name from the note’s YAML `aliases` list once indexing finishes, or include `.md` or `.markdown` to specify a filename. For a relative path, start with `./` or `../`. When several paths match, choose one. The Backlinks panel includes only unambiguous wiki references. The agent tool `get_backlinks` still reads ordinary links only.
+- **Include a local image.** Put `![[Blue hour.png|480]]` on its own line for a 480-point preview, or use `480x320` to set both dimensions. Follow `![[Map.pdf]]` to open the PDF or reveal it in Finder. Some file types offer only Reveal in Finder. A section embed like `![[Iceland#Route]]` links to the original section. Comparisons keep the saved reference.
+- **Planned for milestone 7.** [File and folder management](#create-and-organize-files-and-folders), [Obsidian vaults](#import-obsidian-vaults), [Bear imports](#import-from-bear), favorites, pins and [smart collections with nested tags](#tags-and-smart-collections).
 - **Future ideas.** Recents, YAML frontmatter filters, broken-link and unlinked-mention discovery, templates, daily notes and global quick capture.
 
 ### Create and organize files and folders
@@ -83,7 +85,7 @@ The converter reads Bear’s `net.shinyfrog.bear` metadata in TextBundle `info.j
 
 In the source build, open **Search text** (`⌥⌘F`) and choose one library or all connected libraries. Try `tag:travel -tag:archived "blue hour"` to find travel notes and skip archived ones. Use `is:untagged` for documents without tags. A parent like `tag:travel` includes `#Travel/Iceland` and counts each document once.
 
-Neon Ink reads inline tags and the YAML `tags` and `aliases` properties at the beginning of Markdown files. Use a single value or a list. Quote YAML values that start with `#`. Properties stay in the source and out of the reading outline. Neon Ink treats malformed or deeply nested headers, headers over 64 KiB and headers containing both `&` and `*` as ordinary Markdown. This keeps YAML anchor expansion out of the reader. Rebuilding search restores the local index from your files.
+Neon Ink reads inline tags and the YAML `tags` and `aliases` properties at the beginning of Markdown files. Use a single value or a list. Quote YAML values that start with `#`. Properties stay in the source and out of the reading outline. You can use `&` and `*` as punctuation in text and comments. Neon Ink treats malformed or deeply nested headers, headers over 64 KiB and headers that use YAML anchors or alias references as ordinary Markdown. Rebuilding search restores the local index from your files.
 
 **Planned for [milestone 7](../ROADMAP.md#7-navigate-and-organize-your-workspace).** The sidebar follows the folders you see in Finder. A file such as `Trips/Iceland.md` can appear under both `#travel/iceland` and `#photography`. Opening either tag shows the same note at the same path.
 
@@ -162,7 +164,7 @@ Diagrams render locally with a bundled copy of Mermaid. Turning off JavaScript i
 | GeoJSON | Interactive maps |
 | Excalidraw | Drawing previews |
 
-Ordinary relative links open local STL models. Beyond the [image and file attachments planned for milestone 7](#import-obsidian-vaults), a future version could show interactive previews directly in a note.
+Ordinary relative links open local STL models. A future version could show interactive previews directly in a note.
 
 ```markdown
 # Print iteration 3

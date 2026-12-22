@@ -12,7 +12,7 @@ struct LinkChoice: Identifiable {
 }
 
 extension AppStore {
-    func followLink(_ target: DocumentID, from choice: LinkChoice) {
+    func followLink(_ target: DocumentID, from choice: LinkChoice, reveal: Bool = false) {
         guard pendingLinkChoice?.id == choice.id else { return }
         pendingLinkChoice = nil
         guard choice.source == currentDocumentID, choice.revision == currentDocumentRevision,
@@ -23,6 +23,10 @@ extension AppStore {
             return
         }
 
+        if WikiLink.decode(choice.href) != nil {
+            openWiki(target, choice: choice, in: live, reveal: reveal)
+            return
+        }
         let resolved = LibraryFileSystem.resolveLink(href: choice.href, from: choice.source, in: live)
         let stillAvailable = switch resolved {
         case .libraryDocument(let id, _): id == target
@@ -43,25 +47,38 @@ struct LinkChoiceView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Which file should open?").font(.title2.weight(.semibold))
-            Text("The link “\(choice.href)” matches more than one file in \(choice.library.displayName).")
+            Text(choice.candidates.count == 1 ? "File attachment" : "Which file should open?").font(.title2.weight(.semibold))
+            Text(WikiLink.decode(choice.href)?.raw ?? "The link “\(choice.href)” matches more than one file in \(choice.library.displayName).")
                 .lineLimit(3).truncationMode(.middle).foregroundStyle(.secondary)
-            ForEach(choice.candidates, id: \.self) { target in
-                Button {
-                    store.followLink(target, from: choice)
-                } label: {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(target.fileName).font(.headline).lineLimit(2).truncationMode(.middle)
-                        if !target.directoryPath.isEmpty {
-                            Text(target.directoryPath).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle)
+            ScrollView {
+                LazyVStack {
+                    ForEach(choice.candidates, id: \.self) { target in
+                        if target.isWikiAttachment {
+                            HStack {
+                                Text(target.relativePath).lineLimit(2).truncationMode(.middle)
+                                Spacer()
+                                Button("Reveal in Finder") { store.followLink(target, from: choice, reveal: true) }
+                                if target.canOpenWikiAttachment { Button("Open") { store.followLink(target, from: choice) } }
+                            }.padding(.vertical, 6)
+                        } else {
+                            Button {
+                                store.followLink(target, from: choice)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(target.fileName).font(.headline).lineLimit(2).truncationMode(.middle)
+                                    if !target.directoryPath.isEmpty {
+                                        Text(target.directoryPath).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(6).contentShape(Rectangle())
+                            }
+                            .accessibilityLabel(target.relativePath)
+                            .help(target.relativePath)
                         }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(6).contentShape(Rectangle())
                 }
-                .accessibilityLabel(target.relativePath)
-                .help(target.relativePath)
-            }
+            }.frame(height: min(360, CGFloat(choice.candidates.count) * 68))
             HStack {
                 Spacer()
                 Button("Cancel") { store.pendingLinkChoice = nil }.keyboardShortcut(.cancelAction)
