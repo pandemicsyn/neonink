@@ -27,7 +27,10 @@ to **Applications**, eject the image and open the installed app.
 The packager writes the Finder layout and custom volume icon to a temporary
 writable image before compression and signing. Open the finished image in Finder
 and check that the Still Lake artwork appears, the arrow points from Neon Ink
-to Applications and both labels are readable. Check the mounted disk icon and repeat in both Light and Dark appearance.
+to Applications and both labels are readable. Finder draws the filenames and
+can vary their height. Keep the background light behind both labels, including
+when Finder shows the full “Neon Ink.app” name. Check the mounted disk icon
+and repeat in both Light and Dark appearance.
 
 All builds verify the finished disk image and mount it read-only. The script checks
 the Applications shortcut, app signature, version, commit, update and crash
