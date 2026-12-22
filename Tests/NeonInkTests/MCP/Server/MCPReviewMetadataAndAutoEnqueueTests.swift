@@ -606,6 +606,37 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
         XCTAssertTrue(try fixture.reviewQueue.pendingRequests().isEmpty)
     }
 
+    func testChangedExclusionsBlockAutomaticReviewButAllowFreshExplicitRequest() async throws {
+        let fixture = try makeFixture()
+        defer { fixture.cleanup() }
+        let id = fixture.readWriteLibrary.id
+        let persistence = PersistenceStore(fileURL: fixture.stateURL)
+        var handler = fixture.handler
+        handler.beforeAutoReviewSubmitForTesting = {
+            do {
+                var state = persistence.load()
+                let index = try XCTUnwrap(state.libraries.firstIndex { $0.id == id })
+                state.libraries[index].exclusions = ["unrelated"]
+                try persistence.save(state)
+            } catch {
+                XCTFail("Could not change exclusions: \(error)")
+            }
+        }
+        do {
+            _ = try await handler.createDocument(.init(libraryID: id, path: "plan.md", content: "Saved", preview: false))
+            XCTFail("Automatic review must retain the verified write scope")
+        } catch let error as MCPToolExecutionError {
+            XCTAssertEqual(error.code, .accessDenied)
+            XCTAssertNil(error.currentRevision)
+        }
+        XCTAssertTrue(try fixture.reviewQueue.pendingRequests().isEmpty)
+
+        let document = try await handler.readDocument(.init(libraryID: id, path: "plan.md"))
+        let review = try await handler.requestReview(.init(libraryID: id, path: "plan.md", expectedRevision: document.revision))
+        XCTAssertTrue(review.created)
+        XCTAssertEqual(try fixture.reviewQueue.pendingRequests().map(\.isAutomatic), [false])
+    }
+
     func testServiceRetiredAfterCommitCancelsBeforeEnqueue() async throws {
         let fixture = try makeFixture()
         defer { fixture.cleanup() }

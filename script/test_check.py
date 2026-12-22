@@ -139,6 +139,7 @@ class CheckTests(unittest.TestCase):
             ("NeonInkKit/Editing/MarkdownEditorSession.swift", "EditorDiskAuthorizationTests"),
             ("NeonInk/M4/EditorReadingPosition.swift", "EditorViewModelsAndFormattingTests"),
             ("NeonInkCore/MCP/Writes/MCPWriteService.swift", "HumanIOAndWriteTransactionTests"),
+            ("NeonInkKit/AgentDocumentSubmissions.swift", "MCPReviewMetadataAndAutoEnqueueTests"),
             ("NeonInkMCP/HTTP/MCPHTTPRouter.swift", "MCPHTTPRouterTests"),
             ("NeonInkCore/Editing/HumanMarkdownSaveService.swift", "HumanIOAndWriteTransactionTests"),
             ("NeonInkRendering/Editing/LivePreviewTable.swift", "LivePreviewTableTests"),

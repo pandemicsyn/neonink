@@ -44,6 +44,7 @@ SOURCE_AREAS = {
     "mcp": (
         "Sources/NeonInkCore/MCP/",
         "Sources/NeonInkMCP/",
+        "Sources/NeonInkKit/AgentDocumentSubmissions.swift",
         "Sources/NeonInk/Views/M3/",
         "Sources/NeonInk/AgentServerModel.swift",
         "Sources/NeonInk/AppStore+MCP",
