@@ -87,6 +87,26 @@ final class WikiTests: XCTestCase {
         XCTAssertEqual(destinations, ["Cafe", "Cafe", "A", "B", "A", "B"])
     }
 
+    func testEscapedLeavesNeverBorrowAnotherDestination() async {
+        let source = #"""
+        | Literal | Link |
+        | --- | --- |
+        | \[\[Note\]\] | [[Note]] |
+
+        **\[\[Note\]\]** renders `[[Note]]`
+        """#
+        var destinations: [String] = []
+        _ = MarkdownRecordExtractor.extract(source: source, fallbackTitle: "test") { href in
+            if let wiki = WikiLink.decode(href) { destinations.append(wiki.path) }
+        }
+        XCTAssertEqual(destinations, ["Note"])
+        var parser = MarkdownSource.parser()
+        parser.plugins.append(WikiPlugin(source))
+        guard case .parsed(let document, _) = parser.parseOutcome(source) else { return XCTFail("Expected Markdown") }
+        let rendered = await MarkdownDocumentRenderer.render(document: document, outline: [], snapshot: theme, contentWidth: 600)
+        XCTAssertEqual(rendered.attributedString.string.components(separatedBy: "[[Note]]").count - 1, 3)
+    }
+
     func testAttachmentScanDoesNotSkipSiblings() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let fm = FileManager.default

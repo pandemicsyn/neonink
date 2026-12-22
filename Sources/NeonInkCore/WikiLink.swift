@@ -78,17 +78,21 @@ struct WikiPlugin: ASTPlugin {
             // GFM counts an escaped table separator as a single byte.
             let extra = text.text.utf8.filter { $0 == 124 }.count
             var raw = String(decoding: bytes.dropFirst(startByte).prefix(length + extra), as: UTF8.self)
-            // A lazy continuation can shift every leaf by the container
-            // prefix. Realign a literal leaf only when it occurs once.
-            if !raw.hasPrefix(text.text) {
-                let line = lines[range.lowerBound.line - 1]
-                if let found = line.range(of: text.text, options: .literal),
-                   line[found.upperBound...].range(of: text.text, options: .literal) == nil {
-                    let actual = line.utf8.distance(from: line.startIndex, to: found.lowerBound)
-                    if actual == 0 || bytes[bytes.index(bytes.startIndex, offsetBy: actual - 1)] != 92 {
-                        startByte = actual
-                        raw = text.text
-                    }
+            // Never search other leaves for displayed text. Only correct
+            // known column shifts (indentation, GFM pipes and lazy quotes).
+            if !raw.hasPrefix(text.text),!raw.contains("\\["),!raw.contains("\\]") {
+                let prefix = String(decoding: bytes.prefix(offset), as: UTF8.self)
+                let pipes = prefix.components(separatedBy: "\\|").count - 1
+                let candidates = [offset + indent, offset + pipes, offset + 1, offset + 2, offset + 3, offset - 2, 0]
+                for actual in candidates where actual >= 0 && actual != startByte {
+                    if actual == 0 && offset > 4 { continue }
+                    if actual < offset && offset - actual > 4 { continue }
+                    guard actual <= bytes.count,
+                          bytes.dropFirst(actual).starts(with: text.text.utf8),
+                          actual == 0 || bytes[bytes.index(bytes.startIndex, offsetBy: actual - 1)] != 92 else { continue }
+                    startByte = actual
+                    raw = text.text
+                    break
                 }
             }
             let matches = WikiLink.matches(raw)
