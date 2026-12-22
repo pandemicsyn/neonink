@@ -394,8 +394,8 @@ public actor STLAssetWatcher {
         let fd = Darwin.openat(directoryFD, path, flags)
         guard fd >= 0 else { return nil }
         guard let identity = STLFileIdentity.captureDirectory(fd: fd),
-              let realPath = MCPFileAccess.realPathForFD(fd),
-              MCPWritePathGuard.pathsMatch(realPath, expectedRealPath, isCaseSensitive: isCaseSensitive) else {
+              let realPath = PinnedFileAccess.realPathForFD(fd),
+              DocumentWritePathGuard.pathsMatch(realPath, expectedRealPath, isCaseSensitive: isCaseSensitive) else {
             _ = Darwin.close(fd)
             return nil
         }

@@ -309,8 +309,8 @@ final class STLMeshLoaderTests: XCTestCase {
         await assertThrowsSTL({ _ = try await STLMeshLoader.load(relativePath: "CustomPackage/part.stl", in: library) }, expected: .excludedPath("CustomPackage/part.stl"))
         await assertThrowsSTL({ _ = try await STLMeshLoader.load(relativePath: "models/NestedPackage/sub/part.stl", in: library) }, expected: .excludedPath("models/NestedPackage/sub/part.stl"))
 
-        let pinnedRoot = try MCPFileAccess.openPinnedRoot(for: library)
-        let isCaseSensitive = pinnedRoot.isCaseSensitiveVolume && !MCPWritePathGuard.isRootCaseInsensitive(rootFD: pinnedRoot.fd)
+        let pinnedRoot = try PinnedFileAccess.openPinnedRoot(for: library)
+        let isCaseSensitive = pinnedRoot.isCaseSensitiveVolume && !DocumentWritePathGuard.isRootCaseInsensitive(rootFD: pinnedRoot.fd)
         pinnedRoot.close()
 
         if !isCaseSensitive {

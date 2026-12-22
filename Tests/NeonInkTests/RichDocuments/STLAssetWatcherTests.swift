@@ -363,7 +363,7 @@ final class STLAssetWatcherTests: XCTestCase {
             let mapped = Darwin.mmap(nil, v1.count, PROT_READ | PROT_WRITE, MAP_SHARED, mapFD, 0)
             XCTAssertNotEqual(mapped, MAP_FAILED)
             defer { _ = Darwin.munmap(mapped, v1.count) }
-            XCTAssertNil(MCPFileAccess.dataWriteGenerationCount(forFD: mapFD))
+            XCTAssertNil(PinnedFileAccess.dataWriteGenerationCount(forFD: mapFD))
 
             let loadedForMap = try await STLMeshLoader.load(standaloneURL: stlURL)
             let countBeforeMmap = await recorder.currentCount()

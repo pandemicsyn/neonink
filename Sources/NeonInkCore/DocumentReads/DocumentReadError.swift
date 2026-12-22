@@ -1,8 +1,8 @@
 import Foundation
 
-/// Errors thrown by `MCPReadService` operations.
+/// Errors raised while reading documents and their revisions.
 /// Error descriptions never include host filesystem root paths or metadata of private libraries.
-public enum MCPReadError: Error, LocalizedError, Equatable, Sendable {
+public enum DocumentReadError: Error, LocalizedError, Equatable, Sendable {
     case invalidPath(String)
     case excludedPath(path: String)
     case unsupportedFileType(path: String)
