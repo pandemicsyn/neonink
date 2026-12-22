@@ -33,7 +33,7 @@ with DSStore.open(store, "w+") as layout:
     root["vSrn"] = ("long", 1)
     root["icvl"] = (b"type", "icnv")
     root["bwsp"] = dict(
-        WindowBounds="{{180, 140}, {720, 458}}",
+        WindowBounds="{{180, 140}, {720, 457}}",
         ShowStatusBar=False, ContainerShowSidebar=False, PreviewPaneVisibility=False,
         ShowTabView=False, ShowToolbar=False, ShowPathbar=False, ShowSidebar=False,
     )
