@@ -36,6 +36,16 @@ public extension SearchRecord {
         revision: String,
         source: String
     ) -> SearchRecord {
+        make(item: item, library: library, revision: revision, source: source, discoveredPaths: [])
+    }
+
+    internal static func make(
+        item: DocumentItem,
+        library: LibraryRecord,
+        revision: String,
+        source: String,
+        discoveredPaths: Set<String>
+    ) -> SearchRecord {
         let documentID = DocumentID(libraryID: library.id, relativePath: item.relativePath)
         let extracted: ExtractedDocumentContent
 
@@ -46,18 +56,21 @@ public extension SearchRecord {
         var resolvedHrefs: [String: String] = [:]
 
         func recordLink(_ trimmed: String) {
-            for candidateTarget in SearchLinkResolver.candidateTargets(
-                forHref: trimmed,
-                from: documentID,
-                in: library
-            ) {
-                let candidate = SearchLinkCandidate(candidateTarget: candidateTarget, rawHref: trimmed)
-                if seenCandidates.insert(candidate).inserted {
-                    linkCandidates.append(candidate)
+            let known = SearchLinkResolver.scannedTarget(trimmed, from: documentID, in: discoveredPaths)
+            if known == nil {
+                for candidateTarget in SearchLinkResolver.candidateTargets(
+                    forHref: trimmed,
+                    from: documentID,
+                    in: library
+                ) {
+                    let candidate = SearchLinkCandidate(candidateTarget: candidateTarget, rawHref: trimmed)
+                    if seenCandidates.insert(candidate).inserted {
+                        linkCandidates.append(candidate)
+                    }
                 }
             }
 
-            guard let targetPath = SearchLinkResolver.resolveLocalLink(
+            guard let targetPath = known ?? SearchLinkResolver.resolveLocalLink(
                 href: trimmed,
                 from: documentID,
                 in: library
@@ -142,6 +155,31 @@ struct ExtractedDocumentContent {
 }
 
 enum SearchLinkResolver {
+    /// A simple explicit link to a file in this library's filtered inventory has one
+    /// candidate. Leave encoded paths, aliases, ambiguous and missing targets to the
+    /// normal resolver. This shortcut is only for indexing, never for opening a file.
+    static func scannedTarget(_ href: String, from source: DocumentID, in paths: Set<String>) -> String? {
+        guard !paths.isEmpty, !href.hasPrefix("/"), href.utf8.allSatisfy({ byte in
+            switch byte {
+            case 48...57, 65...90, 97...122, 45, 46, 47, 95: return true // ASCII letters, digits and -./_
+            default: return false
+            }
+        }) else { return nil }
+
+        var directory = source.relativePath.split(separator: "/").dropLast()
+        var remaining = href[...]
+        while remaining.hasPrefix("../") {
+            guard !directory.isEmpty else { return nil }
+            directory = directory.dropLast()
+            remaining = remaining.dropFirst(3)
+        }
+        let components = remaining.split(separator: "/", omittingEmptySubsequences: false)
+        guard !components.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) else { return nil }
+        let target = (directory + components).joined(separator: "/")
+        guard target != source.relativePath, paths.contains(target) else { return nil }
+        return target
+    }
+
     static func resolveLocalLink(
         href: String,
         from documentID: DocumentID,
@@ -238,7 +276,19 @@ enum SearchLinkResolver {
 }
 
 enum WhitespaceNormalizer {
+    /// Plain single-line text is common in prose. Preserve the Unicode normalization
+    /// rules below whenever a byte could be whitespace other than a single space.
+    private static func isNormalizedASCII(_ text: String) -> Bool {
+        var afterSpace = true
+        for byte in text.utf8 {
+            if byte < 32 || byte > 126 || (byte == 32 && afterSpace) { return false }
+            afterSpace = byte == 32
+        }
+        return !afterSpace
+    }
+
     static func inline(_ text: String) -> String {
+        if isNormalizedASCII(text) { return text }
         var result = ""
         result.reserveCapacity(text.count)
         var pendingSpace = false
@@ -260,6 +310,7 @@ enum WhitespaceNormalizer {
     }
 
     static func block(_ text: String) -> String {
+        if isNormalizedASCII(text) { return text }
         let rawLines = text.components(separatedBy: .newlines)
         var normalizedLines: [String] = []
         normalizedLines.reserveCapacity(rawLines.count)

@@ -79,6 +79,27 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
 
     // MARK: - 1. Mid-Rebuild Updates After Disk Scan Drain Cleanly
 
+    func testLaunchSyncQueuedDuringRebuildReadsChangesMadeAfterItsSnapshot() async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Notes")
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let file = try writeUTF8("original", to: "Plan.md", in: root)
+        let snapshot = try await LibrarySnapshotScanner().scanSnapshot(for: library).get()
+        let coordinator = SearchIndexCoordinator(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+        await coordinator.setHooks(onRebuildDidScanDisk: {
+            do {
+                try await coordinator.enqueueSync(for: library, reconciliation: nil, forceFullSync: true, snapshot: snapshot)
+                try Data("latechange".utf8).write(to: file, options: .atomic)
+            } catch {
+                XCTFail("Could not queue launch sync and update the file: \(error)")
+            }
+        })
+        _ = try await coordinator.rebuild(libraries: [library])
+        let hits = try await coordinator.searchWithSnippets("latechange", in: [library])
+        XCTAssertEqual(hits.map(\.result.relativePath), ["Plan.md"])
+    }
+
     func testRebuildDrainsLateUpdatesAfterDiskScanWithHasPendingWorkFalseBacklinksAndQueries() async throws {
         let workspace = try makeTempDirectory(prefix: "RebuildPostScanDrain")
         defer { try? FileManager.default.removeItem(at: workspace) }

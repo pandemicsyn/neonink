@@ -63,6 +63,11 @@ public struct FullTextSearchView: View {
         state.results
     }
 
+    private var indexingProgress: SearchIndexProgress? {
+        if case .error = state { return nil }
+        return store?.indexingProgress(for: effectiveScope.libraryID)
+    }
+
     private var emptyStateKind: FullTextSearchEmptyStateKind? {
         FullTextSearchPresentation.emptyState(
             query: query,
@@ -90,7 +95,13 @@ public struct FullTextSearchView: View {
                     .frame(height: 1)
             }
 
-            contentArea(results: currentResults)
+            if let progress = indexingProgress, let store {
+                IndexingProgressView(progress: progress, libraryName: store.libraryLabel(for: progress.libraryID), colors: colors)
+                    .frame(maxHeight: currentResults.isEmpty ? .infinity : nil)
+            }
+            if indexingProgress == nil || !currentResults.isEmpty {
+                contentArea(results: currentResults)
+            }
 
             Rectangle()
                 .fill(colors.border.swiftUIColor)
@@ -177,7 +188,7 @@ public struct FullTextSearchView: View {
 
                 Spacer(minLength: 4)
 
-                if case .searching = state {
+                if case .searching = state, indexingProgress == nil {
                     ProgressView()
                         .controlSize(.mini)
                         .accessibilityLabel("Searching libraries")
@@ -273,7 +284,8 @@ public struct FullTextSearchView: View {
 
             Spacer(minLength: 4)
 
-            if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, case .results = state {
+            if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, case .results = state,
+               resultCount > 0 || indexingProgress == nil {
                 Text(resultCount == 1 ? "1 result" : "\(resultCount) results")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(colors.mutedText.swiftUIColor)

@@ -295,6 +295,7 @@ public final class SearchSessionController {
         for library: LibraryRecord,
         reconciliation: LibraryReconciliation?,
         forceFullSync: Bool,
+        snapshot: LibrarySnapshot? = nil,
         isLibraryPresent: @escaping @MainActor () -> Bool,
         onSynced: @escaping @MainActor () -> Void,
         onCorruption: @escaping @MainActor () -> Void
@@ -305,7 +306,8 @@ public final class SearchSessionController {
                 try await self.coordinator.enqueueSync(
                     for: library,
                     reconciliation: reconciliation,
-                    forceFullSync: forceFullSync
+                    forceFullSync: forceFullSync,
+                    snapshot: snapshot
                 )
                 guard isLibraryPresent() else { return }
                 onSynced()

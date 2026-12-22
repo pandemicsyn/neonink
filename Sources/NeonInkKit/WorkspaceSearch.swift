@@ -36,14 +36,15 @@ public extension SearchSessionController {
     }
 
     func indexSnapshot(
-        for library: LibraryRecord, reconciliation: LibraryReconciliation?, initialBaseline: Bool,
+        for library: LibraryRecord, snapshot: LibrarySnapshot? = nil,
+        reconciliation: LibraryReconciliation?, initialBaseline: Bool,
         pendingFullSync: inout Set<UUID>, isLibraryPresent: @escaping @MainActor () -> Bool,
         onSynced: @escaping @MainActor () -> Void
     ) -> Task<Void, Never> {
         // Baselines leave an explicit resync pending for the next incremental snapshot.
         let full = initialBaseline || reconciliation == nil || pendingFullSync.remove(library.id) != nil
         return enqueueSync(
-            for: library, reconciliation: reconciliation, forceFullSync: full,
+            for: library, reconciliation: reconciliation, forceFullSync: full, snapshot: snapshot,
             isLibraryPresent: isLibraryPresent, onSynced: onSynced,
             onCorruption: { [weak self] in self?.onCorruptionDetected?() }
         )

@@ -452,6 +452,7 @@ struct SidebarView: View {
         let isSelected = store.middlePane == .documents && store.selectedSidebar == .library(library.id)
         let isOffline = store.offlineLibraryIDs.contains(library.id)
         let isScanning = store.scanningLibraryIDs.contains(library.id)
+        let progress = store.indexingProgress(for: library.id)
         let folders = store.folderTreesByLibrary[library.id] ?? []
         let hasFolders = !folders.isEmpty
         let isExpanded = store.expandedLibraryIDs.contains(library.id)
@@ -535,6 +536,19 @@ struct SidebarView: View {
                                         Capsule()
                                             .stroke(Color.orange.opacity(0.45), lineWidth: 1)
                                     )
+                            } else if let progress {
+                                Circle()
+                                    .stroke(colors.mutedText.swiftUIColor.opacity(0.25), lineWidth: 2)
+                                    .overlay {
+                                        Circle()
+                                            .trim(from: 0, to: progress.fraction)
+                                            .stroke(colors.accent.swiftUIColor, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                                            .rotationEffect(.degrees(-90))
+                                    }
+                                    .frame(width: 14, height: 14)
+                                    .padding(.horizontal, 4)
+                                    .help("Indexing \(progress.countLabel)")
+                                    .accessibilityHidden(true)
                             } else if isScanning {
                                 ProgressView()
                                     .controlSize(.mini)
@@ -579,6 +593,7 @@ struct SidebarView: View {
                         : "\(library.displayName), \(Self.documentCountLabel(docCount))")
                         + sharingAccessibilitySuffix
                 )
+                .accessibilityValue(progress.map { "Indexing \($0.countLabel)" } ?? "")
                 .accessibilityHint("Select to browse documents in \(library.displayName)")
                 .focused($focusedLibrary, equals: library.id)
                 .contextMenu { LibraryActions(store: store, library: library) }

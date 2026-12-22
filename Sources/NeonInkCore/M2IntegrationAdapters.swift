@@ -548,11 +548,13 @@ public enum SearchPresentationAdapter {
 public actor SearchIndexCoordinator {
     public nonisolated let databaseURL: URL
     public nonisolated let incrementalBatchLimit: Int
+    private let onProgress: SearchIndexProgress.Handler?
 
     private struct PendingLibraryWork {
         var library: LibraryRecord
         var requiresFullSync: Bool
         var dirtyPaths: Set<String>
+        var snapshot: LibrarySnapshot?
     }
 
     private struct PendingRebuildRequest {
@@ -589,13 +591,15 @@ public actor SearchIndexCoordinator {
     public init(
         databaseURL: URL,
         initialIndex: SearchIndex? = nil,
-        incrementalBatchLimit: Int = 20
+        incrementalBatchLimit: Int = 20,
+        onProgress: SearchIndexProgress.Handler? = nil
     ) {
         self.databaseURL = databaseURL
         self.index = initialIndex
         self.openedDatabaseIdentity = initialIndex != nil ? LibraryFileSystem.fileIdentity(of: databaseURL) : nil
         self.requiresRebuildAfterRecovery = initialIndex?.didRecoverFromCorruption ?? false
         self.incrementalBatchLimit = max(1, incrementalBatchLimit)
+        self.onProgress = onProgress
     }
 
     public func setHooks(
@@ -651,7 +655,8 @@ public actor SearchIndexCoordinator {
     public func enqueueSync(
         for library: LibraryRecord,
         reconciliation: LibraryReconciliation?,
-        forceFullSync: Bool
+        forceFullSync: Bool,
+        snapshot: LibrarySnapshot? = nil
     ) async throws {
         guard !removedLibraryIDs.contains(library.id) else { return }
 
@@ -679,6 +684,7 @@ public actor SearchIndexCoordinator {
 
         if var existing = pendingWorkByLibrary[library.id] {
             existing.library = library
+            existing.snapshot = nil
             existing.requiresFullSync = existing.requiresFullSync || needsFull
             if !existing.requiresFullSync {
                 existing.dirtyPaths.formUnion(incomingPaths)
@@ -694,7 +700,9 @@ public actor SearchIndexCoordinator {
             pendingWorkByLibrary[library.id] = PendingLibraryWork(
                 library: library,
                 requiresFullSync: needsFull,
-                dirtyPaths: needsFull ? [] : incomingPaths
+                dirtyPaths: needsFull ? [] : incomingPaths,
+                // Queued and coalesced work must observe edits made after the scan.
+                snapshot: needsFull && !isRebuilding && !activeLibraryWorkers.contains(library.id) ? snapshot : nil
             )
         }
 
@@ -788,7 +796,7 @@ public actor SearchIndexCoordinator {
                         guard let activeTarget = targetIndex else {
                             throw SearchDatabaseError(code: 1, message: "Search index unavailable for rebuild.")
                         }
-                        lastSummary = try await activeTarget.rebuild(libraries: librariesToBuild)
+                        lastSummary = try await activeTarget.rebuild(libraries: librariesToBuild, onProgress: onProgress)
                         self.requiresRebuildAfterRecovery = false
                     } catch let dbError as SearchDatabaseError where dbError.isCorruption {
                         // Release every reference to the live handle before unlinking & recreating.
@@ -799,7 +807,7 @@ public actor SearchIndexCoordinator {
                         self.openedDatabaseIdentity = LibraryFileSystem.fileIdentity(of: databaseURL)
                         self.didReportInitialRecovery = true
                         let retryLibraries = librariesToBuild.filter { !removedLibraryIDs.contains($0.id) }
-                        lastSummary = try await recreated.rebuild(libraries: retryLibraries)
+                        lastSummary = try await recreated.rebuild(libraries: retryLibraries, onProgress: onProgress)
                         self.requiresRebuildAfterRecovery = false
                     }
 
@@ -1124,7 +1132,7 @@ public actor SearchIndexCoordinator {
                 }
 
                 if work.requiresFullSync {
-                    _ = try await activeIndex.syncLibrary(work.library)
+                    _ = try await activeIndex.syncLibrary(work.library, snapshot: work.snapshot, onProgress: onProgress)
                     if removedLibraryIDs.contains(libraryID) {
                         pendingWorkByLibrary.removeValue(forKey: libraryID)
                         try? await activeIndex.removeLibrary(libraryID)

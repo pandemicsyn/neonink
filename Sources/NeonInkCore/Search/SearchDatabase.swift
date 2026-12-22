@@ -78,11 +78,12 @@ final class SearchDatabase {
         sqlite3_close_v2(handle)
     }
 
-    func transaction(_ operation: () throws -> Void) throws {
+    func transaction<Result>(_ operation: () throws -> Result) throws -> Result {
         try run("BEGIN IMMEDIATE")
         do {
-            try operation()
+            let result = try operation()
             try run("COMMIT")
+            return result
         } catch {
             try? run("ROLLBACK")
             throw error

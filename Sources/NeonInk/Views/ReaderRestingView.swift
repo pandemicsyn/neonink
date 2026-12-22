@@ -73,6 +73,8 @@ extension AppStore {
                 query: searchQuery, scope: searchScope, libraries: searchLibraryOptions, state: searchState
             )
             if case .noMatches(let broaden) = state {
+                let scope = FullTextSearchPresentation.resolvedScope(searchScope, availableLibraries: searchLibraryOptions)
+                if indexingProgress(for: scope.libraryID) != nil { return .listGuidance(.search) }
                 return .noText(searchQuery.trimmingCharacters(in: .whitespacesAndNewlines), canBroaden: broaden)
             }
             switch state {

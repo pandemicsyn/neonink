@@ -15,6 +15,16 @@ Neon Ink targets macOS 27.0 and opens multiple directories in place. Each direct
 | Local SQLite index | Disposable, rebuildable FTS5 index for titles, headings, text search, outgoing links and backlinks |
 | Isolated HTML preview | Non-persistent `WKWebView` with an app-wide JavaScript setting, fail-closed remote blocking and a private `WKContentWorld` bridge for passage selection and highlights |
 
+## Library scans and backlinks
+
+On launch, Neon Ink walks each connected library to find additions, removals and renames. It reuses a saved SHA-256 revision when the file identity, size, precise modification time and nonzero macOS write generation all match. The write generation catches edits that preserve both size and timestamp. New files, older baselines without this information and volumes without a reliable counter require hashing. A manual rescan also hashes every file.
+
+Search checks each open file against the scan before reusing its indexed revision. A verified match skips reading the contents. Edits since discovery, missing index rows and outdated link excerpts trigger another read. For oversized files, the index tracks the full file revision separately from the excerpt revision.
+
+Up to four workers prepare documents in bounded batches. A single writer updates SQLite in one transaction, so a cancelled or failed import leaves the previous index intact. Simple relative links can use the scanned file list directly. Encoded, ambiguous or missing destinations go through the full link resolver. Opening **Backlinks** queries the saved links for the selected document. When a target appears or disappears, Neon Ink can resolve its saved links again without rereading the referring notes.
+
+When indexing takes longer than half a second, the library’s sidebar row shows progress. **Search text** and **Backlinks** show how many documents have been processed when the library is in scope. The count includes files that were already up to date. Results refresh after the transaction commits.
+
 ## Opening and refreshing documents
 
 The Mac app authorizes the library root and passes its record and document ID to `WorkspaceDocument.read`. On refresh it also supplies the previous revision, source and any comparison after reconciling renames. Kit checks library membership, calls Core’s `DocumentLoader` once off the main actor and reads the existing review store without advancing read state. Core calls NeonInkDocuments, which resolves the path and binds the revision to the same file bytes used for parsing or bounded source fallback. Kit keeps no second document cache.

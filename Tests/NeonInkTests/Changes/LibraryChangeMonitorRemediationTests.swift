@@ -2,6 +2,7 @@ import CoreServices
 import Darwin
 import Foundation
 @testable import NeonInkCore
+import Synchronization
 import XCTest
 
 final class LibraryChangeMonitorRemediationTests: XCTestCase {
@@ -110,6 +111,129 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
             group.cancelAll()
             return first
         }
+    }
+
+    // MARK: - Cold-start revision reuse
+
+    func testColdStartOnlyHashesChangedFilesAndExplicitRefreshStillHashesAll() async throws {
+        let root = try makeTempDirectory(prefix: "LaunchCache")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        try writeUTF8("same", to: "Keep.md", in: root)
+        let touched = try writeUTF8("same", to: "Touch.md", in: root)
+        let replaced = try writeUTF8("old", to: "Replace.md", in: root)
+        let removed = try writeUTF8("remove", to: "Gone.md", in: root)
+
+        let hashes = Mutex<[String]>([])
+        let scanner = LibrarySnapshotScanner(
+            beforeHashForTesting: { path in hashes.withLock { $0.append(path) } },
+            readWriteGeneration: { _ in 42 }
+        )
+        let first = try await scanner.scanSnapshot(for: library).get()
+        let encoded = try JSONEncoder().encode(first.baseline)
+        let baseline = try JSONDecoder().decode(LibraryBaseline.self, from: encoded)
+        XCTAssertEqual(baseline, first.baseline)
+        XCTAssertEqual(hashes.withLock { $0.count }, 4)
+        hashes.withLock { $0.removeAll() }
+
+        // Keep the write counter fixed to exercise the independent mtime and identity checks.
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 42)], ofItemAtPath: touched.path)
+        var original = stat()
+        XCTAssertEqual(Darwin.lstat(replaced.path, &original), 0)
+        try writeUTF8("new", to: "Replace.md", in: root)
+        var times = [original.st_atimespec, original.st_mtimespec]
+        XCTAssertEqual(Darwin.utimensat(AT_FDCWD, replaced.path, &times, 0), 0)
+        try FileManager.default.removeItem(at: removed)
+        try writeUTF8("<p>New</p>", to: "New.html", in: root)
+
+        let monitor = LibraryChangeMonitor(scanner: scanner, deliverLiveEvents: false)
+        let launch = try await monitor.startMonitoring(library, baseline: baseline).get()
+        XCTAssertEqual(hashes.withLock { $0.sorted() }, ["New.html", "Replace.md", "Touch.md"])
+        let changes = try XCTUnwrap(launch.reconciliation)
+        XCTAssertEqual(changes.modified.map(\.relativePath), ["Replace.md"])
+        XCTAssertEqual(changes.added.map(\.relativePath), ["New.html"])
+        XCTAssertEqual(changes.removed.map(\.relativePath), ["Gone.md"])
+        hashes.withLock { $0.removeAll() }
+        let refreshed = try await monitor.rescan(libraryID: library.id).get()
+        XCTAssertEqual(hashes.withLock { $0.sorted() }, ["Keep.md", "New.html", "Replace.md", "Touch.md"])
+        XCTAssertEqual(refreshed.snapshot.baseline, launch.snapshot.baseline)
+        await monitor.shutdown()
+    }
+
+    func testColdStartDetectsSameSizeSameMtimeEditAndFallsBackWithoutReliableEvidence() async throws {
+        let root = try makeTempDirectory(prefix: "LaunchCounter")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let url = try writeUTF8("[a](a.md)", to: "Doc.md", in: root)
+        let id = DocumentID(libraryID: library.id, relativePath: "Doc.md")
+        let hashes = Mutex(0)
+        let counter = Mutex<UInt32?>(10)
+        let scanner = LibrarySnapshotScanner(
+            beforeHashForTesting: { _ in hashes.withLock { $0 += 1 } },
+            readWriteGeneration: { _ in counter.withLock { $0 } }
+        )
+        let first = try await scanner.scanSnapshot(for: library).get()
+        let saved = try XCTUnwrap(first.baseline.documents[id])
+        try overwriteInPlacePreservingSizeAndMtime(at: url, newContent: "[b](b.md)")
+        let expected = DocumentRevisionHasher.sha256Hex(data: Data("[b](b.md)".utf8))
+
+        // A targeted save scan can run before this file's own event arrives. It must
+        // carry over the old write counter with the old digest if the app quits then.
+        counter.withLock { $0 = 11 }
+        let targeted = try await scanner.scanSnapshot(
+            for: library, reusing: .live(first, dirtyPaths: ["Other.md"])
+        ).get()
+        XCTAssertEqual(targeted.baseline, first.baseline)
+        XCTAssertEqual(hashes.withLock { $0 }, 1)
+        for generation: UInt32? in [11, 0, nil] {
+            counter.withLock { $0 = generation }
+            let result = try await scanner.scanAndReconcile(library, against: targeted.baseline).get()
+            XCTAssertEqual(result.reconciliation?.modified, [id])
+            XCTAssertEqual(result.snapshot.documents[id]?.revision, expected)
+            if (generation ?? 0) == 0 {
+                XCTAssertNil(result.snapshot.baseline.documents[id]?.fileVersion)
+            }
+        }
+
+        // Legacy state has an identity, size, date and hash but no precise file version.
+        let legacy = DocumentRevisionMetadata(
+            documentID: id, revision: saved.revision, filesystemIdentity: saved.filesystemIdentity,
+            fileSize: saved.fileSize, modifiedAt: saved.modifiedAt
+        )
+        counter.withLock { $0 = 10 }
+        let baseline = LibraryBaseline(libraryID: library.id, metadata: [legacy])
+        let upgraded = try await scanner.scanAndReconcile(library, against: baseline).get()
+        XCTAssertEqual(upgraded.snapshot.documents[id]?.revision, expected)
+        XCTAssertNotNil(upgraded.snapshot.baseline.documents[id]?.fileVersion)
+        _ = try await scanner.scanAndReconcile(library, against: upgraded.snapshot.baseline).get()
+        XCTAssertEqual(hashes.withLock { $0 }, 5)
+
+        // A damaged digest must be repaired even when the filesystem evidence matches.
+        var damaged = DocumentRevisionMetadata(
+            documentID: id, revision: "invalid", filesystemIdentity: saved.filesystemIdentity,
+            fileSize: saved.fileSize, modifiedAt: saved.modifiedAt
+        )
+        damaged.fileVersion = saved.fileVersion
+        let repaired = try await scanner.scanAndReconcile(
+            library, against: LibraryBaseline(libraryID: library.id, metadata: [damaged])
+        ).get()
+        XCTAssertEqual(repaired.snapshot.documents[id]?.revision, expected)
+        XCTAssertEqual(hashes.withLock { $0 }, 6)
+    }
+
+    func testChangingGenerationDuringBothHashAttemptsNeverSeedsTheNextLaunch() async throws {
+        let root = try makeTempDirectory(prefix: "UnstableLaunch")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        try writeUTF8("text", to: "Doc.md", in: root)
+        let calls = Mutex<UInt32>(0)
+        let scanner = LibrarySnapshotScanner(readWriteGeneration: { _ in
+            calls.withLock { $0 += 1; return $0 }
+        })
+        let snapshot = try await scanner.scanSnapshot(for: library).get()
+        XCTAssertEqual(calls.withLock { $0 }, 3)
+        XCTAssertNil(try XCTUnwrap(snapshot.documents.values.first).fileVersion)
+        XCTAssertNil(try XCTUnwrap(snapshot.baseline.documents.values.first).fileVersion)
     }
 
     // MARK: - B4: Late Subscription & Startup Ordering

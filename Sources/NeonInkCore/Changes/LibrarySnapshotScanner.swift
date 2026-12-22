@@ -9,13 +9,11 @@ public struct LibrarySnapshotScanner: Sendable {
     let afterDiscoveryForTesting: (@Sendable () -> Void)?
     let beforeOpenFileForTesting: (@Sendable (String) -> Void)?
     let filterDiscoveredItemsForTesting: (@Sendable ([DocumentItem]) -> [DocumentItem])?
+    let beforeHashForTesting: (@Sendable (String) -> Void)?
+    let readWriteGeneration: @Sendable (Int32) -> UInt32?
 
     public init(chunkSize: Int = DocumentRevisionHasher.defaultChunkSize) {
-        self.chunkSize = max(1024, chunkSize)
-        self.beforeOpenRootForTesting = nil
-        self.afterDiscoveryForTesting = nil
-        self.beforeOpenFileForTesting = nil
-        self.filterDiscoveredItemsForTesting = nil
+        self.init(chunkSize: chunkSize, readWriteGeneration: PinnedFileAccess.dataWriteGenerationCount)
     }
 
     init(
@@ -23,33 +21,53 @@ public struct LibrarySnapshotScanner: Sendable {
         beforeOpenRootForTesting: (@Sendable () -> Void)? = nil,
         afterDiscoveryForTesting: (@Sendable () -> Void)? = nil,
         beforeOpenFileForTesting: (@Sendable (String) -> Void)? = nil,
-        filterDiscoveredItemsForTesting: (@Sendable ([DocumentItem]) -> [DocumentItem])? = nil
+        filterDiscoveredItemsForTesting: (@Sendable ([DocumentItem]) -> [DocumentItem])? = nil,
+        beforeHashForTesting: (@Sendable (String) -> Void)? = nil,
+        readWriteGeneration: @escaping @Sendable (Int32) -> UInt32? = PinnedFileAccess.dataWriteGenerationCount
     ) {
         self.chunkSize = max(1024, chunkSize)
         self.beforeOpenRootForTesting = beforeOpenRootForTesting
         self.afterDiscoveryForTesting = afterDiscoveryForTesting
         self.beforeOpenFileForTesting = beforeOpenFileForTesting
         self.filterDiscoveredItemsForTesting = filterDiscoveredItemsForTesting
+        self.beforeHashForTesting = beforeHashForTesting
+        self.readWriteGeneration = readWriteGeneration
     }
 
-    struct CachedFileEntry: Sendable {
-        let snapshot: DocumentSnapshot
-        let mtimeSeconds: Int64
-        let mtimeNanoseconds: Int64
-    }
+    enum RevisionCache: Sendable {
+        case coldStart(LibraryBaseline)
+        case live(LibrarySnapshot, dirtyPaths: Set<String>)
 
-    struct ScanData: Sendable {
-        let snapshot: LibrarySnapshot
-        let cache: [DocumentID: CachedFileEntry]
-        let rootIdentity: FilesystemIdentity?
+        func unchangedLiveDocument(for id: DocumentID, matching info: stat) -> DocumentSnapshot? {
+            guard case .live(let previous, let dirtyPaths) = self, !dirtyPaths.contains(id.relativePath),
+                  let saved = previous.documents[id], let version = saved.fileVersion else { return nil }
+            // With precise watcher events, fstat alone is enough for paths outside the dirty set.
+            // Keep the counter from the original read paired with its hash for the next launch.
+            let file = DocumentFileStat(info, writeGeneration: nil)
+            guard saved.filesystemIdentity == file.identity, saved.item.fileSize == file.fileSize,
+                  version.inodeGeneration == file.version.inodeGeneration,
+                  version.modifiedSeconds == file.version.modifiedSeconds,
+                  version.modifiedNanoseconds == file.version.modifiedNanoseconds else { return nil }
+            return saved
+        }
+
+        func launchRevision(for id: DocumentID, matching file: DocumentFileStat) -> String? {
+            // There is no event history for the interval while Neon Ink was closed.
+            guard case .coldStart(let baseline) = self,
+                  file.version.hasWriteGeneration, baseline.libraryID == id.libraryID,
+                  let saved = baseline.documents[id], saved.documentID == id,
+                  saved.filesystemIdentity == file.identity, saved.fileSize == file.fileSize,
+                  saved.modifiedAt == file.version.modifiedAt, saved.fileVersion == file.version,
+                  DocumentRevisionHasher.isValidRevision(saved.revision) else { return nil }
+            return saved.revision
+        }
     }
 
     /// Captures a fresh asynchronous snapshot of `library` off the main thread.
     /// Returns `.failure` if the library root is unavailable, unreadable, not a directory, or cancelled;
     /// never returns an empty snapshot in place of a failed scan.
     public func scanSnapshot(for library: LibraryRecord) async -> Result<LibrarySnapshot, LibraryScanError> {
-        let result = await scanSnapshotData(for: library, previousCache: [:], dirtyRelativePaths: nil)
-        return result.map(\.snapshot)
+        await scanSnapshot(for: library, reusing: nil)
     }
 
     /// Scans `library` and reconciles the result against persisted cold-start `baseline` metadata.
@@ -57,7 +75,7 @@ public struct LibrarySnapshotScanner: Sendable {
         _ library: LibraryRecord,
         against baseline: LibraryBaseline
     ) async -> Result<LibraryScanOutcome, LibraryScanError> {
-        let result = await scanSnapshot(for: library)
+        let result = await scanSnapshot(for: library, reusing: .coldStart(baseline))
         return result.map { snapshot in
             let reconciliation = LibraryReconciler.reconcile(baseline: baseline, current: snapshot)
             return LibraryScanOutcome(snapshot: snapshot, reconciliation: reconciliation)
@@ -76,35 +94,13 @@ public struct LibrarySnapshotScanner: Sendable {
         }
     }
 
-    /// Internal scan entry point that supports incremental stat-assisted caching when FSEvents
-    /// provides an exact non-dropped set of dirty relative paths.
-    func scanSnapshotData(
-        for library: LibraryRecord,
-        previousCache: [DocumentID: CachedFileEntry],
-        dirtyRelativePaths: Set<String>?
-    ) async -> Result<ScanData, LibraryScanError> {
-        if Task.isCancelled {
-            return .failure(.cancelled)
+    func scanSnapshot(
+        for library: LibraryRecord, reusing cache: RevisionCache?
+    ) async -> Result<LibrarySnapshot, LibraryScanError> {
+        guard !Task.isCancelled else { return .failure(.cancelled) }
+        let worker = Task.detached(priority: .utility) {
+            performBlockingScan(library: library, cache: cache)
         }
-
-        let chunkSize = self.chunkSize
-        let beforeOpenRootForTesting = self.beforeOpenRootForTesting
-        let afterDiscoveryForTesting = self.afterDiscoveryForTesting
-        let beforeOpenFileForTesting = self.beforeOpenFileForTesting
-        let filterDiscoveredItemsForTesting = self.filterDiscoveredItemsForTesting
-        let worker = Task.detached(priority: .utility) { () -> Result<ScanData, LibraryScanError> in
-            Self.performBlockingScan(
-                library: library,
-                chunkSize: chunkSize,
-                previousCache: previousCache,
-                dirtyRelativePaths: dirtyRelativePaths,
-                beforeOpenRootForTesting: beforeOpenRootForTesting,
-                afterDiscoveryForTesting: afterDiscoveryForTesting,
-                beforeOpenFileForTesting: beforeOpenFileForTesting,
-                filterDiscoveredItemsForTesting: filterDiscoveredItemsForTesting
-            )
-        }
-
         return await withTaskCancellationHandler {
             await worker.value
         } onCancel: {
@@ -112,19 +108,10 @@ public struct LibrarySnapshotScanner: Sendable {
         }
     }
 
-    private static func performBlockingScan(
-        library: LibraryRecord,
-        chunkSize: Int,
-        previousCache: [DocumentID: CachedFileEntry],
-        dirtyRelativePaths: Set<String>?,
-        beforeOpenRootForTesting: (@Sendable () -> Void)?,
-        afterDiscoveryForTesting: (@Sendable () -> Void)?,
-        beforeOpenFileForTesting: (@Sendable (String) -> Void)?,
-        filterDiscoveredItemsForTesting: (@Sendable ([DocumentItem]) -> [DocumentItem])?
-    ) -> Result<ScanData, LibraryScanError> {
-        if Task.isCancelled {
-            return .failure(.cancelled)
-        }
+    private func performBlockingScan(
+        library: LibraryRecord, cache: RevisionCache?
+    ) -> Result<LibrarySnapshot, LibraryScanError> {
+        guard !Task.isCancelled else { return .failure(.cancelled) }
 
         let canonicalRoot = LibraryFileSystem.canonicalDirectoryURL(for: library.rootURL)
         beforeOpenRootForTesting?()
@@ -134,7 +121,7 @@ public struct LibrarySnapshotScanner: Sendable {
         // held alive for the duration of the scan (preventing inode recycling and binding all
         // subsequent openat(..., O_NOFOLLOW) traversals to the original directory).
         let pinnedRoot: OpenedRootDirectory
-        switch openPinnedRootDirectory(at: canonicalRoot, reportedRootPath: library.rootPath) {
+        switch Self.openPinnedRootDirectory(at: canonicalRoot, reportedRootPath: library.rootPath) {
         case .success(let opened):
             pinnedRoot = opened
         case .failure(let error):
@@ -160,7 +147,7 @@ public struct LibrarySnapshotScanner: Sendable {
 
         // Confirm the root directory was not replaced, retargeted, or removed during discovery
         // before opening or hashing any discovered items.
-        if case .failure(let error) = verifyRootIdentityUnchanged(
+        if case .failure(let error) = Self.verifyRootIdentityUnchanged(
             canonicalRoot: canonicalRoot,
             libraryRootURL: library.rootURL,
             expectedIdentity: pinnedRoot.identity,
@@ -170,9 +157,7 @@ public struct LibrarySnapshotScanner: Sendable {
         }
 
         var documents: [DocumentID: DocumentSnapshot] = [:]
-        var nextCache: [DocumentID: CachedFileEntry] = [:]
         documents.reserveCapacity(discoveredItems.count)
-        nextCache.reserveCapacity(discoveredItems.count)
 
         for item in discoveredItems {
             if Task.isCancelled {
@@ -199,72 +184,8 @@ public struct LibrarySnapshotScanner: Sendable {
 
             defer { _ = Darwin.close(openedFile.fd) }
 
-            var fileStat = openedFile.stat
-
-            // Only reuse cached SHA-256 when FSEvents supplied exact non-dropped dirty paths,
-            // this path is not dirty, and (device, inode, size, mtime sec+nsec) on the open fd match identically.
-            if let dirtyRelativePaths,
-               !dirtyRelativePaths.contains(item.relativePath),
-               let cached = previousCache[item.id],
-               cached.snapshot.filesystemIdentity == fileStat.identity,
-               cached.snapshot.item.fileSize == fileStat.fileSize,
-               cached.mtimeSeconds == fileStat.mtimeSeconds,
-               cached.mtimeNanoseconds == fileStat.mtimeNanoseconds {
-                let updatedItem = makeUpdatedItem(from: item, stat: fileStat)
-                let reusedSnapshot = DocumentSnapshot(
-                    item: updatedItem,
-                    revision: cached.snapshot.revision,
-                    filesystemIdentity: fileStat.identity
-                )
-                documents[item.id] = reusedSnapshot
-                nextCache[item.id] = CachedFileEntry(
-                    snapshot: reusedSnapshot,
-                    mtimeSeconds: fileStat.mtimeSeconds,
-                    mtimeNanoseconds: fileStat.mtimeNanoseconds
-                )
-                continue
-            }
-
             do {
-                var revision = try DocumentRevisionHasher.sha256Hex(
-                    fileDescriptor: openedFile.fd,
-                    chunkSize: chunkSize
-                )
-                var isStatStable = true
-
-                if let postStat = readStat(of: openedFile.fd), postStat != fileStat {
-                    // File was mutated in place while streaming from fd; rewind and retry once
-                    // so stat metadata and digest stay consistent and never cache a torn read.
-                    if Darwin.lseek(openedFile.fd, 0, SEEK_SET) == 0 {
-                        fileStat = postStat
-                        revision = try DocumentRevisionHasher.sha256Hex(
-                            fileDescriptor: openedFile.fd,
-                            chunkSize: chunkSize
-                        )
-                        if let retryPostStat = readStat(of: openedFile.fd), retryPostStat != fileStat {
-                            fileStat = retryPostStat
-                            isStatStable = false
-                        }
-                    } else {
-                        fileStat = postStat
-                        isStatStable = false
-                    }
-                }
-
-                let updatedItem = makeUpdatedItem(from: item, stat: fileStat)
-                let docSnapshot = DocumentSnapshot(
-                    item: updatedItem,
-                    revision: revision,
-                    filesystemIdentity: fileStat.identity
-                )
-                documents[item.id] = docSnapshot
-                if isStatStable {
-                    nextCache[item.id] = CachedFileEntry(
-                        snapshot: docSnapshot,
-                        mtimeSeconds: fileStat.mtimeSeconds,
-                        mtimeNanoseconds: fileStat.mtimeNanoseconds
-                    )
-                }
+                documents[item.id] = try scanDocument(item, from: openedFile, reusing: cache)
             } catch LibraryScanError.cancelled {
                 return .failure(.cancelled)
             } catch {
@@ -280,7 +201,7 @@ public struct LibrarySnapshotScanner: Sendable {
 
         // Guard against the root disappearing, unmounting, turning into a symlink, or being
         // replaced by a different directory mid-scan before publishing any snapshot.
-        if case .failure(let error) = verifyRootIdentityUnchanged(
+        if case .failure(let error) = Self.verifyRootIdentityUnchanged(
             canonicalRoot: canonicalRoot,
             libraryRootURL: library.rootURL,
             expectedIdentity: pinnedRoot.identity,
@@ -289,20 +210,15 @@ public struct LibrarySnapshotScanner: Sendable {
             return .failure(error)
         }
 
-        let snapshot = LibrarySnapshot(
+        var snapshot = LibrarySnapshot(
             libraryID: library.id,
             rootPath: canonicalRoot.path,
             capturedAt: Date(),
             documents: documents,
             scannedRootIdentity: pinnedRoot.identity
         )
-        return .success(
-            ScanData(
-                snapshot: snapshot,
-                cache: nextCache,
-                rootIdentity: pinnedRoot.identity
-            )
-        )
+        snapshot.scannedExclusions = library.exclusions
+        return .success(snapshot)
     }
 
     private struct OpenedRootDirectory {
@@ -381,31 +297,9 @@ public struct LibrarySnapshotScanner: Sendable {
         }
     }
 
-    private struct RegularFileStat: Equatable {
-        let identity: FilesystemIdentity
-        let fileSize: Int64
-        let modifiedAt: Date
-        let mtimeSeconds: Int64
-        let mtimeNanoseconds: Int64
-
-        init(from st: stat) {
-            self.identity = FilesystemIdentity(
-                systemNumber: UInt64(bitPattern: Int64(st.st_dev)),
-                fileNumber: UInt64(st.st_ino)
-            )
-            self.fileSize = Int64(st.st_size)
-            let mtimeSec = Int64(st.st_mtimespec.tv_sec)
-            let mtimeNsec = Int64(st.st_mtimespec.tv_nsec)
-            self.mtimeSeconds = mtimeSec
-            self.mtimeNanoseconds = mtimeNsec
-            let timestamp = TimeInterval(mtimeSec) + (TimeInterval(mtimeNsec) / 1_000_000_000.0)
-            self.modifiedAt = Date(timeIntervalSince1970: timestamp)
-        }
-    }
-
     private struct OpenedRegularFile {
         let fd: Int32
-        let stat: RegularFileStat
+        let info: stat
     }
 
     private enum OpenRegularFileResult {
@@ -414,8 +308,40 @@ public struct LibrarySnapshotScanner: Sendable {
         case unreadable(String)
     }
 
-    private static func makeUpdatedItem(from item: DocumentItem, stat: RegularFileStat) -> DocumentItem {
-        DocumentItem(
+    private func scanDocument(
+        _ item: DocumentItem,
+        from file: OpenedRegularFile,
+        reusing cache: RevisionCache?
+    ) throws -> DocumentSnapshot {
+        if let saved = cache?.unchangedLiveDocument(for: item.id, matching: file.info) {
+            return saved
+        }
+        var before = DocumentFileStat(file.info, writeGeneration: readWriteGeneration(file.fd))
+        if let cached = cache?.launchRevision(for: item.id, matching: before) {
+            return Self.snapshot(item, revision: cached, stat: before, stable: true)
+        }
+
+        func hash() throws -> String {
+            beforeHashForTesting?(item.relativePath)
+            return try DocumentRevisionHasher.sha256Hex(fileDescriptor: file.fd, chunkSize: chunkSize)
+        }
+
+        var revision = try hash()
+        var after = DocumentFileStat.read(file.fd, generation: readWriteGeneration)
+        if let changed = after, changed != before {
+            // Retry one racing write. Never reuse a digest from an unstable read.
+            guard Darwin.lseek(file.fd, 0, SEEK_SET) == 0 else { throw LibraryScanError.unreadable(item.relativePath) }
+            before = changed
+            revision = try hash()
+            after = DocumentFileStat.read(file.fd, generation: readWriteGeneration)
+        }
+        return Self.snapshot(item, revision: revision, stat: after ?? before, stable: after == before)
+    }
+
+    private static func snapshot(
+        _ item: DocumentItem, revision: String, stat: DocumentFileStat, stable: Bool
+    ) -> DocumentSnapshot {
+        let updated = DocumentItem(
             id: item.id,
             title: item.title,
             fileName: item.fileName,
@@ -423,22 +349,16 @@ public struct LibrarySnapshotScanner: Sendable {
             directoryPath: item.directoryPath,
             format: item.format,
             fileSize: stat.fileSize,
-            modifiedAt: stat.modifiedAt
+            modifiedAt: stat.version.modifiedAt
         )
-    }
-
-    private static func readStat(of fd: Int32) -> RegularFileStat? {
-        var st = stat()
-        guard Darwin.fstat(fd, &st) == 0,
-              (st.st_mode & S_IFMT) == S_IFREG else {
-            return nil
-        }
-        return RegularFileStat(from: st)
+        var document = DocumentSnapshot(item: updated, revision: revision, filesystemIdentity: stat.identity)
+        if stable { document.fileVersion = stat.version }
+        return document
     }
 
     /// Walks `relativePath` component-by-component from `rootFD` using `openat` + `O_NOFOLLOW`
     /// so neither intermediate directories nor the leaf file can follow a symlink or block on a FIFO.
-    private static func openRegularFile(
+    private func openRegularFile(
         relativePath: String,
         underRootFD rootFD: Int32,
         fullPathForError: String
@@ -504,6 +424,6 @@ public struct LibrarySnapshotScanner: Sendable {
             return .vanishedOrNonRegular
         }
 
-        return .opened(OpenedRegularFile(fd: fileFD, stat: RegularFileStat(from: st)))
+        return .opened(OpenedRegularFile(fd: fileFD, info: st))
     }
 }
