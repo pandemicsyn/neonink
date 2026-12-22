@@ -253,7 +253,7 @@ public enum DocumentLoader {
 
         let body = MarkdownMetadata.body(from: source.sourceText)
         var parser = MarkdownSource.parser(maxBytes: maxRenderBytes)
-        if body.contains("[[") { parser.plugins.append(WikiPlugin(body)) }
+        if body.utf8.contains("[[".utf8) { parser.plugins.append(WikiPlugin(body)) }
         // Both inline and reference Markdown images start with ![.
         // Skip a full AST rewrite pass when that
         // marker is absent, especially on large prose-only notes.

@@ -1123,7 +1123,8 @@ public final class AppStore {
         documentsByLibrary[libraryID] = items
         folderTreesByLibrary[libraryID] = LibraryFileSystem.buildFolderTree(for: libraryID, from: items, folders: snapshot.folders)
         if case .folder(libraryID, let path) = selectedSidebar,
-           previousFolders?.contains(path) != false, !snapshot.folders.contains(path), !items.contains(where: { $0.relativePath.hasPrefix(path + "/") }) {
+           previousFolders?.contains(path) != false, !snapshot.folders.contains(path),
+           !items.contains(where: { WorkspaceDocumentList.matchesFolderPrefix(path + "/", path: $0.relativePath) }) {
             selectedSidebar = .library(libraryID)
         }
         invalidateRecentlyChangedItems(purgeStaleCache: false)
@@ -2869,7 +2870,7 @@ public final class AppStore {
             if case .library(let scopedID) = selectedSidebar, scopedID != docID.libraryID {
                 selectedSidebar = .library(docID.libraryID)
             } else if case .folder(let scopedID, let folderPath) = selectedSidebar {
-                if scopedID != docID.libraryID || (!docID.directoryPath.hasPrefix(folderPath) && docID.directoryPath != folderPath) {
+                if scopedID != docID.libraryID || !WorkspaceDocumentList.matchesFolderPrefix(folderPath + "/", path: docID.relativePath) {
                     selectedSidebar = .library(docID.libraryID)
                 }
             }

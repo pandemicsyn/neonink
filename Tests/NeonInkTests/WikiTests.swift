@@ -167,6 +167,23 @@ final class WikiTests: XCTestCase {
         XCTAssertEqual(context.attachmentIndex().targets(link, from: "A.md"), paths)
     }
 
+    func testWikiPathSeparatorsBeforeCombiningMarks() throws {
+        let route = "\u{301}Route"
+        let source = "Trips/\(route).md"
+        let index = WikiIndex(paths: [source, "\(route).md", "Other.md", "Trips/Other.md"])
+        func targets(_ path: String) throws -> [String] {
+            index.targets(try XCTUnwrap(WikiLink.matches("[[\(path)]]").first), from: source)
+        }
+        XCTAssertEqual(try targets("./Other"), ["Trips/Other.md"])
+        XCTAssertEqual(try targets("Trips/\(route)"), [source])
+        XCTAssertEqual(try targets("./\(route)"), [source])
+        XCTAssertEqual(try targets("../\(route)"), ["\(route).md"])
+        XCTAssertEqual(try targets("/\(route)"), ["\(route).md"])
+        XCTAssertEqual(try targets(route), [source, "\(route).md"].sorted())
+        XCTAssertEqual(try targets("../../\(route)"), [])
+        XCTAssertEqual(try targets("//\(route)"), [])
+    }
+
     func testLookup() throws {
         let index = WikiIndex(paths: ["Trips/Map.md", "Other/map.markdown", "Trips/Map.png", "A.B.md"], aliases: ["A.B.md": ["Atlas"]])
         func resolve(_ value: String) throws -> [String] {

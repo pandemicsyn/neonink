@@ -74,7 +74,7 @@ enum PinnedFileAccess {
 
     static func matchesPathPrefix(_ relativePath: String, prefix: String?) -> Bool {
         guard let prefix, !prefix.isEmpty else { return true }
-        return relativePath == prefix || relativePath.hasPrefix(prefix + "/")
+        return relativePath == prefix || LibraryFileSystem.pathSuffix(relativePath, afterFolderPrefix: prefix + "/") != nil
     }
 
     static func isPathExcluded(
@@ -146,7 +146,7 @@ enum PinnedFileAccess {
             candidate = path
         }
 
-        let components = candidate.unicodeScalars.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        let components = LibraryFileSystem.pathComponents(candidate)
         guard !components.isEmpty else {
             throw DocumentReadError.invalidPath("Path must not be empty.")
         }
@@ -837,8 +837,8 @@ enum PinnedFileAccess {
 
                     // Prune subtrees that cannot possibly match `pathPrefix`.
                     if let pathPrefix, !pathPrefix.isEmpty {
-                        let isAncestorOfPrefix = pathPrefix == relPath || pathPrefix.hasPrefix(relPath + "/")
-                        let isDescendantOfPrefix = relPath.hasPrefix(pathPrefix + "/")
+                        let isAncestorOfPrefix = matchesPathPrefix(pathPrefix, prefix: relPath)
+                        let isDescendantOfPrefix = matchesPathPrefix(relPath, prefix: pathPrefix)
                         if !isAncestorOfPrefix && !isDescendantOfPrefix {
                             continue
                         }

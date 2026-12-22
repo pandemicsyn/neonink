@@ -36,6 +36,90 @@ final class LibraryCreationTests: XCTestCase {
         XCTAssertTrue(items.allSatisfy { $0.format == .markdown })
     }
 
+    func testCombiningMarksKeepEachCreatedItemInItsParent() throws {
+        let library = try fixture()
+        let fm = FileManager.default
+        let trips = root.appendingPathComponent("Trips")
+        try fm.createDirectory(at: trips, withIntermediateDirectories: false)
+        let album = "\u{0301}Photos"
+        let folder = try LibraryCreation.folder.create(name: album, in: "Trips", library: library, stateURL: state) { library }
+        XCTAssertEqual(folder, "Trips/" + album)
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: root.path), ["Trips"])
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: trips.path), [album])
+
+        let title = "\u{0301}Cafe\u{0301} 東京"
+        let note = try LibraryCreation.note.create(name: title, in: folder, library: library, stateURL: state) { library }
+        XCTAssertEqual(note, folder + "/" + title + ".md")
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: trips.appendingPathComponent(album).path), [title + ".md"])
+        let read = try HumanMarkdownReadService.read(library: library, path: note, maxBytes: 1024) { library }
+        XCTAssertEqual(read.onDiskFileName, title + ".md")
+        let bytes = Data("First entry".utf8)
+        _ = try HumanMarkdownSaveService.save(library: library, path: note, expectedRevision: read.revision,
+                                              data: bytes, stateURL: state) { library }
+        XCTAssertEqual(try Data(contentsOf: trips.appendingPathComponent(album).appendingPathComponent(title + ".md")), bytes)
+    }
+
+    func testCombiningMarksCannotHideSeparatorsOrBypassParentChecks() throws {
+        var record = try fixture()
+        record.exclusions += ["Trips/Private/**", "\u{0301}Blocked*"]
+        let library = record
+        let fm = FileManager.default
+        let trips = root.appendingPathComponent("Trips")
+        let outside = base.appendingPathComponent("Outside")
+        try fm.createDirectory(at: outside, withIntermediateDirectories: false)
+        for name in ["Private", ".\u{0301}Hidden", "Box.bundle", "A:\u{0301}B", "A\\\u{0301}B"] {
+            try fm.createDirectory(at: trips.appendingPathComponent(name), withIntermediateDirectories: true)
+        }
+        try fm.createSymbolicLink(at: trips.appendingPathComponent("Alias"), withDestinationURL: outside)
+        for kind in [LibraryCreation.folder, .note] {
+            for name in [".", "..", ".\u{0301}Hidden", "Alias/\u{0301}Escape", "X:\u{0301}Y", "X\\\u{0301}Y", "\u{0301}Blocked"] {
+                XCTAssertThrowsError(try kind.create(name: name, in: "Trips", library: library, stateURL: state) { library }, name)
+            }
+            for parent in ["Alias", "Private", ".\u{0301}Hidden", "Box.bundle", "A\\\u{0301}B", ".", "..", ""] {
+                XCTAssertThrowsError(try kind.create(name: "\u{0301}Entry", in: "Trips/" + parent,
+                                                     library: library, stateURL: state) { library }, parent)
+            }
+        }
+        // Finder can represent a slash in an existing folder name as a POSIX colon.
+        let existing = "Trips/A:\u{0301}B"
+        _ = try LibraryCreation.note.create(name: "Entry", in: existing, library: library, stateURL: state) { library }
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: root.appendingPathComponent(existing).path), ["Entry.md"])
+        XCTAssertTrue(try fm.contentsOfDirectory(atPath: outside.path).isEmpty)
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: root.path), ["Trips"])
+    }
+
+    func testSidebarKeepsCombiningMarkFolderUnderItsParent() async throws {
+        _ = try fixture()
+        let child = "\u{0301}Iceland"
+        let folder = "Trips/" + child
+        let decomposed = "Cafe\u{0301}/\u{0301}Shelf"
+        for directory in [folder, "TripsArchive", decomposed] {
+            let url = root.appendingPathComponent(directory)
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            try Data().write(to: url.appendingPathComponent("\u{0301}Route.md"))
+        }
+        let store = AppStore(persistence: PersistenceStore(fileURL: state), autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        let id = try XCTUnwrap(store.addLibrary(url: root)).id
+        try await waitUntil { store.latestSnapshotsByLibrary[id] != nil }
+        let trips = try XCTUnwrap(store.folderTreesByLibrary[id]?.first { $0.name == "Trips" })
+        XCTAssertEqual(trips.children.map(\.name), [child])
+        let nested = try XCTUnwrap(trips.children.first)
+        store.expandDestination(libraryID: id, directory: folder)
+        XCTAssertTrue(store.expandedFolderIDs.isSuperset(of: [trips.id, nested.id]))
+        store.selectSidebar(.folder(libraryID: id, relativePath: "Café"))
+        XCTAssertEqual(store.visibleDocuments.map(\.relativePath), [decomposed + "/\u{0301}Route.md"])
+        for path in ["Trips", folder] {
+            store.selectSidebar(.folder(libraryID: id, relativePath: path))
+            XCTAssertEqual(store.visibleDocuments.map(\.relativePath), [folder + "/\u{0301}Route.md"])
+        }
+        store.selectSidebar(.folder(libraryID: id, relativePath: "Trips"))
+        let sibling = DocumentID(libraryID: id, relativePath: "TripsArchive/\u{0301}Route.md")
+        store.openDocument(sibling)
+        try await waitUntil { store.currentDocumentID == sibling }
+        XCTAssertEqual(store.selectedSidebar, .library(id))
+    }
+
     func testBoundariesAndNoClobber() throws {
         let library = try fixture()
         let fm = FileManager.default
@@ -97,6 +181,45 @@ final class LibraryCreationTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(25))
         }
         XCTFail("Timed out waiting for library updates", file: file, line: line)
+    }
+
+    func testOtherLibraryScansPreserveFolderSelection() async throws {
+        let first = try fixture()
+        let files = FileManager.default
+        let studio = base.appendingPathComponent("Studio")
+        try files.createDirectory(at: studio, withIntermediateDirectories: false)
+        let second = LibraryRecord(displayName: "Studio", rootPath: studio.path, rootIdentity: LibraryRootIdentity.capture(at: studio))
+        let selection = SidebarSelection.folder(libraryID: first.id, relativePath: "Trips")
+        let store = AppStore(persistence: PersistenceStore(fileURL: state), autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        store.libraries = [first, second]
+        let scanner = LibrarySnapshotScanner()
+
+        func scan(_ library: LibraryRecord, hasTrips: Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
+            let previous = store.latestSnapshotsByLibrary[library.id]
+            let scanned = try await scanner.scanSnapshot(for: library).get()
+            let change = previous.map { LibraryReconciler.reconcile(previous: $0, current: scanned) }
+            await store.applySuccessfulSnapshot(scanned, reconciliation: change, isInitialBaseline: previous == nil)
+            let applied = try XCTUnwrap(store.latestSnapshotsByLibrary[library.id], file: file, line: line)
+            XCTAssertEqual(applied.folders.contains("Trips"), hasTrips, file: file, line: line)
+        }
+
+        let original = root.appendingPathComponent("Trips")
+        let other = studio.appendingPathComponent("Trips")
+        try files.createDirectory(at: original, withIntermediateDirectories: false)
+        try await scan(first, hasTrips: true)
+        store.selectedSidebar = selection
+        try await scan(second, hasTrips: false)
+        XCTAssertEqual(store.selectedSidebar, selection)
+        try files.createDirectory(at: other, withIntermediateDirectories: false)
+        try await scan(second, hasTrips: true)
+        store.selectedSidebar = selection
+        try files.removeItem(at: other)
+        try await scan(second, hasTrips: false)
+        XCTAssertEqual(store.selectedSidebar, selection)
+        try files.removeItem(at: original)
+        try await scan(first, hasTrips: false)
+        XCTAssertEqual(store.selectedSidebar, .library(first.id))
     }
 
     func testPrivateCreationAndExternalFolderChanges() async throws {

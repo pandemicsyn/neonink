@@ -63,8 +63,8 @@ public enum BearImport {
         var bundles = [String: [String]]()
         var ordinary = [String]()
         for path in files.keys.sorted() {
-            let parts = path.components(separatedBy: "/")
-            if parts.contains(where: { $0.hasPrefix(".") || $0 == "__MACOSX" }) { plan.warnings.append(.omitted(path)); continue }
+            let parts = LibraryFileSystem.pathComponents(path)
+            if parts.contains(where: { $0.unicodeScalars.first == "." || $0 == "__MACOSX" }) { plan.warnings.append(.omitted(path)); continue }
             if let i = parts.firstIndex(where: { $0.lowercased().hasSuffix(".textbundle") }) {
                 bundles[parts[...i].joined(separator: "/"), default: []].append(path)
             } else if !backup {
@@ -95,8 +95,11 @@ public enum BearImport {
             guard bodies.count == 1 else { throw Failure.invalidEntry(bundle) }
             guard let output = plan.outputs[path] else { continue }
             for asset in entries where asset != path && asset != bundle + "/info.json" {
-                guard asset.hasPrefix(bundle + "/assets/") else { plan.warnings.append(.omitted(asset)); continue }
-                let target = (output as NSString).deletingPathExtension + "-" + asset.dropFirst(bundle.count + 1)
+                guard let suffix = LibraryFileSystem.pathSuffix(asset, afterFolderPrefix: bundle + "/assets/") else {
+                    plan.warnings.append(.omitted(asset))
+                    continue
+                }
+                let target = (output as NSString).deletingPathExtension + "-assets/" + suffix
                 try plan.addAsset(asset, target: target, data: files[asset]!)
             }
         }

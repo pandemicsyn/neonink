@@ -105,17 +105,17 @@
                     continue
                 }
 
-                if !eventPath.hasPrefix(rootPrefix) {
+                guard let suffix = LibraryFileSystem.pathSuffix(eventPath, afterFolderPrefix: rootPrefix) else {
                     // Ancestor path change (e.g. a parent folder containing the library root moved/changed).
                     let ancestorPrefix = eventPath == "/" ? "/" : eventPath + "/"
-                    if cleanRoot.hasPrefix(ancestorPrefix) {
+                    if LibraryFileSystem.pathSuffix(cleanRoot, afterFolderPrefix: ancestorPrefix) != nil {
                         rootChanged = true
                         needsFullRescan = true
                     }
                     continue
                 }
 
-                let relativePath = String(eventPath.dropFirst(rootPrefix.count))
+                let relativePath = String(suffix)
                 guard !relativePath.isEmpty else {
                     needsFullRescan = true
                     continue
@@ -163,9 +163,9 @@
             let stripped = stripTrailingSlash(path)
             // Foundation's `URL.resolvingSymlinksInPath()` strips `/private` from `/private/var`,
             // `/private/tmp`, and `/private/etc`, whereas macOS FSEvents and `realpath()` include `/private`.
-            if stripped == "/var" || stripped.hasPrefix("/var/")
-                || stripped == "/tmp" || stripped.hasPrefix("/tmp/")
-                || stripped == "/etc" || stripped.hasPrefix("/etc/") {
+            if stripped == "/var" || stripped.utf8.starts(with: "/var/".utf8)
+                || stripped == "/tmp" || stripped.utf8.starts(with: "/tmp/".utf8)
+                || stripped == "/etc" || stripped.utf8.starts(with: "/etc/".utf8) {
                 return "/private" + stripped
             }
             return stripped

@@ -396,7 +396,7 @@ public enum MCPReadService {
             }
 
             for file in files {
-                let components = file.relativePath.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+                let components = LibraryFileSystem.pathComponents(file.relativePath)
                 guard let raw = try? MCPFileAccess.readRawUnderPinnedRoot(
                     pinnedRoot: pinnedRoot,
                     library: library,
@@ -481,9 +481,7 @@ public enum MCPReadService {
         var entries: [MCPBacklinkEntry] = []
 
         for file in discoveredFiles where file.relativePath != canonicalTargetPath {
-            let sourceComponents = file.relativePath
-                .split(separator: "/", omittingEmptySubsequences: false)
-                .map(String.init)
+            let sourceComponents = LibraryFileSystem.pathComponents(file.relativePath)
             guard let sourceRaw = try? MCPFileAccess.readRawUnderPinnedRoot(
                 pinnedRoot: pinnedRoot,
                 library: library,
@@ -972,7 +970,7 @@ public enum MCPReadService {
             return nil
         }
 
-        let isRootRelative = decodedPath.hasPrefix("/")
+        let isRootRelative = decodedPath.unicodeScalars.first == "/"
         var stack: [String]
         if isRootRelative {
             stack = []
@@ -981,14 +979,13 @@ public enum MCPReadService {
             if sourceDir.isEmpty || sourceDir == "." {
                 stack = []
             } else {
-                stack = sourceDir.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+                stack = sourceDir.unicodeScalars.split(separator: "/").map(String.init)
             }
         }
 
-        let relativeBody = isRootRelative ? String(decodedPath.dropFirst()) : decodedPath
-        for segmentSub in relativeBody.split(separator: "/", omittingEmptySubsequences: false) {
+        for segmentSub in decodedPath.unicodeScalars.split(separator: "/") {
             let segment = String(segmentSub)
-            if segment.isEmpty || segment == "." {
+            if segment == "." {
                 continue
             }
             if segment == ".." {

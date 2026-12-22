@@ -40,7 +40,7 @@ enum DocumentPathUtilities {
         pinnedRootRealPath: String,
         includeLeaf: Bool = false
     ) -> Bool {
-        let components = realRelativePath.split(separator: "/").map(String.init)
+        let components = realRelativePath.unicodeScalars.split(separator: "/").map(String.init)
         let dirs = includeLeaf ? components[...] : components.dropLast()
         guard !dirs.isEmpty else { return false }
 
@@ -82,7 +82,7 @@ enum DocumentPathUtilities {
     ) -> String? {
         let normRoot = root.precomposedStringWithCanonicalMapping
         let normFile = file.precomposedStringWithCanonicalMapping
-        guard normRoot.hasPrefix("/"), normFile.hasPrefix("/") else {
+        guard normRoot.unicodeScalars.first == "/", normFile.unicodeScalars.first == "/" else {
             return nil
         }
 

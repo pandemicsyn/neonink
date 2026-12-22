@@ -2,7 +2,7 @@
 
 Read the [product vision](PRODUCT.md) for the review workflow and the [feature catalog](docs/features.md) for the broader backlog and ideas still awaiting a milestone.
 
-**The first six milestones shipped in 1.0 beta 1.** They cover reading, finding changes, sharing feedback, approving revisions, rich formats and release preparation. [1.0 beta 2](docs/releases.md) added side-by-side HTML comparison and improved reading, navigation and review. [1.0 beta 3](docs/releases.md) adds [Live Preview](docs/features.md#writing), guided setup, [themed landscapes](docs/themes.md#empty-reader) and in-app release notes. Milestone 7 brings everyday navigation and library organization together in one workspace.
+**The first six milestones shipped in 1.0 beta 1.** They cover reading, finding changes, sharing feedback, approving revisions, rich formats and release preparation. [1.0 beta 2](docs/releases.md) added side-by-side HTML comparison and improved reading, navigation and review. [1.0 beta 3](docs/releases.md) added [Live Preview](docs/features.md#writing), guided setup, [themed landscapes](docs/themes.md#empty-reader) and in-app release notes. [1.0 beta 4](docs/releases.md) sped up revision comparisons and tightened checks on agent access. Milestone 7 brings everyday navigation and library organization together in one workspace.
 
 ## 1. Read across existing libraries
 
@@ -80,22 +80,27 @@ An agent edit during an unsaved human edit leaves both versions recoverable. Ope
 
 ## 7. Navigate and organize your workspace
 
-Start with [creating and organizing files and folders](docs/features.md#create-and-organize-files-and-folders) inside a library. Keep the folder tree on disk at the center of navigation, whether you start from scratch, open an Obsidian vault or bring notes over from Bear. This milestone is in progress. The [interface and workflow findings](https://neonink.app/audit/) guide the changes to the existing reader. Side-by-side HTML comparison shipped in [1.0 beta 2](docs/releases.md).
+The folder tree on disk stays at the center of navigation. Start with [creating and organizing files and folders](docs/features.md#create-and-organize-files-and-folders) inside a library. This milestone is in progress. Checked items include work verified in the source build. See the [release notes](docs/releases.md) for what’s in the latest beta. The [interface and workflow findings](https://neonink.app/audit/) guide the changes to the existing reader. Side-by-side HTML comparison shipped in [1.0 beta 2](docs/releases.md).
 
-- [ ] Create a Markdown note or a subfolder at the library root or inside any writable folder. Show empty folders and open a new note ready to type.
-- [ ] Copy, move and rename files and folders within a library. Prevent accidental overwrites. Keep drafts and review history with moved items and give copies a fresh start.
+- [x] Create a Markdown note or a subfolder at the library root or inside any writable folder. Show empty folders and open a new note ready to type.
+- [x] Copy, move and rename files and folders within a library. Prevent accidental overwrites. Keep drafts and review history with moved items and give copies a fresh start.
 - [ ] Preview affected links before moving or renaming a file or folder. Update confirmed references safely and preserve a recovery path if a file changes during the operation.
-- [ ] Delete files and folders with **Move to Trash**. Protect unsaved work, explain what a folder contains and support Undo. Keep removing a library separate from deleting its contents.
-- [ ] Offer [Import Obsidian Vaults](docs/features.md#import-obsidian-vaults) during guided setup and from **Add Library**. Open the chosen folder in place, flag overlapping libraries and identify files that still need to download from iCloud.
-- [ ] Offer [Import from Bear](docs/features.md#import-from-bear) during guided setup and from **Add Library**. Preview the destination tree, then convert a backup or selected exports to Markdown with local attachments, tags and working links. Leave the source untouched and keep import records outside the library.
+- [x] Delete files and folders with **Move to Trash**. Protect unsaved work, explain what a folder contains and support Undo. Keep removing a library separate from deleting its contents.
+- [x] Open an [Obsidian vault](docs/features.md#import-obsidian-vaults) in place from the File menu. Preview the chosen folder, flag overlapping libraries and identify files waiting for iCloud.
+- [x] Add a developer API in `NeonInkCore` to preview and convert [Bear backups and exports](docs/features.md#import-from-bear) to Markdown with local attachments, tags and links. Leave the source untouched.
+- [ ] Offer **Import Obsidian Vaults** and **Import from Bear** during guided setup and under **Add Library**. Show the Bear destination tree and warnings before writing, open the converted folder privately and keep import records outside the library.
 - [ ] Open individual Markdown files from Finder without adding their parent folders as libraries.
 - [ ] Add native Mac tabs. Restore the open documents, active tab and reading positions on relaunch.
 - [ ] Open a document at a specific heading from the command line or a deep link. Handle ambiguous or unavailable targets without silently opening the wrong file.
 - [x] Compare two rendered versions of an HTML file side by side. Keep the source diff available and [isolate both previews](Tests/NeonInkAppTests/ReportComparisonTests.swift).
 - [ ] Make frequently used documents easy to reach with favorites and pins.
-- [ ] Combine [nested tags, text search and smart collections](docs/features.md#tags-and-smart-collections) across libraries. Index inline tags and the `tags` and `aliases` properties in Markdown. Keep file paths unchanged and store saved views outside the source folders.
-- [ ] Follow Obsidian-style wiki links to notes and headings. Use the same targets in the reader, Live Preview, backlinks and rename previews. Let the reader choose between ambiguous matches.
-- [ ] Show embedded local images at the requested size and offer a way to open or reveal other file attachments. Keep lookups inside the library and respect exclusions.
+- [x] Index inline tags and the YAML `tags` and `aliases` properties in Markdown. Combine [nested tags and text search](docs/features.md#tags-and-smart-collections) across libraries without changing file paths.
+- [ ] Browse tags and save smart collections outside the source folders.
+- [x] Follow wiki links to notes and headings from the reader and Live Preview. Use the same targets for backlinks. Offer a choice when multiple paths match.
+- [ ] Use the same wiki link targets in rename previews.
+- [x] Show embedded local images at the requested size and offer a way to open or reveal other file attachments. Keep lookups inside the library and respect exclusions.
+
+**Source build checks** cover [creation](Tests/NeonInkAppTests/LibraryCreationTests.swift), [file operations](Tests/NeonInkTests/LibraryItemOperationTests.swift), [drafts, notes and reading positions](Tests/NeonInkAppTests/LibraryItemLifecycleTests.swift), [vault discovery](Tests/NeonInkAppTests/ObsidianVaultTests.swift), [Bear conversion](Tests/NeonInkTests/BearImportTests.swift), [tag queries](Tests/NeonInkTests/Search/TagSearchTests.swift), [wiki links and images](Tests/NeonInkTests/WikiTests.swift) and [search and backlinks after folder changes](Tests/NeonInkTests/LibraryOrganizationSearchTests.swift). We also tested a vault created in Obsidian 1.15.1 and two TextBundles exported by Bear 3.0.7. The original Markdown, attachments and export files stayed byte-for-byte identical.
 
 **Ready when** someone can create a subfolder and a note, copy the folder, move and rename the original with a link preview, then trash the copy and undo it. From setup or **Add Library**, they can open an Obsidian vault in place or convert a Bear backup. A Bear note with two tags appears once on disk and opens from either tag. They can follow a wiki link to a heading, see an embedded image and open an attachment. They can open a loose Markdown file from Finder, follow a deep link to a heading in a second tab and resume both after relaunch. They can find a pinned note through a tag collection and compare rendered HTML revisions and source without changing approval. These actions never grant additional agent access.
 

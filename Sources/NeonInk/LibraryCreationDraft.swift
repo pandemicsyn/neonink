@@ -75,8 +75,8 @@ extension AppStore {
     func expandDestination(libraryID: UUID, directory: String) {
         expandedLibraryIDs.insert(libraryID)
         var prefix = ""
-        for part in directory.split(separator: "/") {
-            prefix += (prefix.isEmpty ? "" : "/") + part
+        for part in directory.unicodeScalars.split(separator: "/") {
+            prefix += (prefix.isEmpty ? "" : "/") + String(part)
             expandedFolderIDs.insert("\(libraryID.uuidString)::\(prefix)")
         }
     }

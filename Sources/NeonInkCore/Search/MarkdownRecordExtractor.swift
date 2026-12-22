@@ -8,7 +8,7 @@ enum MarkdownRecordExtractor {
         recordLink: (String) -> Void
     ) -> ExtractedDocumentContent {
         var parser = MarkdownSource.parser()
-        if source.contains("[[") { parser.plugins.append(WikiPlugin(source)) }
+        if source.utf8.contains("[[".utf8) { parser.plugins.append(WikiPlugin(source)) }
         let outcome = parser.parseOutcome(source)
         switch outcome {
         case .parsed(let documentNode, _):

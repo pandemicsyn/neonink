@@ -29,7 +29,7 @@ public struct WikiLink: Sendable {
 
     /// Call only on plain text leaves. Offsets use TextKit's UTF-16 coordinates.
     public static func matches(_ text: String) -> [Self] {
-        guard text.contains("[[") else { return [] }
+        guard text.utf8.contains("[[".utf8) else { return [] }
         let source = text as NSString
         return pattern.matches(in: text, range: NSRange(location: 0, length: source.length)).compactMap { match in
             var start = match.range.location
@@ -94,11 +94,11 @@ struct WikiPlugin: ASTPlugin {
             guard header > start, lines.indices.contains(header + 1), remaining == lines[header].utf8.count else { continue }
             let parser = MarkdownSource.parser()
             let prose = lines[start..<header].joined(separator: "\n")
-            if prose.contains("[["), case .parsed(let doc, _) = parser.parseOutcome(prose),
+            if prose.utf8.contains("[[".utf8), case .parsed(let doc, _) = parser.parseOutcome(prose),
                doc.children.count == 1, let first = doc.children.first {
                 copy(paragraph, first, offset: start)
             }
-            if lines[header].contains("[["), case .parsed(let doc, _) = parser.parseOutcome(lines[header...header + 1].joined(separator: "\n")),
+            if lines[header].utf8.contains("[[".utf8), case .parsed(let doc, _) = parser.parseOutcome(lines[header...header + 1].joined(separator: "\n")),
                let first = doc.children.first as? TableNode, let parsed = first.children.first {
                 copy(head, parsed, offset: header)
             }
@@ -116,7 +116,7 @@ struct WikiPlugin: ASTPlugin {
             if node is ParagraphNode { paragraph = sourceRange }
             if node is TableCellNode { cell = sourceRange }
             if node is LinkNode || node is ImageNode { return .skipChildren(node) }
-            guard let text = node as? TextNode, text.text.contains("[["), let range = sourceRange,
+            guard let text = node as? TextNode, text.text.utf8.contains("[[".utf8), let range = sourceRange,
                   lines.indices.contains(range.lowerBound.line - 1), range.upperBound.line == range.lowerBound.line else { return .unchanged }
             let bytes = lines[range.lowerBound.line - 1].utf8
             let offset = max(0, range.lowerBound.column - 1)

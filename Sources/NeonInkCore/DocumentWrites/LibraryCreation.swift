@@ -9,7 +9,7 @@ public enum LibraryCreation: Sendable {
         reauthorize: @Sendable () throws -> LibraryRecord
     ) throws -> String {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !trimmed.contains("/"), !trimmed.contains(":") else {
+        guard !trimmed.isEmpty, !trimmed.unicodeScalars.contains("/"), !trimmed.unicodeScalars.contains(":") else {
             throw DocumentWriteError.invalidPath(reason: "Enter one name without / or :.")
         }
         let format = DocumentFormat.from(fileExtension: (trimmed as NSString).pathExtension)

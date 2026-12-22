@@ -2,7 +2,7 @@
 
 The [product vision](../PRODUCT.md) explains who Neon Ink is for. This catalog covers the reader, review and editing workflows, and longer-term ideas. Check the [roadmap](../ROADMAP.md) for delivery and verification status.
 
-This guide describes [Neon Ink 1.0 beta 3](releases.md) and identifies plans for later releases.
+This guide covers [Neon Ink 1.0 beta 4](releases.md). Features marked **source build** are available when you build Neon Ink from source. They are still in development.
 
 Two workflows should feel equally natural. Open years of existing notes and find a paragraph without setting up an agent. Or ask an agent for a draft, review it in Neon Ink and follow the revisions as they arrive.
 
@@ -28,9 +28,10 @@ Neon Ink shows every [theme](themes.md) in one gallery and marks HTML files with
 - In the source build, **Search text** lets you type just the start of the last word. Try `roll` to find “rollback” and “rollout”, or `release pla` to find “release plan”. Earlier words must match in order with no words in between.
 - If a link omits the extension and both the .md and .markdown files exist, choose the intended file before opening it.
 - Follow relative Markdown links and inspect references in **Backlinks** (`⌥⌘B`) in the local index. Each reference shows the surrounding passage or its heading. Select a reference to open it, then use Back to return to your paragraph.
-- **Follow wiki links in any Markdown library.** Click `[[Iceland]]` in Read or Command-click in Live. Use `[[Trips/Iceland#Route|Directions]]` to give a section a shorter label or `[[#Route]]` to stay in this note. Use a name from the note’s YAML `aliases` list once indexing finishes, or include `.md` or `.markdown` to specify a filename. For a relative path, start with `./` or `../`. When several paths match, choose one. The Backlinks panel includes only unambiguous wiki references. The agent tool `get_backlinks` still reads ordinary links only.
-- **Include a local image.** Put `![[Blue hour.png|480]]` on its own line for a 480-point preview, or use `480x320` to set both dimensions. Follow `![[Map.pdf]]` to open the PDF or reveal it in Finder. Some file types offer only Reveal in Finder. A section embed like `![[Iceland#Route]]` links to the original section. Comparisons keep the saved reference.
-- **Planned for milestone 7.** [File and folder management](#create-and-organize-files-and-folders), [Obsidian vaults](#import-obsidian-vaults), [Bear imports](#import-from-bear), favorites, pins and [smart collections with nested tags](#tags-and-smart-collections).
+- **Follow wiki links in the source build.** Click `[[Iceland]]` in Read or Command-click in Live. Use `[[Trips/Iceland#Route|Directions]]` to give a section a shorter label or `[[#Route]]` to stay in this note. Use a name from the note’s YAML `aliases` list once indexing finishes, or include `.md` or `.markdown` to specify a filename. For a relative path, start with `./` or `../`. When several paths match, choose one. The Backlinks panel includes only unambiguous wiki references. The agent tool `get_backlinks` still reads ordinary links only.
+- **Use embeds in the source build.** Put `![[Blue hour.png|480]]` on its own line for a 480-point preview, or use `480x320` to set both dimensions. Follow `![[Map.pdf]]` to open the PDF or reveal it in Finder. Some file types offer only Reveal in Finder. A section embed like `![[Iceland#Route]]` links to the original section. Comparisons keep the saved reference.
+- **In the source build.** [Organize files and folders](#create-and-organize-files-and-folders), [open an Obsidian vault](#import-obsidian-vaults) or [search by tag](#tags-and-smart-collections).
+- **Planned for milestone 7.** Guided imports from Obsidian and [Bear](#import-from-bear), favorites, pins and [smart collections](#tags-and-smart-collections).
 - **Future ideas.** Recents, YAML frontmatter filters, broken-link and unlinked-mention discovery, templates, daily notes and global quick capture.
 
 ### Create and organize files and folders
@@ -39,15 +40,14 @@ In the source build, select a library or folder and choose **File → New Note**
 
 Name the item in the sidebar. Press Return to create it or Escape to cancel. If the name is taken, enter a different one. New notes open ready to type. Neon Ink keeps the Markdown extension you enter (`.md`, `.markdown`, `.mdown` or `.mkd`) and adds `.md` to any other name. Empty folders stay visible after relaunch. Creating an item leaves agent permissions unchanged and keeps your own work out of the review Inbox.
 
-**Also planned for [milestone 7](../ROADMAP.md#7-navigate-and-organize-your-workspace)**
+To organize saved files, select a document or folder and open **Library**, or right-click the item. Finish active edits and saves first.
 
-- **Copy and Paste** (`⌘C`, `⌘V`) work on the selected file or folder when the file list or sidebar has focus. Copies have their own history and inherit no drafts, annotations or approvals. If a name is taken, offer a unique name or cancel.
-- **Move To…** and **Rename** work from a menu or the keyboard. You can also drag an item to another folder in the library. Preview incoming links and relative links that would break, then choose which to update. Keep open documents, drafts, reading positions and review history with the originals. If a link update changes an approved document, its approval stays with the earlier revision.
-- **Move to Trash** (`⌘⌫`) deletes a file or subfolder with an option to undo. Before trashing a folder, show what it contains, including items hidden from the library view. Resolve pending edits first. If Trash is unavailable, leave the files in place. **Remove from Neon Ink** only disconnects a library and clears its local app data.
+- **Copy and Paste** (`⌘C`, `⌘V`) work within one library and app session. Select the destination folder or library before pasting. Copies start without drafts, annotations, approvals or reading history. If a name is taken or a path already has history, choose another name or cancel.
+- **Move To…** (`⇧⌘J`) and **Rename…** (`⇧⌘E`) keep reading positions, drafts and review history with the original. Drag an item onto a visible folder in the same library, or use **Move To…** for other destinations. Check the new path before confirming. Moving a file can break links. Previewing and updating affected links is still planned.
+- **Move to Trash…** (`⌘⌫`) shows what you’re about to remove. Check the contents and resolve any drafts first. **Library → Undo Move to Trash** restores the last trashed item on disk during this session. Approvals, review baselines and Inbox requests may be lost, and shared comments stay hidden. If the item changed or its old path is occupied, inspect it in Finder.
+- **Remove from Neon Ink…** disconnects the entire library and permanently deletes its local drafts, private notes, shared comments and approvals. Save any drafts you need first. Files on disk stay unchanged. **Undo Move to Trash** can’t reverse this.
 
-In the current source build, focus a document or folder and use **Library**, or right-click the item. **Rename…** (⇧⌘E) and **Move To…** (⇧⌘J) warn about broken links. Link previews and updates are still planned. Drag a folder onto a visible sibling or the library root. Use Move To for destinations outside the visible tree. Copy and paste work within the same library and app session. Copies include saved files only. Finish active edits and saves first. A destination with existing history needs a different name.
-
-Folder copies and moves include attachments and Finder’s .DS_Store. Use Finder for other hidden or excluded contents, packages, hard links and symbolic links. Check permissions before copying locked files or read-only folders. If copying stops, inspect the hidden partial copy named in the error. Trash requires a writable Trash folder on the same volume. Review the full inventory and resolve drafts before confirming. Choose **Library → Undo Move to Trash** for the latest item in this session. Undo restores files on disk. Approvals, review baselines and Inbox requests may be lost, and shared comments stay hidden. If the item changed or its old path is occupied, inspect it in Finder.
+Folder copies and moves include attachments and Finder’s `.DS_Store`. Use Finder for other hidden or excluded contents, packages, hard links and symbolic links. Check permissions before copying locked files or read-only folders. If copying stops, inspect the hidden partial copy named in the error. Trash requires a writable Trash folder on the same volume.
 
 ### Import Obsidian Vaults
 
@@ -57,19 +57,19 @@ Review excluded folders and unavailable files before adding the library. If a do
 
 **Add Library** opens the original folder in place. You can keep using the same files in both apps. Importing leaves notes, attachments and Obsidian settings untouched. It creates no Inbox requests and grants no agent access.
 
-**Still planned for [milestone 7](../ROADMAP.md#7-navigate-and-organize-your-workspace)** are the same picker during guided setup and under **Add Library**, along with these reading features.
+Once indexing finishes, follow wiki links by name, alias or path and [find notes by tag](#tags-and-smart-collections). The same links and embeds work in other Markdown libraries. When you compare saved revisions, Neon Ink shows the saved reference. Approving a revision covers only that note.
 
-- **Find a note.** Look it up by name or alias and browse its tags. Keep YAML properties out of the title and outline.
-- **Read and edit.** Respect the vault’s line breaks and render `<br>` as a break. Hide `%% comments %%` while reading and show their changes in source comparisons. Preserve unfamiliar properties and plugin blocks when editing, without running plugin code.
-- **Follow a link.** Open `[[Iceland]]` or follow the link labeled “Directions” in `[[Trips/Iceland#Route|Directions]]` to the Route heading. If a name matches several notes, choose by path. Backlinks and rename previews should agree with the link you followed.
-- **See an attachment.** Show `![[Blue hour.png|480]]` inline, up to 480 pixels wide, even when the image lives in another folder in the vault. For a file such as `![[Map.pdf]]`, show its name and offer to open it or reveal it in Finder. Distinguish a missing file from one waiting to download.
-- **Review a revision.** For `![[Iceland#Route]]`, offer a link to the original section. When comparing saved revisions, show the saved reference. Opening today’s route is a separate action. Approving the note covers only that note’s saved revision.
+**Still planned for [milestone 7](../ROADMAP.md#7-navigate-and-organize-your-workspace)**
+
+- Offer the same vault picker during guided setup and from **Add Library**. Browse tags and preview link changes before renaming a note.
+- When following an embedded file, distinguish a missing attachment from one waiting for iCloud to download.
+- Respect the vault’s line breaks, render `<br>` as a break, hide `%% comments %%` while reading and show their changes in source comparisons. Preserve unfamiliar properties and plugin blocks when editing, without running plugin code.
 
 **Follow-up candidates.** Suggest notes and headings as you type `[[`, style callouts and highlights, preview embedded notes, sections and blocks in place, jump to a specific PDF page and play local audio and video.
 
 ### Import from Bear
 
-**Planned for [milestone 7](../ROADMAP.md#7-navigate-and-organize-your-workspace).** Choose **Import from Bear** during guided setup or later under **Add Library**. Select a [Bear backup](https://bear.app/faq/backup-restore/) (`.bear2bk`) or [exported notes](https://bear.app/faq/export-your-notes/) in TextBundle or Markdown format. Choose a destination on your Mac and preview the folder tree before writing any files.
+**Planned for [milestone 7](../ROADMAP.md#7-navigate-and-organize-your-workspace).** The source build includes a converter for developers. The **Import from Bear** option in guided setup and **Add Library** is still to come. You’ll select a [Bear backup](https://bear.app/faq/backup-restore/) (`.bear2bk`) or [exported notes](https://bear.app/faq/export-your-notes/) in TextBundle or Markdown format. Choose a destination on your Mac and preview the folder tree before writing any files.
 
 - **One file per note.** Write each selected note as a Markdown file in the chosen folder. Preserve existing subfolders in a Markdown export. Keep headings and nested tags such as `#work/projects` in the note. Tags never create extra folders or copies.
 - **Portable attachments and links.** Copy images and other attachments into the destination, use relative paths and update links between notes once their filenames are known. Preserve dates when the export supplies them.
@@ -77,7 +77,7 @@ Review excluded folders and unavailable files before adding the library. If a do
 
 The original backup or export stays untouched. Open the resulting folder as a private library, with no new Inbox requests or agent access. Keep import records, including any Bear IDs used to recognize a previous import, in Neon Ink’s local app data outside the library.
 
-**Implementation status.** The conversion API in NeonInkCore is available for integration. Setup and Add Library are still planned. Run `BearImport.preview(source:destination:includeArchived:includeTrashed:)` off the main actor with a local export folder, single Markdown file, TextBundle or classic stored/deflated ZIP backup. Choose a **new** folder under an existing real parent outside the source. Show `notes`, `paths` and `warnings`, then rebuild the preview if either inclusion option changes. Both default to false. A single Markdown file has no access to sibling attachments, so select the export folder to include them.
+**For developers.** In `NeonInkCore`, run `BearImport.preview(source:destination:includeArchived:includeTrashed:)` off the main actor with a local export folder, single Markdown file, TextBundle or classic stored/deflated ZIP backup. Choose a **new** folder under an existing real parent outside the source. Show `notes`, `paths` and `warnings`, then rebuild the preview if either inclusion option changes. Both default to false. A single Markdown file has no access to sibling attachments, so select the export folder to include them.
 
 Call `preview.commit()` after confirmation. It publishes the preview snapshot without merging into existing folders. A cleanup error names a hidden staging folder for manual inspection. Retry uses a fresh staging folder. Only after success should the caller register the folder privately and store `notePathsByID` in local app state. The converter creates no library, grant or review request.
 
@@ -89,7 +89,9 @@ In the source build, open **Search text** (`⌥⌘F`) and choose one library or 
 
 Neon Ink reads inline tags and the YAML `tags` and `aliases` properties at the beginning of Markdown files. Use a single value or a list. Quote YAML values that start with `#`. Properties stay in the source and out of the reading outline. You can use `&` and `*` as punctuation in text and comments. Neon Ink treats malformed or deeply nested headers, headers over 64 KiB and headers that use YAML anchors or alias references as ordinary Markdown. Rebuilding search restores the local index from your files.
 
-**Planned for [milestone 7](../ROADMAP.md#7-navigate-and-organize-your-workspace).** The sidebar follows the folders you see in Finder. A file such as `Trips/Iceland.md` can appear under both `#travel/iceland` and `#photography`. Opening either tag shows the same note at the same path.
+The sidebar follows the folders you see in Finder. Add `#travel/iceland` and `#photography` to `Trips/Iceland.md` and either tag search finds the same file. Search for `tag:travel tag:photography` to require both.
+
+**Planned for [milestone 7](../ROADMAP.md#7-navigate-and-organize-your-workspace)**
 
 - **Browse tags.** Selecting `#travel` includes its nested tags and counts each note once.
 - **Save a search.** Combine tags with text, library and reading filters. Save the filters as a smart collection that updates as notes change. Favorites, pins and saved searches stay in local app data.
@@ -148,7 +150,7 @@ Diagrams render locally with a bundled copy of Mermaid. Turning off JavaScript i
 
 ## Rich documents and embeds
 
-| Format | In 1.0 beta 3 |
+| Format | In 1.0 beta 4 |
 | --- | --- |
 | Markdown | Native reading and source editing, including tables, tasks and code |
 | HTML | [Isolated previews](#html-previews) for `.html` and `.htm` files |
@@ -230,6 +232,6 @@ neonink search "authentication migration"
 
 - **Core v1 workflow.** Reading, libraries, themes, full-text search, Quick Open, Markdown editing, HTML previews, Inbox, annotations, shared agent feedback over MCP, revision comparisons and human approval.
 - **Also in beta 3.** Live Preview, guided setup, themed landscapes, in-app release notes, backlinks, Mermaid diagrams, STL previews and side-by-side comparison of HTML revisions.
-- **Milestone 7.** Start with [creating and organizing files and folders](#create-and-organize-files-and-folders), then [Obsidian vaults](#import-obsidian-vaults), [Bear imports](#import-from-bear) and everyday navigation.
+- **Milestone 7 in progress.** [File and folder management](#create-and-organize-files-and-folders), [Obsidian vaults](#import-obsidian-vaults), [Bear imports](#import-from-bear), [tags](#tags-and-smart-collections) and everyday navigation.
 - **Follow-up candidates.** PDF, structured data and additional embeds.
 - **Longer term.** Knowledge graph, semantic search and iPhone and iPad clients.

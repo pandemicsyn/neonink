@@ -642,13 +642,21 @@ final class LivePreviewMediaTests: XCTestCase {
     }
 
     func testReplacedDeletedAndLateImagesRefreshOpenParagraphs() async throws {
+        try await checkImageUpdates(fileName: "night sky.png", source: "night%20sky.png")
+    }
+
+    func testRootImageWithLeadingCombiningMarkRefreshesOpenParagraphs() async throws {
+        try await checkImageUpdates(fileName: "\u{0301}Sky.png", source: "/%CC%81Sky.png")
+    }
+
+    private func checkImageUpdates(fileName: String, source: String) async throws {
         let root = try makeTempDirectory()
-        let image = root.appendingPathComponent("night sky.png")
+        let image = root.appendingPathComponent(fileName)
         let replacement = root.appendingPathComponent("new.png")
         let document = root.appendingPathComponent("notes.md")
         let media = LivePreviewMedia(document: document, libraryRoot: root, theme: .lightDefault)
         defer { media.detach() }
-        let line = "![Sky](night%20sky.png)\n"
+        let line = "![Sky](\(source))\n"
         let storage = NSTextStorage(string: "Intro\n" + line + "\n```md\n" + line + "```\n")
         storage.delegate = media
         media.index(storage.mutableString)

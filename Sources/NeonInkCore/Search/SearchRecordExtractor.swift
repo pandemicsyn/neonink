@@ -176,16 +176,16 @@ enum SearchLinkResolver {
             }
         }) else { return nil }
 
-        var directory = source.relativePath.split(separator: "/").dropLast()
+        var directory = source.relativePath.unicodeScalars.split(separator: "/").dropLast().map { String($0) }
         var remaining = href[...]
         while remaining.hasPrefix("../") {
             guard !directory.isEmpty else { return nil }
-            directory = directory.dropLast()
+            directory.removeLast()
             remaining = remaining.dropFirst(3)
         }
         let components = remaining.split(separator: "/", omittingEmptySubsequences: false)
         guard !components.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) else { return nil }
-        let target = (directory + components).joined(separator: "/")
+        let target = (directory + components.map(String.init)).joined(separator: "/")
         guard target != source.relativePath, paths.contains(target) else { return nil }
         return target
     }
@@ -245,8 +245,8 @@ enum SearchLinkResolver {
 
         let baseDir = sourceURL.deletingLastPathComponent().standardizedFileURL
         let candidate: URL
-        if decodedPath.hasPrefix("/") {
-            candidate = canonicalRoot.appendingPathComponent(String(decodedPath.dropFirst())).standardizedFileURL
+        if decodedPath.unicodeScalars.first == "/" {
+            candidate = canonicalRoot.appendingPathComponent(String(decodedPath.unicodeScalars.dropFirst())).standardizedFileURL
         } else {
             candidate = baseDir.appendingPathComponent(decodedPath).standardizedFileURL
         }
