@@ -28,8 +28,33 @@ Neon Ink shows every [theme](themes.md) in one gallery and marks HTML files with
 - In the source build, **Search text** lets you type just the start of the last word. Try `roll` to find “rollback” and “rollout”, or `release pla` to find “release plan”. Earlier words must match in order with no words in between.
 - If a link omits the extension and both the .md and .markdown files exist, choose the intended file before opening it.
 - Follow relative Markdown links and inspect references in **Backlinks** (`⌥⌘B`) in the local index. Each reference shows the surrounding passage or its heading. Select a reference to open it, then use Back to return to your paragraph.
-- **Planned for milestone 7.** Favorites, pins, tags, smart collections, wiki links and file renaming with a preview of link updates.
-- **Future ideas.** Recents, nested tags such as `#projects/neonink`, YAML frontmatter filters, broken-link and unlinked-mention discovery, drag-to-move with link-update previews, templates, daily notes and global quick capture.
+- **Planned for milestone 7.** [File and folder management](#create-and-organize-files-and-folders), [Obsidian vaults](#import-obsidian-vaults), wiki links, favorites, pins, tags and smart collections.
+- **Future ideas.** Recents, nested tags such as `#projects/neonink`, YAML frontmatter filters, broken-link and unlinked-mention discovery, templates, daily notes and global quick capture.
+
+### Create and organize files and folders
+
+**First priority for [milestone 7](../ROADMAP.md#7-navigate-and-organize-your-workspace).** Start in an empty library, make a folder and write your first note without switching to Finder. These actions change files on disk. They leave agent permissions alone and keep your own work out of the review Inbox.
+
+- **New Note** (`⌘N`) creates a Markdown file in the selected folder and opens it ready to type. **New Folder** (`⇧⌘N`) lets you name a subfolder in place. Both work at the library root and in nested folders. Choose a destination only when the selection is ambiguous. Empty folders stay visible after relaunch.
+- **Copy and Paste** (`⌘C`, `⌘V`) work on the selected file or folder when the file list or sidebar has focus. Copies have their own history and inherit no drafts, annotations or approvals. If a name is taken, offer a unique name or cancel.
+- **Move To…** and **Rename** work from a menu or the keyboard. You can also drag an item to another folder in the library. Preview incoming links and relative links that would break, then choose which to update. Keep open documents, drafts, reading positions and review history with the originals. If a link update changes an approved document, its approval stays with the earlier revision.
+- **Move to Trash** (`⌘⌫`) deletes a file or subfolder with an option to undo. Before trashing a folder, show what it contains, including items hidden from the library view. Resolve pending edits first. If Trash is unavailable, leave the files in place. **Remove from Neon Ink** only disconnects a library and clears its local app data.
+
+Check for conflicts before writing. Keep operations inside the library, prevent moving or copying a folder into itself and never silently replace a file or expose excluded content to agents.
+
+### Import Obsidian Vaults
+
+**Planned for [milestone 7](../ROADMAP.md#7-navigate-and-organize-your-workspace).** Choose **Import Obsidian Vaults** during guided setup or later under **Add Library**. Both paths open the same picker. Pick a known vault by name and location or browse to its folder, even on a Mac without Obsidian.
+
+The import opens the original folder as a library. You can keep using the same files in both apps. Before adding it, check which folders would be excluded, whether a library already covers the location and which files still need to download from iCloud. Choosing the same vault twice opens the existing library. Importing leaves notes, attachments and Obsidian settings untouched. It creates no Inbox requests and grants no agent access.
+
+- **Find a note.** Look it up by name or alias and browse its tags. Keep YAML properties out of the title and outline.
+- **Read and edit.** Respect the vault’s line breaks and render `<br>` as a break. Hide `%% comments %%` while reading and show their changes in source comparisons. Preserve unfamiliar properties and plugin blocks when editing, without running plugin code.
+- **Follow a link.** Open `[[Iceland]]` or follow the link labeled “Directions” in `[[Trips/Iceland#Route|Directions]]` to the Route heading. If a name matches several notes, choose by path. Backlinks and rename previews should agree with the link you followed.
+- **See an attachment.** Show `![[Blue hour.png|480]]` inline, up to 480 pixels wide, even when the image lives in another folder in the vault. For a file such as `![[Map.pdf]]`, show its name and offer to open it or reveal it in Finder. Distinguish a missing file from one waiting to download.
+- **Review a revision.** For `![[Iceland#Route]]`, offer a link to the original section. When comparing saved revisions, show the saved reference. Opening today’s route is a separate action. Approving the note covers only that note’s saved revision.
+
+**Follow-up candidates.** Suggest notes and headings as you type `[[`, style callouts and highlights, preview embedded notes, sections and blocks in place, jump to a specific PDF page and play local audio and video.
 
 ## Inbox and review
 
@@ -101,7 +126,7 @@ Diagrams render locally with a bundled copy of Mermaid. Turning off JavaScript i
 | GeoJSON | Interactive maps |
 | Excalidraw | Drawing previews |
 
-Ordinary relative links open local STL models. A future version could also embed sibling assets with wiki-style syntax.
+Ordinary relative links open local STL models. Beyond the [image and file attachments planned for milestone 7](#import-obsidian-vaults), a future version could show interactive previews directly in a note.
 
 ```markdown
 # Print iteration 3
@@ -111,7 +136,7 @@ Ordinary relative links open local STL models. A future version could also embed
 ![[comparison.html]]
 ```
 
-Embedded HTML follows the same isolation and script settings as a standalone HTML file. A library link cannot bypass access restrictions.
+Any future inline HTML preview would follow the same isolation and script settings as a standalone HTML file. A library link cannot bypass access restrictions.
 
 ## STL models
 
@@ -165,6 +190,6 @@ neonink search "authentication migration"
 
 - **Core v1 workflow.** Reading, libraries, themes, full-text search, Quick Open, Markdown editing, HTML previews, Inbox, annotations, shared agent feedback over MCP, revision comparisons and human approval.
 - **Also in beta 3.** Live Preview, guided setup, themed landscapes, in-app release notes, backlinks, Mermaid diagrams, STL previews and side-by-side comparison of HTML revisions.
-- **Milestone 7.** Everyday navigation and library organization.
+- **Milestone 7.** Start with [creating and organizing files and folders](#create-and-organize-files-and-folders), then [Obsidian vaults](#import-obsidian-vaults) and everyday navigation.
 - **Follow-up candidates.** PDF, structured data and additional embeds.
 - **Longer term.** Knowledge graph, semantic search and iPhone and iPad clients.
