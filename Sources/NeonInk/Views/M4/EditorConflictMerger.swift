@@ -1,5 +1,6 @@
 import Foundation
 import NeonInkCore
+import NeonInkKit
 
 // MARK: - Conflict Merge Helpers
 

@@ -3,9 +3,9 @@ import Foundation
 import NeonInkCore
 import Observation
 
-/// Lean `@MainActor @Observable` session controller for Neon Ink's M4 Markdown source editor.
+/// Coordinates one Markdown editing session.
 ///
-/// Designed to be owned by `AppStore` and bound directly to `EditorPane`:
+/// Session guarantees:
 /// - Keeps all bounded disk reads, `SourceTextCodec` decode/encode work, SHA-256 hashing,
 ///   draft persistence, and `HumanMarkdownSaveService.save` off `MainActor`.
 /// - Debounces and sequences draft writes to `EditorDraftStore`, guaranteeing a full flush
@@ -32,7 +32,7 @@ public final class MarkdownEditorSession {
         documentID != nil
     }
 
-    /// LF-normalized Markdown source text bound to `EditorPane`.
+    /// LF-normalized Markdown source text.
     public var text: String = "" {
         didSet {
             guard !isApplyingProgrammaticState else { return }
@@ -49,13 +49,13 @@ public final class MarkdownEditorSession {
         }
     }
 
-    /// Save lifecycle state surfaced to `EditorPane`.
+    /// Save lifecycle state.
     public private(set) var saveState: EditorSaveState = .clean
 
-    /// Recoverable draft banner state surfaced to `EditorPane`.
+    /// Recoverable draft banner state.
     public private(set) var draftRecovery: EditorDraftRecoveryState?
 
-    /// Active side-by-side disk conflict context surfaced to `EditorPane`.
+    /// Active side-by-side disk conflict context.
     public private(set) var conflict: EditorConflictState?
 
     /// Optional dismissible status message (reload notice, draft failure, rejection reason).
@@ -106,39 +106,8 @@ public final class MarkdownEditorSession {
     /// Invoked on `MainActor` after flushing pending draft state when returning to the rendered reader.
     @ObservationIgnored public var onReturnToReader: (@MainActor (MarkdownEditorReturnToReaderRequest) -> Void)?
 
-    /// Current `EditorPaneState` snapshot for binding directly to `EditorPane`.
-    public var paneState: EditorPaneState {
-        guard let active = activeDocument else {
-            return EditorPaneState(
-                documentID: "",
-                documentTitle: "",
-                relativePath: nil,
-                isEditable: false,
-                saveState: .clean,
-                canSave: false,
-                canReturnToReader: false,
-                draftRecovery: nil,
-                conflict: nil,
-                lineEndingDisplayLabel: nil,
-                statusMessage: statusMessage,
-                undoResetRevision: undoResetRevision
-            )
-        }
-
-        return EditorPaneState(
-            documentID: Self.paneDocumentKey(for: active.documentID),
-            documentTitle: active.title,
-            relativePath: active.documentID.relativePath,
-            isEditable: isEditable,
-            saveState: saveState,
-            canSave: isEditable && hasUnsavedChanges && !saveState.isSaving && conflict == nil,
-            canReturnToReader: true,
-            draftRecovery: draftRecovery,
-            conflict: conflict,
-            lineEndingDisplayLabel: Self.lineEndingLabel(for: active.encodingProfile),
-            statusMessage: statusMessage,
-            undoResetRevision: undoResetRevision
-        )
+    package var documentTitle: String? {
+        activeDocument?.title
     }
 
     // MARK: - Private Internal Models
@@ -2840,10 +2809,6 @@ public final class MarkdownEditorSession {
         return "Could not \(action): \(error.localizedDescription)"
     }
 
-    private static func paneDocumentKey(for documentID: DocumentID) -> String {
-        "\(documentID.libraryID.uuidString)::\(documentID.relativePath)"
-    }
-
     private static func deriveTitle(from document: LoadedDocument) -> String {
         if let firstH1 = document.outline.first(where: { $0.level == 1 }),
            !firstH1.title.isEmpty {
@@ -2859,20 +2824,6 @@ public final class MarkdownEditorSession {
 
     private static func shortRevision(_ revision: String) -> String {
         String(revision.prefix(8))
-    }
-
-    private static func lineEndingLabel(for profile: SourceEncodingProfile) -> String {
-        let ending: String
-        if profile.hasMixedLineEndings {
-            ending = "Mixed"
-        } else {
-            switch profile.preferredLineEnding {
-            case .lf: ending = "LF"
-            case .crlf: ending = "CRLF"
-            case .cr: ending = "CR"
-            }
-        }
-        return profile.hasUTF8BOM ? "BOM · \(ending)" : ending
     }
 
     private static func clampSelection(_ selection: EditorSelection, in text: String) -> EditorSelection {

@@ -81,6 +81,7 @@ let package = Package(
             dependencies: [
                 "NeonInk",
                 "NeonInkCore",
+                "NeonInkKit",
                 "NeonInkMCP",
                 "NeonInkRendering",
                 .product(name: "MarkdownKit", package: "MarkdownKit")

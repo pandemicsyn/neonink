@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 @testable import NeonInk
 @testable import NeonInkCore
+import NeonInkKit
 @testable import NeonInkRendering
 import SwiftUI
 import XCTest
@@ -812,7 +813,7 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
             ("😀", "😁", NSRange(location: 0, length: 2), "😁")
         ]
         for (old, new, expectedRange, expectedReplacement) in boundaryPairs {
-            let (range, replacement) = MarkdownSourceTextView.minimalUTF16Replacement(from: old, to: new)
+            let (range, replacement) = EditorSourceChange.minimalUTF16Replacement(from: old, to: new)
             XCTAssertEqual(range, expectedRange)
             XCTAssertTrue(SourceTextCodec.utf8BytesEqual(replacement, expectedReplacement))
             XCTAssertEqual(EditorSelection.safeRange(range, in: old as NSString), range)

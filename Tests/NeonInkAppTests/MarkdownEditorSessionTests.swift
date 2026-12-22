@@ -2,6 +2,7 @@ import Darwin
 import Foundation
 @testable import NeonInk
 import NeonInkCore
+@testable import NeonInkKit
 import os
 import XCTest
 

@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import NeonInkCore
+import NeonInkKit
 import NeonInkRendering
 import SwiftUI
 
@@ -263,7 +264,7 @@ public final class MarkdownSourceTextView: NSTextView {
             return true
         }
 
-        let (diffRange, replacement) = Self.minimalUTF16Replacement(from: current, to: normalized)
+        let (diffRange, replacement) = EditorSourceChange.minimalUTF16Replacement(from: current, to: normalized)
         let resultingRange = selection.clamped(to: normalized).nsRange
         let edit = EditorTextEdit(
             replacementRange: diffRange,
@@ -433,69 +434,6 @@ public final class MarkdownSourceTextView: NSTextView {
             _ = applyMarkdownCommand(command)
             return true
         }
-    }
-
-    // MARK: - Minimal UTF-16 Replacement Helper
-
-    static func minimalUTF16Replacement(
-        from old: String,
-        to new: String
-    ) -> (range: NSRange, replacement: String) {
-        let oldNS = old as NSString
-        let newNS = new as NSString
-        let oldLen = oldNS.length
-        let newLen = newNS.length
-
-        var prefix = 0
-        let minLen = min(oldLen, newLen)
-        while prefix < minLen, oldNS.character(at: prefix) == newNS.character(at: prefix) {
-            prefix += 1
-        }
-        // Keep the prefix boundary on a valid composed character boundary in both strings.
-        while prefix > 0 {
-            let oldSafe = UTF16TextUtilities.snapToInsertionBoundary(prefix, in: oldNS)
-            let newSafe = UTF16TextUtilities.snapToInsertionBoundary(prefix, in: newNS)
-            let snapped = min(oldSafe, newSafe)
-            guard snapped < prefix else {
-                break
-            }
-            prefix = snapped
-        }
-
-        var oldSuffixEnd = oldLen
-        var newSuffixEnd = newLen
-        while oldSuffixEnd > prefix,
-              newSuffixEnd > prefix,
-              oldNS.character(at: oldSuffixEnd - 1) == newNS.character(at: newSuffixEnd - 1) {
-            oldSuffixEnd -= 1
-            newSuffixEnd -= 1
-        }
-        // Keep the suffix boundary on a valid composed character boundary in both strings.
-        while oldSuffixEnd < oldLen && newSuffixEnd < newLen {
-            let oldComposed = oldNS.rangeOfComposedCharacterSequence(at: oldSuffixEnd)
-            let oldDelta = oldComposed.location != NSNotFound && oldComposed.location < oldSuffixEnd
-                ? NSMaxRange(oldComposed) - oldSuffixEnd
-                : 0
-            let newComposed = newNS.rangeOfComposedCharacterSequence(at: newSuffixEnd)
-            let newDelta = newComposed.location != NSNotFound && newComposed.location < newSuffixEnd
-                ? NSMaxRange(newComposed) - newSuffixEnd
-                : 0
-            let delta = max(oldDelta, newDelta)
-            guard delta > 0 else {
-                break
-            }
-            let maxStep = min(oldLen - oldSuffixEnd, newLen - newSuffixEnd)
-            let step = min(delta, maxStep)
-            guard step > 0 else {
-                break
-            }
-            oldSuffixEnd += step
-            newSuffixEnd += step
-        }
-
-        let replaceRange = NSRange(location: prefix, length: max(0, oldSuffixEnd - prefix))
-        let replacement = newNS.substring(with: NSRange(location: prefix, length: max(0, newSuffixEnd - prefix)))
-        return (replaceRange, replacement)
     }
 }
 
