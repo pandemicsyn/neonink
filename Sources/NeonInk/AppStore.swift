@@ -1901,8 +1901,8 @@ public final class AppStore {
         Task { [weak self] in
             guard let self else { return }
             do {
-                let result = try await reviewInboxStore.apply(
-                    .review, to: entry.documentID,
+                let result = try await reviewInboxStore.markReviewed(
+                    documentID: entry.documentID,
                     expectedRevision: expectedRevision
                 )
                 await self.handleReviewActionResult(result, actionVerb: "marked reviewed", documentTitle: entry.title)
@@ -1919,8 +1919,8 @@ public final class AppStore {
         Task { [weak self] in
             guard let self else { return }
             do {
-                let result = try await reviewInboxStore.apply(
-                    .reopen, to: entry.documentID,
+                let result = try await reviewInboxStore.markUnreviewed(
+                    documentID: entry.documentID,
                     expectedRevision: expectedRevision
                 )
                 await self.handleReviewActionResult(result, actionVerb: "returned to Needs Review", documentTitle: entry.title)
@@ -2005,8 +2005,8 @@ public final class AppStore {
         Task { [weak self] in
             guard let self else { return }
             do {
-                let result = try await reviewInboxStore.apply(
-                    .review, to: docID,
+                let result = try await reviewInboxStore.markReviewed(
+                    documentID: docID,
                     expectedRevision: revision
                 )
                 await self.handleReviewActionResult(result, actionVerb: "marked reviewed", documentTitle: docID.fileName)

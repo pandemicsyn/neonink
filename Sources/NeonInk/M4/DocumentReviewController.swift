@@ -1157,8 +1157,14 @@ public final class DocumentReviewController {
                     fail("Review store is unavailable.")
                     return
                 }
-                let decision: InboxDecision = action == .read ? .read(sourceText: source) : (action == .review ? .review : .reopen)
-                let result = try await inbox.apply(decision, to: context.documentID, expectedRevision: context.liveRevision)
+                let result: ReviewActionResult
+                if action == .read {
+                    result = try await inbox.markRead(documentID: context.documentID, expectedRevision: context.liveRevision, sourceText: source)
+                } else if action == .review {
+                    result = try await inbox.markReviewed(documentID: context.documentID, expectedRevision: context.liveRevision)
+                } else {
+                    result = try await inbox.markUnreviewed(documentID: context.documentID, expectedRevision: context.liveRevision)
+                }
                 await handleInboxActionResult(result, operationID: operationID, documentID: context.documentID, documentKey: documentKey, expectedSession: session)
                 if action != .read && session == sessionGeneration { store.recordInboxDecision(result) }
                 return

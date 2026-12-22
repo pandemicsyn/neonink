@@ -1,29 +1,12 @@
 import NeonInkCore
 
-public enum InboxDecision: Sendable {
-    case read(sourceText: String?)
-    case review
-    case reopen
-}
-
 public extension ReviewInboxStore {
-    func apply(_ decision: InboxDecision, to id: DocumentID, expectedRevision: String) throws -> ReviewActionResult {
-        switch decision {
-        case .read(let source):
-            try markRead(documentID: id, expectedRevision: expectedRevision, sourceText: source)
-        case .review:
-            try markReviewed(documentID: id, expectedRevision: expectedRevision)
-        case .reopen:
-            try markUnreviewed(documentID: id, expectedRevision: expectedRevision)
-        }
-    }
-
     /// Best effort per submission. Keep the revision captured by the selection across each suspension.
     nonisolated func reviewPending(_ entries: [ReviewInboxRowItem]) async -> (applied: Int, stale: Int) {
         var applied = 0
         var stale = 0
         for entry in entries where entry.needsReview {
-            guard let result = try? await apply(.review, to: entry.documentID, expectedRevision: entry.revisionState.currentRevisionID) else { continue }
+            guard let result = try? await markReviewed(documentID: entry.documentID, expectedRevision: entry.revisionState.currentRevisionID) else { continue }
             if result.isApplied {
                 applied += 1
             } else if case .staleRevision = result.rejection {
