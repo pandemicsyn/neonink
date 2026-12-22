@@ -5,6 +5,17 @@ struct WelcomePaletteView: View {
     let store: AppStore
     @Binding var selection: Int
 
+    static func preview(_ selection: Int, in store: AppStore) -> ResolvedThemeSnapshot {
+        guard selection > 0 else { return store.activeThemeSnapshot }
+        let theme = themes[selection - 1]
+        return ResolvedThemeSnapshot(
+            theme: theme,
+            colors: ThemeCatalog.resolveColors(for: theme),
+            useExtendedPalette: store.appearance.isExtendedPaletteEnabled(for: theme.appearance),
+            typography: store.appearance.typography
+        )
+    }
+
     static func apply(_ selection: Int, to store: AppStore) {
         guard selection > 0 else { return }
         let theme = themes[selection - 1]
@@ -14,7 +25,7 @@ struct WelcomePaletteView: View {
     static let themes = ["neon", "aurora", "porcelain", "silver"].compactMap { ThemeCatalog.builtInTheme(id: $0) }
 
     var body: some View {
-        let colors = selection == 0 ? store.activeColors : ThemeCatalog.resolveColors(for: Self.themes[selection - 1])
+        let colors = Self.preview(selection, in: store).colors
         VStack(spacing: 14) {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Chasing the aurora")

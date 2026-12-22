@@ -54,11 +54,11 @@ struct WelcomeView: View {
                         primaryFocused = true
                     }
                     Label("New folders stay private until you share them with agents.", systemImage: "lock")
-                    if let banner = store.statusBanner { Text(banner.message).frame(maxWidth: 440) }
                 }
+                if let banner = store.statusBanner { Text(banner.message).frame(maxWidth: 440) }
                 Button("Explore a sample note") {
                     music.stop(fade: true)
-                    flow.complete()
+                    if flow.step != .appearance { flow.complete() }
                     showSample = true
                 }
                 .buttonStyle(.plain).underline()
@@ -98,7 +98,7 @@ struct WelcomeView: View {
         }
         .onChange(of: flow.step) { primaryFocused = true }
         .onDisappear { music.stop(fade: active) }
-        .sheet(isPresented: $showSample) { SampleNote(theme: store.activeThemeSnapshot) }
+        .sheet(isPresented: $showSample) { SampleNote(theme: WelcomePaletteView.preview(selection, in: store)) }
     }
 
     private var controls: some View {
@@ -128,6 +128,7 @@ struct WelcomeView: View {
             if flow.step != .folder {
                 Button("Skip setup") {
                     music.stop(fade: true)
+                    selection = 0
                     flow.skip()
                 }
             }
@@ -194,7 +195,9 @@ private struct SampleNote: View {
             }
         }
         .padding(32).frame(width: 560, alignment: .leading)
+        .foregroundStyle(theme.colors.text.swiftUIColor)
         .background(theme.colors.readerBackground.swiftUIColor)
+        .preferredColorScheme(theme.theme.appearance == .light ? .light : .dark)
         .task {
             let source = """
             # Chasing the aurora
