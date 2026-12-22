@@ -63,6 +63,7 @@ struct SidebarView: View {
                 .padding(.horizontal, 10)
                 .padding(.bottom, 12)
             }
+            .modifier(SidebarFolderDrag(store: store))
 
             if store.availableUpdate != nil || store.shouldShowWhatsNewSidebarEntry {
                 Rectangle()
@@ -478,7 +479,10 @@ struct SidebarView: View {
                 SidebarSelectableRow(
                     isSelected: isSelected,
                     colors: colors,
-                    action: { store.selectSidebar(.library(library.id)) }
+                    action: {
+                        focusedLibrary = library.id
+                        store.selectFolderRow(DocumentID(libraryID: library.id, relativePath: ""))
+                    }
                 ) {
                     VStack(alignment: .leading, spacing: 5) {
                         HStack(spacing: 6) {
@@ -599,8 +603,8 @@ struct SidebarView: View {
                 )
                 .accessibilityValue(progress.map { "Indexing \($0.countLabel)" } ?? "")
                 .accessibilityHint("Select to browse documents in \(library.displayName)")
+                .libraryItem(store, id: DocumentID(libraryID: library.id, relativePath: ""), folder: true, focused: focusedLibrary == library.id)
                 .focused($focusedLibrary, equals: library.id)
-                .contextMenu { LibraryActions(store: store, library: library) }
                 if isSelected || hoveredLibrary == library.id || focusedLibrary == library.id {
                     Menu { LibraryActions(store: store, library: library) } label: {
                         Image(systemName: "ellipsis.circle")
@@ -721,6 +725,7 @@ struct SidebarView: View {
 }
 
 private struct FolderTreeNodeView: View {
+    @FocusState private var focused: Bool
     let node: FolderNode
     let depth: Int
     let store: AppStore
@@ -738,7 +743,8 @@ private struct FolderTreeNodeView: View {
                 isSelected: isSelected,
                 colors: colors,
                 action: {
-                    store.selectSidebar(.folder(libraryID: node.libraryID, relativePath: node.relativePath))
+                    focused = true
+                    store.selectFolderRow(DocumentID(libraryID: node.libraryID, relativePath: node.relativePath))
                 }
             ) {
                 HStack(spacing: 5) {
@@ -789,10 +795,9 @@ private struct FolderTreeNodeView: View {
                 .padding(.vertical, 5)
             }
             .accessibilityLabel("Folder \(node.name), \(SidebarView.documentCountLabel(node.documentCount))")
+            .libraryItem(store, id: DocumentID(libraryID: node.libraryID, relativePath: node.relativePath), folder: true, focused: focused)
+            .focused($focused)
             .accessibilityHint("Filter document list to \(node.relativePath)")
-            .contextMenu {
-                CreationActions(store: store, destination: .folder(libraryID: node.libraryID, relativePath: node.relativePath))
-            }
 
             if hasChildren && isExpanded {
                 ForEach(node.children) { child in
@@ -835,6 +840,11 @@ private struct SidebarSelectableRow<Content: View>: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onKeyPress(keys: [.return, .space]) { press in
+            guard press.modifiers.subtracting(.capsLock).isEmpty else { return .ignored }
+            action()
+            return .handled
+        }
         .onHover { hovering in
             isHovered = hovering
         }

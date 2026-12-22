@@ -164,3 +164,21 @@ final class DocumentWriteFileLock {
         }
     }
 }
+
+/// Document writers may run concurrently. A tree operation excludes them all,
+/// including writes to paths that did not exist when the tree was enumerated.
+enum LibraryMutationLock {
+    static func acquire(root: FilesystemIdentity, stateURL: URL?, exclusive: Bool, timeout: TimeInterval) throws -> Int32 {
+        let directory = try DocumentWriteLockDirectory.ensureLockDirectory(stateURL: stateURL)
+        let url = DocumentWriteLockDirectory.lockFileURL(rootIdentity: root, relativePath: "", in: directory)
+        let deadline = Date().addingTimeInterval(timeout)
+        while true {
+            let fd = open(url.path, O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK | (exclusive ? O_EXLOCK : O_SHLOCK), 0o600)
+            if fd >= 0 { return fd }
+            if errno == EINTR { continue }
+            guard errno == EWOULDBLOCK else { throw DocumentWriteError.ioFailure(operation: "library_lock", errno: errno) }
+            guard deadline.timeIntervalSinceNow > 0 else { throw DocumentWriteError.lockTimeout(path: "library") }
+            usleep(5000)
+        }
+    }
+}

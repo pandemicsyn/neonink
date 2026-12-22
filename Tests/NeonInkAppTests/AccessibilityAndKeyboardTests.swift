@@ -745,6 +745,10 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
                          fileSize: 0, modifiedAt: nil)
         }
         let highlighted = documents[1].id
+        let down = DocumentListView.arrowIndex(in: documents, from: documents[0].id, key: .downArrow, modifiers: [.numericPad])
+        XCTAssertEqual(down, 1)
+        XCTAssertEqual(DocumentListView.arrowIndex(in: documents, from: documents[1].id, key: .downArrow, modifiers: [.numericPad]), 2)
+        XCTAssertNil(DocumentListView.arrowIndex(in: documents, from: documents[1].id, key: .downArrow, modifiers: [.option, .numericPad]))
         XCTAssertEqual(DocumentListView.selection(in: documents, preferred: nil), documents[0].id)
         XCTAssertEqual(DocumentListView.selection(in: documents, preferred: nil, movingBy: 1), highlighted)
         XCTAssertEqual(DocumentListView.selection(in: documents, preferred: nil, movingBy: -1), documents[2].id)
@@ -797,6 +801,67 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
             }
             .onChange(of: buttonFocused) { _, focused in onButtonFocus(focused) }
         }
+    }
+
+    func testFileCommandsFollowArrowsAcrossScreens() async throws {
+        let base = try makeTempDir(prefix: "ArrowNavigation").resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let root = base.appendingPathComponent("Library")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        for i in 1...25 { try Data("Trip".utf8).write(to: root.appendingPathComponent("Trip \(i).md")) }
+        let library = LibraryRecord(displayName: "Journal", rootPath: root.path, rootIdentity: LibraryRootIdentity.capture(at: root))
+        let persistence = PersistenceStore(fileURL: base.appendingPathComponent("state.json"))
+        try persistence.save(AppStateSnapshot(libraries: [library], selectedSidebar: .allLibraries, currentDocument: nil, appearance: .default, libraryBaselines: [:]))
+        let store = AppStore(persistence: persistence, autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        let initial = try await LibrarySnapshotScanner().scanSnapshot(for: library).get()
+        await store.applySuccessfulSnapshot(initial, reconciliation: nil, isInitialBaseline: true)
+        let rows = store.visibleDocuments
+        guard rows.count == 25 else { return XCTFail("Incomplete library") }
+        // Start below the first screen. The next row may be outside the lazy stack.
+        store.currentDocumentID = rows[16].id
+        let coordinator = AppSceneCoordinator()
+        let host = NSHostingView(rootView: DocumentListView(store: store).environment(coordinator))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 340, height: 320), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+        XCTAssertTrue(window.makeFirstResponder(host))
+        coordinator.requestedPaneFocus = .documents
+        let ready = await waitUntil {
+            host.layoutSubtreeIfNeeded()
+            return coordinator.requestedPaneFocus == nil
+        }
+        XCTAssertTrue(ready)
+        for delta in [1, -1] {
+            for index in delta == 1 ? Array(17...24) : Array((0...23).reversed()) {
+                try window.sendPaneKey(delta == 1 ? "\u{f701}" : "\u{f700}", delta == 1 ? 125 : 126, modifiers: [.numericPad, .function])
+                let focused = await waitUntil {
+                    host.layoutSubtreeIfNeeded()
+                    return store.focusedLibraryItem?.id == rows[index].id
+                }
+                guard focused else {
+                    return XCTFail("Expected \(rows[index].id.relativePath), focused \(store.focusedLibraryItem?.id.relativePath ?? "nothing")")
+                }
+            }
+        }
+        try window.sendPaneKey("\r", 36, modifiers: .shift)
+        XCTAssertFalse(store.hasPendingReaderOpen)
+        try window.sendPaneKey(" ", 49, modifiers: .option)
+        XCTAssertFalse(store.hasPendingReaderOpen)
+        XCTAssertEqual(store.currentDocumentID, rows[16].id)
+        for (key, code) in [("\r", UInt16(36)), (" ", UInt16(49))] {
+            try window.sendPaneKey(key, code, modifiers: [.capsLock, .shift])
+            XCTAssertFalse(store.hasPendingReaderOpen)
+            try window.sendPaneKey(key, code, modifiers: .capsLock)
+            XCTAssertTrue(store.hasPendingReaderOpen)
+            store.clearActiveDocument()
+            XCTAssertFalse(store.hasPendingReaderOpen)
+        }
+        try window.sendPaneKey("\r", 36)
+        let opened = await waitUntil { store.currentDocumentID == rows[0].id }
+        XCTAssertTrue(opened)
     }
 
     func testPaneKeysRespectChildControlsAndRepeatedFocusRequests() async throws {

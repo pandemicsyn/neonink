@@ -1,0 +1,212 @@
+import Foundation
+@testable import NeonInk
+@testable import NeonInkCore
+import XCTest
+
+@MainActor
+final class LibraryItemLifecycleTests: XCTestCase {
+    func testReaderFindClearsActiveAndPendingFolderCommands() async {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let store = AppStore(persistence: PersistenceStore(fileURL: base.appendingPathComponent("state.json")), autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        let folder = DocumentID(libraryID: UUID(), relativePath: "Trips")
+        store.selectFolderRow(folder)
+        store.focusedLibraryItem = LibraryTarget(id: folder, folder: true)
+        store.openFind()
+        await store.pendingFolderFocus?.value
+        XCTAssertTrue(store.isFindPresented)
+        XCTAssertNil(store.focusedLibraryItem)
+    }
+
+    func testFolderDragTargetsOnlyVisibleDestinationsInTheSameTree() {
+        let library = UUID()
+        func item(_ name: String) -> DocumentID { DocumentID(libraryID: library, relativePath: name) }
+        let root = item("")
+        let archive = item("Archive")
+        let routes = item("Routes")
+        let child = item("Archive/First")
+        let other = DocumentID(libraryID: UUID(), relativePath: "Other")
+        let rows = [root, archive, routes, child, other, item("Hidden")]
+        let frames = Dictionary(uniqueKeysWithValues: rows.enumerated().map { index, id in
+            (id, CGRect(x: 0, y: index * 30, width: 100, height: 26))
+        })
+        func drop(_ source: DocumentID, _ y: CGFloat) -> DocumentID? {
+            SidebarFolderDrag.destination(for: source, at: CGPoint(x: 12, y: y), frames: frames, size: CGSize(width: 100, height: 150))
+        }
+        XCTAssertEqual(drop(archive, 64), routes)
+        XCTAssertEqual(drop(child, 5), root)
+        XCTAssertNil(drop(archive, 95))
+        XCTAssertNil(drop(child, 36))
+        XCTAssertNil(drop(root, 64))
+        XCTAssertNil(drop(archive, 36))
+        XCTAssertNil(drop(archive, 59))
+        XCTAssertNil(drop(archive, 128))
+        XCTAssertNil(drop(archive, 154))
+        XCTAssertNil(drop(item("Removed"), 64))
+    }
+
+    func testFolderMoveCarriesStateWhileCopyStartsCleanAndTrashProtectsDraft() async throws {
+        let base = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let root = base.appendingPathComponent("Library")
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("Field/Day"), withIntermediateDirectories: true)
+        let data = Data("Trail".utf8)
+        try data.write(to: root.appendingPathComponent("Field/Day/A.md"))
+        let position = ReadingAnchor(snippet: "Trail", characterOffset: 3)
+        let library = LibraryRecord(displayName: "Journal", rootPath: root.path, readingPositions: ["Field/Day/A.md": position], rootIdentity: LibraryRootIdentity.capture(at: root))
+        func document(_ folder: String) -> DocumentID { DocumentID(libraryID: library.id, relativePath: folder + "/Day/A.md") }
+        let old = document("Field")
+        let moved = document("Hikes")
+        let copied = document("Copy")
+        let persistence = PersistenceStore(fileURL: base.appendingPathComponent("state.json"))
+        try persistence.save(AppStateSnapshot(libraries: [library], selectedSidebar: .folder(libraryID: library.id, relativePath: "Field/Day"), currentDocument: old, appearance: .default, libraryBaselines: [:]))
+        let store = AppStore(persistence: persistence, autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        let scanner = LibrarySnapshotScanner()
+        let initial = try await scanner.scanSnapshot(for: library).get()
+        await store.applySuccessfulSnapshot(initial, reconciliation: nil, isInitialBaseline: true)
+        store.documentsCursor = old
+        let draft = EditorDraft(documentID: old, baseRawData: data, editedText: "Trail map")
+        _ = try await store.editorDraftStore.save(draft)
+        let anchor = TextQuoteAnchor(quote: "Trail", prefix: "", suffix: "", anchoredRevision: draft.baseRevision, surface: .markdownSource, utf16Range: NSRange(location: 0, length: 5))
+        let note = try await store.privateNoteStore.createNote(documentID: old, anchor: anchor)
+        let thread = try await store.sharedCommentStore.startThread(documentID: old, anchor: anchor, body: "Check the trail")
+        let revisionStore = try XCTUnwrap(store.revisionReviewStore)
+        let inbox = try XCTUnwrap(store.reviewInboxStore)
+        let initialState = await inbox.documentState(for: old)
+        let review = try XCTUnwrap(initialState)
+        let authority = DocumentRevisionAuthority(reviewState: review)
+        let approvedAt = Date(timeIntervalSince1970: 1_700_000_000)
+        _ = try await revisionStore.approveByHuman(for: review, expected: authority, at: approvedAt)
+        let trash = try LibraryItemPlan(library: library, source: "Field", action: .trash)
+        do {
+            try await store.checkHistory(trash)
+            XCTFail("A saved draft must block Trash")
+        } catch { XCTAssertTrue(error.localizedDescription.contains("draft")) }
+        let copy = try LibraryItemPlan(library: library, source: "Field", action: .copy, destination: "Copy")
+        try await store.checkHistory(copy)
+        _ = try copy.execute(stateURL: persistence.fileURL)
+        let move = try LibraryItemPlan(library: library, source: "Field", action: .move, destination: "Hikes")
+        XCTAssertEqual(store.confirmationAlert(move, rename: true).buttons.first?.title, "Rename")
+        XCTAssertEqual(store.confirmationAlert(move).buttons.first?.title, "Move")
+        try await store.checkHistory(move)
+        _ = try move.execute(stateURL: persistence.fileURL)
+        let oldTarget = LibraryTarget(id: old, folder: false)
+        let newTarget = LibraryTarget(id: moved, folder: false)
+        store.setItemFocus(oldTarget, active: true)
+        store.setItemFocus(newTarget, active: true)
+        store.setItemFocus(oldTarget, active: false)
+        XCTAssertEqual(store.focusedLibraryItem, newTarget)
+        store.setItemFocus(newTarget, active: false)
+        XCTAssertNil(store.focusedLibraryItem)
+        LibraryTransfer.clipboard.copied = (Data(), old)
+        defer { LibraryTransfer.clipboard.copied = nil }
+        store.remapSelection(move)
+        XCTAssertEqual(LibraryTransfer.copied?.1, moved)
+        let outcome = try await scanner.scanAndReconcile(library, against: initial).get()
+        await store.applySuccessfulSnapshot(outcome.snapshot, reconciliation: outcome.reconciliation, isInitialBaseline: false)
+        XCTAssertEqual(store.selectedSidebar, .folder(libraryID: library.id, relativePath: "Hikes/Day"))
+        XCTAssertEqual(store.documentsCursor, moved)
+        XCTAssertEqual(store.library(for: library.id)?.readingPositions[moved.relativePath], position)
+        XCTAssertNil(store.library(for: library.id)?.readingPositions[copied.relativePath])
+        let drafts = await store.editorDraftStore.listDrafts(forLibraryID: library.id)
+        XCTAssertEqual(drafts.map(\.documentID), [moved])
+        let notes = try await store.privateNoteStore.allNotes(in: library.id)
+        XCTAssertEqual(notes.map(\.documentID), [moved])
+        XCTAssertEqual(notes.first?.id, note.id)
+        let threads = try await store.sharedCommentStore.allThreads(in: library.id)
+        XCTAssertEqual(threads.map(\.documentID), [moved])
+        XCTAssertEqual(threads.first?.id, thread.id)
+        let movedState = await inbox.documentState(for: moved)
+        let copiedState = await inbox.documentState(for: copied)
+        let movedApproval = await revisionStore.currentApprovalStatus(for: try XCTUnwrap(movedState))
+        let copiedApproval = await revisionStore.currentApprovalStatus(for: try XCTUnwrap(copiedState))
+        XCTAssertEqual(movedApproval, .approved(RevisionApprovalRecord(documentID: moved, authority: authority, approvedAt: approvedAt)))
+        XCTAssertEqual(copiedApproval, .notApproved)
+    }
+
+    func testCopyThenTrashDoesNotTransferHistoryOrCreateInbox() async throws {
+        let base = URL(fileURLWithPath: "/private/tmp", isDirectory: true).appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let root = base.appendingPathComponent("Journal")
+        let trash = base.appendingPathComponent("Trash")
+        for url in [root, trash] { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true) }
+        let data = Data("Trail".utf8)
+        try data.write(to: root.appendingPathComponent("A.md"))
+        let state = base.appendingPathComponent("state.json")
+        let store = AppStore(persistence: PersistenceStore(fileURL: state), autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        let library = try XCTUnwrap(store.addLibrary(url: root))
+        let id = library.id
+        let original = DocumentID(libraryID: id, relativePath: "A.md")
+        let duplicate = DocumentID(libraryID: id, relativePath: "B.md")
+        for _ in 0..<200 where store.latestSnapshotsByLibrary[id] == nil { try await Task.sleep(for: .milliseconds(25)) }
+        let revision = try XCTUnwrap(store.latestSnapshotsByLibrary[id]?.documents[original]?.revision)
+        let anchor = TextQuoteAnchor(quote: "Trail", prefix: "", suffix: "", anchoredRevision: revision, surface: .markdownSource, utf16Range: NSRange(location: 0, length: 5))
+        _ = try await store.privateNoteStore.createNote(documentID: original, anchor: anchor)
+        let copy = try LibraryItemPlan(library: library, source: "A.md", action: .copy, destination: "B.md")
+        _ = try copy.execute(stateURL: state)
+        try await store.reconcileItemChange(id)
+        for _ in 0..<200 where store.pendingItemScans[id] != nil || store.applyingItemScans[id, default: 0] != 0 { try await Task.sleep(for: .milliseconds(25)) }
+        let remove = try LibraryItemPlan(library: library, source: "A.md", action: .trash)
+        try await store.checkHistory(remove)
+        store.currentDocumentID = original
+        _ = try remove.commit(stateURL: state, trashDirectory: trash)
+        store.remapSelection(remove)
+        XCTAssertNil(store.currentDocumentID)
+        try await store.reconcileItemChange(id)
+        for _ in 0..<200 where store.pendingItemScans[id] != nil || store.applyingItemScans[id, default: 0] != 0 { try await Task.sleep(for: .milliseconds(25)) }
+        XCTAssertEqual(store.statusBanner?.kind, .info)
+        XCTAssertTrue(store.statusBanner?.message.contains("Undo Move to Trash") == true)
+        store.currentDocumentID = duplicate
+        store.remapSelection(remove)
+        XCTAssertEqual(store.currentDocumentID, duplicate)
+        XCTAssertNotNil(store.latestSnapshotsByLibrary[id]?.documents[duplicate])
+        XCTAssertNil(store.latestSnapshotsByLibrary[id]?.documents[original])
+        let copiedNotes = try await store.privateNoteStore.notes(for: duplicate)
+        XCTAssertTrue(copiedNotes.isEmpty)
+        await store.refreshReviewInboxFromStore()
+        XCTAssertTrue(store.reviewInboxEntries.isEmpty)
+        XCTAssertEqual(store.mcpGrantStatus(for: id), .off)
+    }
+
+    func testAtomicReplacementRefreshesIdentityAndDragOffersNoText() async throws {
+        let base = URL(fileURLWithPath: "/private/tmp").appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let root = base.appendingPathComponent("Library")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let url = root.appendingPathComponent("Field.md")
+        let data = Data("Journal".utf8)
+        try data.write(to: url)
+        let state = base.appendingPathComponent("state.json")
+        let store = AppStore(persistence: PersistenceStore(fileURL: state), autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        let library = try XCTUnwrap(store.addLibrary(url: root))
+        let id = library.id
+        let item = DocumentID(libraryID: id, relativePath: "Field.md")
+        let provider = LibraryTransfer.drag(item)
+        defer { LibraryTransfer.dragged = nil }
+        XCTAssertEqual(provider.registeredTypeIdentifiers, ["app.neonink.library-item"])
+        XCTAssertFalse(provider.hasItemConformingToTypeIdentifier("public.text"))
+        for _ in 0..<200 where store.latestSnapshotsByLibrary[id] == nil { try await Task.sleep(for: .milliseconds(25)) }
+        let prior = try XCTUnwrap(store.latestSnapshotsByLibrary[id])
+        try data.write(to: url, options: .atomic)
+        let move = try LibraryItemPlan(library: library, source: "Field.md", action: .move, destination: "Map.md")
+        XCTAssertFalse(move.matchesSnapshot(prior))
+        store.scanLibrary(id: id)
+        for _ in 0..<200 {
+            if let snapshot = store.latestSnapshotsByLibrary[id], move.matchesSnapshot(snapshot), store.applyingItemScans[id, default: 0] == 0 { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        store.pendingItemScans[id] = store.latestSnapshotsByLibrary[id]
+        store.scanLibrary(id: id)
+        await store.lastMonitoringTask?.value
+        XCTAssertNil(store.pendingItemScans[id])
+        XCTAssertEqual(store.confirmationAlert(move, rename: true).buttons.first?.title, "Rename")
+        XCTAssertEqual(store.confirmationAlert(move).buttons.first?.title, "Move")
+        try await store.checkHistory(move)
+        _ = try move.execute(stateURL: state)
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("Map.md")), data)
+    }
+}

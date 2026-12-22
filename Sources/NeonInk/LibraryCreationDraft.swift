@@ -48,12 +48,13 @@ extension AppStore {
     }
 
     func beginCreation(_ kind: LibraryCreation, at destination: SidebarSelection? = nil) {
-        guard creation == nil else { return }
+        guard creation == nil, !organizingItem else { return }
         let selection = destination ?? selectedSidebar
         let choices = creationLibraries
         guard let library = choices.first(where: { selection.libraryID == nil || $0.id == selection.libraryID }) else { return }
         // A late first scan must not move focus from the name field into the list filter.
         focusFirstResultIn = nil
+        focusedLibraryItem = nil
         isDistractionFree = false
         let draft = LibraryCreationDraft(kind: kind, library: library, directory: selection.folderPath ?? "",
                                          chooseLibrary: selection.libraryID == nil && choices.count > 1)

@@ -13,6 +13,10 @@ In the source build, select a library or folder and press **⌘N** for a new not
 | To do this | Press |
 | --- | --- |
 | Focus the document filter | ⇧⌘L |
+| Copy or paste a focused library item | ⌘C or ⌘V |
+| Rename a file or folder | ⇧⌘E |
+| Move a file or folder | ⇧⌘J |
+| Move a file or folder to Trash | ⌘⌫ |
 | Open the Inbox or Recently Changed | ⇧⌘I or ⇧⌘R |
 | Search inside library documents | ⌥⌘F |
 | Go to the previous or next document | ⌥⌘↑ or ⌥⌘↓ |
@@ -32,7 +36,7 @@ In the source build, select a library or folder and press **⌘N** for a new not
 
 Editable Markdown normally opens in **Live**. Press **⌥⌘U** to switch between Live and Source, or **⌘Return** to return to the saved document. On a task line in Live, press **⌥⌘Return** or use the **Toggle Task** accessibility action. Undo with **⌘Z**.
 
-In Documents, type part of a name or path. Use **↑** and **↓** to move the highlight and **Return** to open that row. VoiceOver announces the highlighted document and its position in the results. “Currently open” identifies the document in the reader until you press Return. Escape clears the filter. The pane shortcuts bring the lists back when you’re reading in distraction-free mode.
+In Documents, type part of a name or path. Use **↑** and **↓** to move the highlight and **Return** to open that row. With an empty filter, the arrow keys move focus into the list so you can use file commands. VoiceOver announces the highlighted document and its position in the results. “Currently open” identifies the document in the reader until you press Return. Escape clears the filter. The pane shortcuts bring the lists back when you’re reading in distraction-free mode.
 
 If no names or paths match, choose **Search inside files** in the empty reader or **Search text** in the list to look for the same phrase in document contents. Escape clears the query first, then returns to your previous pane. Open the document title to jump to a heading or reveal the file in Finder. Choose **Navigate → Show Outline** to keep the headings beside the document.
 

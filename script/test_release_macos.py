@@ -11,6 +11,11 @@ import release_macos as release
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_library_transfer_type(self):
+        info = release.base_info("1.0.0-beta.1", "1", "test")
+        types = {entry["UTTypeIdentifier"]: entry for entry in info["UTExportedTypeDeclarations"]}
+        self.assertEqual(types["app.neonink.library-item"]["UTTypeConformsTo"], ["public.data"])
+
     def setUp(self):
         stack = ExitStack()
         self.addCleanup(stack.close)

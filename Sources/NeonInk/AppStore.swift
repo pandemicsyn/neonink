@@ -104,6 +104,13 @@ public final class AppStore {
     var focusFirstResultIn: UUID?
     public var listFilterQuery: String = ""
     private(set) var searchOrigin: WorkspaceMiddlePane = .documents
+    @ObservationIgnored weak var itemReaderWindow: NSWindow?
+    var applyingItemScans: [UUID: Int] = [:]
+    var pendingItemScans: [UUID: LibrarySnapshot] = [:]
+    var focusedLibraryItem: LibraryTarget?
+    @ObservationIgnored var pendingFolderFocus: Task<Void, Never>?
+    var organizingItem = false
+    var lastTrashedItem: LibraryItemPlan.TrashReceipt?
     var documentsCursor: DocumentID?
     var expandedLibraryIDs: Set<UUID> = []
     var expandedFolderIDs: Set<String> = []
@@ -1096,6 +1103,14 @@ public final class AppStore {
         offlineLibraryIDs.remove(libraryID)
         let previousFolders = latestSnapshotsByLibrary[libraryID]?.folders
         latestSnapshotsByLibrary[libraryID] = snapshot
+        applyingItemScans[libraryID, default: 0] += 1
+        defer {
+            applyingItemScans[libraryID, default: 1] -= 1
+            if let pending = pendingItemScans[libraryID],
+               snapshot.capturedAt >= pending.capturedAt || snapshot.hasSameItemInventory(as: pending) {
+                pendingItemScans[libraryID] = nil
+            }
+        }
 
         // A replacement can clear or supersede this scan during store reconciliation.
         func snapshotRootIsCurrent() -> Bool {
@@ -2470,6 +2485,8 @@ public final class AppStore {
         documentsByLibrary[id] = nil
         folderTreesByLibrary[id] = nil
         latestSnapshotsByLibrary[id] = nil
+        pendingItemScans[id] = nil
+        if lastTrashedItem?.libraryID == id { lastTrashedItem = nil }
         libraryBaselines = candidateBaselines
         diagramWindows.close(libraryID: id)
         offlineLibraryIDs.remove(id)
@@ -2595,6 +2612,12 @@ public final class AppStore {
             // Redundant rescans may emit no event. Keep the first scan visible until its inventory arrives.
             if case .success = result, self.latestSnapshotsByLibrary[id] != nil {
                 self.scanningLibraryIDs.remove(id)
+            }
+            // A superseding scan may already have delivered the same inventory.
+            // A redundant refresh emits no event, so release its gate here too.
+            if case .success(let outcome) = result, self.pendingItemScans[id] != nil,
+               self.latestSnapshotsByLibrary[id]?.hasSameItemInventory(as: outcome.snapshot) == true {
+                self.pendingItemScans[id] = nil
             }
             if !requested.isEmpty {
                 await self.finishEditorSaveScan(result, requested: requested)
@@ -3634,6 +3657,12 @@ public final class AppStore {
     // MARK: - Find in Document
 
     public func openFind() {
+        pendingFolderFocus?.cancel()
+        focusedLibraryItem = nil
+        if sourceEditor.isEditing {
+            sourceEditor.find(.showFindPanel)
+            return
+        }
         isFindPresented = true
         recomputeFindMatches()
     }

@@ -399,6 +399,7 @@ struct NeonInkApp: App {
 }
 
 struct NeonInkCommands: Commands {
+    @FocusedValue(\.libraryTarget) private var itemTarget
     @FocusedValue(\.changeNavigation) private var changes
     let store: AppStore
     let coordinator: AppSceneCoordinator
@@ -493,7 +494,7 @@ struct NeonInkCommands: Commands {
             Divider()
             Button("Find in Document…") {
                 openMainReaderWindow()
-                if store.sourceEditor.isEditing { store.sourceEditor.find(.showFindPanel) } else { store.openFind() }
+                store.openFind()
             }
             .keyboardShortcut("f", modifiers: .command)
             .disabled(store.loadedDocument == nil || store.sourceEditor.paneState?.conflict != nil)
@@ -512,6 +513,13 @@ struct NeonInkCommands: Commands {
         }
 
         CommandMenu("Library") {
+            if let itemTarget {
+                LibraryItemActions(store: store, target: itemTarget)
+                Divider()
+            }
+            Button("Undo Move to Trash") { store.undoTrash() }
+                .disabled(store.lastTrashedItem == nil || store.organizingItem)
+            Divider()
             if let id = store.selectedSidebar.libraryID, let library = store.library(for: id) {
                 LibraryActions(store: store, library: library)
             } else {
@@ -970,6 +978,8 @@ struct MainContentView: View {
             }
         }
         .modifier(LibraryPrompts(store: store))
+        .background(ItemReaderWindow(store: store).frame(width: 0, height: 0))
+        .focusedSceneValue(\.libraryTarget, store.focusedLibraryItem)
         .environment(store)
         .environment(coordinator)
         .background(colors.windowBackground.swiftUIColor)

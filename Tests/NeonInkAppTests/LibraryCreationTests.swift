@@ -128,7 +128,9 @@ final class LibraryCreationTests: XCTestCase {
         try FileManager.default.removeItem(at: nested)
         try await waitUntil { store.folderTreesByLibrary[id]?.first?.children.isEmpty == true }
         store.openFind()
+        store.setItemFocus(LibraryTarget(id: DocumentID(libraryID: id, relativePath: "Trips"), folder: true), active: true)
         store.beginCreation(.note)
+        XCTAssertNil(store.focusedLibraryItem)
         store.creation?.name = "Route.md"
         await store.submitCreation()
         XCTAssertNil(store.focusFirstResultIn)
