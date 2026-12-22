@@ -444,6 +444,11 @@ struct NeonInkCommands: Commands {
             }
             .keyboardShortcut("o", modifiers: [.command, .shift])
 
+            Button("Import Obsidian Vaults…") {
+                openMainReaderWindow()
+                store.showsVaultImport = true
+            }
+
             Button("Open STL Model…") {
                 openMainReaderWindow()
                 store.presentOpenSTLPanel()
@@ -996,6 +1001,10 @@ struct MainContentView: View {
             guard isPresented else { return }
             presentSettings(tab: .appearance)
             store.requestsAppearanceSettings = false
+        }
+        .sheet(isPresented: $store.showsVaultImport) {
+            ObsidianVaultImportView(store: store)
+                .preferredColorScheme(store.preferredSwiftUIColorScheme)
         }
         .sheet(isPresented: $store.showsKeyboardHelp) {
             KeyboardHelp()

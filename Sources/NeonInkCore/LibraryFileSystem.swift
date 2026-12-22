@@ -333,12 +333,20 @@ public extension LibraryFileSystem {
         return false
     }
 
-    static func scanLibrary(_ library: LibraryRecord) -> Result<[DocumentItem], LibraryScanError> {
+    typealias ScanPreview = (_ url: URL, _ path: String, _ values: URLResourceValues, _ excluded: Bool) -> Bool
+
+    static func scanLibrary(
+        _ library: LibraryRecord, preview: ScanPreview? = nil
+    ) -> Result<[DocumentItem], LibraryScanError> {
         var folders = Set<String>()
-        return scanLibrary(library, folders: &folders)
+        return scanLibrary(library, folders: &folders, preview: preview)
     }
 
-    static func scanLibrary(_ library: LibraryRecord, folders: inout Set<String>) -> Result<[DocumentItem], LibraryScanError> {
+    /// Preview clients return false to prune unavailable entries before descending.
+    /// Normal scans retain Foundation's hidden-file filtering and incur no availability probes.
+    static func scanLibrary(
+        _ library: LibraryRecord, folders: inout Set<String>, preview: ScanPreview? = nil
+    ) -> Result<[DocumentItem], LibraryScanError> {
         let canonicalRoot = canonicalDirectoryURL(for: library.rootURL)
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: canonicalRoot.path, isDirectory: &isDir) else {
@@ -352,7 +360,7 @@ public extension LibraryFileSystem {
         }
 
         let normalized = normalizedExclusions(library.exclusions)
-        let resourceKeys: [URLResourceKey] = [
+        var resourceKeys: [URLResourceKey] = [
             .isDirectoryKey,
             .isPackageKey,
             .isRegularFileKey,
@@ -361,12 +369,13 @@ public extension LibraryFileSystem {
             .contentModificationDateKey
         ]
 
+        if preview != nil { resourceKeys.append(.isHiddenKey) }
         var enumerationError: LibraryScanError?
 
         guard let enumerator = FileManager.default.enumerator(
             at: canonicalRoot,
             includingPropertiesForKeys: resourceKeys,
-            options: [.skipsHiddenFiles, .skipsPackageDescendants],
+            options: preview == nil ? [.skipsHiddenFiles, .skipsPackageDescendants] : [.skipsPackageDescendants],
             errorHandler: { failingURL, error in
                 if Task.isCancelled {
                     enumerationError = .cancelled
@@ -422,6 +431,15 @@ public extension LibraryFileSystem {
             }
             guard !relPath.isEmpty else { continue }
 
+            if let preview {
+                let excluded = values.isHidden == true || isPathExcluded(
+                    relativePath: relPath, normalizedExclusions: normalized, isDirectory: values.isDirectory == true
+                )
+                if !preview(fileURL, relPath, values, excluded) || excluded {
+                    if values.isDirectory == true { enumerator.skipDescendants() }
+                    continue
+                }
+            }
             let name = fileURL.lastPathComponent
             if values.isDirectory == true {
                 if isPathExcluded(relativePath: relPath, normalizedExclusions: normalized, isDirectory: true) {

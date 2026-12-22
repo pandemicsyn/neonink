@@ -370,6 +370,7 @@ public final class AppStore {
     public var isQuickOpenPresented: Bool = false
     var chooseFolderAfterQuickOpen = false
     var showsKeyboardHelp = false
+    var showsVaultImport = false
     var requestsPrivacySettings = false
 
     func quickOpen() {

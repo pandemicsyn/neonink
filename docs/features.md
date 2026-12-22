@@ -47,9 +47,13 @@ Check for conflicts before writing. Keep operations inside the library, prevent 
 
 ### Import Obsidian Vaults
 
-**Planned for [milestone 7](../ROADMAP.md#7-navigate-and-organize-your-workspace).** Choose **Import Obsidian Vaults** during guided setup or later under **Add Library**. Both paths open the same picker. Pick a known vault by name and location or browse to its folder, even on a Mac without Obsidian.
+In the source build, choose **File → Import Obsidian Vaults…**. Pick a folder by name and location from Obsidian’s local list or use **Browse** to find it yourself. You can choose any notes folder, even without Obsidian installed. Neon Ink checks only the folder you choose.
 
-The import opens the original folder as a library. You can keep using the same files in both apps. Before adding it, check which folders would be excluded, whether a library already covers the location and which files still need to download from iCloud. Choosing the same vault twice opens the existing library. Importing leaves notes, attachments and Obsidian settings untouched. It creates no Inbox requests and grants no agent access.
+Review excluded folders and unavailable files before adding the library. If a document or folder is waiting for iCloud, download it in Finder and choose **Check Again**. You can leave attachments in the cloud. If a library already covers the location or sits inside it, you can open that library instead.
+
+**Add Library** opens the original folder in place. You can keep using the same files in both apps. Importing leaves notes, attachments and Obsidian settings untouched. It creates no Inbox requests and grants no agent access.
+
+**Still planned for [milestone 7](../ROADMAP.md#7-navigate-and-organize-your-workspace)** are the same picker during guided setup and under **Add Library**, along with these reading features.
 
 - **Find a note.** Look it up by name or alias and browse its tags. Keep YAML properties out of the title and outline.
 - **Read and edit.** Respect the vault’s line breaks and render `<br>` as a break. Hide `%% comments %%` while reading and show their changes in source comparisons. Preserve unfamiliar properties and plugin blocks when editing, without running plugin code.
