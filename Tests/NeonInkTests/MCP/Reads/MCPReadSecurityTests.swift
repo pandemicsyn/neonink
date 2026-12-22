@@ -4,6 +4,37 @@ import Foundation
 import XCTest
 
 final class MCPReadSecurityTests: XCTestCase {
+    func testBacklinksKeepRootRelativeAndNestedUnicodePathsDistinct() throws {
+        let root = try makeTempDirectory().resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LibraryRecord(displayName: "Journal", rootPath: root.path,
+                                    rootIdentity: LibraryRootIdentity.capture(at: root))
+        let note = "\u{0301}Plan.md"
+        let source = "Trips/\u{0301}Route.md"
+        try writeUTF8("Root", to: note, in: root)
+        try writeUTF8("Nested", to: "Trips/" + note, in: root)
+        try writeUTF8("[Plan](/%CC%81Plan.md)", to: source, in: root)
+        XCTAssertEqual(try MCPReadService.backlinks(library: library, path: note).backlinks.map(\.path), [source])
+        XCTAssertTrue(try MCPReadService.backlinks(library: library, path: "Trips/" + note).backlinks.isEmpty)
+    }
+
+    func testFolderFilterKeepsNamesBeginningWithCombiningMarks() throws {
+        let root = try makeTempDirectory().resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LibraryRecord(displayName: "Journal", rootPath: root.path, exclusions: ["Private"],
+                                    rootIdentity: LibraryRootIdentity.capture(at: root))
+        let nested = "Trips/\u{0301}Iceland"
+        let first = nested + "/Aurora.md"
+        let second = "Trips/\u{0301}Plan.md"
+        for path in [first, second, "TripsArchive/Aurora.md", "Trips/Private/\u{0301}Day.md"] {
+            try writeUTF8("Note", to: path, in: root)
+        }
+        let all = try MCPReadService.listDocuments(in: library, pathPrefix: "Trips")
+        XCTAssertEqual(Set(all.documents.map(\.path)), [first, second])
+        let subset = try MCPReadService.listDocuments(in: library, pathPrefix: nested)
+        XCTAssertEqual(subset.documents.map(\.path), [first])
+    }
+
     private func makeTempDirectory(prefix: String = "MCPReadSecurity") throws -> URL {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)

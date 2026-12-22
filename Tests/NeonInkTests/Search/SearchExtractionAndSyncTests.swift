@@ -663,6 +663,40 @@ struct SearchExtractionAndSyncTests {
         }
     }
 
+    @Test func `combining mark backlinks`() async throws {
+        try await withTempWorkspace { workspace in
+            let root = workspace.appendingPathComponent("Notes")
+            let library = LibraryRecord(displayName: "Notes", rootPath: root.path, exclusions: ["Private"])
+            let source = "Trips/\u{301}Route.md"
+            let marked = "\u{301}Map.md"
+            let paths = ["Other.md", "Trips/Other.md", marked, "Trips/\(marked)", "Private/\(marked)"]
+            for path in paths { try writeUTF8("# Map", to: path, in: root) }
+            try writeUTF8("[near](Other.md) [root](/\(marked)) [private](../Private/\(marked))", to: source, in: root)
+            try writeUTF8("[[Trips/\u{301}Route]]", to: "Guide.md", in: root)
+            try writeUTF8("[[\u{301}Route]]", to: "Short.md", in: root)
+            let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+            _ = try await index.syncLibrary(library)
+            func backlinks(_ path: String) async throws -> [String] {
+                try await index.backlinks(libraryID: library.id, relativePath: path, in: [library]).map(\.relativePath)
+            }
+            #expect(try await backlinks("Trips/Other.md") == [source])
+            #expect(try await backlinks("Other.md").isEmpty)
+            #expect(try await backlinks(marked) == [source])
+            #expect(try await backlinks("Trips/\(marked)").isEmpty)
+            #expect(try await backlinks(source).sorted() == ["Guide.md", "Short.md"])
+            let id = DocumentID(libraryID: library.id, relativePath: source)
+            #expect(SearchLinkResolver.candidateTargets(forHref: "/\(marked)", from: id, in: library) == [marked])
+            #expect(SearchLinkResolver.resolveLocalLink(href: "./\(marked)", from: id, in: library) == "Trips/\(marked)")
+            #expect(SearchLinkResolver.resolveLocalLink(href: "../\(marked)", from: id, in: library) == marked)
+            #expect(SearchExclusions.isExcluded(relativePath: "A/Private/\(marked)", exclusions: ["A/Private"]))
+            #expect(SearchExclusions.isExcluded(relativePath: "Trips/\(marked)", exclusions: ["Trips/\(marked)"]))
+            #expect(SearchExclusions.isExcluded(relativePath: "Private/\(marked)", in: library))
+            #expect(SearchExclusions.isExcluded(relativePath: "Trips/\(marked)", exclusions: ["Trips/**"]))
+            #expect(SearchExclusions.isExcluded(relativePath: ".\(marked)", exclusions: []))
+            #expect(SearchExclusions.isExcluded(relativePath: marked, exclusions: ["./\(marked)"]))
+        }
+    }
+
     @Test func `inventory resolution agrees with live links and preserves ambiguous and escaped fallbacks`() async throws {
         try await withTempWorkspace { workspace in
             let root = workspace.appendingPathComponent("Notes")

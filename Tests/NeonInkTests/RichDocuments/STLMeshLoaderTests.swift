@@ -84,6 +84,16 @@ final class STLMeshLoaderTests: XCTestCase {
         )
     }
 
+    func testLeadingCombiningMarksPreserveModelLinkBoundaries() throws {
+        let model = "\u{0301}model.stl"
+        let document = "docs/\u{0301}spec.md"
+        for path in ["/" + model, "/%CC%81model.stl"] {
+            XCTAssertEqual(try STLMeshLoader.resolveRelativePath(reference: path, relativeToDocumentPath: document), model)
+        }
+        XCTAssertEqual(try STLMeshLoader.resolveRelativePath(reference: model, relativeToDocumentPath: document), "docs/" + model)
+        XCTAssertThrowsError(try STLMeshLoader.resolveRelativePath(reference: "dir%2F%CC%81model.stl", relativeToDocumentPath: document))
+    }
+
     func testOnlyDecodeIndividualPathComponentsAndIgnoreSuffixes() throws {
         func resolve(_ path: String) throws -> String {
             try STLMeshLoader.resolveRelativePath(reference: path, relativeToDocumentPath: "docs/spec.md")

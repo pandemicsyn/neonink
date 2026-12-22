@@ -49,7 +49,8 @@ actor LivePreviewImageMonitor {
             return
         }
         let decoded = path.removingPercentEncoding ?? path
-        let name = decoded.prefix { $0 != "#" && $0 != "?" }.split(separator: "/").last?.lowercased() ?? ""
+        let file = decoded.unicodeScalars.prefix { $0 != "#" && $0 != "?" }
+        let name = (String(file) as NSString).lastPathComponent.lowercased()
         files[line] = Observation(path: path, name: name, version: version(of: path))
     }
 

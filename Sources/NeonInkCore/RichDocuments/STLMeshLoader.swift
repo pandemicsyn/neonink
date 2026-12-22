@@ -134,31 +134,31 @@ public enum STLMeshLoader {
     /// Recognize local model links before the normal document and external URL handlers.
     public static func isLocalSTLReference(_ reference: String) -> Bool {
         guard let path = localPath(in: reference) else { return false }
-        let leaf = path.split(separator: "/", omittingEmptySubsequences: false).last.map(decodeSegment) ?? path
+        let leaf = LibraryFileSystem.pathComponents(path).last.map(decodeSegment) ?? path
         return isSTLExtension((leaf as NSString).pathExtension)
     }
 
-    private static func decodeSegment(_ raw: Substring) -> String {
-        raw.removingPercentEncoding ?? String(raw)
+    private static func decodeSegment(_ raw: String) -> String {
+        raw.removingPercentEncoding ?? raw
     }
 
     private static func localPath(in reference: String) -> String? {
-        let path = String(reference.trimmingCharacters(in: .whitespacesAndNewlines).prefix { $0 != "#" && $0 != "?" })
+        let path = String(reference.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.prefix { $0 != "#" && $0 != "?" })
         guard !path.isEmpty, path.utf8.count <= DocumentWritePathGuard.maxPathBytes,
-              !hasControlChars(path), !path.hasPrefix("//"), !path.hasSuffix("/"),
-              !path.prefix(while: { $0 != "/" }).contains(":") else { return nil }
+              !hasControlChars(path), !path.utf8.starts(with: "//".utf8), path.unicodeScalars.last != "/",
+              !path.unicodeScalars.prefix(while: { $0 != "/" }).contains(":") else { return nil }
         return path
     }
 
     /// Split before decoding so a percent escape cannot introduce an extra path component.
     public static func resolveRelativePath(reference: String, relativeToDocumentPath documentRelativePath: String) throws -> String {
         guard let path = localPath(in: reference) else { throw STLMeshError.invalidPath("Invalid STL reference.") }
-        var stack = path.hasPrefix("/") ? [] : try baseDocumentDirectory(documentRelativePath)
-        let relative = path.hasPrefix("/") ? path.dropFirst() : path[...]
-        for raw in relative.split(separator: "/", omittingEmptySubsequences: false) {
+        let isRootRelative = path.unicodeScalars.first == "/"
+        var stack = isRootRelative ? [] : try baseDocumentDirectory(documentRelativePath)
+        for raw in LibraryFileSystem.pathComponents(path).dropFirst(isRootRelative ? 1 : 0) {
             let segment = decodeSegment(raw)
             guard !segment.isEmpty, !hasControlChars(segment),
-                  !segment.contains("/"), !segment.contains("\\") else {
+                  !segment.unicodeScalars.contains("/"), !segment.unicodeScalars.contains("\\") else {
                 throw STLMeshError.invalidPath("Invalid path component.")
             }
             switch segment {
@@ -372,7 +372,7 @@ public enum STLMeshLoader {
               DocumentWritePathGuard.pathsMatch(rel, requestedPath, isCaseSensitive: isCaseSensitive) else {
             throw STLMeshError.pathTraversal(requestedPath)
         }
-        let comps = rel.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        let comps = LibraryFileSystem.pathComponents(rel)
         try enforceExclusions(relativePath: rel, components: comps, exclusions: library.exclusions, isCaseSensitive: isCaseSensitive)
         if PinnedFileAccess.hasPackageAncestorOnDisk(realRelativePath: rel, pinnedRootRealPath: pinnedRoot.realPath, includeLeaf: false) {
             throw STLMeshError.excludedPath(rel)
@@ -427,10 +427,10 @@ public enum STLMeshLoader {
     private static func validateRelativePath(_ path: String) throws -> [String] {
         guard !path.isEmpty, path.utf8.count <= DocumentWritePathGuard.maxPathBytes,
               !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              !hasControlChars(path), !path.contains("\\"), !path.hasPrefix("/"), !path.hasSuffix("/") else {
+              !hasControlChars(path), !path.unicodeScalars.contains("\\"), path.unicodeScalars.first != "/", path.unicodeScalars.last != "/" else {
             throw STLMeshError.invalidPath("Invalid relative STL path.")
         }
-        let comps = path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        let comps = LibraryFileSystem.pathComponents(path)
         guard !comps.isEmpty, comps.count <= DocumentWritePathGuard.maxComponentCount else {
             throw STLMeshError.invalidPath("Path exceeds allowed depth.")
         }
@@ -440,7 +440,7 @@ public enum STLMeshLoader {
                 throw STLMeshError.invalidPath("Invalid path component.")
             }
         }
-        if comps.contains(where: { $0.hasPrefix(".") }) || PinnedFileAccess.hasPackageAncestorComponent(comps, includeLeaf: false) {
+        if comps.contains(where: { $0.unicodeScalars.first == "." }) || PinnedFileAccess.hasPackageAncestorComponent(comps, includeLeaf: false) {
             throw STLMeshError.excludedPath(path)
         }
         guard isSTLExtension((comps[comps.count - 1] as NSString).pathExtension) else {
@@ -451,10 +451,10 @@ public enum STLMeshLoader {
 
     private static func baseDocumentDirectory(_ docPath: String) throws -> [String] {
         guard !docPath.isEmpty else { return [] }
-        guard !hasControlChars(docPath), !docPath.contains("\\"), !docPath.hasPrefix("/"), !docPath.hasSuffix("/") else {
+        guard !hasControlChars(docPath), !docPath.unicodeScalars.contains("\\"), docPath.unicodeScalars.first != "/", docPath.unicodeScalars.last != "/" else {
             throw STLMeshError.invalidPath("Invalid base document path.")
         }
-        let comps = docPath.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        let comps = LibraryFileSystem.pathComponents(docPath)
         for comp in comps {
             if comp == ".." { throw STLMeshError.pathTraversal(docPath) }
             if comp.isEmpty || comp == "." { throw STLMeshError.invalidPath("Invalid base document path.") }

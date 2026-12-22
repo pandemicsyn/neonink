@@ -19,15 +19,17 @@ public struct WikiIndex: Sendable {
     public func targets(_ link: WikiLink, from source: String, indexedAliases: [String: [String]] = [:]) -> [String] {
         let path = link.path
         if path.isEmpty { return [source] }
-        guard !path.contains(":"), !path.contains("\\"), !path.hasPrefix("//"), !path.contains("\0") else { return [] }
-        let relative = path.hasPrefix("./") || path.hasPrefix("../")
-        let exact = relative || path.hasPrefix("/")
-        var components = relative ? source.split(separator: "/").dropLast().map(String.init) : []
-        for part in path.split(separator: "/") {
+        guard !path.unicodeScalars.contains(":"), !path.unicodeScalars.contains("\\"), !path.utf8.starts(with: "//".utf8), !path.contains("\0") else { return [] }
+        // A leading combining mark can join the slash into one Swift Character.
+        let relative = path.utf8.starts(with: "./".utf8) || path.utf8.starts(with: "../".utf8)
+        let exact = relative || path.unicodeScalars.first == "/"
+        var components = relative ? source.unicodeScalars.split(separator: "/").dropLast().map { String($0) } : []
+        for segment in path.unicodeScalars.split(separator: "/") {
+            let part = String(segment)
             if part == "." { continue }
             if part == ".." {
                 guard relative, components.popLast() != nil else { return [] }
-            } else { components.append(String(part)) }
+            } else { components.append(part) }
         }
         guard let name = components.last else { return [] }
         let query = components.joined(separator: "/").lowercased()
