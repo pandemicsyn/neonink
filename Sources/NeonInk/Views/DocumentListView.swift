@@ -1,5 +1,6 @@
 import Accessibility
 import NeonInkCore
+import NeonInkRendering
 import SwiftUI
 
 struct DocumentListView: View {

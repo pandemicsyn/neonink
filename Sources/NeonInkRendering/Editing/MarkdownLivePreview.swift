@@ -1,4 +1,5 @@
 import AppKit
+import NeonInkCore
 
 /// Both URLs are necessary. A Markdown image can reach a sibling directory inside its library.
 public struct LivePreviewDocument: Equatable, Sendable {

@@ -4,9 +4,9 @@
     import Foundation
 
     /// Raw macOS FSEvents notification delivered on a background serial queue.
-    struct RawFileSystemEvent: Equatable, Sendable {
-        let path: String
-        let flags: UInt32
+    package struct RawFileSystemEvent: Equatable, Sendable {
+        package let path: String
+        package let flags: UInt32
         let eventID: UInt64
     }
 
@@ -238,13 +238,13 @@
     }
 
     /// Safe, leak-free recursive macOS FSEvents watcher running strictly on a background serial DispatchQueue.
-    final class FSEventsWatcher: LibraryObservation, @unchecked Sendable {
+    package final class FSEventsWatcher: LibraryObservation, @unchecked Sendable {
         private let lock = NSLock()
         private var stream: FSEventStreamRef?
         private let callbackBox: FSEventsCallbackBox
         private let queue: DispatchQueue
 
-        init?(
+        package init?(
             rootPath: String,
             libraryID: UUID,
             sinceEventID: FSEventStreamEventId = FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
@@ -306,7 +306,7 @@
             }
         }
 
-        func stop() {
+        package func stop() {
             callbackBox.invalidate()
             lock.lock()
             let activeStream = stream

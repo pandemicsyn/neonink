@@ -1,5 +1,6 @@
 import AppKit
 @testable import NeonInkCore
+@testable import NeonInkRendering
 import XCTest
 
 @MainActor

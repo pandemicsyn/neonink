@@ -1,5 +1,6 @@
 import AppKit
 import NeonInkCore
+@testable import NeonInkRendering
 import XCTest
 
 final class ThemeAppKitTests: XCTestCase {

@@ -1,4 +1,5 @@
 import NeonInkCore
+import NeonInkRendering
 import SwiftUI
 
 /// Themed middle pane browsing Markdown and HTML documents across connected libraries

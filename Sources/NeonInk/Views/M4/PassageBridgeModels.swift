@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import NeonInkCore
+import NeonInkRendering
 
 // MARK: - Surface & Document Identity
 

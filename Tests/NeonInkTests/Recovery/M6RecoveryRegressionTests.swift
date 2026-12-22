@@ -2,6 +2,7 @@ import CoreGraphics
 import Darwin
 import Foundation
 @testable import NeonInkCore
+@testable import NeonInkRendering
 import os
 import SQLite3
 import XCTest

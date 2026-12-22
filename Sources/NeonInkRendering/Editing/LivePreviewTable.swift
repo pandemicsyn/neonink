@@ -1,5 +1,6 @@
 import AppKit
 import Markdown
+import NeonInkCore
 
 /// A display-only table. Offsets are relative to the start of the block so the
 /// same preview can survive edits above it or be reused after undo.

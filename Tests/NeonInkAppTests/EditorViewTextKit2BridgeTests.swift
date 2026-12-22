@@ -3,6 +3,7 @@ import Foundation
 @testable import NeonInk
 @testable import NeonInkCore
 import NeonInkKit
+@testable import NeonInkRendering
 import SwiftUI
 import XCTest
 

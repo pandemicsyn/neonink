@@ -1,4 +1,5 @@
 import NeonInkCore
+import NeonInkRendering
 import SwiftUI
 
 enum ThemeColorSection: String, CaseIterable {

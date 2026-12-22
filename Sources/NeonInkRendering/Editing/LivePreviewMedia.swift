@@ -3,6 +3,7 @@ import CoreGraphics
 import Foundation
 import ImageIO
 import Markdown
+import NeonInkCore
 
 /// Indexes fenced code/Mermaid blocks in UTF-16 source coordinates and asynchronously prepares
 /// bounded inline previews for TextKit 2 paragraphs without mutating source text.

@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import NeonInkCore
 import NeonInkKit
+import NeonInkRendering
 import SwiftUI
 
 // MARK: - Imperative Formatting Request

@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import MarkdownKit
 import NeonInkCore
+@testable import NeonInkRendering
 import XCTest
 
 final class ReadingAnchorRemapperTests: XCTestCase {

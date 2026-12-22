@@ -1,5 +1,6 @@
 import AppKit
 import NeonInkCore
+import NeonInkRendering
 
 /// A clip view moves for keyboard navigation, Find and scrollbar drags as well
 /// as trackpad gestures. Sample the top line after scrolling settles, or before

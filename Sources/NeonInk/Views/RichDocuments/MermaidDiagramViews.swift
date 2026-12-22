@@ -1,5 +1,6 @@
 import AppKit
 import NeonInkCore
+import NeonInkRendering
 import SwiftUI
 
 // MARK: - Inline Diagram Overlay Card

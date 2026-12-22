@@ -532,7 +532,7 @@ public struct ThemePaletteColors: Codable, Equatable, Hashable, Sendable {
         return copy
     }
 
-    static let rowHoverOpacity = 0.25
+    package static let rowHoverOpacity = 0.25
 
     public func contrastReport() -> ThemeContrastReport {
         let textContrast = text.contrastRatio(with: readerBackground)

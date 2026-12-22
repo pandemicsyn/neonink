@@ -383,38 +383,6 @@ public struct AnchorDocumentSnapshot: Sendable {
         self.blocks = blocks
     }
 
-    /// Creates a snapshot directly from Neon Ink's `RenderedMarkdownDocument` attributed text and ranges.
-    public static func renderedMarkdown(_ document: RenderedMarkdownDocument) -> AnchorDocumentSnapshot {
-        let text = document.attributedString.string
-        var pathCounts: [[String]: Int] = [:]
-        let headings: [AnchorHeadingEntry] = document.headings.enumerated().map { idx, heading in
-            let key = heading.outline.headingPath.map { UTF16TextUtilities.normalizeForMatching($0) }
-            let occurrence = pathCounts[key, default: 0]
-            pathCounts[key] = occurrence + 1
-            return AnchorHeadingEntry(
-                index: idx,
-                level: heading.outline.level,
-                title: heading.outline.title,
-                headingPath: heading.outline.headingPath,
-                utf16Range: heading.range,
-                pathOccurrenceIndex: occurrence
-            )
-        }
-        let blocks: [AnchorBlockEntry] = document.blocks.map { block in
-            AnchorBlockEntry(
-                index: block.index,
-                utf16Range: block.range,
-                plainTextSnippet: block.plainTextSnippet
-            )
-        }
-        return AnchorDocumentSnapshot(
-            representation: .renderedMarkdown,
-            text: text,
-            headings: headings,
-            blocks: blocks
-        )
-    }
-
     /// Creates a snapshot from raw source text for either `.markdown` or `.html`.
     public static func source(text: String, format: DocumentFormat) -> AnchorDocumentSnapshot {
         switch format {

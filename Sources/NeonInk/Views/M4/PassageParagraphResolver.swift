@@ -1,5 +1,6 @@
 import Foundation
 import NeonInkCore
+import NeonInkRendering
 
 /// Resolves an edited Markdown source position or paragraph snippet onto the corresponding
 /// rendered paragraph/block in a `RenderedMarkdownDocument` (or plain source text).

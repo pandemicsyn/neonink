@@ -1,5 +1,6 @@
 import AppKit
 import NeonInkCore
+import NeonInkRendering
 
 struct DiagramWindowOrigin: Hashable {
     let document: DocumentID

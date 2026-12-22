@@ -1,6 +1,7 @@
 import AppKit
 import CoreGraphics
 import Foundation
+import NeonInkCore
 import WebKit
 
 private final class MermaidBundleAnchor {}

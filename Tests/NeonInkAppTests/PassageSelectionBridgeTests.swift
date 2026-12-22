@@ -4,6 +4,7 @@ import Foundation
 import MarkdownKit
 @testable import NeonInk
 import NeonInkCore
+@testable import NeonInkRendering
 import WebKit
 import XCTest
 

@@ -1,4 +1,5 @@
 #if canImport(SwiftUI)
+    import NeonInkCore
     import SwiftUI
 
     public extension HexColor {

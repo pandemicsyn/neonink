@@ -1,6 +1,7 @@
 import AppKit
 import MarkdownKit
 import NeonInkCore
+import NeonInkRendering
 import SwiftUI
 
 struct WelcomeView: View {

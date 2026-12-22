@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import NeonInkCore
+import NeonInkRendering
 import WebKit
 
 /// Safe, isolated `WKContentWorld` bridge enabling passage selection tracking,
