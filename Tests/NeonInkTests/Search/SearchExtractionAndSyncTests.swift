@@ -708,6 +708,34 @@ struct SearchExtractionAndSyncTests {
         #expect(WhitespaceNormalizer.inline("one \t  two ") == "one two")
     }
 
+    @Test func `index progress stays quiet on fast syncs and throttles counts until the transaction ends`() {
+        let events = Mutex<[SearchIndexProgress?]>([])
+        let receive: SearchIndexProgress.Handler = { event in events.withLock { $0.append(event) } }
+        let first = UUID()
+        let second = UUID()
+        let start = ContinuousClock.now
+        var fast = SearchIndexProgressReporter(receive, start: start)
+        fast.update(libraryID: first, completed: 0, total: 2, now: start)
+        fast.update(libraryID: first, completed: 1, total: 2, now: start + .milliseconds(499))
+        fast.finish()
+        #expect(events.withLock { $0.isEmpty })
+
+        var rebuild = SearchIndexProgressReporter(receive, start: start)
+        rebuild.update(libraryID: first, completed: 1, total: 4, now: start + .milliseconds(500))
+        rebuild.update(libraryID: first, completed: 2, total: 4, now: start + .milliseconds(550))
+        rebuild.update(libraryID: first, completed: 3, total: 4, now: start + .milliseconds(600))
+        rebuild.update(libraryID: second, completed: 0, total: 8, now: start + .milliseconds(610))
+        rebuild.finish()
+        let published = events.withLock { $0 }
+        #expect(published == [
+            SearchIndexProgress(libraryID: first, completed: 1, total: 4),
+            SearchIndexProgress(libraryID: first, completed: 3, total: 4),
+            SearchIndexProgress(libraryID: second, completed: 0, total: 8),
+            nil
+        ])
+        #expect(published.first.flatMap { $0?.fraction } == 0.25)
+    }
+
     @Test func `parallel preparation limits batches and writes in document order`() throws {
         let id = UUID()
         let items = (0..<300).map { i in

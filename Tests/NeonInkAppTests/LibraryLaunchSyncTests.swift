@@ -7,6 +7,35 @@ import XCTest
 
 @MainActor
 final class LibraryLaunchSyncTests: XCTestCase {
+    func testIndexingProgressFollowsScopeAndClearsOnCompletion() async {
+        let workspace = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let store = AppStore(persistence: PersistenceStore(fileURL: workspace.appendingPathComponent("state.json")), autoLaunchRestore: false)
+        let notes = LibraryRecord(displayName: "Notes", rootPath: workspace.appendingPathComponent("Notes").path)
+        let books = LibraryRecord(displayName: "Books", rootPath: workspace.appendingPathComponent("Books").path)
+        store.libraries = [notes, books]
+        let progress = SearchIndexProgress(libraryID: notes.id, completed: 7, total: 10)
+        func deliver(_ update: SearchIndexProgress?) async {
+            store.indexingStatus.receive(update)
+            await withCheckedContinuation { continuation in
+                DispatchQueue.main.async { continuation.resume() }
+            }
+        }
+
+        await deliver(progress)
+        XCTAssertEqual(store.indexingProgress(for: nil), progress)
+        XCTAssertEqual(store.indexingProgress(for: notes.id), progress)
+        XCTAssertNil(store.indexingProgress(for: books.id))
+        store.offlineLibraryIDs = [notes.id]
+        XCTAssertNil(store.indexingProgress(for: nil))
+        store.offlineLibraryIDs = []
+        store.libraries = [books]
+        XCTAssertNil(store.indexingProgress(for: nil))
+        store.libraries = [notes, books]
+        await deliver(nil)
+        XCTAssertNil(store.indexingProgress(for: notes.id))
+    }
+
     func testLaunchReusesSavedRevisionsAndRecoversMissingSearchRows() async throws {
         let workspace = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: workspace) }

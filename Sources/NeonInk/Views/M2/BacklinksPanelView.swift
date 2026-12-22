@@ -53,6 +53,14 @@ public struct BacklinksPanelView: View {
         self.onRefresh = onRefresh
     }
 
+    private var indexingProgress: SearchIndexProgress? {
+        guard let targetDocumentID else { return nil }
+        switch state {
+        case .loading, .loaded: return store?.indexingProgress(for: targetDocumentID.libraryID)
+        case .noDocumentSelected, .unavailable: return nil
+        }
+    }
+
     private var allItems: [BacklinkRowItem] {
         state.items
     }
@@ -96,7 +104,13 @@ public struct BacklinksPanelView: View {
                     .frame(height: 1)
             }
 
-            contentArea(groups: groups, flattenedMentions: mentions)
+            if let progress = indexingProgress, let store {
+                IndexingProgressView(progress: progress, libraryName: store.libraryLabel(for: progress.libraryID), colors: colors)
+                    .frame(maxHeight: allItems.isEmpty ? .infinity : nil)
+            }
+            if indexingProgress == nil || !allItems.isEmpty {
+                contentArea(groups: groups, flattenedMentions: mentions)
+            }
         }
         .background(colors.sidebarBackground.swiftUIColor)
         .onChange(of: targetDocumentID) { _, _ in navigation.reset() }
@@ -132,11 +146,11 @@ public struct BacklinksPanelView: View {
 
             Spacer(minLength: 4)
 
-            if case .loading = state {
+            if case .loading = state, indexingProgress == nil {
                 ProgressView()
                     .controlSize(.mini)
                     .accessibilityLabel("Loading backlinks")
-            } else if case .loaded = state {
+            } else if case .loaded = state, sourceCount > 0 || indexingProgress == nil {
                 Text("\(sourceCount)")
                     .font(.system(size: 10, weight: .medium, design: .rounded))
                     .foregroundStyle(colors.mutedText.swiftUIColor)

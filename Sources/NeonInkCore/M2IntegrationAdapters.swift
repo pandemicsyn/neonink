@@ -548,6 +548,7 @@ public enum SearchPresentationAdapter {
 public actor SearchIndexCoordinator {
     public nonisolated let databaseURL: URL
     public nonisolated let incrementalBatchLimit: Int
+    private let onProgress: SearchIndexProgress.Handler?
 
     private struct PendingLibraryWork {
         var library: LibraryRecord
@@ -590,13 +591,15 @@ public actor SearchIndexCoordinator {
     public init(
         databaseURL: URL,
         initialIndex: SearchIndex? = nil,
-        incrementalBatchLimit: Int = 20
+        incrementalBatchLimit: Int = 20,
+        onProgress: SearchIndexProgress.Handler? = nil
     ) {
         self.databaseURL = databaseURL
         self.index = initialIndex
         self.openedDatabaseIdentity = initialIndex != nil ? LibraryFileSystem.fileIdentity(of: databaseURL) : nil
         self.requiresRebuildAfterRecovery = initialIndex?.didRecoverFromCorruption ?? false
         self.incrementalBatchLimit = max(1, incrementalBatchLimit)
+        self.onProgress = onProgress
     }
 
     public func setHooks(
@@ -793,7 +796,7 @@ public actor SearchIndexCoordinator {
                         guard let activeTarget = targetIndex else {
                             throw SearchDatabaseError(code: 1, message: "Search index unavailable for rebuild.")
                         }
-                        lastSummary = try await activeTarget.rebuild(libraries: librariesToBuild)
+                        lastSummary = try await activeTarget.rebuild(libraries: librariesToBuild, onProgress: onProgress)
                         self.requiresRebuildAfterRecovery = false
                     } catch let dbError as SearchDatabaseError where dbError.isCorruption {
                         // Release every reference to the live handle before unlinking & recreating.
@@ -804,7 +807,7 @@ public actor SearchIndexCoordinator {
                         self.openedDatabaseIdentity = LibraryFileSystem.fileIdentity(of: databaseURL)
                         self.didReportInitialRecovery = true
                         let retryLibraries = librariesToBuild.filter { !removedLibraryIDs.contains($0.id) }
-                        lastSummary = try await recreated.rebuild(libraries: retryLibraries)
+                        lastSummary = try await recreated.rebuild(libraries: retryLibraries, onProgress: onProgress)
                         self.requiresRebuildAfterRecovery = false
                     }
 
@@ -1129,7 +1132,7 @@ public actor SearchIndexCoordinator {
                 }
 
                 if work.requiresFullSync {
-                    _ = try await activeIndex.syncLibrary(work.library, snapshot: work.snapshot)
+                    _ = try await activeIndex.syncLibrary(work.library, snapshot: work.snapshot, onProgress: onProgress)
                     if removedLibraryIDs.contains(libraryID) {
                         pendingWorkByLibrary.removeValue(forKey: libraryID)
                         try? await activeIndex.removeLibrary(libraryID)

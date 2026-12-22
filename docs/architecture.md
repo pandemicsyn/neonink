@@ -19,7 +19,11 @@ Neon Ink targets macOS 27.0 and opens multiple directories in place. Each direct
 
 On launch, Neon Ink walks each connected library to find additions, removals and renames. It reuses a saved SHA-256 revision when the file identity, size, precise modification time and nonzero macOS write generation all match. The write generation catches edits that preserve both size and timestamp. New files, older baselines without this information and volumes without a reliable counter require hashing. A manual rescan also hashes every file.
 
-Search compares the scan with its local SQLite index. Matching rows need no source reads. Missing rows and outdated link excerpts are repaired even when the file is unchanged. For oversized files, the index keeps the full file revision separately from the excerpt revision. Opening **Backlinks** queries the indexed links for the selected document. When a target appears or disappears, Neon Ink can resolve saved link destinations again without rereading the referring notes.
+Search checks each open file against the scan before reusing its indexed revision. A verified match skips reading the contents. Edits since discovery, missing index rows and outdated link excerpts trigger another read. For oversized files, the index tracks the full file revision separately from the excerpt revision.
+
+Up to four workers prepare documents in bounded batches. A single writer updates SQLite in one transaction, so a cancelled or failed import leaves the previous index intact. Simple relative links can use the scanned file list directly. Encoded, ambiguous or missing destinations go through the full link resolver. Opening **Backlinks** queries the saved links for the selected document. When a target appears or disappears, Neon Ink can resolve its saved links again without rereading the referring notes.
+
+When indexing takes longer than half a second, the library’s sidebar row shows progress. **Search text** and **Backlinks** show how many documents have been processed when the library is in scope. The count includes files that were already up to date. Results refresh after the transaction commits.
 
 ## Opening and refreshing documents
 

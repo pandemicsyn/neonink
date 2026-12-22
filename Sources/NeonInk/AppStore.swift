@@ -58,6 +58,7 @@ public final class AppStore {
     public let changeMonitor: LibraryChangeMonitor
     public let reviewInboxStore: ReviewInboxStore?
     public let searchCoordinator: SearchIndexCoordinator
+    let indexingStatus = LibraryIndexingStatus()
     public let mcpAccessStore: MCPAccessStore
     public let mcpReviewQueue: MCPReviewQueue
     public let privateNoteStore: PrivateNoteStore
@@ -569,7 +570,8 @@ public final class AppStore {
         self.editorDraftStore = EditorDraftStore(stateURL: persistence.fileURL)
         let coordinator = SearchIndexCoordinator(
             databaseURL: persistence.searchDatabaseURL,
-            initialIndex: searchIndex
+            initialIndex: searchIndex,
+            onProgress: indexingStatus.receive
         )
         self.searchCoordinator = coordinator
         self.searchSession = SearchSessionController(coordinator: coordinator)

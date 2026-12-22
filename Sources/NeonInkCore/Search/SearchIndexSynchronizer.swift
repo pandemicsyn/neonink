@@ -351,8 +351,11 @@ public extension SearchIndex {
         snapshot: LibrarySnapshot? = nil,
         maxFileBytes: Int = DocumentLoader.defaultMaxRenderBytes,
         forceReindex: Bool = false,
+        onProgress: SearchIndexProgress.Handler? = nil,
         revisionProvider: (@Sendable (DocumentItem, Data) -> String)? = nil
     ) throws -> SearchSyncSummary {
+        var progress = SearchIndexProgressReporter(onProgress)
+        defer { progress.finish() }
         let inventory: [DocumentID: DocumentSnapshot]?
         let allowedItems: [DocumentItem]
         if let snapshot, !forceReindex, revisionProvider == nil,
@@ -376,7 +379,7 @@ public extension SearchIndex {
             try indexDocuments(
                 allowedItems, in: library, inventory: inventory,
                 maxFileBytes: maxFileBytes, forceReindex: forceReindex,
-                revisionProvider: revisionProvider
+                progress: &progress, revisionProvider: revisionProvider
             )
         }
     }
@@ -385,8 +388,10 @@ public extension SearchIndex {
         _ items: [DocumentItem], in library: LibraryRecord,
         inventory: [DocumentID: DocumentSnapshot]?,
         maxFileBytes: Int, forceReindex: Bool,
+        progress: inout SearchIndexProgressReporter,
         revisionProvider: (@Sendable (DocumentItem, Data) -> String)?
     ) throws -> SearchSyncSummary {
+        progress.update(libraryID: library.id, completed: 0, total: items.count)
         let paths = Set(items.map(\.relativePath))
         let existing = try indexedDocuments(for: library.id)
         let preparation = SearchDocumentPreparation(
@@ -406,6 +411,7 @@ public extension SearchIndex {
             try eraseInTransaction(libraryID: library.id, relativePath: path)
         }
 
+        var completed = 0
         try SearchDocumentBatches.process(
             items, serial: revisionProvider != nil, prepare: preparation.prepare
         ) { item, result in
@@ -426,6 +432,8 @@ public extension SearchIndex {
                 upserted.insert(path)
                 if existing[path] == nil { changedMembership.insert(path) }
             }
+            completed += 1
+            progress.update(libraryID: library.id, completed: completed, total: items.count)
         }
 
         if unchanged > 0, !changedMembership.isEmpty {
@@ -456,8 +464,11 @@ public extension SearchIndex {
     func rebuild(
         libraries: [LibraryRecord],
         maxFileBytes: Int = DocumentLoader.defaultMaxRenderBytes,
+        onProgress: SearchIndexProgress.Handler? = nil,
         revisionProvider: (@Sendable (DocumentItem, Data) -> String)? = nil
     ) throws -> SearchRebuildSummary {
+        var progress = SearchIndexProgressReporter(onProgress)
+        defer { progress.finish() }
         var summaries: [SearchSyncSummary] = []
         var unavailable = Set<UUID>()
         var totalIndexedDocuments = 0
@@ -490,7 +501,7 @@ public extension SearchIndex {
                 summaries.append(try indexDocuments(
                     allowedItems, in: library, inventory: nil,
                     maxFileBytes: maxFileBytes, forceReindex: true,
-                    revisionProvider: revisionProvider
+                    progress: &progress, revisionProvider: revisionProvider
                 ))
             }
 
