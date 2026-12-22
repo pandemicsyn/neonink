@@ -586,35 +586,49 @@ public enum DocumentDiffEngine {
         priorLines: [UTF16TextUtilities.LineEntry],
         currentLines: [UTF16TextUtilities.LineEntry]
     ) -> ([Int], [Int]) {
+        // Avoid hashing unchanged text, especially expensive for non-ASCII lines.
+        // Use the same canonical String equality as the interning dictionary.
+        let (prefix, suffix) = commonEdges(priorCount: priorLines.count, currentCount: currentLines.count) {
+            priorLines[$0].text == currentLines[$1].text
+        }
         var table: [String: Int] = [:]
-        table.reserveCapacity(max(priorLines.count, currentLines.count))
-        var nextID = 0
+        table.reserveCapacity(max(priorLines.count, currentLines.count) - prefix - suffix)
 
-        var priorIDs = [Int]()
-        priorIDs.reserveCapacity(priorLines.count)
-        for line in priorLines {
-            if let existing = table[line.text] {
-                priorIDs.append(existing)
-            } else {
-                table[line.text] = nextID
-                priorIDs.append(nextID)
-                nextID += 1
+        func intern(_ lines: [UTF16TextUtilities.LineEntry]) -> [Int] {
+            // Keep original indices. The edit search trims the matching -1 edges
+            // before looking for anchors, and all interior IDs are nonnegative.
+            var ids = [Int](repeating: -1, count: lines.count)
+            for index in prefix..<(lines.count - suffix) {
+                let text = lines[index].text
+                if let existing = table[text] {
+                    ids[index] = existing
+                } else {
+                    let id = table.count
+                    table[text] = id
+                    ids[index] = id
+                }
             }
+            return ids
         }
 
-        var currentIDs = [Int]()
-        currentIDs.reserveCapacity(currentLines.count)
-        for line in currentLines {
-            if let existing = table[line.text] {
-                currentIDs.append(existing)
-            } else {
-                table[line.text] = nextID
-                currentIDs.append(nextID)
-                nextID += 1
-            }
-        }
+        return (intern(priorLines), intern(currentLines))
+    }
 
-        return (priorIDs, currentIDs)
+    private static func commonEdges(
+        priorCount: Int,
+        currentCount: Int,
+        matches: (Int, Int) -> Bool
+    ) -> (prefix: Int, suffix: Int) {
+        let shorter = min(priorCount, currentCount)
+        var prefix = 0
+        while prefix < shorter && matches(prefix, prefix) {
+            prefix += 1
+        }
+        var suffix = 0
+        while suffix < shorter - prefix && matches(priorCount - 1 - suffix, currentCount - 1 - suffix) {
+            suffix += 1
+        }
+        return (prefix, suffix)
     }
 
     static func computeEditOperations(
@@ -634,19 +648,8 @@ public enum DocumentDiffEngine {
         let priorCount = priorIDs.count
         let currentCount = currentIDs.count
 
-        // Common prefix trimming
-        var prefix = 0
-        let minLen = min(priorCount, currentCount)
-        while prefix < minLen && priorIDs[prefix] == currentIDs[prefix] {
-            prefix += 1
-        }
-
-        // Common suffix trimming
-        var suffix = 0
-        let remainingMin = minLen - prefix
-        while suffix < remainingMin
-            && priorIDs[priorCount - 1 - suffix] == currentIDs[currentCount - 1 - suffix] {
-            suffix += 1
+        let (prefix, suffix) = commonEdges(priorCount: priorCount, currentCount: currentCount) {
+            priorIDs[$0] == currentIDs[$1]
         }
 
         var ops: [EditOp] = []
