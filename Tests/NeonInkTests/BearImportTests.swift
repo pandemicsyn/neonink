@@ -229,4 +229,21 @@ final class BearImportTests: XCTestCase {
             XCTAssertEqual($0 as? BearImport.Failure, .invalidEntry("A.textbundle/info.json"))
         }
     }
+
+    func testFencesInContainers() throws {
+        for (name, opener, prefix) in [("List", "- ", "  "), ("Ordered", "1. ", "   "), ("Quote", "> ", "> ")] {
+            let code = opener + "```sh\n" + prefix + "#2026#\n" + prefix + "```\n\n"
+            try put(name + ".textbundle/text.md", code + "![](assets/i.png) [[Gone]]")
+            try put(name + ".textbundle/assets/i.png", "pixels")
+        }
+        try put("Unclosed.textbundle/text.md", "```\n![](assets/a.png)")
+        let plan = try BearImport.preview(source: source, destination: destination)
+        XCTAssertTrue(plan.warnings.contains(.checkAttachments("Unclosed.textbundle/text.md")))
+        for name in ["List", "Ordered", "Quote"] {
+            let text = try XCTUnwrap(String(data: try XCTUnwrap(plan.payload[name + ".md"]), encoding: .utf8))
+            XCTAssertTrue(text.contains("#2026#"))
+            XCTAssertTrue(text.contains("![](" + name + "-assets/i.png)"))
+            XCTAssertTrue(plan.warnings.contains(.missing(name + ".textbundle/text.md", "Gone")))
+        }
+    }
 }

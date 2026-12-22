@@ -3,7 +3,7 @@ import Foundation
 extension BearImport.Plan {
     /// Consume code and links before tags so a heading fragment or example stays literal.
     private static let token = try! NSRegularExpression(pattern:
-        #"(?m)^[ \t]*(`{3,}|~{3,})[^`\r\n]*(?:\r?\n[\s\S]*?(?:^[ \t]*\1[`~]*[\t ]*\r?$|\z))?|``[^\n]*?``|`[^`\n]*`|\\.|\[\[([^\[\]\r\n]{1,1024})\]\]|(\[[^\[\]\r\n]{0,1024}\]\()((?:[^()\r\n]{1,1024}+|\([^()\r\n]{0,1024}+\)){1,8}+)\)|(?<![&\w/#])#([\p{L}\p{M}\p{N}_/-]++(?:[ ]++[\p{L}\p{M}\p{N}_/-]++){0,32}#(?![\w])|[\p{L}\p{M}\p{N}_/-]++)"#)
+        #"(?m)^(?:[ \t]*+(?:>|(?:[-*+]|[0-9]{1,9}[.)])(?=[ \t])))*+[ \t]*+(`{3,}+|~{3,}+)[^`\r\n]*(?:\r?\n[\s\S]*?(?:^(?:[ \t]*+>)*+[ \t]*+\1[`~]*[\t ]*\r?$|\z))?|^(?: {4}|\t)[^\r\n]*|```[^\n]*?```|``[^\n]*?``|`[^`\n]*`|\\.|\[\[([^\[\]\r\n]{1,1024})\]\]|(\[[^\[\]\r\n]{0,1024}\]\()((?:[^()\r\n]{1,1024}+|\([^()\r\n]{0,1024}+\)){1,8}+)\)|(?<![&\w/#])#([\p{L}\p{M}\p{N}_/-]++(?:[ ]++[\p{L}\p{M}\p{N}_/-]++){0,32}#(?![\w])|[\p{L}\p{M}\p{N}_/-]++)"#)
 
     private static func matches(_ text: String, source: String) throws -> [NSTextCheckingResult] {
         var found = [NSTextCheckingResult]()
@@ -31,6 +31,7 @@ extension BearImport.Plan {
             }
             let range = match.range
             var replacement = original.substring(with: range)
+            if group(1) != nil, NSMaxRange(range) == original.length, replacement.contains("assets/") { leftover = true }
             if let tag = group(5) {
                 let raw = String(tag.hasSuffix("#") ? tag.dropLast() : tag[...])
                 var value = raw.split(separator: " ").joined(separator: "-")
