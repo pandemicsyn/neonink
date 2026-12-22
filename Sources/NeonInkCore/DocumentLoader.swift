@@ -1,19 +1,12 @@
-import CryptoKit
 import Foundation
 import MarkdownKit
 
-public enum DocumentFallbackReason: Equatable, Sendable {
-    case fileTooLarge(actualBytes: Int64, limitBytes: Int)
-    case invalidUTF8
-    case parserRejected(actualBytes: Int, limitBytes: Int)
-    case emptyDocument
-    case readError(String)
-
-    public var title: String {
+public extension DocumentFallbackReason {
+    var title: String {
         bannerMessage(for: .markdown)
     }
 
-    public func bannerMessage(for format: DocumentFormat) -> String {
+    func bannerMessage(for format: DocumentFormat) -> String {
         switch (format, self) {
         case (.html, .fileTooLarge(let actual, let limit)):
             let actualMB = String(format: "%.2f MiB", Double(actual) / (1024 * 1024))
@@ -232,134 +225,48 @@ public struct LibraryImageRewritingPlugin: ASTPlugin {
 }
 
 public enum DocumentLoader {
-    public static let defaultMaxRenderBytes: Int = 2 * 1024 * 1024 // 2 MiB
-    public static let fallbackExcerptBytes: Int = 64 * 1024 // 64 KiB
+    public static let defaultMaxRenderBytes = DocumentSource.defaultMaxRenderBytes
+    public static let fallbackExcerptBytes = DocumentSource.fallbackExcerptBytes
 
     public static func load(
         documentID: DocumentID,
         in library: LibraryRecord,
         maxRenderBytes: Int = defaultMaxRenderBytes
     ) throws -> LoadedDocument {
-        guard let fileURL = LibraryFileSystem.resolveDocumentURL(
-            relativePath: documentID.relativePath,
-            in: library.rootURL
-        ) else {
-            throw CocoaError(.fileReadNoSuchFile)
-        }
+        let source = try DocumentSource.load(documentID: documentID, in: library, maxRenderBytes: maxRenderBytes)
 
-        let handle = try FileHandle(forReadingFrom: fileURL)
-        defer { try? handle.close() }
-
-        let fileSize = try handle.seekToEnd()
-        try handle.seek(toOffset: 0)
-
-        let format = documentID.format
-
-        // 1. Check file size BEFORE allocating a full buffer
-        if fileSize > UInt64(maxRenderBytes) {
-            let excerptData = try handle.read(upToCount: fallbackExcerptBytes) ?? Data()
-            let contentRevision = try sha256Hex(initialChunk: excerptData, continuingFrom: handle)
-            let excerptText = String(decoding: excerptData, as: UTF8.self)
-            return LoadedDocument(
-                id: documentID,
-                fileURL: fileURL,
-                format: format,
-                fileSizeBytes: Int64(fileSize),
-                contentRevision: contentRevision,
-                sourceText: excerptText,
-                isTruncatedExcerpt: true,
-                parsedDocument: nil,
-                outline: [],
-                fallbackReason: .fileTooLarge(actualBytes: Int64(fileSize), limitBytes: maxRenderBytes),
-                parseDiagnostics: []
+        func loaded(
+            document: DocumentNode? = nil,
+            fallback: DocumentFallbackReason? = nil,
+            diagnostics: [String] = []
+        ) -> LoadedDocument {
+            LoadedDocument(
+                id: source.id,
+                fileURL: source.fileURL,
+                format: source.id.format,
+                fileSizeBytes: source.fileSizeBytes,
+                contentRevision: source.contentRevision,
+                sourceText: source.sourceText,
+                isTruncatedExcerpt: source.isTruncatedExcerpt,
+                parsedDocument: document,
+                outline: document.map(extractOutline) ?? [],
+                fallbackReason: fallback,
+                parseDiagnostics: diagnostics
             )
         }
 
-        // Read bounded up to maxRenderBytes + 1 to defend against concurrent file growth
-        let data = try handle.read(upToCount: maxRenderBytes + 1) ?? Data()
-        if data.count > maxRenderBytes {
-            let contentRevision = try sha256Hex(initialChunk: data, continuingFrom: handle)
-            let excerptText = String(decoding: data.prefix(fallbackExcerptBytes), as: UTF8.self)
-            return LoadedDocument(
-                id: documentID,
-                fileURL: fileURL,
-                format: format,
-                fileSizeBytes: Int64(data.count),
-                contentRevision: contentRevision,
-                sourceText: excerptText,
-                isTruncatedExcerpt: true,
-                parsedDocument: nil,
-                outline: [],
-                fallbackReason: .fileTooLarge(actualBytes: Int64(data.count), limitBytes: maxRenderBytes),
-                parseDiagnostics: []
-            )
+        guard source.fallbackReason == nil, source.id.format == .markdown else {
+            return loaded(fallback: source.fallbackReason)
         }
 
-        let contentRevision = DocumentRevisionHasher.sha256Hex(data: data)
-
-        // 2. Decode UTF-8 and check decoded byte count before passing to MarkdownKit
-        guard let decodedText = String(data: data, encoding: .utf8) else {
-            let excerptText = String(decoding: data.prefix(fallbackExcerptBytes), as: UTF8.self)
-            return LoadedDocument(
-                id: documentID,
-                fileURL: fileURL,
-                format: format,
-                fileSizeBytes: Int64(data.count),
-                contentRevision: contentRevision,
-                sourceText: excerptText,
-                isTruncatedExcerpt: data.count > fallbackExcerptBytes,
-                parsedDocument: nil,
-                outline: [],
-                fallbackReason: .invalidUTF8,
-                parseDiagnostics: []
-            )
-        }
-
-        let decodedUTF8Count = decodedText.utf8.count
-        if decodedUTF8Count > maxRenderBytes {
-            let excerptText = String(decoding: data.prefix(fallbackExcerptBytes), as: UTF8.self)
-            return LoadedDocument(
-                id: documentID,
-                fileURL: fileURL,
-                format: format,
-                fileSizeBytes: Int64(decodedUTF8Count),
-                contentRevision: contentRevision,
-                sourceText: excerptText,
-                isTruncatedExcerpt: true,
-                parsedDocument: nil,
-                outline: [],
-                fallbackReason: .parserRejected(actualBytes: decodedUTF8Count, limitBytes: maxRenderBytes),
-                parseDiagnostics: []
-            )
-        }
-
-        // 3. Standalone HTML files don't go through MarkdownParser
-        if format == .html {
-            return LoadedDocument(
-                id: documentID,
-                fileURL: fileURL,
-                format: .html,
-                fileSizeBytes: Int64(data.count),
-                contentRevision: contentRevision,
-                sourceText: decodedText,
-                isTruncatedExcerpt: false,
-                parsedDocument: nil,
-                outline: [],
-                fallbackReason: nil,
-                parseDiagnostics: []
-            )
-        }
-
-        // 4. Parse Markdown with explicit 2 MiB budget and safe local image rewriting
-        var parser = MarkdownParser(
-            limits: MarkdownParser.ResourceLimits(maximumInputBytes: maxRenderBytes)
-        )
+        let decodedText = source.sourceText
+        var parser = MarkdownSource.parser(maxBytes: maxRenderBytes)
         // Both inline and reference Markdown images start with ![. No other
         // plugin runs before this one. Skip a full AST rewrite pass when that
         // marker is absent, especially on large prose-only notes.
-        if data.range(of: Data("![".utf8)) != nil {
+        if source.containsImageMarker {
             parser.plugins.append(LibraryImageRewritingPlugin(
-                documentURL: fileURL,
+                documentURL: source.fileURL,
                 libraryRootURL: library.rootURL
             ))
         }
@@ -369,33 +276,13 @@ public enum DocumentLoader {
         case .rejected(let diagnostic):
             switch diagnostic {
             case .inputTooLarge(let actual, let maxBytes):
-                return LoadedDocument(
-                    id: documentID,
-                    fileURL: fileURL,
-                    format: .markdown,
-                    fileSizeBytes: Int64(data.count),
-                    contentRevision: contentRevision,
-                    sourceText: decodedText,
-                    isTruncatedExcerpt: false,
-                    parsedDocument: nil,
-                    outline: [],
-                    fallbackReason: .parserRejected(actualBytes: actual, limitBytes: maxBytes),
-                    parseDiagnostics: ["Input exceeded parser limit (\(actual) > \(maxBytes) bytes)."]
+                return loaded(
+                    fallback: .parserRejected(actualBytes: actual, limitBytes: maxBytes),
+                    diagnostics: ["Input exceeded parser limit (\(actual) > \(maxBytes) bytes)."]
                 )
             case .maximumNestingDepthExceeded(let depth):
-                return LoadedDocument(
-                    id: documentID,
-                    fileURL: fileURL,
-                    format: .markdown,
-                    fileSizeBytes: Int64(data.count),
-                    contentRevision: contentRevision,
-                    sourceText: decodedText,
-                    isTruncatedExcerpt: false,
-                    parsedDocument: nil,
-                    outline: [],
-                    fallbackReason: .readError("Maximum nesting depth \(depth) exceeded."),
-                    parseDiagnostics: ["Maximum nesting depth \(depth) exceeded."]
-                )
+                let message = "Maximum nesting depth \(depth) exceeded."
+                return loaded(fallback: .readError(message), diagnostics: [message])
             }
 
         case .parsed(let documentNode, let diagnostics):
@@ -409,75 +296,23 @@ public enum DocumentLoader {
             }
 
             if documentNode.children.isEmpty && !decodedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return LoadedDocument(
-                    id: documentID,
-                    fileURL: fileURL,
-                    format: .markdown,
-                    fileSizeBytes: Int64(data.count),
-                    contentRevision: contentRevision,
-                    sourceText: decodedText,
-                    isTruncatedExcerpt: false,
-                    parsedDocument: nil,
-                    outline: [],
-                    fallbackReason: .emptyDocument,
-                    parseDiagnostics: diagnosticMessages
-                )
+                return loaded(fallback: .emptyDocument, diagnostics: diagnosticMessages)
             }
 
-            let outline = extractOutline(from: documentNode)
-            return LoadedDocument(
-                id: documentID,
-                fileURL: fileURL,
-                format: .markdown,
-                fileSizeBytes: Int64(data.count),
-                contentRevision: contentRevision,
-                sourceText: decodedText,
-                isTruncatedExcerpt: false,
-                parsedDocument: documentNode,
-                outline: outline,
-                fallbackReason: nil,
-                parseDiagnostics: diagnosticMessages
-            )
+            return loaded(document: documentNode, diagnostics: diagnosticMessages)
         }
-    }
-
-    private static func sha256Hex(
-        initialChunk: Data,
-        continuingFrom handle: FileHandle,
-        chunkSize: Int = DocumentRevisionHasher.defaultChunkSize
-    ) throws -> String {
-        var hasher = SHA256()
-        if !initialChunk.isEmpty {
-            hasher.update(data: initialChunk)
-        }
-        while true {
-            let finished: Bool = try autoreleasepool {
-                guard let chunk = try handle.read(upToCount: chunkSize), !chunk.isEmpty else {
-                    return true
-                }
-                hasher.update(data: chunk)
-                return false
-            }
-            if finished {
-                break
-            }
-        }
-        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
     public static func extractOutline(from document: DocumentNode) -> [OutlineHeading] {
         var results: [OutlineHeading] = []
-        var slugCounts: [String: Int] = [:]
+        var slugs = MarkdownSource.HeadingSlugs()
         var stack: [(level: Int, title: String)] = []
 
         func walk(_ node: MarkdownNode) {
             if let header = node as? HeaderNode {
                 let title = flattenPlainText(header).trimmingCharacters(in: .whitespacesAndNewlines)
                 let displayTitle = title.isEmpty ? "Untitled Heading" : title
-                let baseSlug = OutlineHeading.makeSlug(from: displayTitle)
-                let count = slugCounts[baseSlug, default: 0]
-                slugCounts[baseSlug] = count + 1
-                let uniqueSlug = count == 0 ? baseSlug : "\(baseSlug)-\(count)"
+                let uniqueSlug = slugs.next(for: displayTitle)
 
                 while let last = stack.last, last.level >= header.level {
                     stack.removeLast()
