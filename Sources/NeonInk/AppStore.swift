@@ -2584,7 +2584,10 @@ public final class AppStore {
                 await self.changeMonitor.stopMonitoring(libraryID: id)
                 return
             }
-            if case .success = result { self.scanningLibraryIDs.remove(id) }
+            // Redundant rescans may emit no event. Keep the first scan visible until its inventory arrives.
+            if case .success = result, self.latestSnapshotsByLibrary[id] != nil {
+                self.scanningLibraryIDs.remove(id)
+            }
             if !requested.isEmpty {
                 await self.finishEditorSaveScan(result, requested: requested)
                 guard !Task.isCancelled, self.monitoringGeneration == generation, self.library(for: id) != nil else { return }
