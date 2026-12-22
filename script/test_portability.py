@@ -56,6 +56,9 @@ class PortabilityTests(unittest.TestCase):
                 sources = list(directory.rglob("*.swift"))
                 self.assertTrue(sources, directory)
                 allowed = SYSTEM_MODULES | {module for module, _ in expected}
+                # Apple ships zlib in both SDKs. Only Core reads Bear ZIP archives.
+                if name == "NeonInkCore":
+                    allowed.add("zlib")
                 permissions.update({str(path): allowed for path in sources})
         imports = imported_modules(permissions)
         for path, allowed in permissions.items():
