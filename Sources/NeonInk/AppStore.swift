@@ -75,12 +75,13 @@ public final class AppStore {
     public var revisionReviewStoreErrorMessage: String?
 
     let welcomeFlow: WelcomeFlow
-    public var libraries: [LibraryRecord] = []
+    public var libraries: [LibraryRecord] = [] { didSet { creation?.validate(libraries) } }
     private(set) var documentLocations = DocumentLocations()
     public var documentsByLibrary: [UUID: [DocumentItem]] = [:] {
         didSet { documentLocations = DocumentLocations(documentsByLibrary) }
     }
 
+    var creation: LibraryCreationDraft?
     public var folderTreesByLibrary: [UUID: [FolderNode]] = [:]
     public var offlineLibraryIDs: Set<UUID> = []
     public var scanningLibraryIDs: Set<UUID> = []
@@ -633,6 +634,10 @@ public final class AppStore {
             scheduleSave()
         }
 
+        if case .folder(let id, let path) = selectedSidebar {
+            expandDestination(libraryID: id, directory: path)
+        }
+
         // Quarantine interrupted replacements before any launch drain or Inbox refresh.
         for library in snapshot.libraries {
             guard let reset = library.pendingReviewReset else { continue }
@@ -1081,6 +1086,7 @@ public final class AppStore {
 
         scanningLibraryIDs.remove(libraryID)
         offlineLibraryIDs.remove(libraryID)
+        let previousFolders = latestSnapshotsByLibrary[libraryID]?.folders
         latestSnapshotsByLibrary[libraryID] = snapshot
 
         // A replacement can clear or supersede this scan during store reconciliation.
@@ -1092,7 +1098,11 @@ public final class AppStore {
 
         let items = snapshot.sortedItems
         documentsByLibrary[libraryID] = items
-        folderTreesByLibrary[libraryID] = LibraryFileSystem.buildFolderTree(for: libraryID, from: items)
+        folderTreesByLibrary[libraryID] = LibraryFileSystem.buildFolderTree(for: libraryID, from: items, folders: snapshot.folders)
+        if case .folder(libraryID, let path) = selectedSidebar,
+           previousFolders?.contains(path) != false, !snapshot.folders.contains(path), !items.contains(where: { $0.relativePath.hasPrefix(path + "/") }) {
+            selectedSidebar = .library(libraryID)
+        }
         invalidateRecentlyChangedItems(purgeStaleCache: false)
 
         // Persist updated LibraryBaseline outside user libraries for cold-start reconciliation.
@@ -2546,7 +2556,7 @@ public final class AppStore {
         }
     }
 
-    public func scanLibrary(id: UUID, openRestoredDocumentIfCurrent: Bool = false) {
+    public func scanLibrary(id: UUID, openRestoredDocumentIfCurrent: Bool = false, forceFullHash: Bool = true) {
         guard library(for: id) != nil else { return }
         let generation = monitoringGeneration
         let monitoringReady = ensureMonitoringEventLoopStarted()
@@ -2563,7 +2573,7 @@ public final class AppStore {
             let requested = self.pendingEditorSaves.filter { $0.key.libraryID == id }
             let result: Result<LibraryScanOutcome, LibraryScanError>
             if isMonitored {
-                result = await self.changeMonitor.rescan(libraryID: currentLib.id, forceFullHash: true)
+                result = await self.changeMonitor.rescan(libraryID: currentLib.id, forceFullHash: forceFullHash)
             } else {
                 result = await self.changeMonitor.startMonitoring(
                     currentLib,
@@ -2574,6 +2584,7 @@ public final class AppStore {
                 await self.changeMonitor.stopMonitoring(libraryID: id)
                 return
             }
+            if case .success = result { self.scanningLibraryIDs.remove(id) }
             if !requested.isEmpty {
                 await self.finishEditorSaveScan(result, requested: requested)
                 guard !Task.isCancelled, self.monitoringGeneration == generation, self.library(for: id) != nil else { return }
@@ -2719,6 +2730,7 @@ public final class AppStore {
         }
         guard let target = library(for: docID.libraryID) else { return }
         cancelPendingOpen()
+        if sourceEditor.newNoteFocus != docID { sourceEditor.newNoteFocus = nil }
         pendingOpenID = docID
         // Keep the current reader and editor intact until the target root is authorized.
         openPreflightTask = Task { [weak self, revisionOpenTask, generation = monitoringGeneration] in

@@ -89,6 +89,7 @@ enum PinnedDocumentWriteTransaction {
         stateURL: URL?,
         limits: DocumentWriteLimits,
         hooks: DocumentWriteHooks,
+        allowMissingParents: Bool = true,
         validatePinnedRoot: (@Sendable (LibraryRecord, LibraryRecord, Int32) throws -> Void)? = nil,
         reauthorize: @Sendable () throws -> LibraryRecord
     ) throws -> DocumentWriteResult {
@@ -208,7 +209,7 @@ enum PinnedDocumentWriteTransaction {
         guard let stagingParentDir = try DocumentWritePathGuard.walkToParentDirectory(
             rootFD: initialRoot.fd,
             target: target,
-            createMissing: isCreate,
+            createMissing: isCreate && allowMissingParents,
             stopOnMissingForPreview: false
         ) else {
             throw DocumentWriteError.fileNotFound(path: target.relativePath)

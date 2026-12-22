@@ -14,6 +14,8 @@ enum MarkdownWorkspaceMode: Hashable {
 @MainActor
 @Observable
 public final class AppEditorController {
+    var newNoteFocus: DocumentID?
+
     // MARK: - Removal Safety
 
     /// Describes why removing a library would risk losing active, saving, pending-close,

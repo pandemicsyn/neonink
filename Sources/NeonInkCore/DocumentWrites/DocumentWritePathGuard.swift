@@ -61,9 +61,9 @@ enum DocumentWritePathGuard {
     static let maxComponentBytes = 255
     static let maxComponentCount = 64
 
-    /// Independently validates a caller-supplied relative path syntax and supported document format
+    /// Independently validates a caller-supplied relative path syntax
     /// without reading any library-specific metadata (safe to run before authorization).
-    static func validateTargetSyntaxAndFormat(path: String) throws -> ValidatedWriteTarget {
+    static func validateComponents(path: String) throws -> [String] {
         guard !path.isEmpty else {
             throw DocumentWriteError.invalidPath(reason: "Path must not be empty.")
         }
@@ -113,6 +113,12 @@ enum DocumentWritePathGuard {
             throw DocumentWriteError.excludedPath(path: normalizedPath)
         }
 
+        return components
+    }
+
+    static func validateTargetSyntaxAndFormat(path: String) throws -> ValidatedWriteTarget {
+        let components = try validateComponents(path: path)
+        let normalizedPath = path
         let fileName = components[components.count - 1]
         let fileExtension = (fileName as NSString).pathExtension
         guard let format = DocumentFormat.from(fileExtension: fileExtension) else {
@@ -140,10 +146,10 @@ enum DocumentWritePathGuard {
         relativePath: String,
         components: [String],
         exclusions: [String],
-        caseInsensitive: Bool = false
+        caseInsensitive: Bool = false, isDirectory: Bool = false
     ) throws {
         if components.contains(where: { $0.hasPrefix(".") })
-            || DocumentPathUtilities.hasPackageAncestorComponent(components, includeLeaf: false) {
+            || DocumentPathUtilities.hasPackageAncestorComponent(components, includeLeaf: isDirectory) {
             throw DocumentWriteError.excludedPath(path: relativePath)
         }
 
@@ -152,7 +158,7 @@ enum DocumentWritePathGuard {
             relativePath: relativePath,
             components: components,
             normalizedExclusions: normalized,
-            reportedPath: relativePath
+            isDirectory: isDirectory, reportedPath: relativePath
         )
 
         if caseInsensitive {
@@ -163,7 +169,7 @@ enum DocumentWritePathGuard {
                 relativePath: lowerPath,
                 components: lowerComponents,
                 normalizedExclusions: lowerExclusions,
-                reportedPath: relativePath
+                isDirectory: isDirectory, reportedPath: relativePath
             )
         }
     }
@@ -172,7 +178,7 @@ enum DocumentWritePathGuard {
         relativePath: String,
         components: [String],
         normalizedExclusions: [String],
-        reportedPath: String
+        isDirectory: Bool, reportedPath: String
     ) throws {
         var ancestorPath = ""
         for component in components.dropLast() {
@@ -189,7 +195,7 @@ enum DocumentWritePathGuard {
         if LibraryFileSystem.isPathExcluded(
             relativePath: relativePath,
             normalizedExclusions: normalizedExclusions,
-            isDirectory: false
+            isDirectory: isDirectory
         ) {
             throw DocumentWriteError.excludedPath(path: reportedPath)
         }
@@ -291,11 +297,22 @@ enum DocumentWritePathGuard {
         createMissing: Bool,
         stopOnMissingForPreview: Bool
     ) throws -> OpenedParentDirectory? {
+        try walkToParentDirectory(rootFD: rootFD, directoryComponents: target.directoryComponents,
+                                  relativePath: target.relativePath, createMissing: createMissing,
+                                  stopOnMissingForPreview: stopOnMissingForPreview)
+    }
+
+    static func walkToParentDirectory(
+        rootFD: Int32,
+        directoryComponents: [String], relativePath: String,
+        createMissing: Bool,
+        stopOnMissingForPreview: Bool
+    ) throws -> OpenedParentDirectory? {
         guard let rootIdentity = directoryIdentity(of: rootFD) else {
             throw DocumentWriteError.ioFailure(operation: "fstat", errno: errno)
         }
 
-        guard !target.directoryComponents.isEmpty else {
+        guard !directoryComponents.isEmpty else {
             return OpenedParentDirectory(
                 fd: rootFD,
                 ownsFD: false,
@@ -319,7 +336,7 @@ enum DocumentWritePathGuard {
             }
         }
 
-        for dirComponent in target.directoryComponents {
+        for dirComponent in directoryComponents {
             let nextFD = Darwin.openat(
                 currentFD,
                 dirComponent,
@@ -329,7 +346,7 @@ enum DocumentWritePathGuard {
                 guard let nextIdentity = directoryIdentity(of: nextFD) else {
                     _ = Darwin.close(nextFD)
                     cleanupOnFailure()
-                    throw DocumentWriteError.invalidFileType(path: target.relativePath)
+                    throw DocumentWriteError.invalidFileType(path: relativePath)
                 }
                 guard let nextRealPath = DocumentPathUtilities.realPathForFD(nextFD) else {
                     let err = errno
@@ -340,7 +357,7 @@ enum DocumentWritePathGuard {
                 if DocumentPathUtilities.isPackageDirectory(atRealPath: nextRealPath) {
                     _ = Darwin.close(nextFD)
                     cleanupOnFailure()
-                    throw DocumentWriteError.excludedPath(path: target.relativePath)
+                    throw DocumentWriteError.excludedPath(path: relativePath)
                 }
                 if ownsCurrentFD {
                     _ = Darwin.close(currentFD)
@@ -355,7 +372,7 @@ enum DocumentWritePathGuard {
             let openErr = errno
             if openErr == ELOOP {
                 cleanupOnFailure()
-                throw DocumentWriteError.symlinkNotAllowed(path: target.relativePath)
+                throw DocumentWriteError.symlinkNotAllowed(path: relativePath)
             }
 
             if openErr == ENOTDIR {
@@ -363,10 +380,10 @@ enum DocumentWritePathGuard {
                 if Darwin.fstatat(currentFD, dirComponent, &st, AT_SYMLINK_NOFOLLOW) == 0,
                    (st.st_mode & S_IFMT) == S_IFLNK {
                     cleanupOnFailure()
-                    throw DocumentWriteError.symlinkNotAllowed(path: target.relativePath)
+                    throw DocumentWriteError.symlinkNotAllowed(path: relativePath)
                 }
                 cleanupOnFailure()
-                throw DocumentWriteError.invalidFileType(path: target.relativePath)
+                throw DocumentWriteError.invalidFileType(path: relativePath)
             }
 
             if openErr == ENOENT {
@@ -377,7 +394,7 @@ enum DocumentWritePathGuard {
                     if stopOnMissingForPreview {
                         return nil
                     }
-                    throw DocumentWriteError.fileNotFound(path: target.relativePath)
+                    throw DocumentWriteError.fileNotFound(path: relativePath)
                 }
 
                 // Create missing directory safely relative to currentFD, then open with O_NOFOLLOW.
@@ -402,11 +419,11 @@ enum DocumentWritePathGuard {
                             Darwin.fstatat(currentFD, dirComponent, &st, AT_SYMLINK_NOFOLLOW) == 0 &&
                             (st.st_mode & S_IFMT) == S_IFLNK) {
                         cleanupOnFailure()
-                        throw DocumentWriteError.symlinkNotAllowed(path: target.relativePath)
+                        throw DocumentWriteError.symlinkNotAllowed(path: relativePath)
                     }
                     cleanupOnFailure()
                     if retryErr == ENOTDIR {
-                        throw DocumentWriteError.invalidFileType(path: target.relativePath)
+                        throw DocumentWriteError.invalidFileType(path: relativePath)
                     }
                     throw DocumentWriteError.ioFailure(operation: "openat", errno: retryErr)
                 }
@@ -414,7 +431,7 @@ enum DocumentWritePathGuard {
                 guard let createdIdentity = directoryIdentity(of: openedCreatedFD) else {
                     _ = Darwin.close(openedCreatedFD)
                     cleanupOnFailure()
-                    throw DocumentWriteError.invalidFileType(path: target.relativePath)
+                    throw DocumentWriteError.invalidFileType(path: relativePath)
                 }
 
                 if createdByUs {
@@ -437,7 +454,7 @@ enum DocumentWritePathGuard {
                 if DocumentPathUtilities.isPackageDirectory(atRealPath: createdRealPath) {
                     _ = Darwin.close(openedCreatedFD)
                     cleanupOnFailure()
-                    throw DocumentWriteError.excludedPath(path: target.relativePath)
+                    throw DocumentWriteError.excludedPath(path: relativePath)
                 }
 
                 if ownsCurrentFD {

@@ -121,6 +121,11 @@ public struct EditorPane: View {
                     onReturnToReaderShortcut: triggerReturnToReader
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .task(id: state.documentID) {
+                    guard let controller, let id = controller.newNoteFocus, id == controller.session.documentID,
+                          state.isEditable, let view = undoController.textView else { return }
+                    if view.window?.makeFirstResponder(view) == true { controller.newNoteFocus = nil }
+                }
                 .onAppear { controller?.readingPosition.attach(undoController.textView) }
                 .onDisappear { controller?.readingPosition.detach(undoController.textView) }
 

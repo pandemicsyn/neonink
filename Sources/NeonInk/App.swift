@@ -430,6 +430,14 @@ struct NeonInkCommands: Commands {
         }
 
         CommandGroup(replacing: .newItem) {
+            Group {
+                Button("New Note") { openMainReaderWindow(); store.beginCreation(.note) }
+                    .keyboardShortcut("n")
+                Button("New Folder") { openMainReaderWindow(); store.beginCreation(.folder) }
+                    .keyboardShortcut("n", modifiers: [.command, .shift])
+            }
+            .disabled(store.creation != nil || !store.canBeginCreation)
+            Divider()
             Button("Add Library…") {
                 openMainReaderWindow()
                 store.presentAddLibraryPanel()
@@ -938,7 +946,10 @@ struct MainContentView: View {
                     isNarrow = narrow
                 }
                 .onChange(of: isNarrow && store.showOutline && store.currentDocumentID != nil, initial: true) { _, reserve in
-                    columns.reserveInspectorSpace(reserve)
+                    columns.reserveInspectorSpace(reserve && store.creation == nil)
+                }
+                .onChange(of: store.creation?.id, initial: true) { _, id in
+                    if id != nil { columns.visibility = .all }
                 }
             }
         }

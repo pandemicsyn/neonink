@@ -364,6 +364,13 @@ struct DocumentListView: View {
             .multilineTextAlignment(.center)
             .frame(maxWidth: 220)
 
+            if !hasFilter, store.canBeginCreation {
+                Button("New Note") { store.beginCreation(.note) }
+                    .buttonStyle(.borderedProminent).disabled(store.creation != nil)
+                Button("New Folder") { store.beginCreation(.folder) }
+                    .disabled(store.creation != nil)
+            }
+
             if hasFilter {
                 Button("Search text for “\(store.listFilterQuery)”") {
                     store.searchFilteredText()
