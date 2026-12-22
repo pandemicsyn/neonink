@@ -80,10 +80,12 @@ struct WikiPlugin: ASTPlugin {
             var raw = String(decoding: bytes.dropFirst(startByte).prefix(length + extra), as: UTF8.self)
             // Never search other leaves for displayed text. Only correct
             // known column shifts (indentation, GFM pipes and lazy quotes).
-            if !raw.hasPrefix(text.text),!raw.contains("\\["),!raw.contains("\\]") {
+            if !raw.hasPrefix(text.text), !raw.contains("\\["), !raw.contains("\\]") {
                 let prefix = String(decoding: bytes.prefix(offset), as: UTF8.self)
                 let pipes = prefix.components(separatedBy: "\\|").count - 1
-                let candidates = [offset + indent, offset + pipes, offset + 1, offset + 2, offset + 3, offset - 2, 0]
+                // cmark carries the four bytes of a task marker ("[ ] ")
+                // into subsequent lines even when the marker is absent.
+                let candidates = [offset + indent, offset + pipes, offset + 1, offset + 2, offset + 3, offset - 2, offset - 4, 0]
                 for actual in candidates where actual >= 0 && actual != startByte {
                     if actual == 0 && offset > 4 { continue }
                     if actual < offset && offset - actual > 4 { continue }

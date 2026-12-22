@@ -73,6 +73,14 @@ final class WikiTests: XCTestCase {
         - item
             cont **bold** then [[Cafe]]
 
+        - [ ] Book a room
+          [[Cafe]] tonight
+        - [x] Walk
+          **Go** [[Cafe]]
+
+        1. [ ] Book
+           [[Cafe]] tonight
+
         | One |
         | --- |
         | [[A\\|x]] and **b** [[B]] |
@@ -84,7 +92,7 @@ final class WikiTests: XCTestCase {
         _ = MarkdownRecordExtractor.extract(source: source, fallbackTitle: "test") { href in
             if let wiki = WikiLink.decode(href) { destinations.append(wiki.path) }
         }
-        XCTAssertEqual(destinations, ["Cafe", "Cafe", "A", "B", "A", "B"])
+        XCTAssertEqual(destinations, ["Cafe", "Cafe", "Cafe", "Cafe", "Cafe", "A", "B", "A", "B"])
     }
 
     func testEscapedLeavesNeverBorrowAnotherDestination() async {
