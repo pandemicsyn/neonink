@@ -489,7 +489,7 @@ struct NeonInkCommands: Commands {
             Divider()
             Button("Find in Document…") {
                 openMainReaderWindow()
-                if store.sourceEditor.isEditing { store.sourceEditor.find(.showFindPanel) } else { store.openFind() }
+                store.openFind()
             }
             .keyboardShortcut("f", modifiers: .command)
             .disabled(store.loadedDocument == nil || store.sourceEditor.paneState?.conflict != nil)

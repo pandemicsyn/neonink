@@ -5,6 +5,20 @@ import XCTest
 
 @MainActor
 final class LibraryItemLifecycleTests: XCTestCase {
+    func testReaderFindClearsActiveAndPendingFolderCommands() async {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let store = AppStore(persistence: PersistenceStore(fileURL: base.appendingPathComponent("state.json")), autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        let folder = DocumentID(libraryID: UUID(), relativePath: "Trips")
+        store.selectFolderRow(folder)
+        store.focusedLibraryItem = LibraryTarget(id: folder, folder: true)
+        store.openFind()
+        await store.pendingFolderFocus?.value
+        XCTAssertTrue(store.isFindPresented)
+        XCTAssertNil(store.focusedLibraryItem)
+    }
+
     func testFolderDragTargetsOnlyVisibleDestinationsInTheSameTree() {
         let library = UUID()
         func item(_ name: String) -> DocumentID { DocumentID(libraryID: library, relativePath: name) }

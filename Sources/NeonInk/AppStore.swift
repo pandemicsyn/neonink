@@ -105,6 +105,7 @@ public final class AppStore {
     var applyingItemScans: [UUID: Int] = [:]
     var pendingItemScans: [UUID: LibrarySnapshot] = [:]
     var focusedLibraryItem: LibraryTarget?
+    @ObservationIgnored var pendingFolderFocus: Task<Void, Never>?
     var organizingItem = false
     var lastTrashedItem: LibraryItemPlan.TrashReceipt?
     var documentsCursor: DocumentID?
@@ -3630,6 +3631,12 @@ public final class AppStore {
     // MARK: - Find in Document
 
     public func openFind() {
+        pendingFolderFocus?.cancel()
+        focusedLibraryItem = nil
+        if sourceEditor.isEditing {
+            sourceEditor.find(.showFindPanel)
+            return
+        }
         isFindPresented = true
         recomputeFindMatches()
     }

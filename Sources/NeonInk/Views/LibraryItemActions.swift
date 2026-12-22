@@ -194,9 +194,10 @@ extension AppStore {
         let selection: SidebarSelection = id.relativePath.isEmpty ? .library(id.libraryID) : .folder(libraryID: id.libraryID, relativePath: id.relativePath)
         selectSidebar(selection)
         // The previous SwiftUI focus can clear during sidebar selection.
-        Task { @MainActor in
+        pendingFolderFocus?.cancel()
+        pendingFolderFocus = Task { @MainActor in
             await Task.yield()
-            guard selectedSidebar == selection, middlePane == .documents, creation == nil,
+            guard !Task.isCancelled, selectedSidebar == selection, middlePane == .documents, creation == nil,
                   focusedLibraryItem == nil, !(itemReaderWindow?.firstResponder is NSText) else { return }
             setItemFocus(LibraryTarget(id: id, folder: true), active: true)
         }

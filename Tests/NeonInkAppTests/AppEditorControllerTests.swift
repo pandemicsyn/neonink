@@ -617,7 +617,10 @@ final class AppEditorControllerTests: XCTestCase {
             + (1...80).map { "## Step \($0)\n\nDescription\n\n" }.joined()
         try await withLiveWorkspace(source) { store, view, panel, _ in
             panel.makeFirstResponder(view)
-            store.sourceEditor.find(.showFindPanel)
+            let document = try XCTUnwrap(store.currentDocumentID)
+            store.focusedLibraryItem = LibraryTarget(id: DocumentID(libraryID: document.libraryID, relativePath: "Trips"), folder: true)
+            store.openFind()
+            XCTAssertNil(store.focusedLibraryItem)
             let ready = await waitUntil { view.enclosingScrollView?.isFindBarVisible == true }
             XCTAssertTrue(ready)
             XCTAssertFalse(panel.firstResponder === view)
