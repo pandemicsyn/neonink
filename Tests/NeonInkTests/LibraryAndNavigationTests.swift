@@ -262,6 +262,16 @@ final class LibraryAndNavigationTests: XCTestCase {
 
     // MARK: - Symlink Escape & Path Traversal Rejection
 
+    func testRootRelativeImageWithLeadingCombiningMarkUsesLibraryRoot() throws {
+        let root = try makeTempDirectory(prefix: "ImagePaths").resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let guide = try writeUTF8("# Guide", to: "Trips/Guide.md", in: root)
+        let image = try writeUTF8("Root", to: "\u{0301}Photo.png", in: root)
+        _ = try writeUTF8("Nested", to: "Trips/\u{0301}Photo.png", in: root)
+        let target = LibraryFileSystem.resolveLocalAssetURL(source: "/%CC%81Photo.png", relativeTo: guide, in: root)
+        XCTAssertEqual(target?.path, image.path)
+    }
+
     func testSymlinkEscapeAndPathTraversalRejection() throws {
         let workspace = try makeTempDirectory(prefix: "Security")
         defer { try? FileManager.default.removeItem(at: workspace) }

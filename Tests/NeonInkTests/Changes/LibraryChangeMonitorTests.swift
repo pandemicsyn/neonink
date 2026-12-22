@@ -6,6 +6,23 @@ import Synchronization
 import XCTest
 
 final class LibraryChangeMonitorTests: XCTestCase {
+    func testEventsPreserveCombiningMarksAtFolderBoundaries() {
+        let leaf = "\u{0301}Route.md"
+        let name = "\u{0301}Trips"
+        let flags = UInt32(kFSEventStreamEventFlagItemIsFile | kFSEventStreamEventFlagItemModified)
+        func classify(_ path: String, root: String = "/tmp/Notes") -> LibraryInvalidation {
+            FSEventsEventClassifier.classify(
+                events: [RawFileSystemEvent(path: path, flags: flags, eventID: 1)],
+                canonicalRootPath: root, normalizedExclusions: ["Private"]
+            )
+        }
+        XCTAssertEqual(classify("/private/tmp/Notes/" + leaf), .rescanPaths([leaf]))
+        XCTAssertEqual(classify("/tmp/Notes/" + name + "/A.md"), .rescanPaths([name + "/A.md"]))
+        XCTAssertEqual(classify("/tmp/Notes/Private/" + leaf), .ignore)
+        XCTAssertEqual(classify("/tmp/NotesArchive/" + leaf), .ignore)
+        XCTAssertEqual(classify("/tmp/Notes", root: "/tmp/Notes/" + name), .fullRescan(rootChanged: true))
+    }
+
     private final class FakeSource: LibraryEventSource, LibraryObservation {
         let handler = Mutex<(@Sendable (LibraryInvalidation) -> Void)?>(nil)
         let stops = Mutex(0)

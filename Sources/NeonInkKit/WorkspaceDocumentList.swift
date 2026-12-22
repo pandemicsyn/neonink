@@ -2,6 +2,10 @@ import Foundation
 import NeonInkCore
 
 public enum WorkspaceDocumentList {
+    package static func matchesFolderPrefix(_ prefix: String, path: String) -> Bool {
+        LibraryFileSystem.pathSuffix(path, afterFolderPrefix: prefix) != nil
+    }
+
     public static func documents(
         in selectedSidebar: SidebarSelection, filter listFilterQuery: String,
         libraries: [LibraryRecord], documentsByLibrary: [UUID: [DocumentItem]]
@@ -15,7 +19,7 @@ public enum WorkspaceDocumentList {
         case .folder(let libID, let relPath):
             let prefix = relPath + "/"
             baseItems = (documentsByLibrary[libID] ?? []).filter { item in
-                item.directoryPath == relPath || item.directoryPath.hasPrefix(prefix)
+                matchesFolderPrefix(prefix, path: item.relativePath)
             }
         }
 

@@ -260,7 +260,7 @@ public enum HumanMarkdownReadService {
             caseInsensitive: caseInsensitive
         )
 
-        let canonicalComponents = verified.canonicalRelativePath
+        let canonicalComponents = verified.canonicalRelativePath.unicodeScalars
             .split(separator: "/", omittingEmptySubsequences: false)
             .map(String.init)
         try DocumentWritePathGuard.enforceExclusions(

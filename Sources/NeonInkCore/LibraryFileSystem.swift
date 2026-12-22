@@ -30,6 +30,28 @@ public enum ResolvedLink: Equatable, Sendable {
     case blocked(reason: String)
 }
 
+package extension LibraryFileSystem {
+    /// Split at filesystem separators even when a slash and the following
+    /// combining mark form one Swift Character. Keep empty components for validation.
+    static func pathComponents(_ path: String) -> [String] {
+        path.unicodeScalars.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+    }
+
+    /// Match a slash-terminated directory prefix. A combining mark in the
+    /// next name can share the slash's Swift Character, so slice at the byte boundary.
+    static func pathSuffix(_ path: String, afterFolderPrefix prefix: String) -> Substring? {
+        func suffix(_ path: String, _ prefix: String) -> Substring? {
+            guard path.utf8.starts(with: prefix.utf8) else { return nil }
+            let start = path.utf8.index(path.startIndex, offsetBy: prefix.utf8.count)
+            return path[start...]
+        }
+        if let exact = suffix(path, prefix) { return exact }
+        if let first = path.utf8.first, let expected = prefix.utf8.first,
+           first < 128, expected < 128, first != expected { return nil }
+        return suffix(path.precomposedStringWithCanonicalMapping, prefix.precomposedStringWithCanonicalMapping)
+    }
+}
+
 public extension LibraryFileSystem {
     static func filesystemIdentity(of url: URL) -> FilesystemIdentity? {
         let canonical = canonicalDirectoryURL(for: url)
@@ -220,9 +242,9 @@ public extension LibraryFileSystem {
         let canonicalRoot = canonicalDirectoryURL(for: libraryRoot)
         let baseDir = canonicalDirectoryURL(for: documentURL.deletingLastPathComponent())
         let candidate: URL
-        if pathOnly.hasPrefix("/") {
+        if pathOnly.unicodeScalars.first == "/" {
             // Treat root-relative path inside markdown as relative to library root, never host filesystem root.
-            let stripped = String(pathOnly.dropFirst())
+            let stripped = String(pathOnly.unicodeScalars.dropFirst())
             candidate = canonicalRoot.appendingPathComponent(stripped).standardizedFileURL
         } else {
             candidate = baseDir.appendingPathComponent(pathOnly).standardizedFileURL
@@ -279,8 +301,8 @@ public extension LibraryFileSystem {
 
         let baseDir = canonicalDirectoryURL(for: currentURL.deletingLastPathComponent())
         let candidate: URL
-        if decodedPath.hasPrefix("/") {
-            candidate = canonicalRoot.appendingPathComponent(String(decodedPath.dropFirst())).standardizedFileURL
+        if decodedPath.unicodeScalars.first == "/" {
+            candidate = canonicalRoot.appendingPathComponent(String(decodedPath.unicodeScalars.dropFirst())).standardizedFileURL
         } else {
             candidate = baseDir.appendingPathComponent(decodedPath).standardizedFileURL
         }
@@ -517,7 +539,7 @@ public extension LibraryFileSystem {
         let root = BuilderNode(name: "", relativePath: "")
         func directory(_ dir: String) -> BuilderNode {
             guard !dir.isEmpty else { return root }
-            let components = dir.split(separator: "/").map(String.init)
+            let components = dir.unicodeScalars.split(separator: "/").map(String.init)
             var current = root
             var accumulated = ""
             for comp in components {

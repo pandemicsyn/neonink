@@ -365,7 +365,7 @@ public struct LibrarySnapshotScanner: Sendable {
         underRootFD rootFD: Int32,
         fullPathForError: String
     ) -> OpenRegularFileResult {
-        let components = relativePath.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        let components = relativePath.unicodeScalars.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
         guard !components.isEmpty,
               !components.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) else {
             return .vanishedOrNonRegular

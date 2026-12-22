@@ -76,17 +76,19 @@ enum DocumentWritePathGuard {
         if path.unicodeScalars.contains(where: { $0.value <= 0x1F || $0.value == 0x7F }) {
             throw DocumentWriteError.invalidPath(reason: "Path must not contain control characters or NUL bytes.")
         }
-        if path.contains("\\") {
+        if path.unicodeScalars.contains("\\") {
             throw DocumentWriteError.invalidPath(reason: "Path must use forward slashes only.")
         }
-        if path.hasPrefix("/") {
+        if path.unicodeScalars.first == "/" {
             throw DocumentWriteError.invalidPath(reason: "Path must be relative to the library root.")
         }
-        if path.hasSuffix("/") {
+        if path.unicodeScalars.last == "/" {
             throw DocumentWriteError.invalidPath(reason: "Path must refer to a file, not a directory.")
         }
 
-        let components = path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        // A combining mark can join a slash in one Swift Character. Each openat
+        // argument must still be exactly one filesystem component.
+        let components = LibraryFileSystem.pathComponents(path)
         guard !components.isEmpty else {
             throw DocumentWriteError.invalidPath(reason: "Path must not be empty.")
         }
@@ -109,7 +111,7 @@ enum DocumentWritePathGuard {
         let normalizedPath = components.joined(separator: "/")
 
         // Hidden files and directories are universally disallowed regardless of library exclusions.
-        if components.contains(where: { $0.hasPrefix(".") }) {
+        if components.contains(where: { $0.unicodeScalars.first == "." }) {
             throw DocumentWriteError.excludedPath(path: normalizedPath)
         }
 
@@ -148,56 +150,13 @@ enum DocumentWritePathGuard {
         exclusions: [String],
         caseInsensitive: Bool = false, isDirectory: Bool = false
     ) throws {
-        if components.contains(where: { $0.hasPrefix(".") })
-            || DocumentPathUtilities.hasPackageAncestorComponent(components, includeLeaf: isDirectory) {
-            throw DocumentWriteError.excludedPath(path: relativePath)
-        }
-
-        let normalized = LibraryFileSystem.normalizedExclusions(exclusions)
-        try checkExclusionMatch(
-            relativePath: relativePath,
-            components: components,
-            normalizedExclusions: normalized,
-            isDirectory: isDirectory, reportedPath: relativePath
-        )
-
-        if caseInsensitive {
-            let lowerComponents = components.map { $0.lowercased() }
-            let lowerPath = lowerComponents.joined(separator: "/")
-            let lowerExclusions = normalized.map { $0.lowercased() }
-            try checkExclusionMatch(
-                relativePath: lowerPath,
-                components: lowerComponents,
-                normalizedExclusions: lowerExclusions,
-                isDirectory: isDirectory, reportedPath: relativePath
-            )
-        }
-    }
-
-    private static func checkExclusionMatch(
-        relativePath: String,
-        components: [String],
-        normalizedExclusions: [String],
-        isDirectory: Bool, reportedPath: String
-    ) throws {
-        var ancestorPath = ""
-        for component in components.dropLast() {
-            ancestorPath = ancestorPath.isEmpty ? component : "\(ancestorPath)/\(component)"
-            if LibraryFileSystem.isPathExcluded(
-                relativePath: ancestorPath,
-                normalizedExclusions: normalizedExclusions,
-                isDirectory: true
+        if components.contains(where: { $0.unicodeScalars.first == "." })
+            || DocumentPathUtilities.hasPackageAncestorComponent(components, includeLeaf: isDirectory)
+            || PinnedFileAccess.isPathExcluded(
+                relativePath: relativePath, exclusions: exclusions,
+                isCaseSensitiveVolume: !caseInsensitive, isDirectory: isDirectory
             ) {
-                throw DocumentWriteError.excludedPath(path: reportedPath)
-            }
-        }
-
-        if LibraryFileSystem.isPathExcluded(
-            relativePath: relativePath,
-            normalizedExclusions: normalizedExclusions,
-            isDirectory: isDirectory
-        ) {
-            throw DocumentWriteError.excludedPath(path: reportedPath)
+            throw DocumentWriteError.excludedPath(path: relativePath)
         }
     }
 
@@ -511,7 +470,7 @@ enum DocumentWritePathGuard {
             var walkFailed = false
 
             if !record.parentRelativePath.isEmpty {
-                let parts = record.parentRelativePath.split(separator: "/").map(String.init)
+                let parts = record.parentRelativePath.unicodeScalars.split(separator: "/").map(String.init)
                 for comp in parts {
                     let nextFD = Darwin.openat(currentFD, comp, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
                     if ownsFD {
@@ -740,7 +699,7 @@ enum DocumentWritePathGuard {
             throw DocumentWriteError.ioFailure(operation: "path_confinement", errno: ESTALE)
         }
 
-        let canonicalComponents = canonicalRelativePath
+        let canonicalComponents = canonicalRelativePath.unicodeScalars
             .split(separator: "/", omittingEmptySubsequences: false)
             .map(String.init)
         try enforceExclusions(
@@ -779,7 +738,7 @@ enum DocumentWritePathGuard {
     private static func rawParentAndFileName(
         of realPath: String
     ) -> (parentPath: String, fileName: String)? {
-        guard realPath.hasPrefix("/") else { return nil }
+        guard realPath.unicodeScalars.first == "/" else { return nil }
         let scalars = realPath.unicodeScalars
         guard let lastSlash = scalars.lastIndex(of: "/") else { return nil }
         let afterSlash = scalars.index(after: lastSlash)

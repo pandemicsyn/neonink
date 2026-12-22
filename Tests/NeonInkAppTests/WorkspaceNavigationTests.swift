@@ -146,6 +146,17 @@ final class WorkspaceNavigationTests: XCTestCase {
         XCTAssertEqual(store.restingReader, .listGuidance(.pines))
     }
 
+    func testLocationsRespectFolderBoundariesBeforeCombiningMarks() {
+        let child = "\u{0301}Iceland"
+        let trip = file("Trips/\(child)/Aurora.md")
+        let journal = file("Journal/\(child)/Aurora.md")
+        XCTAssertEqual(DocumentLocations().subtitle(trip.id), child)
+
+        let locations = DocumentLocations([field.id: [trip, journal]])
+        XCTAssertEqual(locations.location(trip.id), "Trips")
+        XCTAssertEqual(locations.location(journal.id), "Journal")
+    }
+
     func testIdentityKeepsDistinctAncestorWithRepeatedTailsAndSameStem() throws {
         let trips = ["Northern Iceland", "Southern Iceland", "East Greenland", "West Greenland"]
         let files = trips.map { file("Expeditions/2027/\($0)/Internal/Field team/Photography/Equipment.md") }

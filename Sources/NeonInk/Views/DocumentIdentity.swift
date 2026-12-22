@@ -13,7 +13,7 @@ struct DocumentLocations {
             let groups = Dictionary(grouping: items) { Self.stem($0.id).lowercased() }
             for group in groups.values where group.count > 1 {
                 let ids = group.map(\.id)
-                let parts = ids.map { $0.directoryPath.split(separator: "/").map(String.init) }
+                let parts = ids.map { $0.directoryPath.unicodeScalars.split(separator: "/").map(String.init) }
                 // Compare from the leaf. Omit the shared tail (e.g. Field team /
                 // Photography) and put the first distinguishing folder up front.
                 var counts: [[String: Int]] = []
@@ -62,7 +62,7 @@ struct DocumentLocations {
 
     func location(_ id: DocumentID, library: String? = nil) -> String {
         if let unique = distinct[id], let library { return "\(unique) · \(library)" }
-        let parent = distinct[id] ?? id.directoryPath.split(separator: "/").last.map(String.init)
+        let parent = distinct[id] ?? id.directoryPath.unicodeScalars.split(separator: "/").last.map(String.init)
         return [library, parent].compactMap { $0 }.joined(separator: " › ")
     }
 
