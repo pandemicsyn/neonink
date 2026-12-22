@@ -2,9 +2,88 @@ import CoreServices
 import CryptoKit
 import Foundation
 @testable import NeonInkCore
+import Synchronization
 import XCTest
 
 final class LibraryChangeMonitorTests: XCTestCase {
+    private final class FakeSource: LibraryEventSource, LibraryObservation {
+        let handler = Mutex<(@Sendable (LibraryInvalidation) -> Void)?>(nil)
+        let stops = Mutex(0)
+
+        func currentEventID() -> UInt64? { 42 }
+
+        func observe(
+            rootPath: String,
+            libraryID: UUID,
+            normalizedExclusions: [String],
+            sinceEventID: UInt64?,
+            onChange: @escaping @Sendable (LibraryInvalidation) -> Void
+        ) -> (any LibraryObservation)? {
+            XCTAssertEqual(sinceEventID, 42)
+            handler.withLock { $0 = onChange }
+            return self
+        }
+
+        func stop() {
+            handler.withLock { $0 = nil }
+            stops.withLock { $0 += 1 }
+        }
+    }
+
+    func testInjectedSourceDeliversChangesAndStopsWithLibrary() async throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let source = FakeSource()
+        let monitor = LibraryChangeMonitor(configuration: .init(debounceInterval: .zero), eventSource: source)
+        _ = try await monitor.startMonitoring(library).get()
+        let recorder = await EventRecorder.start(stream: monitor.events(replayLatest: false))
+        try writeUTF8("new", to: "Note.md", in: root)
+        let send = try XCTUnwrap(source.handler.withLock { $0 })
+        send(.rescanPaths(["Note.md"]))
+        let event = await nextEvent(from: recorder)
+        let id = DocumentID(libraryID: library.id, relativePath: "Note.md")
+        XCTAssertNotNil(event?.snapshot?.documents[id])
+        await monitor.shutdown()
+        XCTAssertEqual(source.stops.withLock { $0 }, 1)
+        await recorder.stop()
+    }
+
+    func testCancelledRescanAllSkipsUnstartedScans() async throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let monitor = LibraryChangeMonitor(eventSource: nil)
+        _ = try await monitor.startMonitoring(library).get()
+        let results = await Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await monitor.rescanAll()
+        }.value
+        XCTAssertTrue(results.isEmpty)
+        await monitor.shutdown()
+    }
+
+    func testRescanAllWithoutEventSourceRefreshesAndRecoversOfflineLibraries() async throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let notes = LibraryRecord(displayName: "Notes", rootPath: root.appendingPathComponent("Notes").path)
+        let offline = LibraryRecord(displayName: "External", rootPath: root.appendingPathComponent("External").path)
+        try writeUTF8("before", to: "Note.md", in: notes.rootURL)
+        let monitor = LibraryChangeMonitor(eventSource: nil)
+        _ = try await monitor.startMonitoring(notes).get()
+        _ = await monitor.startMonitoring(offline)
+        try writeUTF8("after", to: "Note.md", in: notes.rootURL)
+        try writeUTF8("back", to: "Recovered.md", in: offline.rootURL)
+
+        let results = await monitor.rescanAll()
+        let refreshed = try XCTUnwrap(results[notes.id]).get()
+        let recovered = try XCTUnwrap(results[offline.id]).get()
+        XCTAssertEqual(refreshed.reconciliation?.modified, [DocumentID(libraryID: notes.id, relativePath: "Note.md")])
+        XCTAssertEqual(recovered.snapshot.documents.count, 1)
+        XCTAssertNil(recovered.reconciliation)
+        await monitor.shutdown()
+    }
+
     // MARK: - Helpers
 
     private func makeTempDirectory(prefix: String = "NeonInkChangesMonitor") throws -> URL {
