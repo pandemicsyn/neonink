@@ -172,3 +172,18 @@ extension TagSearchTests {
         #expect(MarkdownMetadata.frontmatterRange(in: nested) == nil)
     }
 }
+
+extension TagSearchTests {
+    @Test func `properties only notes remain editable`() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let source = "---\ntags: [draft]\n---"
+        try Data(source.utf8).write(to: root.appendingPathComponent("Template.md"))
+        let loaded = try DocumentLoader.load(documentID: .init(libraryID: library.id, relativePath: "Template.md"), in: library)
+        #expect(loaded.fallbackReason == nil)
+        #expect(loaded.outline.isEmpty)
+        #expect(loaded.sourceText == source)
+    }
+}

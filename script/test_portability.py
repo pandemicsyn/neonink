@@ -14,6 +14,7 @@ DEPENDENCIES = {
         ("NeonInkDocuments", None),
         ("MarkdownKit", "MarkdownKit"),
         ("Markdown", "swift-markdown"),
+        ("Yams", "Yams"),
     },
     "NeonInkKit": {("NeonInkCore", None)},
 }
