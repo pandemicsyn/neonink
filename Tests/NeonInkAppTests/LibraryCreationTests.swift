@@ -85,11 +85,15 @@ final class LibraryCreationTests: XCTestCase {
         let library = try XCTUnwrap(store.addLibrary(url: root))
         let id = library.id
         try await waitUntil { store.latestSnapshotsByLibrary[id] != nil }
+        XCTAssertEqual(store.focusFirstResultIn, id)
         store.beginCreation(.note)
+        XCTAssertNil(store.focusFirstResultIn)
         store.creation = nil
         await store.submitCreation()
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), [])
+        store.focusFirstResultIn = id
         store.beginCreation(.folder)
+        XCTAssertNil(store.focusFirstResultIn)
         store.creation?.name = "Trips"
         await store.submitCreation()
         try await waitUntil { store.folderTreesByLibrary[id]?.first?.name == "Trips" }
@@ -102,7 +106,6 @@ final class LibraryCreationTests: XCTestCase {
         XCTAssertTrue(fresh.documents.isEmpty)
         try FileManager.default.removeItem(at: nested)
         try await waitUntil { store.folderTreesByLibrary[id]?.first?.children.isEmpty == true }
-        XCTAssertEqual(store.focusFirstResultIn, id)
         store.openFind()
         store.beginCreation(.note)
         store.creation?.name = "Route.md"
