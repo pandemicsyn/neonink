@@ -87,13 +87,13 @@ Start with [creating and organizing files and folders](docs/features.md#create-a
 - [ ] Preview affected links before moving or renaming a file or folder. Update confirmed references safely and preserve a recovery path if a file changes during the operation.
 - [ ] Delete files and folders with **Move to Trash**. Protect unsaved work, explain what a folder contains and support Undo. Keep removing a library separate from deleting its contents.
 - [ ] Offer [Import Obsidian Vaults](docs/features.md#import-obsidian-vaults) during guided setup and from **Add Library**. Open the chosen folder in place, flag overlapping libraries and identify files that still need to download from iCloud.
-- [ ] Offer [Import from Bear](docs/features.md#import-from-bear) during guided setup and from **Add Library**. Preview the destination folder, then convert a backup or selected exports to Markdown with local attachments, tags and working links. Leave the source untouched.
+- [ ] Offer [Import from Bear](docs/features.md#import-from-bear) during guided setup and from **Add Library**. Preview the destination tree, then convert a backup or selected exports to Markdown with local attachments, tags and working links. Leave the source untouched and keep import records outside the library.
 - [ ] Open individual Markdown files from Finder without adding their parent folders as libraries.
 - [ ] Add native Mac tabs. Restore the open documents, active tab and reading positions on relaunch.
 - [ ] Open a document at a specific heading from the command line or a deep link. Handle ambiguous or unavailable targets without silently opening the wrong file.
 - [x] Compare two rendered versions of an HTML file side by side. Keep the source diff available and [isolate both previews](Tests/NeonInkAppTests/ReportComparisonTests.swift).
 - [ ] Make frequently used documents easy to reach with favorites and pins.
-- [ ] Filter files across libraries with nested tags and saved smart collections. Read inline tags and the `tags` and `aliases` properties in Markdown. Keep file paths unchanged and store saved views outside the source folders.
+- [ ] Combine [nested tags, text search and smart collections](docs/features.md#tags-and-smart-collections) across libraries. Index inline tags and the `tags` and `aliases` properties in Markdown. Keep file paths unchanged and store saved views outside the source folders.
 - [ ] Follow Obsidian-style wiki links to notes and headings. Use the same targets in the reader, Live Preview, backlinks and rename previews. Let the reader choose between ambiguous matches.
 - [ ] Show embedded local images at the requested size and offer a way to open or reveal other file attachments. Keep lookups inside the library and respect exclusions.
 

@@ -28,7 +28,7 @@ Neon Ink shows every [theme](themes.md) in one gallery and marks HTML files with
 - In the source build, **Search text** lets you type just the start of the last word. Try `roll` to find “rollback” and “rollout”, or `release pla` to find “release plan”. Earlier words must match in order with no words in between.
 - If a link omits the extension and both the .md and .markdown files exist, choose the intended file before opening it.
 - Follow relative Markdown links and inspect references in **Backlinks** (`⌥⌘B`) in the local index. Each reference shows the surrounding passage or its heading. Select a reference to open it, then use Back to return to your paragraph.
-- **Planned for milestone 7.** [File and folder management](#create-and-organize-files-and-folders), [Obsidian vaults](#import-obsidian-vaults), [Bear imports](#import-from-bear), wiki links, favorites, pins, nested tags and smart collections.
+- **Planned for milestone 7.** [File and folder management](#create-and-organize-files-and-folders), [Obsidian vaults](#import-obsidian-vaults), [Bear imports](#import-from-bear), wiki links, favorites, pins and [smart collections with nested tags](#tags-and-smart-collections).
 - **Future ideas.** Recents, YAML frontmatter filters, broken-link and unlinked-mention discovery, templates, daily notes and global quick capture.
 
 ### Create and organize files and folders
@@ -41,8 +41,6 @@ Neon Ink shows every [theme](themes.md) in one gallery and marks HTML files with
 - **Move to Trash** (`⌘⌫`) deletes a file or subfolder with an option to undo. Before trashing a folder, show what it contains, including items hidden from the library view. Resolve pending edits first. If Trash is unavailable, leave the files in place. **Remove from Neon Ink** only disconnects a library and clears its local app data.
 
 Check for conflicts before writing. Keep operations inside the library, prevent moving or copying a folder into itself and never silently replace a file or expose excluded content to agents.
-
-The sidebar follows the folders you see in Finder. Tags and smart collections give you other ways to find the same files. For example, `Trips/Iceland.md` can appear under both `#travel/iceland` and `#photography`. Opening either tag shows the same note at the same path. Saving a search creates a local view and leaves the files alone.
 
 ### Import Obsidian Vaults
 
@@ -64,9 +62,19 @@ The import opens the original folder as a library. You can keep using the same f
 
 - **One file per note.** Write each selected note as a Markdown file in the chosen folder. Preserve existing subfolders in a Markdown export. Keep headings and nested tags such as `#work/projects` in the note. Tags never create extra folders or copies.
 - **Portable attachments and links.** Copy images and other attachments into the destination, use relative paths and update links between notes once their filenames are known. Preserve dates when the export supplies them.
-- **Review exceptions.** Flag filename conflicts, missing link targets and locked notes. Preview conversions for tags with spaces, such as `#meeting notes#`. Let the reader choose whether to include archived or trashed notes when the backup identifies them. Never silently overwrite a file.
+- **Review exceptions.** Flag filename conflicts and missing link targets. Skip locked notes and list them so you can unlock them in Bear. Preview changes to tags such as `#meeting notes#` and `#2026#`, including any names that would collide. Let the reader choose whether to include archived or trashed notes when the backup identifies them. Never silently overwrite a file.
 
-The original backup or export stays untouched. Open the resulting folder as a private library, with no new Inbox requests or agent access.
+The original backup or export stays untouched. Open the resulting folder as a private library, with no new Inbox requests or agent access. Keep import records, including any Bear IDs used to recognize a previous import, in Neon Ink’s local app data outside the library.
+
+### Tags and smart collections
+
+**Planned for [milestone 7](../ROADMAP.md#7-navigate-and-organize-your-workspace).** The sidebar follows the folders you see in Finder. A file such as `Trips/Iceland.md` can appear under both `#travel/iceland` and `#photography`. Opening either tag shows the same note at the same path.
+
+- **Browse tags.** Read inline tags and the YAML `tags` list in any Markdown library. Selecting `#travel` includes its nested tags and counts each note once.
+- **Save a search.** Combine tags with text, library and reading filters. Save the filters as a smart collection that updates as notes change. Favorites, pins and saved searches stay in local app data.
+- **Keep searches fast.** Update the local SQLite tag index as documents change. Use it for filtering and counts without reopening every file. Rebuilding the index restores tags from the Markdown files.
+
+**Proposed controls.** Suggest tags as you type `#`. Let the tag picker edit the YAML list. Show search filters as removable chips. For example, `tag:travel -tag:archived "blue hour"` would find travel notes containing “blue hour” and exclude archived ones.
 
 ## Inbox and review
 
