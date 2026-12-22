@@ -24,7 +24,7 @@ Light and dark themes share one gallery. Pick any card to apply it immediately, 
 
 ### Empty reader
 
-In the source build, **Still** shows a landscape when no document is open. Choose **Plain** to hide it or **Animated** to let the northern lights move. **Light** adjusts the brightness of the ribbons. **Speed** runs from 0.25× to 3×. These choices stay on this Mac.
+In the source build, the northern lights move by default when no document is open. Choose **Still** to pause the lights, **Plain** to hide the landscape or **Animated** to bring back motion. **Light** adjusts the brightness of the ribbons. **Speed** runs from 0.25× to 3×. These choices stay on this Mac.
 
 The lights slow after 30 seconds without interaction and fade out between 60 and 70 seconds. Click, scroll or type in the window to bring them back. Reduce Motion and Low Power Mode keep the landscape still. Opening a document removes it.
 

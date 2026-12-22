@@ -7,7 +7,7 @@ struct LandscapePreferences: DynamicProperty {
         case plain, still, animated
     }
 
-    @AppStorage("NeonInk.landscape.mode") var mode: Mode = .still
+    @AppStorage("NeonInk.landscape.mode") var mode: Mode = .animated
     @AppStorage("NeonInk.landscape.intensity") var intensity = 0.55
     @AppStorage("NeonInk.landscape.speed") var speed = 1.0
 }
