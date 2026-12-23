@@ -1,6 +1,63 @@
-import Foundation
+import AppKit
 import NeonInkCore
 import Sparkle
+
+/// Keep the numeric bundle and appcast builds for Sparkle's version comparison.
+final class AppVersionDisplay: NSObject, SUVersionDisplay {
+    private let installedLabel: String?
+
+    init(infoDictionary: [String: Any] = Bundle.main.infoDictionary ?? [:]) {
+        installedLabel = Self.prereleaseLabel(infoDictionary["NeonInkVersion"] as? String)
+    }
+
+    private static func prereleaseLabel(_ raw: String?) -> String? {
+        guard let raw, let version = ReleaseVersion(parsing: raw),
+              version.stage != nil, version.stageNumber != nil else { return nil }
+        return version.displayLabel
+    }
+
+    var aboutPanelOptions: [NSApplication.AboutPanelOptionKey: Any] {
+        // AppKit supplies the build from CFBundleVersion.
+        installedLabel.map { [.applicationVersion: $0] } ?? [:]
+    }
+
+    func formatBundleDisplayVersion(
+        _ bundleDisplayVersion: String,
+        withBundleVersion bundleVersion: String,
+        matchingUpdate: SUAppcastItem?
+    ) -> String {
+        installedLabel ?? bundleDisplayVersion
+    }
+
+    func formatUpdateVersion(
+        fromUpdate update: SUAppcastItem,
+        andBundleDisplayVersion bundleDisplayVersion: AutoreleasingUnsafeMutablePointer<NSString>,
+        withBundleVersion bundleVersion: String
+    ) -> String {
+        let labels = offerLabels(
+            installedVersion: bundleDisplayVersion.pointee as String,
+            installedBuild: bundleVersion,
+            offeredVersion: update.displayVersionString,
+            offeredBuild: update.versionString
+        )
+        bundleDisplayVersion.pointee = labels.installed as NSString
+        return labels.offered
+    }
+
+    func offerLabels(
+        installedVersion: String,
+        installedBuild: String,
+        offeredVersion: String,
+        offeredBuild: String
+    ) -> (installed: String, offered: String) {
+        let installed = installedLabel ?? installedVersion
+        let offered = Self.prereleaseLabel(offeredVersion) ?? offeredVersion
+        if installed == offered, installedBuild != offeredBuild {
+            return ("\(installed) (\(installedBuild))", "\(offered) (\(offeredBuild))")
+        }
+        return (installed, offered)
+    }
+}
 
 /// Schedules randomized 60–90 minute Sparkle checks for signed betas while
 /// respecting Sparkle's 3600-second minimum and explicit user preferences.

@@ -386,3 +386,57 @@ struct WhatsNewTests {
         #expect(afterEntries == beforeEntries)
     }
 }
+
+@Suite("App version display")
+struct AppVersionDisplayTests {
+    private let display = AppVersionDisplay(infoDictionary: [
+        "NeonInkVersion": "1.0.0-beta.5",
+        "CFBundleShortVersionString": "1.0.0",
+        "CFBundleVersion": "588"
+    ])
+
+    @Test
+    @MainActor
+    func `Sparkle gets the app formatter through its standard driver delegate`() {
+        let delegate: any SPUStandardUserDriverDelegate = NeonInkAppDelegate()
+        #expect(delegate.standardUserDriverRequestsVersionDisplayer?() is AppVersionDisplay)
+    }
+
+    @Test
+    func `Current version uses the installed beta even without a matching feed item`() {
+        let sparkle: any SUVersionDisplay = display
+        #expect(sparkle.formatBundleDisplayVersion?("1.0.0", withBundleVersion: "588", matchingUpdate: nil) == "1.0 beta 5")
+        #expect(display.aboutPanelOptions[.applicationVersion] as? String == "1.0 beta 5")
+        #expect(display.aboutPanelOptions[.version] == nil)
+    }
+
+    @Test
+    func `Offers show both betas and distinguish rebuilds after formatting`() {
+        let next = display.offerLabels(
+            installedVersion: "1.0.0", installedBuild: "588",
+            offeredVersion: "1.0.0-beta.6", offeredBuild: "589"
+        )
+        #expect(next.installed == "1.0 beta 5")
+        #expect(next.offered == "1.0 beta 6")
+
+        let rebuild = display.offerLabels(
+            installedVersion: "1.0.0", installedBuild: "588",
+            offeredVersion: "1.0 beta 5", offeredBuild: "589"
+        )
+        #expect(rebuild.installed == "1.0 beta 5 (588)")
+        #expect(rebuild.offered == "1.0 beta 5 (589)")
+    }
+
+    @Test(arguments: [nil, "", "1.0.0", "1.0.0-beta.invalid", "unknown"] as [String?])
+    func `Native version strings survive missing or unrecognized prerelease metadata`(_ version: String?) {
+        let fallback = AppVersionDisplay(infoDictionary: version.map { ["NeonInkVersion": $0] } ?? [:])
+        #expect(fallback.aboutPanelOptions.isEmpty)
+        #expect(fallback.formatBundleDisplayVersion("1.0.0", withBundleVersion: "588", matchingUpdate: nil) == "1.0.0")
+        let labels = fallback.offerLabels(
+            installedVersion: "1.0.0", installedBuild: "588",
+            offeredVersion: "Preview", offeredBuild: "589"
+        )
+        #expect(labels.installed == "1.0.0")
+        #expect(labels.offered == "Preview")
+    }
+}
