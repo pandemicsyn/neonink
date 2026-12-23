@@ -6,6 +6,21 @@ import XCTest
 
 @MainActor
 final class AttachmentAccessibilityTests: XCTestCase {
+    func testLinkPopoverClaimsOnlyDismissAndRetryOutsideTextComposition() {
+        XCTAssertEqual(LinkFeedback.command(key: 53, modifiers: [], composing: false), .dismiss)
+        XCTAssertEqual(LinkFeedback.command(key: 36, modifiers: [], composing: false), .retry)
+        XCTAssertEqual(LinkFeedback.command(key: 76, modifiers: .numericPad, composing: false), .retry)
+        for key: UInt16 in [36, 53, 76] {
+            XCTAssertNil(LinkFeedback.command(key: key, modifiers: [], composing: true))
+            for flags: NSEvent.ModifierFlags in [.command, .shift, .option, .control, .function] {
+                XCTAssertNil(LinkFeedback.command(key: key, modifiers: flags, composing: false))
+            }
+        }
+        for key: UInt16 in [0, 48, 49, 125, 126] {
+            XCTAssertNil(LinkFeedback.command(key: key, modifiers: [], composing: false))
+        }
+    }
+
     func testImageNamesExistingReaderLink() throws {
         _ = NSApplication.shared
         let view = NeonInkTextView(frame: NSRect(x: 0, y: 0, width: 500, height: 300))

@@ -52,8 +52,16 @@ struct UnavailableLinkView: View {
     var editorPoint: NSPoint?
     private var popover: NSPopover?
     private var marker: NSButton?
+    private var keyMonitor: Any?
+    private var retry: (() -> Void)?
+
+    isolated deinit {
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+    }
 
     func clear() {
+        stopHandlingKeys()
+        retry = nil
         NotificationCenter.default.removeObserver(self)
         marker?.removeFromSuperview()
         marker = nil
@@ -90,14 +98,52 @@ struct UnavailableLinkView: View {
         popover.behavior = .transient
         popover.contentViewController = NSHostingController(rootView: content)
         self.popover = popover
+        retry = content.retry
+        NotificationCenter.default.addObserver(self, selector: #selector(stopHandlingKeys), name: NSPopover.willCloseNotification, object: popover)
+        present(relativeTo: anchor, of: view)
+    }
+
+    enum Command { case dismiss, retry }
+
+    static func command(key: UInt16, modifiers: NSEvent.ModifierFlags, composing: Bool) -> Command? {
+        guard !composing, modifiers.isDisjoint(with: [.command, .option, .control, .shift, .function]) else { return nil }
+        switch key {
+        case 53: return .dismiss
+        case 36, 76: return .retry
+        default: return nil
+        }
+    }
+
+    private func present(relativeTo anchor: NSRect, of view: NSView) {
+        guard let popover, let window = view.window else { return }
+        stopHandlingKeys()
         popover.show(relativeTo: anchor, of: view, preferredEdge: .maxY)
+        // A transient popover can leave the host's search or filter field key.
+        // Handle only plain Escape and Return before they reach that field.
+        guard popover.isShown else { return }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self, weak window, weak popover] event in
+            guard let self, let window, let popover, popover.isShown, event.window === window,
+                  window.isKeyWindow, window.attachedSheet == nil, !event.isARepeat,
+                  let command = Self.command(key: event.keyCode, modifiers: event.modifierFlags,
+                                             composing: (window.firstResponder as? NSTextView)?.hasMarkedText() == true) else { return event }
+            switch command {
+            case .dismiss: popover.performClose(nil)
+            case .retry: self.retry?()
+            }
+            return nil
+        }
+    }
+
+    @objc private func stopHandlingKeys() {
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        keyMonitor = nil
     }
 
     @objc private func invalidate() { clear() }
 
     @objc private func reopen() {
         guard let marker else { return }
-        popover?.show(relativeTo: marker.bounds, of: marker, preferredEdge: .maxY)
+        present(relativeTo: marker.bounds, of: marker)
     }
 }
 
