@@ -20,7 +20,7 @@ struct WelcomeView: View {
 
     var body: some View {
         ZStack {
-            AuroraLandscape(paused: paused || store.showsVaultImport || showSample || flow.isComplete)
+            AuroraLandscape(paused: paused || store.showsBearImport || store.showsVaultImport || showSample || flow.isComplete)
                 .opacity(opening ? 1 : 0.36)
             RadialGradient(colors: [.black.opacity(0.56), .clear], center: .center, startRadius: 24, endRadius: 370)
                 .allowsHitTesting(false)
@@ -46,7 +46,7 @@ struct WelcomeView: View {
                     }
                 case .folder:
                     heading("Open your notes")
-                    VStack(spacing: 16) {
+                    VStack(spacing: 12) {
                         VStack(spacing: 7) {
                             primary("Choose Folder…") {
                                 store.presentAddLibraryPanel()
@@ -61,6 +61,13 @@ struct WelcomeView: View {
                             }
                             .controlSize(.large)
                             Text("Preview a vault and open the originals without copying.")
+                        }
+                        VStack(spacing: 7) {
+                            Button("Import from Bear…", systemImage: "square.and.arrow.down") {
+                                store.showsBearImport = true
+                            }
+                            .controlSize(.large)
+                            Text("Convert a backup or export to a new Markdown folder.")
                         }
                         Label("New libraries stay private until you share them with agents.", systemImage: "lock")
                             .foregroundStyle(.white.opacity(0.86))
