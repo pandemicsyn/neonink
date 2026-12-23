@@ -483,6 +483,8 @@ public final class AppStore {
     /// Monotonically increasing revision when a scroll target or find highlight updates.
     public var scrollRequestRevision: Int = 0
     public var findRevision: Int = 0
+    // Belongs to the match set, so cycling a single result keeps its styling.
+    private(set) var isBacklinkHighlight = false
 
     public struct RenderedDocumentBinding: Equatable, Sendable {
         public let documentID: DocumentID
@@ -1526,7 +1528,8 @@ public final class AppStore {
 
     private func revealSearchDestination(in rendered: RenderedMarkdownDocument) {
         let range: NSRange
-        if let occurrence = navigationDestination?.backlink {
+        let backlink = navigationDestination?.backlink
+        if let occurrence = backlink {
             navigationDestination?.backlink = nil
             guard navigationDestination?.documentID == currentDocumentID,
                   let match = rendered.backlinkRange(occurrence, revision: currentDocumentRevision) else { return }
@@ -1543,6 +1546,7 @@ public final class AppStore {
         findMatches = [range]
         currentFindMatchIndex = 0
         findRevision &+= 1
+        isBacklinkHighlight = backlink != nil
         seedNavigationAnchor(at: range.location, in: rendered)
         pendingScrollTarget = .range(range)
         scrollRequestRevision &+= 1
@@ -3573,6 +3577,7 @@ public final class AppStore {
     }
 
     private func remapAnchorAcrossSourceModeToggle(enteringSourceMode: Bool) {
+        if enteringSourceMode, isBacklinkHighlight { clearFindMatches() }
         guard let loaded = loadedDocument, let rendered = renderedDocument else { return }
         let renderedSnapshot = AnchorDocumentSnapshot.renderedMarkdown(rendered)
         let sourceSnapshot = AnchorDocumentSnapshot.source(text: loaded.sourceText, format: loaded.format)
@@ -3774,6 +3779,7 @@ public final class AppStore {
     }
 
     public func clearFindMatches() {
+        isBacklinkHighlight = false
         findMatches = []
         currentFindMatchIndex = 0
         findRevision += 1
@@ -3819,6 +3825,7 @@ public final class AppStore {
             searchRange = NSRange(location: nextLoc, length: haystack.length - nextLoc)
         }
 
+        isBacklinkHighlight = false
         findMatches = matches
         currentFindMatchIndex = 0
         findRevision += 1

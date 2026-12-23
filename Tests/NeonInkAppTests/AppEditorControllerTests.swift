@@ -1020,6 +1020,22 @@ final class AppEditorControllerTests: XCTestCase {
             XCTAssertEqual(matches.count, 8)
             let expected = try XCTUnwrap(matches.dropFirst(index + 2).first?.range)
             XCTAssertEqual(store.findMatches, [expected])
+            XCTAssertTrue(store.isBacklinkHighlight)
+            if index == 0 {
+                store.nextFindMatch()
+                XCTAssertTrue(store.isBacklinkHighlight)
+                store.previousFindMatch()
+                XCTAssertTrue(store.isBacklinkHighlight)
+                XCTAssertTrue(store.setShowSourceView(true))
+                XCTAssertFalse(store.isBacklinkHighlight)
+                XCTAssertTrue(store.findMatches.isEmpty)
+                _ = store.setShowSourceView(false)
+            } else if index == 2 {
+                store.updateFindQuery("camera")
+                XCTAssertFalse(store.isBacklinkHighlight)
+                XCTAssertGreaterThan(store.findMatches.count, 1)
+                store.closeFind()
+            }
             if index == 1 {
                 store.reRenderPreservingAnchor(contentWidth: 461)
                 await flushDocumentWork(store)

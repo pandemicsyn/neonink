@@ -213,6 +213,7 @@ struct SelectableReaderView: NSViewRepresentable {
     let findMatches: [NSRange]
     let activeFindMatchIndex: Int
     let findRevision: Int
+    let isBacklinkHighlight: Bool
     let scrollTarget: AppStore.ScrollTarget?
     let scrollRequestRevision: Int
     let passageSelectionController: PassageSelectionController?
@@ -235,6 +236,7 @@ struct SelectableReaderView: NSViewRepresentable {
         findMatches: [NSRange],
         activeFindMatchIndex: Int,
         findRevision: Int,
+        isBacklinkHighlight: Bool = false,
         scrollTarget: AppStore.ScrollTarget?,
         scrollRequestRevision: Int,
         passageSelectionController: PassageSelectionController? = nil,
@@ -256,6 +258,7 @@ struct SelectableReaderView: NSViewRepresentable {
         self.findMatches = findMatches
         self.activeFindMatchIndex = activeFindMatchIndex
         self.findRevision = findRevision
+        self.isBacklinkHighlight = isBacklinkHighlight
         self.scrollTarget = scrollTarget
         self.scrollRequestRevision = scrollRequestRevision
         self.passageSelectionController = passageSelectionController
@@ -333,6 +336,7 @@ struct SelectableReaderView: NSViewRepresentable {
         }
 
         var currentThemeColors: ThemePaletteColors
+        private var backlinkForegroundRange: NSRange?
         var currentFindMatches: [NSRange] = []
         var currentActiveFindIndex: Int = 0
         private var currentPassageHighlights: [PassageHighlight] = []
@@ -934,6 +938,13 @@ struct SelectableReaderView: NSViewRepresentable {
         func reapplyTemporaryHighlights() {
             guard let layoutManager, let storage = layoutManager.textStorage else { return }
             let fullRange = NSRange(location: 0, length: storage.length)
+            if let previous = backlinkForegroundRange {
+                let remaining = NSIntersectionRange(previous, fullRange)
+                if remaining.length > 0 {
+                    layoutManager.removeTemporaryAttribute(.foregroundColor, forCharacterRange: remaining)
+                }
+                backlinkForegroundRange = nil
+            }
             if fullRange.length > 0 {
                 layoutManager.removeTemporaryAttribute(.backgroundColor, forCharacterRange: fullRange)
                 layoutManager.removeTemporaryAttribute(.underlineStyle, forCharacterRange: fullRange)
@@ -977,6 +988,14 @@ struct SelectableReaderView: NSViewRepresentable {
             let activeColor = accentColor.withAlphaComponent(0.55)
             for (index, range) in currentFindMatches.enumerated() {
                 guard NSMaxRange(range) <= storage.length else { continue }
+                if parent.isBacklinkHighlight, index == currentActiveFindIndex {
+                    layoutManager.addTemporaryAttributes([
+                        .foregroundColor: currentThemeColors.text.nsColor,
+                        .backgroundColor: accentColor.withAlphaComponent(0.32)
+                    ], forCharacterRange: range)
+                    backlinkForegroundRange = range
+                    continue
+                }
                 layoutManager.addTemporaryAttribute(
                     .backgroundColor,
                     value: index == currentActiveFindIndex ? activeColor : passiveColor,
