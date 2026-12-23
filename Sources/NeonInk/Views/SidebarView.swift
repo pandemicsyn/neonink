@@ -41,9 +41,15 @@ struct SidebarView: View {
                         HStack {
                             sectionHeader("Libraries", colors: colors)
                             Spacer()
-                            Button { store.presentAddLibraryPanel() } label: { Image(systemName: "plus") }
-                                .buttonStyle(.plain).help("Add Library Folder (⇧⌘O)")
-                                .accessibilityLabel("Add Library")
+                            Menu {
+                                Button("Choose Folder…", systemImage: "folder") { store.presentAddLibraryPanel() }
+                                Button("Import Obsidian Vaults…", systemImage: "folder.badge.plus") { store.showsVaultImport = true }
+                            } label: {
+                                Image(systemName: "plus").frame(width: 22, height: 22).contentShape(Rectangle())
+                            }
+                            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                            .help("Add Library · Choose Folder (⇧⌘O)")
+                            .accessibilityLabel("Add Library")
                         }.padding(.trailing, 8)
                             .padding(.top, 12)
                             .padding(.bottom, 2)
@@ -65,6 +71,11 @@ struct SidebarView: View {
                     .padding(.bottom, 12)
                 }
                 .modifier(SidebarFolderDrag(store: store))
+                .onChange(of: store.vaultFolderReveal) { _, target in
+                    guard let target else { return }
+                    proxy.scrollTo(target)
+                    store.vaultFolderReveal = nil
+                }
                 .onChange(of: store.creation?.id, initial: true) { _, id in
                     if let id, store.creation?.kind == .folder { proxy.scrollTo(id) }
                 }
@@ -810,6 +821,7 @@ private struct FolderTreeNodeView: View {
                 .libraryItem(store, id: DocumentID(libraryID: node.libraryID, relativePath: node.relativePath), folder: true, focused: focused)
                 .focused($focused)
                 .accessibilityHint("Filter document list to \(node.relativePath)")
+                .id(DocumentID(libraryID: node.libraryID, relativePath: node.relativePath))
 
                 if hovered || focused || isSelected {
                     FolderPlus(store: store, destination: .folder(libraryID: node.libraryID, relativePath: node.relativePath), parent: node.name)

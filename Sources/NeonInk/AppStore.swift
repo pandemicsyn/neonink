@@ -382,6 +382,7 @@ public final class AppStore {
     var chooseFolderAfterQuickOpen = false
     var showsKeyboardHelp = false
     var showsVaultImport = false
+    var vaultFolderReveal: DocumentID?
     var requestsPrivacySettings = false
 
     func quickOpen() {

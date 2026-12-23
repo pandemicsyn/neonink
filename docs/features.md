@@ -58,9 +58,13 @@ Folder copies and moves include attachments and Finder’s `.DS_Store`. Use Find
 
 ### Import Obsidian Vaults
 
-In the source build, choose **File → Import Obsidian Vaults…**. Pick a folder by name and location from Obsidian’s local list or use **Browse** to find it yourself. You can choose any notes folder, even without Obsidian installed. Neon Ink checks only the folder you choose.
+In the source build, choose **Import Obsidian Vaults…** during setup, from **+** beside Libraries or from the **File** menu. For an ordinary folder, use **Choose Folder…** or press **⇧⌘O**.
 
-Review excluded folders and unavailable files before adding the library. If a document or folder is waiting for iCloud, download it in Finder and choose **Check Again**. You can leave attachments in the cloud. If a library already covers the location or sits inside it, you can open that library instead.
+Select a location from Obsidian’s local list and press Return to preview it. Check the parent names beside matching vault names or use **Browse** to find another folder. You can choose any notes folder, even without Obsidian installed. Neon Ink checks only the folder you choose.
+
+Review excluded folders and unavailable files before adding the library. If a document or folder is waiting for iCloud, choose **Reveal in Finder**, download the missing item and choose **Check Again** (⌘R). Optional attachments can download later.
+
+If the vault is already inside a library, expand **Full paths** to check both locations. Open the selected folder directly if it appears in the sidebar. Excluded folders stay excluded. If the vault contains an existing library, open that library or browse to a separate folder. Your sharing settings stay the same.
 
 **Add Library** opens the original folder in place. You can keep using the same files in both apps. Importing leaves notes, attachments and Obsidian settings untouched. It creates no Inbox requests and grants no agent access.
 
@@ -68,7 +72,7 @@ Once indexing finishes, follow wiki links by name, alias or path and [find notes
 
 **Still planned for [milestone 7](../ROADMAP.md#7-navigate-and-organize-your-workspace)**
 
-- Offer the same vault picker during guided setup and from **Add Library**. Browse tags and preview link changes before renaming a note.
+- Browse tags and preview link changes before renaming a note.
 - When following an embedded file, distinguish a missing attachment from one waiting for iCloud to download.
 - Respect the vault’s line breaks, render `<br>` as a break, hide `%% comments %%` while reading and show their changes in source comparisons. Preserve unfamiliar properties and plugin blocks when editing, without running plugin code.
 
