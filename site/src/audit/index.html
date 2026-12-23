@@ -16,8 +16,10 @@
 	<script>
 		// Fragments never reach the server. Keep old Beta 1 finding and section links working.
 		function openOriginalReport() {
-			if (/^#(s|findings|decisions|m7|method)(\/|$)/.test(location.hash)) {
-				location.replace('./beta-1/' + location.search + location.hash);
+			// Beta 1 called the plan section "m7".
+			const hash = location.hash.replace(/^#plan(?=\/|$)/, '#m7');
+			if (/^#(s|findings|decisions|m7|method)(\/|$)/.test(hash)) {
+				location.replace('./beta-1/' + location.search + hash);
 			}
 		}
 		openOriginalReport();

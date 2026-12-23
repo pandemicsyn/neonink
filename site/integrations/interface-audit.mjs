@@ -38,7 +38,7 @@ function writeIndex(destination) {
 	const template = readFileSync(new URL('../src/audit/index.html', import.meta.url), 'utf8');
 	const html = template.replace(/audit-image:([\w-]+)/g, (_, name) => {
 		const image = media[name];
-		if (!/^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(image)) {
+		if (typeof image !== 'string' || !/^data:image\/(?:jpeg|png);base64,[A-Za-z0-9+/]+={0,2}$/.test(image)) {
 			throw new Error(`Missing or invalid creation study image: ${name}.`);
 		}
 		return image;
@@ -70,7 +70,7 @@ export default function interfaceAudit() {
 				writeIndex(destination);
 				// Preserve individual image URLs from the original /audit/ and its social preview.
 				const redirects = readdirSync(new URL('beta-1/', destination))
-					.filter((file) => /\.(jpg|png)$/.test(file))
+					.filter((file) => /\.(?:jpe?g|png)$/i.test(file))
 					.map((file) => `/audit/${file} /audit/beta-1/${file} 301`);
 				appendFileSync(new URL('_redirects', dir), `\n${redirects.join('\n')}\n`);
 				logger.info(`Included ${REPORTS.length} reports at /audit/`);
