@@ -90,6 +90,7 @@ enum PinnedDocumentWriteTransaction {
         limits: DocumentWriteLimits,
         hooks: DocumentWriteHooks,
         allowMissingParents: Bool = true,
+        expectedParent: FilesystemIdentity? = nil,
         validatePinnedRoot: (@Sendable (LibraryRecord, LibraryRecord, Int32) throws -> Void)? = nil,
         reauthorize: @Sendable () throws -> LibraryRecord
     ) throws -> DocumentWriteResult {
@@ -240,6 +241,10 @@ enum PinnedDocumentWriteTransaction {
                     records: stagingParentDir.createdDirectories
                 )
             }
+        }
+
+        if let expectedParent, stagingParentDir.identity != expectedParent {
+            throw DocumentWriteError.ioFailure(operation: "parent_identity", errno: ESTALE)
         }
 
         if !isCreate {

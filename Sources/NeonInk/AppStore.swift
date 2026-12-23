@@ -75,7 +75,7 @@ public final class AppStore {
     public var revisionReviewStoreErrorMessage: String?
 
     let welcomeFlow: WelcomeFlow
-    public var libraries: [LibraryRecord] = [] { didSet { creation?.validate(libraries) } }
+    public var libraries: [LibraryRecord] = [] { didSet { creation?.validate(libraries); validateNoteLocations() } }
     private(set) var documentLocations = DocumentLocations()
     public var documentsByLibrary: [UUID: [DocumentItem]] = [:] {
         didSet {
@@ -84,16 +84,18 @@ public final class AppStore {
         }
     }
 
+    let noteDrafts: NoteDrafts
     var choosingFolderParent = false
-    var creation: LibraryCreationDraft?
+    var creation: FolderCreationDraft?
     public var folderTreesByLibrary: [UUID: [FolderNode]] = [:]
-    public var offlineLibraryIDs: Set<UUID> = []
+    public var offlineLibraryIDs: Set<UUID> = [] { didSet { validateNoteLocations() } }
     public var scanningLibraryIDs: Set<UUID> = []
 
     public var selectedSidebar: SidebarSelection = .allLibraries
     public var middlePane: WorkspaceMiddlePane = .documents {
         didSet {
             guard middlePane != oldValue else { return }
+            if middlePane != .documents { noteDrafts.park() }
             if middlePane == .recentlyChanged {
                 ensureRecentlyChangedFreshIfNeeded()
             } else if oldValue == .recentlyChanged {
@@ -576,6 +578,7 @@ public final class AppStore {
             infoDictionary: Bundle.main.infoDictionary ?? [:]
         )
     ) {
+        noteDrafts = NoteDrafts(state: persistence.fileURL)
         self.persistence = persistence
         self.changeMonitor = changeMonitor
         let resolvedAccessStore = mcpAccessStore ?? MCPAccessStore(stateURL: persistence.fileURL)
@@ -846,6 +849,7 @@ public final class AppStore {
     }
 
     public func shutdownMonitoring() {
+        noteDrafts.flush()
         monitoringGeneration &+= 1
         cancelPendingOpen()
         documentLoadTask?.cancel()
@@ -1125,7 +1129,7 @@ public final class AppStore {
         if case .folder(libraryID, let path) = selectedSidebar,
            previousFolders?.contains(path) != false, !snapshot.folders.contains(path),
            !items.contains(where: { WorkspaceDocumentList.matchesFolderPrefix(path + "/", path: $0.relativePath) }) {
-            selectedSidebar = .library(libraryID)
+            reconcileSidebar(.library(libraryID))
         }
         invalidateRecentlyChangedItems(purgeStaleCache: false)
 
@@ -1397,6 +1401,7 @@ public final class AppStore {
     }
 
     public func saveImmediately() {
+        noteDrafts.flush()
         sourceEditor.readingPosition.flush()
         do {
             try persistCurrentState()
@@ -2208,6 +2213,7 @@ public final class AppStore {
             bookmarkData: bookmark,
             rootIdentity: LibraryRootIdentity.capture(at: canonical)
         )
+        noteDrafts.park()
         if libraries.isEmpty { focusFirstResultIn = record.id }
         libraries.append(record)
         welcomeFlow.complete(persistImmediately: false)
@@ -2509,7 +2515,7 @@ public final class AppStore {
         if sharingEditorLibrary?.id == id {
             sharingEditorLibrary = nil
         }
-        selectedSidebar = candidateSidebar
+        reconcileSidebar(candidateSidebar)
         if searchScope == .library(id) {
             searchScope = .allLibraries
         }
@@ -2636,7 +2642,7 @@ public final class AppStore {
 
     public var visibleDocuments: [DocumentItem] {
         WorkspaceDocumentList.documents(
-            in: selectedSidebar, filter: listFilterQuery, libraries: libraries, documentsByLibrary: documentsByLibrary
+            in: documentScope, filter: listFilterQuery, libraries: libraries, documentsByLibrary: documentsByLibrary
         )
     }
 
@@ -2644,7 +2650,14 @@ public final class AppStore {
         WorkspaceDocumentList.duplicateFileNames(in: visibleDocuments)
     }
 
+    /// A background scan can update the scope beneath a private draft.
+    func reconcileSidebar(_ selection: SidebarSelection) {
+        if noteDrafts.active != nil { noteDrafts.previousSidebar = selection }
+        selectedSidebar = selection
+    }
+
     public func selectSidebar(_ selection: SidebarSelection) {
+        noteDrafts.park()
         closeWhatsNew()
         let previousLibraryID = selectedSidebar.libraryID
         middlePane = .documents
@@ -2729,7 +2742,15 @@ public final class AppStore {
         sourceEditor.beginEditing()
     }
 
+    func waitForNoteHistory() async {
+        await revisionOpenTask?.value
+    }
+
     func initialEditorSelection(for document: LoadedDocument) -> EditorSelection? {
+        if let (id, selection) = noteDrafts.savedSelection, id == document.id {
+            noteDrafts.savedSelection = nil
+            return selection
+        }
         let anchor = currentLiveAnchor
         guard anchor.characterOffset > 0 || !anchor.snippet.isEmpty else { return nil }
         let source = EditorSourceNormalizer.normalizeToLF(document.sourceText)
@@ -2759,12 +2780,13 @@ public final class AppStore {
         userInitiated: Bool = true,
         passage: SearchResultRowItem? = nil
     ) {
+        if userInitiated { noteDrafts.park() }
         if userInitiated, isPresentingWhatsNew {
             isPresentingWhatsNew = false
         }
         guard let target = library(for: docID.libraryID) else { return }
         cancelPendingOpen()
-        if sourceEditor.newNoteFocus != docID { sourceEditor.newNoteFocus = nil }
+        if sourceEditor.newNoteFocus != docID { sourceEditor.newNoteFocus = nil; noteDrafts.savedSelection = nil }
         pendingOpenID = docID
         // Keep the current reader and editor intact until the target root is authorized.
         openPreflightTask = Task { [weak self, revisionOpenTask, generation = monitoringGeneration] in
@@ -2867,10 +2889,10 @@ public final class AppStore {
         // Ensure sidebar scope doesn't hide the opened document when browsing libraries
         if !keepMiddlePane {
             if case .library(let scopedID) = selectedSidebar, scopedID != docID.libraryID {
-                selectedSidebar = .library(docID.libraryID)
+                reconcileSidebar(.library(docID.libraryID))
             } else if case .folder(let scopedID, let folderPath) = selectedSidebar {
                 if scopedID != docID.libraryID || !WorkspaceDocumentList.matchesFolderPrefix(folderPath + "/", path: docID.relativePath) {
-                    selectedSidebar = .library(docID.libraryID)
+                    reconcileSidebar(.library(docID.libraryID))
                 }
             }
         }
@@ -3601,10 +3623,11 @@ public final class AppStore {
         }
     }
 
-    public var canGoBack: Bool { !backHistory.isEmpty }
-    public var canGoForward: Bool { !forwardHistory.isEmpty }
+    public var canGoBack: Bool { noteDrafts.active != nil || !backHistory.isEmpty }
+    public var canGoForward: Bool { noteDrafts.active == nil && !forwardHistory.isEmpty }
 
     public func goBack() {
+        if noteDrafts.active != nil { returnFromDraft(); return }
         sourceEditor.readingPosition.flush()
         guard let target = backHistory.popLast() else { return }
         if let current = currentDocumentID {

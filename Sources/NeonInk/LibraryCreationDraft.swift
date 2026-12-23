@@ -2,18 +2,37 @@ import NeonInkCore
 import SwiftUI
 import Synchronization
 
+/// A write prepared on the main actor can be revoked while it waits for disk
+/// access. The worker checks the captured root again just before publishing.
+final class LibraryCreationPermit: Sendable {
+    let library: LibraryRecord
+    private let revoked = Mutex(false)
+
+    init(_ library: LibraryRecord) {
+        self.library = library
+    }
+
+    var isRevoked: Bool { revoked.withLock { $0 } }
+
+    func revoke() {
+        revoked.withLock { $0 = true }
+    }
+
+    func authorize() throws -> LibraryRecord {
+        guard !isRevoked else { throw DocumentWriteError.libraryUnavailable(libraryID: library.id) }
+        return library
+    }
+}
+
 @MainActor @Observable
-final class LibraryCreationDraft: Identifiable {
+final class FolderCreationDraft: Identifiable {
     let id = UUID()
-    let kind: LibraryCreation
     let directory: String
-    let chooseLibrary: Bool
-    var library: LibraryRecord
-    var name: String {
+    let permit: LibraryCreationPermit
+    var library: LibraryRecord { permit.library }
+    var name = "New Folder" {
         didSet {
-            if kind == .folder, name != oldValue, !revoked.withLock({ $0 }) {
-                error = folderNameError
-            }
+            if name != oldValue, !permit.isRevoked { error = folderNameError }
         }
     }
 
@@ -25,29 +44,20 @@ final class LibraryCreationDraft: Identifiable {
 
     var error: String?
     var submitting = false
-    let revoked = Mutex(false)
 
-    init(kind: LibraryCreation, library: LibraryRecord, directory: String, chooseLibrary: Bool) {
-        self.kind = kind
-        self.library = library
+    init(library: LibraryRecord, directory: String) {
+        permit = LibraryCreationPermit(library)
         self.directory = directory
-        self.chooseLibrary = chooseLibrary
-        name = kind == .note ? "Untitled" : "New Folder"
     }
 
     func validate(_ libraries: [LibraryRecord]) {
         guard let current = libraries.first(where: { $0.id == library.id }),
               current.rootIdentity == library.rootIdentity, current.rootPath == library.rootPath,
               current.exclusions == library.exclusions else {
-            revoked.withLock { $0 = true }
+            permit.revoke()
             error = "Library changed. Cancel and choose a destination again."
             return
         }
-    }
-
-    nonisolated func authorize(_ record: LibraryRecord) throws -> LibraryRecord {
-        guard !revoked.withLock({ $0 }) else { throw DocumentWriteError.libraryUnavailable(libraryID: record.id) }
-        return record
     }
 }
 
@@ -57,13 +67,18 @@ extension AppStore {
     }
 
     var canBeginCreation: Bool {
-        creationLibraries.contains { selectedSidebar.libraryID == nil || $0.id == selectedSidebar.libraryID }
+        let id = documentScope.libraryID
+        return creationLibraries.contains { id == nil || $0.id == id }
     }
 
     func beginCreation(_ kind: LibraryCreation, at destination: SidebarSelection? = nil) {
         guard creation == nil, !organizingItem else { return }
-        let selection = destination ?? selectedSidebar
-        if kind == .folder, selection.libraryID == nil, libraries.count > 1 {
+        if kind == .note {
+            beginNote(at: destination)
+            return
+        }
+        let selection = destination ?? documentScope
+        if selection.libraryID == nil, libraries.count > 1 {
             choosingFolderParent = true
             return
         }
@@ -73,23 +88,27 @@ extension AppStore {
         focusFirstResultIn = nil
         focusedLibraryItem = nil
         isDistractionFree = false
-        let draft = LibraryCreationDraft(kind: kind, library: library, directory: selection.folderPath ?? "",
-                                         chooseLibrary: selection.libraryID == nil && choices.count > 1)
+        let draft = FolderCreationDraft(library: library, directory: selection.folderPath ?? "")
         if let snapshot = latestSnapshotsByLibrary[library.id] {
             let base = draft.name
             var number = 2
             let prefix = draft.directory.isEmpty ? "" : draft.directory + "/"
             while true {
-                let path = prefix + draft.name + (kind == .note ? ".md" : "")
+                let path = prefix + draft.name
                 if !snapshot.folders.contains(path), snapshot.documents[DocumentID(libraryID: library.id, relativePath: path)] == nil { break }
                 draft.name = "\(base) \(number)"
                 number += 1
             }
         }
-        if kind == .folder {
-            expandDestination(libraryID: library.id, directory: draft.directory)
-        }
+        expandDestination(libraryID: library.id, directory: draft.directory)
         creation = draft
+        noteDrafts.active?.editingPath = false
+    }
+
+    func cancelFolderCreation() {
+        guard let creation, !creation.submitting else { return }
+        self.creation = nil
+        noteDrafts.active?.focus()
     }
 
     func expandDestination(libraryID: UUID, directory: String) {
@@ -103,7 +122,7 @@ extension AppStore {
 
     func submitCreation() async {
         guard let draft = creation, !draft.submitting else { return }
-        if draft.kind == .folder, let error = draft.folderNameError {
+        if let error = draft.folderNameError {
             draft.error = error
             return
         }
@@ -111,26 +130,23 @@ extension AppStore {
         defer { draft.submitting = false }
         let library = draft.library
         let directory = draft.directory
-        let kind = draft.kind
+        let permit = draft.permit
         do {
             let path = try await Task.detached(priority: .userInitiated) { [name = draft.name, stateURL = persistence.fileURL] in
-                try kind.create(name: name, in: directory, library: library, stateURL: stateURL) {
-                    try draft.authorize(library)
+                try LibraryCreation.folder.create(name: name, in: directory, library: library, stateURL: stateURL) {
+                    try permit.authorize()
                 }
             }.value
             creation = nil
-            guard (try? draft.authorize(library)) != nil else { return }
+            guard !permit.isRevoked else { return }
             expandDestination(libraryID: library.id, directory: directory)
-            listFilterQuery = ""
-            let folder = kind == .folder ? path : directory
-            selectSidebar(folder.isEmpty ? .library(library.id) : .folder(libraryID: library.id, relativePath: folder))
-            scanLibrary(id: library.id, forceFullHash: false)
-            if kind == .note {
-                let id = DocumentID(libraryID: library.id, relativePath: path)
-                closeFind()
-                sourceEditor.newNoteFocus = id
-                openDocument(id)
+            if let note = noteDrafts.active {
+                note.focus()
+            } else {
+                listFilterQuery = ""
+                selectSidebar(.folder(libraryID: library.id, relativePath: path))
             }
+            scanLibrary(id: library.id, forceFullHash: false)
         } catch DocumentWriteError.conflict, DocumentWriteError.ioFailure(_, EEXIST), DocumentWriteError.invalidFileType {
             draft.error = "That name is taken. Choose another name."
         } catch DocumentWriteError.invalidPath(let reason) {

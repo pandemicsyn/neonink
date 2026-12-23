@@ -14,7 +14,7 @@ Press **⌥⌘F** to search the selected library or **All Libraries**. From a fo
 
 ## Organize files in the source build
 
-Select a library or folder and press **⌘N** for a new note or **⇧⌘N** for a new folder. Type the name in the sidebar. Return creates the item and Escape cancels.
+Press **⌘N** to start writing in Live Preview. Return adds a line. Use the title button to change the proposed filename or folder. **⌘S** creates the file. Escape or **⌘[** returns to the previous document. Resume unfinished notes from **Resume Draft** above the document list. For a new folder, press **⇧⌘N**, type the name in the sidebar and press Return to create it or Escape to cancel.
 
 Select a file or folder in the list or sidebar. From an empty document filter, press **↑** or **↓** to move focus into the list. To paste, choose a destination within the same library. Copy and Paste still act on text in the editor.
 

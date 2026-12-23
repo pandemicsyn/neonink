@@ -5,15 +5,15 @@ import NeonInkRendering
 import SwiftUI
 
 extension AppStore {
-    var missingFolderParent: LibraryCreationDraft? {
-        guard let draft = creation, draft.kind == .folder else { return nil }
+    var missingFolderParent: FolderCreationDraft? {
+        guard let draft = creation else { return nil }
         if library(for: draft.library.id) == nil { return draft }
         guard !draft.directory.isEmpty else { return nil }
         return latestSnapshotsByLibrary[draft.library.id]?.folders.contains(draft.directory) == true ? nil : draft
     }
 
     func editingUnder(_ id: UUID, path: String) -> Bool {
-        guard let creation, creation.kind == .folder, creation.library.id == id else { return false }
+        guard let creation, creation.library.id == id else { return false }
         return path.isEmpty || creation.directory == path || creation.directory.utf8.starts(with: (path + "/").utf8)
     }
 }
@@ -56,7 +56,7 @@ struct UnavailableFolderParent: View {
         if let draft = store.missingFolderParent {
             VStack(alignment: .leading) {
                 Text("Can’t find the parent for “\(draft.name)”.").textSelection(.enabled)
-                Button("Cancel New Folder") { store.creation = nil }
+                Button("Cancel New Folder") { store.cancelFolderCreation() }
                     .disabled(draft.submitting).keyboardShortcut(.cancelAction)
             }.padding(10)
         }
@@ -86,7 +86,7 @@ struct InlineFolderRow: View {
     let path: String
     let depth: Int
     var body: some View {
-        if let draft = store.creation, draft.kind == .folder, draft.library.id == libraryID, draft.directory == path {
+        if let draft = store.creation, draft.library.id == libraryID, draft.directory == path {
             FolderNameEditor(store: store, draft: draft, depth: depth).id(draft.id)
         }
     }
@@ -94,7 +94,7 @@ struct InlineFolderRow: View {
 
 private struct FolderNameEditor: View {
     let store: AppStore
-    @Bindable var draft: LibraryCreationDraft
+    @Bindable var draft: FolderCreationDraft
     let depth: Int
     @State private var focusRequest = 0
 
@@ -108,7 +108,7 @@ private struct FolderNameEditor: View {
                     .accessibilityLabel("New folder in \(path.isEmpty ? store.libraryLabel(for: libraryID) : path)")
                 Button { submit(draft) } label: { Image(systemName: "checkmark.circle.fill").foregroundStyle(store.activeColors.accent.swiftUIColor) }
                     .disabled(draft.folderNameError != nil).help("Create Folder").accessibilityLabel("Create Folder")
-                Button { store.creation = nil } label: { Image(systemName: "xmark.circle").foregroundStyle(store.activeColors.mutedText.swiftUIColor) }
+                Button { store.cancelFolderCreation() } label: { Image(systemName: "xmark.circle").foregroundStyle(store.activeColors.mutedText.swiftUIColor) }
                     .help("Cancel").accessibilityLabel("Cancel New Folder")
             }.buttonStyle(.plain)
             if let error = draft.error {
@@ -123,7 +123,7 @@ private struct FolderNameEditor: View {
         .padding(.vertical, 3)
     }
 
-    private func submit(_ draft: LibraryCreationDraft) {
+    private func submit(_ draft: FolderCreationDraft) {
         Task {
             guard store.creation === draft else { return }
             await store.submitCreation()
@@ -136,7 +136,7 @@ private struct FolderNameEditor: View {
 /// Wait until the field is in its window and the current layout pass has ended.
 private struct FolderNameField: NSViewRepresentable {
     let store: AppStore
-    let draft: LibraryCreationDraft
+    let draft: FolderCreationDraft
     let focusRequest: Int
     let submit: () -> Void
 
@@ -169,7 +169,7 @@ private struct FolderNameField: NSViewRepresentable {
             guard let owner, owner.store.creation === owner.draft, !owner.draft.submitting, !textView.hasMarkedText() else { return false }
             switch selector {
             case #selector(NSResponder.cancelOperation(_:)):
-                owner.store.creation = nil
+                owner.store.cancelFolderCreation()
             case #selector(NSResponder.insertNewline(_:)):
                 owner.draft.name = stringValue
                 owner.submit()

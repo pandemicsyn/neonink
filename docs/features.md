@@ -36,13 +36,19 @@ Neon Ink shows every [theme](themes.md) in one gallery and marks HTML files with
 
 ### Create and organize files and folders
 
-In the source build, select a library or folder and choose **File → New Note** (`⌘N`) or **New Folder** (`⇧⌘N`). You can also right-click the destination or click the folder-plus button beside a library or folder. From All Libraries, choose a library if you have more than one.
+In the source build, select a library or folder and choose **File → New Note** (`⌘N`) or **New Folder** (`⇧⌘N`). You can also right-click the destination or use the buttons in an empty library. The compose button beside the document list title also opens a new note.
 
-The new folder appears under its parent in the sidebar. Return creates and selects it. Escape cancels without writing a directory. If the name is taken, edit it in place.
+Start typing in Live Preview. Return adds a line. The first useful line suggests a filename, and your Markdown stays exactly as written. Click the title to edit the filename or choose a different folder. In All Libraries, check the open document’s folder or choose a destination when you save. Neon Ink keeps a Markdown extension you enter (`.md`, `.markdown`, `.mdown` or `.mkd`) and adds `.md` otherwise.
+
+Press **⌘S** to create the complete file. Check the suggested number if the name is taken. Later edits leave the filename alone. Before that first save, drafts stay in your local profile. Escape or Back drops an empty draft and keeps writing available under **Resume Draft** in the document list, even after relaunch.
+
+If Neon Ink can’t save a private draft, it cancels Quit. Check your storage and try again, or resume the draft and save it to a library. Use **Discard Draft** only if you no longer need the text. If the recovery file is damaged, Neon Ink keeps a copy and shows its location at launch.
+
+Click the folder-plus button beside a library or folder, or use **⇧⌘N**. In All Libraries, choose a parent if you have more than one library. Type the name in the sidebar. Return creates the folder and Escape cancels. If the name is taken, edit it in place. Empty folders stay visible after relaunch.
 
 Folder counts show Markdown and HTML documents. When there are no notes, the list can show up to eight visible attachments directly inside the folder. Click a filename to reveal it in Finder, or choose **Show in Finder** to locate the folder. Large folders may show a partial list without a total. **New Note** targets the selected folder.
 
-Name a new note in the sidebar. Press Return to create it or Escape to cancel. If the name is taken, enter a different one. New notes open ready to type. Neon Ink keeps the Markdown extension you enter (`.md`, `.markdown`, `.mdown` or `.mkd`) and adds `.md` to any other name. Empty folders stay visible after relaunch. Creating an item leaves agent permissions unchanged and keeps your own work out of the review Inbox.
+Creating an item leaves agent permissions unchanged and keeps your own work out of the review Inbox.
 
 To organize saved files, select a document or folder and open **Library**, or right-click the item. Finish active edits and saves first.
 

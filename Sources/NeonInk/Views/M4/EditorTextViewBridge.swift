@@ -30,6 +30,16 @@ public final class MarkdownSourceTextView: NSTextView {
     /// Dedicated fallback undo manager when not attached to a window or delegate.
     public var fallbackUndoManager: UndoManager?
 
+    var onCancelDraft: (() -> Void)?
+
+    override public func cancelOperation(_ sender: Any?) {
+        if let onCancelDraft, !hasMarkedText(), enclosingScrollView?.isFindBarVisible != true {
+            onCancelDraft()
+        } else {
+            super.cancelOperation(sender)
+        }
+    }
+
     /// SwiftUI can update the representable before AppKit attaches its scroll view.
     /// Wait for both events and finish the handoff outside the current layout pass.
     var pendingFocus: ((MarkdownSourceTextView) -> Void)? {

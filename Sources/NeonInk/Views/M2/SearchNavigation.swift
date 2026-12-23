@@ -25,7 +25,7 @@ struct SearchCursor: Equatable {
 
 extension AppStore {
     var launchScope: FullTextSearchScope {
-        selectedSidebar.libraryID.map(FullTextSearchScope.library) ?? .allLibraries
+        documentScope.libraryID.map(FullTextSearchScope.library) ?? .allLibraries
     }
 
     func startTextSearch(filterFocused: Bool) {
@@ -53,7 +53,7 @@ struct FilterSearchAction: View {
     @Environment(AppSceneCoordinator.self) private var coordinator: AppSceneCoordinator?
 
     var body: some View {
-        let scope = store.selectedSidebar.libraryID.map { store.libraryLabel(for: $0) } ?? "All Libraries"
+        let scope = store.documentScope.libraryID.map { store.libraryLabel(for: $0) } ?? "All Libraries"
         Button {
             store.searchFilteredText()
             coordinator?.requestedPaneFocus = .search

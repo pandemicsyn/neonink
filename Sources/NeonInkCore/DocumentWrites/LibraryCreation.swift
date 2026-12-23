@@ -5,7 +5,7 @@ public enum LibraryCreation: Sendable {
     case note, folder
 
     public func create(
-        name: String, in directory: String, library: LibraryRecord, stateURL: URL,
+        name: String, in directory: String, library: LibraryRecord, stateURL: URL, markdown: String = "", expectedParent: FilesystemIdentity? = nil,
         reauthorize: @Sendable () throws -> LibraryRecord
     ) throws -> String {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -21,9 +21,9 @@ public enum LibraryCreation: Sendable {
         case .note:
             let target = try DocumentWritePathGuard.validateTargetSyntaxAndFormat(path: path)
             _ = try PinnedDocumentWriteTransaction.execute(
-                library: library, target: target, plan: .create(proposedBytes: Data()),
+                library: library, target: target, plan: .create(proposedBytes: Data(markdown.utf8)),
                 transformExisting: { $0 }, preview: false, stateURL: stateURL, limits: .default,
-                hooks: .none, allowMissingParents: false,
+                hooks: .none, allowMissingParents: false, expectedParent: expectedParent,
                 validatePinnedRoot: Self.verify, reauthorize: reauthorize
             )
         case .folder:
@@ -62,6 +62,38 @@ public enum LibraryCreation: Sendable {
             }
         }
         return path
+    }
+
+    /// Probe the actual directory without following links, creating parents or publishing a file.
+    public static func existingNames(in directory: String, library: LibraryRecord, probeOnly: Bool = false) throws -> (identity: FilesystemIdentity, names: Set<String>) {
+        let path = directory.isEmpty ? "Note.md" : directory + "/Note.md"
+        let target = try DocumentWritePathGuard.validateTargetSyntaxAndFormat(path: path)
+        let root = try DocumentWritePathGuard.openPinnedRootDirectory(for: library)
+        defer { root.close() }
+        try verify(library, library, root.fd)
+        guard let parent = try DocumentWritePathGuard.walkToParentDirectory(
+            rootFD: root.fd, target: target, createMissing: false, stopOnMissingForPreview: false
+        ) else { throw DocumentWriteError.fileNotFound(path: directory) }
+        defer { parent.close() }
+        guard faccessat(parent.fd, ".", W_OK | X_OK, 0) == 0 else {
+            throw DocumentWriteError.ioFailure(operation: "faccessat", errno: errno)
+        }
+        if probeOnly { return (parent.identity, []) }
+        let fd = dup(parent.fd)
+        guard fd >= 0, let stream = fdopendir(fd) else {
+            let code = errno
+            if fd >= 0 { close(fd) }
+            throw DocumentWriteError.ioFailure(operation: "fdopendir", errno: code)
+        }
+        defer { closedir(stream) }
+        var names = Set<String>()
+        while let entry = readdir(stream) {
+            let name = withUnsafeBytes(of: &entry.pointee.d_name) { raw in
+                String(decoding: raw.prefix(while: { $0 != 0 }), as: UTF8.self)
+            }
+            names.insert(name.lowercased())
+        }
+        return (parent.identity, names)
     }
 
     private static func verify(_ original: LibraryRecord, _ current: LibraryRecord, _ fd: Int32) throws {

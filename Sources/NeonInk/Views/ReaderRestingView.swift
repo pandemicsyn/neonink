@@ -34,7 +34,7 @@ enum ReaderRestingState: Equatable {
 
 extension AppStore {
     var documentListLocation: String {
-        switch selectedSidebar {
+        switch documentScope {
         case .allLibraries: "your libraries"
         case .library(let id): "“\(libraryLabel(for: id))”"
         case .folder(_, let path): "“\(path)”"
