@@ -264,6 +264,9 @@ public enum DocumentLoader {
                 libraryRootURL: library.rootURL
             ))
         }
+        if body.utf8.contains(47), body.range(of: "neonink://open?", options: .caseInsensitive) != nil {
+            parser.plugins.append(ReaderNoteLinks(source: body))
+        }
         let outcome = parser.parseOutcome(body)
 
         switch outcome {

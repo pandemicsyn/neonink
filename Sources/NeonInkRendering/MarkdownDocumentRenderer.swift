@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import MarkdownKit
 import NeonInkCore
+import NeonInkLinks
 
 public struct RenderedBlock: Equatable, Sendable {
     public enum Kind: Equatable, Sendable {
@@ -1156,6 +1157,13 @@ public enum MarkdownDocumentRenderer {
         }
     }
 
+    /// Treat even authored tokens as untrusted. Only expose the validated original
+    /// URL to TextKit, so clicking uses the same route as a system open event.
+    static func noteURL(from token: String) -> URL? {
+        guard let url = ReaderNoteToken.candidate(from: token), NoteLink(url) != nil else { return nil }
+        return url
+    }
+
     private static func enforceLinkStyling(
         in attr: NSMutableAttributedString,
         linkColor: NSColor
@@ -1165,6 +1173,13 @@ public enum MarkdownDocumentRenderer {
 
         attr.enumerateAttribute(.link, in: fullRange, options: []) { value, range, _ in
             guard value != nil else { return }
+            if let href = (value as? URL)?.absoluteString, href.hasPrefix(ReaderNoteToken.prefix) {
+                guard let url = noteURL(from: href) else {
+                    attr.removeAttribute(.link, range: range)
+                    return
+                }
+                attr.addAttribute(.link, value: url, range: range)
+            }
             attr.addAttributes([
                 .underlineStyle: NSUnderlineStyle.single.rawValue,
                 .foregroundColor: linkColor

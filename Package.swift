@@ -41,6 +41,7 @@ let package = Package(
         .target(
             name: "NeonInkRendering",
             dependencies: [
+                "NeonInkLinks",
                 "NeonInkCore",
                 .product(name: "MarkdownKit", package: "MarkdownKit"),
                 .product(name: "Markdown", package: "swift-markdown")
@@ -76,6 +77,7 @@ let package = Package(
         .testTarget(
             name: "NeonInkTests",
             dependencies: [
+                "NeonInkLinks",
                 .product(name: "MCP", package: "swift-sdk"),
                 "NeonInkCore",
                 "NeonInkMCP",
