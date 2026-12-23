@@ -399,6 +399,7 @@ struct NeonInkApp: App {
 }
 
 struct NeonInkCommands: Commands {
+    @FocusedValue(\.nameFilterActive) private var nameFilterActive
     @FocusedValue(\.libraryTarget) private var itemTarget
     @FocusedValue(\.changeNavigation) private var changes
     let store: AppStore
@@ -462,7 +463,9 @@ struct NeonInkCommands: Commands {
             .keyboardShortcut("k", modifiers: .command)
 
             Button("Search Text…") {
-                coordinator.showPane(.search, in: store)
+                store.isDistractionFree = false
+                store.startTextSearch(filterFocused: nameFilterActive == true)
+                coordinator.requestedPaneFocus = .search
                 openMainReaderWindow()
             }
             .keyboardShortcut("f", modifiers: [.command, .option])
@@ -881,7 +884,7 @@ struct MainContentView: View {
                                 store.rebuildSearchIndex()
                             },
                             onDismiss: {
-                                store.dismissSearch()
+                                store.closeSearch()
                                 coordinator.requestedPaneFocus = store.middlePane
                             }
                         )
