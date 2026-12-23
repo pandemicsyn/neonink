@@ -131,6 +131,10 @@ struct ObsidianVaultTests {
         let labels = VaultLocation.labels(for: urls)
         #expect(labels.map(\.id) == urls)
         #expect(labels.map(\.context) == ["Archive › Trips", "Fieldwork › Trips", "Cloud", "Fieldwork › Trips › Northlight"])
+        #expect(labels.map(\.accessibilityLabel) == [
+            "Northlight, Archive › Trips", "Northlight, Fieldwork › Trips",
+            "Coastlines, Cloud", "Journal, Fieldwork › Trips › Northlight"
+        ])
     }
 
     @Test func `retry keeps optional media separate from required notes`() throws {
