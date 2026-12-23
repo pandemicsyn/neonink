@@ -2,6 +2,17 @@ import AppKit
 import NeonInkCore
 
 extension AppStore {
+    /// Browsing stays put underneath a draft. Its list, sidebar and commands
+    /// follow the proposed destination until the writer leaves the editor.
+    var documentScope: SidebarSelection {
+        guard let draft = noteDrafts.active, noteDrafts.previousSidebar == selectedSidebar else { return selectedSidebar }
+        guard let location = draft.buffer.location, let library = library(for: location.library.id),
+              location.matches(library) else { return .allLibraries }
+        return location.directory.isEmpty
+            ? .library(library.id)
+            : .folder(libraryID: library.id, relativePath: location.directory)
+    }
+
     var needsWorkspaceDraftFlush: Bool {
         sourceEditor.needsDraftFlush || noteDrafts.needsFlush
     }
@@ -25,7 +36,7 @@ extension AppStore {
     }
 
     func beginNote(at destination: SidebarSelection?) {
-        let scope = destination ?? selectedSidebar
+        let scope = destination ?? documentScope
         var location: NoteLocation?
         if let id = scope.libraryID {
             location = library(for: id).map { NoteLocation($0, scope.folderPath ?? "") }
@@ -74,6 +85,7 @@ extension AppStore {
                 noteDrafts.previousResponder = field.delegate as? NSResponder
             } else { noteDrafts.previousResponder = responder }
             noteDrafts.previousPane = middlePane
+            noteDrafts.previousSidebar = selectedSidebar
         }
         sourceEditor.newNoteFocus = nil
         focusFirstResultIn = nil
@@ -91,6 +103,8 @@ extension AppStore {
         if let id = history.last, let last = noteDrafts.items.first(where: { $0.id == id }) {
             noteDrafts.history = Array(history.dropLast())
             noteDrafts.active = last
+            // A parked draft may have missed a reconnect or a parent replacement.
+            locate(last, at: last.buffer.location, explicit: false)
             return
         }
         middlePane = noteDrafts.previousPane
@@ -148,6 +162,9 @@ extension AppStore {
             }
             draft.buffer.parent = identity
             draft.taken = names.names
+            if noteDrafts.active === draft {
+                expandDestination(libraryID: location.library.id, directory: location.directory)
+            }
         }
     }
 
@@ -186,7 +203,7 @@ extension AppStore {
             draft.editingPath = true
             return
         }
-        let permit = LibraryCreationDraft(kind: .note, library: library, directory: location.directory, chooseLibrary: false)
+        let permit = LibraryCreationPermit(library)
         draft.authorization = permit
         draft.saving = true
         draft.accessError = nil
@@ -203,7 +220,7 @@ extension AppStore {
             }
             let path = try await Task.detached(priority: .userInitiated) { [state = persistence.fileURL] in
                 try LibraryCreation.note.create(name: name, in: location.directory, library: library, stateURL: state, markdown: text, expectedParent: parent.filesystemIdentity) {
-                    try permit.authorize(library)
+                    try permit.authorize()
                 }
             }.value
             guard draft.buffer.text.utf8.elementsEqual(text.utf8) else {
@@ -219,7 +236,7 @@ extension AppStore {
             noteDrafts.persist()
             let wasActive = noteDrafts.active === draft
             if wasActive { noteDrafts.park() }
-            guard (try? permit.authorize(library)) != nil else { return }
+            guard !permit.isRevoked else { return }
             scanLibrary(id: library.id, forceFullHash: false)
             guard wasActive else { return }
             let id = DocumentID(libraryID: library.id, relativePath: path)

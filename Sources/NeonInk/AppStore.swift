@@ -85,7 +85,8 @@ public final class AppStore {
     }
 
     let noteDrafts: NoteDrafts
-    var creation: LibraryCreationDraft?
+    var choosingFolderParent = false
+    var creation: FolderCreationDraft?
     public var folderTreesByLibrary: [UUID: [FolderNode]] = [:]
     public var offlineLibraryIDs: Set<UUID> = [] { didSet { validateNoteLocations() } }
     public var scanningLibraryIDs: Set<UUID> = []
@@ -129,7 +130,7 @@ public final class AppStore {
     private(set) var changedSinceReading: Set<DocumentID> = []
 
     func searchFilteredText() {
-        let scope = selectedSidebar.libraryID.map(FullTextSearchScope.library) ?? .allLibraries
+        let scope = documentScope.libraryID.map(FullTextSearchScope.library) ?? .allLibraries
         searchQuery = listFilterQuery
         selectSearch(scope: scope)
     }
@@ -1129,7 +1130,7 @@ public final class AppStore {
         if case .folder(libraryID, let path) = selectedSidebar,
            previousFolders?.contains(path) != false, !snapshot.folders.contains(path),
            !items.contains(where: { WorkspaceDocumentList.matchesFolderPrefix(path + "/", path: $0.relativePath) }) {
-            selectedSidebar = .library(libraryID)
+            reconcileSidebar(.library(libraryID))
         }
         invalidateRecentlyChangedItems(purgeStaleCache: false)
 
@@ -1445,7 +1446,7 @@ public final class AppStore {
             searchScope = scope
         } else if middlePane != .search,
                   searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  let libID = selectedSidebar.libraryID {
+                  let libID = documentScope.libraryID {
             searchScope = .library(libID)
         }
         middlePane = .search
@@ -2214,6 +2215,7 @@ public final class AppStore {
             bookmarkData: bookmark,
             rootIdentity: LibraryRootIdentity.capture(at: canonical)
         )
+        noteDrafts.park()
         if libraries.isEmpty { focusFirstResultIn = record.id }
         libraries.append(record)
         welcomeFlow.complete(persistImmediately: false)
@@ -2515,7 +2517,7 @@ public final class AppStore {
         if sharingEditorLibrary?.id == id {
             sharingEditorLibrary = nil
         }
-        selectedSidebar = candidateSidebar
+        reconcileSidebar(candidateSidebar)
         if searchScope == .library(id) {
             searchScope = .allLibraries
         }
@@ -2642,12 +2644,18 @@ public final class AppStore {
 
     public var visibleDocuments: [DocumentItem] {
         WorkspaceDocumentList.documents(
-            in: selectedSidebar, filter: listFilterQuery, libraries: libraries, documentsByLibrary: documentsByLibrary
+            in: documentScope, filter: listFilterQuery, libraries: libraries, documentsByLibrary: documentsByLibrary
         )
     }
 
     public var duplicateFileNamesInVisibleList: Set<String> {
         WorkspaceDocumentList.duplicateFileNames(in: visibleDocuments)
+    }
+
+    /// A background scan can update the scope beneath a private draft.
+    func reconcileSidebar(_ selection: SidebarSelection) {
+        if noteDrafts.active != nil { noteDrafts.previousSidebar = selection }
+        selectedSidebar = selection
     }
 
     public func selectSidebar(_ selection: SidebarSelection) {
@@ -2883,10 +2891,10 @@ public final class AppStore {
         // Ensure sidebar scope doesn't hide the opened document when browsing libraries
         if !keepMiddlePane {
             if case .library(let scopedID) = selectedSidebar, scopedID != docID.libraryID {
-                selectedSidebar = .library(docID.libraryID)
+                reconcileSidebar(.library(docID.libraryID))
             } else if case .folder(let scopedID, let folderPath) = selectedSidebar {
                 if scopedID != docID.libraryID || !WorkspaceDocumentList.matchesFolderPrefix(folderPath + "/", path: docID.relativePath) {
-                    selectedSidebar = .library(docID.libraryID)
+                    reconcileSidebar(.library(docID.libraryID))
                 }
             }
         }

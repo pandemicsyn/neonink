@@ -255,10 +255,16 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
         let position = NSPoint(x: point.x - view.textContainerOrigin.x, y: point.y - view.textContainerOrigin.y)
         if let content = view.textContentStorage, let fragment = view.textLayoutManager?.textLayoutFragment(for: position),
            let paragraph = fragment.textElement as? NSTextParagraph, paragraph.attributedString.length > 0,
-           let table = paragraph.attributedString.attribute(.attachment, at: 0, effectiveRange: nil) as? LivePreviewTableSection {
+           let attachment = paragraph.attributedString.attribute(.attachment, at: 0, effectiveRange: nil) as? NSTextAttachment,
+           attachment is LivePreviewTableSection || openLink != nil {
             let start = fragment.rangeInElement.location
             let rect = fragment.frameForTextAttachment(at: start).offsetBy(dx: fragment.layoutFragmentFrame.minX, dy: fragment.layoutFragmentFrame.minY)
-            guard openLink == nil, rect.contains(position) else { return false }
+            guard rect.contains(position) else { return false }
+            if let openLink, let link = (attachment as? MediaAttachment)?.wiki {
+                openLink(link.href)
+                return true
+            }
+            guard openLink == nil, let table = attachment as? LivePreviewTableSection else { return false }
             let offset = table.sourceOffset(at: CGPoint(x: position.x - rect.minX, y: position.y - rect.minY))
             let target = content.offset(from: content.documentRange.location, to: start) + offset
             guard target <= text.length else { return false }
@@ -312,6 +318,20 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
               media.block(at: range.location) == nil, !media.isCode(at: range.location),
               let box = markup.task(in: text.substring(with: range)) else { return nil }
         return (box, range)
+    }
+
+    public var selectedImage: WikiLink? {
+        guard let view, view.isEditable, !view.hasMarkedText(), let text = view.textStorage?.mutableString else { return nil }
+        let selection = view.selectedRange()
+        guard selection.length == 0, selection.location <= text.length else { return nil }
+        let range = text.paragraphRange(for: selection)
+        guard range.length <= LivePreviewMarkup.maxLength, !media.isCode(at: range.location),
+              media.block(at: range.location) == nil else { return nil }
+        let line = text.substring(with: range)
+        guard LivePreviewMedia.imagePrefix(in: line) != nil,
+              let link = WikiLink.matches(line).first, link.isImage,
+              link.raw == line.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
+        return link
     }
 
     public var canToggleTaskAtSelection: Bool { selectedTask() != nil }

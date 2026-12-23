@@ -80,7 +80,7 @@ final class NoteDraft: Identifiable {
     var probe: Task<Void, Never>?
     var probeID = UUID()
     weak var editor: MarkdownSourceTextView?
-    var authorization: LibraryCreationDraft?
+    var authorization: LibraryCreationPermit?
     var scrollOrigin: NSPoint?
 
     init(_ buffer: NoteBuffer) {
@@ -134,12 +134,14 @@ final class NoteDrafts {
     var history: [UUID] = []
     var savedSelection: (DocumentID, EditorSelection)?
     var previousPane: WorkspaceMiddlePane = .documents
+    var previousSidebar: SidebarSelection = .allLibraries
     weak var previousResponder: NSResponder?
     var recoveryError: String?
     var recent: [NoteLocation] = []
 
     private var restoring = false
     private var protectedFile = false
+    private var recoveryRead: Task<Recovery, Never>?
     private var cleanupWarningShown = false
 
     init(state: URL) {
@@ -209,7 +211,7 @@ final class NoteDrafts {
             guard let location = item.buffer.location else { continue }
             if !libraries.contains(where: location.matches) || offline.contains(location.library.id) {
                 item.disconnected = true
-                item.authorization?.revoked.withLock { $0 = true }
+                item.authorization?.revoke()
                 item.accessError = "Folder unavailable. Reconnect or choose a folder."
             }
         }
@@ -277,11 +279,27 @@ final class NoteDrafts {
         return !needsFlush
     }
 
+    /// A foreground retry and a simultaneous Quit must read the old file only
+    /// once, merging recovered notes before allowing any new snapshot to write.
+    private func reopenRecoveryIfNeeded() async {
+        guard protectedFile else { return }
+        let read = recoveryRead ?? Task.detached { [file] in Self.readRecovery(file) }
+        recoveryRead = read
+        let recovery = await read.value
+        guard recoveryRead == read else { return }
+        recoveryRead = nil
+        restore(recovery)
+        if !protectedFile { recoveryError = nil }
+    }
+
+    func retryRecovery() async {
+        guard protectedFile || recoveryError != nil else { return }
+        await reopenRecoveryIfNeeded()
+        if !protectedFile { persist() }
+    }
+
     func flushBeforeClosing() async -> Bool {
-        if needsFlush && protectedFile {
-            let recovery = await Task.detached { [file] in Self.readRecovery(file) }.value
-            restore(recovery)
-        }
+        if needsFlush { await reopenRecoveryIfNeeded() }
         while needsFlush {
             let (token, write) = snapshot()
             let success = await withCheckedContinuation { continuation in

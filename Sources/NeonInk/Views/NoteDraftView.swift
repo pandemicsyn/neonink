@@ -52,7 +52,7 @@ struct NoteDraftView: View {
                     }
                     if let point = draft.scrollOrigin { view.enclosingScrollView?.contentView.scroll(to: point) }
                     draft.scrollOrigin = nil
-                    draft.focus()
+                    if store.creation == nil { draft.focus() }
                 }, undoController: undo,
                 onSaveShortcut: { Task { await store.saveNote(draft) } },
                 onReturnToReaderShortcut: { store.returnFromDraft() }
@@ -61,7 +61,10 @@ struct NoteDraftView: View {
             Divider()
             HStack(spacing: 10) {
                 Label("Draft", systemImage: "square.and.pencil").fontWeight(.medium)
-                if let error = store.noteDrafts.recoveryError ?? draft.accessError ?? draft.warning {
+                if let error = store.noteDrafts.recoveryError {
+                    Label(error, systemImage: "exclamationmark.triangle").lineLimit(2).help(error)
+                    Button("Retry") { Task { await store.noteDrafts.retryRecovery() } }.buttonStyle(.link)
+                } else if let error = draft.accessError ?? draft.warning {
                     Button { draft.editingPath = true } label: {
                         Label(error, systemImage: "exclamationmark.triangle")
                             .lineLimit(2).truncationMode(.middle)
@@ -108,8 +111,34 @@ struct NoteDraftTitle: View {
         .help("\(path) › \(draft.filename)")
         .popover(isPresented: $draft.editingPath) {
             NotePathPicker(store: store, draft: draft)
-                .onDisappear { if store.noteDrafts.active === draft { draft.focus() } }
+                .onDisappear { if store.noteDrafts.active === draft, store.creation == nil { draft.focus() } }
         }
+    }
+}
+
+/// Capture the actual folder sets for the task key. Unrelated document scans
+/// don't disturb the picker, but new folders and changes in access refresh it.
+struct NoteFolderQuery: Equatable, Sendable {
+    private struct Source: Equatable, Sendable {
+        let root: NoteLocation
+        let paths: Set<String>
+    }
+
+    private let sources: [Source]
+    let query: String
+
+    @MainActor
+    init(store: AppStore, query: String) {
+        self.query = query
+        sources = store.creationLibraries.map {
+            Source(root: NoteLocation($0), paths: store.latestSnapshotsByLibrary[$0.id]?.folders ?? [])
+        }
+    }
+
+    func results() -> [NoteLocation] {
+        sources.flatMap { source in
+            [source.root] + source.paths.sorted().map { NoteLocation(source.root.library, $0) }
+        }.filter { query.isEmpty || ($0.library.displayName + "/" + $0.directory).localizedCaseInsensitiveContains(query) }
     }
 }
 
@@ -121,6 +150,7 @@ private struct NotePathPicker: View {
     @FocusState private var naming: Bool
 
     var body: some View {
+        let request = NoteFolderQuery(store: store, query: query)
         VStack(alignment: .leading, spacing: 9) {
             Text("Filename").font(.headline)
             TextField(NoteBuffer.suggestion(draft.buffer.text), text: $draft.buffer.name)
@@ -156,13 +186,8 @@ private struct NotePathPicker: View {
             }
         }.padding(16).frame(width: 340)
             .onAppear { naming = draft.buffer.location != nil }
-            .task(id: query) {
-                let roots = store.creationLibraries.map { (NoteLocation($0), store.latestSnapshotsByLibrary[$0.id]?.folders ?? []) }
-                let result = await Task.detached { [query] in
-                    roots.flatMap { root, paths in
-                        [root] + paths.sorted().map { NoteLocation(root.library, $0) }
-                    }.filter { query.isEmpty || ($0.library.displayName + "/" + $0.directory).localizedCaseInsensitiveContains(query) }
-                }.value
+            .task(id: request) {
+                let result = await Task.detached { request.results() }.value
                 if !Task.isCancelled { folders = result }
             }
     }

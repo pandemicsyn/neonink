@@ -50,7 +50,7 @@ struct QuickOpenSheet: View {
     @State private var selection: DocumentID?
     @FocusState private var isSearchFocused: Bool
 
-    private var library: UUID? { store.selectedSidebar.libraryID }
+    private var library: UUID? { store.documentScope.libraryID }
     private var matches: QuickOpenMatches {
         QuickOpenMatches(query: query, scope: scope, library: library, libraries: store.libraries, catalog: store.documentsByLibrary)
     }

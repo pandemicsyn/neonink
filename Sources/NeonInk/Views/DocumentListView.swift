@@ -14,7 +14,7 @@ struct DocumentListView: View {
     }
 
     private var scopeTitle: String {
-        switch store.selectedSidebar {
+        switch store.documentScope {
         case .allLibraries:
             return "All Libraries"
         case .library(let id):
@@ -25,7 +25,7 @@ struct DocumentListView: View {
     }
 
     private var selectedOfflineLibrary: LibraryRecord? {
-        guard let libID = store.selectedSidebar.libraryID,
+        guard let libID = store.documentScope.libraryID,
               store.offlineLibraryIDs.contains(libID) else {
             return nil
         }
@@ -46,7 +46,7 @@ struct DocumentListView: View {
         let selectedID = selectedIndex.map { documents[$0].id }
         let accessibilityID = Self.accessibilitySelection(highlighted: selectedID, open: store.noteDrafts.active == nil ? store.currentDocumentID : nil)
         let duplicates = store.duplicateFileNamesInVisibleList
-        let isAllLibraries = (store.selectedSidebar == .allLibraries)
+        let isAllLibraries = (store.documentScope == .allLibraries)
 
         return VStack(spacing: 0) {
             header(documents: documents, duplicates: duplicates, colors: colors, proxy: proxy)
@@ -62,6 +62,9 @@ struct DocumentListView: View {
                 Spacer()
             } else if store.libraries.isEmpty {
                 noLibrariesEmptyState(colors: colors)
+            } else if documents.isEmpty, let context = store.folderContext {
+                FolderContentsView(store: store, context: context)
+                    .id(context.source)
             } else if documents.isEmpty || selectedOfflineLibrary != nil, let state = store.restingReader {
                 switch state {
                 case .scanning, .reconnect:
@@ -209,7 +212,7 @@ struct DocumentListView: View {
             for: item, from: previous, to: index, count: documents.count,
             libraryName: store.library(for: item.libraryID)?.displayName ?? "Library",
             isDuplicate: duplicates.contains(item.fileName.lowercased()),
-            isAllLibraries: store.selectedSidebar == .allLibraries
+            isAllLibraries: store.documentScope == .allLibraries
         ) {
             AccessibilityNotification.Announcement(message).post()
         }
@@ -225,9 +228,11 @@ struct DocumentListView: View {
                     .font(.headline).lineLimit(1).truncationMode(.middle)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 4)
-                Button("New Note", systemImage: "square.and.pencil") { store.beginCreation(.note) }
-                    .labelStyle(.iconOnly).buttonStyle(.borderless).help("New Note (⌘N)")
-                    .disabled(store.creation != nil || store.organizingItem)
+                if !documents.isEmpty || store.noteDrafts.active != nil || !store.listFilterQuery.isEmpty {
+                    Button("New Note", systemImage: "square.and.pencil") { store.beginCreation(.note) }
+                        .labelStyle(.iconOnly).buttonStyle(.borderless).help("New Note (⌘N)")
+                        .disabled(store.creation != nil || store.organizingItem)
+                }
             }
 
             HStack(spacing: 6) {
@@ -407,8 +412,6 @@ struct DocumentListView: View {
             if !hasFilter, store.canBeginCreation {
                 Button("New Note") { store.beginCreation(.note) }
                     .buttonStyle(.borderedProminent).disabled(store.creation != nil)
-                Button("New Folder") { store.beginCreation(.folder) }
-                    .disabled(store.creation != nil)
             }
 
             if hasFilter {

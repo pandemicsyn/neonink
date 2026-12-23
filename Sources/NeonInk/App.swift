@@ -527,7 +527,7 @@ struct NeonInkCommands: Commands {
             Button("Undo Move to Trash") { store.undoTrash() }
                 .disabled(store.lastTrashedItem == nil || store.organizingItem)
             Divider()
-            if let id = store.selectedSidebar.libraryID, let library = store.library(for: id) {
+            if let id = store.documentScope.libraryID, let library = store.library(for: id) {
                 LibraryActions(store: store, library: library)
             } else {
                 Button("Choose a Library in the Sidebar") {}.disabled(true)
@@ -855,7 +855,7 @@ struct MainContentView: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
 
-    var body: some View {
+    @ViewBuilder private var workspace: some View {
         let colors = store.activeColors
 
         Group {
@@ -987,6 +987,10 @@ struct MainContentView: View {
             }
         }
         .modifier(LibraryPrompts(store: store))
+        .modifier(FolderParentPicker(store: store))
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await store.noteDrafts.retryRecovery() }
+        }
         .alert("Private draft recovery", isPresented: Binding(
             get: { store.noteDrafts.launchWarning != nil },
             set: { if !$0 { store.noteDrafts.launchWarning = nil } }
@@ -1029,7 +1033,10 @@ struct MainContentView: View {
             presentSettings(tab: .appearance)
             store.requestsAppearanceSettings = false
         }
-        .sheet(isPresented: $store.showsVaultImport) {
+    }
+
+    var body: some View {
+        workspace.sheet(isPresented: $store.showsVaultImport) {
             ObsidianVaultImportView(store: store)
                 .preferredColorScheme(store.preferredSwiftUIColorScheme)
         }
