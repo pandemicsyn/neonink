@@ -12,7 +12,7 @@ struct ItemReceipt: Identifiable {
         let parent = id.directoryPath
         if trash {
             let origin = parent.isEmpty ? "" : " from \(parent)"
-            return "Moved \(id.fileName)\(origin) to Trash. Undo Move to Trash is available."
+            return "Moved \(id.fileName)\(origin) to Trash. \(detail) Undo Move to Trash is available."
         }
         let destination = parent.isEmpty ? "" : " to \(parent)"
         return "Copied \(id.fileName)\(destination). \(detail). Reveal is available."

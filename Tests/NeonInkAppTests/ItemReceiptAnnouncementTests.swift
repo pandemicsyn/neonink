@@ -53,7 +53,10 @@ final class ItemReceiptAnnouncementTests: XCTestCase {
         let trashed = try XCTUnwrap(store.itemFeedback.receipt)
         XCTAssertNil(store.takeReceiptAnnouncement(trashed.id))
         store.lastTrashedItem = undo
-        XCTAssertEqual(store.takeReceiptAnnouncement(trashed.id), "Moved Archive from River to Trash. Undo Move to Trash is available.")
+        XCTAssertEqual(
+            store.takeReceiptAnnouncement(trashed.id),
+            "Moved Archive from River to Trash. Undo restores files this session. Review history may be lost. Undo Move to Trash is available."
+        )
         XCTAssertNil(store.takeReceiptAnnouncement(trashed.id))
         store.presentTrash(try XCTUnwrap(store.itemFeedback.recovery))
         store.itemFeedback.queueAnnouncement()
