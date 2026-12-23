@@ -59,6 +59,7 @@ public final class MarkdownSourceTextView: NSTextView {
     private(set) var livePreview: MarkdownLivePreview?
     private var cachedPreview: (document: LivePreviewDocument, theme: ResolvedThemeSnapshot, preview: MarkdownLivePreview)?
     var onOpenLink: ((String) -> Void)?
+    private(set) var linkPoint = NSPoint.zero
 
     func setPresentation(_ document: LivePreviewDocument?, theme: ResolvedThemeSnapshot) {
         let position = MarkdownViewport.capture(in: self)
@@ -92,6 +93,7 @@ public final class MarkdownSourceTextView: NSTextView {
     }
 
     override public func mouseDown(with event: NSEvent) {
+        linkPoint = convert(event.locationInWindow, from: nil)
         let flags = event.modifierFlags.intersection([.shift, .control, .option, .command])
         if event.clickCount == 1, flags.isEmpty || (flags == .command && onOpenLink != nil),
            livePreview?.handleClick(at: convert(event.locationInWindow, from: nil),

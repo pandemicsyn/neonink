@@ -75,6 +75,16 @@ public struct WikiLibrary: Sendable, Equatable {
     /// For one-off navigation retain only matching filenames. Image previews
     /// share the complete attachment inventory across embeds.
     public func attachmentIndex(matching link: WikiLink? = nil) -> WikiIndex {
+        fileIndex(matching: link, notes: false)
+    }
+
+    /// A retry can precede the monitor event for a newly restored note. Reuse
+    /// the pinned traversal and retain only names that can match this link.
+    public func retryNoteIndex(matching link: WikiLink) -> WikiIndex {
+        fileIndex(matching: link, notes: true)
+    }
+
+    private func fileIndex(matching link: WikiLink?, notes: Bool) -> WikiIndex {
         let name = link.map { ($0.path as NSString).lastPathComponent.lowercased() }
         guard let root = try? PinnedFileAccess.openPinnedRoot(for: library) else { return WikiIndex(paths: []) }
         defer { root.close() }
@@ -88,14 +98,15 @@ public struct WikiLibrary: Sendable, Equatable {
         for case let file as URL in files {
             if Task.isCancelled { return WikiIndex(paths: []) }
             guard let info = try? file.resourceValues(forKeys: keys) else { return WikiIndex(paths: []) }
-            if let name, info.isRegularFile == true, file.lastPathComponent.lowercased() != name { continue }
+            if let name, info.isRegularFile == true, file.lastPathComponent.lowercased() != name,
+               !notes || file.deletingPathExtension().lastPathComponent.lowercased() != name { continue }
             let path = file.pathComponents.dropFirst(depth).joined(separator: "/")
             guard info.isSymbolicLink != true,
                   !PinnedFileAccess.isPathExcluded(relativePath: path, normalizedExclusions: exclusions, isCaseSensitiveVolume: root.isCaseSensitiveVolume, isDirectory: info.isDirectory == true) else {
                 if info.isDirectory == true { files.skipDescendants() }
                 continue
             }
-            if info.isRegularFile == true, DocumentFormat.from(fileExtension: file.pathExtension) == nil { paths.append(path) }
+            if info.isRegularFile == true, (DocumentFormat.from(fileExtension: file.pathExtension) != nil) == notes { paths.append(path) }
         }
         return WikiIndex(paths: paths)
     }

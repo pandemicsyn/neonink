@@ -139,10 +139,12 @@ struct SearchLinkCandidate: Hashable, Sendable {
 struct IndexedLinkReference: Codable, Hashable, Sendable {
     let order: Int
     let excerpt: String?
+    let label: String?
+    let labelOffset: Int?
     let heading: String?
     let slug: String?
 
-    init(order: Int, text: String, offset: Int, heading: String?, slug: String?) {
+    init(order: Int, text: String, offset: Int, heading: String?, slug: String?, linkLength: Int = 0) {
         self.order = order
         self.heading = heading.map { String($0.prefix(120)) }
         self.slug = slug.flatMap { $0.utf8.count <= 512 ? $0 : nil }
@@ -150,10 +152,19 @@ struct IndexedLinkReference: Codable, Hashable, Sendable {
         // a multi-megabyte paragraph with many links. Never split UTF-8 scalars.
         let anchor = text.utf8.index(text.startIndex, offsetBy: offset)
         let scalars = text.unicodeScalars
+        if linkLength > 0 {
+            let end = text.utf8.index(anchor, offsetBy: linkLength)
+            let words = WhitespaceNormalizer.inline(String(scalars[anchor..<end].prefix(64)))
+            label = words.isEmpty ? nil : words
+        } else { label = nil }
         let before = scalars[..<anchor].suffix(22).reversed().prefix { !CharacterSet.newlines.contains($0) }.reversed()
         let after = scalars[anchor...].prefix(64).prefix { !CharacterSet.newlines.contains($0) }
         let visible = WhitespaceNormalizer.inline(String(String.UnicodeScalarView(before)) + String(String.UnicodeScalarView(after)))
         self.excerpt = visible.isEmpty ? nil : visible
+        let prefix = WhitespaceNormalizer.inline(String(String.UnicodeScalarView(before)))
+        if let label, let range = visible.range(of: label, range: visible.index(visible.startIndex, offsetBy: prefix.count, limitedBy: visible.endIndex).map { $0..<visible.endIndex }) {
+            labelOffset = NSRange(range, in: visible).location
+        } else { labelOffset = nil }
     }
 }
 

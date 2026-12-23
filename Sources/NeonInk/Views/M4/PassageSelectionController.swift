@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import NeonInkCore
 import Observation
@@ -38,6 +39,9 @@ protocol PassageSurfaceAdapter: AnyObject {
 @MainActor
 @Observable
 public final class PassageSelectionController {
+    @ObservationIgnored weak var linkView: NSTextView?
+    @ObservationIgnored var linkIndex = 0
+    @ObservationIgnored var returningSelection: NavigationEntry?
     private static let transientJumpHighlightID = "__neonink.passage.transient-jump"
 
     private struct PendingParagraphJump {

@@ -914,6 +914,15 @@ public actor SearchIndex {
                 """)
                 try db.run("PRAGMA user_version = 2")
             }
+            if version < 3 {
+                // Older Markdown excerpts lack the visible link label.
+                try db.run("""
+                UPDATE documents SET metadata_ready = 0
+                WHERE path NOT LIKE '%.html' AND path NOT LIKE '%.htm'
+                AND id IN (SELECT source FROM link_candidates WHERE excerpts IS NOT NULL AND excerpts != '[]' AND instr(excerpts, '"labelOffset"') = 0)
+                """)
+                try db.run("PRAGMA user_version = 3")
+            }
             try db.run("CREATE INDEX IF NOT EXISTS link_candidates_by_target ON link_candidates(candidate_target)")
         }
 

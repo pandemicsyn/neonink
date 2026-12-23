@@ -34,10 +34,10 @@ extension AppStore {
         default: false
         }
         guard stillAvailable else {
-            showBanner("That document is no longer available. Follow the link again.", kind: .warning)
+            unavailableReference(choice.href)
             return
         }
-        openDocument(target, recordHistory: true, targetSlug: choice.fragment)
+        openLinkedDocument(target, fragment: choice.fragment)
     }
 }
 
@@ -45,45 +45,69 @@ struct LinkChoiceView: View {
     let store: AppStore
     let choice: LinkChoice
 
+    @State private var selected: DocumentID?
+    @FocusState private var focused: Bool
+    private let labels: DocumentLocations
+    private let sharedName: String?
+    private let repeatedNames: Set<String>
+
+    init(store: AppStore, choice: LinkChoice) {
+        self.store = store
+        self.choice = choice
+        _selected = State(initialValue: choice.candidates.count == 1 ? choice.candidates.first : nil)
+        labels = DocumentLocations(groups: [choice.candidates])
+        repeatedNames = Set(Dictionary(grouping: choice.candidates, by: \.fileName).filter { $0.value.count > 1 }.keys)
+        let first = choice.candidates.first?.fileName
+        sharedName = choice.candidates.allSatisfy { $0.fileName == first } ? first : nil
+    }
+
     var body: some View {
+        let wiki = WikiLink.decode(choice.href)
         VStack(alignment: .leading, spacing: 12) {
-            Text(choice.candidates.count == 1 ? "File attachment" : "Which file should open?").font(.title2.weight(.semibold))
-            Text(WikiLink.decode(choice.href)?.raw ?? "The link “\(choice.href)” matches more than one file in \(choice.library.displayName).")
-                .lineLimit(3).truncationMode(.middle).foregroundStyle(.secondary)
-            ScrollView {
-                LazyVStack {
-                    ForEach(choice.candidates, id: \.self) { target in
-                        if target.isWikiAttachment {
-                            HStack {
-                                Text(target.relativePath).lineLimit(2).truncationMode(.middle)
-                                Spacer()
-                                Button("Reveal in Finder") { store.followLink(target, from: choice, reveal: true) }
-                                if target.canOpenWikiAttachment { Button("Open") { store.followLink(target, from: choice) } }
-                            }.padding(.vertical, 6)
-                        } else {
-                            Button {
-                                store.followLink(target, from: choice)
-                            } label: {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(target.fileName).font(.headline).lineLimit(2).truncationMode(.middle)
-                                    if !target.directoryPath.isEmpty {
-                                        Text(target.directoryPath).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle)
-                                    }
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(6).contentShape(Rectangle())
-                            }
-                            .accessibilityLabel(target.relativePath)
-                            .help(target.relativePath)
-                        }
+            Text(choice.candidates.count == 1 ? "File attachment" : "Open “\(wiki?.label ?? choice.href)”")
+                .font(.title2.weight(.semibold)).lineLimit(2).truncationMode(.middle)
+            Text(sharedName ?? wiki?.raw ?? choice.library.displayName)
+                .lineLimit(2).truncationMode(.middle).help(wiki?.raw ?? choice.href)
+            List(choice.candidates, id: \.self, selection: $selected) { target in
+                let location = labels.location(target)
+                let folder = location.isEmpty ? "Library root" : location
+                let title = repeatedNames.contains(target.fileName) ? folder : target.fileName
+                let detail = sharedName == nil || target.directoryPath.isEmpty ? target.relativePath : target.directoryPath
+                HStack(spacing: 10) {
+                    Image(systemName: target.isWikiAttachment ? "paperclip" : "folder")
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(title).font(.headline).lineLimit(1).truncationMode(.middle)
+                        Text(detail).font(.callout).lineLimit(2).truncationMode(.middle)
                     }
+                    Spacer(minLength: 0)
+                    if selected == target { Image(systemName: "checkmark").accessibilityHidden(true) }
                 }
-            }.frame(height: min(360, CGFloat(choice.candidates.count) * 68))
+                .padding(.vertical, 5).contentShape(Rectangle())
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(title), \(target.relativePath)")
+                .accessibilityAction { store.followLink(target, from: choice) }
+                .help(target.relativePath).tag(target)
+            }
+            .listStyle(.inset).focused($focused)
+            .frame(height: min(360, CGFloat(choice.candidates.count) * 56 + 16))
+            .onAppear { focused = true }
+            .onKeyPress(.return) {
+                if let selected { store.followLink(selected, from: choice) }
+                return .handled
+            }
             HStack {
+                Text("↑ ↓  Choose a file").font(.callout)
                 Spacer()
                 Button("Cancel") { store.pendingLinkChoice = nil }.keyboardShortcut(.cancelAction)
+                if let selected, selected.isWikiAttachment, selected.canOpenWikiAttachment {
+                    Button("Reveal in Finder") { store.followLink(selected, from: choice, reveal: true) }
+                }
+                Button(selected.map { $0.isWikiAttachment && !$0.canOpenWikiAttachment } == true ? "Reveal in Finder" : "Open") {
+                    if let selected { store.followLink(selected, from: choice) }
+                }.keyboardShortcut(.defaultAction).disabled(selected == nil)
             }
         }
-        .padding(22).frame(width: 460)
+        .padding(22).frame(width: 530)
     }
 }

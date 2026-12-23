@@ -526,7 +526,7 @@ public enum SearchPresentationAdapter {
                     sourceRelativePath: docID.relativePath,
                     libraryName: libraryNamesByID[docID.libraryID] ?? "Library",
                     sourceFormat: docID.format,
-                    linkText: nil,
+                    linkText: reference?.label, linkOffset: reference?.labelOffset,
                     contextSnippet: reference?.excerpt,
                     sourceHeading: reference?.heading,
                     sourceHeadingSlug: reference?.slug,

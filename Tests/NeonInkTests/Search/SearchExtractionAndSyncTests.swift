@@ -6,6 +6,13 @@ import Synchronization
 import Testing
 
 struct SearchExtractionAndSyncTests {
+    @Test func `backlink offset identifies the linked repetition`() throws {
+        let result = MarkdownRecordExtractor.extract(source: "The plan, see [plan](Plan.md).", fallbackTitle: "Test") { _ in }
+        let reference = try #require(result.references["Plan.md"]?.first)
+        #expect(reference.label == "plan")
+        #expect(reference.labelOffset == 14)
+    }
+
     @Test func `html heading backlinks use their own text and preserve link order`() async throws {
         try await withTempWorkspace { workspace in
             let root = workspace.appendingPathComponent("Notes")
@@ -90,6 +97,7 @@ struct SearchExtractionAndSyncTests {
             let rows = try await references(index)
             #expect(rows.count == 3)
             #expect(Set(rows.map(\.id)).count == 3)
+            #expect(rows.map(\.linkText) == ["the lagoon", "tripod", nil])
             #expect(rows.map(\.sourceHeadingSlug) == ["exposure", "exposure-1", nil])
             let snippets = rows.compactMap(\.contextSnippet)
             try #require(snippets.count == 3)

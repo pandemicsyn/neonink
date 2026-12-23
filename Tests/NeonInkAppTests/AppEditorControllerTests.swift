@@ -835,6 +835,114 @@ final class AppEditorControllerTests: XCTestCase {
         XCTAssertEqual(editor.mode, .read, "An explicit choice must survive a workspace remount.")
     }
 
+    func testLinkModesHistoryBacklinkAndMissingRecovery() async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Notes", isDirectory: true)
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let start = DocumentID(libraryID: library.id, relativePath: "Dispatch.md")
+        let target = DocumentID(libraryID: library.id, relativePath: "Shoot-Plan.md")
+        let source = "# Dispatch\n\n[[Shoot-Plan]]"
+        let url = try writeUTF8(source, to: start.relativePath, in: root)
+        _ = try writeUTF8("# One night\n\n## Compare the frames\n\nCheck the [camera table](Dispatch.md) today.", to: target.relativePath, in: root)
+        let (store, _, _) = try makeStore(appSupportDir: workspace, libraries: [library])
+        store.documentsByLibrary[library.id] = try LibraryFileSystem.scanLibrary(library).get()
+        let editor = store.sourceEditor
+        func settle() async {
+            await flushDocumentWork(store)
+            await store.presentDefaultMarkdownMode()
+        }
+        store.openDocument(start, targetSlug: "dispatch")
+        await settle()
+        store.handleLinkTap(rawHref: try XCTUnwrap(WikiLink.matches("[[Shoot-Plan]]").first).href)
+        await store.wikiTask?.value
+        await settle()
+        XCTAssertEqual(store.currentDocumentID, target)
+        XCTAssertEqual(editor.mode, .read)
+        store.goBack()
+        await settle()
+        XCTAssertEqual(store.currentDocumentID, start)
+        XCTAssertEqual(editor.mode, .read)
+        store.offlineLibraryIDs.insert(library.id)
+        store.handleLinkTap(rawHref: "Shoot-Plan.md")
+        XCTAssertEqual(store.linkFeedback.reference?.name, "Shoot-Plan.md")
+        store.offlineLibraryIDs.remove(library.id)
+        let missing = try XCTUnwrap(WikiLink.matches("[[Images/Lost frame.png|photo]]").first)
+        store.handleLinkTap(rawHref: missing.href)
+        await store.wikiTask?.value
+        let failure = try XCTUnwrap(store.linkFeedback.reference)
+        XCTAssertEqual(failure.kind, "Attachment")
+        store.recoverReference(failure, search: true)
+        XCTAssertEqual(store.searchQuery, "Lost frame")
+        XCTAssertEqual(store.searchScope, .library(library.id))
+        XCTAssertNil(store.linkFeedback.reference)
+        store.handleLinkTap(rawHref: try XCTUnwrap(WikiLink.matches("[[Restored]]").first).href)
+        await store.wikiTask?.value
+        let lostNote = try XCTUnwrap(store.linkFeedback.reference)
+        _ = try writeUTF8("# Back", to: "Folder/Restored.md", in: root)
+        store.recoverReference(lostNote, search: false)
+        await store.wikiTask?.value
+        await settle()
+        XCTAssertEqual(store.currentDocumentID?.relativePath, "Folder/Restored.md")
+        store.goBack()
+        await settle()
+        store.handleLinkTap(rawHref: "Missing.md")
+        let unavailable = try XCTUnwrap(store.linkFeedback.reference)
+        _ = try writeUTF8("# Found", to: "Missing.md", in: root)
+        store.recoverReference(unavailable, search: false)
+        await settle()
+        XCTAssertEqual(store.currentDocumentID?.relativePath, "Missing.md")
+        store.goBack()
+        await settle()
+        editor.selectMode(.live)
+        let opened = await waitUntil { editor.mode == .live }
+        XCTAssertTrue(opened)
+        editor.selection = EditorSelection(location: 2, length: 4)
+        store.handleLinkTap(rawHref: "Shoot-Plan.md#compare-the-frames")
+        await settle()
+        XCTAssertEqual(editor.mode, .read)
+        store.goBack()
+        await settle()
+        let returned = await waitUntil { editor.mode == .live }
+        XCTAssertTrue(returned)
+        XCTAssertEqual(editor.selection, EditorSelection(location: 2, length: 4))
+        store.handleLinkTap(rawHref: "#dispatch")
+        XCTAssertEqual(editor.selection.location, 0)
+        editor.selectMode(.read)
+        _ = await editor.flushPendingDraft()
+        store.goBack()
+        await settle()
+        let restored = await waitUntil { editor.mode == .live }
+        XCTAssertTrue(restored)
+        XCTAssertEqual(editor.selection, EditorSelection(location: 2, length: 4))
+        store.selectInspector(.backlinks)
+        store.backlinkNavigation.filter = "camera"
+        store.backlinkNavigation.selectedID = "mention"
+        let row = BacklinkRowItem(sourceDocumentID: target, sourceTitle: "One night", libraryName: "Notes",
+                                  linkText: "camera table", contextSnippet: "Check the camera table today.",
+                                  sourceHeading: "Compare the frames", sourceHeadingSlug: "compare-the-frames")
+        store.openBacklink(row)
+        await settle()
+        XCTAssertEqual(store.currentDocumentID, target)
+        XCTAssertEqual(editor.mode, .read)
+        let range = try XCTUnwrap(store.findMatches.first)
+        let text = try XCTUnwrap(store.renderedDocument?.attributedString.string)
+        XCTAssertEqual((text as NSString).substring(with: range), "camera table")
+        store.goBack()
+        await settle()
+        XCTAssertEqual(store.backlinkNavigation.filter, "camera")
+        XCTAssertEqual(store.backlinkNavigation.selectedID, "mention")
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), source)
+    }
+
+    func testLinkChoiceLabelsOmitSharedFolderTail() {
+        let library = UUID()
+        let regions = ["East Greenland", "Northern Iceland", "Southern Iceland"]
+        let ids = regions.map { DocumentID(libraryID: library, relativePath: "Trips/\($0)/Field team/Photography/Equipment.md") }
+        let labels = DocumentLocations(groups: [ids])
+        XCTAssertEqual(ids.map { labels.location($0) }, regions)
+    }
+
     func testDefaultModeRespectsReaderDestinationsAndNewDocumentsResetToLive() async throws {
         let workspace = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: workspace) }
