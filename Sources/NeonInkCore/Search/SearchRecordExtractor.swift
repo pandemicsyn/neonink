@@ -218,7 +218,7 @@ enum SearchLinkResolver {
     static func candidateTargets(
         forHref href: String,
         from documentID: DocumentID,
-        in library: LibraryRecord
+        in library: LibraryRecord, includeSelf: Bool = false, includeAssets: Bool = false
     ) -> [String] {
         let trimmed = href.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !trimmed.hasPrefix("#") else {
@@ -262,7 +262,7 @@ enum SearchLinkResolver {
                 candidate.appendingPathExtension("md"),
                 candidate.appendingPathExtension("markdown")
             ]
-        } else if DocumentFormat.from(fileExtension: candidate.pathExtension) != nil {
+        } else if includeAssets || DocumentFormat.from(fileExtension: candidate.pathExtension) != nil {
             options = [candidate]
         } else {
             return []
@@ -274,7 +274,7 @@ enum SearchLinkResolver {
             guard LibraryFileSystem.pathComponentsContain(root: canonicalRoot, candidate: option),
                   let relPath = LibraryFileSystem.relativePath(from: canonicalRoot, to: option),
                   !relPath.isEmpty,
-                  relPath != documentID.relativePath else {
+                  includeSelf || relPath != documentID.relativePath else {
                 continue
             }
             if seen.insert(relPath).inserted {
@@ -337,7 +337,7 @@ enum WhitespaceNormalizer {
 
 // MARK: - Script-Free HTML Record Extractor
 
-private enum HTMLRecordExtractor {
+enum HTMLRecordExtractor {
     private static let blockBreakTags: Set<String> = [
         "address", "article", "aside", "blockquote", "caption", "dd", "details",
         "div", "dl", "dt", "fieldset", "figcaption", "figure", "footer", "form",
@@ -354,6 +354,7 @@ private enum HTMLRecordExtractor {
     static func extract(
         source: String,
         fallbackTitle: String,
+        includeImages: Bool = false,
         recordLink: (String) -> Void
     ) -> ExtractedDocumentContent {
         let scalars = source.unicodeScalars
@@ -519,7 +520,7 @@ private enum HTMLRecordExtractor {
             // 4. Opening tag (`<name ...>`)
             if isASCIILetter(nextScalar) {
                 let (tagName, afterName) = readTagName(from: next, in: scalars)
-                let (hrefValue, isSelfClosing, afterTag) = parseTagAttributes(from: afterName, in: scalars)
+                let (hrefValue, isSelfClosing, afterTag) = parseTagAttributes(from: afterName, in: scalars, attribute: tagName == "img" ? "src" : "href")
                 index = afterTag
 
                 // Raw-text non-indexed executable/style elements: never index text or links inside.
@@ -563,8 +564,8 @@ private enum HTMLRecordExtractor {
                     }
                 case "br":
                     appendSeparator("\n")
-                case "a", "area":
-                    if isVisible(), let hrefValue {
+                case "a", "area", "img":
+                    if tagName != "img" || includeImages, isVisible(), let hrefValue {
                         recordHTMLLink(hrefValue)
                     }
                 default:
@@ -653,7 +654,7 @@ private enum HTMLRecordExtractor {
 
     private static func parseTagAttributes(
         from start: String.UnicodeScalarView.Index,
-        in scalars: String.UnicodeScalarView
+        in scalars: String.UnicodeScalarView, attribute: String
     ) -> (href: String?, isSelfClosing: Bool, nextIndex: String.UnicodeScalarView.Index) {
         let end = scalars.endIndex
         var cursor = start
@@ -735,7 +736,7 @@ private enum HTMLRecordExtractor {
                 }
             }
 
-            if attrName == "href", href == nil, let attrValue {
+            if attrName == attribute, href == nil, let attrValue {
                 href = attrValue
             }
         }
