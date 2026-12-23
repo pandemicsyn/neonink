@@ -51,7 +51,7 @@ export default defineConfig({
 				},
 			],
 		}),
-		// Copy the direct-link report only after Starlight has finished indexing.
+		// Keep the archive unlisted by copying it after Starlight runs Pagefind and generates the sitemap.
 		interfaceAudit(),
 	],
 });

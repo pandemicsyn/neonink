@@ -75,7 +75,7 @@ Use a new output directory per build. Drop either optional flag when unnecessary
 ```sh
 uv run "$SKILL/scripts/audit.py" check "$RUN/source"
 uv run "$SKILL/scripts/audit.py" build "$RUN/source" \
-  --out "$RUN/result" --inline quick-open --site-url https://neonink.app/audit/
+  --out "$RUN/result" --inline quick-open --site-url https://neonink.app/audit/quick-open/
 ```
 
 The standalone `report.html` contains all original images. The optional `web/` directory loads them separately. The optional `inline.html` contains selected screens and their assets. In T3 use `html_preview` on this selection and `html_render` when presenting inline. Link the full file separately.
