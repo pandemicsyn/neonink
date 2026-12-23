@@ -277,6 +277,10 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
         if continued { return Self.attachmentParagraph(line, range: range, attachment: nil) }
         let attachment = MediaAttachment()
         attachment.image = image
+        if case .image(let path, _, _) = payload, let link = WikiLink.decode(path) {
+            attachment.wiki = link
+            image.accessibilityDescription = link.imageDescription
+        }
         return Self.attachmentParagraph(line, range: range, attachment: attachment)
     }
 
@@ -296,7 +300,12 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
             if let section = attachment as? LivePreviewTableSection {
                 return LivePreviewTableParagraph(result, section: section, container: container)
             }
-            style.alignment = .center
+            if let link = (attachment as? MediaAttachment)?.wiki {
+                WikiImageLayout.configure(style)
+                result.addAttribute(.toolTip, value: "Command-click to show attachment options for \(link.imageDescription)", range: NSRange(location: 0, length: 1))
+            } else {
+                style.alignment = .center
+            }
         } else {
             // Preserve each source newline, collapsing the rest of a rendered block to hairlines.
             style.maximumLineHeight = 0.1
@@ -814,7 +823,8 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
     }
 }
 
-private final class MediaAttachment: NSTextAttachment {
+final class MediaAttachment: NSTextAttachment {
+    var wiki: WikiLink?
     private static let maxHeight: CGFloat = 360
     private static let fallbackWidth: CGFloat = 680
 
@@ -830,6 +840,10 @@ private final class MediaAttachment: NSTextAttachment {
               size.height.isFinite,
               size.width > 0,
               size.height > 0 else { return .zero }
+
+        if wiki != nil, line.width.isFinite, line.width > 0 {
+            return WikiImageLayout.fit(size, width: line.width)
+        }
 
         let availableWidth: CGFloat
         if line.width.isFinite, line.width > 12 {

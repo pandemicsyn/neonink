@@ -9,6 +9,7 @@ enum QuickOpenScope: Equatable {
 
 struct QuickOpenMatches {
     let rows: [QuickOpenResult]
+    let outsideCount: Int
     let isElsewhere: Bool
     let canExpand: Bool
 
@@ -18,7 +19,7 @@ struct QuickOpenMatches {
     }
 
     func selectedRow(preferred: DocumentID?) -> QuickOpenResult? {
-        preferred.flatMap { id in rows.first { $0.id == id } } ?? rows.first
+        preferred.flatMap { id in rows.first { $0.id == id } } ?? rows.dropFirst(outsideCount).first
     }
 
     /// Only the explicit expansion button may lift a restriction. A disappearing
@@ -28,18 +29,28 @@ struct QuickOpenMatches {
         return displayed
     }
 
-    init(query: String, scope: QuickOpenScope, library: UUID?, libraries: [LibraryRecord], catalog: [UUID: [DocumentItem]]) {
+    init(query: String, scope: QuickOpenScope, library: UUID?, libraries: [LibraryRecord], catalog: [UUID: [DocumentItem]], locations: DocumentLocations? = nil) {
         let local = scope == .all ? nil : library
         let first = QuickOpenEngine.search(query: query, libraries: libraries, documentsByLibrary: catalog, scopeLibraryID: local)
-        let offer = first.isEmpty && local != nil && libraries.count > 1 && !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        canExpand = offer && scope == .local
-        if offer && scope == .automatic {
-            rows = QuickOpenEngine.search(query: query, libraries: libraries, documentsByLibrary: catalog, scopeLibraryID: nil)
-            isElsewhere = !rows.isEmpty
-        } else {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let canLookOutside = local != nil && libraries.contains { $0.id != local } && !needle.isEmpty
+        canExpand = first.isEmpty && canLookOutside && scope == .local
+        guard canLookOutside, scope == .automatic,
+              !first.contains(where: { QuickOpenEngine.exactName($0.id.fileName.lowercased(), needle: needle) })
+        else {
             rows = first
+            outsideCount = 0
             isElsewhere = false
+            return
         }
+        let candidates = libraries.filter {
+            $0.id != local && (first.isEmpty || locations?.mayContain(needle, in: $0.id) != false)
+        }
+        let outside = QuickOpenEngine.search(query: query, libraries: candidates,
+                                             documentsByLibrary: catalog, scopeLibraryID: nil, exactNamesOnly: !first.isEmpty)
+        rows = outside + first
+        outsideCount = first.isEmpty ? 0 : outside.count
+        isElsewhere = first.isEmpty && !outside.isEmpty
     }
 }
 
@@ -52,7 +63,7 @@ struct QuickOpenSheet: View {
 
     private var library: UUID? { store.selectedSidebar.libraryID }
     private var matches: QuickOpenMatches {
-        QuickOpenMatches(query: query, scope: scope, library: library, libraries: store.libraries, catalog: store.documentsByLibrary)
+        QuickOpenMatches(query: query, scope: scope, library: library, libraries: store.libraries.filter { !store.offlineLibraryIDs.contains($0.id) }, catalog: store.documentsByLibrary, locations: store.documentLocations)
     }
 
     var body: some View {
@@ -127,8 +138,7 @@ struct QuickOpenSheet: View {
                 } else if !query.isEmpty {
                     Button("Search text for “\(query)”") {
                         store.isQuickOpenPresented = false
-                        store.searchQuery = query
-                        store.selectSearch(scope: scope == .local ? library.map(FullTextSearchScope.library) : .allLibraries)
+                        store.replaceSearchQuery(query, scope: scope == .local ? library.map(FullTextSearchScope.library) : .allLibraries)
                     }.padding(.top, 8).lineLimit(2)
                 }
                 Spacer()
@@ -140,7 +150,15 @@ struct QuickOpenSheet: View {
                                 Text([results.isElsewhere ? "Elsewhere" : nil, sharedLibrary].compactMap { $0 }.joined(separator: " · "))
                                     .font(.headline).padding(.leading, 10).accessibilityAddTraits(.isHeader)
                             }
-                            ForEach(rows) { row in
+                            if results.outsideCount > 0 {
+                                Text("Exact filename elsewhere").font(.headline).padding(.leading, 10).accessibilityAddTraits(.isHeader)
+                                ForEach(rows.prefix(results.outsideCount)) { row in
+                                    resultRow(row, selected: row.id == selected?.id, showLibrary: true)
+                                        .id(row.id)
+                                }
+                                Text("Partial path matches in \(searchLocation)").font(.headline).padding(.leading, 10).accessibilityAddTraits(.isHeader)
+                            }
+                            ForEach(rows.dropFirst(results.outsideCount)) { row in
                                 resultRow(row, selected: row.id == selected?.id, showLibrary: crossLibrary && sharedLibrary == nil)
                                     .id(row.id)
                             }
@@ -191,7 +209,9 @@ struct QuickOpenSheet: View {
                 else { Image(systemName: "doc.text").foregroundStyle(.secondary).accessibilityHidden(true) }
                 VStack(alignment: .leading, spacing: 4) {
                     MatchedName(name: row.id.fileName, query: query).lineLimit(1).truncationMode(.middle)
-                    if !location.isEmpty {
+                    if let path = QuickOpenPath.evidence(for: row, query: query, library: store.libraryLabel(for: row.id.libraryID)) {
+                        Text(path).font(.callout).lineLimit(3).multilineTextAlignment(.leading)
+                    } else if !location.isEmpty {
                         MatchedName(name: location, query: query)
                             .font(.callout).lineLimit(1)
                             .foregroundStyle(selected ? colors.text.swiftUIColor : colors.mutedText.swiftUIColor)

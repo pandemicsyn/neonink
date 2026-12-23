@@ -52,7 +52,7 @@ final class NeonInkTextView: NSTextView {
         let selection = selectedRange()
         guard let storage = textStorage, selection.location < storage.length else { return nil }
         var range = NSRange()
-        let value = storage.attribute(.link, at: selection.location, effectiveRange: &range)
+        let value = storage.attribute(.link, at: selection.location, longestEffectiveRange: &range, in: NSRange(location: 0, length: storage.length))
         guard NSMaxRange(selection) <= NSMaxRange(range),
               let href = (value as? URL)?.absoluteString ?? value as? String,
               let name = TagLink.decode(href) else { return nil }
@@ -71,7 +71,7 @@ final class NeonInkTextView: NSTextView {
             storage.enumerateAttribute(.link, in: section, options: backwards ? .reverse : []) { value, range, stop in
                 guard let href = (value as? URL)?.absoluteString ?? value as? String, TagLink.decode(href) != nil else { return }
                 var whole = NSRange()
-                _ = storage.attribute(.link, at: range.location, effectiveRange: &whole)
+                _ = storage.attribute(.link, at: range.location, longestEffectiveRange: &whole, in: NSRange(location: 0, length: storage.length))
                 target = whole
                 stop.pointee = true
             }
@@ -131,8 +131,17 @@ final class NeonInkTextView: NSTextView {
         accessibleOverlayViews.filter { $0.superview === self && !$0.isHidden }
     }
 
+    /// Registering AppKit accessibility overrides can synchronously query the
+    /// parent for its children again while resolving the link's identity.
+    private var namingImageLinks = false
+
     override func accessibilityChildren() -> [Any]? {
         let base = super.accessibilityChildren() ?? []
+        if !namingImageLinks {
+            namingImageLinks = true
+            for child in base { nameImageLink(child) }
+            namingImageLinks = false
+        }
         let overlays = visibleAccessibleOverlays()
         guard !overlays.isEmpty else { return base }
         // AppKit returns attachment proxies even for ignored spacer cells. Expose
@@ -141,6 +150,17 @@ final class NeonInkTextView: NSTextView {
         let existing = Set(children.map { ObjectIdentifier($0 as AnyObject) })
         let extra = overlays.filter { !existing.contains(ObjectIdentifier($0)) }
         return children + extra
+    }
+
+    /// AppKit takes the title from the replacement character, even when
+    /// the image has a description. Name the existing link, preserving AXPress.
+    private nonisolated func nameImageLink(_ element: Any?) {
+        guard let child = element as? NSAccessibilityProtocol,
+              child.accessibilityRole() == .link, child.accessibilityTitle() == "\u{fffc}",
+              let href = child.accessibilityURL()?.absoluteString,
+              let link = WikiLink.decode(href), link.isImage else { return }
+        child.setAccessibilityTitle(link.imageDescription)
+        child.setAccessibilityHelp("Show attachment options")
     }
 
     private func hitOverlay(atScreenPoint point: NSPoint) -> NSView? {
@@ -154,7 +174,9 @@ final class NeonInkTextView: NSTextView {
         if Thread.isMainThread, let overlay = MainActor.assumeIsolated({ self.hitOverlay(atScreenPoint: point) }) {
             return overlay.accessibilityHitTest(point) ?? overlay
         }
-        return super.accessibilityHitTest(point)
+        let hit = super.accessibilityHitTest(point)
+        if Thread.isMainThread { nameImageLink(hit) }
+        return hit
     }
 
     override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {

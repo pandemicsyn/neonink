@@ -26,15 +26,22 @@ public enum QuickOpenEngine {
         query: String,
         libraries: [LibraryRecord],
         documentsByLibrary: [UUID: [DocumentItem]],
-        scopeLibraryID: UUID?
+        scopeLibraryID: UUID?,
+        exactNamesOnly: Bool = false
     ) -> [QuickOpenResult] {
         let activeLibraries = libraries.filter { scopeLibraryID == nil || $0.id == scopeLibraryID }
         let libraryNameMap = Dictionary(uniqueKeysWithValues: libraries.map { ($0.id, $0.displayName) })
 
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let needle = trimmed.lowercased()
         var allItems: [DocumentItem] = []
         for lib in activeLibraries {
             if let docs = documentsByLibrary[lib.id] {
-                allItems.append(contentsOf: docs)
+                if exactNamesOnly {
+                    allItems.append(contentsOf: docs.filter { exactName($0.fileName.lowercased(), needle: needle) })
+                } else {
+                    allItems.append(contentsOf: docs)
+                }
             }
         }
 
@@ -44,7 +51,6 @@ public enum QuickOpenEngine {
             fileNameCounts[item.fileName.lowercased(), default: 0] += 1
         }
 
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
             return allItems.map { item in
                 QuickOpenResult(
@@ -56,7 +62,6 @@ public enum QuickOpenEngine {
             }
         }
 
-        let needle = trimmed.lowercased()
         let tokens = needle.split(whereSeparator: \.isWhitespace).map(String.init)
         var results: [QuickOpenResult] = []
         results.reserveCapacity(min(allItems.count, 100))
@@ -98,6 +103,10 @@ public enum QuickOpenEngine {
         return results
     }
 
+    public static func exactName(_ name: String, needle: String) -> Bool {
+        name == needle || name.lastIndex(of: ".").map { name[..<$0] == needle } == true
+    }
+
     private static func scoreMatch(
         needle: String,
         tokens: [String],
@@ -107,6 +116,8 @@ public enum QuickOpenEngine {
         libraryName: String
     ) -> Int {
         let combined = "\(libraryName)/\(relativePath)"
+
+        if exactName(fileName, needle: needle) { return 1200 }
 
         // Every whitespace-separated token must match somewhere in combined
         if tokens.count > 1 {
@@ -145,11 +156,11 @@ public enum QuickOpenEngine {
         }
         let fuzzyFile = subsequenceScore(needle, in: fileName)
         if fuzzyFile > 0 {
-            return 300 + fuzzyFile
+            return 300 + min(99, fuzzyFile)
         }
         let fuzzyPath = subsequenceScore(needle, in: combined)
         if fuzzyPath > 0 {
-            return 100 + fuzzyPath
+            return 100 + min(99, fuzzyPath)
         }
         return 0
     }

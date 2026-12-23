@@ -12,6 +12,12 @@ public struct WikiLink: Sendable {
     public let width: Int?
     public let height: Int?
 
+    public let caption: String?
+
+    public var imageDescription: String {
+        caption ?? "\((path as NSString).lastPathComponent), image attachment"
+    }
+
     public var isImage: Bool {
         raw.hasPrefix("!") && ["png", "jpg", "jpeg", "heic", "webp", "gif", "tiff", "bmp"].contains((path as NSString).pathExtension.lowercased())
     }
@@ -48,7 +54,8 @@ public struct WikiLink: Sendable {
             let sizes = dims.compactMap(Int.init).filter { (1...16384).contains($0) }
             let sized = raw.hasPrefix("!") && sizes.count == dims.count && (1...2).contains(sizes.count)
             let body = sized || value.isEmpty ? match.range(at: 1) : alias
-            return Self(raw: raw, path: path, heading: heading.isEmpty ? nil : heading, label: source.substring(with: body), span: match.range, body: body, width: sized ? sizes.first : nil, height: sized && sizes.count == 2 ? sizes.last : nil)
+            let caption = value.trimmingCharacters(in: .whitespaces)
+            return Self(raw: raw, path: path, heading: heading.isEmpty ? nil : heading, label: source.substring(with: body), span: match.range, body: body, width: sized ? sizes.first : nil, height: sized && sizes.count == 2 ? sizes.last : nil, caption: sized || caption.isEmpty ? nil : caption)
         }
     }
 

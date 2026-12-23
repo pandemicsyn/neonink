@@ -1,6 +1,7 @@
 import AppKit
 @testable import NeonInk
 @testable import NeonInkCore
+import SwiftUI
 import XCTest
 
 @MainActor
@@ -65,6 +66,34 @@ final class TagInteractionTests: XCTestCase {
         XCTAssertEqual(action.handler?(), false)
     }
 
+    func testTagNavigationSpansStyleRunsAndStopsOnlyOnce() throws {
+        let view = NeonInkTextView(frame: .zero)
+        let label = "#design-日本語"
+        view.string = label + " #film"
+        let storage = try XCTUnwrap(view.textStorage)
+        let first = (view.string as NSString).range(of: label)
+        let second = (view.string as NSString).range(of: "#film")
+        storage.addAttribute(.link, value: try XCTUnwrap(TagLink.matches(label).first).href, range: first)
+        storage.addAttribute(.link, value: try XCTUnwrap(TagLink.matches("#film").first).href, range: second)
+        storage.addAttribute(.foregroundColor, value: NSColor.systemPink, range: (view.string as NSString).range(of: "日本語"))
+        view.setSelectedRange(NSRange(location: 0, length: 0))
+        XCTAssertTrue(view.selectTag(backwards: false))
+        XCTAssertEqual(view.selectedRange(), first)
+        XCTAssertTrue(view.selectTag(backwards: false))
+        XCTAssertEqual(view.selectedRange(), second)
+        XCTAssertTrue(view.selectTag(backwards: true))
+        XCTAssertEqual(view.selectedRange(), first)
+    }
+
+    func testQuerySelectionIsBoundToTheTextAndReplacementRequest() {
+        let original = "tag:café/film"
+        let cursor = SearchFieldCursor(text: original, request: 1, selection: TextSelection(insertionPoint: original.endIndex))
+        XCTAssertNotNil(cursor.selection(for: original, request: 1))
+        XCTAssertNil(cursor.selection(for: "tag:a", request: 1))
+        XCTAssertNil(cursor.selection(for: original.decomposedStringWithCanonicalMapping, request: 1))
+        XCTAssertNil(cursor.selection(for: original, request: 2))
+    }
+
     func testReaderOpensTagInOriginatingLibraryWithoutChangingDocument() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -76,7 +105,11 @@ final class TagInteractionTests: XCTestCase {
         let id = DocumentID(libraryID: library.id, relativePath: "Daybreak.md")
         store.currentDocumentID = id
         let link = try XCTUnwrap(TagLink.matches("#travel/iceland").first)
+        store.replaceSearchQuery("longer than the next term", scope: .allLibraries, selectAll: true)
+        let previous = store.queryFocusRequest
         store.handleLinkTap(rawHref: link.href)
+        XCTAssertNotEqual(store.queryFocusRequest, previous)
+        XCTAssertFalse(store.selectTransferredQuery)
         XCTAssertEqual(store.searchQuery, "tag:travel/iceland")
         XCTAssertTrue(store.isSearchSelected)
         XCTAssertEqual(store.searchScope, .library(library.id))

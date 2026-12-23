@@ -661,12 +661,13 @@ public enum MarkdownDocumentRenderer {
                 }
             }
 
+            if let images { await embedImages(in: blockAttr, using: images, width: contentWidth - 2 * proseInset) }
+
             // Ensure comfortable breathing room when a non-table block follows a table.
             if previousWasTable && !isTable {
                 applyMinimumTopSpacing(baseSize * 0.65, toFirstParagraphOf: blockAttr)
             }
 
-            if let images { await embedImages(in: blockAttr, using: images, width: effectiveWidth - 2 * proseInset) }
             // Always keep links underlined and colored cleanly in both standard and extended modes.
             enforceLinkStyling(in: blockAttr, linkColor: effectiveLinkColor)
 
