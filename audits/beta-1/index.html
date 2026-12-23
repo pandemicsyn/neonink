@@ -1,14 +1,14 @@
 <!doctype html>
 <html lang="en" class="local"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Neon Ink · UI and UX audit · Beta 1</title>
-<link rel="canonical" href="https://neonink.app/audit/">
+<link rel="canonical" href="https://neonink.app/audit/beta-1/">
 <meta name="robots" content="noindex">
 <meta name="description" content="Explore 73 findings from the Mac beta. Compare 53 original screenshots with proposed designs and see which changes to make first.">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Neon Ink">
 <meta property="og:title" content="Neon Ink · UI and UX audit · Beta 1">
 <meta property="og:description" content="Explore 73 findings from the Mac beta. Compare 53 original screenshots with proposed designs and see which changes to make first.">
-<meta property="og:url" content="https://neonink.app/audit/">
-<meta property="og:image" content="https://neonink.app/audit/reader-wide.jpg">
+<meta property="og:url" content="https://neonink.app/audit/beta-1/">
+<meta property="og:image" content="https://neonink.app/audit/beta-1/reader-wide.jpg">
 <meta property="og:image:width" content="3340">
 <meta property="og:image:height" content="1744">
 <meta property="og:image:alt" content="The Neon Ink beta displaying a field journal in the Mac reader.">
@@ -501,7 +501,7 @@ const readHash=()=>{
 }
 function header(){
  const origin=state.page==='s'?url(state.s,state.f.index,state.mode,state.take):rootHref()
- topbar.innerHTML='<div class="bar">'+link(url(S[0]),'<img class="logo" src="'+media.logo+'" width="30" height="30" alt=""><b>Neon Ink</b><span class="slash">/</span><span>'+(small?'Audit selection':'Interface audit')+'</span>','brand')+'<nav aria-label="Report">'+navSections.map(([id,caption])=>link(id==='s'?origin:id,caption+(id==='findings'?'<span class="ncount">'+all.length+'</span>':''),'navlink',id===state.page?' aria-current="page"':'')).join('')+'</nav><div class="tools"><span class="ed">Beta 1 · 53 captures</span>'+(!embedded?btn('print','Print the complete audit',ico('Printer',17),'plain ib'):'')+btn('keys','Keyboard shortcuts',ico('Keyboard',18),'plain ib')+'</div></div>'
+ topbar.innerHTML='<div class="bar">'+'<a class="brand" href="../" aria-label="All reports in the Neon Ink design archive"><img class="logo" src="'+media.logo+'" width="30" height="30" alt=""><b>All reports</b><span class="slash">/</span><span>Beta 1</span></a>'+'<nav aria-label="Report">'+navSections.map(([id,caption])=>link(id==='s'?origin:id,caption+(id==='findings'?'<span class="ncount">'+all.length+'</span>':''),'navlink',id===state.page?' aria-current="page"':'')).join('')+'</nav><div class="tools"><span class="ed">Beta 1 · 53 captures</span>'+(!embedded?btn('print','Print the complete audit',ico('Printer',17),'plain ib'):'')+btn('keys','Keyboard shortcuts',ico('Keyboard',18),'plain ib')+'</div></div>'
 }
 function sideButton(dir){
  let n=state.i+dir,prev=dir<0
@@ -600,8 +600,7 @@ function enlarge(key,type='image'){
  const title=(prop?'Proposed design':'Actual app · Build 289')+'  /  '+(state.s?state.s.short:nm==='workspace'?'Workspace':'Rename')
  zoomSubject={key:nm,prop};zoomed=false;dlg.className='viewer'
  const image=prop?study(nm):'<img class="big-original" src="'+source+'" width="'+sizes[nm][0]+'" height="'+sizes[nm][1]+'" alt="'+esc(title)+'">'
- const exportFile=prop?'':'<a class="plain ib" href="'+source+'" download="Neon-Ink-289-'+nm+'.jpg" title="Save original JPEG" aria-label="Save original JPEG">'+ico('Download',18)+'</a>'
- dlg.innerHTML='<div class="dialogbar"><h2 id="dialog-title">'+esc(title)+'</h2><div>'+btn('actual-size',prop?'Enlarge design':'View original pixels',ico('ZoomIn',17)+'<span>'+(prop?'2×':'100%')+'</span>','zoom-toggle')+exportFile+btn('close','Close enlarged view',ico('X',22),'plain ib')+'</div></div><div class="zoom-area" tabindex="0" aria-label="Enlarged visual. Use arrow keys to pan when zoomed."><div class="zpart">'+image+'</div></div>'
+ dlg.innerHTML='<div class="dialogbar"><h2 id="dialog-title">'+esc(title)+'</h2><div>'+btn('actual-size',prop?'Enlarge design':'View original pixels',ico('ZoomIn',17)+'<span>'+(prop?'2×':'100%')+'</span>','zoom-toggle')+btn('close','Close enlarged view',ico('X',22),'plain ib')+'</div></div><div class="zoom-area" tabindex="0" aria-label="Enlarged visual. Use arrow keys to pan when zoomed."><div class="zpart">'+image+'</div></div>'
  dlg.showModal()
 }
 function toggleZoom(){
