@@ -56,6 +56,9 @@ struct TagSearchTests {
         #expect(try Data(contentsOf: file) == Data(source.utf8))
         #expect(try await index.aliases(in: library.id) == ["Coast.md": ["Coastline"]])
         let counts = try await index.tagCounts(in: [library])
+        let inventory = try await index.tagDocuments(in: [library, library])
+        #expect(inventory.mapValues(\.count) == counts)
+        #expect(inventory["travel"]?.map(\.relativePath) == ["Coast.md", "Old.md"])
         #expect(counts == ["travel": 2, "travel/iceland": 1, "travel/sea": 1, "archived": 1])
         #expect(try await index.tagCounts(in: [library], allowedLibraryIDs: []).isEmpty)
         let branches = try await index.searchWithSnippets("tag:travel", in: [library])
@@ -72,11 +75,13 @@ struct TagSearchTests {
         #expect(try await index.search("tag:travel", in: [library], allowedLibraryIDs: [UUID()]).isEmpty)
         var restricted = library
         restricted.exclusions.append("Old.md")
+        #expect(try await index.tagDocuments(in: [restricted])["travel"]?.map(\.relativePath) == ["Coast.md"])
         #expect(try await index.tagCounts(in: [restricted])["travel"] == 1)
         #expect(try await index.search("tag:archived", in: [restricted]).isEmpty)
         #expect(try await index.searchWithSnippets("tag:archived", in: [restricted]).isEmpty)
         var offline = library
         offline.rootPath = root.appendingPathComponent("Offline").path
+        #expect(try await index.tagDocuments(in: [offline]).isEmpty)
         #expect(try await index.tagCounts(in: [offline]).isEmpty)
         #expect(try await index.searchWithSnippets("tag:travel", in: [offline]).isEmpty)
 
@@ -97,6 +102,7 @@ struct TagSearchTests {
         #expect(plan.contains { $0.contains("tags_by_name") })
         try Data("#replacement".utf8).write(to: file)
         _ = try await upgraded.syncDocument(relativePath: "Coast.md", in: library)
+        #expect(try await upgraded.tagDocuments(in: [library])["travel/iceland"] == nil)
         #expect(try await upgraded.aliases(in: library.id).isEmpty)
         #expect(try await upgraded.tagCounts(in: [library])["travel"] == 1)
         try FileManager.default.removeItem(at: file)
@@ -139,6 +145,28 @@ extension TagSearchTests {
         #expect(DocumentSearchQuery(parsing: "tag:one//two").requiredTags.isEmpty)
     }
 
+    @Test func `excluded note between visible multi-tag notes keeps membership order and counts`() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let index = try SearchIndex(databaseURL: root.appendingPathComponent("search.sqlite"))
+        var library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        // Insert out of path order, then change exclusions before the index catches up.
+        let records = ["C", "A", "B"].map { name in
+            var record = SearchRecord(libraryID: library.id, relativePath: name + ".md", revision: "1",
+                                      title: name, headings: [], body: "", outboundLinks: [])
+            record.metadata = MarkdownMetadata.extract(from: "#trip/\(name) #trip #photo")
+            return record
+        }
+        try await index.upsert(records)
+        library.exclusions.append("B.md")
+        let inventory = try await index.tagDocuments(in: [library])
+        #expect(inventory.mapValues { $0.map(\.relativePath) } == [
+            "photo": ["A.md", "C.md"], "trip": ["A.md", "C.md"],
+            "trip/a": ["A.md"], "trip/c": ["C.md"]
+        ])
+        #expect(try await index.tagCounts(in: [library]) == ["photo": 2, "trip": 2, "trip/a": 1, "trip/c": 1])
+    }
+
     @Test func `large scoped inventory`() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -154,6 +182,9 @@ extension TagSearchTests {
             return record
         }
         try await index.upsert(records)
+        let inventory = try await index.tagDocuments(in: [library])
+        #expect(Set(inventory["work"] ?? []).count == 500)
+        #expect(inventory["work"] == inventory["work/b"])
         #expect(try await index.tagCounts(in: [library]) == ["work": 500, "work/a": 500, "work/b": 500])
         let results = try await index.search(.init(text: "light stu", requiredTags: ["work/a", "work/b"]),
                                              allowedLibraryIDs: [library.id], limit: 17)

@@ -488,6 +488,11 @@ struct NeonInkCommands: Commands {
             }
             .keyboardShortcut("k", modifiers: .command)
 
+            Button("Browse Tags…") {
+                openMainReaderWindow()
+                store.showsTagBrowser = true
+            }
+
             Button("Search Text…") {
                 store.isDistractionFree = false
                 store.startTextSearch(filterFocused: nameFilterActive == true)
@@ -1093,6 +1098,10 @@ struct MainContentView: View {
         }
         .sheet(isPresented: $store.showsKeyboardHelp) {
             KeyboardHelp()
+        }
+        .sheet(isPresented: $store.showsTagBrowser) {
+            TagBrowser(store: store)
+                .preferredColorScheme(store.preferredSwiftUIColorScheme)
         }
         .sheet(isPresented: $store.isQuickOpenPresented, onDismiss: {
             if store.chooseFolderAfterQuickOpen {

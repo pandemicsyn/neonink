@@ -110,7 +110,11 @@ The converter reads Bear’s `net.shinyfrog.bear` metadata in TextBundle `info.j
 
 ### Tags and smart collections
 
-In the source build, open **Search text** (`⌥⌘F`) and choose one library or all connected libraries. Try `tag:travel -tag:archived "blue hour"` to find travel notes and skip archived ones. Use `is:untagged` for documents without tags. A parent like `tag:travel` includes `#Travel/Iceland` and counts each document once.
+In the source build, choose **Browse tags** in the sidebar or **File → Browse Tags…**. Pick a library or browse all connected libraries. Expand a tag to see its branches, or filter by any part of a tag path. Each count includes every document in that branch once, even if several nested tags match.
+
+Use ↑ and ↓ to select a tag, → to expand it and ← to collapse it. Press Return to move to the matches. Check the library and path, then click a document or use the arrow keys and Return to open it. Escape closes the browser without changing your place.
+
+Open **Search text** (`⌥⌘F`) and choose one library or all connected libraries. Try `tag:travel -tag:archived "blue hour"` to find travel notes and skip archived ones. Use `is:untagged` for documents without tags. A parent like `tag:travel` includes `#Travel/Iceland` and counts each document once.
 
 Search for `#travel` to see text matches. Choose **Search tag travel** (Control-Return) to include notes tagged only in YAML and notes with nested tags. Tag results show the matching branch. Add words to see excerpts instead. In Read, click a hashtag or select it with Control-T and press Return to search that document’s library. In Live Preview, Command-click the tag.
 
@@ -122,7 +126,6 @@ The sidebar follows the folders you see in Finder. Add `#travel/iceland` and `#p
 
 **Planned for [milestone 7](../ROADMAP.md#7-navigate-and-organize-your-workspace)**
 
-- **Browse tags.** Explore the tag hierarchy and open a branch without typing a query.
 - **Save a search.** Combine tags with text, library and reading filters. Save the filters as a smart collection that updates as notes change. Favorites, pins and saved searches stay in local app data.
 
 **Proposed controls.** Suggest tags as you type `#`. Let the tag picker edit the YAML list. Show search filters as removable chips.

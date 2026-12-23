@@ -1,0 +1,133 @@
+import AppKit
+@testable import NeonInk
+@testable import NeonInkCore
+import SwiftUI
+import XCTest
+
+@MainActor final class TagBrowserTests: XCTestCase {
+    func testKeyboardAndSparseFilter() {
+        let model = TagBrowserModel()
+        model.tree = TagTree(["a": [], "a/b": [], "a/b/c": [], "a-b": [], "z": []])
+        model.updateRows()
+        XCTAssertEqual(model.rows, ["a", "a-b", "z"])
+        model.navigate(.rightArrow)
+        model.navigate(.rightArrow)
+        XCTAssertEqual(model.selected, "a/b")
+        model.navigate(.rightArrow)
+        model.navigate(.downArrow)
+        XCTAssertEqual(model.selected, "a/b/c")
+        model.navigate(.leftArrow)
+        model.navigate(.leftArrow)
+        XCTAssertEqual(model.rows, ["a", "a/b", "a-b", "z"])
+        model.toggle("a")
+        XCTAssertEqual(model.selected, "a")
+        model.filter = "#B/C"
+        XCTAssertEqual(model.rows, ["a/b/c"])
+        model.filter = ""
+        XCTAssertEqual(model.selected, "a/b/c")
+        XCTAssertTrue(model.expanded.isSuperset(of: ["a", "a/b"]))
+        model.filter = "absent"
+        XCTAssertNil(model.selected)
+        model.filter = ""
+        model.navigate(.upArrow)
+        XCTAssertEqual(model.selected, "a")
+    }
+
+    func testHostedBrowserRefreshScopeAndOpen() async throws {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AppStore(persistence: PersistenceStore(fileURL: root.appendingPathComponent("Profile/state.json")), autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        func add(_ name: String, notes: [String: String]) async throws -> LibraryRecord {
+            let folder = root.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            for (file, body) in notes {
+                try body.write(to: folder.appendingPathComponent(file + ".md"), atomically: true, encoding: .utf8)
+            }
+            let revision = store.tagInventoryRevision
+            let library = try XCTUnwrap(store.addLibrary(url: folder))
+            try await wait { store.tagInventoryRevision > revision }
+            return library
+        }
+        let first = try await add("Field Notes", notes: [
+            "Blue hour": "---\ntags: [travel/iceland, photography]\n---\n#travel/iceland/winter #travel/norway",
+            "Coastal walks": "#travel/iceland #outdoors",
+            "Light kit": "#photography #gear",
+            "Westfjords": "#travel/iceland #travel/iceland/summer",
+            "Sketchbook": "#art #ideas"
+        ])
+        let second = try await add("Studio", notes: [
+            "Blue hour": "#travel/iceland #photography",
+            "Route map": "#travel/norway #planning"
+        ])
+        let original = DocumentID(libraryID: first.id, relativePath: "Sketchbook.md")
+        store.openDocument(original)
+        try await wait { store.currentDocumentID == original }
+        store.showsTagBrowser = true
+        let model = TagBrowserModel()
+        let host = NSHostingView(rootView: TagBrowser(store: store, model: model))
+        let rect = NSRect(x: 0, y: 0, width: 740, height: 480)
+        let window = NSWindow(contentRect: rect, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = host
+        host.frame = rect
+        host.layoutSubtreeIfNeeded()
+        try await wait { model.tree.documents["travel"]?.count == 5 }
+        model.toggle("travel")
+        model.select("travel/iceland")
+        model.toggle("travel/iceland")
+        XCTAssertEqual(model.matches.count, 4)
+        let target = try XCTUnwrap(model.matches.first { $0.libraryID == second.id })
+        XCTAssertEqual(target.fileName, "Blue hour.md")
+        model.document = target
+        store.rebuildSearchIndex()
+        let revision = store.tagInventoryRevision
+        try await wait { store.tagInventoryRevision > revision && model.loaded == model.key(store) && !store.isRebuildingSearchIndex }
+        XCTAssertEqual(model.selected, "travel/iceland")
+        XCTAssertEqual(model.document, target)
+        XCTAssertEqual(store.currentDocumentID, original)
+        model.scope = first.id
+        model.open(target, store: store)
+        XCTAssertTrue(store.showsTagBrowser)
+        try await wait { model.matches.count == 3 }
+        store.offlineLibraryIDs.insert(first.id)
+        try await wait { model.rows.isEmpty }
+        model.scope = nil
+        try await wait { model.tree.documents["travel/iceland"] == [target] }
+        model.select("travel/iceland")
+        model.open(target, store: store)
+        XCTAssertFalse(store.showsTagBrowser)
+        try await wait { store.loadedDocument?.id == target && !store.hasPendingReaderOpen }
+        store.sourceEditor.beginEditing()
+        try await wait { store.sourceEditor.isEditing }
+        store.sourceEditor.text = "Unsaved edits"
+        store.beginNote(at: .library(second.id))
+        let draft = try XCTUnwrap(store.noteDrafts.active)
+        draft.buffer.text = "Keep these notes"
+        store.showsTagBrowser = true
+        model.open(target, store: store)
+        XCTAssertNil(store.noteDrafts.active)
+        XCTAssertTrue(store.noteDrafts.items.contains { $0.id == draft.id && $0.buffer.text == "Keep these notes" })
+        XCTAssertFalse(store.hasPendingReaderOpen)
+        XCTAssertTrue(store.sourceEditor.isEditing)
+        XCTAssertEqual(store.sourceEditor.text, "Unsaved edits")
+        store.openWhatsNew()
+        store.focusedLibraryItem = LibraryTarget(id: original, folder: false)
+        store.showsTagBrowser = true
+        model.open(target, store: store)
+        XCTAssertFalse(store.isPresentingWhatsNew)
+        XCTAssertNil(store.focusedLibraryItem)
+        XCTAssertEqual(store.loadedDocument?.id, target)
+    }
+
+    private func wait(_ ready: () -> Bool) async throws {
+        for _ in 0..<500 {
+            if ready() { return }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        throw BrowserFailure.timeout
+    }
+
+    private enum BrowserFailure: Error { case timeout }
+}
