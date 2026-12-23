@@ -423,7 +423,9 @@ struct SelectableReaderView: NSViewRepresentable {
                 )
             )
             textView.setAccessibilityHelp(
-                "Read document text, select a passage to annotate in Review, or use Control T to select a hashtag and Return to search this library."
+                parent.passageSelectionController == nil
+                    ? "Read and select document text."
+                    : "Read document text, select a passage to annotate in Review, or use Control T to select a hashtag and Return to search this library."
             )
 
             scrollView.documentView = textView

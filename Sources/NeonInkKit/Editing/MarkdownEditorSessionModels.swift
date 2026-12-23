@@ -219,8 +219,24 @@ package actor MarkdownEditorDiskIO {
         attributes: .concurrent
     )
 
-    init(stateURL: URL) {
+    private let singleFile: (LibraryRecord, DocumentID)?
+
+    init(stateURL: URL, singleFile: (LibraryRecord, DocumentID)? = nil) {
+        self.singleFile = singleFile
         self.stateURL = stateURL.standardizedFileURL
+    }
+
+    private func authorization(_ library: LibraryRecord, path: String) -> @Sendable () throws -> LibraryRecord {
+        guard let (scope, id) = singleFile else {
+            return HumanMarkdownReadService.makeStateReauthorizer(libraryID: library.id, stateURL: stateURL)
+        }
+        return {
+            guard scope == library, id.libraryID == library.id,
+                  id.relativePath.utf8.elementsEqual(path.utf8), let live = LibraryRootIdentity.capture(at: scope.rootURL), scope.rootIdentity?.matches(live) == true else {
+                throw CocoaError(.fileReadNoPermission)
+            }
+            return scope
+        }
     }
 
     static let defaultSaveAction: MarkdownEditorSaveAction = { library, path, expectedRevision, data, stateURL, reauthorize in
@@ -265,7 +281,7 @@ package actor MarkdownEditorDiskIO {
                 library: library,
                 path: relativePath,
                 maxBytes: maxBytes,
-                stateURL: stateURL
+                reauthorize: authorization(library, path: relativePath)
             )
         } catch let error as DocumentWriteError {
             return .failure(Self.mapReadError(error))
@@ -333,10 +349,7 @@ package actor MarkdownEditorDiskIO {
         }
 
         let standardizedStateURL = stateURL
-        let reauthorize = HumanMarkdownReadService.makeStateReauthorizer(
-            libraryID: library.id,
-            stateURL: standardizedStateURL
-        )
+        let reauthorize = authorization(library, path: relativePath)
         let saveQueue = blockingSaveQueue
 
         let blockingOutcome: BlockingSaveOutcome = await withCheckedContinuation { continuation in

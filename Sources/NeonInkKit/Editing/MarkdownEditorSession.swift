@@ -279,8 +279,13 @@ public final class MarkdownEditorSession {
         )
     }
 
+    package convenience init(stateURL: URL, draftStore: EditorDraftStore, scope: LibraryRecord, file: DocumentID) {
+        self.init(stateURL: stateURL, singleFile: (scope, file), draftStore: draftStore)
+    }
+
     init(
         stateURL: URL,
+        singleFile: (LibraryRecord, DocumentID)? = nil,
         draftStore: EditorDraftStore,
         draftDebounceNanoseconds: UInt64 = MarkdownEditorSession.defaultDraftDebounceNanoseconds,
         maxEditableBytes: Int = MarkdownEditorSession.defaultMaxEditableBytes,
@@ -290,7 +295,7 @@ public final class MarkdownEditorSession {
         let standardizedStateURL = stateURL.standardizedFileURL
         self.stateURL = standardizedStateURL
         self.draftStore = draftStore
-        self.diskIO = MarkdownEditorDiskIO(stateURL: standardizedStateURL)
+        self.diskIO = MarkdownEditorDiskIO(stateURL: standardizedStateURL, singleFile: singleFile)
         self.draftDebounceNanoseconds = draftDebounceNanoseconds
         self.maxEditableBytes = max(1_024, maxEditableBytes)
         self.saveAction = saveAction

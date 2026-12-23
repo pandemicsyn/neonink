@@ -391,6 +391,27 @@ class BuildAppPackagingTests(unittest.TestCase):
             return "42"
         return ""
 
+    def assert_markdown_open_with(self, info):
+        markdown = "net.daringfireball.markdown"
+        aliases = "app.neonink.markdown-aliases"
+        entry, = info["CFBundleDocumentTypes"]
+        self.assertEqual(entry["LSHandlerRank"], "Alternate")
+        self.assertEqual(entry["CFBundleTypeRole"], "Editor")
+        self.assertCountEqual(entry["LSItemContentTypes"], [markdown, aliases])
+        imported = {t["UTTypeIdentifier"]: t for t in info["UTImportedTypeDeclarations"]}
+        for identifier, parent, extensions in (
+            (markdown, "public.plain-text", ["md", "markdown"]),
+            (aliases, markdown, ["mdown", "mkd"]),
+        ):
+            with self.subTest(identifier=identifier):
+                declaration = imported[identifier]
+                self.assertEqual(declaration["UTTypeConformsTo"], [parent])
+                self.assertEqual(declaration["UTTypeTagSpecification"],
+                                 {"public.filename-extension": extensions})
+
+    def test_markdown_open_with(self):
+        self.assert_markdown_open_with(release.base_info("1.0.0-beta.1", "1", "test"))
+
     def test_installer_checks_the_mounted_copy_and_always_detaches(self):
         version, commit = "1.0.0-beta.1", "a" * 40
         build = release.build_app(self.stage, version, commit, "-")
@@ -548,6 +569,7 @@ class BuildAppPackagingTests(unittest.TestCase):
         self.assertEqual(number, "42")
         app = self.stage / "Neon Ink.app"
         info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
+        self.assert_markdown_open_with(info)
         self.assertEqual(info["LSMinimumSystemVersion"], release.appcast.MINIMUM_MACOS)
         self.assertEqual(info["LSMinimumSystemVersion"], "27.0")
         self.assertIn("SUFeedURL", info)
@@ -582,6 +604,7 @@ class BuildAppPackagingTests(unittest.TestCase):
     def test_build_app_adhoc_signs_without_runtime_flags_or_sentry_when_dsn_unset(self):
         release.build_app(self.stage, "1.0.0-beta.1", "a" * 40, "-")
         info = plistlib.loads((self.stage / "Neon Ink.app/Contents/Info.plist").read_bytes())
+        self.assert_markdown_open_with(info)
         self.assertEqual(info["LSMinimumSystemVersion"], release.appcast.MINIMUM_MACOS)
         self.assertNotIn("SUFeedURL", info)
         self.assertNotIn("NeonInkSentryDSN", info)

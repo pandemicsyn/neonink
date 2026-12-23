@@ -1,0 +1,264 @@
+import AppKit
+import NeonInkCore
+import NeonInkKit
+import NeonInkRendering
+import SwiftUI
+
+@MainActor @Observable
+final class MarkdownWindow: NSObject, NSWindowDelegate {
+    let target: MarkdownTarget
+    let session: MarkdownEditorSession
+    let store: AppStore
+    weak var owner: MarkdownWindows?
+    var document: LoadedDocument
+    var notice: String?
+    var destination: AppStore.ScrollTarget?
+    var revision = 0
+    var busy = false
+    private var window: NSWindow?
+
+    init(target: MarkdownTarget, document: LoadedDocument, store: AppStore, owner: MarkdownWindows) {
+        self.target = target
+        self.document = document
+        self.store = store
+        self.owner = owner
+        session = MarkdownEditorSession(stateURL: store.persistence.fileURL, draftStore: store.looseDrafts, scope: target.scope, file: target.id)
+    }
+
+    func show() {
+        guard owner?.quitting != true else { return }
+        if window == nil {
+            let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 860, height: 720), styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
+            panel.isReleasedWhenClosed = false
+            panel.title = target.url.lastPathComponent
+            panel.representedURL = target.url
+            panel.contentView = NSHostingView(rootView: MarkdownFileView(file: self))
+            panel.delegate = self
+            panel.center()
+            window = panel
+        }
+        window?.makeKeyAndOrderFront(nil)
+        NSApp.activate()
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) { owner?.key = self }
+    func windowDidResignKey(_ notification: Notification) {
+        if owner?.key === self { owner?.key = nil }
+    }
+
+    var paneState: EditorPaneState {
+        var state = session.paneState
+        if busy || owner?.quitting == true {
+            state.isEditable = false
+            state.canSave = false
+            state.canReturnToReader = false
+        }
+        return state
+    }
+
+    /// End field editing synchronously before AppKit starts deferred termination.
+    func endEditing() -> Bool {
+        guard let window else { return true }
+        return window.makeFirstResponder(nil)
+    }
+
+    var needsAttention: Bool { busy || session.hasUnsavedChanges || session.needsFlushBeforeQuit }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard !busy, endEditing() else { return false }
+        guard needsAttention else { return true }
+        let alert = NSAlert()
+        alert.messageText = "Keep your changes to “\(target.url.lastPathComponent)”?"
+        alert.informativeText = "Keep Draft saves your edits privately. Open this file and choose Edit to recover them."
+        let canSave = paneState.isStandardSaveEnabled
+        if canSave { alert.addButton(withTitle: "Save") }
+        alert.addButton(withTitle: "Keep Draft")
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        let response = alert.runModal()
+        let saveFirst = canSave && response == .alertFirstButtonReturn
+        guard saveFirst || response == (canSave ? .alertSecondButtonReturn : .alertFirstButtonReturn) else { return false }
+        busy = true
+        Task {
+            defer { busy = false }
+            if saveFirst {
+                guard case .saved = await session.save(), !session.hasUnsavedChanges else { return }
+            }
+            if await session.close() { sender.close() }
+        }
+        return false
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        if owner?.key === self { owner?.key = nil }
+        owner?.windows[target.url] = nil
+        window?.contentView = nil
+        window = nil
+    }
+
+    func updateEditedIndicator() {
+        window?.isDocumentEdited = session.hasUnsavedChanges
+    }
+
+    func find(_ action: NSTextFinder.Action = .showFindInterface) {
+        func textView(in view: NSView) -> NSTextView? {
+            if let text = view as? NSTextView { return text }
+            for child in view.subviews {
+                if let text = textView(in: child) { return text }
+            }
+            return nil
+        }
+        guard let content = window?.contentView, let view = textView(in: content) else { return }
+        view.usesFindBar = true
+        let request = NSMenuItem()
+        request.tag = Int(action.rawValue)
+        view.performFindPanelAction(request)
+    }
+
+    func jump(_ heading: String?, fragment: Bool = false) throws {
+        guard let heading else { return }
+        let matches = document.outline.filter { fragment ? $0.slug == heading : $0.title == heading }
+        guard !session.isOpen, matches.count == 1, let match = matches.first else {
+            throw FileOpenError("Choose a unique heading in Read.")
+        }
+        destination = .headingSlug(match.slug)
+        revision += 1
+    }
+
+    func reopen(_ heading: String?) async throws {
+        owner?.present(self)
+        if session.isOpen { _ = await session.refreshFromDisk() }
+        else { try await reload() }
+        try jump(heading)
+    }
+
+    private func reload() async throws {
+        let loaded = try await Task.detached(priority: .userInitiated) { [target] in try target.load() }.value
+        try Task.checkCancellation()
+        document = loaded
+        notice = nil
+    }
+
+    func edit() async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        notice = nil
+        if case .rejected(let reason) = await session.open(document: document, in: target.scope) {
+            notice = reason.userFacingMessage
+        }
+    }
+
+    func read() async {
+        guard !busy else { return }
+        guard !session.hasUnsavedChanges else {
+            notice = "Save changes before returning to Read."
+            return
+        }
+        busy = true
+        defer { busy = false }
+        do {
+            try await reload()
+            _ = await session.close()
+        } catch { notice = error.localizedDescription }
+    }
+
+    func save() {
+        guard paneState.isStandardSaveEnabled else { return }
+        notice = nil
+        Task { _ = await session.save() }
+    }
+
+    var actions: EditorPaneActions {
+        EditorPaneActions(
+            onSave: save,
+            onReturnToReader: { _ in Task { await self.read() } },
+            onRecoverDraft: { Task { _ = await self.session.recoverDraft() } },
+            onDiscardDraft: { Task { _ = await self.session.discardDraft() } },
+            onSaveAfterConflictReview: { Task { _ = await self.session.saveAfterConflictReview() } },
+            onUseDiskVersion: { Task { _ = await self.session.useDiskVersion() } },
+            onDismissStatusMessage: session.dismissStatusMessage
+        )
+    }
+}
+
+struct MarkdownFileView: View {
+    let file: MarkdownWindow
+    @State private var width: CGFloat = 720
+    @State private var rendered: RenderedMarkdownDocument?
+    @State private var binding: AppStore.RenderedDocumentBinding?
+
+    private struct RenderKey: Equatable {
+        let theme: ResolvedThemeSnapshot
+        let revision: String
+        let width: CGFloat
+    }
+
+    var body: some View {
+        @Bindable var session = file.session
+        let document = file.document
+        let theme = file.store.activeThemeSnapshot
+        let key = RenderKey(theme: theme, revision: document.contentRevision, width: min(width, theme.typography.layoutWidth))
+        VStack(spacing: 0) {
+            if let notice = file.notice {
+                HStack {
+                    Text(notice)
+                    Spacer()
+                    Button("Dismiss") { file.notice = nil }
+                }.padding()
+            }
+            if session.isOpen {
+                EditorPane(text: $session.text, selection: $session.selection, state: file.paneState, themeSnapshot: theme, actions: file.actions, standalone: true)
+            } else {
+                HStack {
+                    Label(document.fileURL.lastPathComponent, systemImage: "doc.text").lineLimit(1)
+                    Spacer()
+                    if !document.outline.isEmpty {
+                        Menu("Outline", systemImage: "list.bullet.indent") {
+                            ForEach(document.outline) { item in
+                                Button(item.title) {
+                                    file.destination = .headingSlug(item.slug)
+                                    file.revision += 1
+                                }
+                            }
+                        }.fixedSize()
+                    }
+                    Button("Edit", systemImage: "pencil") { Task { await file.edit() } }
+                        .disabled(document.isTruncatedExcerpt || document.fallbackReason == .invalidUTF8)
+                }.padding(.horizontal).padding(.vertical, 10)
+                Divider()
+                if let reason = document.fallbackReason {
+                    Text(reason.bannerMessage(for: .markdown, isTruncatedExcerpt: document.isTruncatedExcerpt)).padding()
+                }
+                SelectableReaderView(
+                    documentID: document.id, documentURL: document.fileURL,
+                    renderedDocument: binding?.contentRevision == key.revision ? rendered : nil,
+                    renderedDocumentBinding: binding, sourceText: document.sourceText,
+                    sourceRevision: document.contentRevision, documentFormat: .markdown,
+                    isSourceMode: document.forcesSourceFallback, themeSnapshot: theme,
+                    findMatches: [], activeFindMatchIndex: 0, findRevision: 0,
+                    scrollTarget: file.destination, scrollRequestRevision: file.revision,
+                    passageSelectionController: nil, mermaidSnapshotService: nil,
+                    onContentWidthChange: { if abs(width - $0) > 8 { width = $0 } },
+                    onReadingPositionChange: { _, _ in },
+                    onLinkTap: { target in
+                        if target.hasPrefix("#") { try? file.jump(String(target.dropFirst()), fragment: true) }
+                        else { file.store.handleWhatsNewLinkTap(target) }
+                    }
+                ).task(id: key) {
+                    guard let ast = document.parsedDocument else { return }
+                    let result = await Task.detached(priority: .userInitiated) {
+                        await MarkdownDocumentRenderer.render(document: ast, outline: document.outline, snapshot: theme, contentWidth: key.width)
+                    }.value
+                    guard !Task.isCancelled else { return }
+                    rendered = result
+                    binding = AppStore.RenderedDocumentBinding(documentID: document.id, contentRevision: key.revision, attributedStringID: ObjectIdentifier(result.attributedString))
+                }
+            }
+        }
+        .onChange(of: session.hasUnsavedChanges) { file.updateEditedIndicator() }
+        .disabled(file.busy || file.owner?.quitting == true)
+        .frame(minWidth: 540, minHeight: 360)
+        .background(theme.colors.windowBackground.swiftUIColor)
+        .preferredColorScheme(file.store.preferredSwiftUIColorScheme)
+    }
+}

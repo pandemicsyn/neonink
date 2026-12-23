@@ -14,7 +14,9 @@ Neon Ink shows every [theme](themes.md) in one gallery and marks HTML files with
 - Pair independent light and dark themes, including the warm sepia Parchment theme. Adjust the lights in the [empty reader](themes.md#empty-reader) or switch to a still or plain background. Preview, customize, import and export [themes](themes.md).
 - Jump to headings from the document title or choose **Navigate → Show Outline**. Toggle the inspector with `⌥⌘O`. Navigate with back and forward history (`⌘[` and `⌘]`), Find (`⌘F`) and keyboard navigation, plus source view (`⌥⌘U`) for oversized files.
 - Restore each library’s last document and reading position across launches and external edits, with native text selection across blocks and VoiceOver support.
-- **Planned for [milestone 7](../ROADMAP.md#7-navigate-and-organize-your-workspace).** Open individual Markdown files from Finder and restore native tabs and reading positions on relaunch.
+- **Open one file in the source build.** Choose **File → Open…** (⌘O) or, with the packaged app, use **Open With → Neon Ink** in Finder. Choose a file ending in `.md`, `.markdown`, `.mdown` or `.mkd`. Your default Markdown app stays the same.
+- **Read and edit privately.** A file in one connected library opens there. A loose file opens in its own window. Its folder stays out of the sidebar, search and agent access. Nearby images and notes stay private too. Choose **Edit** to change the source and press ⌘S to save in place. If another app saved first, compare the versions before saving. Close with **Keep Draft** to recover your work the next time you open the file and choose **Edit**.
+- **Planned for [milestone 7](../ROADMAP.md#7-navigate-and-organize-your-workspace).** Restore native tabs and reading positions on relaunch.
 - **Future ideas.** Collapsible sections, split views, one-click code copy, expandable wide tables and image zoom.
 
 ## Libraries and discovery

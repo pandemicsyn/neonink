@@ -6,6 +6,12 @@ import SwiftUI
 
 @MainActor
 final class NeonInkAppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate, SPUStandardUserDriverDelegate {
+    let incomingFiles = FileOpenQueue()
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        incomingFiles.enqueue(urls)
+    }
+
     static var pendingBootstrap: ((NeonInkAppDelegate) -> Void)?
 
     private var updates: SPUStandardUpdaterController?
@@ -302,6 +308,11 @@ struct NeonInkApp: App {
         coordinator: AppSceneCoordinator,
         quitCoordinator: ReaderWorkspaceQuitCoordinator
     ) {
+        coordinator.files.store = store
+        delegate.incomingFiles.install { url in
+            do { try await coordinator.openMarkdownFile(url) }
+            catch { NSAlert(error: error).runModal() }
+        }
         delegate.onSystemAppearanceChange = { detected in
             store.updateSystemColorScheme(detected)
         }
@@ -346,7 +357,9 @@ struct NeonInkApp: App {
             return !coordinator.openMainWindow()
         }
         delegate.onShouldTerminate = {
-            quitCoordinator.handleApplicationShouldTerminate(
+            guard coordinator.files.canQuit() else { return .terminateCancel }
+            coordinator.files.quitting = true
+            let reply = quitCoordinator.handleApplicationShouldTerminate(
                 sceneCoordinator: coordinator,
                 needsDraftFlush: store.needsWorkspaceDraftFlush,
                 isDraftFlushCurrent: { store.workspaceDraftFlushIsCurrent },
@@ -385,9 +398,12 @@ struct NeonInkApp: App {
                     await libraryTask?.value
                 },
                 reply: { shouldTerminate in
+                    if !shouldTerminate { coordinator.files.quitting = false }
                     NSApp.reply(toApplicationShouldTerminate: shouldTerminate)
                 }
             )
+            if reply == .terminateCancel { coordinator.files.quitting = false }
+            return reply
         }
         delegate.onWillTerminate = {
             store.saveImmediately()
@@ -443,6 +459,8 @@ struct NeonInkCommands: Commands {
             }
             .disabled(store.creation != nil || store.organizingItem)
             Divider()
+            Button("Open…") { coordinator.chooseMarkdown() }
+                .keyboardShortcut("o")
             Button("Add Library…") {
                 openMainReaderWindow()
                 store.presentAddLibraryPanel()
@@ -492,19 +510,24 @@ struct NeonInkCommands: Commands {
         }
 
         CommandGroup(replacing: .saveItem) {
+            Button("Close Window") { NSApp.keyWindow?.performClose(nil) }
+                .keyboardShortcut("w")
+
             Button("Save") {
-                if let draft = store.noteDrafts.active { Task { await store.saveNote(draft) } }
+                if let file = coordinator.files.key { file.save() }
+                else if let draft = store.noteDrafts.active { Task { await store.saveNote(draft) } }
                 else { store.sourceEditor.save() }
             }
             .keyboardShortcut("s", modifiers: .command)
             .disabled(
-                store.noteDrafts.active.map { $0.saving } ??
+                coordinator.files.key.map { !$0.paneState.isStandardSaveEnabled } ??
+                    store.noteDrafts.active.map { $0.saving } ??
                     !(store.sourceEditor.isEditing && (store.sourceEditor.paneState?.isStandardSaveEnabled ?? false))
             )
         }
 
         CommandGroup(before: .undoRedo) {
-            if itemTarget != nil, store.ownsTrashUndo {
+            if coordinator.files.key == nil, itemTarget != nil, store.ownsTrashUndo {
                 Button("Undo Move to Trash") { if store.ownsTrashUndo { store.undoTrash() } }
                     .keyboardShortcut("z")
             }
@@ -512,7 +535,11 @@ struct NeonInkCommands: Commands {
 
         CommandGroup(after: .textEditing) {
             Divider()
-            if store.noteDrafts.active == nil {
+            if let file = coordinator.files.key {
+                Button("Find in Document…") { file.find() }.keyboardShortcut("f")
+                Button("Find Next") { file.find(.nextMatch) }.keyboardShortcut("g")
+                Button("Find Previous") { file.find(.previousMatch) }.keyboardShortcut("g", modifiers: [.command, .shift])
+            } else if store.noteDrafts.active == nil {
                 Button("Find in Document…") {
                     openMainReaderWindow()
                     store.openFind()
@@ -535,20 +562,21 @@ struct NeonInkCommands: Commands {
         }
 
         CommandMenu("Library") {
-            if let itemTarget, store.noteDrafts.active == nil {
-                LibraryItemActions(store: store, target: itemTarget, requiresFocus: true)
+            if coordinator.files.key == nil {
+                if let itemTarget, store.noteDrafts.active == nil {
+                    LibraryItemActions(store: store, target: itemTarget, requiresFocus: true)
+                    Divider()
+                }
+                Button("Undo Move to Trash") { store.undoTrash() }
+                    .disabled(store.lastTrashedItem == nil || store.organizingItem)
                 Divider()
-            }
-            Button("Undo Move to Trash") { store.undoTrash() }
-                .disabled(store.lastTrashedItem == nil || store.organizingItem)
-            Divider()
-            if let id = store.documentScope.libraryID, let library = store.library(for: id) {
-                LibraryActions(store: store, library: library)
-            } else {
-                Button("Choose a Library in the Sidebar") {}.disabled(true)
+                if let id = store.documentScope.libraryID, let library = store.library(for: id) {
+                    LibraryActions(store: store, library: library)
+                } else {
+                    Button("Choose a Library in the Sidebar") {}.disabled(true)
+                }
             }
         }
-
         CommandMenu("Navigate") {
             Button("Back") {
                 openMainReaderWindow()
@@ -598,7 +626,11 @@ struct NeonInkCommands: Commands {
             }
             .keyboardShortcut("r", modifiers: [.command, .shift])
 
-            if store.noteDrafts.active == nil {
+            if let file = coordinator.files.key {
+                Button(file.session.isOpen ? "Return to Reader" : "Edit Markdown Source") {
+                    Task { if file.session.isOpen { await file.read() } else { await file.edit() } }
+                }.keyboardShortcut("e", modifiers: [.command, .option])
+            } else if store.noteDrafts.active == nil {
                 Button("Previous Change") { changes?.previous() }
                     .keyboardShortcut("[", modifiers: [.option, .command]).disabled(changes == nil)
                 Button("Next Change") { changes?.next() }

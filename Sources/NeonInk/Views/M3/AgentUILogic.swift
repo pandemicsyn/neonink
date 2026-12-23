@@ -364,6 +364,7 @@ enum AppLifecyclePolicy {
 @MainActor
 @Observable
 final class AppSceneCoordinator {
+    let files = MarkdownWindows()
     var selectedSettingsTab: NeonInkSettingsTab
     var requestedPaneFocus: WorkspaceMiddlePane?
 
