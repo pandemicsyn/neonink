@@ -5,6 +5,7 @@ let package = Package(
     name: "NeonInk",
     platforms: [.macOS("27.0"), .iOS("18.4")],
     products: [
+        .executable(name: "NeonInkCLI", targets: ["NeonInkCLI"]),
         .library(name: "NeonInkDocuments", targets: ["NeonInkDocuments"]),
         .library(name: "NeonInkCore", targets: ["NeonInkCore"]),
         .library(name: "NeonInkRendering", targets: ["NeonInkRendering"]),
@@ -26,6 +27,8 @@ let package = Package(
     ],
     targets: [
         .target(name: "NeonInkDocuments"),
+        .target(name: "NeonInkLinks", dependencies: ["NeonInkDocuments"]),
+        .executableTarget(name: "NeonInkCLI", dependencies: ["NeonInkLinks"]),
         .target(
             name: "NeonInkCore",
             dependencies: [
@@ -38,6 +41,7 @@ let package = Package(
         .target(
             name: "NeonInkRendering",
             dependencies: [
+                "NeonInkLinks",
                 "NeonInkCore",
                 .product(name: "MarkdownKit", package: "MarkdownKit"),
                 .product(name: "Markdown", package: "swift-markdown")
@@ -59,6 +63,7 @@ let package = Package(
         .executableTarget(
             name: "NeonInk",
             dependencies: [
+                "NeonInkLinks",
                 "NeonInkCore",
                 "NeonInkKit",
                 "NeonInkMCP",
@@ -72,6 +77,7 @@ let package = Package(
         .testTarget(
             name: "NeonInkTests",
             dependencies: [
+                "NeonInkLinks",
                 .product(name: "MCP", package: "swift-sdk"),
                 "NeonInkCore",
                 "NeonInkMCP",
@@ -82,6 +88,7 @@ let package = Package(
         .testTarget(
             name: "NeonInkAppTests",
             dependencies: [
+                "NeonInkLinks",
                 "NeonInk",
                 "NeonInkCore",
                 "NeonInkKit",

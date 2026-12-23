@@ -2,22 +2,34 @@ import AppKit
 import CryptoKit
 import NeonInkCore
 import NeonInkKit
+import NeonInkLinks
 import SwiftUI
 import UniformTypeIdentifiers
 
 @MainActor
 final class FileOpenQueue {
-    private var pending: [URL] = []
+    private var pending: ArraySlice<URL> = []
+    private var queuedLinks = 0
     private var handler: ((URL) async -> Void)?
     private var draining = false
 
-    func install(_ handler: @escaping (URL) async -> Void) {
+    private var isReady: () -> Bool = { true }
+
+    func install(whenReady ready: @escaping () -> Bool = { true }, _ handler: @escaping (URL) async -> Void) {
+        isReady = ready
         self.handler = handler
         drain()
     }
 
     func enqueue(_ urls: [URL]) {
-        pending += urls.filter(\.isFileURL)
+        for url in urls {
+            if !url.isFileURL {
+                // Limit requests from external links without dropping a Finder selection.
+                guard url.scheme?.lowercased() == "neonink", queuedLinks < 32 else { continue }
+                queuedLinks += 1
+            }
+            pending.append(url)
+        }
         drain()
     }
 
@@ -25,7 +37,25 @@ final class FileOpenQueue {
         guard let handler, !draining, !pending.isEmpty else { return }
         draining = true
         Task {
-            while !pending.isEmpty { await handler(pending.removeFirst()) }
+            while !pending.isEmpty {
+                // Keep the head of the queue during an import or a deferred quit.
+                // Retest on the next actor turn, after the change is committed.
+                if !isReady() {
+                    withObservationTracking {
+                        _ = isReady()
+                    } onChange: { [weak queue = self] in
+                        Task { @MainActor in
+                            queue?.draining = false
+                            queue?.drain()
+                        }
+                    }
+                    return
+                }
+                let url = pending.removeFirst()
+                if !url.isFileURL { queuedLinks -= 1 }
+                await handler(url)
+            }
+            pending = []
             draining = false
         }
     }
@@ -81,6 +111,12 @@ struct FileOpenError: LocalizedError {
 
 @MainActor @Observable
 final class MarkdownWindows {
+    struct PendingLink {
+        let url: URL
+        let heading: String?
+    }
+
+    var pendingLink: PendingLink?
     var quitting = false
     weak var store: AppStore? {
         didSet { store?.standaloneWindows = self }
@@ -94,6 +130,44 @@ final class MarkdownWindows {
 
     var windows: [URL: MarkdownWindow] = [:]
     weak var key: MarkdownWindow?
+
+    /// A folder may have been added after a standalone edit. Both Finder and
+    /// note links must recover the same window or draft before opening a new editor.
+    func openIfStandalone(_ target: MarkdownTarget, heading: NoteLink.Heading?) async throws -> Bool {
+        guard let store, !quitting else { return true }
+        if let window = windows[target.url] {
+            try await window.reopen(heading)
+            return true
+        }
+        let file: MarkdownTarget
+        if target.connected {
+            guard store.sourceEditor.session.documentID != target.id else { return false }
+            file = try await Task.detached(priority: .userInitiated) { try MarkdownTarget.standalone(target.url) }.value
+        } else {
+            file = target
+        }
+        let hasDraft: Bool
+        if case .loaded = await store.looseDrafts.loadResult(for: file.id) {
+            hasDraft = true
+        } else {
+            guard !target.connected else { return false }
+            hasDraft = false
+        }
+        try Task.checkCancellation()
+        let loaded = try await Task.detached(priority: .userInitiated) { try file.load() }.value
+        try Task.checkCancellation()
+        guard !quitting else { return true }
+        if let window = windows[file.url] {
+            try await window.reopen(heading)
+            return true
+        }
+        let window = MarkdownWindow(target: file, document: loaded, store: store, owner: self)
+        window.hasPrivateDraft = hasDraft
+        windows[file.url] = window
+        window.follow(heading)
+        present(window)
+        return true
+    }
 
     func canQuit() -> Bool {
         guard windows.values.allSatisfy({ $0.endEditing() }) else { return false }
@@ -120,48 +194,29 @@ extension AppSceneCoordinator {
     func openMarkdownFile(_ url: URL, heading: String? = nil) async throws {
         guard let store = files.store else { throw CocoaError(.fileReadUnknown) }
         let libraries = store.libraries
-        var target = try await Task.detached(priority: .userInitiated) {
+        let target = try await Task.detached(priority: .userInitiated) {
             try MarkdownTarget.resolve(url, libraries: libraries)
         }.value
         try Task.checkCancellation()
         guard !isTerminating, !files.quitting else { return }
-        if let window = files.windows[target.url] {
-            try await window.reopen(heading)
+        if try await files.openIfStandalone(target, heading: heading.map { .init(title: $0) }) { return }
+        guard !isTerminating, !files.quitting, !Task.isCancelled else { return }
+        guard let live = store.library(for: target.id.libraryID), live.rootPath == target.scope.rootPath,
+              live.rootIdentity == target.scope.rootIdentity, live.exclusions == target.scope.exclusions else {
+            throw CocoaError(.fileReadNoSuchFile)
+        }
+        _ = openMainWindow()
+        if store.currentDocumentID == target.id, store.sourceEditor.isEditing {
+            store.noteDrafts.park()
+            store.closeWhatsNew()
+            if heading != nil { throw FileOpenError("Return to Read to jump to a heading.") }
             return
         }
-        if target.connected, store.sourceEditor.session.documentID != target.id {
-            let path = target.url
-            let loose = try await Task.detached { try MarkdownTarget.standalone(path) }.value
-            if case .loaded = await store.looseDrafts.loadResult(for: loose.id) {
-                target = loose
-            }
-            try Task.checkCancellation()
+        let navigation = heading.map {
+            NavigationEntry(documentID: target.id, anchor: nil, mode: .read, linkHeading: .init(title: $0))
         }
-        if target.connected {
-            guard store.libraries.contains(where: { $0.id == target.scope.id && $0.rootPath == target.scope.rootPath }) else {
-                throw CocoaError(.fileReadNoSuchFile)
-            }
-            _ = openMainWindow()
-            if store.currentDocumentID == target.id, store.sourceEditor.isEditing {
-                store.noteDrafts.park()
-                store.closeWhatsNew()
-                if heading != nil { throw FileOpenError("Return to Read to jump to a heading.") }
-                return
-            }
-            store.openDocument(target.id, targetSlug: heading)
-            await store.loadTask?.value
-            return
-        }
-        let loaded = try await Task.detached(priority: .userInitiated) { [target] in try target.load() }.value
-        try Task.checkCancellation()
-        guard !isTerminating, !files.quitting else { return }
-        if let window = files.windows[target.url] {
-            try await window.reopen(heading)
-            return
-        }
-        let window = MarkdownWindow(target: target, document: loaded, store: store, owner: files)
-        try window.jump(heading)
-        files.windows[target.url] = window
-        files.present(window)
+        store.openDocument(target.id, navigation: navigation)
+        await store.loadTask?.value
+        if heading != nil { await store.renderTask?.value }
     }
 }

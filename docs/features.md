@@ -15,8 +15,8 @@ Neon Ink shows every [theme](themes.md) in one gallery and marks HTML files with
 - Jump to headings from the document title or choose **Navigate → Show Outline**. Toggle the inspector with `⌥⌘O`. Navigate with back and forward history (`⌘[` and `⌘]`), Find (`⌘F`) and keyboard navigation, plus source view (`⌥⌘U`) for oversized files.
 - Restore each library’s last document and reading position across launches and external edits, with native text selection across blocks and VoiceOver support.
 - **Open one file in the source build.** Choose **File → Open…** (⌘O) or, with the packaged app, use **Open With → Neon Ink** in Finder. Choose a file ending in `.md`, `.markdown`, `.mdown` or `.mkd`. Your default Markdown app stays the same.
-- **Read and edit privately.** A file in one connected library opens there. A loose file opens in its own window. Its folder stays out of the sidebar, search and agent access. Nearby images and notes stay private too. Choose **Edit** to change the source and press ⌘S to save in place. If another app saved first, compare the versions before saving. Close with **Keep Draft** to recover your work the next time you open the file and choose **Edit**.
-- **Planned for [milestone 7](../ROADMAP.md#7-navigate-and-organize-your-workspace).** Restore native tabs and reading positions on relaunch.
+- **Read and edit privately.** A file in one connected library opens there. A file outside your libraries or excluded from a library opens in its own window. Opening it this way keeps nearby images and notes private. Choose **Edit** and press ⌘S to save in place. If another app saved first, compare the versions before saving.
+- **Keep a draft.** Close the file window and choose **Keep Draft** to save your edits privately. Reopen the file and choose **Review Draft** to recover them. If you add the folder as a library in between, Finder and note links still take you to the window with your draft.
 - **Future ideas.** Collapsible sections, split views, one-click code copy, expandable wide tables and image zoom.
 
 ## Libraries and discovery
@@ -252,13 +252,30 @@ For example, a future tool could open a proposal directly at “Alternatives” 
 
 ## Mac integration
 
-Milestone 7 includes opening documents at specific headings through deep links and a command-line interface. Finder Quick Look, a Share extension, Spotlight, Apple Shortcuts, Services and menu bar capture remain ideas for later. The proposed CLI could support commands like these.
+### Link to a Markdown note or heading
+
+In a packaged **source build**, click the note title and choose **Copy Link**. To link to a section, filter the headings and click the link icon beside one. Paste the link into a task or calendar entry on this Mac, or use it as the destination of a Markdown link in another note. It contains the library ID, relative path and optional heading, so treat it like the note’s title. It needs the same connected library.
+
+A link like `neonink://open?library=935EA984-6B45-4105-984B-1A129A95BBF5&path=Trips/Plan.md&heading=Day%20one` opens Read. Copy a fresh link after moving the file. For repeated headings, copied links include the occurrence and total in reading order. Recopy after reordering sections. If the title is missing or ambiguous, choose a section in the outline.
+
+The packaged app includes a command-line helper. Add its folder to the current shell session and run it from your project.
 
 ```sh
+export PATH="/Applications/Neon Ink.app/Contents/Helpers:$PATH"
 neonink open ./plan.md --heading "Implementation"
-neonink review ./comparison.html
-neonink search "authentication migration"
+neonink open "Field Notes/Day one.md"
 ```
+
+Use the exact heading title. The helper sends an absolute path such as `neonink://open?file=/…/plan.md&heading=Implementation`. A successful exit means macOS accepted the request. Check Neon Ink for a missing note or an ambiguous heading.
+
+- **Outside your libraries**, check the path and choose **Open File** to open just that file. Neon Ink asks before reading it. While that prompt is open, Neon Ink ignores additional links. If the path redirects to another file, open the original in Finder.
+- **Inside a library**, links respect exclusions and offline folders. Reconnect an offline library to follow its links. To open an excluded file privately, choose it directly in Finder.
+
+Opening a link never adds a folder or grants agent access. If an import is open, finish or cancel it first. Neon Ink will then handle the request.
+
+For a local build, run `"/path/to/Neon Ink.app/Contents/Helpers/neonink" open ./plan.md` directly from the unpacked app. From a checkout, `swift run NeonInkCLI open ./plan.md --heading "Implementation"` looks up Neon Ink through macOS. Open the matching app bundle first.
+
+Finder Quick Look, a Share extension, Spotlight, Apple Shortcuts, Services and menu bar capture remain ideas for later.
 
 ## Priorities
 

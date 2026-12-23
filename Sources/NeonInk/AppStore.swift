@@ -3,6 +3,7 @@ import Foundation
 import MarkdownKit
 import NeonInkCore
 import NeonInkKit
+import NeonInkLinks
 import NeonInkRendering
 import Observation
 import SwiftUI
@@ -40,6 +41,7 @@ public struct NavigationEntry: Equatable {
 
     var inspector: Inspector?
     var backlink: BacklinkOccurrence?
+    var linkHeading: NoteLink.Heading?
 }
 
 public enum WorkspaceMiddlePane: Equatable, Sendable {
@@ -82,6 +84,7 @@ public final class AppStore {
     public let editorDraftStore: EditorDraftStore
     let looseDrafts: EditorDraftStore
     weak var standaloneWindows: MarkdownWindows?
+    @ObservationIgnored weak var incomingFiles: FileOpenQueue?
     public let passageSelection = PassageSelectionController()
 
     @ObservationIgnored lazy var documentReview = DocumentReviewController(store: self)
@@ -549,6 +552,7 @@ public final class AppStore {
     var libraryBaselines: [UUID: LibraryBaseline] = [:]
     var latestSnapshotsByLibrary: [UUID: LibrarySnapshot] = [:]
     private var activeLoadToken: UInt64 = 0
+    private var pendingLinkHeading: (token: UInt64, heading: NoteLink.Heading)?
     private var pendingHeadingCheck: (loadToken: UInt64, slug: String)?
     private var activeRenderToken: UInt64 = 0
     var reviewInboxRefreshToken: UInt64 = 0
@@ -2946,6 +2950,12 @@ public final class AppStore {
         isRenderingDocument = false
 
         currentDocumentID = docID
+        // Return in an empty filter should act on the note just opened, even
+        // when navigation came from another app while the filter had focus.
+        if userInitiated, !keepMiddlePane, listFilterQuery.isEmpty {
+            documentsCursor = docID
+            focusFirstResultIn = nil
+        }
         dismissedChangeRevision = nil
         if keepMiddlePane, middlePane == .reviewInbox, userInitiated, reviewInboxEntries.contains(where: { $0.documentID == docID }) {
             selectInspector(.review)
@@ -2976,6 +2986,7 @@ public final class AppStore {
 
         let library = libraries[libIndex]
         let savedAnchor = targetAnchor ?? library.readingPositions[docID.relativePath]
+        pendingLinkHeading = navigationDestination?.linkHeading.map { (loadToken, $0) }
         pendingHeadingCheck = nil
         if let targetSlug, !targetSlug.isEmpty {
             pendingHeadingCheck = (loadToken, targetSlug)
@@ -3065,6 +3076,10 @@ public final class AppStore {
                         pendingRemap: nil
                     )
                 } else {
+                    if self.pendingLinkHeading?.token == loadToken {
+                        self.showBanner("Heading navigation requires a formatted note.", kind: .warning)
+                        self.pendingLinkHeading = nil
+                    }
                     self.clearRenderedDocument()
                     self.scrollRequestRevision += 1
                     if self.isFindPresented && !self.findQuery.isEmpty {
@@ -3092,8 +3107,10 @@ public final class AppStore {
     ) {
         guard currentDocumentID == docID, let library = library(for: docID.libraryID) else { return }
 
+        let linkedHeading = pendingLinkHeading?.token == activeLoadToken ? pendingLinkHeading?.heading : nil
         let hadLoadedDocument = (loadedDocument != nil)
         let priorRemap: PendingReloadAnchorRemap? = {
+            guard linkedHeading == nil else { return nil }
             guard !sourceEditor.isEditing, currentLiveAnchor.coordinateSpace != .editor else { return nil }
             if presentationMode == .richMarkdown, let rendered = renderedDocument {
                 let priorSnapshot = AnchorDocumentSnapshot.renderedMarkdown(rendered)
@@ -3127,6 +3144,7 @@ public final class AppStore {
         let existingComparison = loadedDocumentComparison
 
         activeLoadToken &+= 1
+        pendingLinkHeading = linkedHeading.map { (activeLoadToken, $0) }
         activeRenderToken &+= 1
         let loadToken = activeLoadToken
         pendingViewReceipt = nil
@@ -3246,6 +3264,10 @@ public final class AppStore {
                             pendingRemap: nil
                         )
                     } else {
+                        if linkedHeading != nil {
+                            self.pendingLinkHeading = nil
+                            self.showBanner("Heading navigation requires a formatted note.", kind: .warning)
+                        }
                         self.clearRenderedDocument()
                     }
 
@@ -3485,6 +3507,14 @@ public final class AppStore {
             self.renderedDocument = rendered
             // Scroll targets persist across revisions. Validate a requested
             // heading only on the first completed render of that navigation.
+            if let request = self.pendingLinkHeading, request.token == loadToken {
+                self.pendingLinkHeading = nil
+                if let offset = self.resolveLinkHeading(request.heading, in: rendered) {
+                    self.seedNavigationAnchor(at: offset, in: rendered)
+                    self.pendingScrollTarget = .characterOffset(offset)
+                    self.activeHeadingID = rendered.activeHeading(atCharacterOffset: offset)?.id
+                }
+            }
             if let check = self.pendingHeadingCheck, check.loadToken == loadToken {
                 self.pendingHeadingCheck = nil
                 if let heading = rendered.heading(forSlug: check.slug) {
@@ -3664,6 +3694,7 @@ public final class AppStore {
         guard let docID = currentDocumentID, let lib = library(for: docID.libraryID) else { return }
         wikiTask?.cancel()
         linkFeedback.clear()
+        if enqueueNoteLink(rawHref) { return }
         if let tag = TagLink.decode(rawHref) {
             isDistractionFree = false
             replaceSearchQuery("tag:\(tag)", scope: .library(docID.libraryID))

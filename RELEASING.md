@@ -24,6 +24,13 @@ The default uses the current working tree and ad hoc signing. Repeating a versio
 replaces its local artifacts. Use this for local testing only. Drag **Neon Ink**
 to **Applications**, eject the image and open the installed app.
 
+To check the command-line helper without installing, copy the app to a temporary
+folder and run `"./Neon Ink.app/Contents/Helpers/neonink" --help` there. Open a
+synthetic library and quit. From that library, run the helper with
+`open ./plan.md --heading "Implementation"`. Verify the section opens in Read,
+then try a copied heading link while the app is running. The helper is signed
+before the enclosing app and the installer checks that it is executable.
+
 The packager writes the Finder layout and custom volume icon to a temporary
 writable image before compression and signing. Open the finished image in Finder
 and check that the Still Lake artwork appears, the arrow points from Neon Ink

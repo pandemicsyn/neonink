@@ -308,11 +308,7 @@ struct NeonInkApp: App {
         coordinator: AppSceneCoordinator,
         quitCoordinator: ReaderWorkspaceQuitCoordinator
     ) {
-        coordinator.files.store = store
-        delegate.incomingFiles.install { url in
-            do { try await coordinator.openMarkdownFile(url) }
-            catch { NSAlert(error: error).runModal() }
-        }
+        coordinator.installFileOpens(delegate.incomingFiles, store: store)
         delegate.onSystemAppearanceChange = { detected in
             store.updateSystemColorScheme(detected)
         }
@@ -1042,6 +1038,15 @@ struct MainContentView: View {
         .modifier(FolderParentPicker(store: store))
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             Task { await store.noteDrafts.retryRecovery() }
+        }
+        .alert("Open this Markdown file?", isPresented: Binding(
+            get: { coordinator.files.pendingLink != nil },
+            set: { if !$0 { coordinator.files.pendingLink = nil } }
+        ), presenting: coordinator.files.pendingLink) { request in
+            Button("Cancel", role: .cancel) {}
+            Button("Open File") { Task { await coordinator.openApprovedLink(request) } }
+        } message: { request in
+            Text(verbatim: "This link points outside your libraries. Only this file will open.\n\n\(request.url.path)")
         }
         .alert("Private draft recovery", isPresented: Binding(
             get: { store.noteDrafts.launchWarning != nil },

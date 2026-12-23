@@ -118,6 +118,8 @@ def base_info(version, build, commit):
     aliases = "app.neonink.markdown-aliases"
     return dict(
         CFBundleIdentifier=BUNDLE_ID,
+        CFBundleURLTypes=[dict(CFBundleURLName=BUNDLE_ID + ".note", CFBundleURLSchemes=["neonink"],
+                               CFBundleTypeRole="Viewer")],
         CFBundleExecutable="NeonInk",
         CFBundleDocumentTypes=[dict(
             CFBundleTypeName="Markdown",
@@ -184,11 +186,15 @@ def promote_artifacts(output, *files):
 def build_app(stage, version, commit, identity):
     flags = BUILD_FLAGS
     run("swift", "build", *flags, "--product", "NeonInk")
+    run("swift", "build", *flags, "--product", "NeonInkCLI")
     binary_dir = Path(read("swift", "build", *flags, "--show-bin-path"))
     app = stage / "Neon Ink.app"
     contents = app / "Contents"
     resources = contents / "Resources"
     resources.mkdir(parents=True)
+    cli = contents / "Helpers/neonink"
+    cli.parent.mkdir()
+    shutil.copy2(binary_dir / "NeonInkCLI", cli)
     (contents / "MacOS").mkdir()
     shutil.copy2(binary_dir / "NeonInk", contents / "MacOS/NeonInk")
     for bundle in RESOURCE_BUNDLES:
@@ -236,7 +242,7 @@ def build_app(stage, version, commit, identity):
     (contents / "Info.plist").write_bytes(plistlib.dumps(info))
     options = ["--options", "runtime", "--timestamp"] if identity != "-" else []
     helpers = framework / "Versions/Current"
-    for target in (helpers / "Autoupdate", helpers / "Updater.app", framework, app):
+    for target in (cli, helpers / "Autoupdate", helpers / "Updater.app", framework, app):
         run("codesign", "--force", "--sign", identity, *options, target)
     run("codesign", "--verify", "--strict", "--deep", app)
     (stage / "Applications").symlink_to("/Applications")
@@ -333,7 +339,11 @@ def verify_installer(dmg, dsym, version, build, commit, identity="-"):
             if not third_party_dir.is_dir() or not any(third_party_dir.iterdir()):
                 raise SystemExit("Missing or empty packaged resource: Resources/Licenses/ThirdParty/Licenses")
             mermaid = resources / "MarkdownKit_MarkdownKit.bundle/Contents/Resources"
+            cli = contents / "Helpers/neonink"
+            if not os.access(cli, os.X_OK):
+                raise SystemExit("The packaged neonink helper must be executable.")
             required_files = [
+                cli,
                 mermaid / "mermaid-bootstrap.html",
                 mermaid / "mermaid.min.js",
                 contents / "Frameworks/Sparkle.framework/Sparkle",

@@ -51,7 +51,13 @@ extension MarkdownDocumentRenderer {
         }
         visit(table)
         guard !links.isEmpty, flattened.utf8.elementsEqual(text.string.utf8) else { return }
-        for (range, url) in links { text.addAttribute(tableDestination, value: url, range: range) }
+        for (range, url) in links {
+            if let note = noteURL(from: url.absoluteString) {
+                text.addAttribute(.link, value: note, range: range)
+            } else {
+                text.addAttribute(tableDestination, value: url, range: range)
+            }
+        }
     }
 }
 

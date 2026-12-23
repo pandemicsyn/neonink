@@ -1,6 +1,7 @@
 import AppKit
 import NeonInkCore
 import NeonInkKit
+import NeonInkLinks
 import NeonInkRendering
 import SwiftUI
 
@@ -11,6 +12,7 @@ final class MarkdownWindow: NSObject, NSWindowDelegate {
     let store: AppStore
     weak var owner: MarkdownWindows?
     var document: LoadedDocument
+    var hasPrivateDraft = false
     var notice: String?
     var destination: AppStore.ScrollTarget?
     var revision = 0
@@ -69,7 +71,7 @@ final class MarkdownWindow: NSObject, NSWindowDelegate {
         guard needsAttention else { return true }
         let alert = NSAlert()
         alert.messageText = "Keep your changes to “\(target.url.lastPathComponent)”?"
-        alert.informativeText = "Keep Draft saves your edits privately. Open this file and choose Edit to recover them."
+        alert.informativeText = "Keep Draft saves your edits privately. Reopen this file and choose Review Draft to recover them."
         let canSave = paneState.isStandardSaveEnabled
         if canSave { alert.addButton(withTitle: "Save") }
         alert.addButton(withTitle: "Keep Draft")
@@ -124,11 +126,32 @@ final class MarkdownWindow: NSObject, NSWindowDelegate {
         revision += 1
     }
 
-    func reopen(_ heading: String?) async throws {
+    func handleLinkTap(_ target: String) {
+        if target.hasPrefix("#") { try? jump(String(target.dropFirst()), fragment: true) }
+        else if !store.enqueueNoteLink(target) { store.handleWhatsNewLinkTap(target) }
+    }
+
+    func follow(_ heading: NoteLink.Heading?) {
+        guard let heading else { return }
+        if session.isOpen {
+            notice = "Return to Read to jump to a heading."
+            return
+        }
+        let matches = document.outline.filter { $0.title == heading.title }
+        guard let index = heading.matchIndex(in: matches.count) else {
+            notice = matches.isEmpty ? "Heading not found. Check the outline for its new title."
+                : "This heading repeats or has changed. Choose a section in the outline."
+            return
+        }
+        destination = .headingSlug(matches[index].slug)
+        revision += 1
+    }
+
+    func reopen(_ heading: NoteLink.Heading?) async throws {
         owner?.present(self)
         if session.isOpen { _ = await session.refreshFromDisk() }
         else { try await reload() }
-        try jump(heading)
+        follow(heading)
     }
 
     private func reload() async throws {
@@ -158,6 +181,7 @@ final class MarkdownWindow: NSObject, NSWindowDelegate {
         defer { busy = false }
         do {
             try await reload()
+            hasPrivateDraft = session.hasRecoverableDraft
             _ = await session.close()
         } catch { notice = error.localizedDescription }
     }
@@ -222,7 +246,7 @@ struct MarkdownFileView: View {
                             }
                         }.fixedSize()
                     }
-                    Button("Edit", systemImage: "pencil") { Task { await file.edit() } }
+                    Button(file.hasPrivateDraft ? "Review Draft" : "Edit", systemImage: "pencil") { Task { await file.edit() } }
                         .disabled(document.isTruncatedExcerpt || document.fallbackReason == .invalidUTF8)
                 }.padding(.horizontal).padding(.vertical, 10)
                 Divider()
@@ -240,10 +264,7 @@ struct MarkdownFileView: View {
                     passageSelectionController: nil, mermaidSnapshotService: nil,
                     onContentWidthChange: { if abs(width - $0) > 8 { width = $0 } },
                     onReadingPositionChange: { _, _ in },
-                    onLinkTap: { target in
-                        if target.hasPrefix("#") { try? file.jump(String(target.dropFirst()), fragment: true) }
-                        else { file.store.handleWhatsNewLinkTap(target) }
-                    }
+                    onLinkTap: file.handleLinkTap
                 ).task(id: key) {
                     guard let ast = document.parsedDocument else { return }
                     let result = await Task.detached(priority: .userInitiated) {

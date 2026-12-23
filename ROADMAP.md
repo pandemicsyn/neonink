@@ -88,21 +88,26 @@ The folder tree on disk stays at the center of navigation. Start with [creating 
 - [x] Delete files and folders with **Move to Trash**. Protect unsaved work, explain what a folder contains and support Undo. Keep removing a library separate from deleting its contents.
 - [x] Open an [Obsidian vault](docs/features.md#import-obsidian-vaults) in place from setup, **Add Library** or the File menu. Preview the chosen folder, flag overlapping libraries and identify files waiting for iCloud.
 - [x] Add a developer API in `NeonInkCore` to preview and convert [Bear backups and exports](docs/features.md#import-from-bear) to Markdown with local attachments, tags and links. Leave the source untouched.
-- [ ] Offer **Import from Bear** during guided setup and under **Add Library**. Show the Bear destination tree and warnings before writing, open the converted folder privately and keep import records outside the library.
-- [ ] Open individual Markdown files from Finder without adding their parent folders as libraries.
-- [ ] Add native Mac tabs. Restore the open documents, active tab and reading positions on relaunch.
-- [ ] Open a document at a specific heading from the command line or a deep link. Handle ambiguous or unavailable targets without silently opening the wrong file.
+- [x] Offer **Import from Bear** during guided setup and under **Add Library**. Show the Bear destination tree and warnings before writing, open the converted folder privately and keep import records outside the library.
+- [x] Open individual Markdown files from Finder without adding their parent folders as libraries.
+- [x] Open a Markdown document at a specific heading from the [command line or a deep link](docs/features.md#link-to-a-markdown-note-or-heading). Handle ambiguous or unavailable targets without silently opening the wrong file.
 - [x] Compare two rendered versions of an HTML file side by side. Keep the source diff available and [isolate both previews](Tests/NeonInkAppTests/ReportComparisonTests.swift).
-- [ ] Make frequently used documents easy to reach with favorites and pins.
 - [x] Index inline tags and the YAML `tags` and `aliases` properties in Markdown. Combine [nested tags and text search](docs/features.md#tags-and-smart-collections) across libraries without changing file paths.
-- [ ] Browse tags and save smart collections outside the source folders.
+- [x] Browse nested tags across libraries or within one library. Count each file once per branch and open it in place.
 - [x] Follow wiki links to notes and headings from the reader and Live Preview. Use the same targets for backlinks. Offer a choice when multiple paths match.
 - [x] Use the same wiki link resolution rules in rename previews. Show changed choices and aliases, and leave wiki links for manual review.
 - [x] Show embedded local images at the requested size and offer a way to open or reveal other file attachments. Keep lookups inside the library and respect exclusions.
 
 **Source build checks** cover [creation](Tests/NeonInkAppTests/LibraryCreationTests.swift), [file operations](Tests/NeonInkTests/LibraryItemOperationTests.swift), [move previews and repairs](Tests/NeonInkAppTests/LinkImpactTests.swift), [creation, navigation and read state](Tests/NeonInkAppTests/WorkspaceCreationJourneyTests.swift), [drafts, notes and reading positions](Tests/NeonInkAppTests/LibraryItemLifecycleTests.swift), [vault discovery](Tests/NeonInkAppTests/ObsidianVaultTests.swift), [Bear conversion](Tests/NeonInkTests/BearImportTests.swift), [tag queries](Tests/NeonInkTests/Search/TagSearchTests.swift), [wiki links and images](Tests/NeonInkTests/WikiTests.swift) and [search and backlinks after folder changes](Tests/NeonInkTests/LibraryOrganizationSearchTests.swift). We also tested a vault created in Obsidian 1.15.1 and two TextBundles exported by Bear 3.0.7. The original Markdown, attachments and export files stayed byte-for-byte identical.
 
-**Ready when** someone can create a subfolder and a note, copy the folder, move and rename the original with a link preview, then trash the copy and undo it. From setup or **Add Library**, they can open an Obsidian vault in place or convert a Bear backup. A Bear note with two tags appears once on disk and opens from either tag. They can follow a wiki link to a heading, see an embedded image and open an attachment. They can open a loose Markdown file from Finder, follow a deep link to a heading in a second tab and resume both after relaunch. They can find a pinned note through a tag collection and compare rendered HTML revisions and source without changing approval. These actions never grant additional agent access.
+The [import tests](Tests/NeonInkAppTests/BearConversionPlanTests.swift) cover preview, cancellation and recovery. The [tag browser](Tests/NeonInkAppTests/TagBrowserTests.swift), [standalone window](Tests/NeonInkAppTests/MarkdownWindowTests.swift), [note link](Tests/NeonInkAppTests/NoteLinkTests.swift) and [combined workflow](Tests/NeonInkAppTests/ExternalOpenTests.swift) tests cover finding the same note through different entry points. On a Mac mini we imported a synthetic Bear backup, followed its tags and links, opened all four Markdown extensions from Finder and recovered a private draft after adding the folder as a library.
+
+**Next batch**
+
+- [ ] Make frequently used documents easy to reach with favorites and pins.
+- [ ] Save smart collections outside the source folders.
+
+**Ready when** someone can create a subfolder and a note, copy the folder, move and rename the original with a link preview, then trash the copy and undo it. From setup or **Add Library**, they can open an Obsidian vault in place or convert a Bear backup. A Bear note with two tags appears once on disk and opens from either tag. They can follow a wiki link to a heading, see an embedded image and open an attachment. They can open a loose Markdown file from Finder, follow a deep link to a library heading and return to the loose file with their edits intact. They can find a pinned note through a tag collection and compare rendered HTML revisions and source without changing approval. These actions never grant additional agent access.
 
 ## Updates and What’s New in 1.0 beta 3
 
@@ -114,5 +119,7 @@ The folder tree on disk stays at the center of navigation. Start with [creating 
 **Verified locally** with `script/verify`, including signed feed tests and [update and reader tests](Tests/NeonInkAppTests/AppUpdaterTests.swift). A live upgrade between signed betas still needs the [release checklist](RELEASING.md#sparkle-updates).
 
 ## Decisions to revisit
+
+Native Mac tabs are deferred. Revisit restoring open documents, the active tab and reading positions together.
 
 Keep one reader until [measurements](docs/research.md) justify another. Prototype progressive layout if opening large documents interrupts reading. Consider moving documents between folders once link-aware renames are dependable. Hosted sync, collaborative editing and mobile clients remain separate proposals.
