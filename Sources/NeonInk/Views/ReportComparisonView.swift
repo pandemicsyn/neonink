@@ -96,7 +96,7 @@ struct ReportComparisonView: View {
                 } else {
                     ReportPairSurface(priorText: priorText, currentText: currentText, priorLabel: priorLabel, currentLabel: currentLabel,
                                       policy: HTMLPreviewJavaScriptPolicy(isEnabled: scripts), preferences: layout,
-                                      active: active, singleSide: split ? nil : layout.side, onFailure: { failed = true })
+                                      active: active, linked: layout.linked, singleSide: split ? nil : layout.side, onFailure: { failed = true })
                         .id(scripts)
                         .overlay { if split { Rectangle().fill(.separator).frame(width: 1) } }
                 }
@@ -126,6 +126,7 @@ private struct ReportPairSurface: NSViewRepresentable {
     let policy: HTMLPreviewJavaScriptPolicy
     let preferences: ReportLayout
     let active: Bool
+    let linked: Bool
     let singleSide: ReportSide?
     let onFailure: () -> Void
 
@@ -137,7 +138,7 @@ private struct ReportPairSurface: NSViewRepresentable {
     }
 
     func updateNSView(_ host: ReportPairHost, context: Context) {
-        host.update(singleSide: singleSide, active: active)
+        host.update(singleSide: singleSide, active: active, linked: linked)
     }
 
     static func dismantleNSView(_ host: ReportPairHost, coordinator: Void) {
@@ -194,8 +195,7 @@ final class ReportPairHost: NSView {
         }
     }
 
-    func update(singleSide: ReportSide?, active: Bool = true) {
-        let linked = preferences.linked
+    func update(singleSide: ReportSide?, active: Bool = true, linked: Bool) {
         let resume = isHidden || !wasLinked
         isHidden = !active
         if !active || !linked { syncTask?.cancel(); syncTask = nil }

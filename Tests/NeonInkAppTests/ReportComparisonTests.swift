@@ -99,6 +99,27 @@ final class ReportComparisonTests: XCTestCase {
             try await settle(760)
         }
         try await settle(1040)
+
+        // The toggle alone must resynchronize the panes, without a resize,
+        // mode switch or scroll event to trigger another representable update.
+        func fraction(_ page: WKWebView) async throws -> Double {
+            let value = try await page.callAsyncJavaScript(
+                "return window.scrollY / (document.scrollingElement.scrollHeight - document.scrollingElement.clientHeight)",
+                arguments: [:], in: nil, contentWorld: .defaultClient
+            )
+            return try XCTUnwrap(value as? Double)
+        }
+        let original = try await fraction(pages[0])
+        let destination = try await fraction(pages[1])
+        XCTAssertGreaterThan(abs(original - destination), 0.02)
+        pair.preferences.linked = true
+        let timeout = ContinuousClock.now.advanced(by: .seconds(3))
+        var synced = original
+        while abs(synced - destination) > 0.002, ContinuousClock.now < timeout {
+            try await Task.sleep(for: .milliseconds(50))
+            synced = try await fraction(pages[0])
+        }
+        XCTAssertEqual(synced, destination, accuracy: 0.002)
         try select("One at a time", 0)
         try await settle(760)
         try await settle(1040)
@@ -166,7 +187,7 @@ final class ReportComparisonTests: XCTestCase {
         let linked = try await offset(current)
         XCTAssertEqual(linked, 640, accuracy: 2)
         host.preferences.linked = false
-        host.update(singleSide: .current)
+        host.update(singleSide: .current, linked: false)
         host.layoutSubtreeIfNeeded()
         XCTAssertTrue(prior.webView.isHidden)
         XCTAssertEqual(current.webView.frame.width, host.bounds.width)
@@ -175,8 +196,8 @@ final class ReportComparisonTests: XCTestCase {
         let unlinked = try await offset(prior)
         XCTAssertEqual(unlinked, 640, accuracy: 2)
         host.preferences.linked = true
-        host.update(singleSide: .current, active: false)
-        host.update(singleSide: .current, active: true)
+        host.update(singleSide: .current, active: false, linked: true)
+        host.update(singleSide: .current, active: true, linked: true)
         let resumed = ContinuousClock.now.advanced(by: .seconds(3))
         while try await offset(prior) != 100, ContinuousClock.now < resumed {
             try await Task.sleep(for: .milliseconds(50))
