@@ -29,16 +29,20 @@ Neon Ink shows every [theme](themes.md) in one gallery and marks HTML files with
 - If a link omits the extension and both the .md and .markdown files exist, choose the intended file before opening it.
 - Follow relative Markdown links and inspect references in **Backlinks** (`⌥⌘B`) in the local index. Each reference shows the surrounding passage or its heading. Select a reference to open it, then use Back to return to your paragraph.
 - **Follow wiki links in the source build.** Click `[[Iceland]]` in Read or Command-click in Live. Use `[[Trips/Iceland#Route|Directions]]` to give a section a shorter label or `[[#Route]]` to stay in this note. Use a name from the note’s YAML `aliases` list once indexing finishes, or include `.md` or `.markdown` to specify a filename. For a relative path, start with `./` or `../`. When several paths match, choose one. The Backlinks panel includes only unambiguous wiki references. The agent tool `get_backlinks` still reads ordinary links only.
-- **Use embeds in the source build.** Put `![[Blue hour.png|480]]` on its own line for a 480-point preview, or use `480x320` to set both dimensions. Follow `![[Map.pdf]]` to open the PDF or reveal it in Finder. Some file types offer only Reveal in Finder. A section embed like `![[Iceland#Route]]` links to the original section. Comparisons keep the saved reference.
+- **Use embeds in the source build.** Put `![[Blue hour.png|480]]` on its own line for a 480-point preview, or use `480x320` to set both dimensions. Read and Live align the picture with the text and shrink it to fit a narrower column. Use `![[Blue hour.png|Northern lights over the ridge]]` to supply a description instead of a size. Click the image in Read or Command-click it in Live to see the filename, folder and actions. In Live you can also put the caret on the image line and press Option-Command-Return. Press Return to open a supported file like a PNG or PDF, or reveal a CSV in Finder. Escape closes the sheet. A section embed like `![[Iceland#Route]]` links to the original section. Comparisons keep the saved reference.
 - **In the source build.** [Organize files and folders](#create-and-organize-files-and-folders), [open an Obsidian vault](#import-obsidian-vaults) or [search by tag](#tags-and-smart-collections).
 - **Planned for milestone 7.** Guided imports from Obsidian and [Bear](#import-from-bear), favorites, pins and [smart collections](#tags-and-smart-collections).
 - **Future ideas.** Recents, YAML frontmatter filters, broken-link and unlinked-mention discovery, templates, daily notes and global quick capture.
 
 ### Create and organize files and folders
 
-In the source build, select a library or folder and choose **File → New Note** (`⌘N`) or **New Folder** (`⇧⌘N`). You can also right-click the destination or use the buttons in an empty library. From All Libraries, choose a library if you have more than one.
+In the source build, select a library or folder and choose **File → New Note** (`⌘N`) or **New Folder** (`⇧⌘N`). You can also right-click the destination or click the folder-plus button beside a library or folder. From All Libraries, choose a library if you have more than one.
 
-Name the item in the sidebar. Press Return to create it or Escape to cancel. If the name is taken, enter a different one. New notes open ready to type. Neon Ink keeps the Markdown extension you enter (`.md`, `.markdown`, `.mdown` or `.mkd`) and adds `.md` to any other name. Empty folders stay visible after relaunch. Creating an item leaves agent permissions unchanged and keeps your own work out of the review Inbox.
+The new folder appears under its parent in the sidebar. Return creates and selects it. Escape cancels without writing a directory. If the name is taken, edit it in place.
+
+Folder counts show Markdown and HTML documents. When there are no notes, the list can show up to eight visible attachments directly inside the folder. Click a filename to reveal it in Finder, or choose **Show in Finder** to locate the folder. Large folders may show a partial list without a total. **New Note** targets the selected folder.
+
+Name a new note in the sidebar. Press Return to create it or Escape to cancel. If the name is taken, enter a different one. New notes open ready to type. Neon Ink keeps the Markdown extension you enter (`.md`, `.markdown`, `.mdown` or `.mkd`) and adds `.md` to any other name. Empty folders stay visible after relaunch. Creating an item leaves agent permissions unchanged and keeps your own work out of the review Inbox.
 
 To organize saved files, select a document or folder and open **Library**, or right-click the item. Finish active edits and saves first.
 

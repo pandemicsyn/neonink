@@ -22,56 +22,66 @@ struct SidebarView: View {
     var body: some View {
         let colors = store.activeColors
         VStack(spacing: 0) {
-            if let draft = store.creation {
+            if let draft = store.creation, draft.kind == .note {
                 LibraryCreationView(store: store, draft: draft).id(draft.id)
                 Divider()
             }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 4) {
-                    allLibrariesRow(colors: colors)
-                        .padding(.top, 8)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 4) {
+                        allLibrariesRow(colors: colors)
+                            .padding(.top, 8)
 
-                    searchRow(colors: colors)
+                        searchRow(colors: colors)
 
-                    reviewInboxRow(colors: colors)
+                        reviewInboxRow(colors: colors)
 
-                    recentlyChangedRow(colors: colors)
+                        recentlyChangedRow(colors: colors)
 
-                    HStack {
-                        sectionHeader("Libraries", colors: colors)
-                        Spacer()
-                        Menu {
-                            Button("Choose Folder…", systemImage: "folder") { store.presentAddLibraryPanel() }
-                            Button("Import Obsidian Vaults…", systemImage: "folder.badge.plus") { store.showsVaultImport = true }
-                        } label: {
-                            Image(systemName: "plus").frame(width: 22, height: 22).contentShape(Rectangle())
-                        }
-                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                        .help("Add Library · Choose Folder (⇧⌘O)")
-                        .accessibilityLabel("Add Library")
-                    }.padding(.trailing, 8)
-                        .padding(.top, 12)
-                        .padding(.bottom, 2)
+                        HStack {
+                            sectionHeader("Libraries", colors: colors)
+                            Spacer()
+                            Menu {
+                                Button("Choose Folder…", systemImage: "folder") { store.presentAddLibraryPanel() }
+                                Button("Import Obsidian Vaults…", systemImage: "folder.badge.plus") { store.showsVaultImport = true }
+                            } label: {
+                                Image(systemName: "plus").frame(width: 22, height: 22).contentShape(Rectangle())
+                            }
+                            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                            .help("Add Library · Choose Folder (⇧⌘O)")
+                            .accessibilityLabel("Add Library")
+                        }.padding(.trailing, 8)
+                            .padding(.top, 12)
+                            .padding(.bottom, 2)
 
-                    if store.libraries.isEmpty {
-                        emptyLibrariesHint(colors: colors)
-                    } else {
-                        ForEach(Array(store.libraries.enumerated()), id: \.element.id) { index, library in
-                            libraryRowBlock(
-                                library: library,
-                                index: index,
-                                totalCount: store.libraries.count,
-                                colors: colors
-                            )
+                        if store.libraries.isEmpty {
+                            emptyLibrariesHint(colors: colors)
+                        } else {
+                            ForEach(Array(store.libraries.enumerated()), id: \.element.id) { index, library in
+                                libraryRowBlock(
+                                    library: library,
+                                    index: index,
+                                    totalCount: store.libraries.count,
+                                    colors: colors
+                                )
+                            }
                         }
                     }
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 12)
                 }
-                .padding(.horizontal, 10)
-                .padding(.bottom, 12)
+                .modifier(SidebarFolderDrag(store: store))
+                .onChange(of: store.vaultFolderReveal) { _, target in
+                    guard let target else { return }
+                    proxy.scrollTo(target)
+                    store.vaultFolderReveal = nil
+                }
+                .onChange(of: store.creation?.id, initial: true) { _, id in
+                    if let id, store.creation?.kind == .folder { proxy.scrollTo(id) }
+                }
             }
-            .modifier(VaultFolderReveal(store: store))
-            .modifier(SidebarFolderDrag(store: store))
 
+            UnavailableFolderParent(store: store)
             if store.availableUpdate != nil || store.shouldShowWhatsNewSidebarEntry {
                 Rectangle()
                     .fill(colors.border.swiftUIColor)
@@ -467,7 +477,7 @@ struct SidebarView: View {
         let progress = store.indexingProgress(for: library.id)
         let folders = store.folderTreesByLibrary[library.id] ?? []
         let hasFolders = !folders.isEmpty
-        let isExpanded = store.expandedLibraryIDs.contains(library.id)
+        let isExpanded = store.expandedLibraryIDs.contains(library.id) || store.editingUnder(library.id, path: "")
         let docCount = store.documentsByLibrary[library.id]?.count ?? 0
         let grantStatus = store.mcpGrantStatus(for: library.id)
         let sharingAccessibilitySuffix: String = {
@@ -613,6 +623,9 @@ struct SidebarView: View {
                 .libraryItem(store, id: DocumentID(libraryID: library.id, relativePath: ""), folder: true, focused: focusedLibrary == library.id)
                 .focused($focusedLibrary, equals: library.id)
                 if isSelected || hoveredLibrary == library.id || focusedLibrary == library.id {
+                    if !isOffline {
+                        FolderPlus(store: store, destination: .library(library.id), parent: library.displayName)
+                    }
                     Menu { LibraryActions(store: store, library: library) } label: {
                         Image(systemName: "ellipsis.circle")
                     }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
@@ -624,6 +637,7 @@ struct SidebarView: View {
                 else if hoveredLibrary == library.id { hoveredLibrary = nil }
             }
 
+            InlineFolderRow(store: store, libraryID: library.id, path: "", depth: 1)
             if hasFolders && isExpanded {
                 ForEach(folders) { folder in
                     FolderTreeNodeView(
@@ -732,6 +746,7 @@ struct SidebarView: View {
 }
 
 private struct FolderTreeNodeView: View {
+    @State private var hovered = false
     @FocusState private var focused: Bool
     let node: FolderNode
     let depth: Int
@@ -742,71 +757,78 @@ private struct FolderTreeNodeView: View {
     var body: some View {
         let isSelected = store.middlePane == .documents && store.selectedSidebar == .folder(libraryID: node.libraryID, relativePath: node.relativePath)
         let hasChildren = !node.children.isEmpty
-        let isExpanded = expandedFolderIDs.contains(node.id)
-        let leadingIndent = CGFloat(depth) * 14
+        let isExpanded = expandedFolderIDs.contains(node.id) || store.editingUnder(node.libraryID, path: node.relativePath)
+        let leadingIndent = min(CGFloat(depth) * 14, 54)
 
         VStack(alignment: .leading, spacing: 2) {
-            SidebarSelectableRow(
-                isSelected: isSelected,
-                colors: colors,
-                action: {
-                    focused = true
-                    store.selectFolderRow(DocumentID(libraryID: node.libraryID, relativePath: node.relativePath))
-                }
-            ) {
-                HStack(spacing: 5) {
-                    Color.clear
-                        .frame(width: leadingIndent, height: 1)
-
-                    if hasChildren {
-                        Button {
-                            if isExpanded {
-                                expandedFolderIDs.remove(node.id)
-                            } else {
-                                expandedFolderIDs.insert(node.id)
-                            }
-                        } label: {
-                            Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                                .font(.system(size: 9, weight: .semibold))
-                                .foregroundStyle(colors.mutedText.swiftUIColor)
-                                .frame(width: 14, height: 16)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(isExpanded ? "Collapse folder \(node.name)" : "Expand folder \(node.name)")
-                        .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
-                    } else {
-                        Color.clear
-                            .frame(width: 14, height: 16)
+            HStack(spacing: 2) {
+                SidebarSelectableRow(
+                    isSelected: isSelected,
+                    colors: colors,
+                    action: {
+                        focused = true
+                        store.selectFolderRow(DocumentID(libraryID: node.libraryID, relativePath: node.relativePath))
                     }
+                ) {
+                    HStack(spacing: 5) {
+                        Color.clear
+                            .frame(width: leadingIndent, height: 1)
 
-                    Image(systemName: isSelected ? "folder.fill" : "folder")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(isSelected ? colors.accent.swiftUIColor : colors.mutedText.swiftUIColor)
-                        .frame(width: 14)
-                        .accessibilityHidden(true)
+                        if hasChildren {
+                            Button {
+                                if isExpanded {
+                                    expandedFolderIDs.remove(node.id)
+                                } else {
+                                    expandedFolderIDs.insert(node.id)
+                                }
+                            } label: {
+                                Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundStyle(colors.mutedText.swiftUIColor)
+                                    .frame(width: 14, height: 16)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(isExpanded ? "Collapse folder \(node.name)" : "Expand folder \(node.name)")
+                            .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+                        } else {
+                            Color.clear
+                                .frame(width: 14, height: 16)
+                        }
 
-                    Text(node.name)
-                        .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
-                        .foregroundStyle(colors.text.swiftUIColor)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+                        Image(systemName: isSelected ? "folder.fill" : "folder")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(isSelected ? colors.accent.swiftUIColor : colors.mutedText.swiftUIColor)
+                            .frame(width: 14)
+                            .accessibilityHidden(true)
 
-                    Spacer(minLength: 4)
+                        Text(node.name)
+                            .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
+                            .foregroundStyle(colors.text.swiftUIColor)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
 
-                    Text("\(node.documentCount)")
-                        .font(.system(size: 10, weight: .medium, design: .rounded))
-                        .foregroundStyle(colors.mutedText.swiftUIColor)
+                        Spacer(minLength: 4)
+
+                        Label("\(node.documentCount)", systemImage: "doc.text").fixedSize().help(SidebarView.documentCountLabel(node.documentCount))
+                            .font(.system(size: 10, weight: .medium, design: .rounded))
+                            .foregroundStyle(colors.mutedText.swiftUIColor)
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 5)
                 }
-                .padding(.horizontal, 6)
-                .padding(.vertical, 5)
-            }
-            .accessibilityLabel("Folder \(node.name), \(SidebarView.documentCountLabel(node.documentCount))")
-            .libraryItem(store, id: DocumentID(libraryID: node.libraryID, relativePath: node.relativePath), folder: true, focused: focused)
-            .focused($focused)
-            .accessibilityHint("Filter document list to \(node.relativePath)")
-            .id(DocumentID(libraryID: node.libraryID, relativePath: node.relativePath))
+                .accessibilityLabel("Folder \(node.name), \(SidebarView.documentCountLabel(node.documentCount))")
+                .libraryItem(store, id: DocumentID(libraryID: node.libraryID, relativePath: node.relativePath), folder: true, focused: focused)
+                .focused($focused)
+                .accessibilityHint("Filter document list to \(node.relativePath)")
+                .id(DocumentID(libraryID: node.libraryID, relativePath: node.relativePath))
 
+                if hovered || focused || isSelected {
+                    FolderPlus(store: store, destination: .folder(libraryID: node.libraryID, relativePath: node.relativePath), parent: node.name)
+                }
+            }
+            .onHover { hovered = $0 }
+            InlineFolderRow(store: store, libraryID: node.libraryID, path: node.relativePath, depth: depth + 1)
             if hasChildren && isExpanded {
                 ForEach(node.children) { child in
                     FolderTreeNodeView(
@@ -952,19 +974,5 @@ struct LibraryPrompts: ViewModifier {
             } message: { confirmation in
                 Text(confirmation.message)
             }
-    }
-}
-
-private struct VaultFolderReveal: ViewModifier {
-    let store: AppStore
-
-    func body(content: Content) -> some View {
-        ScrollViewReader { proxy in
-            content.onChange(of: store.vaultFolderReveal) { _, target in
-                guard let target else { return }
-                proxy.scrollTo(target)
-                store.vaultFolderReveal = nil
-            }
-        }
     }
 }

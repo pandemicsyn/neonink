@@ -18,7 +18,7 @@ extension AppStore {
         guard choice.source == currentDocumentID, choice.revision == currentDocumentRevision,
               let live = library(for: choice.source.libraryID), live.rootPath == choice.library.rootPath,
               live.rootIdentity == choice.library.rootIdentity, !offlineLibraryIDs.contains(live.id),
-              choice.candidates.contains(target), !SearchExclusions.isExcluded(relativePath: target.relativePath, in: live) else {
+              target.libraryID == live.id, choice.candidates.contains(target), !SearchExclusions.isExcluded(relativePath: target.relativePath, in: live) else {
             showBanner("The link or library changed. Follow the link again.", kind: .warning)
             return
         }
@@ -46,6 +46,14 @@ struct LinkChoiceView: View {
     let choice: LinkChoice
 
     var body: some View {
+        if let target = choice.singleAttachment {
+            AttachmentPreview(store: store, choice: choice, target: target)
+        } else {
+            chooser
+        }
+    }
+
+    private var chooser: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(choice.candidates.count == 1 ? "File attachment" : "Which file should open?").font(.title2.weight(.semibold))
             Text(WikiLink.decode(choice.href)?.raw ?? "The link “\(choice.href)” matches more than one file in \(choice.library.displayName).")

@@ -1,0 +1,106 @@
+import NeonInkCore
+import NeonInkRendering
+import SwiftUI
+
+struct FolderContentsView: View {
+    let store: AppStore
+    let context: WikiLibrary
+    private struct Request: Equatable {
+        let context: WikiLibrary
+        let scanned: Bool
+        let scanning: Bool
+        let activation: Int
+    }
+
+    @State private var inventory: FolderInventory?
+    @State private var loaded: WikiLibrary?
+    @State private var activation = 0
+
+    var body: some View {
+        let colors = store.activeColors
+        let inventory = loaded == context ? self.inventory : nil
+        let names = inventory?.names ?? []
+        let scan = store.latestSnapshotsByLibrary[context.library.id]?.capturedAt
+        ScrollView {
+            VStack(spacing: 12) {
+                Image(systemName: names.isEmpty ? "folder" : "doc.on.doc")
+                    .font(.system(size: 28, weight: .light)).foregroundStyle(colors.mutedText.swiftUIColor)
+                    .accessibilityHidden(true)
+                Text(scan == nil ? "Folder contents" : "No notes here").font(.headline).accessibilityAddTraits(.isHeader)
+                if scan == nil {
+                    Text("Show this folder in Finder to see its files.")
+                } else if loaded != context {
+                    Text("Checking files…")
+                } else if inventory == nil {
+                    Text("Can’t list files here. Try Finder.")
+                } else if let count = inventory?.count, count > 0 {
+                    Text(count == 1 ? "1 visible file in this folder" : "\(count) visible files in this folder")
+                        .foregroundStyle(colors.mutedText.swiftUIColor)
+                } else if inventory?.count == nil {
+                    Text("Check Finder for all files.").foregroundStyle(colors.mutedText.swiftUIColor)
+                }
+                if !names.isEmpty {
+                    VStack(spacing: 0) {
+                        ForEach(names, id: \.self) { name in
+                            Button { reveal(name) } label: {
+                                HStack {
+                                    Image(systemName: "doc")
+                                    Text(name).lineLimit(1).truncationMode(.middle)
+                                    Spacer()
+                                    Image(systemName: "magnifyingglass").foregroundStyle(colors.accent.swiftUIColor)
+                                }.padding(7).contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain).help("Show \(name) in Finder")
+                            .accessibilityLabel("Show \(name) in Finder")
+                        }
+                    }
+                    .background(colors.selection.swiftUIColor.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
+                }
+                Button("Show in Finder") { reveal(nil) }
+                if store.canBeginCreation {
+                    Button("New Note") { store.beginCreation(.note, at: store.selectedSidebar) }
+                        .buttonStyle(.borderedProminent).disabled(store.creation != nil)
+                }
+            }
+            .foregroundStyle(colors.text.swiftUIColor)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity).padding(16)
+        }
+        .defaultScrollAnchor(.center, for: .alignment)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            activation += 1
+        }
+        .task(id: Request(context: context, scanned: scan != nil,
+                          scanning: store.scanningLibraryIDs.contains(context.library.id), activation: activation)) {
+            guard scan != nil else { return }
+            await context.observeFolder { result in
+                guard !Task.isCancelled else { return }
+                self.inventory = result
+                loaded = context
+            }
+        }
+    }
+
+    private func reveal(_ name: String?) {
+        Task {
+            let url = await Task.detached(priority: .userInitiated) { [context] in
+                if let name { return context.attachmentURL(named: name) }
+                return context.folderURL()
+            }.value
+            guard let url, store.folderContext == context else {
+                store.showBanner("This item is no longer available.", kind: .warning)
+                return
+            }
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        }
+    }
+}
+
+extension AppStore {
+    var folderContext: WikiLibrary? {
+        guard listFilterQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let id = selectedSidebar.libraryID ?? (libraries.count == 1 ? libraries.first?.id : nil),
+              !offlineLibraryIDs.contains(id), let library = library(for: id) else { return nil }
+        return WikiLibrary(library: library, source: DocumentID(libraryID: id, relativePath: selectedSidebar.folderPath ?? ""))
+    }
+}

@@ -1,0 +1,95 @@
+import Darwin
+import Foundation
+
+/// A shallow sample for the selected folder only. Nil count means the scan was incomplete.
+package struct FolderInventory: Sendable {
+    package let names: [String]
+    package let count: Int?
+}
+
+package extension WikiLibrary {
+    private func withFolder<T>(_ body: (Int32, String) -> T?) -> T? {
+        let path = source.relativePath
+        guard source.libraryID == library.id, let identity = library.rootIdentity,
+              let root = try? PinnedFileAccess.openPinnedRoot(for: library, expectedRootIdentity: identity) else { return nil }
+        defer { root.close() }
+        if path.isEmpty { return body(root.fd, root.realPath) }
+        guard (try? DocumentWritePathGuard.validateComponents(path: path)) != nil,
+              !PinnedFileAccess.isPathExcluded(relativePath: path, exclusions: library.exclusions,
+                                               isCaseSensitiveVolume: root.isCaseSensitiveVolume, isDirectory: true),
+              !PinnedFileAccess.hasPackageAncestorOnDisk(realRelativePath: path, pinnedRootRealPath: root.realPath, includeLeaf: true) else { return nil }
+        let fd = openat(root.fd, path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        guard let real = PinnedFileAccess.realPathForFD(fd), real == root.realPath + "/" + path else { return nil }
+        return body(fd, real)
+    }
+
+    func folderURL() -> URL? {
+        withFolder { _, real in URL(fileURLWithPath: real, isDirectory: true) }
+    }
+
+    func attachmentURL(named name: String) -> URL? {
+        guard !name.isEmpty, name.unicodeScalars.first != ".", !name.unicodeScalars.contains("/"),
+              DocumentFormat.from(fileExtension: (name as NSString).pathExtension) == nil else { return nil }
+        let path = source.relativePath.isEmpty ? name : source.relativePath + "/" + name
+        guard let url = file(path)?.url, (try? url.resourceValues(forKeys: [.isHiddenKey]).isHidden) == false else { return nil }
+        return url
+    }
+
+    /// The document monitor may coalesce changes that affect only attachments.
+    @concurrent
+    func observeFolder(_ update: @MainActor @Sendable (FolderInventory?) -> Void) async {
+        guard let fd = withFolder({ fd, _ in dup(fd) }), fd >= 0 else {
+            await update(nil)
+            return
+        }
+        let (events, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let watcher = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: fd, eventMask: [.write, .delete, .rename, .revoke, .attrib], queue: .global(qos: .utility)
+        )
+        watcher.setEventHandler { continuation.yield(()) }
+        watcher.setCancelHandler { close(fd) }
+        watcher.resume()
+        defer { watcher.cancel(); continuation.finish() }
+        await update(folderInventory())
+        for await _ in events {
+            do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
+            await update(folderInventory())
+        }
+    }
+
+    func folderInventory() -> FolderInventory? {
+        withFolder { fd, _ in
+            let copy = dup(fd)
+            guard copy >= 0 else { return nil }
+            guard let stream = fdopendir(copy) else { close(copy); return nil }
+            defer { closedir(stream) }
+            var names = [String]()
+            var count = 0
+            var complete = true
+            for _ in 0..<256 {
+                if Task.isCancelled { return nil }
+                errno = 0
+                guard let entry = readdir(stream) else {
+                    return FolderInventory(names: names.sorted(), count: complete && errno == 0 ? count : nil)
+                }
+                guard entry.pointee.d_type == DT_REG || entry.pointee.d_type == DT_UNKNOWN else { continue }
+                let name = withUnsafeBytes(of: entry.pointee.d_name) {
+                    String(bytes: $0.prefix(Int(entry.pointee.d_namlen)), encoding: .utf8)
+                }
+                guard let name, name.unicodeScalars.first != ".",
+                      DocumentFormat.from(fileExtension: (name as NSString).pathExtension) == nil else { continue }
+                let path = source.relativePath.isEmpty ? name : source.relativePath + "/" + name
+                if SearchExclusions.isExcluded(relativePath: path, in: library) { continue }
+                var info = stat()
+                guard fstatat(fd, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else { complete = false; continue }
+                guard info.st_mode & S_IFMT == S_IFREG, info.st_flags & UInt32(UF_HIDDEN) == 0 else { continue }
+                guard attachmentURL(named: name) != nil else { complete = false; continue }
+                count += 1
+                if names.count < 8 { names.append(name) }
+            }
+            return FolderInventory(names: names.sorted(), count: nil)
+        }
+    }
+}
