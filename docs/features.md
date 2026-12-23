@@ -268,7 +268,7 @@ neonink open "Field Notes/Day one.md"
 
 Use the exact heading title. The helper sends an absolute path such as `neonink://open?file=/…/plan.md&heading=Implementation`. A successful exit means macOS accepted the request. Check Neon Ink for a missing note or an ambiguous heading.
 
-- **Outside your libraries**, check the path and choose **Open File** to open just that file. Neon Ink asks before reading it. If the path redirects to another file, open the original in Finder.
+- **Outside your libraries**, check the path and choose **Open File** to open just that file. Neon Ink asks before reading it. While that prompt is open, Neon Ink ignores additional links. If the path redirects to another file, open the original in Finder.
 - **Inside a library**, links respect exclusions and offline folders. Reconnect an offline library to follow its links. To open an excluded file privately, choose it directly in Finder.
 
 Opening a link never adds a folder or grants agent access. If an import is open, finish or cancel it first. Neon Ink will then handle the request.
