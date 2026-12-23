@@ -138,8 +138,7 @@ struct QuickOpenSheet: View {
                 } else if !query.isEmpty {
                     Button("Search text for “\(query)”") {
                         store.isQuickOpenPresented = false
-                        store.searchQuery = query
-                        store.selectSearch(scope: scope == .local ? library.map(FullTextSearchScope.library) : .allLibraries)
+                        store.replaceSearchQuery(query, scope: scope == .local ? library.map(FullTextSearchScope.library) : .allLibraries)
                     }.padding(.top, 8).lineLimit(2)
                 }
                 Spacer()

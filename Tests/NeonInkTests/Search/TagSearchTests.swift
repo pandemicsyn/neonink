@@ -58,9 +58,13 @@ struct TagSearchTests {
         let counts = try await index.tagCounts(in: [library])
         #expect(counts == ["travel": 2, "travel/iceland": 1, "travel/sea": 1, "archived": 1])
         #expect(try await index.tagCounts(in: [library], allowedLibraryIDs: []).isEmpty)
+        let branches = try await index.searchWithSnippets("tag:travel", in: [library])
+        #expect(branches.map(\.tagReason) == ["#travel/iceland  #travel/sea", "#travel"])
+        #expect(branches.allSatisfy { $0.snippet.isEmpty })
         let query = #"tag:TRAVEL -tag:archived "blue hou""#
         let matches = try await index.searchWithSnippets(query, in: [library])
         #expect(matches.map(\.result.title) == ["Light"])
+        #expect(matches.first?.tagReason == nil)
         #expect(matches.first?.highlights.isEmpty == false)
         #expect(try await index.search("is:untagged", in: [library]).map(\.relativePath) == ["Plain.md"])
         #expect(try await index.search("tag:travel tag:travel/sea", in: [library]).count == 1)

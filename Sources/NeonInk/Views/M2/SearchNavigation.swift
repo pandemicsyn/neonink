@@ -5,6 +5,17 @@ extension FocusedValues {
     @Entry var nameFilterActive: Bool?
 }
 
+struct SearchFieldCursor {
+    let text: String
+    let request: Int?
+    let selection: TextSelection
+
+    func selection(for query: String, request: Int?) -> TextSelection? {
+        // Canonically equivalent spellings can have different index offsets.
+        self.request == request && text.utf8.elementsEqual(query.utf8) ? selection : nil
+    }
+}
+
 struct SearchCursor: Equatable {
     let match: String
     let document: DocumentID
@@ -37,9 +48,16 @@ extension AppStore {
     }
 
     func searchFilteredText() {
-        searchQuery = listFilterQuery
-        selectSearch(scope: launchScope)
-        selectTransferredQuery = true
+        replaceSearchQuery(listFilterQuery, scope: launchScope, selectAll: true)
+    }
+
+    /// Replacing the search from outside the field invalidates the old caret,
+    /// even if the pane is already mounted or the requested text is identical.
+    func replaceSearchQuery(_ value: String, scope: FullTextSearchScope?, selectAll: Bool = false) {
+        searchQuery = value
+        selectSearch(scope: scope)
+        selectTransferredQuery = selectAll
+        queryFocusRequest &+= 1
     }
 
     func closeSearch() {

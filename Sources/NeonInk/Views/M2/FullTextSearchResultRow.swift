@@ -28,6 +28,7 @@ struct FullTextSearchResultRow: View {
         if item.matchCount > 1 {
             parts.append("\(item.matchCount) matches")
         }
+        if let reason = item.tagReason { parts.append(reason) }
         if !item.snippet.isEmpty {
             parts.append(item.snippet)
         }
@@ -52,7 +53,9 @@ struct FullTextSearchResultRow: View {
                         .foregroundStyle(isKeyboardSelected ? colors.text.swiftUIColor : colors.mutedText.swiftUIColor)
                 }
                 let excerpt = SearchPassage.excerpt(item, compact: true)
-                if !excerpt.characters.isEmpty {
+                if let reason = item.tagReason {
+                    Text(reason).font(.callout).lineLimit(2).multilineTextAlignment(.leading)
+                } else if !excerpt.characters.isEmpty {
                     Text(excerpt).font(.callout).lineLimit(2).multilineTextAlignment(.leading)
                 }
             }

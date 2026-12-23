@@ -1,0 +1,62 @@
+import AppKit
+@testable import NeonInkCore
+@testable import NeonInkRendering
+import XCTest
+
+@MainActor
+final class TagLinkTests: XCTestCase {
+    func testSuggestionsCanOpenTheIndexWithoutConsumingRecovery() async throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let root = base.appendingPathComponent("Journal")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let library = LibraryRecord(displayName: "Journal", rootPath: root.path)
+        let db = base.appendingPathComponent("notes.sqlite")
+        try "Daybreak #film".write(to: root.appendingPathComponent("Sun.md"), atomically: true, encoding: .utf8)
+        do {
+            let index = try SearchIndex(databaseURL: db)
+            _ = try await index.syncLibrary(library)
+        }
+        let coordinator = SearchIndexCoordinator(databaseURL: db)
+        let suggestions = try await coordinator.tagSuggestions(in: [library])
+        XCTAssertEqual(suggestions, [TagSuggestion(name: "film", count: 1)])
+
+        let corrupt = base.appendingPathComponent("damaged.sqlite")
+        try Data("damaged index".utf8).write(to: corrupt)
+        let recovery = SearchIndexCoordinator(databaseURL: corrupt)
+        let stale = try await recovery.tagSuggestions(in: [library])
+        XCTAssertTrue(stale.isEmpty)
+        let first = try await recovery.openIndex()
+        let second = try await recovery.openIndex()
+        XCTAssertTrue(first.didRecoverFromCorruption)
+        XCTAssertFalse(second.didRecoverFromCorruption)
+    }
+
+    func testReadAndLiveUseOnlyProseAndKeepText() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LibraryRecord(displayName: "Journal", rootPath: root.path)
+        let id = DocumentID(libraryID: library.id, relativePath: "Daybreak.md")
+        let source = "🌊 \\#literal #travel/iceland `#code` [#label](a.md) [[Note#Heading]] **#東京** #123 C#sharp"
+        let full = source + "\n\nIt&#39;s #light &num;fake [[Note]]#skip #dark\n| Place |\n| --- |\n| #coast |"
+        try full.write(to: root.appendingPathComponent(id.relativePath), atomically: true, encoding: .utf8)
+        let loaded = try DocumentLoader.load(documentID: id, in: library)
+        let theme = AppearancePreferences.default.snapshot(for: .light)
+        let rendered = await MarkdownDocumentRenderer.render(document: try XCTUnwrap(loaded.parsedDocument), outline: loaded.outline, snapshot: theme, contentWidth: 600)
+        let text = rendered.attributedString
+        XCTAssertTrue(text.string.contains("#literal #travel/iceland"))
+        var labels: [String] = []
+        text.enumerateAttribute(.link, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+            guard let url = value as? URL, let tag = TagLink.decode(url.absoluteString) else { return }
+            labels.append(tag)
+            XCTAssertEqual((text.string as NSString).substring(with: range), "#" + tag)
+        }
+        XCTAssertEqual(labels, ["travel/iceland", "東京", "light", "dark", "coast"])
+        let markup = LivePreviewMarkup(theme: theme)
+        for name in ["travel/iceland", "東京"] + ["literal", "code", "123", "sharp", "label"] {
+            let offset = (source as NSString).range(of: "#" + name).location
+            XCTAssertEqual(markup.link(in: source, at: offset).flatMap(TagLink.decode), labels.contains(name) ? name : nil)
+        }
+    }
+}

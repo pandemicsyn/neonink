@@ -22,7 +22,6 @@ public struct FullTextSearchView: View {
     @Environment(AppStore.self) private var store: AppStore?
     @State private var localCursor: SearchCursor?
     @State private var visibleAnchor: String?
-    @State private var querySelection: TextSelection?
     @State private var preview: SearchResultRowItem?
     private var keyboardSelectedIndex: Int {
         get {
@@ -38,6 +37,69 @@ public struct FullTextSearchView: View {
     }
 
     @FocusState private var isQueryFocused: Bool
+    @State private var cursor: SearchFieldCursor?
+    private var querySelection: TextSelection? {
+        get { cursor?.selection(for: query, request: store?.queryFocusRequest) }
+        nonmutating set {
+            cursor = newValue.map { SearchFieldCursor(text: query, request: store?.queryFocusRequest, selection: $0) }
+        }
+    }
+
+    @State private var selectedTag: String?
+    private var tagCursor: Int {
+        choices.firstIndex { $0.name == selectedTag } ?? 0
+    }
+
+    @State private var inventory: [TagSuggestion] = []
+    @State private var loadedKey: TagInventoryKey?
+
+    private var tagInput: TagInput? {
+        if case .selection(let range) = querySelection?.indices {
+            return TagInput(query, caret: range.lowerBound)
+        }
+        return TagInput(query)
+    }
+
+    private var inventoryKey: TagInventoryKey? {
+        guard tagInput != nil, let store, !store.isRebuildingSearchIndex else { return nil }
+        if case .error = state { return nil }
+        let libraryID = effectiveScope.libraryID
+        let connected = store.libraries.filter {
+            !store.offlineLibraryIDs.contains($0.id) && (libraryID == nil || $0.id == libraryID)
+        }
+        guard !connected.isEmpty else { return nil }
+        return TagInventoryKey(libraries: connected, revision: store.tagInventoryRevision)
+    }
+
+    private var choices: [TagSuggestion] {
+        guard let key = inventoryKey, loadedKey?.sameScope(as: key) == true else { return [] }
+        return tagInput?.options(inventory) ?? []
+    }
+
+    private var completing: Bool {
+        guard let input = tagInput, !input.isHash, inventoryKey != nil else { return false }
+        return input.unfinished || !choices.isEmpty
+    }
+
+    private func chooseTag(_ name: String?) {
+        guard let input = tagInput else { return }
+        let (updated, position) = input.replacing(in: query, with: name)
+        query = updated
+        querySelection = TextSelection(insertionPoint: position)
+        isQueryFocused = true
+    }
+
+    private func moveTag(_ delta: Int) -> KeyPress.Result {
+        let options = choices
+        guard !options.isEmpty else { return .handled }
+        let index = M2KeyboardNavigation.movedIndex(current: tagCursor, delta: delta, count: options.count)
+        let option = options[index]
+        selectedTag = option.name
+        let count = option.count == 1 ? "1 note" : "\(option.count) notes"
+        NSAccessibility.post(element: NSApplication.shared, notification: .announcementRequested,
+                             userInfo: [.announcement: "\(option.name), \(count)", .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+        return .handled
+    }
 
     public init(
         query: Binding<String>,
@@ -108,10 +170,14 @@ public struct FullTextSearchView: View {
 
             if let progress = indexingProgress, let store {
                 IndexingProgressView(progress: progress, libraryName: store.libraryLabel(for: progress.libraryID), colors: colors)
-                    .frame(maxHeight: currentResults.isEmpty ? .infinity : nil)
+                    .frame(maxHeight: currentResults.isEmpty && !completing ? .infinity : nil)
             }
-            if indexingProgress == nil || !currentResults.isEmpty {
-                contentArea(results: currentResults)
+            if indexingProgress == nil || !currentResults.isEmpty || completing {
+                if let input = tagInput, completing || (input.isHash && !choices.isEmpty) {
+                    TagSuggestions(input: input, options: choices, selected: input.isHash ? -1 : tagCursor, colors: colors, choose: chooseTag)
+                        .foregroundStyle(colors.text.swiftUIColor)
+                }
+                if !completing { contentArea(results: currentResults) }
             }
 
             Rectangle()
@@ -121,21 +187,23 @@ public struct FullTextSearchView: View {
             footer
         }
         .background(colors.listBackground.swiftUIColor)
-        .onAppear {
-            DispatchQueue.main.async {
-                isQueryFocused = true
-                if let store, store.selectTransferredQuery {
-                    querySelection = TextSelection(range: query.startIndex..<query.endIndex)
-                    store.selectTransferredQuery = false
-                }
-            }
+        .task(id: inventoryKey) {
+            guard let key = inventoryKey, let store else { loadedKey = nil; return }
+            let items = try? await store.searchCoordinator.tagSuggestions(in: key.libraries)
+            guard !Task.isCancelled else { return }
+            inventory = items ?? []
+            loadedKey = key
         }
+        .onChange(of: tagInput) { selectedTag = nil }
+        .onChange(of: scope) { selectedTag = nil }
+        .onChange(of: store?.queryFocusRequest) { focusQuery() }
+        .onAppear { DispatchQueue.main.async { focusQuery() } }
         .sheet(item: $preview) { result in
             VStack(alignment: .leading, spacing: 16) {
                 Text(result.fileName).font(.title2.weight(.semibold))
                 Text("\(result.libraryName) › \(result.relativePath)").foregroundStyle(.secondary)
                 if let heading = result.matchedHeading { Text(heading).font(.headline) }
-                Text(SearchPassage.excerpt(result, compact: false)).textSelection(.enabled)
+                Text(result.tagReason.map { AttributedString($0) } ?? SearchPassage.excerpt(result, compact: false)).textSelection(.enabled)
                 HStack {
                     Button("Cancel") { preview = nil }.keyboardShortcut(.cancelAction)
                     Spacer()
@@ -149,6 +217,7 @@ public struct FullTextSearchView: View {
         .onChange(of: query) { localCursor = nil; visibleAnchor = nil }
         .onChange(of: scope) { localCursor = nil; visibleAnchor = nil }
         .onKeyPress(.upArrow) {
+            if isQueryFocused && completing { return moveTag(-1) }
             guard isQueryFocused, !currentResults.isEmpty else { return .ignored }
             keyboardSelectedIndex = M2KeyboardNavigation.movedIndex(
                 current: keyboardSelectedIndex,
@@ -158,6 +227,7 @@ public struct FullTextSearchView: View {
             return .handled
         }
         .onKeyPress(.downArrow) {
+            if isQueryFocused && completing { return moveTag(1) }
             guard isQueryFocused, !currentResults.isEmpty else { return .ignored }
             keyboardSelectedIndex = M2KeyboardNavigation.movedIndex(
                 current: keyboardSelectedIndex,
@@ -176,6 +246,16 @@ public struct FullTextSearchView: View {
                 return .handled
             }
             return .ignored
+        }
+    }
+
+    private func focusQuery() {
+        isQueryFocused = true
+        if let store, store.selectTransferredQuery {
+            querySelection = TextSelection(range: query.startIndex..<query.endIndex)
+            store.selectTransferredQuery = false
+        } else {
+            querySelection = nil
         }
     }
 
@@ -236,19 +316,23 @@ public struct FullTextSearchView: View {
                     .foregroundStyle(colors.accent.swiftUIColor)
                     .accessibilityHidden(true)
 
-                TextField("Search text…", text: $query, selection: $querySelection)
+                TextField("Search text…", text: $query, selection: Binding(get: { querySelection }, set: { querySelection = $0 }))
                     .textFieldStyle(.plain)
                     .autocorrectionDisabled(true)
                     .font(.system(size: 13))
                     .foregroundStyle(colors.text.swiftUIColor)
                     .paneFocus(.search, $isQueryFocused)
                     .onSubmit {
+                        if completing {
+                            if choices.indices.contains(tagCursor) { chooseTag(choices[tagCursor].name) }
+                            return
+                        }
                         if let idx = M2KeyboardNavigation.clampedIndex(keyboardSelectedIndex, count: results.count) {
                             onOpenResult(results[idx])
                         }
                     }
                     .accessibilityLabel("Search text")
-                    .accessibilityHint("Search titles, headings and paragraphs. Press Return to open the selected result.")
+                    .accessibilityHint(completing ? "Use the arrow keys and Return to insert a tag. Control Return searches as text." : "Search titles, headings and paragraphs. Press Return to open the selected result.")
 
                 if !query.isEmpty {
                     Button {
@@ -297,7 +381,7 @@ public struct FullTextSearchView: View {
 
             Spacer(minLength: 4)
 
-            if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, case .results = state,
+            if !completing, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, case .results = state,
                resultCount > 0 || indexingProgress == nil {
                 Text(resultCount == 1 ? "1 result" : "\(resultCount) results")
                     .font(.system(size: 11, weight: .medium))
@@ -500,7 +584,10 @@ public struct FullTextSearchView: View {
 
     private var footer: some View {
         HStack(spacing: 12) {
-            if let index = M2KeyboardNavigation.clampedIndex(keyboardSelectedIndex, count: results.count) {
+            if completing {
+                Text("↑ ↓ Select   ↩ Insert   ⌃↩ As text").font(.caption).foregroundStyle(colors.mutedText.swiftUIColor)
+                Spacer(minLength: 0)
+            } else if let index = M2KeyboardNavigation.clampedIndex(keyboardSelectedIndex, count: results.count) {
                 Button("Preview") { preview = results[index] }.keyboardShortcut(.space, modifiers: [.command, .shift])
                 Spacer(minLength: 0)
                 Button("Jump to Match") { onOpenResult(results[index]) }
