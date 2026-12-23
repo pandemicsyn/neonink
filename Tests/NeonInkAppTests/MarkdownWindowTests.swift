@@ -100,15 +100,15 @@ final class MarkdownWindowTests: XCTestCase {
         XCTAssertTrue(recovered.session.hasRecoverableDraft)
     }
 
-    func testDeferredQuitLocksNativeEditor() async throws {
+    func testStandaloneEditorFocusScrollAndDeferredQuit() async throws {
         let url = try fixture()
+        try String(repeating: "A long field note.\n\n", count: 500).write(to: url, atomically: true, encoding: .utf8)
         let state = url.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Profile/state.json")
         let store = AppStore(persistence: PersistenceStore(fileURL: state), autoLaunchRestore: false)
         defer { store.shutdownMonitoring() }
         let owner = MarkdownWindows()
         let target = try MarkdownTarget.resolve(url, libraries: [])
         let file = try MarkdownWindow(target: target, document: target.load(), store: store, owner: owner)
-        await file.edit()
         let host = NSHostingView(rootView: MarkdownFileView(file: file))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 840, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -122,8 +122,16 @@ final class MarkdownWindowTests: XCTestCase {
             return nil
         }
         host.layoutSubtreeIfNeeded()
+        await file.edit()
+        for _ in 0..<100 where !(window.firstResponder is MarkdownSourceTextView) {
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(5))
+        }
         let view = try XCTUnwrap(editor(in: host))
-        XCTAssertTrue(window.makeFirstResponder(view))
+        XCTAssertTrue(window.firstResponder === view)
+        XCTAssertEqual(view.selectedRange().location, 0)
+        XCTAssertLessThan(view.visibleRect.minY, 5)
+        XCTAssertTrue(window.makeFirstResponder(nil))
         XCTAssertTrue(view.isEditable)
         owner.quitting = true
         for _ in 0..<100 where view.isEditable { try await Task.sleep(for: .milliseconds(5)) }
@@ -131,6 +139,29 @@ final class MarkdownWindowTests: XCTestCase {
         owner.quitting = false
         for _ in 0..<100 where !view.isEditable { try await Task.sleep(for: .milliseconds(5)) }
         XCTAssertTrue(view.isEditable)
+        XCTAssertFalse(window.firstResponder === view, "Refreshing the editor must not steal focus")
+        view.onReturnToReaderShortcut?()
+        for _ in 0..<100 where file.session.isOpen { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertFalse(file.session.isOpen)
+
+        let draft = try MarkdownWindow(target: target, document: target.load(), store: store, owner: owner)
+        await draft.edit()
+        draft.session.text += "A private draft"
+        let closed = await draft.session.close()
+        XCTAssertTrue(closed)
+        await file.edit()
+        XCTAssertTrue(file.session.hasRecoverableDraft)
+        for _ in 0..<100 where editor(in: host) == nil {
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let recovery = try XCTUnwrap(editor(in: host))
+        XCTAssertFalse(recovery.isEditable)
+        for _ in 0..<100 where recovery.visibleRect.minY > 5 { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertLessThan(recovery.visibleRect.minY, 5)
+        _ = await file.session.discardDraft()
+        for _ in 0..<100 where window.firstResponder !== recovery { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertTrue(window.firstResponder === recovery)
     }
 
     func testVerifiedTemporaryDirectoryAlias() throws {

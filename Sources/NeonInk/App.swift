@@ -505,6 +505,9 @@ struct NeonInkCommands: Commands {
         }
 
         CommandGroup(replacing: .saveItem) {
+            Button("Close Window") { NSApp.keyWindow?.performClose(nil) }
+                .keyboardShortcut("w")
+
             Button("Save") {
                 if let file = coordinator.files.key { file.save() }
                 else if let draft = store.noteDrafts.active { Task { await store.saveNote(draft) } }

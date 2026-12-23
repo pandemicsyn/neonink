@@ -207,7 +207,7 @@ struct MarkdownFileView: View {
                 }.padding()
             }
             if session.isOpen {
-                EditorPane(text: $session.text, selection: $session.selection, state: file.paneState, themeSnapshot: theme, actions: file.actions)
+                EditorPane(text: $session.text, selection: $session.selection, state: file.paneState, themeSnapshot: theme, actions: file.actions, standalone: true)
             } else {
                 HStack {
                     Label(document.fileURL.lastPathComponent, systemImage: "doc.text").lineLimit(1)
