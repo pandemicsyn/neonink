@@ -18,11 +18,14 @@ struct DocumentLocations {
     private var needsExtension: Set<DocumentID> = []
 
     init(_ catalog: [UUID: [DocumentItem]] = [:]) {
-        for (library, items) in catalog {
-            let groups = Dictionary(grouping: items) { Self.stem($0.id).lowercased() }
-            stems[library] = Set(groups.keys)
-            for group in groups.values where group.count > 1 {
-                let ids = group.map(\.id)
+        self.init(groups: catalog.values.map { $0.map(\.id) })
+    }
+
+    init(groups: [[DocumentID]]) {
+        for items in groups {
+            let groups = Dictionary(grouping: items) { Self.stem($0).lowercased() }
+            if let id = items.first?.libraryID { stems[id] = Set(groups.keys) }
+            for ids in groups.values where ids.count > 1 {
                 let parts = ids.map { $0.directoryPath.unicodeScalars.split(separator: "/").map(String.init) }
                 // Compare from the leaf. Omit the shared tail (e.g. Field team /
                 // Photography) and put the first distinguishing folder up front.

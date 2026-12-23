@@ -43,7 +43,7 @@ enum MarkdownRecordExtractor {
 
         func collectInlineText(_ node: MarkdownNode) -> String {
             var text = ""
-            var marks: [(href: String, offset: Int)] = []
+            var marks: [(href: String, offset: Int, length: Int)] = []
             func append(_ node: MarkdownNode) {
                 if let value = node as? TextNode { text += value.text }
                 else if let code = node as? InlineCodeNode { text += code.code }
@@ -55,7 +55,12 @@ enum MarkdownRecordExtractor {
                     if let link = node as? LinkNode,
                        let href = link.destination?.trimmingCharacters(in: .whitespacesAndNewlines), !href.isEmpty {
                         recordLink(href)
-                        marks.append((href, text.utf8.count))
+                        let start = text.utf8.count
+                        let index = marks.count
+                        marks.append((href, start, 0))
+                        for child in node.children { append(child) }
+                        marks[index].length = text.utf8.count - start
+                        return
                     }
                     for child in node.children { append(child) }
                 }
@@ -69,7 +74,7 @@ enum MarkdownRecordExtractor {
             }
             for mark in marks {
                 references[mark.href, default: []].append(IndexedLinkReference(
-                    order: order, text: text, offset: mark.offset, heading: heading, slug: headingSlug
+                    order: order, text: text, offset: mark.offset, heading: heading, slug: headingSlug, linkLength: mark.length
                 ))
                 order += 1
             }

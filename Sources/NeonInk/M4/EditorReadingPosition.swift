@@ -7,7 +7,7 @@ import NeonInkRendering
 /// leaving the document if the last scroll is still pending.
 @MainActor
 final class EditorReadingPosition {
-    private weak var view: MarkdownSourceTextView?
+    private(set) weak var view: MarkdownSourceTextView?
     private var observer: NSObjectProtocol?
     private var pending: Task<Void, Never>?
     private var lastY: CGFloat = 0
@@ -30,9 +30,29 @@ final class EditorReadingPosition {
         self.view = view
         guard let clip = view?.enclosingScrollView?.contentView else { return }
         lastY = clip.bounds.minY
+        if let entry = store?.navigationDestination, entry.mode != .read {
+            store?.navigationDestination = nil
+            restore(entry)
+        }
         clip.postsBoundsChangedNotifications = true
         observer = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: clip, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.scrolled() }
+        }
+    }
+
+    func restore(_ entry: NavigationEntry) {
+        guard let viewport = entry.viewport, let view else { return }
+        DispatchQueue.main.async { [weak self, weak view] in
+            guard let self, let view, self.view === view, let store,
+                  entry.documentID == store.currentDocumentID, entry.revision == store.currentDocumentRevision else { return }
+            if let position = entry.editorViewport {
+                position.restore(in: view)
+            } else if viewport.width == view.visibleRect.width {
+                view.scroll(viewport.origin)
+            } else if let anchor = entry.anchor {
+                let offset = min(anchor.characterOffset, view.string.utf16.count)
+                view.scrollRangeToVisible(NSRange(location: max(0, offset), length: 0))
+            }
         }
     }
 

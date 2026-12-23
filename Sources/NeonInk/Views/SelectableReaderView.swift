@@ -84,24 +84,30 @@ final class NeonInkTextView: NSTextView {
         return false
     }
 
-    override func keyDown(with event: NSEvent) {
-        let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
-        if event.charactersIgnoringModifiers?.lowercased() == "t", flags == .control || flags == [.control, .shift],
-           selectTag(backwards: flags.contains(.shift)) { return }
-        if [36, 76].contains(event.keyCode), flags.isEmpty,
-           let tag = focusedTag {
-            onLinkTap?(tag.href)
-            return
-        }
-        super.keyDown(with: event)
-    }
-
     var onLinkTap: ((String) -> Void)?
     var onFirstResponderChange: ((Bool) -> Void)?
     var accessibleOverlayViews: [NSView] = []
     var accessibleOverlayActions: (() -> [NSAccessibilityCustomAction])?
 
+    override func keyDown(with event: NSEvent) {
+        let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if event.charactersIgnoringModifiers?.lowercased() == "t", flags == .control || flags == [.control, .shift],
+           selectTag(backwards: flags.contains(.shift)) { return }
+        let range = selectedRange()
+        var linkRange = NSRange()
+        if flags.isEmpty,
+           event.keyCode == 36 || event.keyCode == 76,
+           let storage = textStorage, range.location < storage.length,
+           let link = storage.attribute(.link, at: range.location, longestEffectiveRange: &linkRange, in: NSRange(location: 0, length: storage.length)),
+           NSMaxRange(range) <= NSMaxRange(linkRange) {
+            clicked(onLink: link, at: range.location)
+            return
+        }
+        super.keyDown(with: event)
+    }
+
     override func clicked(onLink link: Any, at charIndex: Int) {
+        passageActions?.linkIndex = charIndex
         if let url = link as? URL {
             onLinkTap?(url.absoluteString)
         } else if let str = link as? String {
@@ -569,7 +575,15 @@ struct SelectableReaderView: NSViewRepresentable {
                let target = view.scrollTarget,
                hasLoadedDocumentContent {
                 lastScrollRequestRevision = view.scrollRequestRevision
-                applyScrollTarget(target)
+                var viewport: NSRect?
+                if let entry = view.passageSelectionController?.returningSelection,
+                   entry.documentID == view.documentID, entry.revision == view.sourceRevision,
+                   let range = entry.selection, NSMaxRange(range) <= (textView.textStorage?.length ?? 0) {
+                    view.passageSelectionController?.returningSelection = nil
+                    textView.setSelectedRange(range)
+                    viewport = entry.viewport
+                }
+                applyScrollTarget(target, viewport: viewport)
             }
 
             syncMermaidDiagrams(view: view, effectiveRenderedDocument: effectiveRenderedDocument)
@@ -667,6 +681,7 @@ struct SelectableReaderView: NSViewRepresentable {
             }
             passageController = controller
             textView?.passageActions = controller
+            controller?.linkView = textView
             preservedSelection = nil
             currentPassageHighlights = []
             activePassageGeneration = 0
@@ -970,7 +985,7 @@ struct SelectableReaderView: NSViewRepresentable {
             }
         }
 
-        func applyScrollTarget(_ target: AppStore.ScrollTarget) {
+        func applyScrollTarget(_ target: AppStore.ScrollTarget, viewport: NSRect? = nil) {
             guard let textView, layoutManager != nil, textView.textContainer != nil,
                   let scrollView else { return }
             let totalLength = textView.textStorage?.length ?? 0
@@ -1024,6 +1039,9 @@ struct SelectableReaderView: NSViewRepresentable {
                 }
                 let clamped = min(max(0, targetOffset), max(0, length - 1))
                 _ = self.scrollToCharacterRange(NSRange(location: clamped, length: min(1, max(0, length - clamped))))
+                if let viewport, let view = self.textView, view.visibleRect.width == viewport.width {
+                    view.scroll(viewport.origin)
+                }
             }
         }
 

@@ -308,6 +308,7 @@ public struct BacklinkRowItem: Identifiable, Hashable, Sendable {
     public let libraryName: String
     public let sourceFormat: DocumentFormat
     public let linkText: String?
+    public let linkOffset: Int?
     public let contextSnippet: String?
     public let sourceHeading: String?
     public let sourceHeadingSlug: String?
@@ -324,6 +325,7 @@ public struct BacklinkRowItem: Identifiable, Hashable, Sendable {
         libraryName: String,
         sourceFormat: DocumentFormat? = nil,
         linkText: String? = nil,
+        linkOffset: Int? = nil,
         contextSnippet: String? = nil,
         sourceHeading: String? = nil,
         sourceHeadingSlug: String? = nil,
@@ -343,6 +345,7 @@ public struct BacklinkRowItem: Identifiable, Hashable, Sendable {
         self.libraryName = libraryName
         self.sourceFormat = resolvedFormat
         self.linkText = linkText
+        self.linkOffset = linkOffset
         self.contextSnippet = contextSnippet
         self.sourceHeading = sourceHeading
         self.sourceHeadingSlug = sourceHeadingSlug

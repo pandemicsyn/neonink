@@ -5,7 +5,7 @@ import SwiftUI
 /// Kept outside the transient split view so Focus and Find preserve the chosen reference.
 @MainActor @Observable
 final class BacklinkNavigation {
-    var filter = ""
+    var filter = "" { didSet { if oldValue != filter { selectedID = nil } } }
     var selectedID: String?
 
     func reset() {
@@ -113,8 +113,7 @@ public struct BacklinksPanelView: View {
             }
         }
         .background(colors.sidebarBackground.swiftUIColor)
-        .onChange(of: targetDocumentID) { _, _ in navigation.reset() }
-        .onChange(of: navigation.filter) { _, _ in navigation.selectedID = nil }
+        .onChange(of: targetDocumentID) { _, _ in fallbackNavigation.reset() }
         .onChange(of: focusedMentionID) { _, id in
             if let id { navigation.selectedID = id }
         }
@@ -317,6 +316,34 @@ public struct BacklinksPanelView: View {
     }
 }
 
+extension BacklinkRowItem {
+    var linkedRange: NSRange? {
+        guard let contextSnippet, let linkText, !linkText.isEmpty else { return nil }
+        let start = min(max(0, linkOffset ?? 0), contextSnippet.utf16.count)
+        let range = (contextSnippet as NSString).range(of: linkText, range: NSRange(location: start, length: contextSnippet.utf16.count - start))
+        return range.location == NSNotFound ? nil : range
+    }
+
+    var highlightedExcerpt: AttributedString? {
+        guard let text = contextSnippet ?? linkText, !text.isEmpty else { return nil }
+        guard let linkedRange, let range = Range(linkedRange, in: text) else { return AttributedString(text) }
+        let before = text[..<range.lowerBound]
+        let tail = before.suffix(22)
+        let prefix: String
+        if before.count > tail.count, let space = tail.firstIndex(where: \.isWhitespace) {
+            prefix = "…" + tail[tail.index(after: space)...]
+        } else {
+            prefix = String(tail)
+        }
+        var result = AttributedString(prefix)
+        var phrase = AttributedString(text[range])
+        phrase.inlinePresentationIntent = .stronglyEmphasized
+        result += phrase
+        result += AttributedString(text[range.upperBound...])
+        return result
+    }
+}
+
 private struct BacklinkMentionRow: View {
     let mention: BacklinkRowItem
     let location: String
@@ -344,8 +371,9 @@ private struct BacklinkMentionRow: View {
     }
 
     var body: some View {
-        let excerpt = [mention.contextSnippet, mention.sourceHeading, mention.linkText]
-            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty }
+        let filename = mention.sourceFileName == mention.sourceTitle ? nil : mention.sourceFileName
+        let heading = mention.sourceHeading == mention.sourceTitle ? nil : mention.sourceHeading
+        let detail = [filename, heading].compactMap { $0 }.joined(separator: " · ")
         Button(action: onSelect) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
@@ -353,8 +381,16 @@ private struct BacklinkMentionRow: View {
                     Text(mention.sourceTitle).font(.headline).lineLimit(1)
                     Spacer(minLength: 0)
                 }
-                Text(location).font(.caption).foregroundStyle(isSelected ? colors.text.swiftUIColor : colors.mutedText.swiftUIColor).lineLimit(1)
-                if let excerpt { Text(excerpt).font(.callout).lineLimit(1) }
+                if !detail.isEmpty {
+                    Text(detail).font(.caption).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                }
+                if mention.isDuplicateFileName || mention.isCrossLibrary || detail.isEmpty {
+                    Text(location).font(.caption).lineLimit(1).truncationMode(.middle)
+                }
+                if let excerpt = mention.highlightedExcerpt {
+                    Text(excerpt).font(.callout).lineLimit(2).multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             .foregroundStyle(colors.text.swiftUIColor)
             .padding(9).contentShape(Rectangle())
@@ -363,5 +399,26 @@ private struct BacklinkMentionRow: View {
         .buttonStyle(.plain).onHover { isHovered = $0 }
         .help(mention.sourceRelativePath).accessibilityLabel(accessibilityLabelText)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+extension SearchResultRowItem {
+    /// Excerpts collapse whitespace during indexing. Capture the linked words
+    /// inside the full context so repeated labels still map to the right UTF-16 range.
+    func backlinkRange(in text: NSString, from start: Int) -> NSRange? {
+        guard let hit = highlights.first, hit.length > 0,
+              hit.location <= snippet.utf16.count, hit.length <= snippet.utf16.count - hit.location,
+              start >= 0, start < text.length else { return nil }
+        let excerpt = snippet as NSString
+        let range = NSRange(location: hit.location, length: hit.length)
+        func pattern(_ part: String) -> String {
+            NSRegularExpression.escapedPattern(for: part).replacingOccurrences(of: " ", with: #"\s++"#)
+        }
+        let prefix = pattern(excerpt.substring(to: range.location))
+        let words = pattern(excerpt.substring(with: range))
+        let suffix = pattern(excerpt.substring(from: NSMaxRange(range)))
+        let expression = try? NSRegularExpression(pattern: prefix + "(" + words + ")" + suffix)
+        let scope = NSRange(location: start, length: text.length - start)
+        return expression?.firstMatch(in: text as String, range: scope)?.range(at: 1)
     }
 }

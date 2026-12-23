@@ -1,10 +1,11 @@
 import AppKit
 import NeonInkCore
+import NeonInkRendering
 
 extension AppStore {
-    func followWiki(_ link: WikiLink, source: DocumentID, library: LibraryRecord) {
+    func followWiki(_ link: WikiLink, source: DocumentID, library: LibraryRecord, retry: Bool = false) {
         guard !offlineLibraryIDs.contains(library.id) else {
-            showBanner("Reconnect this library to follow the link.", kind: .warning)
+            unavailableReference(link.href)
             return
         }
         let context = WikiLibrary(library: library, source: source)
@@ -21,7 +22,11 @@ extension AppStore {
                 let index = await inventory.value
                 let aliases = try? await coordinator.currentIndex()?.aliases(in: library.id)
                 let notes = index.targets(link, from: source.relativePath, indexedAliases: aliases ?? [:])
-                if !notes.isEmpty { return notes }
+                if retry {
+                    let refreshed = context.retryNoteIndex(matching: link).targets(link, from: source.relativePath)
+                    let available = Set(refreshed + notes.filter { context.file($0) != nil })
+                    if !available.isEmpty { return available.sorted() }
+                } else if !notes.isEmpty { return notes }
                 return context.attachmentIndex(matching: link).targets(link, from: source.relativePath)
             }
             let paths = await withTaskCancellationHandler { await lookup.value } onCancel: { lookup.cancel() }
@@ -30,7 +35,7 @@ extension AppStore {
                   live.exclusions == library.exclusions, !offlineLibraryIDs.contains(live.id) else { return }
             let candidates = paths.filter { !SearchExclusions.isExcluded(relativePath: $0, in: live) }.map { DocumentID(libraryID: library.id, relativePath: $0) }
             guard let first = candidates.first else {
-                showBanner("“\(link.path)” isn’t available in this library.", kind: .warning)
+                unavailableReference(link.href)
                 return
             }
             let choice = LinkChoice(source: source, revision: revision, href: link.href, candidates: candidates, fragment: link.heading, library: live)
@@ -42,7 +47,7 @@ extension AppStore {
 
     func openWiki(_ target: DocumentID, choice: LinkChoice, in library: LibraryRecord, reveal: Bool = false) {
         guard let file = WikiLibrary(library: library, source: choice.source).file(target.relativePath) else {
-            showBanner("“\(target.fileName)” is no longer available.", kind: .warning)
+            unavailableReference(choice.href, knownAttachment: target.isWikiAttachment)
             return
         }
         if target.isWikiAttachment {
@@ -51,17 +56,8 @@ extension AppStore {
             } else if !NSWorkspace.shared.open(file.url) {
                 showBanner("Couldn’t open “\(target.fileName)”.", kind: .warning)
             }
-        } else if target == choice.source {
-            guard let heading = choice.fragment else { return }
-            if sourceEditor.isEditing, let entry = SourceHeadingExtractor.extractMarkdownHeadings(from: sourceEditor.text).first(where: { OutlineHeading.makeSlug(from: $0.title) == OutlineHeading.makeSlug(from: heading) }) {
-                let selection = EditorSelection(location: entry.utf16Range.location)
-                sourceEditor.selection = selection
-                sourceEditor.readingPosition.reveal(selection)
-            } else if let match = renderedDocument?.heading(forSlug: heading) {
-                jumpToHeading(match.outline)
-            } else { showBanner("Heading “\(heading)” was not found.", kind: .warning) }
         } else {
-            openDocument(target, recordHistory: true, targetSlug: choice.fragment)
+            openLinkedDocument(target, fragment: choice.fragment)
         }
     }
 }
@@ -71,5 +67,96 @@ extension DocumentID {
 
     var canOpenWikiAttachment: Bool {
         ["pdf", "png", "jpg", "jpeg", "gif", "heic", "webp", "tiff", "mov", "mp4", "m4a", "mp3", "wav", "txt"].contains((fileName as NSString).pathExtension.lowercased())
+    }
+}
+
+extension AppStore {
+    func navigationEntry(_ id: DocumentID) -> NavigationEntry {
+        sourceEditor.readingPosition.flush()
+        let mode = sourceEditor.mode
+        let view: NSTextView? = mode == .read ? passageSelection.linkView : sourceEditor.readingPosition.view
+        let selection = mode == .read ? view?.selectedRange() : sourceEditor.selection.nsRange
+        return NavigationEntry(documentID: id, anchor: currentLiveAnchor, mode: mode,
+                               revision: currentDocumentRevision, selection: selection, viewport: view?.visibleRect,
+                               editorViewport: sourceEditor.readingPosition.view.flatMap { MarkdownViewport.capture(in: $0) },
+                               inspector: .init(tab: selectedInspectorTab, visible: showOutline,
+                                                filter: backlinkNavigation.filter, mentionID: backlinkNavigation.selectedID))
+    }
+
+    func openLinkedDocument(_ target: DocumentID, fragment: String?) {
+        guard target != currentDocumentID else {
+            if let fragment { followHeading(fragment) }
+            return
+        }
+        let entry = NavigationEntry(documentID: target, anchor: nil, mode: fragment?.isEmpty == false ? .read : sourceEditor.mode)
+        openDocument(target, targetSlug: fragment, navigation: entry)
+    }
+
+    func restoreInspector(_ context: NavigationEntry.Inspector?) {
+        guard let context else { return }
+        selectedInspectorTab = context.tab
+        showOutline = context.visible
+        backlinkNavigation.filter = context.filter
+        backlinkNavigation.selectedID = context.mentionID
+        if context.visible, context.tab == .backlinks { refreshBacklinksForCurrentDocument() }
+    }
+
+    func restoreNavigation(_ entry: NavigationEntry) {
+        let previousMode = sourceEditor.mode
+        if entry.documentID == currentDocumentID, sourceEditor.isEditing,
+           let mode = entry.mode, mode != .read {
+            sourceEditor.selectMode(mode)
+        }
+        if entry.documentID == currentDocumentID, entry.mode == sourceEditor.mode {
+            restoreInspector(entry.inspector)
+            if sourceEditor.isEditing {
+                if entry.revision != currentDocumentRevision, let anchor = entry.anchor {
+                    let snapshot = AnchorDocumentSnapshot.markdownSource(sourceEditor.text)
+                    let offset = ReadingAnchorRemapper.remap(anchor: anchor, to: snapshot).utf16Offset
+                    sourceEditor.selection = EditorSelection(location: offset)
+                    sourceEditor.readingPosition.reveal(sourceEditor.selection)
+                } else if let selection = entry.selection {
+                    sourceEditor.selection = EditorSelection(nsRange: selection)
+                    sourceEditor.readingPosition.reveal(sourceEditor.selection)
+                }
+                if previousMode != entry.mode {
+                    sourceEditor.readingPosition.view?.pendingHistoryRestore = { [weak self] in
+                        self?.sourceEditor.readingPosition.restore(entry)
+                    }
+                } else {
+                    sourceEditor.readingPosition.restore(entry)
+                }
+            } else if let anchor = entry.anchor {
+                passageSelection.returningSelection = entry
+                pendingScrollTarget = .anchor(anchor)
+                scrollRequestRevision &+= 1
+            }
+            return
+        }
+        openDocument(entry.documentID, recordHistory: false, targetAnchor: entry.anchor, navigation: entry)
+    }
+
+    func followHeading(_ heading: String) {
+        guard let id = currentDocumentID else { return }
+        if sourceEditor.isEditing {
+            let headings = SourceHeadingExtractor.extractMarkdownHeadings(from: sourceEditor.text)
+            let saved = renderedDocument?.heading(forSlug: heading)?.outline
+            let mapped = saved.flatMap { outline in
+                headings.first { $0.index == outline.index && $0.title == outline.title }
+            }
+            guard let entry = SourceHeadingExtractor.resolve(heading, in: headings) ?? mapped else {
+                showBanner("Heading “\(heading)” was not found.", kind: .warning)
+                return
+            }
+            backHistory.append(navigationEntry(id))
+            forwardHistory.removeAll()
+            let selection = EditorSelection(location: entry.utf16Range.location)
+            sourceEditor.selection = selection
+            sourceEditor.readingPosition.reveal(selection)
+        } else if let match = renderedDocument?.heading(forSlug: heading) {
+            backHistory.append(navigationEntry(id))
+            forwardHistory.removeAll()
+            jumpToHeading(match.outline)
+        } else { showBanner("Heading “\(heading)” was not found.", kind: .warning) }
     }
 }
