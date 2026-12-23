@@ -5,6 +5,7 @@ enum MarkdownRecordExtractor {
     static func extract(
         source: String,
         fallbackTitle: String,
+        includeImages: Bool = false,
         recordLink: (String) -> Void
     ) -> ExtractedDocumentContent {
         var parser = MarkdownSource.parser()
@@ -15,6 +16,7 @@ enum MarkdownRecordExtractor {
             return extractFromAST(
                 documentNode,
                 fallbackTitle: fallbackTitle,
+                includeImages: includeImages,
                 recordLink: recordLink
             )
         case .rejected:
@@ -28,6 +30,7 @@ enum MarkdownRecordExtractor {
     private static func extractFromAST(
         _ documentNode: DocumentNode,
         fallbackTitle: String,
+        includeImages: Bool = false,
         recordLink: (String) -> Void
     ) -> ExtractedDocumentContent {
         var firstH1: String?
@@ -45,8 +48,10 @@ enum MarkdownRecordExtractor {
                 if let value = node as? TextNode { text += value.text }
                 else if let code = node as? InlineCodeNode { text += code.code }
                 else if let math = node as? MathNode { text += math.equation }
-                else if let image = node as? ImageNode { text += image.altText ?? "" }
-                else {
+                else if let image = node as? ImageNode {
+                    if includeImages, let source = image.source { recordLink(source) }
+                    text += image.altText ?? ""
+                } else {
                     if let link = node as? LinkNode,
                        let href = link.destination?.trimmingCharacters(in: .whitespacesAndNewlines), !href.isEmpty {
                         recordLink(href)

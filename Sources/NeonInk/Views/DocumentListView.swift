@@ -66,6 +66,9 @@ struct DocumentListView: View {
 
             if store.libraries.isEmpty {
                 noLibrariesEmptyState(colors: colors)
+            } else if documents.isEmpty, let context = store.folderContext {
+                FolderContentsView(store: store, context: context)
+                    .id(context.source)
             } else if documents.isEmpty || selectedOfflineLibrary != nil, let state = store.restingReader {
                 switch state {
                 case .scanning, .reconnect:
@@ -242,6 +245,7 @@ struct DocumentListView: View {
                     .font(.system(size: 12))
                     .foregroundStyle(colors.text.swiftUIColor)
                     .paneFocus(.documents, $isFilterFocused)
+                    .focusedValue(\.nameFilterActive, true)
                     .onKeyPress(keys: [.upArrow, .downArrow]) { press in
                         moveSelection(press, in: documents, from: keyboardSelection, duplicates: duplicates, proxy: proxy)
                     }
@@ -389,55 +393,22 @@ struct DocumentListView: View {
                 .foregroundStyle(colors.mutedText.swiftUIColor)
                 .accessibilityHidden(true)
 
-            Text(hasFilter ? "No matches in \(location)" : "No Markdown or HTML files in \(location)")
+            Text(hasFilter ? "No filenames match" : "No Markdown or HTML files in \(location)")
                 .multilineTextAlignment(.center)
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(colors.text.swiftUIColor)
 
-            Text(
-                hasFilter
-                    ? "Try another name or clear the filter."
-                    : "Add a Markdown or HTML file to see it here."
-            )
-            .font(.system(size: 12))
-            .foregroundStyle(colors.mutedText.swiftUIColor)
-            .multilineTextAlignment(.center)
-            .frame(maxWidth: 220)
+            if hasFilter {
+                FilterSearchAction(store: store)
+            } else {
+                Text("Add a Markdown or HTML file to see it here.")
+                    .font(.callout).foregroundStyle(colors.mutedText.swiftUIColor)
+                    .multilineTextAlignment(.center)
+            }
 
             if !hasFilter, store.canBeginCreation {
                 Button("New Note") { store.beginCreation(.note) }
                     .buttonStyle(.borderedProminent).disabled(store.creation != nil)
-                Button("New Folder") { store.beginCreation(.folder) }
-                    .disabled(store.creation != nil)
-            }
-
-            if hasFilter {
-                Button("Search text for “\(store.listFilterQuery)”") {
-                    store.searchFilteredText()
-                    coordinator?.requestedPaneFocus = .search
-                }
-                .buttonStyle(.borderedProminent)
-                .lineLimit(2)
-                .truncationMode(.middle)
-
-                Button {
-                    store.listFilterQuery = ""
-                } label: {
-                    Text("Clear Filter")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(colors.accent.swiftUIColor)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(colors.windowBackground.swiftUIColor)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .stroke(colors.border.swiftUIColor, lineWidth: 1)
-                        )
-                }
-                .buttonStyle(.plain)
             }
 
             Spacer()

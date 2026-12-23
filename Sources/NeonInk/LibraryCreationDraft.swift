@@ -9,7 +9,20 @@ final class LibraryCreationDraft: Identifiable {
     let directory: String
     let chooseLibrary: Bool
     var library: LibraryRecord
-    var name: String
+    var name: String {
+        didSet {
+            if kind == .folder, name != oldValue, !revoked.withLock({ $0 }) {
+                error = folderNameError
+            }
+        }
+    }
+
+    var folderNameError: String? {
+        if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "Enter a folder name." }
+        if name.unicodeScalars.contains("/") || name.unicodeScalars.contains(":") { return "Choose a name without / or :." }
+        return nil
+    }
+
     var error: String?
     var submitting = false
     let revoked = Mutex(false)
@@ -50,6 +63,10 @@ extension AppStore {
     func beginCreation(_ kind: LibraryCreation, at destination: SidebarSelection? = nil) {
         guard creation == nil, !organizingItem else { return }
         let selection = destination ?? selectedSidebar
+        if kind == .folder, selection.libraryID == nil, libraries.count > 1 {
+            choosingFolderParent = true
+            return
+        }
         let choices = creationLibraries
         guard let library = choices.first(where: { selection.libraryID == nil || $0.id == selection.libraryID }) else { return }
         // A late first scan must not move focus from the name field into the list filter.
@@ -69,6 +86,9 @@ extension AppStore {
                 number += 1
             }
         }
+        if kind == .folder {
+            expandDestination(libraryID: library.id, directory: draft.directory)
+        }
         creation = draft
     }
 
@@ -83,6 +103,10 @@ extension AppStore {
 
     func submitCreation() async {
         guard let draft = creation, !draft.submitting else { return }
+        if draft.kind == .folder, let error = draft.folderNameError {
+            draft.error = error
+            return
+        }
         draft.submitting = true
         defer { draft.submitting = false }
         let library = draft.library

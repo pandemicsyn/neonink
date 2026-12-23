@@ -97,6 +97,7 @@ public final class AppStore {
         }
     }
 
+    var choosingFolderParent = false
     var creation: LibraryCreationDraft?
     public var folderTreesByLibrary: [UUID: [FolderNode]] = [:]
     public var offlineLibraryIDs: Set<UUID> = []
@@ -135,22 +136,12 @@ public final class AppStore {
     var pendingLinkChoice: LinkChoice?
     let recentCursor = DocumentListSelection<RecentlyChangedRowItem>()
     let inboxCursor = DocumentListSelection<ReviewInboxRowItem>()
-    var searchCursor = 0
+    var searchCursor: SearchCursor?
+    var selectTransferredQuery = false
     private var searchDestination: SearchResultRowItem?
     @ObservationIgnored private var pendingLivePreviewID: DocumentID?
     var showOnlyChangesSinceReading = false
     private(set) var changedSinceReading: Set<DocumentID> = []
-
-    func searchFilteredText() {
-        let scope = selectedSidebar.libraryID.map(FullTextSearchScope.library) ?? .allLibraries
-        searchQuery = listFilterQuery
-        selectSearch(scope: scope)
-    }
-
-    func dismissSearch() {
-        if !searchQuery.isEmpty { updateSearchQuery("") }
-        else { middlePane = searchOrigin }
-    }
 
     public var isReviewInboxSelected: Bool {
         middlePane == .reviewInbox
@@ -166,9 +157,17 @@ public final class AppStore {
 
     // MARK: - M2 Full-Text Search & Backlinks UI State
 
-    public var searchQuery: String = ""
-    public var searchScope: FullTextSearchScope = .allLibraries
-    public var searchState: FullTextSearchState = .idle
+    public var searchQuery: String = "" { didSet { if oldValue != searchQuery { searchCursor = nil } } }
+    public var searchScope: FullTextSearchScope = .allLibraries { didSet { if oldValue != searchScope { searchCursor = nil } } }
+    public var searchState: FullTextSearchState = .idle {
+        didSet {
+            // Searching and rebuilding have no rows, but the match may still exist.
+            if case .results(let rows) = searchState {
+                searchCursor = SearchCursor.reconcile(searchCursor, with: rows)
+            }
+        }
+    }
+
     public var isRebuildingSearchIndex: Bool = false
     public var backlinksState: BacklinksPanelState = .noDocumentSelected
     public var selectedInspectorTab: ReaderInspectorTab = .outline
@@ -1454,13 +1453,12 @@ public final class AppStore {
     }
 
     public func selectSearch(scope: FullTextSearchScope? = nil) {
-        if middlePane != .search { searchOrigin = middlePane }
-        if let scope {
+        if middlePane != .search {
+            searchOrigin = middlePane
+            selectTransferredQuery = false
+            searchScope = scope ?? launchScope
+        } else if let scope {
             searchScope = scope
-        } else if middlePane != .search,
-                  searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  let libID = selectedSidebar.libraryID {
-            searchScope = .library(libID)
         }
         middlePane = .search
         if !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

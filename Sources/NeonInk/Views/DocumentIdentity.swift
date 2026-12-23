@@ -5,6 +5,15 @@ import SwiftUI
 /// Compute once per catalog change. Filtering must never hide the part of a
 /// location that distinguishes two documents, even when only one matches.
 struct DocumentLocations {
+    /// Reuse the catalog pass so a partial local hit doesn't require a scan
+    /// of every other library on every Quick Open keystroke.
+    private var stems: [UUID: Set<String>] = [:]
+
+    func mayContain(_ needle: String, in library: UUID) -> Bool {
+        guard let names = stems[library] else { return false }
+        return names.contains(needle) || names.contains((needle as NSString).deletingPathExtension)
+    }
+
     private var distinct: [DocumentID: String] = [:]
     private var needsExtension: Set<DocumentID> = []
 
@@ -15,6 +24,7 @@ struct DocumentLocations {
     init(groups: [[DocumentID]]) {
         for items in groups {
             let groups = Dictionary(grouping: items) { Self.stem($0).lowercased() }
+            if let id = items.first?.libraryID { stems[id] = Set(groups.keys) }
             for ids in groups.values where ids.count > 1 {
                 let parts = ids.map { $0.directoryPath.unicodeScalars.split(separator: "/").map(String.init) }
                 // Compare from the leaf. Omit the shared tail (e.g. Field team /
