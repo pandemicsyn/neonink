@@ -8,6 +8,12 @@ import SwiftUI
 final class NeonInkAppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate, SPUStandardUserDriverDelegate {
     static var pendingBootstrap: ((NeonInkAppDelegate) -> Void)?
 
+    let noteLinks = NoteLinkQueue()
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        noteLinks.enqueue(urls)
+    }
+
     private var updates: SPUStandardUpdaterController?
     private var cachedAvailableUpdate: AvailableUpdateReminder?
 
@@ -302,6 +308,12 @@ struct NeonInkApp: App {
         coordinator: AppSceneCoordinator,
         quitCoordinator: ReaderWorkspaceQuitCoordinator
     ) {
+        delegate.noteLinks.handle = { url in
+            guard !coordinator.isTerminating else { return }
+            NSApp.activate(ignoringOtherApps: true)
+            _ = coordinator.openMainWindow()
+            await store.openNoteLink(url)
+        }
         delegate.onSystemAppearanceChange = { detected in
             store.updateSystemColorScheme(detected)
         }

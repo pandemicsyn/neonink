@@ -331,6 +331,8 @@ class BuildAppPackagingTests(unittest.TestCase):
 
         # Synthetic release build outputs
         self.binary_dir.mkdir(parents=True)
+        (self.binary_dir / "NeonInkCLI").write_bytes(b"cli")
+        (self.binary_dir / "NeonInkCLI").chmod(0o755)
         (self.binary_dir / "NeonInk").write_bytes(b"fake-app-binary")
         for bundle in self.EXPECTED_BUNDLES:
             bundle_dir = self.binary_dir / bundle
@@ -445,6 +447,12 @@ class BuildAppPackagingTests(unittest.TestCase):
             release.verify_installer(self.root / "NeonInk.dmg", self.root / "NeonInk.dSYM",
                                      version, build, commit, identity)
 
+    def test_installer_requires_executable_cli(self):
+        version, build, commit, contents = self._prepare_mounted_stage()
+        (contents / "Helpers/neonink").chmod(0o644)
+        with self.assertRaisesRegex(SystemExit, "helper must be executable"):
+            self._verify_stage(version, build, commit)
+
     def test_installer_validates_local_and_draft_metadata_without_leaking_secrets(self):
         secret_dsn = "https://secret-token-987@example.invalid/42"
         draft_id = "Developer ID Application: Test"
@@ -555,7 +563,10 @@ class BuildAppPackagingTests(unittest.TestCase):
         self.assertEqual(info["NeonInkSentryEnvironment"], "production")
         executables = app / "Contents/MacOS"
         self.assertEqual(list(executables.iterdir()), [executables / "NeonInk"])
-        self.assertEqual([cmd[-1] for cmd in self.commands if cmd[:2] == ("swift", "build")], ["NeonInk"])
+        self.assertEqual([cmd[-1] for cmd in self.commands if cmd[:2] == ("swift", "build")], ["NeonInk", "NeonInkCLI"])
+        self.assertEqual(info["CFBundleURLTypes"][0]["CFBundleURLSchemes"], ["neonink"])
+        cli = app / "Contents/Helpers/neonink"
+        self.assertEqual(cli.read_bytes(), b"cli")
 
         resources = app / "Contents/Resources"
         for bundle in self.EXPECTED_BUNDLES:
@@ -575,6 +586,8 @@ class BuildAppPackagingTests(unittest.TestCase):
             self.assertEqual((licenses / f"{package}-NOTICE").read_text(), f"{package} notices")
 
         signs = [cmd for cmd in self.commands if cmd[:2] == ("codesign", "--force")]
+        self.assertEqual(signs[0][:-1], signs[-1][:-1])
+        self.assertEqual(signs[0][-1], cli)
         self.assertEqual(signs[-1][-1], app)
         self.assertIn("runtime", signs[-1])
         self.assertIn("--timestamp", signs[-1])

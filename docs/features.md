@@ -242,13 +242,23 @@ For example, a future tool could open a proposal directly at “Alternatives” 
 
 ## Mac integration
 
-Milestone 7 includes opening documents at specific headings through deep links and a command-line interface. Finder Quick Look, a Share extension, Spotlight, Apple Shortcuts, Services and menu bar capture remain ideas for later. The proposed CLI could support commands like these.
+### Link to a Markdown note or heading
+
+Use a packaged build with link support so macOS can open these URLs. Click the note title and choose **Copy Link**. To link to a section, filter the headings and click the link icon beside one. Paste the link into a task or calendar entry on this Mac. It contains the library ID, relative path and optional heading, so treat it like the note’s title. It grants no access and needs the same connected library.
+
+A link like `neonink://open?library=935EA984-6B45-4105-984B-1A129A95BBF5&path=Trips/Plan.md&heading=Day%20one` opens Read. Copy a fresh link after moving the file. For repeated headings, copied links include the occurrence and total in reading order. Recopy after reordering sections. If the title is missing or ambiguous, choose a section in the outline.
+
+The packaged app includes a command-line helper. Add its folder to the current shell session and run it from your project.
 
 ```sh
+export PATH="/Applications/Neon Ink.app/Contents/Helpers:$PATH"
 neonink open ./plan.md --heading "Implementation"
-neonink review ./comparison.html
-neonink search "authentication migration"
+neonink open "Field Notes/Day one.md"
 ```
+
+For a local build, run `"/path/to/Neon Ink.app/Contents/Helpers/neonink" open ./plan.md` directly from the unpacked app. No installation is needed. From a checkout, `swift run NeonInkCLI open ./plan.md --heading "Implementation"` looks up Neon Ink through macOS. Open the matching app bundle first. The helper sends an absolute path as `neonink://open?file=/…/plan.md&heading=Implementation`. Use the exact heading title. A successful exit means macOS accepted the request. Check Neon Ink for an offline folder, missing note or ambiguous heading. Paths must be inside a connected library. Opening a link never adds a folder or grants agent access.
+
+Finder Quick Look, a Share extension, Spotlight, Apple Shortcuts, Services and menu bar capture remain ideas for later.
 
 ## Priorities
 

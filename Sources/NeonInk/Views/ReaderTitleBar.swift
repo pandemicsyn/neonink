@@ -129,7 +129,7 @@ struct ReaderTitleBar: ToolbarContent {
     }
 }
 
-private struct DocumentMenu: View {
+struct DocumentMenu: View {
     let store: AppStore
     let id: DocumentID
     @State private var filter = ""
@@ -146,7 +146,13 @@ private struct DocumentMenu: View {
         VStack(alignment: .leading, spacing: 10) {
             Text(store.libraryLabel(for: id.libraryID)).font(.headline)
             Text(id.relativePath).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-            Button("Show in Finder", systemImage: "folder") { dismiss(); store.revealInFinder(id) }
+            HStack {
+                Button("Show in Finder", systemImage: "folder") { dismiss(); store.revealInFinder(id) }
+                if id.format == .markdown {
+                    Button("Copy Link", systemImage: "link") { dismiss(); store.copyNoteLink(id) }
+                        .disabled(store.loadedDocument?.id != id)
+                }
+            }
             if !headings.isEmpty {
                 Divider()
                 TextField("Jump to heading", text: $filter)
@@ -156,15 +162,25 @@ private struct DocumentMenu: View {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 2) {
                             ForEach(matches) { heading in
-                                Button { jump(heading) } label: {
-                                    Text(heading.title)
-                                        .fontWeight(heading.id == store.activeHeadingID ? .bold : .regular)
-                                        .lineLimit(2).multilineTextAlignment(.leading)
-                                        .padding(.leading, CGFloat(max(0, min(5, heading.level - 1))) * 10)
-                                        .padding(.vertical, 4)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .contentShape(Rectangle())
-                                }.buttonStyle(.plain)
+                                HStack(spacing: 4) {
+                                    Button { jump(heading) } label: {
+                                        Text(heading.title)
+                                            .fontWeight(heading.id == store.activeHeadingID ? .bold : .regular)
+                                            .lineLimit(2).multilineTextAlignment(.leading)
+                                            .padding(.leading, CGFloat(max(0, min(5, heading.level - 1))) * 10)
+                                            .padding(.vertical, 4)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .contentShape(Rectangle())
+                                    }.buttonStyle(.plain)
+                                    Button("Copy Heading Link", systemImage: "link") {
+                                        dismiss()
+                                        store.copyNoteLink(id, heading: heading)
+                                    }
+                                    .labelStyle(.iconOnly).buttonStyle(.borderless)
+                                    .frame(width: 24, height: 24)
+                                    .help("Copy link to “\(heading.title)”")
+                                    .accessibilityLabel("Copy link to \(heading.title)")
+                                }
                             }
                         }
                     }.frame(maxHeight: min(280, CGFloat(matches.count) * 32))
