@@ -68,6 +68,10 @@ final class NeonInkAppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDeleg
 
     // MARK: - SPUStandardUserDriverDelegate
 
+    nonisolated func standardUserDriverRequestsVersionDisplayer() -> (any SUVersionDisplay)? {
+        AppVersionDisplay()
+    }
+
     nonisolated var supportsGentleScheduledUpdateReminders: Bool { true }
 
     nonisolated func standardUserDriverShouldHandleShowingScheduledUpdate(
@@ -424,6 +428,12 @@ struct NeonInkCommands: Commands {
     @Environment(\.openSettings) private var openSettings
 
     var body: some Commands {
+        CommandGroup(replacing: .appInfo) {
+            Button("About Neon Ink") {
+                NSApp.orderFrontStandardAboutPanel(options: AppVersionDisplay().aboutPanelOptions)
+            }
+        }
+
         CommandGroup(after: .appInfo) {
             if let availableUpdate = store.availableUpdate {
                 Button(availableUpdate.menuBarTitle) { checkForUpdates() }

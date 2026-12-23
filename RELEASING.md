@@ -248,12 +248,17 @@ curl -fsSL https://neonink.app/download/samples | cmp - "$dir"/NeonInk-Review.zi
 Test an upgrade from an older installed beta using a disposable profile.
 You can optionally repeat the install and upgrade on another Mac.
 
-1. Choose **Check for Updates…** and confirm the version and highlights match
-   the release. Cancel once to verify that installation requires confirmation.
+1. Choose **Check for Updates…**. Confirm the offer names both the installed
+   beta and the available beta, even when they share the same numeric macOS
+   version. Betas 1–5 can show only `1.0.0` for the installed version until
+   they're updated. Check the highlights against the release notes. Cancel
+   once to verify that installation requires confirmation.
 2. Install and check that the existing library reopens. Open **What’s New**
    from the sidebar, return to the same paragraph and relaunch. The sidebar
    prompt should stay dismissed and **Help → What’s New** should still work.
-3. Check again and confirm the new build reports no further updates.
+3. Check again. The up-to-date message should name the installed beta, such as
+   **1.0 beta 5**. Choose **Neon Ink → About Neon Ink** and confirm the same
+   label appears with the build number, such as **1.0 beta 5 (588)**.
 4. When testing from a build that supports reminders, also let a scheduled
    check find an ordinary update while reading. Verify the sidebar and menu
    bar offer the update without interrupting reading. Open the offer from
