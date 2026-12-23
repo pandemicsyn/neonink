@@ -274,7 +274,7 @@ public final class AppStore {
     }
 
     public var searchLibraryOptions: [SearchLibraryOption] {
-        libraries.map { SearchLibraryOption(library: $0, isOffline: offlineLibraryIDs.contains($0.id)) }
+        libraries.map { SearchLibraryOption(id: $0.id, displayName: libraryLabel(for: $0.id), isOffline: offlineLibraryIDs.contains($0.id)) }
     }
 
     // MARK: - Reader & Changes Comparison State
@@ -2198,9 +2198,9 @@ public final class AppStore {
     func openStandaloneSTL(url: URL) { activeSTLPreview = .standalone(url: url) }
 
     public func presentReconnectPanel(for libraryID: UUID) {
-        guard let lib = library(for: libraryID) else { return }
+        guard library(for: libraryID) != nil else { return }
         let panel = NSOpenPanel()
-        panel.title = "Reconnect “\(lib.displayName)”"
+        panel.title = "Reconnect “\(libraryLabel(for: libraryID))”"
         panel.prompt = "Reconnect"
         panel.canChooseDirectories = true
         panel.canChooseFiles = false

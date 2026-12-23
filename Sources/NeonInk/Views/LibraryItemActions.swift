@@ -255,7 +255,7 @@ extension AppStore {
         panel.directoryURL = library.rootURL
         panel.prompt = "Move"
         panel.resolvesAliases = false
-        let destination = MoveDestination(library: library, source: id)
+        let destination = MoveDestination(library: library, source: id, label: libraryLabel(for: library.id))
         panel.delegate = destination
         destination.update(panel)
         guard panel.runModal() == .OK, let url = panel.url else { return }
@@ -477,7 +477,9 @@ extension AppStore {
 
     func confirmationAlert(_ plan: LibraryItemPlan) -> NSAlert {
         let alert = NSAlert()
-        alert.messageText = "Move “\(plan.source)” to Trash?"
+        let label = libraryLabel(for: plan.library.id)
+        let source = label == plan.library.displayName ? plan.source : label + " / " + plan.source
+        alert.messageText = "Move “\(source)” to Trash?"
         alert.informativeText = "Undo restores files only, for the last item moved to Trash this session. Approvals, review baselines and Inbox requests may be lost. Shared comments stay hidden."
         if plan.isFolder, plan.paths.count <= 1 {
             alert.informativeText += "\n\nThis folder is empty."

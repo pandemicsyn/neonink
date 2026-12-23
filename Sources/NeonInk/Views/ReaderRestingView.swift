@@ -195,7 +195,7 @@ struct ReaderRestingView: View {
             }
         case .caughtUp(let reviewed):
             if reviewed > 0 {
-                let name = store.reviewInboxScope.libraryID.flatMap { store.library(for: $0)?.displayName }
+                let name = store.reviewInboxScope.libraryID.map { store.libraryLabel(for: $0) }
                 Text("All caught up").font(.title2).accessibilityAddTraits(.isHeader)
                 Text(name.map { "Nothing is waiting for review in “\($0)”." } ?? "Nothing needs your review right now.")
                 Button("View Reviewed") { store.reviewInboxFilter = .reviewed }

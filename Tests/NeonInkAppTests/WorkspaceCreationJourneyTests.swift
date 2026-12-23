@@ -304,6 +304,84 @@ final class WorkspaceCreationJourneyTests: XCTestCase {
         XCTAssertNil(editor.session.statusMessage)
     }
 
+    func testAliasCannotBorrowAnotherLibrarysNameOrPathInPickers() async throws {
+        let (store, _) = try await fixture()
+        defer { store.shutdownMonitoring() }
+        let alias = LibraryRecord(displayName: "Notes", rootPath: "/x/Work")
+        let notes = LibraryRecord(displayName: "Notes", rootPath: "/y/Notes")
+        let work = LibraryRecord(displayName: "Work", rootPath: "/z/Work")
+        store.libraries = [alias, notes, work]
+        XCTAssertEqual(store.searchLibraryOptions.map(\.displayName), ["x/Work", "y/Notes", "Work"])
+        let receipt = ReviewInboxRowItem(
+            documentID: DocumentID(libraryID: alias.id, relativePath: "Route.md"), title: "Route", libraryName: alias.displayName,
+            readState: .unread, reviewState: .reviewed, isReviewRequested: true
+        )
+        XCTAssertEqual(receipt.qualifiedPath(in: store), "x/Work › Route.md")
+        store.libraries[2].displayName = "X/work"
+        XCTAssertEqual(store.libraryLabel(for: alias.id), "/x/Work")
+        XCTAssertEqual(store.libraryLabel(for: work.id), "X/work")
+        XCTAssertEqual(receipt.qualifiedPath(in: store), "/x/Work › Route.md")
+        store.libraries.removeAll { $0.id == notes.id }
+        XCTAssertEqual(receipt.qualifiedPath(in: store), "Notes › Route.md")
+    }
+
+    func testQuickOpenReturnLoadsTheHighlightedFileAcrossLibraries() async throws {
+        let (store, first) = try await fixture()
+        defer { store.shutdownMonitoring() }
+        let other = base.appendingPathComponent("Office/Journal")
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        try Data("Office".utf8).write(to: other.appendingPathComponent("Route.md"))
+        try Data("Home".utf8).write(to: root.appendingPathComponent("Route.md"))
+        let second = try XCTUnwrap(store.addLibrary(url: other))
+        _ = await store.changeMonitor.rescan(libraryID: first.id, forceFullHash: true)
+        try await waitUntil { [first, second].allSatisfy { store.documentsByLibrary[$0.id]?.count == 1 } }
+        let matches = QuickOpenMatches(query: "Route.md", scope: .all, library: first.id,
+                                       libraries: store.libraries, catalog: store.documentsByLibrary)
+        XCTAssertEqual(matches.rows.count, 2)
+        let cursor = QuickOpenCursor()
+        store.quickOpen()
+        cursor.id = matches.selectedRow(preferred: nil)?.id
+        let submit = { cursor.submit(in: matches, to: store) }
+        let expected = try XCTUnwrap(matches.rows.last?.id)
+        XCTAssertNotEqual(cursor.id, expected)
+        XCTAssertEqual(cursor.move(by: 1, in: matches), expected)
+        // The submit action was installed before the user moved the highlight.
+        submit()
+        try await waitUntil { store.loadedDocument?.id == expected }
+        XCTAssertEqual(store.currentDocumentID, expected)
+        XCTAssertFalse(store.isQuickOpenPresented)
+    }
+
+    func testSameNamedVaultsKeepTheParentInCreationAndFileCommands() async throws {
+        let (store, first) = try await fixture()
+        defer { store.shutdownMonitoring() }
+        XCTAssertNil(SidebarView.libraryContext(name: first.displayName, label: store.libraryLabel(for: first.id)))
+        let office = base.appendingPathComponent("Office/Journal")
+        try FileManager.default.createDirectory(at: office.appendingPathComponent("Prints"), withIntermediateDirectories: true)
+        let second = try XCTUnwrap(store.addLibrary(url: office))
+        try await waitUntil { store.latestSnapshotsByLibrary[second.id]?.folders.contains("Prints") == true }
+        let label = store.libraryLabel(for: second.id)
+        XCTAssertEqual(label, "Office/Journal")
+        XCTAssertEqual(SidebarView.libraryContext(name: second.displayName, label: label), "Office")
+        XCTAssertNotEqual(store.libraryLabel(for: first.id), label)
+        let destinations = NoteFolderQuery(store: store, query: "office").results()
+        XCTAssertEqual(destinations.map(\.library.id), [second.id, second.id])
+        XCTAssertEqual(destinations.map(\.directory), ["", "Prints"])
+        XCTAssertEqual(store.notePath(destinations.last), "Office/Journal › Prints")
+
+        let source = DocumentID(libraryID: second.id, relativePath: "Prints")
+        let chooser = MoveDestination(library: second, source: source, label: label)
+        XCTAssertThrowsError(try chooser.directory(first.rootURL)) { error in
+            XCTAssertTrue(error.localizedDescription.contains("Office/Journal"))
+        }
+        let plan = try LibraryItemPlan(library: second, source: "Prints", action: .trash)
+        let alert = store.confirmationAlert(plan)
+        XCTAssertTrue(alert.messageText.contains("Office/Journal / Prints"))
+        XCTAssertTrue(alert.informativeText.contains("This folder is empty."))
+        XCTAssertNil(alert.accessoryView)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: office.appendingPathComponent("Prints").path))
+    }
+
     func testOnlyDeliberateNavigationParksTheWriter() async throws {
         let (store, library) = try await fixture()
         defer { store.shutdownMonitoring() }

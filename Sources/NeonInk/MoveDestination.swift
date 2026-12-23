@@ -5,10 +5,12 @@ import NeonInkCore
 final class MoveDestination: NSObject, NSOpenSavePanelDelegate {
     let library: LibraryRecord
     let source: DocumentID
+    private let label: String
     private let caseSensitive: Bool
 
-    init(library: LibraryRecord, source: DocumentID) {
+    init(library: LibraryRecord, source: DocumentID, label: String? = nil) {
         self.library = library
+        self.label = label ?? library.displayName
         self.source = source
         caseSensitive = (try? library.rootURL.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]))?.volumeSupportsCaseSensitiveNames ?? true
     }
@@ -26,12 +28,12 @@ final class MoveDestination: NSObject, NSOpenSavePanelDelegate {
         let parts = url.standardizedFileURL.pathComponents
         let root = library.rootURL.standardizedFileURL.pathComponents
         guard url.isFileURL, parts.starts(with: root) else {
-            throw Restriction(reason: "Choose a folder inside \(library.displayName).")
+            throw Restriction(reason: "Choose a folder inside \(label).")
         }
         let path = parts.dropFirst(root.count).joined(separator: "/")
         if !path.isEmpty {
             if LibraryItemPlan.excludedFolder(path, in: library, caseSensitive: caseSensitive) {
-                throw Restriction(reason: "“\(path)” is excluded from \(library.displayName).")
+                throw Restriction(reason: "“\(path)” is excluded from \(label).")
             }
             if samePath(path, source.relativePath) || LibraryItemPlan.isDescendant(path, of: source.relativePath, caseSensitive: caseSensitive) {
                 throw Restriction(reason: "“\(source.fileName)” can’t move inside itself.")
@@ -73,6 +75,6 @@ final class MoveDestination: NSObject, NSOpenSavePanelDelegate {
         if let url = panel.url ?? panel.directoryURL {
             do { _ = try directory(url) } catch { detail = error.localizedDescription + " " + detail }
         }
-        panel.message = "Move \(source.fileName) to…\nFrom \(library.displayName) / \(source.relativePath)\n\(detail)"
+        panel.message = "Move \(source.fileName) to…\nFrom \(label) / \(source.relativePath)\n\(detail)"
     }
 }

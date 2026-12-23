@@ -24,7 +24,8 @@ Neon Ink shows every [theme](themes.md) in one gallery and marks HTML files with
 - Reconnecting a moved or offline library via **Reconnect Folder…** or **Reconnect** turns off any active agent access grant. When a library has local drafts, private notes, shared comments, review baselines, revision approvals or active editor or review work, reconnecting requires the original folder (add a different folder separately with **Add Library**).
 - Open **Exclusions…** to preview which documents a folder name or pattern would hide from scanning, search, Inbox checks and agents. Paths start at the library folder. Use **Add Rule** or **Update Rule** before saving. Custom rules appear first. Expand **Default rules** to inspect the built-in exclusions. Removing rules can make current and future files visible. Cancel leaves your settings unchanged, and saving never edits source files.
 - Watch for external changes and remember each library’s last open document and reading position.
-- Use **Filter names and paths** for the current list, **Search text** (`⌥⌘F`) for passages and **Find** (`⌘F`) for the open document. **Quick Open** (`⌘K`) shows the full path of the selected file.
+- Use **Filter names and paths** for the current list, **Search text** (`⌥⌘F`) for passages and **Find** (`⌘F`) for the open document.
+- In **Quick Open** (`⌘K`), use the arrow keys to select a file. Check its full path at the bottom, then press Return to open it. In the source build, libraries with the same name show enough of the parent path to tell them apart.
 - In the source build, **Search text** lets you type just the start of the last word. Try `roll` to find “rollback” and “rollout”, or `release pla` to find “release plan”. Earlier words must match in order with no words in between.
 - If a link omits the extension and both the .md and .markdown files exist, choose the intended file before opening it.
 - Follow relative Markdown links and inspect references in **Backlinks** (`⌥⌘B`) in the local index. Each reference shows the surrounding passage or its heading. Select a reference to open it, then use Back to return to your paragraph and restore the filter and selected reference in Backlinks.
@@ -36,7 +37,7 @@ Neon Ink shows every [theme](themes.md) in one gallery and marks HTML files with
 
 ### Create and organize files and folders
 
-In the source build, select a library or folder and choose **File → New Note** (`⌘N`) or **New Folder** (`⇧⌘N`). You can also right-click the destination or use the buttons in an empty library. The compose button beside the document list title also opens a new note.
+In the source build, select a library or folder and choose **File → New Note** (`⌘N`) or **New Folder** (`⇧⌘N`). You can also right-click the destination or use the buttons in an empty library. The compose button beside the document list title also opens a new note. If two libraries share a name, check the parent folder in the sidebar. You can search for that parent when choosing where to save a draft.
 
 Start typing in Live Preview. Return adds a line. The first useful line suggests a filename, and your Markdown stays exactly as written. Click the title to edit the filename or choose a different folder. In All Libraries, check the open document’s folder or choose a destination when you save. Neon Ink keeps a Markdown extension you enter (`.md`, `.markdown`, `.mdown` or `.mkd`) and adds `.md` otherwise.
 

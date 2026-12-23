@@ -6,6 +6,7 @@ import SwiftUI
 
 struct FullTextSearchResultRow: View {
     let item: SearchResultRowItem
+    let libraryLabel: String
     let isKeyboardSelected: Bool
     let isQueryFocused: Bool
     let isOpenInReader: Bool
@@ -19,7 +20,7 @@ struct FullTextSearchResultRow: View {
         var parts: [String] = [
             item.title, item.fileName,
             M2FormatIcons.accessibleDescription(for: item.format),
-            "in \(item.libraryName)",
+            "in \(libraryLabel)",
             "path \(item.relativePath)"
         ]
         if let heading = item.matchedHeading, !heading.isEmpty {

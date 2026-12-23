@@ -23,6 +23,11 @@ public struct FullTextSearchView: View {
     @State private var localCursor: SearchCursor?
     @State private var visibleAnchor: String?
     @State private var preview: SearchResultRowItem?
+
+    private func libraryLabel(for row: SearchResultRowItem) -> String {
+        libraries.first { $0.id == row.documentID.libraryID }?.displayName ?? row.libraryName
+    }
+
     private var keyboardSelectedIndex: Int {
         get {
             let cursor = store?.searchCursor ?? localCursor
@@ -32,7 +37,7 @@ public struct FullTextSearchView: View {
             guard results.indices.contains(newValue) else { return }
             let row = results[newValue]
             if let store { store.searchCursor = SearchCursor(row) } else { localCursor = SearchCursor(row) }
-            AccessibilityNotification.Announcement("\(row.title), \(row.relativePath), \(row.libraryName)").post()
+            AccessibilityNotification.Announcement("\(row.title), \(row.relativePath), \(libraryLabel(for: row))").post()
         }
     }
 
@@ -201,7 +206,7 @@ public struct FullTextSearchView: View {
         .sheet(item: $preview) { result in
             VStack(alignment: .leading, spacing: 16) {
                 Text(result.fileName).font(.title2.weight(.semibold))
-                Text("\(result.libraryName) › \(result.relativePath)").foregroundStyle(.secondary)
+                Text("\(libraryLabel(for: result)) › \(result.relativePath)").foregroundStyle(.secondary)
                 if let heading = result.matchedHeading { Text(heading).font(.headline) }
                 Text(result.tagReason.map { AttributedString($0) } ?? SearchPassage.excerpt(result, compact: false)).textSelection(.enabled)
                 HStack {
@@ -412,10 +417,11 @@ public struct FullTextSearchView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 5) {
                         ForEach(Array(results.enumerated()), id: \.element.id) { index, item in
-                            let library = isAllScope ? store?.libraryLabel(for: item.documentID.libraryID) ?? item.libraryName : nil
-                            let location = store?.documentLocations.location(item.documentID, library: library) ?? item.documentID.directoryPath
+                            let library = libraryLabel(for: item)
+                            let location = store?.documentLocations.location(item.documentID, library: isAllScope ? library : nil) ?? item.documentID.directoryPath
                             FullTextSearchResultRow(
                                 item: item,
+                                libraryLabel: library,
                                 isKeyboardSelected: index == safeIndex,
                                 isQueryFocused: isQueryFocused,
                                 isOpenInReader: selectedDocumentID == item.documentID,

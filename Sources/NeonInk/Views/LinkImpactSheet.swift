@@ -99,7 +99,7 @@ struct LinkImpactSheet: View {
                     .font(.largeTitle).foregroundStyle(.blue).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
                     Text("\(model.verb) \(model.folder ? "folder" : "file")").font(.title2.bold())
-                    Text(model.library.displayName + "  ›  " + model.source.relativePath)
+                    Text(model.store.libraryLabel(for: model.library.id) + "  ›  " + model.source.relativePath)
                         .foregroundStyle(.secondary).textSelection(.enabled)
                 }
             }

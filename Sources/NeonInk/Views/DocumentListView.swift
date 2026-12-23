@@ -18,9 +18,10 @@ struct DocumentListView: View {
         case .allLibraries:
             return "All Libraries"
         case .library(let id):
-            return store.library(for: id)?.displayName ?? "Library"
-        case .folder(_, let relativePath):
-            return relativePath
+            return store.libraryLabel(for: id)
+        case .folder(let id, let relativePath):
+            let label = store.libraryLabel(for: id)
+            return store.library(for: id)?.displayName == label ? relativePath : label + " › " + relativePath
         }
     }
 
@@ -237,7 +238,7 @@ struct DocumentListView: View {
         }
         if let message = Self.selectionAnnouncement(
             for: item, from: previous, to: index, count: documents.count,
-            libraryName: store.library(for: item.libraryID)?.displayName ?? "Library",
+            libraryName: store.libraryLabel(for: item.libraryID),
             isDuplicate: duplicates.contains(item.fileName.lowercased()),
             isAllLibraries: store.documentScope == .allLibraries
         ) {
@@ -373,7 +374,7 @@ struct DocumentListView: View {
                 .foregroundStyle(.orange)
                 .accessibilityHidden(true)
 
-            Text("“\(library.displayName)” is offline")
+            Text("“\(store.libraryLabel(for: library.id))” is offline")
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(colors.text.swiftUIColor)
                 .multilineTextAlignment(.center)
@@ -402,7 +403,7 @@ struct DocumentListView: View {
                     )
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Reconnect \(library.displayName)")
+            .accessibilityLabel("Reconnect \(store.libraryLabel(for: library.id))")
 
             Spacer()
         }
