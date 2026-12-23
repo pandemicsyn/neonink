@@ -35,40 +35,53 @@ final class ReportRevisionPreview {
 
 enum ReportSide: Int, CaseIterable { case prior, current }
 
+@MainActor @Observable
+final class ReportLayout {
+    var prefersSplit = true
+    var linked = true
+    var side = ReportSide.current
+}
+
 struct ReportComparisonView: View {
     let priorText: String
     let currentText: String
     let priorLabel: String
     let currentLabel: String
-    let sourceCount: Int
+    let priorID: String?
+    let currentID: String?
+    let active: Bool
     let showSource: () -> Void
     @AppStorage(HTMLPreviewPreferences.javaScriptEnabledKey) private var scripts = HTMLPreviewPreferences.defaultJavaScriptEnabled
-    @State private var linked = true
-    @State private var side = ReportSide.current
+    @State private var layout = ReportLayout()
     @State private var failed = false
 
     var body: some View {
         GeometryReader { geometry in
-            let narrow = geometry.size.width < 840
+            let fits = geometry.size.width >= 840
+            let split = fits && layout.prefersSplit
             VStack(spacing: 0) {
-                HStack(spacing: 14) {
-                    Toggle("Link scrolling", isOn: $linked)
-                        .help("Keep both revisions at the same reading position")
-                    Label(scripts ? "Scripts on" : "Scripts off", systemImage: "lock.shield")
-                        .help("Both HTML previews block network access.")
+                HStack(spacing: 16) {
+                    if fits {
+                        Picker("Preview layout", selection: $layout.prefersSplit) {
+                            Text("One at a time").tag(false)
+                            Text("Side by side").tag(true)
+                        }.labelsHidden().pickerStyle(.segmented).fixedSize()
+                    } else {
+                        revisionPicker
+                    }
                     Spacer()
-                    Button(Self.sourceLabel(count: sourceCount), action: showSource)
-                }.controlSize(.small).font(.callout).padding(.horizontal, 16).padding(.vertical, 8)
-                if narrow {
-                    Picker("Revision", selection: $side) {
-                        Text(priorLabel).tag(ReportSide.prior)
-                        Text(currentLabel).tag(ReportSide.current)
-                    }.labelsHidden().pickerStyle(.segmented).padding(.horizontal, 12).padding(.bottom, 8)
-                } else {
+                    Label(scripts ? "Scripts on" : "Scripts off", systemImage: "lock.shield")
+                        .help("The HTML script setting applies to both versions. Network access is blocked.")
+                    Toggle("Link scrolling", isOn: $layout.linked)
+                        .help("Keep both revisions at the same reading position")
+                }.padding(.horizontal, 16).padding(.vertical, 10)
+                if split {
                     HStack(spacing: 0) {
-                        Text(priorLabel).frame(maxWidth: .infinity)
-                        Text(currentLabel).frame(maxWidth: .infinity)
-                    }.font(.callout.weight(.medium)).padding(.bottom, 8)
+                        Text(priorLabel).help(priorID ?? priorLabel).frame(maxWidth: .infinity)
+                        Text(currentLabel).help(currentID ?? currentLabel).frame(maxWidth: .infinity)
+                    }.font(.callout.weight(.medium)).padding(.bottom, 9)
+                } else if fits {
+                    revisionPicker.padding(.bottom, 9)
                 }
                 Divider()
                 if failed {
@@ -82,13 +95,22 @@ struct ReportComparisonView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     ReportPairSurface(priorText: priorText, currentText: currentText, priorLabel: priorLabel, currentLabel: currentLabel,
-                                      policy: HTMLPreviewJavaScriptPolicy(isEnabled: scripts), linked: linked,
-                                      singleSide: narrow ? side : nil, onFailure: { failed = true })
+                                      policy: HTMLPreviewJavaScriptPolicy(isEnabled: scripts), preferences: layout,
+                                      active: active, singleSide: split ? nil : layout.side, onFailure: { failed = true })
                         .id(scripts)
-                        .overlay { if !narrow { Rectangle().fill(.separator).frame(width: 1) } }
+                        .overlay { if split { Rectangle().fill(.separator).frame(width: 1) } }
                 }
             }
         }.onChange(of: scripts) { failed = false }
+    }
+
+    private var revisionPicker: some View {
+        Picker("Revision", selection: $layout.side) {
+            Text(priorLabel).tag(ReportSide.prior)
+            Text(currentLabel).tag(ReportSide.current)
+        }
+        .labelsHidden().pickerStyle(.segmented).fixedSize()
+        .help(layout.side == .prior ? priorID ?? priorLabel : currentID ?? currentLabel)
     }
 
     static func sourceLabel(count: Int) -> String {
@@ -102,19 +124,20 @@ private struct ReportPairSurface: NSViewRepresentable {
     let priorLabel: String
     let currentLabel: String
     let policy: HTMLPreviewJavaScriptPolicy
-    let linked: Bool
+    let preferences: ReportLayout
+    let active: Bool
     let singleSide: ReportSide?
     let onFailure: () -> Void
 
     func makeNSView(context: Context) -> ReportPairHost {
         let host = ReportPairHost(prior: ReportRevisionPreview(source: priorText, revision: priorLabel, policy: policy),
-                                  current: ReportRevisionPreview(source: currentText, revision: currentLabel, policy: policy))
+                                  current: ReportRevisionPreview(source: currentText, revision: currentLabel, policy: policy), preferences: preferences)
         host.start(onFailure: onFailure)
         return host
     }
 
     func updateNSView(_ host: ReportPairHost, context: Context) {
-        host.update(linked: linked, singleSide: singleSide)
+        host.update(singleSide: singleSide, active: active)
     }
 
     static func dismantleNSView(_ host: ReportPairHost, coordinator: Void) {
@@ -126,16 +149,18 @@ private struct ReportPairSurface: NSViewRepresentable {
 /// No page message handlers, document text, script callbacks or idle polling.
 @MainActor
 final class ReportPairHost: NSView {
+    let preferences: ReportLayout
     private let panes: [ReportRevisionPreview]
     private var singleSide: ReportSide?
-    private var linked = true
+    private var wasLinked = true
     private var monitor: Any?
     private var syncTask: Task<Void, Never>?
     private var lastInput = ContinuousClock.now
     private var inputSide = ReportSide.current
     private let world = WKContentWorld.world(name: "app.neonink.comparisonScroll")
 
-    init(prior: ReportRevisionPreview, current: ReportRevisionPreview) {
+    init(prior: ReportRevisionPreview, current: ReportRevisionPreview, preferences: ReportLayout = ReportLayout()) {
+        self.preferences = preferences
         panes = [prior, current]
         super.init(frame: .zero)
         for pane in panes { addSubview(pane.webView) }
@@ -169,14 +194,19 @@ final class ReportPairHost: NSView {
         }
     }
 
-    func update(linked: Bool, singleSide: ReportSide?) {
-        if self.linked && !linked { syncTask?.cancel(); syncTask = nil }
-        let resume = !self.linked && linked
+    func update(singleSide: ReportSide?, active: Bool = true) {
+        let linked = preferences.linked
+        let resume = isHidden || !wasLinked
+        isHidden = !active
+        if !active || !linked { syncTask?.cancel(); syncTask = nil }
         let old = self.singleSide
-        self.linked = linked
+        wasLinked = linked
         self.singleSide = singleSide
         needsLayout = true
-        if linked, resume || old != singleSide { schedule(from: old ?? inputSide) }
+        if active, linked, resume || old != singleSide {
+            let visible = singleSide ?? inputSide
+            schedule(from: resume ? visible : old ?? visible)
+        }
     }
 
     func stop() {
@@ -192,7 +222,7 @@ final class ReportPairHost: NSView {
     }
 
     private func receive(_ event: NSEvent) {
-        guard window != nil, event.window === window else { return }
+        guard !isHiddenOrHasHiddenAncestor, window != nil, event.window === window else { return }
         for side in ReportSide.allCases {
             let view = panes[side.rawValue].webView
             guard !view.isHidden else { continue }
@@ -200,7 +230,7 @@ final class ReportPairHost: NSView {
                 guard let responder = window?.firstResponder as? NSView, responder.isDescendant(of: view) else { continue }
             } else if !view.bounds.contains(view.convert(event.locationInWindow, from: nil)) { continue }
             inputSide = side
-            if linked { schedule(from: side) }
+            if preferences.linked { schedule(from: side) }
             return
         }
     }
@@ -220,14 +250,14 @@ final class ReportPairHost: NSView {
     }
 
     func synchronize(from side: ReportSide) async {
-        guard linked else { return }
+        guard preferences.linked else { return }
         let source = panes[side.rawValue].webView
         let destination = panes[1 - side.rawValue].webView
         let value = try? await source.callAsyncJavaScript("""
         const root = document.scrollingElement;
         return root ? root.scrollTop / Math.max(1, root.scrollHeight - root.clientHeight) : 0;
         """, arguments: [:], in: nil, contentWorld: world)
-        guard !Task.isCancelled, linked, let fraction = value as? Double, fraction.isFinite else { return }
+        guard !Task.isCancelled, preferences.linked, let fraction = value as? Double, fraction.isFinite else { return }
         _ = try? await destination.callAsyncJavaScript("""
         const root = document.scrollingElement;
         if (root) root.scrollTop = fraction * Math.max(0, root.scrollHeight - root.clientHeight);

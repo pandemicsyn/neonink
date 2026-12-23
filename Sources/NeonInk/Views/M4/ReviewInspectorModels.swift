@@ -17,6 +17,8 @@ public struct ReviewBaselineSheet: Identifiable, Equatable, Sendable {
     public let format: DocumentFormat
     public let priorText: String
     public let currentText: String
+    public let priorRevisionID: String?
+    public let currentRevisionID: String?
     public let priorLabel: String
     public let currentLabel: String
 
@@ -28,6 +30,8 @@ public struct ReviewBaselineSheet: Identifiable, Equatable, Sendable {
         format: DocumentFormat,
         priorText: String,
         currentText: String,
+        priorRevisionID: String? = nil,
+        currentRevisionID: String? = nil,
         priorLabel: String,
         currentLabel: String
     ) {
@@ -38,6 +42,8 @@ public struct ReviewBaselineSheet: Identifiable, Equatable, Sendable {
         self.format = format
         self.priorText = priorText
         self.currentText = currentText
+        self.priorRevisionID = priorRevisionID
+        self.currentRevisionID = currentRevisionID
         self.priorLabel = priorLabel
         self.currentLabel = currentLabel
     }
