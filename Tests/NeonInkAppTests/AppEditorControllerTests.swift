@@ -835,6 +835,106 @@ final class AppEditorControllerTests: XCTestCase {
         XCTAssertEqual(editor.mode, .read, "An explicit choice must survive a workspace remount.")
     }
 
+    func testInternalLinkHistoryRestoresInspectorAndEditingMode() async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Notes")
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let id = DocumentID(libraryID: library.id, relativePath: "Start.md")
+        let text = "# Start\n\n[second](#setup-1)\n\n## Setup\n\nFirst\n\n## Setup\n\nSecond"
+        _ = try writeUTF8(text, to: id.relativePath, in: root)
+        let (store, _, _) = try makeStore(appSupportDir: workspace, libraries: [library])
+        store.openDocument(id, targetSlug: "start")
+        await flushDocumentWork(store)
+        store.selectInspector(.backlinks)
+        store.backlinkNavigation.filter = "trip"
+        store.backlinkNavigation.selectedID = "before"
+        store.handleLinkTap(rawHref: "#setup-1")
+        store.selectInspector(.outline)
+        store.backlinkNavigation.filter = "other"
+        store.backlinkNavigation.selectedID = "after"
+        store.goBack()
+        XCTAssertEqual(store.selectedInspectorTab, .backlinks)
+        XCTAssertEqual(store.backlinkNavigation.filter, "trip")
+        XCTAssertEqual(store.backlinkNavigation.selectedID, "before")
+        store.goForward()
+        XCTAssertEqual(store.selectedInspectorTab, .outline)
+        XCTAssertEqual(store.backlinkNavigation.filter, "other")
+        XCTAssertEqual(store.backlinkNavigation.selectedID, "after")
+
+        let editor = store.sourceEditor
+        editor.selectMode(.live)
+        let opened = await waitUntil { editor.mode == .live }
+        XCTAssertTrue(opened)
+        let origin = EditorSelection(location: 2, length: 3)
+        editor.selection = origin
+        store.showOutline = false
+        store.handleLinkTap(rawHref: "#setup-1")
+        let second = (text as NSString).range(of: "## Setup", options: .backwards).location
+        XCTAssertEqual(editor.selection.location, second)
+        editor.selectMode(.source)
+        store.selectInspector(.backlinks)
+        store.goBack()
+        XCTAssertEqual(editor.mode, .live)
+        XCTAssertEqual(editor.selection, origin)
+        XCTAssertFalse(store.showOutline)
+        store.goForward()
+        XCTAssertEqual(editor.mode, .source)
+        XCTAssertEqual(editor.selection.location, second)
+        XCTAssertEqual(store.selectedInspectorTab, .backlinks)
+        XCTAssertTrue(store.showOutline)
+        editor.text += "\n\n## Setup"
+        store.handleLinkTap(rawHref: "#setup-2")
+        XCTAssertEqual(editor.selection.location, text.utf16.count + 2)
+        editor.text = "## Setup\n\n## Setup"
+        store.handleLinkTap(rawHref: "#setup")
+        XCTAssertEqual(editor.selection.location, 0)
+        _ = await editor.flushPendingDraft()
+    }
+
+    func testModeHistoryRestoresTopParagraphAfterLayout() async throws {
+        let body = (1...120).map { "Paragraph \($0) **field notes**\n\n" }.joined()
+        let table = "| Time | Place |\n| --- | --- |\n" + String(repeating: "| Dawn | Ridge |\n", count: 12)
+        let text = "Intro\n===\n\n## Setup\n\n" + table + "\n" + body + "## Setup\n\nEnd"
+        try await withLiveWorkspace(text) { store, view, panel, _ in
+            store.handleLinkTap(rawHref: "#setup")
+            XCTAssertEqual(store.sourceEditor.selection.location, (text as NSString).range(of: "## Setup").location)
+            try await scrollToParagraph("Paragraph 60 ", in: view)
+            store.handleLinkTap(rawHref: "#setup-1")
+            store.sourceEditor.selectMode(.source)
+            let source = await waitUntil {
+                panel.contentView?.layoutSubtreeIfNeeded()
+                return view.livePreview == nil && view.selectedRange().location == (text as NSString).range(of: "## Setup", options: .backwards).location
+            }
+            XCTAssertTrue(source)
+            let destination = try XCTUnwrap(topParagraph(view))
+            store.goBack()
+            let back = await waitUntil {
+                panel.contentView?.layoutSubtreeIfNeeded()
+                return view.livePreview != nil && topParagraph(view)?.hasPrefix("Paragraph 60 ") == true
+            }
+            XCTAssertTrue(back, "Returned to \(topParagraph(view) ?? "no paragraph")")
+            store.goForward()
+            let forward = await waitUntil {
+                panel.contentView?.layoutSubtreeIfNeeded()
+                return view.livePreview == nil && topParagraph(view) == destination
+            }
+            XCTAssertTrue(forward)
+        }
+    }
+
+    func testBacklinkWhitespacePreservesLinkedOccurrenceAndRenderedRange() {
+        let snippet = "📷 camera table and [camera table]."
+        let hit = (snippet as NSString).range(of: "camera table", options: .backwards)
+        let item = SearchResultRowItem(documentID: DocumentID(libraryID: UUID(), relativePath: "Notes.md"),
+                                       title: "Notes", libraryName: "Library", snippet: snippet,
+                                       highlights: [.init(location: hit.location, length: hit.length)])
+        let text = "Intro\n📷 camera table\n and  [camera\t  table]." as NSString
+        XCTAssertEqual(item.backlinkRange(in: text, from: 6), text.range(of: "camera\t  table"))
+        XCTAssertNil(item.backlinkRange(in: text, from: 10))
+        XCTAssertNil(item.backlinkRange(in: "Other camera table", from: 0))
+    }
+
     func testLinkModesHistoryBacklinkAndMissingRecovery() async throws {
         let workspace = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: workspace) }

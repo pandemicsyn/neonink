@@ -2,7 +2,7 @@ import AppKit
 
 /// A position in the underlying Markdown and its vertical distance from the
 /// clip origin. The insertion point can be hundreds of paragraphs away.
-public struct MarkdownViewport {
+public struct MarkdownViewport: Equatable {
     public var offset: Int
     private let y: CGFloat
 

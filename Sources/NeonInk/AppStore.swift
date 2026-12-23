@@ -30,9 +30,15 @@ public struct NavigationEntry: Equatable {
     var revision: String?
     var selection: NSRange?
     var viewport: NSRect?
-    var inspector: ReaderInspectorTab?
-    var backlinkFilter: String?
-    var mentionID: String?
+    var editorViewport: MarkdownViewport?
+    struct Inspector: Equatable {
+        let tab: ReaderInspectorTab
+        let visible: Bool
+        let filter: String
+        let mentionID: String?
+    }
+
+    var inspector: Inspector?
 }
 
 public enum WorkspaceMiddlePane: Equatable, Sendable {
@@ -1164,7 +1170,7 @@ public final class AppStore {
                         renamed: reconciliation.renamed
                     ) ?? entry.documentID,
                     anchor: entry.anchor, mode: entry.mode, revision: entry.revision, selection: entry.selection, viewport: entry.viewport,
-                    inspector: entry.inspector, backlinkFilter: entry.backlinkFilter, mentionID: entry.mentionID
+                    editorViewport: entry.editorViewport, inspector: entry.inspector
                 )
             }
             forwardHistory = forwardHistory.map { entry in
@@ -1174,7 +1180,7 @@ public final class AppStore {
                         renamed: reconciliation.renamed
                     ) ?? entry.documentID,
                     anchor: entry.anchor, mode: entry.mode, revision: entry.revision, selection: entry.selection, viewport: entry.viewport,
-                    inspector: entry.inspector, backlinkFilter: entry.backlinkFilter, mentionID: entry.mentionID
+                    editorViewport: entry.editorViewport, inspector: entry.inspector
                 )
             }
 
@@ -1505,11 +1511,8 @@ public final class AppStore {
         let text = rendered.attributedString.string as NSString
         let range: NSRange
         if navigationDestination != nil {
-            guard let hit = destination.highlights.first else { return }
-            let scope = NSRange(location: start, length: text.length - start)
-            let phrase = text.range(of: destination.snippet, options: .literal, range: scope)
-            guard phrase.location != NSNotFound, hit.location + hit.length <= phrase.length else { return }
-            range = NSRange(location: phrase.location + hit.location, length: hit.length)
+            guard let match = destination.backlinkRange(in: text, from: start) else { return }
+            range = match
         } else {
             guard let match = SearchPassage.match(destination, in: text, from: start) else { return }
             range = match
@@ -2890,11 +2893,7 @@ public final class AppStore {
         } else if isSwitchingDocument, !isDistractionFree, let pinnedInspector {
             selectInspector(pinnedInspector)
         }
-        if let tab = navigationDestination?.inspector, !isDistractionFree {
-            selectInspector(tab)
-            backlinkNavigation.filter = navigationDestination?.backlinkFilter ?? ""
-            backlinkNavigation.selectedID = navigationDestination?.mentionID
-        }
+        restoreInspector(navigationDestination?.inspector)
         currentDocumentRevision = nil
         currentDocumentReviewState = nil
         currentDocumentComparison = nil

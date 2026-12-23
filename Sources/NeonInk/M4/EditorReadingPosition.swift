@@ -45,7 +45,9 @@ final class EditorReadingPosition {
         DispatchQueue.main.async { [weak self, weak view] in
             guard let self, let view, self.view === view, let store,
                   entry.documentID == store.currentDocumentID, entry.revision == store.currentDocumentRevision else { return }
-            if viewport.width == view.visibleRect.width {
+            if let position = entry.editorViewport {
+                position.restore(in: view)
+            } else if viewport.width == view.visibleRect.width {
                 view.scroll(viewport.origin)
             } else if let anchor = entry.anchor {
                 let offset = min(anchor.characterOffset, view.string.utf16.count)

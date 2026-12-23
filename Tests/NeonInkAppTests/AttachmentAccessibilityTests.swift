@@ -28,6 +28,9 @@ final class AttachmentAccessibilityTests: XCTestCase {
 
     func testLiveActionFollowsCaretAndRejectsStaleImage() throws {
         let view = MarkdownSourceTextView.makeTextKit2Editor()
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 300), styleMask: .titled, backing: .buffered, defer: false)
+        window.contentView = view
+        defer { window.contentView = nil }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let document = LivePreviewDocument(fileURL: root.appendingPathComponent("Note.md"), libraryRoot: root)
         view.string = "Other\n![[Blue hour.png|240]]"
@@ -37,7 +40,11 @@ final class AttachmentAccessibilityTests: XCTestCase {
         var opened: String?
         view.onOpenLink = { opened = $0 }
         let action = try XCTUnwrap(view.accessibilityCustomActions()?.first { $0.name == "Show attachment options for Blue hour.png, image attachment" })
+        let caret = view.firstRect(forCharacterRange: view.selectedRange(), actualRange: nil)
+        let local = view.convert(window.convertFromScreen(caret), from: nil)
         XCTAssertTrue(action.handler?() == true)
+        XCTAssertGreaterThan(view.linkPoint.y, 0)
+        XCTAssertEqual(view.linkPoint.y, local.midY, accuracy: 1)
         XCTAssertEqual(opened.flatMap(WikiLink.decode)?.path, "Blue hour.png")
         view.setSelectedRange(NSRange(location: 0, length: 0))
         XCTAssertFalse(action.handler?() == true)

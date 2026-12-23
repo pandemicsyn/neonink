@@ -401,3 +401,24 @@ private struct BacklinkMentionRow: View {
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
+
+extension SearchResultRowItem {
+    /// Excerpts collapse whitespace during indexing. Capture the linked words
+    /// inside the full context so repeated labels still map to the right UTF-16 range.
+    func backlinkRange(in text: NSString, from start: Int) -> NSRange? {
+        guard let hit = highlights.first, hit.length > 0,
+              hit.location <= snippet.utf16.count, hit.length <= snippet.utf16.count - hit.location,
+              start >= 0, start < text.length else { return nil }
+        let excerpt = snippet as NSString
+        let range = NSRange(location: hit.location, length: hit.length)
+        func pattern(_ part: String) -> String {
+            NSRegularExpression.escapedPattern(for: part).replacingOccurrences(of: " ", with: #"\s++"#)
+        }
+        let prefix = pattern(excerpt.substring(to: range.location))
+        let words = pattern(excerpt.substring(with: range))
+        let suffix = pattern(excerpt.substring(from: NSMaxRange(range)))
+        let expression = try? NSRegularExpression(pattern: prefix + "(" + words + ")" + suffix)
+        let scope = NSRange(location: start, length: text.length - start)
+        return expression?.firstMatch(in: text as String, range: scope)?.range(at: 1)
+    }
+}

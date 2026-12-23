@@ -1,5 +1,6 @@
 import AppKit
 import NeonInkCore
+import NeonInkRendering
 
 extension AppStore {
     func followWiki(_ link: WikiLink, source: DocumentID, library: LibraryRecord, retry: Bool = false) {
@@ -77,8 +78,9 @@ extension AppStore {
         let selection = mode == .read ? view?.selectedRange() : sourceEditor.selection.nsRange
         return NavigationEntry(documentID: id, anchor: currentLiveAnchor, mode: mode,
                                revision: currentDocumentRevision, selection: selection, viewport: view?.visibleRect,
-                               inspector: showOutline ? selectedInspectorTab : nil,
-                               backlinkFilter: backlinkNavigation.filter, mentionID: backlinkNavigation.selectedID)
+                               editorViewport: sourceEditor.readingPosition.view.flatMap { MarkdownViewport.capture(in: $0) },
+                               inspector: .init(tab: selectedInspectorTab, visible: showOutline,
+                                                filter: backlinkNavigation.filter, mentionID: backlinkNavigation.selectedID))
     }
 
     func openLinkedDocument(_ target: DocumentID, fragment: String?) {
@@ -90,8 +92,23 @@ extension AppStore {
         openDocument(target, targetSlug: fragment, navigation: entry)
     }
 
+    func restoreInspector(_ context: NavigationEntry.Inspector?) {
+        guard let context else { return }
+        selectedInspectorTab = context.tab
+        showOutline = context.visible
+        backlinkNavigation.filter = context.filter
+        backlinkNavigation.selectedID = context.mentionID
+        if context.visible, context.tab == .backlinks { refreshBacklinksForCurrentDocument() }
+    }
+
     func restoreNavigation(_ entry: NavigationEntry) {
+        let previousMode = sourceEditor.mode
+        if entry.documentID == currentDocumentID, sourceEditor.isEditing,
+           let mode = entry.mode, mode != .read {
+            sourceEditor.selectMode(mode)
+        }
         if entry.documentID == currentDocumentID, entry.mode == sourceEditor.mode {
+            restoreInspector(entry.inspector)
             if sourceEditor.isEditing {
                 if entry.revision != currentDocumentRevision, let anchor = entry.anchor {
                     let snapshot = AnchorDocumentSnapshot.markdownSource(sourceEditor.text)
@@ -102,7 +119,13 @@ extension AppStore {
                     sourceEditor.selection = EditorSelection(nsRange: selection)
                     sourceEditor.readingPosition.reveal(sourceEditor.selection)
                 }
-                sourceEditor.readingPosition.restore(entry)
+                if previousMode != entry.mode {
+                    sourceEditor.readingPosition.view?.pendingHistoryRestore = { [weak self] in
+                        self?.sourceEditor.readingPosition.restore(entry)
+                    }
+                } else {
+                    sourceEditor.readingPosition.restore(entry)
+                }
             } else if let anchor = entry.anchor {
                 passageSelection.returningSelection = entry
                 pendingScrollTarget = .anchor(anchor)
@@ -116,9 +139,12 @@ extension AppStore {
     func followHeading(_ heading: String) {
         guard let id = currentDocumentID else { return }
         if sourceEditor.isEditing {
-            guard let entry = SourceHeadingExtractor.extractMarkdownHeadings(from: sourceEditor.text).first(where: {
-                OutlineHeading.makeSlug(from: $0.title) == OutlineHeading.makeSlug(from: heading)
-            }) else {
+            let headings = SourceHeadingExtractor.extractMarkdownHeadings(from: sourceEditor.text)
+            let saved = renderedDocument?.heading(forSlug: heading)?.outline
+            let mapped = saved.flatMap { outline in
+                headings.first { $0.index == outline.index && $0.title == outline.title }
+            }
+            guard let entry = SourceHeadingExtractor.resolve(heading, in: headings) ?? mapped else {
                 showBanner("Heading “\(heading)” was not found.", kind: .warning)
                 return
             }
