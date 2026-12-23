@@ -17,13 +17,22 @@ Edit the originals, not the generated copies (they are gitignored). Repo-relativ
 
 The homepage pairs the Milestone 1 trailer (`public/neon-ink.mp4`) with its Iceland field journal artwork (`src/assets/aurora.png`). The reader previews in `public/readers/<theme-id>.webp` are 1920 × 1239 captures of the same journal in each app theme. Keep the window size and pane positions consistent when updating them because the mobile layout crops to the reading pane. The Appearance screenshot comes from the Milestone 1 pull request.
 
-### Interface audit
+### Design archive
 
-The [beta 1 interface audit](https://neonink.app/audit/) is public by direct link and stays out of the site navigation and search. Copy the address while viewing a finding to share that exact comparison.
+The [design archive](https://neonink.app/audit/) is public by direct link. It stays out of the site navigation, Pagefind and the sitemap. Copy the address of a finding to share the exact screenshot and comparison.
 
-After Starlight finishes indexing, `pnpm build` extracts the report and its screenshots from a pinned directory on `pr-assets` into `dist/audit/`. A full clone includes the snapshot. For a shallow or single-branch clone, run `git fetch origin pr-assets` before building. Use `pnpm preview` after building to inspect the report locally.
+| Permanent link | Contents |
+| --- | --- |
+| [Beta 1](https://neonink.app/audit/beta-1/) | Original interface audit. Bookmarks such as `/audit/#s/reader/1/2/0` still open the same comparison. |
+| [M7 workspace](https://neonink.app/audit/m7/) | The first M7 build, including file operations, tags and vaults. |
+| [Creating notes and folders](https://neonink.app/audit/m7-creation/) | Bear, Obsidian, Todoist and Neon Ink, with a [draft prototype](https://neonink.app/audit/m7-creation/#try). |
+| [M7 fixes](https://neonink.app/audit/m7-fixes/) | A retrospective on 13 merged changes, ten checks and their limits. |
 
-To publish a revision, add the reviewed HTML and its relative image files to `pr-assets` and update `AUDIT` in `integrations/interface-audit.mjs`.
+After Starlight finishes indexing, `pnpm build` extracts the reviewed reports from a pinned commit on `pr-assets`. Each new report is a single `audits/<slug>/index.html` with embedded screenshots. The index template in `src/audit/` reuses four of the creation study’s images. Only Beta 1 has separate images, and the build appends redirects for their original addresses to `dist/_redirects` without modifying the release redirects in `public/_redirects`.
+
+A full clone includes the snapshot. For a shallow or single-branch clone, run `git fetch origin pr-assets` before building. Use `pnpm preview` after building.
+
+For a new study, follow the [audit publishing checklist](../.agents/skills/neon-ink-audit/references/publishing.md). Give it a new slug, set its permanent URL and publish only the reviewed HTML report. Keep the original captures, sample libraries and working files private. Update `AUDIT_COMMIT` and `REPORTS` in `integrations/interface-audit.mjs` and add a link in `src/audit/index.html`. Keep existing destinations and their evidence intact.
 
 ## Themes
 

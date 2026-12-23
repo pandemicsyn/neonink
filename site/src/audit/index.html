@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<meta name="robots" content="noindex">
+	<meta name="referrer" content="no-referrer">
+	<meta name="color-scheme" content="light dark">
+	<title>Design archive · Neon Ink</title>
+	<meta name="description" content="Explore Neon Ink’s Mac interface audits, compare note creation in four apps and try the changes with sample libraries.">
+	<link rel="canonical" href="https://neonink.app/audit/">
+	<meta property="og:title" content="Neon Ink · Design archive">
+	<meta property="og:description" content="From the first reader to a draft you can start typing in. Explore the screenshots, proposals and changes.">
+	<meta property="og:url" content="https://neonink.app/audit/">
+	<meta property="og:image" content="https://neonink.app/neon-ink-aurora.jpg">
+	<script>
+		// Fragments never reach the server. Keep old Beta 1 finding and section links working.
+		function openOriginalReport() {
+			if (/^#(s|findings|decisions|m7|method)(\/|$)/.test(location.hash)) {
+				location.replace('./beta-1/' + location.search + location.hash);
+			}
+		}
+		openOriginalReport();
+		window.addEventListener('hashchange', openOriginalReport);
+	</script>
+	<link rel="icon" href="/favicon.svg">
+	<link rel="stylesheet" href="./archive.css">
+</head>
+<body data-pagefind-ignore>
+	<a href="#reports" class="skip">Skip to all reports</a>
+	<header class="mast wrap archive-home">
+		<a class="brand" href="/"><img alt="" width="30" height="30" src="/favicon.svg">Neon Ink<span>Design archive</span></a>
+		<a href="/releases/">Release notes <span aria-hidden="true">↗</span></a>
+	</header>
+	<main class="wrap">
+		<section class="lead" aria-labelledby="study">
+			<div>
+				<p class="kicker">M7 · Creation study</p>
+				<h1 id="study">Where do the<br><em>first words</em> go?</h1>
+				<p class="deck">We typed “Lens tests” in four Mac apps. In the first M7 build, Neon Ink asked for a filename. In Bear, we were already writing the note.</p>
+				<div class="actions">
+					<a class="button" href="./m7-creation/">Compare the apps <span aria-hidden="true">→</span></a>
+					<a href="./m7-creation/#try">Try the prototype</a>
+				</div>
+			</div>
+			<div class="captures" role="group" aria-label="Open a screenshot in the creation study">
+				<a href="./m7-creation/#s/bear-writing/1/0/2">
+					<span>Bear</span>
+					<svg role="img" aria-label="Lens tests as the note’s first heading" viewBox="0 76 528 264">
+						<image href="audit-image:bear-line" width="900" height="502"/>
+					</svg>
+				</a>
+				<a href="./m7-creation/#s/obsidian/1/0/2">
+					<span>Obsidian</span>
+					<svg role="img" aria-label="Lens tests as an inline title below Untitled" viewBox="605 71 674 337">
+						<image href="audit-image:obs-title" width="2048" height="1600"/>
+					</svg>
+				</a>
+				<a href="./m7-creation/#s/inline/1/0/2">
+					<span>Todoist</span>
+					<svg role="img" aria-label="Lens tests in the task editor under Today" viewBox="724 116 752 376">
+						<image href="audit-image:todo-inline-written" width="3164" height="1868"/>
+					</svg>
+				</a>
+				<a href="./m7-creation/#s/entry/1/0/0">
+					<span>Neon Ink</span>
+					<svg role="img" aria-label="Lens tests in the sidebar’s New Note field" viewBox="0 109 470 235">
+						<image href="audit-image:ink-named" width="2480" height="1600"/>
+					</svg>
+				</a>
+			</div>
+		</section>
+		<section id="reports" aria-labelledby="reports-heading">
+			<h2 id="reports-heading">All reports</h2>
+			<ol class="reports">
+				<li>
+					<a href="./beta-1/">
+						<time datetime="2026-12-20">20 Dec 2026</time>
+						<div><h3>Beta 1 interface audit</h3><p>Reading, editing and reviewing changes in the first public beta.</p></div>
+						<span class="counts">73 findings<span>53 screenshots · 34 mockups</span></span>
+					</a>
+				</li>
+				<li>
+					<a href="./m7/">
+						<time datetime="2026-12-22">22 Dec 2026</time>
+						<div><h3>M7 workspace audit</h3><p>Files and folders, search, tags, links and Obsidian vaults.</p></div>
+						<span class="counts">61 findings<span>98 screenshots · 32 mockups</span></span>
+					</a>
+				</li>
+				<li>
+					<a href="./m7-creation/">
+						<time datetime="2026-12-22">22 Dec 2026</time>
+						<div><h3>Creating notes and folders</h3><p>Bear, Obsidian, Todoist and Neon Ink side by side, with a working prototype.</p></div>
+						<span class="counts">20 observations<span>54 screenshots · 6 mockups</span></span>
+					</a>
+				</li>
+				<li>
+					<a href="./m7-fixes/">
+						<time datetime="2026-12-23">23 Dec 2026</time>
+						<div><h3>M7 fixes walkthrough</h3><p>See what changed after the studies, what we tested and what still needs work.</p></div>
+						<span class="counts">13 merged changes<span>10 checks · Test results</span></span>
+					</a>
+				</li>
+			</ol>
+		</section>
+	</main>
+	<footer class="wrap">
+		<p>Each report shows the build tested at the time. All documents are samples.</p>
+		<a href="/">Neon Ink <span aria-hidden="true">↗</span></a>
+	</footer>
+</body>
+</html>

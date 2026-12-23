@@ -27,7 +27,7 @@ Check comparable Mac apps or platform guidance when it would help decide a patte
 
 ## Deliver the report
 
-Follow [the report format and checks](references/report.md). Use the bundled generator to reproduce the [reference format](https://neonink.app/audit/) with the current audit's data. From the repository root, create a private workspace before capturing.
+Follow [the report format and checks](references/report.md). Use the bundled generator to reproduce the [reference format](https://neonink.app/audit/beta-1/) with the current audit's data. From the repository root, create a private workspace before capturing.
 
 ```sh
 SKILL="$PWD/.agents/skills/neon-ink-audit"
