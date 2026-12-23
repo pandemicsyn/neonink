@@ -7,8 +7,10 @@ struct UnavailableLink {
     let source: DocumentID
     let revision: String?
     let name: String
+    private let knownAttachment: Bool
 
-    init(href: String, source: DocumentID, revision: String?) {
+    init(href: String, source: DocumentID, revision: String?, knownAttachment: Bool = false) {
+        self.knownAttachment = knownAttachment
         self.href = href
         self.source = source
         self.revision = revision
@@ -17,6 +19,7 @@ struct UnavailableLink {
     }
 
     var kind: String {
+        if knownAttachment { return "Attachment" }
         let ext = (name as NSString).pathExtension
         return ext.isEmpty || DocumentFormat.from(fileExtension: ext) != nil ? "Note" : "Attachment"
     }
@@ -99,9 +102,9 @@ struct UnavailableLinkView: View {
 }
 
 extension AppStore {
-    func unavailableReference(_ href: String) {
+    func unavailableReference(_ href: String, knownAttachment: Bool = false) {
         guard let source = currentDocumentID, let library = library(for: source.libraryID) else { return }
-        let reference = UnavailableLink(href: href, source: source, revision: currentDocumentRevision)
+        let reference = UnavailableLink(href: href, source: source, revision: currentDocumentRevision, knownAttachment: knownAttachment)
         let view: NSTextView?
         let point: NSPoint?
         if sourceEditor.isEditing {

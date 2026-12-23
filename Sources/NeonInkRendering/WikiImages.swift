@@ -36,6 +36,32 @@ public actor WikiImages {
     }
 }
 
+enum WikiImageLayout {
+    static func fit(_ size: CGSize, width: CGFloat) -> CGRect {
+        // Keep pathological aspect ratios from creating million-point line fragments.
+        let scale = min(1, max(1, width) / size.width, 4096 / size.height)
+        return CGRect(x: 0, y: 0, width: size.width * scale, height: size.height * scale)
+    }
+
+    static func configure(_ style: NSMutableParagraphStyle) {
+        style.alignment = .left
+        // Multiplying the whole image height by the prose leading leaves a large gap.
+        style.lineHeightMultiple = 1
+        style.paragraphSpacingBefore = 0
+        style.paragraphSpacing = 10
+    }
+}
+
+private final class ReaderWikiAttachment: NSTextAttachment {
+    /// TextKit can resize between debounced document renders.
+    override func attachmentBounds(
+        for _: NSTextContainer?, proposedLineFragment line: CGRect, glyphPosition _: CGPoint, characterIndex _: Int
+    ) -> CGRect {
+        guard line.width > 0, line.width < bounds.width else { return bounds }
+        return WikiImageLayout.fit(bounds.size, width: line.width)
+    }
+}
+
 extension MarkdownDocumentRenderer {
     static func embedImages(in text: NSMutableAttributedString, using images: WikiImages, width: CGFloat) async {
         var links: [(NSRange, WikiLink)] = []
@@ -48,13 +74,25 @@ extension MarkdownDocumentRenderer {
             }
         }
         for (range, link) in links.reversed() {
-            guard !Task.isCancelled, let cg = await images.thumbnail(link) else { continue }
+            guard !Task.isCancelled else { return }
+            guard let cg = await images.thumbnail(link) else { continue }
             let size = link.displaySize(CGSize(width: cg.width, height: cg.height))
-            let scale = min(1, width / size.width, 1200 / size.height)
-            let attachment = NSTextAttachment()
+            let attachment = ReaderWikiAttachment()
             attachment.image = NSImage(cgImage: cg, size: size)
-            attachment.bounds = CGRect(x: 0, y: 0, width: size.width * scale, height: size.height * scale)
+            attachment.image?.accessibilityDescription = link.imageDescription
+            attachment.bounds = WikiImageLayout.fit(size, width: width)
             var attrs = text.attributes(at: range.location, effectiveRange: nil)
+            let string = text.mutableString
+            let end = NSMaxRange(range)
+            if range.location == 0 || string.character(at: range.location - 1) == 10,
+               end == string.length || string.character(at: end) == 10,
+               let style = (attrs[.paragraphStyle] as? NSParagraphStyle ?? .default).mutableCopy() as? NSMutableParagraphStyle,
+               style.textBlocks.isEmpty {
+                WikiImageLayout.configure(style)
+                text.addAttribute(.paragraphStyle, value: style, range: string.paragraphRange(for: range))
+                attrs[.paragraphStyle] = style
+            }
+            attrs[.toolTip] = "Show attachment options for \(link.imageDescription)"
             attrs[.attachment] = attachment
             text.replaceCharacters(in: range, with: NSAttributedString(string: "\u{fffc}", attributes: attrs))
         }

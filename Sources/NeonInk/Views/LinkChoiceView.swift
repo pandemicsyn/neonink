@@ -18,7 +18,7 @@ extension AppStore {
         guard choice.source == currentDocumentID, choice.revision == currentDocumentRevision,
               let live = library(for: choice.source.libraryID), live.rootPath == choice.library.rootPath,
               live.rootIdentity == choice.library.rootIdentity, !offlineLibraryIDs.contains(live.id),
-              choice.candidates.contains(target), !SearchExclusions.isExcluded(relativePath: target.relativePath, in: live) else {
+              target.libraryID == live.id, choice.candidates.contains(target), !SearchExclusions.isExcluded(relativePath: target.relativePath, in: live) else {
             showBanner("The link or library changed. Follow the link again.", kind: .warning)
             return
         }
@@ -62,8 +62,16 @@ struct LinkChoiceView: View {
     }
 
     var body: some View {
+        if let target = choice.singleAttachment {
+            AttachmentPreview(store: store, choice: choice, target: target)
+        } else {
+            chooser
+        }
+    }
+
+    private var chooser: some View {
         let wiki = WikiLink.decode(choice.href)
-        VStack(alignment: .leading, spacing: 12) {
+        return VStack(alignment: .leading, spacing: 12) {
             Text(choice.candidates.count == 1 ? "File attachment" : "Open “\(wiki?.label ?? choice.href)”")
                 .font(.title2.weight(.semibold)).lineLimit(2).truncationMode(.middle)
             Text(sharedName ?? wiki?.raw ?? choice.library.displayName)

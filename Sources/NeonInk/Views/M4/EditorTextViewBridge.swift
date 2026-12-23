@@ -76,7 +76,7 @@ public final class MarkdownSourceTextView: NSTextView {
         livePreview?.attach(to: self)
         setAccessibilityHelp(document == nil
             ? "Edit Markdown source. Press Command-S to save or Command-Return to return to the rendered paragraph."
-            : "Edit Markdown in Live Preview. Move the caret to reveal formatting, or Command-click a link. Press Option-Command-Return to toggle a task or Command-S to save.")
+            : "Edit Markdown in Live Preview. Move the caret to reveal formatting, or Command-click a link. Press Option-Command-Return to toggle a task or show image options, or Command-S to save.")
         position?.restore(in: self)
     }
 
@@ -417,6 +417,13 @@ public final class MarkdownSourceTextView: NSTextView {
 
     override public func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
         let inherited = super.accessibilityCustomActions()
+        if let image = livePreview?.selectedImage, onOpenLink != nil {
+            return (inherited ?? []) + [NSAccessibilityCustomAction(name: "Show attachment options for \(image.imageDescription)") { [weak self] in
+                guard let self, livePreview?.selectedImage?.href == image.href, let onOpenLink else { return false }
+                onOpenLink(image.href)
+                return true
+            }]
+        }
         guard livePreview?.canToggleTaskAtSelection == true else { return inherited }
         return (inherited ?? []) + [NSAccessibilityCustomAction(name: "Toggle Task") { [weak self] in
             self?.livePreview?.toggleTaskAtSelection() ?? false
@@ -434,7 +441,13 @@ public final class MarkdownSourceTextView: NSTextView {
 
         if event.keyCode == 36 || event.keyCode == 76,
            event.modifierFlags.intersection([.command, .option, .control, .shift]) == [.option, .command],
-           livePreview?.toggleTaskAtSelection() == true { return true }
+           let livePreview {
+            if let image = livePreview.selectedImage, let onOpenLink {
+                onOpenLink(image.href)
+                return true
+            }
+            if livePreview.toggleTaskAtSelection() { return true }
+        }
 
         guard let action = EditorShortcutMatcher.match(
             charactersIgnoringModifiers: event.charactersIgnoringModifiers,

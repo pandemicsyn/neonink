@@ -46,7 +46,7 @@ extension AppStore {
 
     func openWiki(_ target: DocumentID, choice: LinkChoice, in library: LibraryRecord, reveal: Bool = false) {
         guard let file = WikiLibrary(library: library, source: choice.source).file(target.relativePath) else {
-            unavailableReference(choice.href)
+            unavailableReference(choice.href, knownAttachment: target.isWikiAttachment)
             return
         }
         if target.isWikiAttachment {

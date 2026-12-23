@@ -96,8 +96,17 @@ final class NeonInkTextView: NSTextView {
         accessibleOverlayViews.filter { $0.superview === self && !$0.isHidden }
     }
 
+    /// Registering AppKit accessibility overrides can synchronously query the
+    /// parent for its children again while resolving the link's identity.
+    private var namingImageLinks = false
+
     override func accessibilityChildren() -> [Any]? {
         let base = super.accessibilityChildren() ?? []
+        if !namingImageLinks {
+            namingImageLinks = true
+            for child in base { nameImageLink(child) }
+            namingImageLinks = false
+        }
         let overlays = visibleAccessibleOverlays()
         guard !overlays.isEmpty else { return base }
         // AppKit returns attachment proxies even for ignored spacer cells. Expose
@@ -106,6 +115,17 @@ final class NeonInkTextView: NSTextView {
         let existing = Set(children.map { ObjectIdentifier($0 as AnyObject) })
         let extra = overlays.filter { !existing.contains(ObjectIdentifier($0)) }
         return children + extra
+    }
+
+    /// AppKit takes the title from the replacement character, even when
+    /// the image has a description. Name the existing link, preserving AXPress.
+    private nonisolated func nameImageLink(_ element: Any?) {
+        guard let child = element as? NSAccessibilityProtocol,
+              child.accessibilityRole() == .link, child.accessibilityTitle() == "\u{fffc}",
+              let href = child.accessibilityURL()?.absoluteString,
+              let link = WikiLink.decode(href), link.isImage else { return }
+        child.setAccessibilityTitle(link.imageDescription)
+        child.setAccessibilityHelp("Show attachment options")
     }
 
     private func hitOverlay(atScreenPoint point: NSPoint) -> NSView? {
@@ -119,7 +139,9 @@ final class NeonInkTextView: NSTextView {
         if Thread.isMainThread, let overlay = MainActor.assumeIsolated({ self.hitOverlay(atScreenPoint: point) }) {
             return overlay.accessibilityHitTest(point) ?? overlay
         }
-        return super.accessibilityHitTest(point)
+        let hit = super.accessibilityHitTest(point)
+        if Thread.isMainThread { nameImageLink(hit) }
+        return hit
     }
 
     override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
