@@ -1,5 +1,7 @@
 # Aurora demo
 
+Watch [Second Pour](media/Neon-Ink-Second-Pour.mp4) or browse the [demo videos, music and GIFs](media/README.md).
+
 Open **Add Library** in Neon Ink and choose [Field Notes](Field%20Notes). Open [Iceland/Aurora.md](Field%20Notes/Iceland/Aurora.md) for the photo journal from the trailer. For a similar view, choose the Neon dark theme and 19 pt text.
 
 For the full demo, add [Studio](Studio) and [Journal](Journal) as separate libraries. The three folders contain 13 Markdown notes, two HTML reports, one local image and one STL model. All the sample content works offline.
