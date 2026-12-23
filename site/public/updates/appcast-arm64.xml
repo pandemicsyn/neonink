@@ -5,34 +5,36 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <title>Neon Ink</title>
     <sparkle:bundleIdentifier>app.neonink.NeonInk</sparkle:bundleIdentifier>
     <item>
-      <title>Neon Ink 1.0.0-beta.4</title>
-      <pubDate>Tue, 22 Dec 2026 07:22:04 GMT</pubDate>
-      <description sparkle:format="markdown">[Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 441
+      <title>Neon Ink 1.0.0-beta.5</title>
+      <pubDate>Wed, 23 Dec 2026 16:31:14 GMT</pubDate>
+      <description sparkle:format="markdown">[Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 588
 
 Already using Neon Ink? Choose **Neon Ink → Check for Updates…**.
 
-### Review revisions faster
+### Start with a blank note
 
-Comparing two versions of a long document is faster when only a few paragraphs changed. Neon Ink skips unchanged lines at the beginning and end.
+Press **⌘N** and start writing. Neon Ink suggests a filename from the first line. Save with **⌘S**, or come back to **Resume Draft** later. Create a folder with **⇧⌘N**. Copy a file into it or move the original. Before moving or renaming a note, check which links might break and choose which Markdown paths to repair.
 
-### Keep control of agent access
+### Bring your notes along
 
-If you stop sharing a library or exclude a file while an agent request is running, Neon Ink checks access again before returning document contents or conflict details.
+Open an Obsidian vault in place, or preview a Bear backup and convert it to a new folder of Markdown files. Your original Bear files stay untouched. Both options are available during setup and from the **File** menu.
 
-### Open the next report
+### Find the same note a few ways
 
-After Neon Ink blocks an HTML response, you can immediately open another report without getting stuck on a blank preview.
+Browse nested tags, follow wiki links to a heading and preview embedded images. Try adding `#travel/iceland` and `#photography` to one note. Both tags lead to the same file on disk.
 
-The Mac installer now opens on Still Lake, with a constellation pointing to Applications.</description>
-      <sparkle:version>441</sparkle:version>
-      <sparkle:shortVersionString>1.0.0-beta.4</sparkle:shortVersionString>
+### Open just one file
+
+Choose **Open With → Neon Ink** in Finder to read or edit a Markdown file without adding its folder. In a library, click the note title to copy a link to the note or a heading. From Terminal, use the [command-line helper](https://neonink.app/features/#link-to-a-markdown-note-or-heading) to jump straight to a section.</description>
+      <sparkle:version>588</sparkle:version>
+      <sparkle:shortVersionString>1.0.0-beta.5</sparkle:shortVersionString>
       <sparkle:channel>beta</sparkle:channel>
       <sparkle:minimumSystemVersion>27.0</sparkle:minimumSystemVersion>
       <sparkle:fullReleaseNotesLink>https://neonink.app/releases/</sparkle:fullReleaseNotesLink>
-      <enclosure url="https://github.com/pandemicsyn/neonink/releases/download/v1.0.0-beta.4/NeonInk-1.0.0-beta.4-arm64.dmg" type="application/octet-stream" length="37887656" sparkle:edSignature="MVsuIvsEZ8jghLf9ZZbAmiQ97eZbWpcYaj2SVMH6lHnLAxgexhdeeGcXeATmzgk4EQKHHqyw9FiGge9I3W2uCg=="></enclosure>
+      <enclosure url="https://github.com/pandemicsyn/neonink/releases/download/v1.0.0-beta.5/NeonInk-1.0.0-beta.5-arm64.dmg" type="application/octet-stream" length="40183035" sparkle:edSignature="ALY61GH+mM3i81imt2+ZmdUv2Jy6Ur+jhLAdudKi5RaHg5GZsejWtOZC1GyhZBENNC3nc5stHKBHBgoZz1mHBA=="></enclosure>
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: tRK0hHMtcyw2O8vz0HDBZN1yVFl8Jn/OzZpSr/R7tS8KTfVf230nVUmAtcQUeWGGQZ4BuYq0BpzCE8BM6zkZDg==
-length: 2128
+edSignature: LAzgXPKiKNwvW5N7KxmdvC1V2hsDykFBdase0Dq7cgp4ScC3BCdz4+fg+46ov49JiPFCBlUg2pxeb/cxZfcfBg==
+length: 2677
 -->

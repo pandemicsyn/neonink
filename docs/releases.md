@@ -1,5 +1,27 @@
 # Release notes
 
+## 1.0 beta 5
+
+[Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 588
+
+Already using Neon Ink? Choose **Neon Ink → Check for Updates…**.
+
+### Start with a blank note
+
+Press **⌘N** and start writing. Neon Ink suggests a filename from the first line. Save with **⌘S**, or come back to **Resume Draft** later. Create a folder with **⇧⌘N**. Copy a file into it or move the original. Before moving or renaming a note, check which links might break and choose which Markdown paths to repair.
+
+### Bring your notes along
+
+Open an Obsidian vault in place, or preview a Bear backup and convert it to a new folder of Markdown files. Your original Bear files stay untouched. Both options are available during setup and from the **File** menu.
+
+### Find the same note a few ways
+
+Browse nested tags, follow wiki links to a heading and preview embedded images. Try adding `#travel/iceland` and `#photography` to one note. Both tags lead to the same file on disk.
+
+### Open just one file
+
+Choose **Open With → Neon Ink** in Finder to read or edit a Markdown file without adding its folder. In a library, click the note title to copy a link to the note or a heading. From Terminal, use the [command-line helper](features.md#link-to-a-markdown-note-or-heading) to jump straight to a section.
+
 ## 1.0 beta 4
 
 [Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 441

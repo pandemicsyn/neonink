@@ -1,6 +1,6 @@
 # Install and try Neon Ink
 
-Neon Ink 1.0 beta 4 requires a Mac with Apple silicon and macOS 27 or later. You can check both in **Apple menu → About This Mac**. You don’t need Xcode or an agent.
+Neon Ink 1.0 beta 5 requires a Mac with Apple silicon and macOS 27 or later. You can check both in **Apple menu → About This Mac**. You don’t need Xcode or an agent.
 
 ## Install the beta
 
@@ -19,6 +19,10 @@ Save the [matching SHA-256 checksum](https://neonink.app/download/checksum) besi
 On first launch, choose **Get started** to preview a theme, then **Continue**. **Skip setup** goes straight to the folder step. **Explore a sample note** lets you try the reader without adding a library. Night Desk plays during setup. **Mute music** remembers your choice. **Pause motion** stops the northern lights.
 
 Use **Choose Folder…** or **File → Add Library…** to select a folder of notes. Neon Ink reads the files in place. Press **⌘K**, type part of a filename or path and press Return to open it. See [keyboard navigation and accessibility](accessibility.md) for more shortcuts.
+
+For an [Obsidian vault](features.md#import-obsidian-vaults), choose **Import Obsidian Vaults…** to open the folder in place. For a [Bear backup or export](features.md#import-from-bear), choose **Import from Bear…** to preview the files and save them in a new folder. Both choices are also in the **File** menu.
+
+To open a single Markdown file, press **⌘O** or choose **Open With → Neon Ink** in Finder. Its parent folder stays out of your libraries.
 
 To try a review with sample documents, [download NeonInk-Review.zip](https://neonink.app/download/samples) and unzip it. Add **Field Notes** and **Journal** from **Neon Ink Review** as separate libraries. Your **Inbox** stays empty when you add existing files.
 

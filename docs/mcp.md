@@ -4,7 +4,7 @@ You can close the reader window while an agent updates a plan or submits an HTML
 
 ## Set up access
 
-In [1.0 beta 3](releases.md), choose your agent app in **Settings → Agents** and preview what each library would share before you grant access.
+Choose your agent app in **Settings → Agents** and preview what each library would share before you grant access.
 
 1. Open **Settings → Agents**. Check the number of libraries currently shared. The server switch and each library’s permission are independent. Pausing the server stops live access and keeps your saved choices.
 2. Turn on the server. Neon Ink creates a token in Keychain when needed. Under **Connect an agent app**, choose your client and follow its setup instructions. **Copy Example** contains a placeholder or variable name. Use **Copy Token** separately and keep the token out of documents, shell history and version control.
