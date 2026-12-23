@@ -115,7 +115,7 @@ struct ObsidianVaultImportView: View {
                     .lineLimit(1).padding(.vertical, 5)
                     .help(location.id.path)
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(location.id.lastPathComponent)
+                    .accessibilityLabel(location.accessibilityLabel)
                     .accessibilityValue(location.id.path)
                 }
                 .contextMenu(forSelectionType: URL.self) { ids in

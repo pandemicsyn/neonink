@@ -498,6 +498,13 @@ struct NeonInkCommands: Commands {
             )
         }
 
+        CommandGroup(before: .undoRedo) {
+            if itemTarget != nil, store.ownsTrashUndo {
+                Button("Undo Move to Trash") { if store.ownsTrashUndo { store.undoTrash() } }
+                    .keyboardShortcut("z")
+            }
+        }
+
         CommandGroup(after: .textEditing) {
             Divider()
             if store.noteDrafts.active == nil {
@@ -524,7 +531,7 @@ struct NeonInkCommands: Commands {
 
         CommandMenu("Library") {
             if let itemTarget, store.noteDrafts.active == nil {
-                LibraryItemActions(store: store, target: itemTarget)
+                LibraryItemActions(store: store, target: itemTarget, requiresFocus: true)
                 Divider()
             }
             Button("Undo Move to Trash") { store.undoTrash() }

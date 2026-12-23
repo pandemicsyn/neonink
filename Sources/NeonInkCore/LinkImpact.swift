@@ -245,13 +245,20 @@ package struct LinkImpact: Sendable {
         throw StalePreview(path: changed ?? plan.library.displayName)
     }
 
-    /// Once rename succeeds, return remaining paths on failure. Never roll back
-    /// over a concurrent edit or report a committed move as an unsuccessful one.
-    package func execute(_ ids: Set<Int>, stateURL: URL) throws -> [String] {
-        try execute(ids, stateURL: stateURL, afterMove: {})
+    /// Keep the exact save receipt for the open note only. A folder move can
+    /// repair many other files, which the writer hasn't necessarily read.
+    package struct MoveResult: Sendable {
+        package var remaining: [String] = []
+        package var openNote: (write: DocumentWriteResult, data: Data)?
     }
 
-    func execute(_ ids: Set<Int>, stateURL: URL, afterMove: () throws -> Void) throws -> [String] {
+    /// Once rename succeeds, return remaining paths on failure. Never roll back
+    /// over a concurrent edit or report a committed move as an unsuccessful one.
+    package func execute(_ ids: Set<Int>, stateURL: URL, openNote: String? = nil) throws -> MoveResult {
+        try execute(ids, stateURL: stateURL, openNote: openNote, afterMove: {})
+    }
+
+    func execute(_ ids: Set<Int>, stateURL: URL, openNote: String? = nil, afterMove: () throws -> Void) throws -> MoveResult {
         let drafts = EditorDraftStore(stateURL: stateURL)
         let repairs = selected(ids)
         let paths = repairs.keys.sorted()
@@ -273,8 +280,8 @@ package struct LinkImpact: Sendable {
                 try drafts.requireNoDraft(DocumentID(libraryID: live.id, relativePath: path))
             }
         }
-        do { try afterMove() } catch { return paths }
-        var failed = [String]()
+        do { try afterMove() } catch { return MoveResult(remaining: paths) }
+        var result = MoveResult()
         for path in paths {
             do {
                 let edits = repairs[path] ?? []
@@ -284,8 +291,9 @@ package struct LinkImpact: Sendable {
                           case .libraryDocument(let target, _) = LibraryFileSystem.resolveLink(href: href, from: source, in: plan.library),
                           target.relativePath == mapping[row.before[0]] else { throw ItemOperationError.changed }
                 }
-                _ = try HumanMarkdownSaveService.save(library: plan.library, path: path, expectedRevision: inventory.revisions[path] ?? "",
-                                                      data: edited(path, rows: edits), stateURL: stateURL) {
+                let data = try edited(path, rows: edits)
+                let write = try HumanMarkdownSaveService.save(library: plan.library, path: path, expectedRevision: inventory.revisions[path] ?? "",
+                                                              data: data, stateURL: stateURL) {
                     let live = try authorize()
                     try drafts.requireNoDraft(source)
                     try verify(path, original: path)
@@ -296,9 +304,10 @@ package struct LinkImpact: Sendable {
                     }
                     return live
                 }
-            } catch { failed.append(path) }
+                if path == openNote { result.openNote = (write, data) }
+            } catch { result.remaining.append(path) }
         }
-        return failed
+        return result
     }
 }
 

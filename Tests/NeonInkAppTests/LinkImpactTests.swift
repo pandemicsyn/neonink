@@ -44,7 +44,12 @@ final class LinkImpactTests: XCTestCase {
         XCTAssertEqual(choice.after, ["East/Brief.md"])
         XCTAssertNil(choice.replacement)
         XCTAssertEqual(impact.rows.first { $0.kind == .unchanged }?.after, ["West/Ridge.md"])
-        XCTAssertEqual(try impact.execute([broken.id], stateURL: f.state), [])
+        let result = try impact.execute([broken.id], stateURL: f.state, openNote: "Journal/Route.md")
+        XCTAssertEqual(result.remaining, [])
+        let saved = try XCTUnwrap(result.openNote)
+        XCTAssertEqual(saved.write.path, "Journal/Route.md")
+        XCTAssertNotNil(saved.write.filesystemIdentity)
+        XCTAssertEqual(saved.data, try Data(contentsOf: f.file("Journal/Route.md")))
         XCTAssertEqual(try f.read("Journal/Route.md"), "🌄 [The western plan](../West/Ridge.md#first-light)\r\n")
         XCTAssertEqual(try f.read("Daybreak.md"), original)
     }
@@ -64,10 +69,11 @@ final class LinkImpactTests: XCTestCase {
         defer { f.cleanup() }
         try f.write("A.md", "[First](West/Brief.md)")
         let impact = try LinkImpact(plan: f.plan())
-        let remaining = try impact.execute(Set(impact.rows.map(\.id)), stateURL: f.state) {
+        let result = try impact.execute(Set(impact.rows.map(\.id)), stateURL: f.state, openNote: "Journal/Route.md") {
             try f.write("Journal/Route.md", "Newer")
         }
-        XCTAssertEqual(remaining, ["Journal/Route.md"])
+        XCTAssertEqual(result.remaining, ["Journal/Route.md"])
+        XCTAssertNil(result.openNote)
         XCTAssertTrue(try f.read("A.md").contains("Ridge.md"))
         XCTAssertEqual(try f.read("Journal/Route.md"), "Newer")
         XCTAssertTrue(FileManager.default.fileExists(atPath: f.file("West/Ridge.md").path))
@@ -85,7 +91,7 @@ final class LinkImpactTests: XCTestCase {
         XCTAssertEqual(row.after, ["East/Exit.md"])
         XCTAssertNil(row.replacement)
         XCTAssertEqual(impact.rows.filter { $0.source == "West/Trail.md" && $0.kind == .unchanged }.count, 2)
-        XCTAssertEqual(try impact.execute([], stateURL: f.state), [])
+        XCTAssertEqual(try impact.execute([], stateURL: f.state).remaining, [])
         XCTAssertTrue(try f.read("Journal/Route.md").contains("../West/Brief.md"))
     }
 
@@ -109,7 +115,7 @@ final class LinkImpactTests: XCTestCase {
         let impact = try LinkImpact(plan: f.plan("West/Brief.md", target))
         let rows = impact.rows.filter { $0.source == note }
         XCTAssertEqual(rows.count, 2)
-        XCTAssertEqual(try impact.execute(Set(rows.map(\.id)), stateURL: f.state), [])
+        XCTAssertEqual(try impact.execute(Set(rows.map(\.id)), stateURL: f.state).remaining, [])
         let source = DocumentID(libraryID: f.library.id, relativePath: note)
         for row in rows {
             let href = try XCTUnwrap(row.replacement)

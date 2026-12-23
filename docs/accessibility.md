@@ -16,7 +16,7 @@ Press **⌥⌘F** to search the selected library or **All Libraries**. From a fo
 
 Press **⌘N** to start writing in Live Preview. Return adds a line. Use the title button to change the proposed filename or folder. **⌘S** creates the file. Escape or **⌘[** returns to the previous document. Resume unfinished notes from **Resume Draft** above the document list. For a new folder, press **⇧⌘N**, type the name in the sidebar and press Return to create it or Escape to cancel.
 
-Select a file or folder in the list or sidebar. From an empty document filter, press **↑** or **↓** to move focus into the list. To paste, choose a destination within the same library. Copy and Paste still act on text in the editor.
+The outlined row is the keyboard target. After creating, renaming or moving a selected folder, you can use its file commands immediately. Creating a folder while writing a private draft returns focus to the editor. The filled row marked **Open** identifies the document in the reader. With the reader empty, check the path and press Return from the filter or list to open the highlighted document. After following a link or going Back, focus a row again to use file shortcuts. From an empty document filter, press **↑** or **↓** to move focus into the list. To paste, choose a destination within the same library. Copy and Paste still act on text in the editor.
 
 | To do this | Press |
 | --- | --- |
@@ -25,7 +25,7 @@ Select a file or folder in the list or sidebar. From an empty document filter, p
 | Move a file or folder | ⇧⌘J |
 | Move a file or folder to Trash | ⌘⌫ |
 
-**Library → Undo Move to Trash** restores the latest item on disk during this session. See [what Undo restores](features.md#create-and-organize-files-and-folders).
+Use **Undo Move to Trash** on the receipt, or press **⌘Z** while its parent row has focus. In the editor, **⌘Z** still undoes typing. **Library → Undo Move to Trash** restores the latest item on disk during this session. See [what Undo restores](features.md#create-and-organize-files-and-folders).
 
 ## Reader shortcuts
 

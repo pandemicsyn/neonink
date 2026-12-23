@@ -240,6 +240,11 @@ struct VaultLocation: Identifiable {
     let id: URL
     let context: String
 
+    /// A macOS List can announce the row label without its full path value.
+    var accessibilityLabel: String {
+        context.isEmpty ? id.lastPathComponent : "\(id.lastPathComponent), \(context)"
+    }
+
     static func labels(for urls: [URL]) -> [VaultLocation] {
         let parts = urls.map { Array($0.pathComponents.reversed()) }
         let order = parts.indices.sorted { parts[$0].lexicographicallyPrecedes(parts[$1]) }

@@ -97,17 +97,21 @@ public final class AppStore {
         }
     }
 
-    let noteDrafts: NoteDrafts
     var choosingFolderParent = false
+    let noteDrafts: NoteDrafts
     var creation: FolderCreationDraft?
     public var folderTreesByLibrary: [UUID: [FolderNode]] = [:]
     public var offlineLibraryIDs: Set<UUID> = [] { didSet { validateNoteLocations() } }
     public var scanningLibraryIDs: Set<UUID> = []
 
-    public var selectedSidebar: SidebarSelection = .allLibraries
+    public var selectedSidebar: SidebarSelection = .allLibraries {
+        didSet { if selectedSidebar != oldValue { leaveItemContext() } }
+    }
+
     public var middlePane: WorkspaceMiddlePane = .documents {
         didSet {
             guard middlePane != oldValue else { return }
+            leaveItemContext()
             if middlePane != .documents { noteDrafts.park() }
             if middlePane == .recentlyChanged {
                 ensureRecentlyChangedFreshIfNeeded()
@@ -121,8 +125,10 @@ public final class AppStore {
     public var listFilterQuery: String = ""
     private(set) var searchOrigin: WorkspaceMiddlePane = .documents
     @ObservationIgnored weak var itemReaderWindow: NSWindow?
+    @ObservationIgnored var pendingMove: (libraryID: UUID, task: Task<[String], Error>)?
     var applyingItemScans: [UUID: Int] = [:]
     var pendingItemScans: [UUID: LibrarySnapshot] = [:]
+    var itemFeedback = ItemFeedback()
     var focusedLibraryItem: LibraryTarget?
     @ObservationIgnored var pendingFolderFocus: Task<Void, Never>?
     var organizingItem = false
@@ -268,7 +274,7 @@ public final class AppStore {
     }
 
     public var searchLibraryOptions: [SearchLibraryOption] {
-        libraries.map { SearchLibraryOption(library: $0, isOffline: offlineLibraryIDs.contains($0.id)) }
+        libraries.map { SearchLibraryOption(id: $0.id, displayName: libraryLabel(for: $0.id), isOffline: offlineLibraryIDs.contains($0.id)) }
     }
 
     // MARK: - Reader & Changes Comparison State
@@ -278,6 +284,7 @@ public final class AppStore {
             if currentDocumentID != oldValue {
                 wikiTask?.cancel()
                 linkFeedback.clear()
+                if let currentDocumentID, let target = focusedLibraryItem, !target.folder, target.id != currentDocumentID { invalidateItemFocus() }
                 backlinkNavigation.reset()
                 pendingLinkChoice = nil
                 dismissedChangeRevision = nil
@@ -1062,6 +1069,11 @@ public final class AppStore {
     ) async {
         let generation = monitoringGeneration
         await revisionOpenTask?.value
+        // FSEvents can see an early repair while a folder move is still
+        // repairing other notes. Register the open note's receipt first.
+        if let pendingMove, pendingMove.libraryID == snapshot.libraryID {
+            _ = await pendingMove.task.result
+        }
         guard !Task.isCancelled, monitoringGeneration == generation else { return }
         let libraryID = snapshot.libraryID
         guard let initialLibIndex = libraries.firstIndex(where: { $0.id == libraryID }) else {
@@ -1133,6 +1145,7 @@ public final class AppStore {
                snapshot.capturedAt >= pending.capturedAt || snapshot.hasSameItemInventory(as: pending) {
                 pendingItemScans[libraryID] = nil
             }
+            finishItemFeedback(libraryID)
         }
 
         // A replacement can clear or supersede this scan during store reconciliation.
@@ -1899,6 +1912,7 @@ public final class AppStore {
         guard currentDocumentID == documentID else { return }
         let changed = (currentDocumentReviewState != state)
         currentDocumentReviewState = state
+        if sourceEditor.isEditing { sourceEditor.session.dismissReloadNotice(ifRead: state) }
         if changed {
             await documentReview.refresh()
         }
@@ -2184,9 +2198,9 @@ public final class AppStore {
     func openStandaloneSTL(url: URL) { activeSTLPreview = .standalone(url: url) }
 
     public func presentReconnectPanel(for libraryID: UUID) {
-        guard let lib = library(for: libraryID) else { return }
+        guard library(for: libraryID) != nil else { return }
         let panel = NSOpenPanel()
-        panel.title = "Reconnect “\(lib.displayName)”"
+        panel.title = "Reconnect “\(libraryLabel(for: libraryID))”"
         panel.prompt = "Reconnect"
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
@@ -2522,7 +2536,8 @@ public final class AppStore {
         folderTreesByLibrary[id] = nil
         latestSnapshotsByLibrary[id] = nil
         pendingItemScans[id] = nil
-        if lastTrashedItem?.libraryID == id { lastTrashedItem = nil }
+        if lastTrashedItem?.libraryID == id { lastTrashedItem = nil; itemFeedback.recovery = nil }
+        if itemFeedback.receipt?.target.id.libraryID == id { itemFeedback.receipt = nil }
         libraryBaselines = candidateBaselines
         diagramWindows.close(libraryID: id)
         offlineLibraryIDs.remove(id)
@@ -2680,7 +2695,8 @@ public final class AppStore {
         WorkspaceDocumentList.duplicateFileNames(in: visibleDocuments)
     }
 
-    /// A background scan can update the scope beneath a private draft.
+    /// A rescan or a delayed open can change the location underneath a draft.
+    /// It must not redirect the visible list and its commands away from the writer.
     func reconcileSidebar(_ selection: SidebarSelection) {
         if noteDrafts.active != nil { noteDrafts.previousSidebar = selection }
         selectedSidebar = selection
@@ -2818,7 +2834,10 @@ public final class AppStore {
         passage: SearchResultRowItem? = nil,
         navigation: NavigationEntry? = nil
     ) {
-        if userInitiated { noteDrafts.park() }
+        if userInitiated {
+            leaveItemContext()
+            noteDrafts.park()
+        }
         if userInitiated, isPresentingWhatsNew {
             isPresentingWhatsNew = false
         }
@@ -3622,6 +3641,7 @@ public final class AppStore {
     // MARK: - Links & History Navigation
 
     public func handleLinkTap(rawHref: String) {
+        leaveItemContext()
         guard let docID = currentDocumentID, let lib = library(for: docID.libraryID) else { return }
         wikiTask?.cancel()
         linkFeedback.clear()

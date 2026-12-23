@@ -13,6 +13,20 @@ extension AppStore {
             : .folder(libraryID: library.id, relativePath: location.directory)
     }
 
+    /// Only an explicit in-app move supplies a reliable path mapping. Preserve
+    /// the captured parent identity so a replacement directory cannot receive a save.
+    func remapNoteLocations(for library: LibraryRecord, paths: [String: String]) {
+        func moved(_ location: NoteLocation) -> NoteLocation? {
+            guard location.matches(library), let path = paths[location.directory] else { return nil }
+            return NoteLocation(library, path)
+        }
+        for draft in noteDrafts.items where !draft.saving {
+            guard let location = draft.buffer.location, let destination = moved(location) else { continue }
+            locate(draft, at: destination, explicit: false)
+        }
+        noteDrafts.recent = noteDrafts.recent.map { moved($0) ?? $0 }
+    }
+
     var needsWorkspaceDraftFlush: Bool {
         sourceEditor.needsDraftFlush || noteDrafts.needsFlush
     }
@@ -89,7 +103,7 @@ extension AppStore {
         }
         sourceEditor.newNoteFocus = nil
         focusFirstResultIn = nil
-        focusedLibraryItem = nil
+        leaveItemContext()
         middlePane = .documents
         closeFind()
         closeWhatsNew()

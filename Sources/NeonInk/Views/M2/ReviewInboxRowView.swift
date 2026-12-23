@@ -2,12 +2,24 @@ import NeonInkCore
 import NeonInkRendering
 import SwiftUI
 
+@MainActor
+extension ReviewInboxRowItem {
+    func libraryLabel(in store: AppStore?) -> String {
+        store?.libraryLabel(for: documentID.libraryID) ?? libraryName
+    }
+
+    func qualifiedPath(in store: AppStore?) -> String {
+        "\(libraryLabel(in: store)) › \(relativePath)"
+    }
+}
+
 /// Polished native Inbox row for a submitted Markdown document or HTML file.
 ///
 /// Keeps primary document opening, explicit Inbox review (`Mark Reviewed` / `Reopen Review`),
 /// and optional conversation actions as non-nested sibling controls so macOS hover states,
 /// click targets, context menus, and VoiceOver actions never conflict.
 struct ReviewInboxRowView: View {
+    @Environment(AppStore.self) private var store: AppStore?
     let entry: ReviewInboxRowItem
     var location: String = ""
     let isKeyboardSelected: Bool
@@ -253,7 +265,7 @@ struct ReviewInboxRowView: View {
         if let agent = entry.agentName {
             Text("Sender-provided name · \(agent)")
         }
-        Text("\(entry.libraryName) › \(entry.relativePath)")
+        Text(entry.qualifiedPath(in: store))
         if entry.needsReview {
             Button {
                 onMarkReviewed()
@@ -488,7 +500,7 @@ struct ReviewInboxRowView: View {
             let formatted = ReviewInboxPresentation.compactTimestamp(timestamp, relativeTo: referenceDate)
             parts.append(entry.submittedAt != nil ? "submitted \(formatted)" : formatted)
         }
-        parts.append("in \(entry.libraryName)")
+        parts.append("in \(entry.libraryLabel(in: store))")
         parts.append("path \(entry.relativePath)")
         if let message = entry.submissionMessage {
             parts.append(message)

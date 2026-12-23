@@ -776,7 +776,7 @@ public struct ReviewInboxView: View {
     private func footer(receipt: ReviewInboxRowItem?, target: ReviewInboxRowItem?) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             if let receipt {
-                let path = "\(receipt.libraryName) › \(receipt.relativePath)"
+                let path = receipt.qualifiedPath(in: store)
                 HStack(spacing: 8) {
                     Text("Reviewed · \(receipt.isDuplicateFileName ? path : receipt.fileName)")
                         .lineLimit(1).truncationMode(.middle)
@@ -787,7 +787,7 @@ public struct ReviewInboxView: View {
             }
             if let target {
                 Text("Return opens \(target.title)").font(.callout).lineLimit(2)
-                    .help("\(target.libraryName) › \(target.relativePath)")
+                    .help(target.qualifiedPath(in: store))
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -813,7 +813,7 @@ struct InboxUndoButton: View {
             reopen(receipt)
         }
         .fixedSize()
-        .accessibilityLabel("Undo Mark Reviewed for \(receipt.libraryName) › \(receipt.relativePath)")
+        .accessibilityLabel("Undo Mark Reviewed for \(receipt.qualifiedPath(in: store))")
         .help("Reopen Review for \(receipt.fileName). Approval stays unchanged.")
     }
 }

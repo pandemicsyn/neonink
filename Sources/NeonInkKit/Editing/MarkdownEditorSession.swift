@@ -561,6 +561,16 @@ public final class MarkdownEditorSession {
         isApplyingProgrammaticState = false
     }
 
+    private static let reloadedMessage = "Reloaded changes from disk."
+
+    /// Review state and the editor's disk read can finish in either order.
+    /// Never dismiss a conflict, a draft warning, or a later revision.
+    package func dismissReloadNotice(ifRead state: ReviewDocumentState?) {
+        guard let state, state.id == documentID, state.currentRevision == baseRevision,
+              state.isCurrentRevisionRead, statusMessage == Self.reloadedMessage else { return }
+        dismissStatusMessage()
+    }
+
     public func dismissStatusMessage() {
         statusMessage = nil
         activeStatusBannerIsDraftError = false
@@ -1187,6 +1197,10 @@ public final class MarkdownEditorSession {
     /// the live editing state.
     @discardableResult
     public func refreshFromDisk() async -> MarkdownEditorExternalRefreshOutcome {
+        await refreshFromDisk(after: nil)
+    }
+
+    package func refreshFromDisk(after save: EditorSaveReceipt?) async -> MarkdownEditorExternalRefreshOutcome {
         guard let active = activeDocument else {
             return .ignored
         }
@@ -1305,7 +1319,8 @@ public final class MarkdownEditorSession {
             encodingProfile = disk.encodingProfile
             isEditable = (pendingRecoverableDraft == nil)
             saveState = .clean
-            statusMessage = "Reloaded changes from disk."
+            statusMessage = save?.matches(revision: disk.revision, identity: disk.filesystemIdentity) == true
+                ? nil : Self.reloadedMessage
             activeStatusBannerIsDraftError = false
 
             let safeSelection = EditorSourceChange(from: text, to: disk.editorText).remap(selection)

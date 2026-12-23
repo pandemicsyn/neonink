@@ -98,14 +98,19 @@ extension AppStore {
     func libraryLabel(for id: UUID) -> String {
         guard let library = library(for: id) else { return "Library" }
         let name = library.displayName
-        let others = libraries.filter { $0.id != id && $0.displayName.caseInsensitiveCompare(name) == .orderedSame }
-        guard !others.isEmpty else { return name }
-        let parts = library.rootURL.pathComponents
-        for count in 1...max(parts.count, 1) {
-            let suffix = parts.suffix(count)
-            if !others.contains(where: { $0.rootURL.pathComponents.suffix(count).elementsEqual(suffix) }) {
-                return suffix.joined(separator: "/")
+        guard libraries.contains(where: { $0.id != id && $0.displayName.caseInsensitiveCompare(name) == .orderedSame }) else { return name }
+        // An alias can coincide with another library's folder name. Compare
+        // against every root and display name before using a shortened path.
+        let parts = library.rootURL.pathComponents.dropFirst()
+        for index in parts.indices.reversed() {
+            let suffix = parts[index...].joined(separator: "/")
+            let count = parts.distance(from: index, to: parts.endIndex)
+            let ambiguous = libraries.contains { other in
+                guard other.id != id else { return false }
+                return other.displayName.caseInsensitiveCompare(suffix) == .orderedSame ||
+                    other.rootURL.pathComponents.suffix(count).joined(separator: "/").caseInsensitiveCompare(suffix) == .orderedSame
             }
+            if !ambiguous { return suffix }
         }
         return library.rootPath
     }

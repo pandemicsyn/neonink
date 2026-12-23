@@ -99,13 +99,15 @@ struct LinkImpactSheet: View {
                     .font(.largeTitle).foregroundStyle(.blue).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
                     Text("\(model.verb) \(model.folder ? "folder" : "file")").font(.title2.bold())
-                    Text(model.library.displayName + "  ›  " + model.source.relativePath)
+                    Text(model.store.libraryLabel(for: model.library.id) + "  ›  " + model.source.relativePath)
                         .foregroundStyle(.secondary).textSelection(.enabled)
                 }
             }
             if let impact = model.impact {
                 Label(model.destination, systemImage: "arrow.turn.down.right")
-                    .font(.headline).textSelection(.enabled).accessibilityLabel("New path, " + model.destination)
+                    // Keep this a single accessibility element. A selectable
+                    // label with an AX label override recurses through AppKit.
+                    .font(.headline).accessibilityLabel("New path, " + model.destination)
                     .accessibilityFocused($previewFocus)
                 LinkImpactList(impact: impact, repairs: $model.repairs).disabled(model.busy)
                     .onAppear {
@@ -187,7 +189,8 @@ struct LinkImpactList: View {
                                         if row.kind != .unchanged {
                                             Text("Before  ·  " + paths(row.before)).foregroundStyle(.secondary)
                                         }
-                                        Text((row.kind == .unchanged ? "Still opens  ·  " : "After  ·  ") + paths(row.after))
+                                        let outcome = row.kind == .unchanged ? "Still opens" : (row.replacement == nil ? "After" : "Without repair")
+                                        Text(outcome + "  ·  " + paths(row.after))
                                         if let replacement = row.replacement {
                                             Toggle("Repair path to \(replacement)", isOn: Binding(get: { repairs.contains(row.id) }, set: {
                                                 if $0 { repairs.insert(row.id) } else { repairs.remove(row.id) }
@@ -206,8 +209,13 @@ struct LinkImpactList: View {
             if !impact.skipped.isEmpty {
                 Label("Incomplete preview. Skipped \(impact.skipped.count) unavailable, large or unreadable items. Repairs are off.", systemImage: "exclamationmark.triangle")
             }
-            Text("Only checked repairs change saved notes. Repaired notes need fresh approval. Review other links and drafts manually.")
-                .font(.callout).foregroundStyle(.secondary)
+            if impact.rows.contains(where: { $0.replacement != nil }) {
+                Text("Only checked repairs change saved notes. Repaired notes need fresh approval. Review other links and drafts manually.")
+                    .font(.callout).foregroundStyle(.secondary)
+            } else if impact.rows.contains(where: { $0.kind != .unchanged }) {
+                Text("Review these links and any drafts manually. No links will be edited.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
         }
     }
 

@@ -1,5 +1,6 @@
 import AppKit
 import NeonInkCore
+import NeonInkKit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -66,26 +67,37 @@ enum LibraryTransfer {
 struct LibraryItemActions: View {
     let store: AppStore
     let target: LibraryTarget
+    var requiresFocus = false
+
+    /// A menu assembled before navigation may still receive its key equivalent.
+    private var available: Bool {
+        !requiresFocus || (store.focusedLibraryItem == target && !(store.itemReaderWindow?.firstResponder is NSText))
+    }
 
     var body: some View {
         if !target.root {
             Button("Copy", systemImage: "doc.on.doc") {
+                guard available else { return }
                 LibraryTransfer.copy(target.id)
             }
         }
         Button("Paste", systemImage: "doc.on.clipboard") {
+            guard available else { return }
             LibraryTransfer.paste(store: store, target: target)
         }.disabled(LibraryTransfer.copied?.1.libraryID != target.id.libraryID)
         if !target.root {
             Divider()
             Button("Rename…", systemImage: "pencil") {
+                guard available else { return }
                 store.organize(target.id, action: .move, directory: target.id.directoryPath, rename: true)
             }.keyboardShortcut("e", modifiers: [.command, .shift])
             Button("Move To…", systemImage: "folder") {
+                guard available else { return }
                 store.chooseFolder(target.id)
             }.keyboardShortcut("j", modifiers: [.command, .shift])
             Divider()
             Button("Move to Trash…", systemImage: "trash", role: .destructive) {
+                guard available else { return }
                 store.organize(target.id, action: .trash)
             }.keyboardShortcut(.delete, modifiers: .command)
         }
@@ -97,11 +109,25 @@ extension View {
     func libraryItem(_ store: AppStore, id: DocumentID, folder: Bool = false, focused: Bool) -> some View {
         let target = LibraryTarget(id: id, folder: folder)
         let row = focusable()
+            .focusEffectDisabled()
+            .overlay {
+                if folder && store.focusedLibraryItem == target {
+                    RoundedRectangle(cornerRadius: 7).strokeBorder(store.activeColors.accent.swiftUIColor, lineWidth: 2)
+                        .allowsHitTesting(false)
+                }
+            }
+            .background {
+                if store.itemFeedback.highlight == target {
+                    RoundedRectangle(cornerRadius: 7).fill(store.activeColors.accent.swiftUIColor.opacity(0.22))
+                }
+            }
+            .accessibilityValue(store.itemValue(for: target))
             .onChange(of: focused, initial: true) { _, active in
                 store.setItemFocus(target, active: active)
             }
             .onDisappear { store.setItemFocus(target, active: false) }
             .onPasteCommand(of: [LibraryTransfer.type]) { _ in
+                guard store.focusedLibraryItem == target else { return }
                 LibraryTransfer.paste(store: store, target: target)
             }
             .contextMenu {
@@ -118,7 +144,7 @@ extension View {
         if target.root {
             row.libraryDrop(store, target: target).folderFrame(id)
         } else {
-            let source = row.onCopyCommand { [LibraryTransfer.copyProvider(id)] }
+            let source = row.onCopyCommand { store.focusedLibraryItem == target ? [LibraryTransfer.copyProvider(id)] : [] }
             if folder { source.libraryDrop(store, target: target).folderFrame(id) } else { source.onDrag { LibraryTransfer.drag(id) } }
         }
     }
@@ -159,7 +185,7 @@ struct ItemReaderWindow: NSViewRepresentable {
                 // A click may activate a SwiftUI button without publishing a FocusState change.
                 // Drop the old target before the new button or text control handles the event.
                 if event.window === self?.window, event.type == .leftMouseDown || event.keyCode == 48 { // Tab
-                    self?.store?.focusedLibraryItem = nil
+                    self?.store?.invalidateItemFocus()
                     return event
                 }
                 guard let self, let window = self.window, event.window === window, window.isKeyWindow,
@@ -168,6 +194,7 @@ struct ItemReaderWindow: NSViewRepresentable {
                       !store.organizingItem, store.creation == nil,
                       event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command else { return event }
                 switch event.charactersIgnoringModifiers {
+                case "z" where store.ownsTrashUndo: store.undoTrash()
                 case "c" where !target.root: LibraryTransfer.copy(target.id)
                 case "v": LibraryTransfer.paste(store: store, target: target)
                 default: return event
@@ -226,14 +253,16 @@ extension AppStore {
         panel.canChooseDirectories = true
         panel.canCreateDirectories = false
         panel.directoryURL = library.rootURL
-        panel.prompt = "Choose Folder"
-        panel.message = "Choose a folder in \(library.displayName)."
-        guard panel.runModal() == .OK, let path = panel.url?.standardizedFileURL.path else { return }
-        let root = library.rootURL.path
-        let rootComponents = (root as NSString).pathComponents
-        let components = (path as NSString).pathComponents
-        guard components.starts(with: rootComponents) else { showItemError(ItemOperationError.invalid); return }
-        organize(id, action: .move, directory: components.dropFirst(rootComponents.count).joined(separator: "/"))
+        panel.prompt = "Move"
+        panel.resolvesAliases = false
+        let destination = MoveDestination(library: library, source: id, label: libraryLabel(for: library.id))
+        panel.delegate = destination
+        destination.update(panel)
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let directory = try destination.directory(url)
+            organize(id, action: .move, directory: directory)
+        } catch { showItemError(error) }
     }
 
     private func showItemError(_ error: Error) {
@@ -296,14 +325,30 @@ extension AppStore {
                 try checkReady(library)
                 saveImmediately()
                 let state = persistence.fileURL
-                let (receipt, remaining): (LibraryItemPlan.TrashReceipt?, [String]) = try await performItemWrite(window: window, name: id.fileName) {
-                    if let (impact, repairs) = review { return (nil, try impact.execute(repairs, stateURL: state)) }
-                    return (try plan.execute(stateURL: state), [])
+                let recovery = action == .trash ? TrashRecovery(plan: plan, store: self) : nil
+                let remaining: [String]
+                if let (impact, repairs) = review {
+                    remaining = try await commitReviewedMove(plan) { [self] openNote in
+                        try await performItemWrite(window: window, name: id.fileName) {
+                            try impact.execute(repairs, stateURL: state, openNote: openNote)
+                        }
+                    }
+                } else {
+                    let receipt = try await performItemWrite(window: window, name: id.fileName) {
+                        try plan.execute(stateURL: state)
+                    }
+                    if let receipt { lastTrashedItem = receipt }
+                    remaining = []
                 }
-                if let receipt { lastTrashedItem = receipt }
-                if action != .copy { remapSelection(plan) }
+                itemFeedback.receipt = nil
+                itemFeedback.pendingHighlight = nil
+                itemFeedback.pendingRestore = nil
+                itemFeedback.highlight = nil
+                if action == .trash { remapSelection(plan, beforeTrash: recovery) }
                 if action != .trash { expandDestination(libraryID: id.libraryID, directory: directory) }
+                if action == .copy { presentCopy(plan) }
                 try await reconcileItemChange(id.libraryID)
+                finishItemFeedback(id.libraryID)
                 if !remaining.isEmpty {
                     let alert = NSAlert()
                     alert.messageText = "Moved to “\(plan.destination ?? "")”. Some links still need attention."
@@ -332,6 +377,41 @@ extension AppStore {
 
     /// Keep typing and clicks out of the reader during the commit without
     /// flashing a sheet on ordinary renames. Await dismissal before reporting errors.
+    /// Only an explicit repair of the version in front of the writer can
+    /// advance its read position. Leave unseen and already-unread notes alone.
+    func commitReviewedMove(_ plan: LibraryItemPlan, execute: @escaping @MainActor (String?) async throws -> LinkImpact.MoveResult) async throws -> [String] {
+        let libraryID = plan.library.id
+        let open = currentDocumentID.flatMap { $0.libraryID == libraryID ? $0 : nil }
+        let task = Task {
+            let result = try await execute(open?.relativePath)
+            // Remap the selection before the monitor can discard the old folder.
+            defer { remapSelection(plan) }
+            guard let open, currentDocumentID == open, let saved = result.openNote,
+                  saved.write.libraryID == open.libraryID, saved.write.path == open.relativePath,
+                  let previous = saved.write.previousRevision, previous == currentDocumentRevision,
+                  let identity = saved.write.filesystemIdentity else { return result.remaining }
+            let receipt = EditorSaveReceipt(revision: saved.write.revision, data: saved.data, identity: identity)
+            // Mark Read keeps a comparison available from the menu. Dismissing
+            // the banner doesn't mark it read. Prefer the actual read generation.
+            let wasRead: Bool
+            if let state = currentDocumentReviewState, state.lastReadRevision != nil {
+                wasRead = state.id == open && state.currentRevision == previous && state.isCurrentRevisionRead
+            } else {
+                wasRead = currentDocumentComparison == nil
+            }
+            if wasRead { pendingEditorSaves[open] = receipt }
+            await sourceEditor.reloadAfterLinkRepair(open, saved: receipt)
+            if currentDocumentID == open {
+                reloadCurrentDocumentPreservingAnchor(for: open, expectedRevision: saved.write.revision)
+                await loadTask?.value
+            }
+            return result.remaining
+        }
+        pendingMove = (libraryID, task)
+        defer { pendingMove = nil }
+        return try await task.value
+    }
+
     private func performItemWrite<Result: Sendable>(
         window: NSWindow, name: String, operation: @escaping @Sendable () throws -> Result
     ) async throws -> Result {
@@ -397,11 +477,16 @@ extension AppStore {
 
     func confirmationAlert(_ plan: LibraryItemPlan) -> NSAlert {
         let alert = NSAlert()
-        alert.messageText = "Move “\(plan.source)” to Trash?"
-        alert.informativeText = "Library → Undo Move to Trash restores the last item on disk during this session. Approvals, review baselines and Inbox requests may be lost. Shared comments stay hidden."
-        if plan.isFolder {
+        let label = libraryLabel(for: plan.library.id)
+        let source = label == plan.library.displayName ? plan.source : label + " / " + plan.source
+        alert.messageText = "Move “\(source)” to Trash?"
+        alert.informativeText = "Undo restores files only, for the last item moved to Trash this session. Approvals, review baselines and Inbox requests may be lost. Shared comments stay hidden."
+        if plan.isFolder, plan.paths.count <= 1 {
+            alert.informativeText += "\n\nThis folder is empty."
+        } else if plan.isFolder {
             let paths = plan.paths.dropFirst()
-            alert.informativeText += "\n\n\(paths.count) items, including hidden and excluded files"
+            let count = paths.count == 1 ? "1 item" : "\(paths.count) items"
+            alert.informativeText += "\n\n\(count), including hidden and excluded files"
             let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 360, height: 180))
             scroll.hasVerticalScroller = true
             let view = NSTextView(frame: scroll.bounds)
@@ -416,14 +501,18 @@ extension AppStore {
         return alert
     }
 
-    func remapSelection(_ plan: LibraryItemPlan) {
+    func remapSelection(_ plan: LibraryItemPlan, beforeTrash: TrashRecovery? = nil) {
         let mapping = plan.mapping
         let id = plan.library.id
+        if plan.isFolder, plan.action == .move {
+            remapNoteLocations(for: plan.library, paths: mapping)
+        }
         if plan.action == .trash {
-            if let current = currentDocumentID, current.libraryID == id, plan.paths.contains(current.relativePath) {
+            let recovery = beforeTrash ?? TrashRecovery(plan: plan, store: self)
+            if let open = recovery.open, currentDocumentID == open {
                 clearActiveDocument()
             }
-            showBanner("Moved “\(plan.source)” to Trash. Choose Library → Undo Move to Trash to restore it.")
+            presentTrash(recovery)
         }
         if let (token, copied) = LibraryTransfer.copied, copied.libraryID == id, plan.paths.contains(copied.relativePath) {
             LibraryTransfer.clipboard.copied = mapping[copied.relativePath].map { (token, DocumentID(libraryID: id, relativePath: $0)) }
@@ -433,7 +522,10 @@ extension AppStore {
             if let new = mapping[path] { expandedFolderIDs.insert(prefix + new) }
         }
         if case .folder(id, let path) = selectedSidebar, plan.paths.contains(path) {
-            selectedSidebar = mapping[path].map { .folder(libraryID: id, relativePath: $0) } ?? .library(id)
+            reconcileSidebar(mapping[path].map { .folder(libraryID: id, relativePath: $0) } ?? .library(id))
+            if path == plan.source, let moved = mapping[path], noteDrafts.active == nil, middlePane == .documents {
+                itemFeedback.pendingFolderSelection = DocumentID(libraryID: id, relativePath: moved)
+            }
         }
         if let cursor = documentsCursor, cursor.libraryID == id, plan.paths.contains(cursor.relativePath) {
             documentsCursor = mapping[cursor.relativePath].map { DocumentID(libraryID: id, relativePath: $0) }
@@ -443,10 +535,12 @@ extension AppStore {
     /// A second operation must not collapse a copy followed by a deletion into
     /// one content-based rename. Wait for the monitor and gate on its applied snapshot.
     func reconcileItemChange(_ id: UUID) async throws {
-        var result = await changeMonitor.rescan(libraryID: id, forceFullHash: false)
+        let requested = pendingEditorSaves.filter { $0.key.libraryID == id }
+        let paths = Set(requested.keys.map(\.relativePath))
+        var result = await changeMonitor.rescan(libraryID: id, forceFullHash: false, dirtyRelativePaths: paths)
         for _ in 0..<2 {
             guard case .failure(.cancelled) = result else { break }
-            result = await changeMonitor.rescan(libraryID: id, forceFullHash: false)
+            result = await changeMonitor.rescan(libraryID: id, forceFullHash: false, dirtyRelativePaths: paths)
         }
         guard case .success(let outcome) = result else {
             pendingItemScans[id] = latestSnapshotsByLibrary[id]
@@ -454,6 +548,7 @@ extension AppStore {
             showBanner("The files changed on disk. Refresh the library before continuing.", kind: .warning)
             return
         }
+        await finishEditorSaveScan(result, requested: requested)
         if let current = latestSnapshotsByLibrary[id], current.capturedAt < outcome.snapshot.capturedAt,
            !current.hasSameItemInventory(as: outcome.snapshot) {
             pendingItemScans[id] = outcome.snapshot
@@ -472,7 +567,11 @@ extension AppStore {
                 let state = persistence.fileURL
                 try await performItemWrite(window: window, name: receipt.source) { try receipt.restore(stateURL: state) }
                 lastTrashedItem = nil
+                itemFeedback.receipt = nil
+                itemFeedback.pendingRestore = itemFeedback.recovery
+                itemFeedback.recovery = nil
                 try await reconcileItemChange(library.id)
+                finishItemFeedback(library.id)
             } catch { showItemError(error) }
         }
     }

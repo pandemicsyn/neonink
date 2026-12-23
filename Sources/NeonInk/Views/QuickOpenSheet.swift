@@ -54,11 +54,31 @@ struct QuickOpenMatches {
     }
 }
 
+/// AppKit can retain a field's submit action across SwiftUI updates. Read
+/// the live cursor when Return arrives, even if the query hasn't changed.
+@MainActor @Observable final class QuickOpenCursor {
+    var id: DocumentID?
+
+    func move(by delta: Int, in matches: QuickOpenMatches) -> DocumentID? {
+        guard let selected = matches.selectedRow(preferred: id),
+              let index = matches.rows.firstIndex(where: { $0.id == selected.id }) else { return nil }
+        let next = M2KeyboardNavigation.movedIndex(current: index, delta: delta, count: matches.rows.count)
+        id = matches.rows[next].id
+        return id
+    }
+
+    func submit(in matches: QuickOpenMatches, to store: AppStore) {
+        guard let target = matches.activationTarget(displayed: id) else { return }
+        store.isQuickOpenPresented = false
+        store.openDocument(target)
+    }
+}
+
 struct QuickOpenSheet: View {
     @Bindable var store: AppStore
     @State private var query = ""
     @State private var scope: QuickOpenScope = .automatic
-    @State private var selection: DocumentID?
+    @State private var cursor = QuickOpenCursor()
     @FocusState private var isSearchFocused: Bool
 
     private var library: UUID? { store.documentScope.libraryID }
@@ -69,7 +89,7 @@ struct QuickOpenSheet: View {
     var body: some View {
         let results = matches
         let rows = results.rows
-        let selected = results.selectedRow(preferred: selection)
+        let selected = results.selectedRow(preferred: cursor.id)
         let crossLibrary = results.isElsewhere || library == nil || scope == .all
         let sharedLibrary = crossLibrary ? results.sharedLibraryID.map { store.libraryLabel(for: $0) } : nil
         let colors = store.activeColors
@@ -82,15 +102,10 @@ struct QuickOpenSheet: View {
                     .textFieldStyle(.plain)
                     .font(.title3)
                     .focused($isSearchFocused)
-                    .onSubmit { activate(selected?.id) }
+                    .onSubmit { activate() }
                     .onKeyPress(keys: [.upArrow, .downArrow]) { key in
-                        guard !rows.isEmpty else { return .ignored }
-                        let index = rows.firstIndex { $0.id == selected?.id } ?? 0
-                        let target = rows[M2KeyboardNavigation.movedIndex(
-                            current: index, delta: key.key == .upArrow ? -1 : 1, count: rows.count
-                        )]
-                        selection = target.id
-                        AccessibilityNotification.Announcement("\(target.id.fileName), \(store.displayLocation(target.id))").post()
+                        guard let target = cursor.move(by: key.key == .upArrow ? -1 : 1, in: results) else { return .ignored }
+                        AccessibilityNotification.Announcement("\(target.fileName), \(store.displayLocation(target))").post()
                         return .handled
                     }
                 Button("Cancel") { store.isQuickOpenPresented = false }.keyboardShortcut(.cancelAction)
@@ -185,7 +200,7 @@ struct QuickOpenSheet: View {
                 if let selected {
                     Button("Show in Finder") { store.revealInFinder(selected.id) }
                         .keyboardShortcut(.return, modifiers: [.command])
-                    Button("Open") { activate(selected.id) }.buttonStyle(.borderedProminent)
+                    Button("Open") { activate() }.buttonStyle(.borderedProminent)
                 }
             }.padding(14)
         }
@@ -193,9 +208,12 @@ struct QuickOpenSheet: View {
         .frame(width: 640, height: store.libraries.isEmpty ? 228 : 490)
         .background(colors.windowBackground.swiftUIColor)
         .onAppear { isSearchFocused = true }
-        .onChange(of: query) { _, _ in selection = nil }
+        .onChange(of: selected?.id, initial: true) { _, id in
+            if results.activationTarget(displayed: cursor.id) == nil { cursor.id = id }
+        }
+        .onChange(of: query) { _, _ in cursor.id = results.selectedRow(preferred: nil)?.id }
         .onChange(of: scope) { _, _ in
-            selection = nil
+            cursor.id = results.selectedRow(preferred: nil)?.id
             isSearchFocused = true
         }
     }
@@ -230,10 +248,9 @@ struct QuickOpenSheet: View {
         .help(row.id.relativePath)
     }
 
-    private func activate(_ displayed: DocumentID?) {
+    private func activate() {
         if store.libraries.isEmpty { chooseFolder(); return }
-        guard let id = matches.activationTarget(displayed: displayed) else { return }
-        open(id)
+        cursor.submit(in: matches, to: store)
     }
 
     private func chooseFolder() {

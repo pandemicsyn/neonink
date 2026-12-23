@@ -32,7 +32,7 @@ struct AttachmentPreview: View {
                     .frame(width: 42).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(target.fileName).font(.title2.weight(.semibold))
-                    Text([choice.library.displayName, target.directoryPath].filter { !$0.isEmpty }.joined(separator: "  ›  "))
+                    Text([store.libraryLabel(for: target.libraryID), target.directoryPath].filter { !$0.isEmpty }.joined(separator: "  ›  "))
                         .foregroundStyle(.secondary)
                 }
                 .lineLimit(1).truncationMode(.middle)

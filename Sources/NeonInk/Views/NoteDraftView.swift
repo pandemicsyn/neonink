@@ -121,6 +121,7 @@ struct NoteDraftTitle: View {
 struct NoteFolderQuery: Equatable, Sendable {
     private struct Source: Equatable, Sendable {
         let root: NoteLocation
+        let label: String
         let paths: Set<String>
     }
 
@@ -131,14 +132,18 @@ struct NoteFolderQuery: Equatable, Sendable {
     init(store: AppStore, query: String) {
         self.query = query
         sources = store.creationLibraries.map {
-            Source(root: NoteLocation($0), paths: store.latestSnapshotsByLibrary[$0.id]?.folders ?? [])
+            Source(root: NoteLocation($0), label: store.libraryLabel(for: $0.id), paths: store.latestSnapshotsByLibrary[$0.id]?.folders ?? [])
         }
     }
 
     func results() -> [NoteLocation] {
         sources.flatMap { source in
-            [source.root] + source.paths.sorted().map { NoteLocation(source.root.library, $0) }
-        }.filter { query.isEmpty || ($0.library.displayName + "/" + $0.directory).localizedCaseInsensitiveContains(query) }
+            ([""] + source.paths.sorted()).compactMap { path -> NoteLocation? in
+                guard query.isEmpty || (source.label + "/" + path).localizedCaseInsensitiveContains(query)
+                    || (source.root.library.displayName + "/" + path).localizedCaseInsensitiveContains(query) else { return nil }
+                return path.isEmpty ? source.root : NoteLocation(source.root.library, path)
+            }
+        }
     }
 }
 

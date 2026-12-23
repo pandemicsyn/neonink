@@ -17,7 +17,12 @@ package final class EditorSaveReceipt {
     }
 
     package func matches(_ document: DocumentSnapshot?) -> Bool {
-        document?.revision == revision && (identity == nil || identity == document?.filesystemIdentity)
+        guard let document else { return false }
+        return matches(revision: document.revision, identity: document.filesystemIdentity)
+    }
+
+    func matches(revision: String, identity: FilesystemIdentity?) -> Bool {
+        self.revision == revision && (self.identity == nil || self.identity == identity)
     }
 
     /// Require both the monitor and the durable store to agree on the revision.

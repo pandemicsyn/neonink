@@ -157,8 +157,9 @@ final class LibraryItemLifecycleTests: XCTestCase {
         XCTAssertNil(store.currentDocumentID)
         try await store.reconcileItemChange(id)
         for _ in 0..<200 where store.pendingItemScans[id] != nil || store.applyingItemScans[id, default: 0] != 0 { try await Task.sleep(for: .milliseconds(25)) }
-        XCTAssertEqual(store.statusBanner?.kind, .info)
-        XCTAssertTrue(store.statusBanner?.message.contains("Undo Move to Trash") == true)
+        XCTAssertEqual(store.itemFeedback.receipt?.target.id, original)
+        XCTAssertEqual(store.itemFeedback.recovery?.open, original)
+        XCTAssertTrue(store.itemFeedback.receipt?.trash == true)
         store.currentDocumentID = duplicate
         store.remapSelection(remove)
         XCTAssertEqual(store.currentDocumentID, duplicate)

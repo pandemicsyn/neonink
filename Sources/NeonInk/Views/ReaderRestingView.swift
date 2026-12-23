@@ -144,8 +144,29 @@ struct ReaderRestingView: View {
     @ViewBuilder private var content: some View {
         switch state {
         case .quickOpen:
-            Button("Quick Open   ⌘K") { store.quickOpen() }
-                .accessibilityLabel("Quick Open")
+            if store.middlePane == .documents,
+               let id = DocumentListView.selection(in: store.visibleDocuments, preferred: store.documentsCursor) {
+                VStack(spacing: 5) {
+                    if id.format == .html { HTMLFileIcon() }
+                    Text(id.fileName).font(.title2.weight(.semibold)).lineLimit(2).truncationMode(.middle)
+                        .accessibilityAddTraits(.isHeader)
+                    Text(store.libraryLabel(for: id.libraryID) + " / " + id.relativePath)
+                        .foregroundStyle(store.activeColors.mutedText.swiftUIColor)
+                        .lineLimit(3).truncationMode(.middle).help(id.relativePath)
+                }
+                let eligible = store.itemFeedback.filterFocused || store.focusedLibraryItem?.id == id
+                Button(eligible ? "Open   ↩" : "Open") { store.openDocument(id) }
+                    .buttonStyle(.borderedProminent).controlSize(.large)
+                    .accessibilityLabel("Open \(id.relativePath)")
+            }
+            HStack {
+                if store.middlePane == .documents, store.canBeginCreation {
+                    Button("New Note   ⌘N") { store.beginCreation(.note) }
+                        .disabled(store.creation != nil).accessibilityLabel("New Note")
+                }
+                Button("Quick Open   ⌘K") { store.quickOpen() }
+                    .accessibilityLabel("Quick Open")
+            }
         case .emptyFolder(.some):
             EmptyView()
         case .emptyFolder(nil):
@@ -174,7 +195,7 @@ struct ReaderRestingView: View {
             }
         case .caughtUp(let reviewed):
             if reviewed > 0 {
-                let name = store.reviewInboxScope.libraryID.flatMap { store.library(for: $0)?.displayName }
+                let name = store.reviewInboxScope.libraryID.map { store.libraryLabel(for: $0) }
                 Text("All caught up").font(.title2).accessibilityAddTraits(.isHeader)
                 Text(name.map { "Nothing is waiting for review in “\($0)”." } ?? "Nothing needs your review right now.")
                 Button("View Reviewed") { store.reviewInboxFilter = .reviewed }

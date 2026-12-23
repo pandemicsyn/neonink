@@ -86,7 +86,7 @@ extension AppStore {
         guard let library = choices.first(where: { selection.libraryID == nil || $0.id == selection.libraryID }) else { return }
         // A late first scan must not move focus from the name field into the list filter.
         focusFirstResultIn = nil
-        focusedLibraryItem = nil
+        invalidateItemFocus()
         isDistractionFree = false
         let draft = FolderCreationDraft(library: library, directory: selection.folderPath ?? "")
         if let snapshot = latestSnapshotsByLibrary[library.id] {
@@ -141,11 +141,17 @@ extension AppStore {
             guard !permit.isRevoked else { return }
             expandDestination(libraryID: library.id, directory: directory)
             if let note = noteDrafts.active {
+                let id = DocumentID(libraryID: library.id, relativePath: path)
+                itemFeedback.pendingHighlight = LibraryTarget(id: id, folder: true)
                 note.focus()
             } else {
                 listFilterQuery = ""
                 selectSidebar(.folder(libraryID: library.id, relativePath: path))
+                itemFeedback.pendingFolderSelection = DocumentID(libraryID: library.id, relativePath: path)
             }
+            // A watcher may already have indexed the new folder, in which
+            // case the redundant scan below won't deliver another snapshot.
+            finishItemFeedback(library.id)
             scanLibrary(id: library.id, forceFullHash: false)
         } catch DocumentWriteError.conflict, DocumentWriteError.ioFailure(_, EEXIST), DocumentWriteError.invalidFileType {
             draft.error = "That name is taken. Choose another name."

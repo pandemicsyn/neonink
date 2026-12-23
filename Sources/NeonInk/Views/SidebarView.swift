@@ -67,6 +67,12 @@ struct SidebarView: View {
                     .padding(.bottom, 12)
                 }
                 .modifier(SidebarFolderDrag(store: store))
+                .onChange(of: store.itemFeedback.highlight) { _, target in
+                    if let target, target.folder { proxy.scrollTo(target.id) }
+                }
+                .onChange(of: store.itemFeedback.focusRequest) { _, target in
+                    if let target, target.folder { proxy.scrollTo(target.id) }
+                }
                 .onChange(of: store.vaultFolderReveal) { _, target in
                     guard let target else { return }
                     proxy.scrollTo(target)
@@ -75,6 +81,10 @@ struct SidebarView: View {
                 .onChange(of: store.creation?.id, initial: true) { _, id in
                     if let id { proxy.scrollTo(id) }
                 }
+            }
+
+            if store.middlePane != .documents, let receipt = store.itemFeedback.receipt {
+                ItemReceiptView(store: store, receipt: receipt)
             }
 
             UnavailableFolderParent(store: store)
@@ -117,14 +127,15 @@ struct SidebarView: View {
 
     static func removalConfirmationState(
         for library: LibraryRecord,
-        blocker: AppEditorController.LibraryRemovalBlocker?
+        blocker: AppEditorController.LibraryRemovalBlocker?,
+        label: String? = nil
     ) -> RemovalConfirmationState {
         let hasActiveEdits = (blocker != nil)
         return RemovalConfirmationState(
             library: library,
             hasActiveEdits: hasActiveEdits,
             message: removalConfirmationMessage(
-                for: library.displayName,
+                for: label ?? library.displayName,
                 hasActiveEdits: hasActiveEdits
             )
         )
@@ -467,6 +478,7 @@ struct SidebarView: View {
         totalCount: Int,
         colors: ThemePaletteColors
     ) -> some View {
+        let label = store.libraryLabel(for: library.id)
         let isSelected = store.middlePane == .documents && store.documentScope == .library(library.id)
         let isOffline = store.offlineLibraryIDs.contains(library.id)
         let isScanning = store.scanningLibraryIDs.contains(library.id)
@@ -510,7 +522,7 @@ struct SidebarView: View {
                                         .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
-                                .accessibilityLabel(isExpanded ? "Collapse \(library.displayName)" : "Expand \(library.displayName)")
+                                .accessibilityLabel(isExpanded ? "Collapse \(label)" : "Expand \(label)")
                                 .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
                             } else {
                                 Color.clear
@@ -531,11 +543,18 @@ struct SidebarView: View {
                                     .accessibilityHidden(true)
                             }
 
-                            Text(library.displayName)
-                                .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
-                                .foregroundStyle(colors.text.swiftUIColor)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(library.displayName)
+                                    .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
+                                    .foregroundStyle(colors.text.swiftUIColor)
+                                if let context = Self.libraryContext(name: library.displayName, label: label) {
+                                    Text(context)
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(colors.mutedText.swiftUIColor)
+                                }
+                            }
+                            .lineLimit(1)
+                            .truncationMode(.tail)
 
                             Spacer(minLength: 4)
 
@@ -573,7 +592,7 @@ struct SidebarView: View {
                             } else if isScanning {
                                 ProgressView()
                                     .controlSize(.mini)
-                                    .accessibilityLabel("Scanning \(library.displayName)")
+                                    .accessibilityLabel("Scanning \(label)")
                             } else {
                                 countBadge(docCount, isSelected: isSelected, colors: colors)
                             }
@@ -600,7 +619,7 @@ struct SidebarView: View {
                                         )
                                 }
                                 .buttonStyle(.plain)
-                                .accessibilityLabel("Reconnect \(library.displayName)")
+                                .accessibilityLabel("Reconnect \(label)")
                                 .accessibilityHint("Choose the folder in its current location")
                             }
                         }
@@ -610,22 +629,29 @@ struct SidebarView: View {
                 }
                 .accessibilityLabel(
                     (isOffline
-                        ? "\(library.displayName), Offline library"
-                        : "\(library.displayName), \(Self.documentCountLabel(docCount))")
-                        + sharingAccessibilitySuffix
+                        ? "\(label), Offline library"
+                        : "\(label), \(Self.documentCountLabel(docCount))")
+                        + sharingAccessibilitySuffix + (progress.map { ", Indexing \($0.countLabel)" } ?? "")
                 )
-                .accessibilityValue(progress.map { "Indexing \($0.countLabel)" } ?? "")
-                .accessibilityHint("Select to browse documents in \(library.displayName)")
+                .help(library.rootPath)
+                .accessibilityHint(label == library.displayName ? "Select to browse documents in \(label)" : "Browse \(library.rootPath)")
                 .libraryItem(store, id: DocumentID(libraryID: library.id, relativePath: ""), folder: true, focused: focusedLibrary == library.id)
                 .focused($focusedLibrary, equals: library.id)
+                .onChange(of: store.itemFeedback.focusRequest, initial: true) { _, request in
+                    guard let request, request.root, request.id.libraryID == library.id else { return }
+                    focusedLibrary = library.id
+                    store.setItemFocus(request, active: true)
+                    store.itemFeedback.focusRequest = nil
+                }
+                .id(DocumentID(libraryID: library.id, relativePath: ""))
                 if isSelected || hoveredLibrary == library.id || focusedLibrary == library.id {
                     if !isOffline {
-                        FolderPlus(store: store, destination: .library(library.id), parent: library.displayName)
+                        FolderPlus(store: store, destination: .library(library.id), parent: label)
                     }
                     Menu { LibraryActions(store: store, library: library) } label: {
                         Image(systemName: "ellipsis.circle")
                     }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                        .help("Manage \(library.displayName)").accessibilityLabel("Manage \(library.displayName)")
+                        .help("Manage \(label)").accessibilityLabel("Manage \(label)")
                 }
             }
             .onHover { hovering in
@@ -646,6 +672,14 @@ struct SidebarView: View {
                 }
             }
         }
+    }
+
+    /// Use the same shortest distinguishing path as the draft destination.
+    /// Keep the familiar name first, even when the user gave a library an alias.
+    static func libraryContext(name: String, label: String) -> String? {
+        guard label != name else { return nil }
+        let suffix = "/" + name
+        return label.hasSuffix(suffix) ? String(label.dropLast(suffix.count)) : label
     }
 
     private func toggleLibraryExpanded(_ id: UUID) {
@@ -721,7 +755,7 @@ struct SidebarView: View {
         }
         .buttonStyle(.plain)
         .help(helpText)
-        .accessibilityLabel("Configure agent access for \(library.displayName)")
+        .accessibilityLabel("Configure agent access for \(store.libraryLabel(for: library.id))")
     }
 
     private func countBadge(_ count: Int, isSelected: Bool, colors: ThemePaletteColors) -> some View {
@@ -816,8 +850,15 @@ private struct FolderTreeNodeView: View {
                 .accessibilityLabel("Folder \(node.name), \(SidebarView.documentCountLabel(node.documentCount))")
                 .libraryItem(store, id: DocumentID(libraryID: node.libraryID, relativePath: node.relativePath), folder: true, focused: focused)
                 .focused($focused)
-                .accessibilityHint("Filter document list to \(node.relativePath)")
+                .onChange(of: store.itemFeedback.focusRequest, initial: true) { _, request in
+                    guard let request, request.folder, request.id.libraryID == node.libraryID,
+                          request.id.relativePath == node.relativePath else { return }
+                    focused = true
+                    store.setItemFocus(request, active: true)
+                    store.itemFeedback.focusRequest = nil
+                }
                 .id(DocumentID(libraryID: node.libraryID, relativePath: node.relativePath))
+                .accessibilityHint("Filter document list to \(node.relativePath)")
 
                 if hovered || focused || isSelected {
                     FolderPlus(store: store, destination: .folder(libraryID: node.libraryID, relativePath: node.relativePath), parent: node.name)
@@ -928,7 +969,7 @@ struct LibraryPrompts: ViewModifier {
 
     func body(content: Content) -> some View {
         let pendingRemovalState = store.libraryPendingRemoval.map {
-            SidebarView.removalConfirmationState(for: $0, blocker: store.libraryRemovalBlocker(for: $0.id))
+            SidebarView.removalConfirmationState(for: $0, blocker: store.libraryRemovalBlocker(for: $0.id), label: store.libraryLabel(for: $0.id))
         }
         return content
             .alert(
@@ -949,7 +990,7 @@ struct LibraryPrompts: ViewModifier {
                 }
                 .disabled(store.renameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             } message: { library in
-                Text("Choose a display name for “\(library.displayName)”. This does not rename the folder on disk.")
+                Text("Choose a display name for “\(store.libraryLabel(for: library.id))”. The folder on disk keeps its name.")
             }
             .alert(
                 "Remove Library from Neon Ink?",

@@ -288,12 +288,13 @@ struct RecentlyChangedView: View {
                                 .font(.callout.weight(.semibold)).foregroundStyle(colors.mutedText.swiftUIColor)
                                 .padding(.top, 6).padding(.leading, 8).accessibilityAddTraits(.isHeader)
                         }
-                        let library = isAllLibrariesScope ? store?.libraryLabel(for: item.id.libraryID) ?? item.libraryName : nil
+                        let library = libraries.first { $0.id == item.id.libraryID }?.displayName ?? item.libraryName
                         RecentlyChangedRow(
                             item: item,
+                            libraryLabel: library,
                             isKeyboardSelected: item.id == keyboardSelectedID,
                             isOpenInReader: selectedDocumentID == item.documentID,
-                            location: store?.documentLocations.subtitle(item.id, library: library) ?? item.relativePath,
+                            location: store?.documentLocations.subtitle(item.id, library: isAllLibrariesScope ? library : nil) ?? item.relativePath,
                             colors: colors
                         ) {
                             keyboardSelection.index = index
@@ -445,6 +446,7 @@ struct RecentlyChangedView: View {
 
 private struct RecentlyChangedRow: View {
     let item: RecentlyChangedRowItem
+    let libraryLabel: String
     let isKeyboardSelected: Bool
     let isOpenInReader: Bool
     let location: String
@@ -465,7 +467,7 @@ private struct RecentlyChangedRow: View {
         if let fullTimestamp {
             parts.append("modified \(fullTimestamp)")
         }
-        parts.append("in \(item.libraryName)")
+        parts.append("in \(libraryLabel)")
         parts.append("path \(item.relativePath)")
         return parts.joined(separator: ", ")
     }

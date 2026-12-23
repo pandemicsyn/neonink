@@ -358,3 +358,22 @@ public extension LibrarySnapshot {
         }
     }
 }
+
+package extension LibraryItemPlan {
+    var copiedFiles: (notes: Int, pages: Int, other: Int) {
+        var counts = (notes: 0, pages: 0, other: 0)
+        for (path, entry) in entries where !entry.folder && path.itemName != ".DS_Store" {
+            switch DocumentFormat.from(fileExtension: (path as NSString).pathExtension) {
+            case .markdown: counts.notes += 1
+            case .html: counts.pages += 1
+            case nil: counts.other += 1
+            }
+        }
+        return counts
+    }
+
+    static func excludedFolder(_ path: String, in library: LibraryRecord, caseSensitive: Bool) -> Bool {
+        PinnedFileAccess.isPathExcluded(relativePath: path, exclusions: library.exclusions,
+                                        isCaseSensitiveVolume: caseSensitive, isDirectory: true)
+    }
+}
