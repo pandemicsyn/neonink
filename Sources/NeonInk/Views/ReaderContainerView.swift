@@ -358,6 +358,7 @@ struct ReaderContainerView: View {
         .onChange(of: store.currentDocumentID) { _, _ in
             isolatedHTMLState = .idle
         }
+        .onChange(of: store.sourceEditor.mode) { _, _ in store.linkFeedback.clear() }
         .onChange(of: store.presentationMode) { _, mode in
             if !mode.isIsolatedHTML {
                 isolatedHTMLState = .idle

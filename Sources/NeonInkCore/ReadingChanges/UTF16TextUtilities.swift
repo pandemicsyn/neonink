@@ -541,6 +541,17 @@ public struct AnchorDocumentSnapshot: Sendable {
 
 /// Lightweight, regex/scanner-based heading extractor for raw Markdown and HTML source text.
 public enum SourceHeadingExtractor {
+    /// Apply the reader’s numbering to headings in an unsaved editor buffer.
+    public static func resolve(_ fragment: String, in headings: [AnchorHeadingEntry]) -> AnchorHeadingEntry? {
+        if fragment.contains("#") {
+            let path = fragment.components(separatedBy: "#").map(OutlineHeading.makeSlug)
+            return headings.first { $0.headingPath.suffix(path.count).map(OutlineHeading.makeSlug) == path }
+        }
+        let target = OutlineHeading.makeSlug(from: fragment)
+        var slugs = MarkdownSource.HeadingSlugs()
+        return headings.first { slugs.next(for: $0.title) == target }
+    }
+
     private static let htmlIgnoredBlockRegex: NSRegularExpression = {
         try! NSRegularExpression(
             pattern: #"<!--[\s\S]*?-->|<script\b[^>]*>[\s\S]*?</script>|<style\b[^>]*>[\s\S]*?</style>"#,

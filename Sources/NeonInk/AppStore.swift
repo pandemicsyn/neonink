@@ -26,6 +26,19 @@ public struct StatusBanner: Identifiable, Equatable {
 public struct NavigationEntry: Equatable {
     public let documentID: DocumentID
     public let anchor: ReadingAnchor?
+    var mode: MarkdownWorkspaceMode?
+    var revision: String?
+    var selection: NSRange?
+    var viewport: NSRect?
+    var editorViewport: MarkdownViewport?
+    struct Inspector: Equatable {
+        let tab: ReaderInspectorTab
+        let visible: Bool
+        let filter: String
+        let mentionID: String?
+    }
+
+    var inspector: Inspector?
 }
 
 public enum WorkspaceMiddlePane: Equatable, Sendable {
@@ -120,6 +133,8 @@ public final class AppStore {
     let backlinkNavigation = BacklinkNavigation()
     var wikiIndexes: [UUID: Task<WikiIndex, Never>] = [:]
     var wikiTask: Task<Void, Never>?
+    @ObservationIgnored let linkFeedback = LinkFeedback()
+    @ObservationIgnored var navigationDestination: NavigationEntry?
     var pendingLinkChoice: LinkChoice?
     let recentCursor = DocumentListSelection<RecentlyChangedRowItem>()
     let inboxCursor = DocumentListSelection<ReviewInboxRowItem>()
@@ -261,6 +276,8 @@ public final class AppStore {
     public var currentDocumentID: DocumentID? {
         didSet {
             if currentDocumentID != oldValue {
+                wikiTask?.cancel()
+                linkFeedback.clear()
                 backlinkNavigation.reset()
                 pendingLinkChoice = nil
                 dismissedChangeRevision = nil
@@ -304,7 +321,7 @@ public final class AppStore {
 
     public var isDocumentChangesPresented: Bool = false
     public var loadedDocument: LoadedDocument?
-    public private(set) var renderedDocument: RenderedMarkdownDocument?
+    public private(set) var renderedDocument: RenderedMarkdownDocument? { didSet { linkFeedback.clear() } }
     public private(set) var renderedDocumentBinding: RenderedDocumentBinding?
     public var isLoadingDocument: Bool = false
     public var isRenderingDocument: Bool = false
@@ -1158,7 +1175,8 @@ public final class AppStore {
                         entry.documentID,
                         renamed: reconciliation.renamed
                     ) ?? entry.documentID,
-                    anchor: entry.anchor
+                    anchor: entry.anchor, mode: entry.mode, revision: entry.revision, selection: entry.selection, viewport: entry.viewport,
+                    editorViewport: entry.editorViewport, inspector: entry.inspector
                 )
             }
             forwardHistory = forwardHistory.map { entry in
@@ -1167,7 +1185,8 @@ public final class AppStore {
                         entry.documentID,
                         renamed: reconciliation.renamed
                     ) ?? entry.documentID,
-                    anchor: entry.anchor
+                    anchor: entry.anchor, mode: entry.mode, revision: entry.revision, selection: entry.selection, viewport: entry.viewport,
+                    editorViewport: entry.editorViewport, inspector: entry.inspector
                 )
             }
 
@@ -1496,7 +1515,14 @@ public final class AppStore {
         searchDestination = nil
         let start = rendered.headings.first { $0.outline.slug == destination.matchedHeadingSlug }?.range.location ?? 0
         let text = rendered.attributedString.string as NSString
-        guard let range = SearchPassage.match(destination, in: text, from: start) else { return }
+        let range: NSRange
+        if navigationDestination != nil {
+            guard let match = destination.backlinkRange(in: text, from: start) else { return }
+            range = match
+        } else {
+            guard let match = SearchPassage.match(destination, in: text, from: start) else { return }
+            range = match
+        }
         isFindPresented = false
         findMatches = [range]
         currentFindMatchIndex = 0
@@ -1517,16 +1543,17 @@ public final class AppStore {
     public func openBacklink(_ item: BacklinkRowItem) {
         let passage = item.contextSnippet.flatMap { text -> SearchResultRowItem? in
             guard !text.isEmpty, item.sourceFormat == .markdown else { return nil }
+            let range = item.linkedRange ?? NSRange(location: 0, length: text.utf16.count)
             return SearchResultRowItem(documentID: item.sourceDocumentID, title: item.sourceTitle,
                                        libraryName: item.libraryName, matchedHeadingSlug: item.sourceHeadingSlug,
-                                       snippet: text, highlights: [.init(location: 0, length: text.utf16.count)])
+                                       snippet: text, highlights: [.init(location: range.location, length: range.length)])
         }
         openDocument(
             item.sourceDocumentID,
             recordHistory: true,
             targetSlug: item.sourceHeadingSlug,
             keepMiddlePane: true,
-            passage: passage
+            passage: passage, navigation: NavigationEntry(documentID: item.sourceDocumentID, anchor: nil, mode: .read)
         )
     }
 
@@ -2741,8 +2768,11 @@ public final class AppStore {
         pendingLivePreviewID = nil
         guard sourceEditor.canBeginEditing, !sourceEditor.isEditing, !showSourceView,
               !sourceEditor.hasRecoverableDraft, !sourceEditor.hasUnpersistedBuffer,
-              !isFindPresented, !isDocumentChangesPresented else { return }
-        sourceEditor.beginEditing()
+              !isFindPresented, !isDocumentChangesPresented else {
+            navigationDestination = nil
+            return
+        }
+        sourceEditor.selectMode(navigationDestination?.mode ?? .live)
     }
 
     func waitForNoteHistory() async {
@@ -2753,6 +2783,10 @@ public final class AppStore {
         if let (id, selection) = noteDrafts.savedSelection, id == document.id {
             noteDrafts.savedSelection = nil
             return selection
+        }
+        if let entry = navigationDestination, entry.mode != .read, entry.documentID == document.id,
+           entry.revision == document.contentRevision, let range = entry.selection {
+            return EditorSelection(nsRange: range)
         }
         let anchor = currentLiveAnchor
         guard anchor.characterOffset > 0 || !anchor.snippet.isEmpty else { return nil }
@@ -2781,7 +2815,8 @@ public final class AppStore {
         targetSlug: String? = nil,
         keepMiddlePane: Bool = false,
         userInitiated: Bool = true,
-        passage: SearchResultRowItem? = nil
+        passage: SearchResultRowItem? = nil,
+        navigation: NavigationEntry? = nil
     ) {
         if userInitiated { noteDrafts.park() }
         if userInitiated, isPresentingWhatsNew {
@@ -2800,6 +2835,8 @@ public final class AppStore {
             self.pendingOpenID = nil
             self.openPreflightTask = nil
             guard allowed else { return }
+            self.navigationDestination = navigation
+            self.passageSelection.returningSelection = navigation?.mode == .read ? navigation : nil
             self.searchDestination = passage
             self.beginDocumentLoad(
                 docID,
@@ -2846,11 +2883,15 @@ public final class AppStore {
         }
 
         let isSwitchingDocument = (currentDocumentID != docID)
+        if recordHistory, let old = currentDocumentID, old != docID {
+            backHistory.append(navigationEntry(old))
+            forwardHistory.removeAll()
+        }
         // Search passages, links to a specific heading and Inbox reviews target
         // the full reader. Ordinary opens and launch restoration start in Live.
-        let targetsReader = searchDestination != nil || targetSlug?.isEmpty == false
+        let targetsReader = navigationDestination?.mode == .read || searchDestination != nil || targetSlug?.isEmpty == false
             || (keepMiddlePane && isReviewInboxSelected)
-        pendingLivePreviewID = !targetsReader && (isSwitchingDocument || loadedDocument == nil) ? docID : nil
+        pendingLivePreviewID = !targetsReader && (isSwitchingDocument || loadedDocument == nil || navigationDestination?.mode != nil) ? docID : nil
         // A search result can target the note already open in Live. Close it
         // through the usual draft-preserving path so the match is visible.
         // On ordinary opens, preflight may have already recovered the target.
@@ -2859,11 +2900,6 @@ public final class AppStore {
             sourceEditor.documentWillChange()
         }
         documentReview.reset()
-
-        if recordHistory, let old = currentDocumentID, old != docID {
-            backHistory.append(NavigationEntry(documentID: old, anchor: currentLiveAnchor))
-            forwardHistory.removeAll()
-        }
 
         activeLoadToken &+= 1
         activeRenderToken &+= 1
@@ -2881,6 +2917,7 @@ public final class AppStore {
         } else if isSwitchingDocument, !isDistractionFree, let pinnedInspector {
             selectInspector(pinnedInspector)
         }
+        restoreInspector(navigationDestination?.inspector)
         currentDocumentRevision = nil
         currentDocumentReviewState = nil
         currentDocumentComparison = nil
@@ -3586,13 +3623,20 @@ public final class AppStore {
 
     public func handleLinkTap(rawHref: String) {
         guard let docID = currentDocumentID, let lib = library(for: docID.libraryID) else { return }
+        wikiTask?.cancel()
+        linkFeedback.clear()
         if let tag = TagLink.decode(rawHref) {
             isDistractionFree = false
             replaceSearchQuery("tag:\(tag)", scope: .library(docID.libraryID))
             return
         }
+        linkFeedback.editorPoint = sourceEditor.readingPosition.view?.linkPoint
         if let wiki = WikiLink.decode(rawHref) {
             followWiki(wiki, source: docID, library: lib)
+            return
+        }
+        if offlineLibraryIDs.contains(lib.id), !rawHref.hasPrefix("#"), URL(string: rawHref)?.scheme == nil {
+            unavailableReference(rawHref)
             return
         }
         do {
@@ -3607,25 +3651,25 @@ public final class AppStore {
         let resolved = LibraryFileSystem.resolveLink(href: rawHref, from: docID, in: lib)
         switch resolved {
         case .internalAnchor(let fragment):
-            if let rendered = renderedDocument, let heading = rendered.heading(forSlug: fragment) {
-                jumpToHeading(heading.outline)
-            } else {
-                showBanner("Heading “#\(fragment)” was not found in this document.", kind: .warning)
-            }
+            followHeading(fragment)
         case .libraryDocument(let targetID, let fragment):
-            openDocument(targetID, recordHistory: true, targetSlug: fragment)
+            guard !offlineLibraryIDs.contains(lib.id), !SearchExclusions.isExcluded(relativePath: targetID.relativePath, in: lib) else {
+                unavailableReference(rawHref)
+                return
+            }
+            openLinkedDocument(targetID, fragment: fragment)
         case .ambiguous(let candidates, let fragment):
             let available = candidates.filter { !LibraryFileSystem.isPathExcluded(relativePath: $0.relativePath, exclusions: lib.exclusions) }
             guard !available.isEmpty else {
-                showBanner("The matching documents are excluded from this library.", kind: .warning)
+                unavailableReference(rawHref)
                 return
             }
             pendingLinkChoice = LinkChoice(source: docID, revision: currentDocumentRevision, href: rawHref,
                                            candidates: available, fragment: fragment, library: lib)
         case .external(let url):
             NSWorkspace.shared.open(url)
-        case .missing(let path):
-            showBanner("Linked file not found in library: \(path)", kind: .warning)
+        case .missing:
+            unavailableReference(rawHref)
         case .blocked(let reason):
             showBanner(reason, kind: .warning)
         }
@@ -3639,18 +3683,18 @@ public final class AppStore {
         sourceEditor.readingPosition.flush()
         guard let target = backHistory.popLast() else { return }
         if let current = currentDocumentID {
-            forwardHistory.append(NavigationEntry(documentID: current, anchor: currentLiveAnchor))
+            forwardHistory.append(navigationEntry(current))
         }
-        openDocument(target.documentID, recordHistory: false, targetAnchor: target.anchor)
+        restoreNavigation(target)
     }
 
     public func goForward() {
         sourceEditor.readingPosition.flush()
         guard let target = forwardHistory.popLast() else { return }
         if let current = currentDocumentID {
-            backHistory.append(NavigationEntry(documentID: current, anchor: currentLiveAnchor))
+            backHistory.append(navigationEntry(current))
         }
-        openDocument(target.documentID, recordHistory: false, targetAnchor: target.anchor)
+        restoreNavigation(target)
     }
 
     public func selectAdjacentDocument(offset: Int) {

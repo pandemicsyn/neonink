@@ -69,6 +69,8 @@ public final class MarkdownSourceTextView: NSTextView {
     private(set) var livePreview: MarkdownLivePreview?
     private var cachedPreview: (document: LivePreviewDocument, theme: ResolvedThemeSnapshot, preview: MarkdownLivePreview)?
     var onOpenLink: ((String) -> Void)?
+    var pendingHistoryRestore: (() -> Void)?
+    private(set) var linkPoint = NSPoint.zero
 
     func setPresentation(_ document: LivePreviewDocument?, theme: ResolvedThemeSnapshot) {
         let position = MarkdownViewport.capture(in: self)
@@ -102,6 +104,7 @@ public final class MarkdownSourceTextView: NSTextView {
     }
 
     override public func mouseDown(with event: NSEvent) {
+        linkPoint = convert(event.locationInWindow, from: nil)
         let flags = event.modifierFlags.intersection([.shift, .control, .option, .command])
         if event.clickCount == 1, flags.isEmpty || (flags == .command && onOpenLink != nil),
            livePreview?.handleClick(at: convert(event.locationInWindow, from: nil),
@@ -423,12 +426,23 @@ public final class MarkdownSourceTextView: NSTextView {
 
     // MARK: - Keyboard Shortcuts
 
+    private func openSelectedImage(_ image: WikiLink, using open: (String) -> Void) {
+        if let window {
+            let caret = firstRect(forCharacterRange: selectedRange(), actualRange: nil)
+            let rect = convert(window.convertFromScreen(caret), from: nil)
+            linkPoint = NSPoint(x: rect.midX, y: rect.midY)
+        } else {
+            linkPoint = NSPoint(x: visibleRect.midX, y: visibleRect.midY)
+        }
+        open(image.href)
+    }
+
     override public func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
         let inherited = super.accessibilityCustomActions()
         if let image = livePreview?.selectedImage, onOpenLink != nil {
             return (inherited ?? []) + [NSAccessibilityCustomAction(name: "Show attachment options for \(image.imageDescription)") { [weak self] in
                 guard let self, livePreview?.selectedImage?.href == image.href, let onOpenLink else { return false }
-                onOpenLink(image.href)
+                openSelectedImage(image, using: onOpenLink)
                 return true
             }]
         }
@@ -451,7 +465,7 @@ public final class MarkdownSourceTextView: NSTextView {
            event.modifierFlags.intersection([.command, .option, .control, .shift]) == [.option, .command],
            let livePreview {
             if let image = livePreview.selectedImage, let onOpenLink {
-                onOpenLink(image.href)
+                openSelectedImage(image, using: onOpenLink)
                 return true
             }
             if livePreview.toggleTaskAtSelection() { return true }
@@ -914,6 +928,11 @@ public struct EditorTextViewBridge: NSViewRepresentable {
             documentID: documentID,
             undoResetRevision: undoResetRevision
         )
+        // Live and Source share the view. Apply history after both the target
+        // layout and the selection (which can scroll the caret) are installed.
+        let restore = textView.pendingHistoryRestore
+        textView.pendingHistoryRestore = nil
+        restore?()
         textView.pendingFocus = initialFocus
         coordinator.handlePendingCommandIfNeeded(pendingCommand)
     }
