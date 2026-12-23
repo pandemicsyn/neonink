@@ -633,6 +633,7 @@ public enum MarkdownDocumentRenderer {
             } else if isTable {
                 styleReadingTable(blockAttr, snapshot: snapshot, width: max(120, contentWidth), sideInset: proseInset)
                 restoreTableTags(in: blockAttr, from: node)
+                annotateTableLinks(in: blockAttr, from: node)
                 blockKind = .table
             } else if node is BlockQuoteNode {
                 styleBlockQuote(

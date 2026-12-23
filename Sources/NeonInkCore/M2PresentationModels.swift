@@ -299,6 +299,22 @@ public enum FullTextSearchPresentation {
 
 // MARK: - Backlinks Presentation
 
+/// References in each stored excerpt array share one raw destination, in source order.
+/// Keep their labels together so adjacent links coalesced by TextKit can be split.
+public struct BacklinkOccurrence: Hashable, Sendable {
+    let reference: IndexedLinkReference
+    public let revision: String
+    public let href: String
+    public let index: Int
+    public let labels: [String?]
+
+    public func hash(into hasher: inout Hasher) {
+        // Avoid hashing the same shared label array for every row.
+        hasher.combine(reference.order)
+        hasher.combine(revision)
+    }
+}
+
 public struct BacklinkRowItem: Identifiable, Hashable, Sendable {
     public let id: String
     public let sourceDocumentID: DocumentID
@@ -309,6 +325,8 @@ public struct BacklinkRowItem: Identifiable, Hashable, Sendable {
     public let sourceFormat: DocumentFormat
     public let linkText: String?
     public let linkOffset: Int?
+    public internal(set) var occurrence: BacklinkOccurrence?
+    public internal(set) var repetition: String?
     public let contextSnippet: String?
     public let sourceHeading: String?
     public let sourceHeadingSlug: String?

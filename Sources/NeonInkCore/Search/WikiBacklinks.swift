@@ -22,7 +22,9 @@ extension SearchIndex {
         """, [libraryID.uuidString] + keys.sorted() + [target]) { row in
             guard let link = WikiLink.decode(SearchDatabase.text(row, 4)) else { return }
             var item = SearchResult(libraryID: libraryID, relativePath: SearchDatabase.text(row, 0), revision: SearchDatabase.text(row, 1), title: SearchDatabase.text(row, 2))
-            item.references = (try? JSONDecoder().decode([IndexedLinkReference].self, from: Data(SearchDatabase.text(row, 3).utf8))) ?? []
+            if let references = try? JSONDecoder().decode([IndexedLinkReference].self, from: Data(SearchDatabase.text(row, 3).utf8)) {
+                item.appendReferences(references, href: SearchDatabase.text(row, 4))
+            }
             candidates.append((item, link))
         }
         guard !candidates.isEmpty else { return ordinary }
