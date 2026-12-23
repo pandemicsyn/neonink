@@ -454,6 +454,11 @@ struct NeonInkCommands: Commands {
                 store.showsVaultImport = true
             }
 
+            Button("Import from Bear…") {
+                openMainReaderWindow()
+                store.showsBearImport = true
+            }
+
             Button("Open STL Model…") {
                 openMainReaderWindow()
                 store.presentOpenSTLPanel()
@@ -1048,6 +1053,10 @@ struct MainContentView: View {
     var body: some View {
         workspace.sheet(isPresented: $store.showsVaultImport) {
             ObsidianVaultImportView(store: store)
+                .preferredColorScheme(store.preferredSwiftUIColorScheme)
+        }
+        .sheet(isPresented: $store.showsBearImport) {
+            BearImportView(store: store)
                 .preferredColorScheme(store.preferredSwiftUIColorScheme)
         }
         .sheet(isPresented: $store.showsKeyboardHelp) {

@@ -59,6 +59,18 @@ final class BearImportTests: XCTestCase {
                        "[route](West%20Pier.md)")
     }
 
+    func testJoinedCharactersInNoteNames() throws {
+        try put("👩‍💻 Work.textbundle/text.md", "Journal")
+        try put("می‌خواهم.textbundle/text.md", "Notes")
+        let archive = try zip()
+        try put("Icon\r", "Finder metadata")
+        for input in [source, archive] {
+            let plan = try BearImport.preview(source: input, destination: destination)
+            XCTAssertEqual(Set(plan.paths), ["👩‍💻 Work.md", "می‌خواهم.md"])
+        }
+        XCTAssertFalse(BearImport.safe("\u{202E}hidden.md"))
+    }
+
     func testBackup() throws {
         for (name, flag) in [("A", "pinned"), ("B", "pinned"), ("Locked", "encrypted"), ("Old", "archived"), ("Trash", "trashed")] {
             let bundle = "Notes.bear2bk/\(name).textbundle/"

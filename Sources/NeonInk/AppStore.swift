@@ -411,6 +411,7 @@ public final class AppStore {
     var chooseFolderAfterQuickOpen = false
     var showsKeyboardHelp = false
     var showsVaultImport = false
+    var showsBearImport = false
     var vaultFolderReveal: DocumentID?
     var requestsPrivacySettings = false
 
@@ -2598,6 +2599,7 @@ public final class AppStore {
                 self.activeRemoveLibraryTasks.removeValue(forKey: id)
             }
             await self.sourceEditor.settlePendingWork(forLibraryID: id)
+            await self.persistence.removeBearRecord(libraryID: id)
             await self.changeMonitor.stopMonitoring(libraryID: id)
             await self.purgeMCPReviewRequests(forLibraryID: id)
             try? await self.searchCoordinator.removeLibrary(id)

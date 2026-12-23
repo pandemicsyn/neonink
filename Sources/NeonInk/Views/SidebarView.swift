@@ -40,6 +40,7 @@ struct SidebarView: View {
                             Menu {
                                 Button("Choose Folder…", systemImage: "folder") { store.presentAddLibraryPanel() }
                                 Button("Import Obsidian Vaults…", systemImage: "folder.badge.plus") { store.showsVaultImport = true }
+                                Button("Import from Bear…", systemImage: "square.and.arrow.down") { store.showsBearImport = true }
                             } label: {
                                 Image(systemName: "plus").frame(width: 22, height: 22).contentShape(Rectangle())
                             }
