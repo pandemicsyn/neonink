@@ -68,7 +68,12 @@ struct LivePreviewMarkup {
 
         func visit(_ node: any Markup, depth: Int, insideLink: Bool = false) {
             if !insideLink, node is Markdown.Text, let range = span(node) {
-                for wiki in WikiLink.matches(source.substring(with: range)) {
+                let raw = source.substring(with: range)
+                for tag in TagLink.matches(raw) {
+                    let span = NSRange(location: range.location + tag.range.location, length: tag.range.length)
+                    result.append(Token(kind: .link(tag.href), span: span, body: span))
+                }
+                for wiki in WikiLink.matches(raw) {
                     func shift(_ r: NSRange) -> NSRange { NSRange(location: r.location + range.location, length: r.length) }
                     result.append(Token(kind: .link(wiki.href), span: shift(wiki.span), body: shift(wiki.body)))
                 }

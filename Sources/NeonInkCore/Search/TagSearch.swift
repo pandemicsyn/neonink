@@ -103,7 +103,7 @@ extension SearchIndex {
             let rules = LibraryFileSystem.normalizedExclusions(library.exclusions)
             try database.run("""
             SELECT d.path, t.tag FROM documents d JOIN document_tags t ON t.source = d.id
-            WHERE d.library = ?
+            WHERE d.library = ? AND d.metadata_ready = 1
             """, [library.id.uuidString]) { row in
                 guard !LibraryFileSystem.isPathExcluded(relativePath: SearchDatabase.text(row, 0), normalizedExclusions: rules) else { return }
                 counts[SearchDatabase.text(row, 1), default: 0] += 1
@@ -115,6 +115,7 @@ extension SearchIndex {
     struct Selection {
         let sql: String
         let bindings: [SQLiteBinding]
+        let query: DocumentSearchQuery
         let hasText: Bool
     }
 
@@ -177,11 +178,52 @@ extension SearchIndex {
             }
         }
         let sql = "FROM \(from) WHERE \(clauses.joined(separator: " AND ")) ORDER BY \(order) LIMIT ? OFFSET ?"
-        return Selection(sql: sql, bindings: bindings + [.int64(Int64(limit)), .int64(Int64(offset))], hasText: phrase != nil)
+        return Selection(sql: sql, bindings: bindings + [.int64(Int64(limit)), .int64(Int64(offset))], query: query, hasText: phrase != nil)
     }
 
     public func search(_ query: DocumentSearchQuery, allowedLibraryIDs: Set<UUID>, limit: Int = 100) throws -> [SearchResult] {
         guard let plan = Self.selection(query, scope: allowedLibraryIDs, limit: limit) else { return [] }
         return try results("SELECT d.library, d.path, d.revision, d.title " + plan.sql, bindings: plan.bindings)
+    }
+}
+
+public struct TagSuggestion: Equatable, Sendable {
+    public let name: String
+    public let count: Int
+}
+
+extension SearchIndex {
+    func tagSuggestions(in libraries: [LibraryRecord]) throws -> [TagSuggestion] {
+        try tagCounts(in: libraries).compactMap { name, count in
+            MarkdownMetadata.validTag(name) == nil ? nil : TagSuggestion(name: name, count: count)
+        }.sorted { $0.name < $1.name }
+    }
+
+    /// Parent keys are synthetic. Show the deepest matching branches, without
+    /// turning them into text snippets or accidental reader jump targets.
+    func tagResults(_ plan: Selection) throws -> [SearchSnippetResult] {
+        let required = Set(plan.query.requiredTags.map(MarkdownMetadata.key))
+        let evidence = required.isEmpty ? "NULL" : "(SELECT group_concat(tag, ' ') FROM document_tags WHERE source = d.id)"
+        var rows: [SearchSnippetResult] = []
+        try database.run("SELECT d.library, d.path, d.revision, d.title, " + evidence + " " + plan.sql, bindings: plan.bindings) { row in
+            guard let library = UUID(uuidString: SearchDatabase.text(row, 0)) else { return }
+            let result = SearchResult(libraryID: library, relativePath: SearchDatabase.text(row, 1),
+                                      revision: SearchDatabase.text(row, 2), title: SearchDatabase.text(row, 3))
+            let reason: String
+            if plan.query.untagged {
+                reason = "Untagged"
+            } else if required.isEmpty {
+                reason = "Without " + plan.query.excludedTags.map { "#" + $0 }.joined(separator: ", ")
+            } else {
+                let tags = SearchDatabase.text(row, 4).split(separator: " ").map(String.init)
+                let parents = Set(tags.compactMap { tag in tag.lastIndex(of: "/").map { String(tag[..<$0]) } })
+                reason = tags.filter { tag in
+                    !parents.contains(tag) && required.contains { tag == $0 || tag.hasPrefix($0 + "/") }
+                }.map { "#" + $0 }.joined(separator: "  ")
+            }
+            rows.append(SearchSnippetResult(result: result, matchedHeading: nil, matchedHeadingSlug: nil,
+                                            tagReason: reason, snippet: "", highlights: []))
+        }
+        return rows
     }
 }

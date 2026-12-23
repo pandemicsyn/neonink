@@ -62,7 +62,8 @@ public struct WikiLink: Sendable {
 /// before splitting a text leaf so escaped examples stay literal.
 struct WikiPlugin: ASTPlugin {
     let lines: [Substring]
-    init(_ source: String) { lines = source.split(omittingEmptySubsequences: false, whereSeparator: { $0 == "\n" || $0 == "\r" || $0 == "\r\n" }) }
+    let includeTags: Bool
+    init(_ source: String, includeTags: Bool = false) { self.includeTags = includeTags; lines = source.split(omittingEmptySubsequences: false, whereSeparator: { $0 == "\n" || $0 == "\r" || $0 == "\r\n" }) }
 
     /// When a table interrupts a paragraph, cmark emits a range-less
     /// paragraph and counts its bytes as part of the header. Recover only
@@ -94,11 +95,11 @@ struct WikiPlugin: ASTPlugin {
             guard header > start, lines.indices.contains(header + 1), remaining == lines[header].utf8.count else { continue }
             let parser = MarkdownSource.parser()
             let prose = lines[start..<header].joined(separator: "\n")
-            if prose.utf8.contains("[[".utf8), case .parsed(let doc, _) = parser.parseOutcome(prose),
+            if prose.utf8.contains("[[".utf8) || (includeTags && prose.utf8.contains(35)), case .parsed(let doc, _) = parser.parseOutcome(prose),
                doc.children.count == 1, let first = doc.children.first {
                 copy(paragraph, first, offset: start)
             }
-            if lines[header].utf8.contains("[[".utf8), case .parsed(let doc, _) = parser.parseOutcome(lines[header...header + 1].joined(separator: "\n")),
+            if lines[header].utf8.contains("[[".utf8) || (includeTags && lines[header].utf8.contains(35)), case .parsed(let doc, _) = parser.parseOutcome(lines[header...header + 1].joined(separator: "\n")),
                let first = doc.children.first as? TableNode, let parsed = first.children.first {
                 copy(head, parsed, offset: header)
             }
@@ -116,7 +117,7 @@ struct WikiPlugin: ASTPlugin {
             if node is ParagraphNode { paragraph = sourceRange }
             if node is TableCellNode { cell = sourceRange }
             if node is LinkNode || node is ImageNode { return .skipChildren(node) }
-            guard let text = node as? TextNode, text.text.utf8.contains("[[".utf8), let range = sourceRange,
+            guard let text = node as? TextNode, text.text.utf8.contains("[[".utf8) || (includeTags && text.text.utf8.contains(35)), let range = sourceRange,
                   lines.indices.contains(range.lowerBound.line - 1), range.upperBound.line == range.lowerBound.line else { return .unchanged }
             let bytes = lines[range.lowerBound.line - 1].utf8
             let offset = max(0, range.lowerBound.column - 1)
@@ -152,7 +153,14 @@ struct WikiPlugin: ASTPlugin {
             }
             let raw = String(decoding: bytes.dropFirst(startByte).prefix(lengthInSource), as: UTF8.self)
             let matches = WikiLink.matches(raw)
-            guard !matches.isEmpty else { return .unchanged }
+            func prose(_ displayed: String, source: String, followsWiki: Bool = false) -> [MarkdownNode] {
+                guard includeTags else { return [TextNode(range: nil, text: displayed)] }
+                return TagLink.nodes(displayed, source: source, followsWiki: followsWiki)
+            }
+            guard !matches.isEmpty else {
+                guard includeTags, raw.utf8.contains(35) else { return .unchanged }
+                return .replaceMany(prose(text.text, source: raw))
+            }
             let value = text.text as NSString
             // Pair the bracket spans, including escaped pairs. Smart quotes,
             // entities and escaped pipes change the interior in MarkdownKit.
@@ -169,7 +177,7 @@ struct WikiPlugin: ASTPlugin {
                 guard ordinal < displayed.count else { break }
                 let found = displayed[ordinal].range
                 let prefix = (raw as NSString).substring(with: NSRange(location: rawCursor, length: link.span.location - rawCursor))
-                if found.location > cursor { result.append(TextNode(range: nil, text: value.substring(with: NSRange(location: cursor, length: found.location - cursor)))) }
+                if found.location > cursor { result += prose(value.substring(with: NSRange(location: cursor, length: found.location - cursor)), source: prefix, followsWiki: rawCursor > 0) }
                 column += prefix.utf8.count
                 let start = SourceLocation(line: range.lowerBound.line, column: column, source: nil)
                 let end = SourceLocation(line: start.line, column: column + link.raw.utf8.count, source: nil)
@@ -178,7 +186,7 @@ struct WikiPlugin: ASTPlugin {
                 column = end.column
                 rawCursor = NSMaxRange(link.span)
             }
-            if cursor < value.length { result.append(TextNode(range: nil, text: value.substring(from: cursor))) }
+            if cursor < value.length { result += prose(value.substring(from: cursor), source: (raw as NSString).substring(from: rawCursor), followsWiki: true) }
             return .replaceMany(result)
         }
     }

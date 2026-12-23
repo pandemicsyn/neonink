@@ -489,6 +489,7 @@ public enum SearchPresentationAdapter {
                 format: docID.format,
                 matchedHeading: match.matchedHeading,
                 matchedHeadingSlug: match.matchedHeadingSlug,
+                tagReason: match.tagReason,
                 snippet: match.snippet,
                 highlights: match.highlights,
                 matchCount: max(1, match.highlights.count),
@@ -962,6 +963,11 @@ public actor SearchIndexCoordinator {
             resumeRebuildWaiters(with: .failure(error))
             throw error
         }
+    }
+
+    public func tagSuggestions(in libraries: [LibraryRecord]) async throws -> [TagSuggestion] {
+        guard !isRebuilding, !requiresRebuildAfterRecovery, let index else { return [] }
+        return try await index.tagSuggestions(in: libraries)
     }
 
     public func searchWithSnippets(

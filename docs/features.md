@@ -87,6 +87,10 @@ The converter reads Bear’s `net.shinyfrog.bear` metadata in TextBundle `info.j
 
 In the source build, open **Search text** (`⌥⌘F`) and choose one library or all connected libraries. Try `tag:travel -tag:archived "blue hour"` to find travel notes and skip archived ones. Use `is:untagged` for documents without tags. A parent like `tag:travel` includes `#Travel/Iceland` and counts each document once.
 
+Search for `#travel` to see text matches. Choose **Search tag travel** (Control-Return) to include notes tagged only in YAML and notes with nested tags. Tag results show the matching branch. Add words to see excerpts instead. In Read, click a hashtag or select it with Control-T and press Return to search that document’s library. In Live Preview, Command-click the tag.
+
+Type `tag:` or `-tag:` and use the arrow keys and Return to insert a tag. Counts cover the chosen scope before other filters apply. Press Control-Return while suggestions are open to search for the operator as text.
+
 Neon Ink reads inline tags and the YAML `tags` and `aliases` properties at the beginning of Markdown files. Use a single value or a list. Quote YAML values that start with `#`. Properties stay in the source and out of the reading outline. You can use `&` and `*` as punctuation in text and comments. Neon Ink treats malformed or deeply nested headers, headers over 64 KiB and headers that use YAML anchors or alias references as ordinary Markdown. Rebuilding search restores the local index from your files.
 
 The sidebar follows the folders you see in Finder. Add `#travel/iceland` and `#photography` to `Trips/Iceland.md` and either tag search finds the same file. Search for `tag:travel tag:photography` to require both.

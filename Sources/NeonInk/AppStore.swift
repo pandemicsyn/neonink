@@ -121,6 +121,8 @@ public final class AppStore {
     let recentCursor = DocumentListSelection<RecentlyChangedRowItem>()
     let inboxCursor = DocumentListSelection<ReviewInboxRowItem>()
     var searchCursor = 0
+    var tagInventoryRevision = 0
+    var tagFocusRequest = 0
     private var searchDestination: SearchResultRowItem?
     @ObservationIgnored private var pendingLivePreviewID: DocumentID?
     var showOnlyChangesSinceReading = false
@@ -1544,6 +1546,7 @@ public final class AppStore {
             },
             onSynced: { [weak self] in
                 guard let self else { return }
+                self.tagInventoryRevision &+= 1
                 if self.isSearchSelected && !self.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     self.executeSearchNow()
                 }
@@ -3562,6 +3565,13 @@ public final class AppStore {
 
     public func handleLinkTap(rawHref: String) {
         guard let docID = currentDocumentID, let lib = library(for: docID.libraryID) else { return }
+        if let tag = TagLink.decode(rawHref) {
+            isDistractionFree = false
+            tagFocusRequest &+= 1
+            searchQuery = "tag:\(tag)"
+            selectSearch(scope: .library(docID.libraryID))
+            return
+        }
         if let wiki = WikiLink.decode(rawHref) {
             followWiki(wiki, source: docID, library: lib)
             return
