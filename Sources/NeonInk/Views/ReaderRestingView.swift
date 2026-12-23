@@ -166,7 +166,9 @@ struct ReaderRestingView: View {
                 Button("Quick Open   ⌘K") { store.quickOpen() }
                     .accessibilityLabel("Quick Open")
             }
-        case .emptyFolder(let folder):
+        case .emptyFolder(.some):
+            EmptyView()
+        case .emptyFolder(nil):
             Text("No Markdown or HTML files in \(store.documentListLocation)")
                 .font(.title2).accessibilityAddTraits(.isHeader).lineLimit(3)
             if store.canBeginCreation {
@@ -176,11 +178,7 @@ struct ReaderRestingView: View {
                 }
                 .disabled(store.creation != nil)
             }
-            if let folder {
-                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([folder]) }
-            } else {
-                Button("Add Library…") { store.presentAddLibraryPanel() }
-            }
+            Button("Add Library…") { store.presentAddLibraryPanel() }
         case .noNames(let query, let partial):
             Text("No names or paths match “\(query)”").font(.title2).accessibilityAddTraits(.isHeader).lineLimit(3)
             if partial { Text("Some folders are offline or still being checked.") }

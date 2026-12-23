@@ -27,6 +27,8 @@ public struct DocumentChangesView: View {
     public let format: DocumentFormat
     public let priorText: String
     public let currentText: String
+    private let priorRevisionID: String?
+    private let currentRevisionID: String?
     public let priorLabel: String
     public let currentLabel: String
     public let themeSnapshot: ResolvedThemeSnapshot
@@ -51,6 +53,8 @@ public struct DocumentChangesView: View {
         format: DocumentFormat = .markdown,
         priorText: String,
         currentText: String,
+        priorRevisionID: String? = nil,
+        currentRevisionID: String? = nil,
         priorLabel: String = "Last Read",
         currentLabel: String = "Current Revision",
         themeSnapshot: ResolvedThemeSnapshot,
@@ -67,6 +71,8 @@ public struct DocumentChangesView: View {
         self.format = format
         self.priorText = priorText
         self.currentText = currentText
+        self.priorRevisionID = priorRevisionID
+        self.currentRevisionID = currentRevisionID
         self.priorLabel = priorLabel
         self.currentLabel = currentLabel
         self.themeSnapshot = themeSnapshot
@@ -150,11 +156,30 @@ public struct DocumentChangesView: View {
                         .frame(height: 1)
                 }
 
-                if format == .html, !showReportSource, result.summary.hasChanges {
-                    ReportComparisonView(priorText: priorText, currentText: currentText, priorLabel: priorLabel,
-                                         currentLabel: currentLabel, sourceCount: result.summary.totalHunks) {
-                        showReportSource = true
-                    }.id(diffTaskKey)
+                if format == .html, result.summary.hasChanges {
+                    // Retain the isolated pages and their scroll positions while inspecting source.
+                    ZStack {
+                        ReportComparisonView(priorText: priorText, currentText: currentText, priorLabel: priorLabel,
+                                             currentLabel: currentLabel, priorID: priorRevisionID, currentID: currentRevisionID,
+                                             active: !showReportSource) {
+                            showReportSource = true
+                        }
+                        .id(diffTaskKey)
+                        .opacity(showReportSource ? 0 : 1)
+                        .allowsHitTesting(!showReportSource)
+                        .accessibilityHidden(showReportSource)
+                        .disabled(showReportSource)
+                        if showReportSource {
+                            VStack(spacing: 0) {
+                                if displayStyle == .unified || result.hunks.isEmpty {
+                                    Text("\(priorLabel) → \(currentLabel)")
+                                        .font(.callout.weight(.medium)).padding(.top, 9)
+                                        .help("\(priorRevisionID ?? priorLabel) → \(currentRevisionID ?? currentLabel)")
+                                }
+                                contentArea(for: result)
+                            }
+                        }
+                    }
                 } else {
                     contentArea(for: result)
                 }
@@ -220,18 +245,8 @@ public struct DocumentChangesView: View {
 
         let controls = HStack(spacing: 10) {
             if let result = diffResult, result.summary.hasChanges {
-                if format == .html {
-                    Picker("Compare HTML revisions", selection: $showReportSource) {
-                        Text("Rendered").tag(false)
-                        Text("Source").tag(true)
-                    }.labelsHidden().pickerStyle(.segmented).fixedSize()
-                    if showReportSource {
-                        Text(ReportComparisonView.sourceLabel(count: result.summary.totalHunks)).font(.callout)
-                    }
-                } else {
-                    summaryBadges(summary: result.summary)
-                }
-                if !result.hunks.isEmpty, format != .html || showReportSource { stylePicker }
+                summaryBadges(summary: result.summary)
+                if !result.hunks.isEmpty { stylePicker }
             }
         }
         .fixedSize()
@@ -259,19 +274,32 @@ public struct DocumentChangesView: View {
             }
         }
 
-        return HStack(alignment: .top, spacing: 12) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 12) {
-                    titleBlock
-                    Spacer(minLength: 8)
-                    controls
+        return HStack(alignment: format == .html ? .center : .top, spacing: 12) {
+            if format == .html, let result = diffResult, result.summary.hasChanges {
+                Text(relativePath ?? title)
+                    .font(.headline).lineLimit(1).truncationMode(.head)
+                    .accessibilityAddTraits(.isHeader)
+                    .help(relativePath ?? title)
+                Spacer(minLength: 8)
+                Picker("Compare HTML revisions", selection: $showReportSource) {
+                    Text("Rendered").tag(false)
+                    Text(result.summary.totalHunks == 0 ? "Source" : "Source · \(result.summary.totalHunks)")
+                        .accessibilityLabel(ReportComparisonView.sourceLabel(count: result.summary.totalHunks)).tag(true)
+                }.labelsHidden().pickerStyle(.segmented).fixedSize()
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) {
+                        titleBlock
+                        Spacer(minLength: 8)
+                        controls
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        titleBlock
+                        controls
+                    }
                 }
-                VStack(alignment: .leading, spacing: 8) {
-                    titleBlock
-                    controls
-                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
             closeButton
         }
         .padding(.horizontal, 14)
@@ -386,6 +414,7 @@ public struct DocumentChangesView: View {
             ScrollViewReader { proxy in
                 VStack(spacing: 0) {
                     HStack {
+                        if format == .html { stylePicker }
                         ChangeNavigator(hunks: result.hunks, cursor: $cursor) { id in
                             proxy.scrollTo(id, anchor: .center)
                         }
@@ -399,8 +428,8 @@ public struct DocumentChangesView: View {
                     }.padding(.horizontal, 16).padding(.vertical, 8)
                     if displayStyle == .split {
                         HStack(spacing: 0) {
-                            Text(priorLabel).frame(maxWidth: .infinity, alignment: .leading)
-                            Text(currentLabel).frame(maxWidth: .infinity, alignment: .leading)
+                            Text(priorLabel).help(priorRevisionID ?? priorLabel).frame(maxWidth: .infinity, alignment: .leading)
+                            Text(currentLabel).help(currentRevisionID ?? currentLabel).frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .font(.callout.weight(.medium)).padding(.horizontal, 26).padding(.bottom, 7)
                     }

@@ -9,6 +9,21 @@ import XCTest
 final class WikiTests: XCTestCase {
     let theme = AppearancePreferences.default.snapshot(for: .light)
 
+    func testImageLayoutAndDescription() throws {
+        let tall = WikiImageLayout.fit(CGSize(width: 680, height: 979200), width: 680)
+        XCTAssertEqual(tall.height, 4096)
+        XCTAssertEqual(tall.height / tall.width, 1440, accuracy: 0.001)
+        for width in [240, 420] {
+            let link = try XCTUnwrap(WikiLink.matches("![[Media/Blue hour.png|\(width)]]").first)
+            XCTAssertEqual(link.imageDescription, "Blue hour.png, image attachment")
+            XCTAssertNil(link.caption)
+            let size = link.displaySize(CGSize(width: 100, height: 200))
+            XCTAssertEqual(WikiImageLayout.fit(size, width: 600).size, CGSize(width: width, height: width * 2))
+            XCTAssertEqual(WikiImageLayout.fit(size, width: 180).size, CGSize(width: 180, height: 360))
+        }
+        XCTAssertEqual(WikiLink.matches("See ![[pic.png|North ridge]]").first?.imageDescription, "North ridge")
+    }
+
     func testAliasesUnicodeAndSmartPunctuation() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -350,6 +365,9 @@ final class WikiTests: XCTestCase {
         for _ in 0..<300 where renderedLine == nil { try await Task.sleep(for: .milliseconds(10)) }
         let display = try XCTUnwrap(renderedLine, "Live Preview never delivered the wiki thumbnail")
         XCTAssertEqual(display.attributedString.length, storage.length)
+        let liveStyle = try XCTUnwrap(display.attributedString.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
+        XCTAssertEqual(liveStyle.alignment, .left)
+        XCTAssertEqual((display.attributedString.attribute(.attachment, at: 0, effectiveRange: nil) as? NSTextAttachment)?.image?.accessibilityDescription, "Blue hour.png, image attachment")
         XCTAssertEqual((display.attributedString.attribute(.attachment, at: 0, effectiveRange: nil) as? NSTextAttachment)?.image?.size, CGSize(width: 480, height: 240))
         XCTAssertNil(media.paragraph(line, range: range, storage: storage, active: 3))
         XCTAssertEqual(storage.string, line)
@@ -364,6 +382,10 @@ final class WikiTests: XCTestCase {
         let imageRange = (text.string as NSString).range(of: "\u{fffc}")
         XCTAssertNotEqual(imageRange.location, NSNotFound, text.string)
         if imageRange.location != NSNotFound {
+            let readStyle = try XCTUnwrap(text.attribute(.paragraphStyle, at: imageRange.location, effectiveRange: nil) as? NSParagraphStyle)
+            XCTAssertEqual(readStyle.alignment, liveStyle.alignment)
+            XCTAssertEqual(readStyle.lineHeightMultiple, 1)
+            XCTAssertEqual(readStyle.paragraphSpacing, liveStyle.paragraphSpacing)
             XCTAssertEqual((text.attribute(.attachment, at: imageRange.location, effectiveRange: nil) as? NSTextAttachment)?.bounds.size, CGSize(width: 120, height: 80))
         }
         let historical = await MarkdownDocumentRenderer.render(document: doc, outline: loaded.outline, snapshot: theme, contentWidth: 600)

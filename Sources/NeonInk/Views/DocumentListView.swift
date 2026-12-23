@@ -66,6 +66,9 @@ struct DocumentListView: View {
 
             if store.libraries.isEmpty {
                 noLibrariesEmptyState(colors: colors)
+            } else if documents.isEmpty, let context = store.folderContext {
+                FolderContentsView(store: store, context: context)
+                    .id(context.source)
             } else if documents.isEmpty || selectedOfflineLibrary != nil, let state = store.restingReader {
                 switch state {
                 case .scanning, .reconnect:
@@ -434,8 +437,6 @@ struct DocumentListView: View {
             if !hasFilter, store.canBeginCreation {
                 Button("New Note") { store.beginCreation(.note) }
                     .buttonStyle(.borderedProminent).disabled(store.creation != nil)
-                Button("New Folder") { store.beginCreation(.folder) }
-                    .disabled(store.creation != nil)
             }
 
             if hasFilter {

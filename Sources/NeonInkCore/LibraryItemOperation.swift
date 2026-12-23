@@ -172,13 +172,14 @@ public struct LibraryItemPlan: Sendable {
         try commit(stateURL: stateURL, trashDirectory: nil)
     }
 
-    func commit(stateURL: URL, trashDirectory: URL?) throws -> TrashReceipt? {
+    func commit(stateURL: URL, trashDirectory: URL?, beforeMove: () throws -> Void = {}) throws -> TrashReceipt? {
         let lock = try LibraryMutationLock.acquire(root: liveRoot, stateURL: stateURL, exclusive: true, timeout: 1)
         defer { close(lock) }
         let root = try Self.root(library)
         defer { root.close() }
         let from = try Self.directory(source.parentPath, root: root)
         defer { close(from) }
+        if action == .move { try beforeMove() }
         let current = try Self(library: library, source: source, action: action, destination: destination)
         guard entries == current.entries, parentIdentity == current.parentIdentity else { throw ItemOperationError.changed }
         if let destination {

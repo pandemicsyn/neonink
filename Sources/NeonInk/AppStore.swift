@@ -84,6 +84,7 @@ public final class AppStore {
         }
     }
 
+    var choosingFolderParent = false
     var creation: LibraryCreationDraft?
     public var folderTreesByLibrary: [UUID: [FolderNode]] = [:]
     public var offlineLibraryIDs: Set<UUID> = []

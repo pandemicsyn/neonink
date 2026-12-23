@@ -271,10 +271,10 @@ extension AppStore {
         alert.runModal()
     }
 
-    private func askName(_ name: String, conflict: Bool, window: NSWindow) async -> String? {
+    private func askName(_ name: String, window: NSWindow) async -> String? {
         let alert = NSAlert()
-        alert.messageText = conflict ? "Choose another name" : "Rename “\(name)”"
-        alert.informativeText = conflict ? "An item or its history already uses this name. Nothing will be replaced." : "Keep the file extension. Links to this item may break."
+        alert.messageText = "Choose another name"
+        alert.informativeText = "An item or its history already uses this name. Nothing will be replaced."
         let field = NSTextField(string: name)
         field.frame.size = NSSize(width: 320, height: 24)
         alert.accessoryView = field
@@ -292,37 +292,42 @@ extension AppStore {
             defer { organizingItem = false }
             do {
                 var name = id.fileName
-                if rename {
-                    guard let value = await askName(name, conflict: false, window: window) else { return }
-                    name = value
-                }
                 let plan: LibraryItemPlan
-                while true {
-                    guard !name.unicodeScalars.contains("/") else { throw ItemOperationError.invalid }
-                    let target = action == .trash ? nil : (directory.isEmpty ? name : directory + "/" + name)
-                    if action == .move, target == id.relativePath { return }
-                    do {
-                        let candidate = try await Task.detached {
-                            try LibraryItemPlan(library: library, source: id.relativePath, action: action, destination: target)
-                        }.value
-                        try await checkHistory(candidate)
-                        plan = candidate
-                        break
-                    } catch ItemOperationError.occupied {
-                        let folder = latestSnapshotsByLibrary[id.libraryID]?.documents[id] == nil
-                        let ext = folder ? "" : (name as NSString).pathExtension
-                        let base = folder ? name : (name as NSString).deletingPathExtension
-                        guard let value = await askName(base + " copy" + (ext.isEmpty ? "" : "." + ext), conflict: true, window: window) else { return }
-                        name = value
+                let review: (LinkImpact, Set<Int>)?
+                if action == .move {
+                    guard rename || directory != id.directoryPath else { return }
+                    guard let result = await previewMove(id, library: library, directory: directory, rename: rename, window: window) else { return }
+                    review = result
+                    plan = result.0.plan
+                } else {
+                    review = nil
+                    while true {
+                        guard !name.unicodeScalars.contains("/") else { throw ItemOperationError.invalid }
+                        let target = action == .trash ? nil : (directory.isEmpty ? name : directory + "/" + name)
+                        do {
+                            let candidate = try await Task.detached {
+                                try LibraryItemPlan(library: library, source: id.relativePath, action: action, destination: target)
+                            }.value
+                            try await checkHistory(candidate)
+                            plan = candidate
+                            break
+                        } catch ItemOperationError.occupied {
+                            let folder = latestSnapshotsByLibrary[id.libraryID]?.documents[id] == nil
+                            let ext = folder ? "" : (name as NSString).pathExtension
+                            let base = folder ? name : (name as NSString).deletingPathExtension
+                            guard let value = await askName(base + " copy" + (ext.isEmpty ? "" : "." + ext), window: window) else { return }
+                            name = value
+                        }
                     }
                 }
-                if action != .copy, await confirmationAlert(plan, rename: rename).beginSheetModal(for: window) != .alertFirstButtonReturn { return }
+                if action == .trash, await confirmationAlert(plan).beginSheetModal(for: window) != .alertFirstButtonReturn { return }
                 try checkReady(library)
                 saveImmediately()
                 let state = persistence.fileURL
                 let recovery = action == .trash ? TrashRecovery(plan: plan, store: self) : nil
-                let receipt = try await performItemWrite(window: window, name: id.fileName) {
-                    try plan.execute(stateURL: state)
+                let (receipt, remaining): (LibraryItemPlan.TrashReceipt?, [String]) = try await performItemWrite(window: window, name: id.fileName) {
+                    if let (impact, repairs) = review { return (nil, try impact.execute(repairs, stateURL: state)) }
+                    return (try plan.execute(stateURL: state), [])
                 }
                 itemFeedback.receipt = nil
                 itemFeedback.pendingCopy = nil
@@ -334,6 +339,28 @@ extension AppStore {
                 if action == .copy { presentCopy(plan) }
                 try await reconcileItemChange(id.libraryID)
                 finishItemFeedback(id.libraryID)
+                if !remaining.isEmpty {
+                    let alert = NSAlert()
+                    alert.messageText = "Moved to “\(plan.destination ?? "")”. Some links still need attention."
+                    alert.informativeText = "The move is complete. Check for edits, drafts or permission changes before updating these links manually."
+                    let pending = review.map { $0.0.selected($0.1) } ?? [:]
+                    let details = remaining.map { path in
+                        let links = pending[path, default: []].map { $0.link + " → " + ($0.replacement ?? "") }
+                        return ([path] + links).joined(separator: "\n")
+                    }.joined(separator: "\n\n")
+                    let scroll = NSTextView.scrollableTextView()
+                    scroll.frame.size = NSSize(width: 400, height: 140)
+                    if let text = scroll.documentView as? NSTextView {
+                        text.isEditable = false
+                        text.string = details
+                    }
+                    alert.accessoryView = scroll
+                    alert.addButton(withTitle: "Open First Note")
+                    alert.addButton(withTitle: "Close")
+                    if await alert.beginSheetModal(for: window) == .alertFirstButtonReturn {
+                        openDocument(DocumentID(libraryID: id.libraryID, relativePath: remaining[0]), recordHistory: true)
+                    }
+                }
             } catch { showItemError(error) }
         }
     }
@@ -403,30 +430,23 @@ extension AppStore {
         }
     }
 
-    func confirmationAlert(_ plan: LibraryItemPlan, rename: Bool = false) -> NSAlert {
+    func confirmationAlert(_ plan: LibraryItemPlan) -> NSAlert {
         let alert = NSAlert()
-        if let destination = plan.destination {
-            let verb = rename ? "Rename" : "Move"
-            alert.messageText = "\(verb) “\(plan.source)”?"
-            alert.informativeText = "New path\n\(destination)\n\nLinks may break. Neon Ink won’t update them."
-            alert.addButton(withTitle: verb)
-        } else {
-            alert.messageText = "Move “\(plan.source)” to Trash?"
-            alert.informativeText = "Undo restores files only, for the last item moved to Trash this session. Approvals, review baselines and Inbox requests may be lost. Shared comments stay hidden."
-            if plan.isFolder {
-                let paths = plan.paths.dropFirst()
-                alert.informativeText += "\n\n\(paths.count) items, including hidden and excluded files"
-                let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 360, height: 180))
-                scroll.hasVerticalScroller = true
-                let view = NSTextView(frame: scroll.bounds)
-                view.isEditable = false
-                view.string = paths.map { String($0.unicodeScalars.dropFirst(plan.source.unicodeScalars.count + 1)) }.joined(separator: "\n")
-                view.isVerticallyResizable = true
-                scroll.documentView = view
-                alert.accessoryView = scroll
-            }
-            alert.addButton(withTitle: "Move to Trash").hasDestructiveAction = true
+        alert.messageText = "Move “\(plan.source)” to Trash?"
+        alert.informativeText = "Undo restores files only, for the last item moved to Trash this session. Approvals, review baselines and Inbox requests may be lost. Shared comments stay hidden."
+        if plan.isFolder {
+            let paths = plan.paths.dropFirst()
+            alert.informativeText += "\n\n\(paths.count) items, including hidden and excluded files"
+            let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 360, height: 180))
+            scroll.hasVerticalScroller = true
+            let view = NSTextView(frame: scroll.bounds)
+            view.isEditable = false
+            view.string = paths.map { String($0.unicodeScalars.dropFirst(plan.source.unicodeScalars.count + 1)) }.joined(separator: "\n")
+            view.isVerticallyResizable = true
+            scroll.documentView = view
+            alert.accessoryView = scroll
         }
+        alert.addButton(withTitle: "Move to Trash").hasDestructiveAction = true
         alert.addButton(withTitle: "Cancel")
         return alert
     }
