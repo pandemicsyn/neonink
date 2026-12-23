@@ -36,9 +36,13 @@ Neon Ink shows every [theme](themes.md) in one gallery and marks HTML files with
 
 ### Create and organize files and folders
 
-In the source build, select a library or folder and choose **File → New Note** (`⌘N`) or **New Folder** (`⇧⌘N`). You can also right-click the destination or use the buttons in an empty library. From All Libraries, choose a library if you have more than one.
+In the source build, select a library or folder and choose **File → New Note** (`⌘N`) or **New Folder** (`⇧⌘N`). You can also right-click the destination or click the folder-plus button beside a library or folder. From All Libraries, choose a library if you have more than one.
 
-Name the item in the sidebar. Press Return to create it or Escape to cancel. If the name is taken, enter a different one. New notes open ready to type. Neon Ink keeps the Markdown extension you enter (`.md`, `.markdown`, `.mdown` or `.mkd`) and adds `.md` to any other name. Empty folders stay visible after relaunch. Creating an item leaves agent permissions unchanged and keeps your own work out of the review Inbox.
+The new folder appears under its parent in the sidebar. Return creates and selects it. Escape cancels without writing a directory. If the name is taken, edit it in place.
+
+Folder counts show Markdown and HTML documents. When there are no notes, the list can show up to eight visible attachments directly inside the folder. Click a filename to reveal it in Finder, or choose **Show in Finder** to locate the folder. Large folders may show a partial list without a total. **New Note** targets the selected folder.
+
+Name a new note in the sidebar. Press Return to create it or Escape to cancel. If the name is taken, enter a different one. New notes open ready to type. Neon Ink keeps the Markdown extension you enter (`.md`, `.markdown`, `.mdown` or `.mkd`) and adds `.md` to any other name. Empty folders stay visible after relaunch. Creating an item leaves agent permissions unchanged and keeps your own work out of the review Inbox.
 
 To organize saved files, select a document or folder and open **Library**, or right-click the item. Finish active edits and saves first.
 
