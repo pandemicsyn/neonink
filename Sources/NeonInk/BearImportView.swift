@@ -24,6 +24,12 @@ struct BearImportView: View {
         _showWarnings = State(initialValue: plan?.warnings.isEmpty == false)
     }
 
+    private var importTitle: String {
+        guard task == nil else { return "Import" }
+        if imported != nil { return "Retry Saving Record" }
+        return pendingRegistration != nil ? "Retry Opening" : "Import"
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Import from Bear").font(.title2.bold())
@@ -58,7 +64,7 @@ struct BearImportView: View {
                     if let task { stopping = true; task.cancel() } else { dismiss() }
                 }.keyboardShortcut(.cancelAction).disabled(stopping || (published && task != nil))
                 if let plan {
-                    Button(imported != nil ? "Retry Saving Record" : published ? "Retry Opening" : "Import") { commit(plan) }
+                    Button(importTitle) { commit(plan) }
                         .keyboardShortcut(.defaultAction).disabled(task != nil || plan.noteCount == 0)
                 } else {
                     Button("Preview", action: preview).keyboardShortcut(.defaultAction)
@@ -181,12 +187,12 @@ struct BearImportView: View {
                 } else {
                     library = try await plan.open(in: store)
                 }
-                do {
-                    try await store.persistence.saveBearRecord(plan.snapshot.notePathsByID, libraryID: library.id)
-                } catch {
-                    imported = library
-                    throw error
-                }
+                // The files are now published and the library is connected.
+                // Only the private record can be retried from this point on.
+                imported = library
+                pendingRegistration = nil
+                stopping = false
+                try await store.persistence.saveBearRecord(plan.snapshot.notePathsByID, libraryID: library.id)
                 dismiss()
             } catch BearConversionPlan.Problem.registration(let url, let identity) {
                 pendingRegistration = identity
