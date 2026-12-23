@@ -407,6 +407,7 @@ public final class AppStore {
         presentationMode.isIsolatedHTML
     }
 
+    var showsTagBrowser = false
     public var isQuickOpenPresented: Bool = false
     var chooseFolderAfterQuickOpen = false
     var showsKeyboardHelp = false
@@ -1461,6 +1462,7 @@ public final class AppStore {
     private func configureSearchSessionCallbacks() {
         searchSession.onRebuildingStateChange = { [weak self] isRebuilding in
             self?.isRebuildingSearchIndex = isRebuilding
+            if !isRebuilding { self?.tagInventoryRevision &+= 1 }
         }
         searchSession.onSearchStateChange = { [weak self] state in
             self?.searchState = state

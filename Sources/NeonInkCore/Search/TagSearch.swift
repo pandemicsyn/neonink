@@ -97,19 +97,37 @@ extension SearchIndex {
     }
 
     public func tagCounts(in libraries: [LibraryRecord], allowedLibraryIDs: Set<UUID>? = nil) throws -> [String: Int] {
-        var scope = Self.connectedLibraryIDs(from: libraries, allowedLibraryIDs: allowedLibraryIDs)
         var counts: [String: Int] = [:]
+        try forEachTag(in: libraries, allowedLibraryIDs: allowedLibraryIDs) { name, _ in
+            counts[name, default: 0] += 1
+        }
+        return counts
+    }
+
+    /// The primary key covers synthetic ancestors too. Reading the memberships
+    /// in one pass keeps counts and uncapped document lists in agreement.
+    func tagDocuments(in libraries: [LibraryRecord]) throws -> [String: [DocumentID]] {
+        var documents: [String: [DocumentID]] = [:]
+        try forEachTag(in: libraries, allowedLibraryIDs: nil) { name, id in
+            documents[name, default: []].append(id)
+        }
+        return documents
+    }
+
+    private func forEachTag(in libraries: [LibraryRecord], allowedLibraryIDs: Set<UUID>?,
+                            visit: @escaping (String, DocumentID) -> Void) throws {
+        var scope = Self.connectedLibraryIDs(from: libraries, allowedLibraryIDs: allowedLibraryIDs)
         for library in libraries where scope.remove(library.id) != nil {
             let rules = LibraryFileSystem.normalizedExclusions(library.exclusions)
             try database.run("""
             SELECT d.path, t.tag FROM documents d JOIN document_tags t ON t.source = d.id
-            WHERE d.library = ? AND d.metadata_ready = 1
+            WHERE d.library = ? AND d.metadata_ready = 1 ORDER BY d.path
             """, [library.id.uuidString]) { row in
-                guard !LibraryFileSystem.isPathExcluded(relativePath: SearchDatabase.text(row, 0), normalizedExclusions: rules) else { return }
-                counts[SearchDatabase.text(row, 1), default: 0] += 1
+                let path = SearchDatabase.text(row, 0)
+                guard !LibraryFileSystem.isPathExcluded(relativePath: path, normalizedExclusions: rules) else { return }
+                visit(SearchDatabase.text(row, 1), DocumentID(libraryID: library.id, relativePath: path))
             }
         }
-        return counts
     }
 
     struct Selection {

@@ -977,6 +977,18 @@ public actor SearchIndexCoordinator {
         }
     }
 
+    public func tagDocuments(in libraries: [LibraryRecord]) async throws -> [String: [DocumentID]] {
+        guard !libraries.isEmpty, !isRebuilding else { return [:] }
+        do {
+            let activeIndex = try loadIndex()
+            guard !requiresRebuildAfterRecovery else { throw SearchDatabaseError.recoveryRequired }
+            return try await activeIndex.tagDocuments(in: libraries)
+        } catch let error as SearchDatabaseError where error.isCorruption {
+            if !requiresRebuildAfterRecovery { invalidateOpenIndex() }
+            throw error
+        }
+    }
+
     public func tagSuggestions(in libraries: [LibraryRecord]) async throws -> [TagSuggestion] {
         guard !libraries.isEmpty, !isRebuilding else { return [] }
         let activeIndex = try loadIndex()
