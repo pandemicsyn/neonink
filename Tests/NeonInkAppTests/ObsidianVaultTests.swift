@@ -10,6 +10,17 @@ struct ObsidianVaultTests {
         return root.resolvingSymlinksInPath()
     }
 
+    @Test func `unavailable vault keeps the selected location for Finder and retry`() throws {
+        let root = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let vault = root.appending(path: "Unreachable", directoryHint: .isDirectory)
+        let result = VaultPreview.inspectFolder(vault, libraries: [])
+        #expect(result.root == LibraryFileSystem.canonicalDirectoryURL(for: vault))
+        #expect(result.destination == nil)
+        #expect(result.problem != nil)
+        #expect(result.markdown == 0)
+    }
+
     @Test func `folder aware scan preserves empty folders and prunes before collecting`() throws {
         let root = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }

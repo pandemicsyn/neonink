@@ -63,7 +63,8 @@ struct VaultPreview: Sendable {
         let library: LibraryRecord
         switch WorkspaceLibraries.validate(url, among: libraries) {
         case .unavailable:
-            return VaultPreview(problem: "This folder is unavailable. Check its location or browse to another folder.")
+            preview.problem = "This folder is unavailable. Check its location or browse to another folder."
+            return preview
         case .overlap(let overlap):
             preview.destination = .existing(overlap)
             library = overlap.existingLibrary
