@@ -326,6 +326,21 @@ final class WorkspaceNavigationTests: XCTestCase {
         }
     }
 
+    func testCompactPassageStartsOnAWholeWordAndKeepsTheHighlight() throws {
+        let snippet = "Remember to bring settings with the camera table 🌌 tonight."
+        let match = (snippet as NSString).range(of: "tonight")
+        let fileID = file("Aurora.md").id
+        let result = SearchResultRowItem(documentID: fileID, title: "Aurora", libraryName: "Field Notes",
+                                         snippet: snippet, highlights: [.init(location: match.location, length: match.length)])
+        let brief = SearchPassage.excerpt(result, compact: true)
+        XCTAssertEqual(String(brief.characters), "…with the camera table 🌌 tonight.")
+        let range = try XCTUnwrap(brief.range(of: "tonight"))
+        XCTAssertEqual(brief[range].inlinePresentationIntent, .stronglyEmphasized)
+        XCTAssertEqual(String(SearchPassage.excerpt(result, compact: false).characters), snippet)
+        let unmatched = SearchResultRowItem(documentID: fileID, title: "Aurora", libraryName: "Field Notes", snippet: snippet)
+        XCTAssertEqual(String(SearchPassage.excerpt(unmatched, compact: true).characters), snippet)
+    }
+
     func testPassageUsesSectionAndUnicodeSafeSnippetInsteadOfFirstOccurrence() {
         let text = "A green light.\n\n🌌 Another green light over the ridge." as NSString
         let snippet = "…Another green light over the ridge."

@@ -546,10 +546,16 @@ enum SearchPassage {
         let segments = result.snippetSegments()
         var text = AttributedString()
         var reachedMatch = false
+        let trimPrefix = compact && segments.contains(where: \.isHighlighted)
         for segment in segments {
             var fragment = segment.text
-            if compact, !reachedMatch, !segment.isHighlighted, fragment.count > 25 {
-                fragment = "…" + fragment.suffix(25)
+            if trimPrefix, !reachedMatch, !segment.isHighlighted {
+                let tail = fragment.suffix(25)
+                if tail.startIndex > fragment.startIndex {
+                    let boundary = fragment[fragment.index(before: tail.startIndex)].isWhitespace
+                    let words = boundary ? tail : tail.drop(while: { !$0.isWhitespace })
+                    fragment = "…" + (words.isEmpty ? tail : words.drop(while: \.isWhitespace))
+                }
             }
             var part = AttributedString(fragment)
             if segment.isHighlighted {

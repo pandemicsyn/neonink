@@ -155,6 +155,7 @@ struct QuickOpenSheet: View {
                                 Text("Exact filename elsewhere").font(.headline).padding(.leading, 10).accessibilityAddTraits(.isHeader)
                                 ForEach(rows.prefix(results.outsideCount)) { row in
                                     resultRow(row, selected: row.id == selected?.id, showLibrary: true)
+                                        .id(row.id)
                                 }
                                 Text("Partial path matches in \(searchLocation)").font(.headline).padding(.leading, 10).accessibilityAddTraits(.isHeader)
                             }
