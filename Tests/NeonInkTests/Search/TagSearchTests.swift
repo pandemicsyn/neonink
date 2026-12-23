@@ -145,6 +145,28 @@ extension TagSearchTests {
         #expect(DocumentSearchQuery(parsing: "tag:one//two").requiredTags.isEmpty)
     }
 
+    @Test func `excluded note between visible multi-tag notes keeps membership order and counts`() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let index = try SearchIndex(databaseURL: root.appendingPathComponent("search.sqlite"))
+        var library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        // Insert out of path order, then change exclusions before the index catches up.
+        let records = ["C", "A", "B"].map { name in
+            var record = SearchRecord(libraryID: library.id, relativePath: name + ".md", revision: "1",
+                                      title: name, headings: [], body: "", outboundLinks: [])
+            record.metadata = MarkdownMetadata.extract(from: "#trip/\(name) #trip #photo")
+            return record
+        }
+        try await index.upsert(records)
+        library.exclusions.append("B.md")
+        let inventory = try await index.tagDocuments(in: [library])
+        #expect(inventory.mapValues { $0.map(\.relativePath) } == [
+            "photo": ["A.md", "C.md"], "trip": ["A.md", "C.md"],
+            "trip/a": ["A.md"], "trip/c": ["C.md"]
+        ])
+        #expect(try await index.tagCounts(in: [library]) == ["photo": 2, "trip": 2, "trip/a": 1, "trip/c": 1])
+    }
+
     @Test func `large scoped inventory`() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

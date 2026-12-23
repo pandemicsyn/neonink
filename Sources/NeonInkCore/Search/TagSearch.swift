@@ -119,13 +119,22 @@ extension SearchIndex {
         var scope = Self.connectedLibraryIDs(from: libraries, allowedLibraryIDs: allowedLibraryIDs)
         for library in libraries where scope.remove(library.id) != nil {
             let rules = LibraryFileSystem.normalizedExclusions(library.exclusions)
+            // All memberships for a note are adjacent. Resolve its path once,
+            // including when exclusions hide the entire group.
+            var lastRow: Int64?
+            var current: DocumentID?
             try database.run("""
-            SELECT d.path, t.tag FROM documents d JOIN document_tags t ON t.source = d.id
+            SELECT d.id, d.path, t.tag FROM documents d JOIN document_tags t ON t.source = d.id
             WHERE d.library = ? AND d.metadata_ready = 1 ORDER BY d.path
             """, [library.id.uuidString]) { row in
-                let path = SearchDatabase.text(row, 0)
-                guard !LibraryFileSystem.isPathExcluded(relativePath: path, normalizedExclusions: rules) else { return }
-                visit(SearchDatabase.text(row, 1), DocumentID(libraryID: library.id, relativePath: path))
+                let id = SearchDatabase.int64(row, 0)
+                if id != lastRow {
+                    lastRow = id
+                    let path = SearchDatabase.text(row, 1)
+                    current = LibraryFileSystem.isPathExcluded(relativePath: path, normalizedExclusions: rules)
+                        ? nil : DocumentID(libraryID: library.id, relativePath: path)
+                }
+                if let current { visit(SearchDatabase.text(row, 2), current) }
             }
         }
     }
