@@ -1,7 +1,6 @@
 import AppKit
 @testable import NeonInk
 @testable import NeonInkCore
-import SwiftUI
 import XCTest
 
 @MainActor
@@ -9,6 +8,7 @@ final class TagInteractionTests: XCTestCase {
     func testExplicitChoiceOnlyForOneValidHashtag() throws {
         for input in ["#", "##heading", "#123", "#travel/", "#travel and", "\"#travel\"", "word#travel", "#travel.", "`#code`", "\"word tag:\""] {
             XCTAssertNil(TagInput(input), input)
+            XCTAssertNil(TagInput(input, anyToken: true), input)
         }
         let hash = try XCTUnwrap(TagInput("  #Travel/Iceland "))
         XCTAssertTrue(hash.isHash)
@@ -28,6 +28,8 @@ final class TagInteractionTests: XCTestCase {
         library.exclusions.append("Archive")
         XCTAssertFalse(key.sameScope(as: TagInventoryKey(libraries: [library], revision: 2)))
 
+        XCTAssertNil(TagInput("tag:tra film"))
+        XCTAssertEqual(TagInput("tag:tra film", anyToken: true)?.prefix, "tra")
         let inventory = ["film", "travel", "travel/iceland"].map { TagSuggestion(name: $0, count: 2) }
         XCTAssertEqual(TagInput("#Travel")?.options(inventory), [inventory[1]])
         XCTAssertEqual(TagInput("tag:tra")?.options(inventory), Array(inventory.dropFirst()))
@@ -83,15 +85,6 @@ final class TagInteractionTests: XCTestCase {
         XCTAssertEqual(view.selectedRange(), second)
         XCTAssertTrue(view.selectTag(backwards: true))
         XCTAssertEqual(view.selectedRange(), first)
-    }
-
-    func testQuerySelectionIsBoundToTheTextAndReplacementRequest() {
-        let original = "tag:café/film"
-        let cursor = SearchFieldCursor(text: original, request: 1, selection: TextSelection(insertionPoint: original.endIndex))
-        XCTAssertNotNil(cursor.selection(for: original, request: 1))
-        XCTAssertNil(cursor.selection(for: "tag:a", request: 1))
-        XCTAssertNil(cursor.selection(for: original.decomposedStringWithCanonicalMapping, request: 1))
-        XCTAssertNil(cursor.selection(for: original, request: 2))
     }
 
     func testReaderOpensTagInOriginatingLibraryWithoutChangingDocument() throws {

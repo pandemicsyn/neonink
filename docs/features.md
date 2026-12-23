@@ -32,7 +32,7 @@ Neon Ink shows every [theme](themes.md) in one gallery and marks HTML files with
 - **Follow wiki links in the source build.** Click `[[Iceland]]` in Read or Command-click in Live. Use `[[Trips/Iceland#Route|Directions]]` to give a section a shorter label or `[[#Route]]` to stay in this note. Use a name from the note’s YAML `aliases` list once indexing finishes, or include `.md` or `.markdown` to specify a filename. For a relative path, start with `./` or `../`. When several paths match, use the arrow keys to choose a folder, then press Return to open or Escape to cancel. Plain links keep Read or Live. A heading in another note opens in Read. Press ⌘[ to return to your previous mode and passage. For an unavailable reference, retry or search the library’s text for the name without its file extension. The Backlinks panel shows the source heading and nearby text for unambiguous wiki references. The agent tool `get_backlinks` still reads ordinary links only.
 - **Use embeds in the source build.** Put `![[Blue hour.png|480]]` on its own line for a 480-point preview, or use `480x320` to set both dimensions. Read and Live align the picture with the text and shrink it to fit a narrower column. Use `![[Blue hour.png|Northern lights over the ridge]]` to supply a description instead of a size. Click the image in Read or Command-click it in Live to see the filename, folder and actions. In Live you can also put the caret on the image line and press Option-Command-Return. Press Return to open a supported file like a PNG or PDF, or reveal a CSV in Finder. Escape closes the sheet. A section embed like `![[Iceland#Route]]` links to the original section. Comparisons keep the saved reference.
 - **In the source build.** [Organize files and folders](#create-and-organize-files-and-folders), [open an Obsidian vault](#import-obsidian-vaults) or [search by tag](#tags-and-smart-collections).
-- **Planned for milestone 7.** Guided imports from Obsidian and [Bear](#import-from-bear), favorites, pins and [smart collections](#tags-and-smart-collections).
+- **Planned for milestone 7.** Guided [Bear imports](#import-from-bear), favorites, pins and [smart collections](#tags-and-smart-collections).
 - **Future ideas.** Recents, YAML frontmatter filters, broken-link and unlinked-mention discovery, templates, daily notes and global quick capture.
 
 ### Create and organize files and folders
@@ -75,11 +75,11 @@ If the vault is already inside a library, expand **Full paths** to check both lo
 
 **Add Library** opens the original folder in place. You can keep using the same files in both apps. Importing leaves notes, attachments and Obsidian settings untouched. It creates no Inbox requests and grants no agent access.
 
-Once indexing finishes, follow wiki links by name, alias or path and [find notes by tag](#tags-and-smart-collections). The same links and embeds work in other Markdown libraries. When you compare saved revisions, Neon Ink shows the saved reference. Approving a revision covers only that note.
+Once indexing finishes, follow wiki links by name, alias or path and [find notes by tag](#tags-and-smart-collections). Before you [rename or move a note](#create-and-organize-files-and-folders), check which links will break or open a different file. The same links and embeds work in other Markdown libraries. When you compare saved revisions, Neon Ink shows the saved reference. Approving a revision covers only that note.
 
 **Still planned for [milestone 7](../ROADMAP.md#7-navigate-and-organize-your-workspace)**
 
-- Browse tags and preview link changes before renaming a note.
+- Browse all tags in the vault without entering a search.
 - When following an embedded file, distinguish a missing attachment from one waiting for iCloud to download.
 - Respect the vault’s line breaks, render `<br>` as a break, hide `%% comments %%` while reading and show their changes in source comparisons. Preserve unfamiliar properties and plugin blocks when editing, without running plugin code.
 
@@ -107,7 +107,7 @@ In the source build, open **Search text** (`⌥⌘F`) and choose one library or 
 
 Search for `#travel` to see text matches. Choose **Search tag travel** (Control-Return) to include notes tagged only in YAML and notes with nested tags. Tag results show the matching branch. Add words to see excerpts instead. In Read, click a hashtag or select it with Control-T and press Return to search that document’s library. In Live Preview, Command-click the tag.
 
-Type `tag:` or `-tag:` and use the arrow keys and Return to insert a tag. Counts cover the chosen scope before other filters apply. Press Control-Return while suggestions are open to search for the operator as text.
+Type `tag:` or `-tag:` and use the arrow keys and Return to insert a tag. Continue typing to add another filter. For example, complete `tag:travel`, press Space and add `-tag:archived`. Counts cover the chosen scope before other filters apply. Press Control-Return while suggestions are open to search for the operator as text.
 
 Neon Ink reads inline tags and the YAML `tags` and `aliases` properties at the beginning of Markdown files. Use a single value or a list. Quote YAML values that start with `#`. Properties stay in the source and out of the reading outline. You can use `&` and `*` as punctuation in text and comments. Neon Ink treats malformed or deeply nested headers, headers over 64 KiB and headers that use YAML anchors or alias references as ordinary Markdown. Rebuilding search restores the local index from your files.
 
@@ -115,7 +115,7 @@ The sidebar follows the folders you see in Finder. Add `#travel/iceland` and `#p
 
 **Planned for [milestone 7](../ROADMAP.md#7-navigate-and-organize-your-workspace)**
 
-- **Browse tags.** Selecting `#travel` includes its nested tags and counts each note once.
+- **Browse tags.** Explore the tag hierarchy and open a branch without typing a query.
 - **Save a search.** Combine tags with text, library and reading filters. Save the filters as a smart collection that updates as notes change. Favorites, pins and saved searches stay in local app data.
 
 **Proposed controls.** Suggest tags as you type `#`. Let the tag picker edit the YAML list. Show search filters as removable chips.
