@@ -923,16 +923,138 @@ final class AppEditorControllerTests: XCTestCase {
         }
     }
 
-    func testBacklinkWhitespacePreservesLinkedOccurrenceAndRenderedRange() {
-        let snippet = "📷 camera table and [camera table]."
-        let hit = (snippet as NSString).range(of: "camera table", options: .backwards)
-        let item = SearchResultRowItem(documentID: DocumentID(libraryID: UUID(), relativePath: "Notes.md"),
-                                       title: "Notes", libraryName: "Library", snippet: snippet,
-                                       highlights: [.init(location: hit.location, length: hit.length)])
-        let text = "Intro\n📷 camera table\n and  [camera\t  table]." as NSString
-        XCTAssertEqual(item.backlinkRange(in: text, from: 6), text.range(of: "camera\t  table"))
-        XCTAssertNil(item.backlinkRange(in: text, from: 10))
-        XCTAssertNil(item.backlinkRange(in: "Other camera table", from: 0))
+    func testBacklinkLabelsAndHeadingSurviveWidthChange() async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Notes")
+        let library = LibraryRecord(displayName: "Field Notes", rootPath: root.path)
+        let start = DocumentID(libraryID: library.id, relativePath: "Dispatch.md")
+        try writeUTF8("# Dispatch", to: start.relativePath, in: root)
+        let longLabel = String(repeating: "exposure ", count: 10) + "notes"
+        let body = "# Plan\n\n" + String(repeating: "A distant ridge.\n\n", count: 90) + """
+        ## New settings
+
+        [camera **table** 👩🏽‍🚀](Dispatch.md)
+
+        [[Dispatch| lens ]]
+
+        [\(longLabel)](Dispatch.md)
+        """
+        try writeUTF8(body, to: "Plan.md", in: root)
+        let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("index.sqlite"))
+        _ = try await index.syncLibrary(library)
+        let results = try await index.backlinks(libraryID: library.id, relativePath: start.relativePath, in: [library])
+        let rows = SearchPresentationAdapter.makeBacklinkRowItems(from: results, libraryNamesByID: [:], targetLibraryID: library.id)
+        XCTAssertEqual(rows.count, 3)
+        let (store, _, _) = try makeStore(appSupportDir: workspace, libraries: [library])
+        store.documentsByLibrary[library.id] = try LibraryFileSystem.scanLibrary(library).get()
+        store.openDocument(start)
+        await flushDocumentWork(store)
+        store.handleLinkTap(rawHref: try XCTUnwrap(WikiLink.matches("[[Plan#New settings|Exposure]]").first).href)
+        await store.wikiTask?.value
+        await flushDocumentWork(store)
+        let rendered = try XCTUnwrap(store.renderedDocument)
+        let heading = try XCTUnwrap(rendered.heading(forSlug: "new-settings"))
+        store.reRenderPreservingAnchor(contentWidth: 461)
+        await flushDocumentWork(store)
+        XCTAssertEqual(store.pendingScrollTarget, .characterOffset(heading.range.location))
+        let text = rendered.attributedString.string as NSString
+        for (row, expected) in zip(rows, ["camera table 👩🏽‍🚀", "lens", longLabel]) {
+            let occurrence = try XCTUnwrap(row.occurrence)
+            let range = try XCTUnwrap(rendered.backlinkRange(occurrence, revision: store.currentDocumentRevision))
+            XCTAssertEqual(text.substring(with: range).trimmingCharacters(in: .whitespaces), expected)
+            XCTAssertNil(rendered.backlinkRange(occurrence, revision: "stale"))
+        }
+    }
+
+    func testBacklinksSelectTheIndexedLinkRatherThanIdenticalText() async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Notes")
+        let library = LibraryRecord(displayName: "Field Notes", rootPath: root.path)
+        let start = DocumentID(libraryID: library.id, relativePath: "Dispatch.md")
+        try writeUTF8("# Dispatch", to: start.relativePath, in: root)
+        try writeUTF8("# Archive", to: "Archive.md", in: root)
+        let link = "[camera table](Dispatch.md)"
+        let body = """
+        # One night, two peaks
+
+        ## Compare the frames
+
+        Check the camera table today.
+
+        Check the [camera table](Archive.md) today.
+
+        Check the [camera table](Dispatch.md) today.
+
+        \(String(repeating: "🌠 After sunset\n\n", count: 90))
+
+        Check the [[Dispatch|camera table]] today.
+
+        | Equipment | Notes |
+        | --- | --- |
+        | Lens | \(link) |
+
+        \(link)\(link)
+
+        Check the [camera   table](Dispatch.md) today.
+        """
+        let url = try writeUTF8(body, to: "Shoot-Plan.md", in: root)
+        let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("index.sqlite"))
+        _ = try await index.syncLibrary(library)
+        let results = try await index.backlinks(libraryID: library.id, relativePath: start.relativePath, in: [library])
+        let rows = SearchPresentationAdapter.makeBacklinkRowItems(from: results, libraryNamesByID: [:], targetLibraryID: library.id)
+        XCTAssertEqual(rows.count, 6)
+        XCTAssertEqual(rows.map(\.repetition), ["1 of 3", "2 of 3", nil, "1 of 2", "2 of 2", "3 of 3"])
+        let (store, _, _) = try makeStore(appSupportDir: workspace, libraries: [library])
+        store.openDocument(start)
+        await flushDocumentWork(store)
+        store.selectInspector(.backlinks)
+        store.backlinkNavigation.filter = "camera"
+        for (index, row) in rows.enumerated().reversed() {
+            store.backlinkNavigation.selectedID = row.id
+            store.openBacklink(row)
+            await flushDocumentWork(store)
+            let text = try XCTUnwrap(store.renderedDocument?.attributedString.string)
+            let matches = try NSRegularExpression(pattern: #"camera\s+table"#).matches(in: text, range: NSRange(location: 0, length: text.utf16.count))
+            XCTAssertEqual(matches.count, 8)
+            let expected = try XCTUnwrap(matches.dropFirst(index + 2).first?.range)
+            XCTAssertEqual(store.findMatches, [expected])
+            XCTAssertTrue(store.isBacklinkHighlight)
+            if index == 0 {
+                store.nextFindMatch()
+                XCTAssertTrue(store.isBacklinkHighlight)
+                store.previousFindMatch()
+                XCTAssertTrue(store.isBacklinkHighlight)
+                XCTAssertTrue(store.setShowSourceView(true))
+                XCTAssertFalse(store.isBacklinkHighlight)
+                XCTAssertTrue(store.findMatches.isEmpty)
+                _ = store.setShowSourceView(false)
+            } else if index == 2 {
+                store.updateFindQuery("camera")
+                XCTAssertFalse(store.isBacklinkHighlight)
+                XCTAssertGreaterThan(store.findMatches.count, 1)
+                store.closeFind()
+            }
+            if index == 1 {
+                store.reRenderPreservingAnchor(contentWidth: 461)
+                await flushDocumentWork(store)
+                XCTAssertEqual(store.pendingScrollTarget, .characterOffset(expected.location))
+                store.reportReadingPosition(characterOffset: 0, scrollFraction: 0)
+                store.reRenderPreservingAnchor(contentWidth: 478)
+                await flushDocumentWork(store)
+                XCTAssertEqual(store.pendingScrollTarget, .characterOffset(0))
+            }
+            store.goBack()
+            await flushDocumentWork(store)
+            XCTAssertEqual(store.currentDocumentID, start)
+            XCTAssertEqual(store.backlinkNavigation.selectedID, row.id)
+            XCTAssertEqual(store.backlinkNavigation.filter, "camera")
+        }
+        try body.replacingOccurrences(of: link, with: "[camera table](Archive.md)").write(to: url, atomically: true, encoding: .utf8)
+        store.openBacklink(try XCTUnwrap(rows.first))
+        await flushDocumentWork(store)
+        XCTAssertTrue(store.findMatches.isEmpty)
     }
 
     func testLinkModesHistoryBacklinkAndMissingRecovery() async throws {
@@ -1018,9 +1140,10 @@ final class AppEditorControllerTests: XCTestCase {
         store.selectInspector(.backlinks)
         store.backlinkNavigation.filter = "camera"
         store.backlinkNavigation.selectedID = "mention"
-        let row = BacklinkRowItem(sourceDocumentID: target, sourceTitle: "One night", libraryName: "Notes",
-                                  linkText: "camera table", contextSnippet: "Check the camera table today.",
-                                  sourceHeading: "Compare the frames", sourceHeadingSlug: "compare-the-frames")
+        let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("index.sqlite"))
+        _ = try await index.syncLibrary(library)
+        let results = try await index.backlinks(libraryID: library.id, relativePath: start.relativePath, in: [library])
+        let row = try XCTUnwrap(SearchPresentationAdapter.makeBacklinkRowItems(from: results, libraryNamesByID: [:], targetLibraryID: library.id).first)
         store.openBacklink(row)
         await settle()
         XCTAssertEqual(store.currentDocumentID, target)

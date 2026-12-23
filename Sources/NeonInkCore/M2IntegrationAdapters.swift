@@ -516,10 +516,14 @@ public enum SearchPresentationAdapter {
             let isDuplicate = (fileNameCounts[fileName.lowercased()] ?? 0) > 1
             let title = result.title.trimmingCharacters(in: .whitespacesAndNewlines)
 
-            let references = result.references.sorted { $0.order < $1.order }
+            let references = result.references.sorted { $0.reference.order < $1.reference.order }
+            let keys = references.map { [$0.reference.heading, $0.reference.excerpt, $0.reference.label] }
+            let totals = Dictionary(grouping: keys, by: { $0 }).mapValues(\.count)
+            var seen: [[String?]: Int] = [:]
             let baseID = "\(docID.libraryID.uuidString)::\(docID.relativePath)"
-            return (references.isEmpty ? [nil] : references.map(Optional.some)).map { reference in
-                BacklinkRowItem(
+            return (references.isEmpty ? [nil] : references.map(Optional.some)).enumerated().map { index, occurrence in
+                let reference = occurrence?.reference
+                var row = BacklinkRowItem(
                     id: reference.map { "\(baseID)::\($0.order)" } ?? baseID,
                     sourceDocumentID: docID,
                     sourceTitle: title.isEmpty ? fileName : title,
@@ -535,6 +539,12 @@ public enum SearchPresentationAdapter {
                     isCrossLibrary: docID.libraryID != targetLibraryID,
                     isDuplicateFileName: isDuplicate
                 )
+                row.occurrence = occurrence
+                if keys.indices.contains(index), let total = totals[keys[index]], total > 1 {
+                    seen[keys[index], default: 0] += 1
+                    row.repetition = "\(seen[keys[index], default: 0]) of \(total)"
+                }
+                return row
             }
         }
     }

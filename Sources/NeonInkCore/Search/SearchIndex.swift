@@ -40,7 +40,15 @@ public struct SearchRecord: Sendable, Equatable {
 }
 
 public struct SearchResult: Sendable, Equatable, Hashable {
-    var references: [IndexedLinkReference] = []
+    var references: [BacklinkOccurrence] = []
+
+    mutating func appendReferences(_ entries: [IndexedLinkReference], href: String) {
+        let labels = entries.map(\.label)
+        for (index, entry) in entries.enumerated() {
+            references.append(BacklinkOccurrence(reference: entry, revision: revision, href: href, index: index, labels: labels))
+        }
+    }
+
     public let libraryID: UUID
     public let relativePath: String
     public let revision: String
@@ -442,7 +450,7 @@ public actor SearchIndex {
         let decoder = JSONDecoder()
         try database.run(
             """
-            SELECT d.path, d.revision, d.title, c.excerpts
+            SELECT d.path, d.revision, d.title, c.excerpts, c.raw_href
             FROM documents d JOIN links l ON l.source = d.id
             LEFT JOIN link_candidates c ON c.source = l.source AND c.candidate_target = l.target AND c.resolved = 1
             WHERE d.library = ? AND l.target = ? ORDER BY d.path, c.raw_href
@@ -455,7 +463,7 @@ public actor SearchIndex {
                                             revision: SearchDatabase.text(statement, 1), title: SearchDatabase.text(statement, 2)))
             }
             if let references = try? decoder.decode([IndexedLinkReference].self, from: Data(SearchDatabase.text(statement, 3).utf8)) {
-                matches[matches.count - 1].references.append(contentsOf: references)
+                matches[matches.count - 1].appendReferences(references, href: SearchDatabase.text(statement, 4))
             }
         }
         return try addingWikiBacklinks(to: matches, libraryID: libraryID, target: relativePath)

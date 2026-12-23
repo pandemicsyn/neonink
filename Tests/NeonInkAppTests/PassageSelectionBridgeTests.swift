@@ -97,6 +97,53 @@ final class PassageSelectionBridgeTests: XCTestCase {
         return (view, coordinator, scrollView)
     }
 
+    func testBacklinkHighlightKeepsLinkAndClearsBeforeFind() async throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (loaded, rendered) = try await renderMarkdown("[first](note.md) [second](note.md)", in: root)
+        let range = (rendered.attributedString.string as NSString).range(of: "second")
+        XCTAssertNotEqual(range.location, NSNotFound)
+        for scheme in [ThemeAppearance.light, .dark] {
+            let snapshot = AppearancePreferences.default.snapshot(for: scheme)
+            func view(_ revision: Int, matches: [NSRange], backlink: Bool) -> SelectableReaderView {
+                SelectableReaderView(
+                    renderedDocument: rendered, sourceText: loaded.sourceText, sourceRevision: loaded.contentRevision,
+                    documentFormat: .markdown, isSourceMode: false, themeSnapshot: snapshot,
+                    findMatches: matches, activeFindMatchIndex: 0, findRevision: revision,
+                    isBacklinkHighlight: backlink, scrollTarget: nil, scrollRequestRevision: 0,
+                    onContentWidthChange: { _ in }, onReadingPositionChange: { _, _ in }, onLinkTap: { _ in }
+                )
+            }
+            let active = view(1, matches: [range], backlink: true)
+            let coordinator = active.makeCoordinator()
+            let scroll = coordinator.makeScrollView()
+            defer { withExtendedLifetime(scroll) {} }
+            coordinator.applyViewUpdate(active)
+            let layout = try XCTUnwrap(coordinator.layoutManager)
+            func temporary(_ key: NSAttributedString.Key) -> NSColor? {
+                layout.temporaryAttribute(key, atCharacterIndex: range.location, effectiveRange: nil) as? NSColor
+            }
+            let ink = HexColor(nsColor: try XCTUnwrap(temporary(.foregroundColor)))
+            let fill = HexColor(nsColor: try XCTUnwrap(temporary(.backgroundColor)))
+            let page = snapshot.colors.readerBackground
+            let background = HexColor(
+                red: fill.red * fill.alpha + page.red * (1 - fill.alpha),
+                green: fill.green * fill.alpha + page.green * (1 - fill.alpha),
+                blue: fill.blue * fill.alpha + page.blue * (1 - fill.alpha)
+            )
+            XCTAssertGreaterThanOrEqual(ink.contrastRatio(with: background), 4.5)
+            XCTAssertNil(layout.temporaryAttribute(.foregroundColor, atCharacterIndex: 0, effectiveRange: nil))
+            XCTAssertNotNil(layout.textStorage?.attribute(.link, at: range.location, effectiveRange: nil))
+            XCTAssertEqual(coordinator.textView?.linkTextAttributes?[.underlineStyle] as? Int, NSUnderlineStyle.single.rawValue)
+            coordinator.applyViewUpdate(view(2, matches: [range], backlink: false))
+            XCTAssertNil(temporary(.foregroundColor))
+            XCTAssertEqual(temporary(.backgroundColor), snapshot.colors.accent.nsColor.withAlphaComponent(0.55))
+            coordinator.applyViewUpdate(view(3, matches: [], backlink: false))
+            XCTAssertNil(temporary(.backgroundColor))
+            XCTAssertNil(temporary(.foregroundColor))
+        }
+    }
+
     private func flushMainActorTasks() async {
         for _ in 0..<4 {
             await Task.yield()

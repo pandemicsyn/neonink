@@ -1117,6 +1117,7 @@ struct ReaderContainerView: View {
             findMatches: store.findMatches,
             activeFindMatchIndex: store.currentFindMatchIndex,
             findRevision: store.findRevision,
+            isBacklinkHighlight: store.isBacklinkHighlight,
             scrollTarget: store.pendingScrollTarget,
             scrollRequestRevision: store.scrollRequestRevision,
             passageSelectionController: store.passageSelection,

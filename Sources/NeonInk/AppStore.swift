@@ -39,6 +39,7 @@ public struct NavigationEntry: Equatable {
     }
 
     var inspector: Inspector?
+    var backlink: BacklinkOccurrence?
 }
 
 public enum WorkspaceMiddlePane: Equatable, Sendable {
@@ -482,6 +483,8 @@ public final class AppStore {
     /// Monotonically increasing revision when a scroll target or find highlight updates.
     public var scrollRequestRevision: Int = 0
     public var findRevision: Int = 0
+    // Belongs to the match set, so cycling a single result keeps its styling.
+    private(set) var isBacklinkHighlight = false
 
     public struct RenderedDocumentBinding: Equatable, Sendable {
         public let documentID: DocumentID
@@ -1524,15 +1527,18 @@ public final class AppStore {
     }
 
     private func revealSearchDestination(in rendered: RenderedMarkdownDocument) {
-        guard let destination = searchDestination, destination.documentID == currentDocumentID else { return }
-        searchDestination = nil
-        let start = rendered.headings.first { $0.outline.slug == destination.matchedHeadingSlug }?.range.location ?? 0
-        let text = rendered.attributedString.string as NSString
         let range: NSRange
-        if navigationDestination != nil {
-            guard let match = destination.backlinkRange(in: text, from: start) else { return }
+        let backlink = navigationDestination?.backlink
+        if let occurrence = backlink {
+            navigationDestination?.backlink = nil
+            guard navigationDestination?.documentID == currentDocumentID,
+                  let match = rendered.backlinkRange(occurrence, revision: currentDocumentRevision) else { return }
             range = match
         } else {
+            guard let destination = searchDestination, destination.documentID == currentDocumentID else { return }
+            searchDestination = nil
+            let start = rendered.headings.first { $0.outline.slug == destination.matchedHeadingSlug }?.range.location ?? 0
+            let text = rendered.attributedString.string as NSString
             guard let match = SearchPassage.match(destination, in: text, from: start) else { return }
             range = match
         }
@@ -1540,8 +1546,17 @@ public final class AppStore {
         findMatches = [range]
         currentFindMatchIndex = 0
         findRevision &+= 1
+        isBacklinkHighlight = backlink != nil
+        seedNavigationAnchor(at: range.location, in: rendered)
         pendingScrollTarget = .range(range)
         scrollRequestRevision &+= 1
+    }
+
+    /// A scroller can change the width before TextKit reports the first
+    /// visible line. Seed that reflow once, then let scrolling replace it.
+    private func seedNavigationAnchor(at offset: Int, in rendered: RenderedMarkdownDocument) {
+        let fraction = Double(offset) / Double(max(1, rendered.attributedString.length))
+        currentLiveAnchor = rendered.makeReadingAnchor(atCharacterOffset: offset, scrollFraction: fraction)
     }
 
     public func refreshBacklinksForCurrentDocument() {
@@ -1554,19 +1569,12 @@ public final class AppStore {
     }
 
     public func openBacklink(_ item: BacklinkRowItem) {
-        let passage = item.contextSnippet.flatMap { text -> SearchResultRowItem? in
-            guard !text.isEmpty, item.sourceFormat == .markdown else { return nil }
-            let range = item.linkedRange ?? NSRange(location: 0, length: text.utf16.count)
-            return SearchResultRowItem(documentID: item.sourceDocumentID, title: item.sourceTitle,
-                                       libraryName: item.libraryName, matchedHeadingSlug: item.sourceHeadingSlug,
-                                       snippet: text, highlights: [.init(location: range.location, length: range.length)])
-        }
         openDocument(
             item.sourceDocumentID,
             recordHistory: true,
             targetSlug: item.sourceHeadingSlug,
             keepMiddlePane: true,
-            passage: passage, navigation: NavigationEntry(documentID: item.sourceDocumentID, anchor: nil, mode: .read)
+            navigation: NavigationEntry(documentID: item.sourceDocumentID, anchor: nil, mode: .read, backlink: item.occurrence)
         )
     }
 
@@ -3471,7 +3479,9 @@ public final class AppStore {
             // heading only on the first completed render of that navigation.
             if let check = self.pendingHeadingCheck, check.loadToken == loadToken {
                 self.pendingHeadingCheck = nil
-                if rendered.heading(forSlug: check.slug) == nil {
+                if let heading = rendered.heading(forSlug: check.slug) {
+                    self.seedNavigationAnchor(at: heading.range.location, in: rendered)
+                } else {
                     self.showBanner("Heading “\(check.slug)” was not found in this document.", kind: .warning)
                 }
             }
@@ -3567,6 +3577,7 @@ public final class AppStore {
     }
 
     private func remapAnchorAcrossSourceModeToggle(enteringSourceMode: Bool) {
+        if enteringSourceMode, isBacklinkHighlight { clearFindMatches() }
         guard let loaded = loadedDocument, let rendered = renderedDocument else { return }
         let renderedSnapshot = AnchorDocumentSnapshot.renderedMarkdown(rendered)
         let sourceSnapshot = AnchorDocumentSnapshot.source(text: loaded.sourceText, format: loaded.format)
@@ -3768,6 +3779,7 @@ public final class AppStore {
     }
 
     public func clearFindMatches() {
+        isBacklinkHighlight = false
         findMatches = []
         currentFindMatchIndex = 0
         findRevision += 1
@@ -3813,6 +3825,7 @@ public final class AppStore {
             searchRange = NSRange(location: nextLoc, length: haystack.length - nextLoc)
         }
 
+        isBacklinkHighlight = false
         findMatches = matches
         currentFindMatchIndex = 0
         findRevision += 1
