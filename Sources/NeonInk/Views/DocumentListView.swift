@@ -50,9 +50,9 @@ struct DocumentListView: View {
     private func list(proxy: ScrollViewProxy) -> some View {
         let colors = store.activeColors
         let documents = store.visibleDocuments
-        let selectedIndex = focusedItem != nil || isFilterFocused
-            ? Self.selectionIndex(in: documents, preferred: focusedItem ?? keyboardSelection) : nil
-        let selectedID = selectedIndex.map { documents[$0].id }
+        let target = store.focusedLibraryItem
+        let owner = target?.folder == false ? target?.id : nil
+        let selectedID = isFilterFocused && target == nil ? Self.selection(in: documents, preferred: keyboardSelection) : owner
         let accessibilityID = Self.accessibilitySelection(highlighted: selectedID, open: store.currentDocumentID)
         let duplicates = store.duplicateFileNamesInVisibleList
         let isAllLibraries = (store.selectedSidebar == .allLibraries)
@@ -107,17 +107,26 @@ struct DocumentListView: View {
                                 isFilterFocused = false
                                 focusedItem = item.id
                                 keyboardSelection = item.id
-                                store.setItemFocus(LibraryTarget(id: item.id, folder: false), active: true)
                                 store.openDocument(item.id)
+                                store.setItemFocus(LibraryTarget(id: item.id, folder: false), active: true)
                             }
                             .libraryItem(store, id: item.id, focused: focusedItem == item.id)
                             .focused($focusedItem, equals: item.id)
+                            .onChange(of: store.itemFeedback.focusRequest, initial: true) { _, request in
+                                guard let request, !request.folder, request.id == item.id else { return }
+                                focusedItem = item.id
+                                keyboardSelection = item.id
+                                store.setItemFocus(request, active: true)
+                                store.itemFeedback.focusRequest = nil
+                            }
                             .onKeyPress(keys: [.upArrow, .downArrow]) { press in
                                 moveSelection(press, in: documents, from: item.id, duplicates: duplicates, proxy: proxy)
                             }
                             .onKeyPress(keys: [.return, .space]) { press in
                                 guard press.modifiers.subtracting(.capsLock).isEmpty else { return .ignored }
+                                guard store.focusedLibraryItem?.id == item.id else { return .ignored }
                                 store.openDocument(item.id)
+                                store.setItemFocus(LibraryTarget(id: item.id, folder: false), active: true)
                                 return .handled
                             }
                             .id(item.id)
@@ -133,7 +142,23 @@ struct DocumentListView: View {
                 }
             }
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let receipt = store.itemFeedback.receipt { ItemReceiptView(store: store, receipt: receipt) }
+        }
         .background(colors.listBackground.swiftUIColor)
+        .onChange(of: store.itemFeedback.generation) { _, _ in
+            if focusedItem != store.focusedLibraryItem?.id { focusedItem = nil }
+        }
+        .onChange(of: focusedItem) { _, id in
+            if let id { keyboardSelection = id }
+        }
+        .onChange(of: store.itemFeedback.highlight) { _, item in
+            if let item, !item.folder { proxy.scrollTo(item.id) }
+        }
+        .onChange(of: store.itemFeedback.focusRequest, initial: true) { _, request in
+            if let request, !request.folder { proxy.scrollTo(request.id) }
+        }
+        .onDisappear { store.itemFeedback.filterFocused = false }
         .onChange(of: documents.first?.id, initial: true) { _, first in
             if let first, store.focusFirstResultIn == first.libraryID {
                 store.focusFirstResultIn = nil
@@ -142,6 +167,7 @@ struct DocumentListView: View {
             }
         }
         .onChange(of: isFilterFocused) { _, focused in
+            store.itemFeedback.filterFocused = focused
             if focused { store.focusedLibraryItem = nil }
             if focused && keyboardSelection == nil {
                 keyboardSelection = store.listFilterQuery.isEmpty ? store.currentDocumentID : nil
@@ -199,11 +225,12 @@ struct DocumentListView: View {
         let fromFilter = isFilterFocused
         if !fromFilter || store.listFilterQuery.isEmpty {
             let previousTarget = store.focusedLibraryItem
+            let generation = store.itemFeedback.generation
             // The next lazy row may need to be mounted before SwiftUI can focus it.
             proxy.scrollTo(item.id)
             Task { @MainActor in
                 await Task.yield()
-                guard keyboardSelection == item.id, store.focusedLibraryItem == previousTarget,
+                guard generation == store.itemFeedback.generation, keyboardSelection == item.id, store.focusedLibraryItem == previousTarget,
                       fromFilter ? isFilterFocused : (focusedItem == nil || focusedItem == id) else { return }
                 focusedItem = item.id
                 store.setItemFocus(LibraryTarget(id: item.id, folder: false), active: true)
@@ -461,7 +488,7 @@ private struct DocumentRowView: View {
     @State private var isHovered = false
 
     var body: some View {
-        let selected = isAccessibilitySelected
+        let selected = isOpen
         let detail = locations.subtitle(item.id, library: showLibrary ? libraryName : nil)
         Button(action: onSelect) {
             HStack(spacing: 9) {
@@ -490,7 +517,7 @@ private struct DocumentRowView: View {
             .background(colors.rowBackground(selected: selected, hovered: isHovered),
                         in: RoundedRectangle(cornerRadius: 8))
             .overlay {
-                if isKeyboardFocused { RoundedRectangle(cornerRadius: 8).stroke(colors.accent.swiftUIColor, lineWidth: 1.5) }
+                if isKeyboardFocused { RoundedRectangle(cornerRadius: 8).strokeBorder(colors.accent.swiftUIColor, lineWidth: 2) }
             }
             .contentShape(Rectangle())
         }
@@ -499,7 +526,6 @@ private struct DocumentRowView: View {
         .help("\(libraryName) › \(item.relativePath)")
         .accessibilityLabel("\(item.fileName), \(M2FormatIcons.accessibleDescription(for: item.format)), in \(libraryName), path \(item.relativePath)")
         .accessibilityHint("Open document in the reader")
-        .accessibilityValue(isOpen ? "Currently open" : "")
         .accessibilityAddTraits(isAccessibilitySelected ? .isSelected : [])
     }
 }

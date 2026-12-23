@@ -10,7 +10,7 @@ Press **⌘K** to find a document by name or path. Use the arrow keys to select 
 
 Select a library or folder and press **⌘N** for a new note or **⇧⌘N** for a new folder. Type the name in the sidebar. Return creates the item and Escape cancels.
 
-Select a file or folder in the list or sidebar. From an empty document filter, press **↑** or **↓** to move focus into the list. To paste, choose a destination within the same library. Copy and Paste still act on text in the editor.
+The outlined row is the keyboard target. The filled row marked **Open** identifies the document in the reader. With the reader empty, check the path and press Return from the filter or list to open the highlighted document. After following a link or going Back, focus a row again to use file shortcuts. From an empty document filter, press **↑** or **↓** to move focus into the list. To paste, choose a destination within the same library. Copy and Paste still act on text in the editor.
 
 | To do this | Press |
 | --- | --- |
@@ -19,7 +19,7 @@ Select a file or folder in the list or sidebar. From an empty document filter, p
 | Move a file or folder | ⇧⌘J |
 | Move a file or folder to Trash | ⌘⌫ |
 
-**Library → Undo Move to Trash** restores the latest item on disk during this session. See [what Undo restores](features.md#create-and-organize-files-and-folders).
+Use **Undo Move to Trash** on the receipt, or press **⌘Z** while its parent row has focus. In the editor, **⌘Z** still undoes typing. **Library → Undo Move to Trash** restores the latest item on disk during this session. See [what Undo restores](features.md#create-and-organize-files-and-folders).
 
 ## Reader shortcuts
 

@@ -89,10 +89,14 @@ public final class AppStore {
     public var offlineLibraryIDs: Set<UUID> = []
     public var scanningLibraryIDs: Set<UUID> = []
 
-    public var selectedSidebar: SidebarSelection = .allLibraries
+    public var selectedSidebar: SidebarSelection = .allLibraries {
+        didSet { if selectedSidebar != oldValue { leaveItemContext() } }
+    }
+
     public var middlePane: WorkspaceMiddlePane = .documents {
         didSet {
             guard middlePane != oldValue else { return }
+            leaveItemContext()
             if middlePane == .recentlyChanged {
                 ensureRecentlyChangedFreshIfNeeded()
             } else if oldValue == .recentlyChanged {
@@ -107,6 +111,7 @@ public final class AppStore {
     @ObservationIgnored weak var itemReaderWindow: NSWindow?
     var applyingItemScans: [UUID: Int] = [:]
     var pendingItemScans: [UUID: LibrarySnapshot] = [:]
+    var itemFeedback = ItemFeedback()
     var focusedLibraryItem: LibraryTarget?
     @ObservationIgnored var pendingFolderFocus: Task<Void, Never>?
     var organizingItem = false
@@ -258,6 +263,7 @@ public final class AppStore {
     public var currentDocumentID: DocumentID? {
         didSet {
             if currentDocumentID != oldValue {
+                if let currentDocumentID, let target = focusedLibraryItem, !target.folder, target.id != currentDocumentID { invalidateItemFocus() }
                 backlinkNavigation.reset()
                 pendingLinkChoice = nil
                 dismissedChangeRevision = nil
@@ -1110,6 +1116,7 @@ public final class AppStore {
                snapshot.capturedAt >= pending.capturedAt || snapshot.hasSameItemInventory(as: pending) {
                 pendingItemScans[libraryID] = nil
             }
+            finishItemFeedback(libraryID)
         }
 
         // A replacement can clear or supersede this scan during store reconciliation.
@@ -2487,7 +2494,8 @@ public final class AppStore {
         folderTreesByLibrary[id] = nil
         latestSnapshotsByLibrary[id] = nil
         pendingItemScans[id] = nil
-        if lastTrashedItem?.libraryID == id { lastTrashedItem = nil }
+        if lastTrashedItem?.libraryID == id { lastTrashedItem = nil; itemFeedback.recovery = nil }
+        if itemFeedback.receipt?.target.id.libraryID == id { itemFeedback.receipt = nil }
         libraryBaselines = candidateBaselines
         diagramWindows.close(libraryID: id)
         offlineLibraryIDs.remove(id)
@@ -2760,6 +2768,7 @@ public final class AppStore {
         userInitiated: Bool = true,
         passage: SearchResultRowItem? = nil
     ) {
+        if userInitiated { leaveItemContext() }
         if userInitiated, isPresentingWhatsNew {
             isPresentingWhatsNew = false
         }
@@ -3561,6 +3570,7 @@ public final class AppStore {
     // MARK: - Links & History Navigation
 
     public func handleLinkTap(rawHref: String) {
+        leaveItemContext()
         guard let docID = currentDocumentID, let lib = library(for: docID.libraryID) else { return }
         if let wiki = WikiLink.decode(rawHref) {
             followWiki(wiki, source: docID, library: lib)

@@ -26,44 +26,56 @@ struct SidebarView: View {
                 LibraryCreationView(store: store, draft: draft).id(draft.id)
                 Divider()
             }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 4) {
-                    allLibrariesRow(colors: colors)
-                        .padding(.top, 8)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 4) {
+                        allLibrariesRow(colors: colors)
+                            .padding(.top, 8)
 
-                    searchRow(colors: colors)
+                        searchRow(colors: colors)
 
-                    reviewInboxRow(colors: colors)
+                        reviewInboxRow(colors: colors)
 
-                    recentlyChangedRow(colors: colors)
+                        recentlyChangedRow(colors: colors)
 
-                    HStack {
-                        sectionHeader("Libraries", colors: colors)
-                        Spacer()
-                        Button { store.presentAddLibraryPanel() } label: { Image(systemName: "plus") }
-                            .buttonStyle(.plain).help("Add Library Folder (⇧⌘O)")
-                            .accessibilityLabel("Add Library")
-                    }.padding(.trailing, 8)
-                        .padding(.top, 12)
-                        .padding(.bottom, 2)
+                        HStack {
+                            sectionHeader("Libraries", colors: colors)
+                            Spacer()
+                            Button { store.presentAddLibraryPanel() } label: { Image(systemName: "plus") }
+                                .buttonStyle(.plain).help("Add Library Folder (⇧⌘O)")
+                                .accessibilityLabel("Add Library")
+                        }.padding(.trailing, 8)
+                            .padding(.top, 12)
+                            .padding(.bottom, 2)
 
-                    if store.libraries.isEmpty {
-                        emptyLibrariesHint(colors: colors)
-                    } else {
-                        ForEach(Array(store.libraries.enumerated()), id: \.element.id) { index, library in
-                            libraryRowBlock(
-                                library: library,
-                                index: index,
-                                totalCount: store.libraries.count,
-                                colors: colors
-                            )
+                        if store.libraries.isEmpty {
+                            emptyLibrariesHint(colors: colors)
+                        } else {
+                            ForEach(Array(store.libraries.enumerated()), id: \.element.id) { index, library in
+                                libraryRowBlock(
+                                    library: library,
+                                    index: index,
+                                    totalCount: store.libraries.count,
+                                    colors: colors
+                                )
+                            }
                         }
                     }
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 12)
                 }
-                .padding(.horizontal, 10)
-                .padding(.bottom, 12)
+                .modifier(SidebarFolderDrag(store: store))
+                .onChange(of: store.itemFeedback.highlight) { _, target in
+                    if let target, target.folder { proxy.scrollTo(target.id) }
+                }
+                .onChange(of: store.itemFeedback.focusRequest) { _, target in
+                    if let target, target.folder { proxy.scrollTo(target.id) }
+                }
             }
-            .modifier(SidebarFolderDrag(store: store))
+
+            if store.middlePane != .documents, let receipt = store.itemFeedback.receipt {
+                ItemReceiptView(store: store, receipt: receipt)
+            }
 
             if store.availableUpdate != nil || store.shouldShowWhatsNewSidebarEntry {
                 Rectangle()
@@ -599,12 +611,18 @@ struct SidebarView: View {
                     (isOffline
                         ? "\(library.displayName), Offline library"
                         : "\(library.displayName), \(Self.documentCountLabel(docCount))")
-                        + sharingAccessibilitySuffix
+                        + sharingAccessibilitySuffix + (progress.map { ", Indexing \($0.countLabel)" } ?? "")
                 )
-                .accessibilityValue(progress.map { "Indexing \($0.countLabel)" } ?? "")
                 .accessibilityHint("Select to browse documents in \(library.displayName)")
                 .libraryItem(store, id: DocumentID(libraryID: library.id, relativePath: ""), folder: true, focused: focusedLibrary == library.id)
                 .focused($focusedLibrary, equals: library.id)
+                .onChange(of: store.itemFeedback.focusRequest, initial: true) { _, request in
+                    guard let request, request.root, request.id.libraryID == library.id else { return }
+                    focusedLibrary = library.id
+                    store.setItemFocus(request, active: true)
+                    store.itemFeedback.focusRequest = nil
+                }
+                .id(DocumentID(libraryID: library.id, relativePath: ""))
                 if isSelected || hoveredLibrary == library.id || focusedLibrary == library.id {
                     Menu { LibraryActions(store: store, library: library) } label: {
                         Image(systemName: "ellipsis.circle")
@@ -797,6 +815,14 @@ private struct FolderTreeNodeView: View {
             .accessibilityLabel("Folder \(node.name), \(SidebarView.documentCountLabel(node.documentCount))")
             .libraryItem(store, id: DocumentID(libraryID: node.libraryID, relativePath: node.relativePath), folder: true, focused: focused)
             .focused($focused)
+            .onChange(of: store.itemFeedback.focusRequest, initial: true) { _, request in
+                guard let request, request.folder, request.id.libraryID == node.libraryID,
+                      request.id.relativePath == node.relativePath else { return }
+                focused = true
+                store.setItemFocus(request, active: true)
+                store.itemFeedback.focusRequest = nil
+            }
+            .id(DocumentID(libraryID: node.libraryID, relativePath: node.relativePath))
             .accessibilityHint("Filter document list to \(node.relativePath)")
 
             if hasChildren && isExpanded {

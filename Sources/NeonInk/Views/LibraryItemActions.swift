@@ -66,26 +66,37 @@ enum LibraryTransfer {
 struct LibraryItemActions: View {
     let store: AppStore
     let target: LibraryTarget
+    var requiresFocus = false
+
+    /// A menu assembled before navigation may still receive its key equivalent.
+    private var available: Bool {
+        !requiresFocus || (store.focusedLibraryItem == target && !(store.itemReaderWindow?.firstResponder is NSText))
+    }
 
     var body: some View {
         if !target.root {
             Button("Copy", systemImage: "doc.on.doc") {
+                guard available else { return }
                 LibraryTransfer.copy(target.id)
             }
         }
         Button("Paste", systemImage: "doc.on.clipboard") {
+            guard available else { return }
             LibraryTransfer.paste(store: store, target: target)
         }.disabled(LibraryTransfer.copied?.1.libraryID != target.id.libraryID)
         if !target.root {
             Divider()
             Button("Rename…", systemImage: "pencil") {
+                guard available else { return }
                 store.organize(target.id, action: .move, directory: target.id.directoryPath, rename: true)
             }.keyboardShortcut("e", modifiers: [.command, .shift])
             Button("Move To…", systemImage: "folder") {
+                guard available else { return }
                 store.chooseFolder(target.id)
             }.keyboardShortcut("j", modifiers: [.command, .shift])
             Divider()
             Button("Move to Trash…", systemImage: "trash", role: .destructive) {
+                guard available else { return }
                 store.organize(target.id, action: .trash)
             }.keyboardShortcut(.delete, modifiers: .command)
         }
@@ -97,11 +108,25 @@ extension View {
     func libraryItem(_ store: AppStore, id: DocumentID, folder: Bool = false, focused: Bool) -> some View {
         let target = LibraryTarget(id: id, folder: folder)
         let row = focusable()
+            .focusEffectDisabled()
+            .overlay {
+                if folder && store.focusedLibraryItem == target {
+                    RoundedRectangle(cornerRadius: 7).strokeBorder(store.activeColors.accent.swiftUIColor, lineWidth: 2)
+                        .allowsHitTesting(false)
+                }
+            }
+            .background {
+                if store.itemFeedback.highlight == target {
+                    RoundedRectangle(cornerRadius: 7).fill(store.activeColors.accent.swiftUIColor.opacity(0.22))
+                }
+            }
+            .accessibilityValue(store.itemValue(for: target))
             .onChange(of: focused, initial: true) { _, active in
                 store.setItemFocus(target, active: active)
             }
             .onDisappear { store.setItemFocus(target, active: false) }
             .onPasteCommand(of: [LibraryTransfer.type]) { _ in
+                guard store.focusedLibraryItem == target else { return }
                 LibraryTransfer.paste(store: store, target: target)
             }
             .contextMenu {
@@ -118,7 +143,7 @@ extension View {
         if target.root {
             row.libraryDrop(store, target: target).folderFrame(id)
         } else {
-            let source = row.onCopyCommand { [LibraryTransfer.copyProvider(id)] }
+            let source = row.onCopyCommand { store.focusedLibraryItem == target ? [LibraryTransfer.copyProvider(id)] : [] }
             if folder { source.libraryDrop(store, target: target).folderFrame(id) } else { source.onDrag { LibraryTransfer.drag(id) } }
         }
     }
@@ -159,7 +184,7 @@ struct ItemReaderWindow: NSViewRepresentable {
                 // A click may activate a SwiftUI button without publishing a FocusState change.
                 // Drop the old target before the new button or text control handles the event.
                 if event.window === self?.window, event.type == .leftMouseDown || event.keyCode == 48 { // Tab
-                    self?.store?.focusedLibraryItem = nil
+                    self?.store?.invalidateItemFocus()
                     return event
                 }
                 guard let self, let window = self.window, event.window === window, window.isKeyWindow,
@@ -168,6 +193,7 @@ struct ItemReaderWindow: NSViewRepresentable {
                       !store.organizingItem, store.creation == nil,
                       event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command else { return event }
                 switch event.charactersIgnoringModifiers {
+                case "z" where store.ownsTrashUndo: store.undoTrash()
                 case "c" where !target.root: LibraryTransfer.copy(target.id)
                 case "v": LibraryTransfer.paste(store: store, target: target)
                 default: return event
@@ -226,14 +252,16 @@ extension AppStore {
         panel.canChooseDirectories = true
         panel.canCreateDirectories = false
         panel.directoryURL = library.rootURL
-        panel.prompt = "Choose Folder"
-        panel.message = "Choose a folder in \(library.displayName)."
-        guard panel.runModal() == .OK, let path = panel.url?.standardizedFileURL.path else { return }
-        let root = library.rootURL.path
-        let rootComponents = (root as NSString).pathComponents
-        let components = (path as NSString).pathComponents
-        guard components.starts(with: rootComponents) else { showItemError(ItemOperationError.invalid); return }
-        organize(id, action: .move, directory: components.dropFirst(rootComponents.count).joined(separator: "/"))
+        panel.prompt = "Move"
+        panel.resolvesAliases = false
+        let destination = MoveDestination(library: library, source: id)
+        panel.delegate = destination
+        destination.update(panel)
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let directory = try destination.directory(url)
+            organize(id, action: .move, directory: directory)
+        } catch { showItemError(error) }
     }
 
     private func showItemError(_ error: Error) {
@@ -292,13 +320,20 @@ extension AppStore {
                 try checkReady(library)
                 saveImmediately()
                 let state = persistence.fileURL
+                let recovery = action == .trash ? TrashRecovery(plan: plan, store: self) : nil
                 let receipt = try await performItemWrite(window: window, name: id.fileName) {
                     try plan.execute(stateURL: state)
                 }
+                itemFeedback.receipt = nil
+                itemFeedback.pendingCopy = nil
+                itemFeedback.pendingRestore = nil
+                itemFeedback.highlight = nil
                 if let receipt { lastTrashedItem = receipt }
-                if action != .copy { remapSelection(plan) }
+                if action != .copy { remapSelection(plan, beforeTrash: recovery) }
                 if action != .trash { expandDestination(libraryID: id.libraryID, directory: directory) }
+                if action == .copy { presentCopy(plan) }
                 try await reconcileItemChange(id.libraryID)
+                finishItemFeedback(id.libraryID)
             } catch { showItemError(error) }
         }
     }
@@ -377,7 +412,7 @@ extension AppStore {
             alert.addButton(withTitle: verb)
         } else {
             alert.messageText = "Move “\(plan.source)” to Trash?"
-            alert.informativeText = "Library → Undo Move to Trash restores the last item on disk during this session. Approvals, review baselines and Inbox requests may be lost. Shared comments stay hidden."
+            alert.informativeText = "Undo restores files only, for the last item moved to Trash this session. Approvals, review baselines and Inbox requests may be lost. Shared comments stay hidden."
             if plan.isFolder {
                 let paths = plan.paths.dropFirst()
                 alert.informativeText += "\n\n\(paths.count) items, including hidden and excluded files"
@@ -396,14 +431,15 @@ extension AppStore {
         return alert
     }
 
-    func remapSelection(_ plan: LibraryItemPlan) {
+    func remapSelection(_ plan: LibraryItemPlan, beforeTrash: TrashRecovery? = nil) {
         let mapping = plan.mapping
         let id = plan.library.id
         if plan.action == .trash {
-            if let current = currentDocumentID, current.libraryID == id, plan.paths.contains(current.relativePath) {
+            let recovery = beforeTrash ?? TrashRecovery(plan: plan, store: self)
+            if let open = recovery.open, currentDocumentID == open {
                 clearActiveDocument()
             }
-            showBanner("Moved “\(plan.source)” to Trash. Choose Library → Undo Move to Trash to restore it.")
+            presentTrash(recovery)
         }
         if let (token, copied) = LibraryTransfer.copied, copied.libraryID == id, plan.paths.contains(copied.relativePath) {
             LibraryTransfer.clipboard.copied = mapping[copied.relativePath].map { (token, DocumentID(libraryID: id, relativePath: $0)) }
@@ -452,7 +488,11 @@ extension AppStore {
                 let state = persistence.fileURL
                 try await performItemWrite(window: window, name: receipt.source) { try receipt.restore(stateURL: state) }
                 lastTrashedItem = nil
+                itemFeedback.receipt = nil
+                itemFeedback.pendingRestore = itemFeedback.recovery
+                itemFeedback.recovery = nil
                 try await reconcileItemChange(library.id)
+                finishItemFeedback(library.id)
             } catch { showItemError(error) }
         }
     }
