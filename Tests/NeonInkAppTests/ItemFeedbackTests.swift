@@ -5,6 +5,31 @@ import XCTest
 
 @MainActor
 final class ItemFeedbackTests: XCTestCase {
+    func testMoveChooserRespectsVolumeCaseRulesForSourceAndParent() throws {
+        let root = URL(fileURLWithPath: "/private/tmp", isDirectory: true).appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fm = FileManager.default
+        try fm.createDirectory(at: root.appendingPathComponent("Journal/Prints"), withIntermediateDirectories: true)
+        let sensitive = try root.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]).volumeSupportsCaseSensitiveNames
+        let library = LibraryRecord(displayName: "Fieldwork", rootPath: root.path, rootIdentity: LibraryRootIdentity.capture(at: root))
+        let source = DocumentID(libraryID: library.id, relativePath: "Journal/Prints")
+        let chooser = MoveDestination(library: library, source: source)
+        let variant = root.appendingPathComponent("journal/prints")
+        if try XCTUnwrap(sensitive) {
+            try fm.createDirectory(at: variant, withIntermediateDirectories: true)
+            XCTAssertEqual(try chooser.directory(variant), "journal/prints")
+            XCTAssertEqual(try chooser.directory(variant.deletingLastPathComponent()), "journal")
+        } else {
+            XCTAssertThrowsError(try chooser.directory(variant)) { error in
+                XCTAssertTrue(error.localizedDescription.contains("inside itself"))
+            }
+            XCTAssertThrowsError(try chooser.directory(variant.deletingLastPathComponent())) { error in
+                XCTAssertTrue(error.localizedDescription.contains("already here"))
+            }
+            XCTAssertTrue(chooser.panel(self, shouldEnable: variant.deletingLastPathComponent()))
+        }
+    }
+
     func testChooserAndCopyUseRealInventoryAndFinalName() throws {
         let base = URL(fileURLWithPath: "/private/tmp", isDirectory: true).appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: base) }

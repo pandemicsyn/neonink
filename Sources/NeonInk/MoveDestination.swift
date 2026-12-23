@@ -18,6 +18,10 @@ final class MoveDestination: NSObject, NSOpenSavePanelDelegate {
         var errorDescription: String? { reason }
     }
 
+    private func samePath(_ a: String, _ b: String) -> Bool {
+        caseSensitive ? a == b : a.lowercased() == b.lowercased()
+    }
+
     func directory(_ url: URL, committing: Bool = true) throws -> String {
         let parts = url.standardizedFileURL.pathComponents
         let root = library.rootURL.standardizedFileURL.pathComponents
@@ -29,7 +33,7 @@ final class MoveDestination: NSObject, NSOpenSavePanelDelegate {
             if LibraryItemPlan.excludedFolder(path, in: library, caseSensitive: caseSensitive) {
                 throw Restriction(reason: "“\(path)” is excluded from \(library.displayName).")
             }
-            if path == source.relativePath || LibraryItemPlan.isDescendant(path, of: source.relativePath, caseSensitive: caseSensitive) {
+            if samePath(path, source.relativePath) || LibraryItemPlan.isDescendant(path, of: source.relativePath, caseSensitive: caseSensitive) {
                 throw Restriction(reason: "“\(source.fileName)” can’t move inside itself.")
             }
             let values = try url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .isPackageKey, .isHiddenKey])
@@ -37,7 +41,7 @@ final class MoveDestination: NSObject, NSOpenSavePanelDelegate {
                 throw Restriction(reason: "Choose a visible folder outside links and packages.")
             }
         }
-        if committing, path == source.directoryPath {
+        if committing, samePath(path, source.directoryPath) {
             throw Restriction(reason: "“\(source.fileName)” is already here. Choose another folder.")
         }
         return path
