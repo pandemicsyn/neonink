@@ -288,6 +288,7 @@ extension AppStore {
     func organize(_ id: DocumentID, action: LibraryItemPlan.Action, directory: String = "", rename: Bool = false) {
         guard !organizingItem, creation == nil, let library = library(for: id.libraryID) else { return }
         guard let window = activateItemReader() else { return }
+        itemFeedback.pendingAnnouncement = nil
         organizingItem = true
         Task {
             defer { organizingItem = false }
@@ -349,6 +350,7 @@ extension AppStore {
                 if action == .copy { presentCopy(plan) }
                 try await reconcileItemChange(id.libraryID)
                 finishItemFeedback(id.libraryID)
+                itemFeedback.queueAnnouncement()
                 if !remaining.isEmpty {
                     let alert = NSAlert()
                     alert.messageText = "Moved to “\(plan.destination ?? "")”. Some links still need attention."
@@ -558,6 +560,7 @@ extension AppStore {
     func undoTrash() {
         guard !organizingItem, creation == nil, let receipt = lastTrashedItem, let library = library(for: receipt.libraryID) else { return }
         guard let window = activateItemReader() else { return }
+        itemFeedback.pendingAnnouncement = nil
         organizingItem = true
         Task {
             defer { organizingItem = false }

@@ -1,4 +1,3 @@
-import Accessibility
 import AppKit
 import NeonInkCore
 import SwiftUI
@@ -8,6 +7,17 @@ struct ItemReceipt: Identifiable {
     let target: LibraryTarget
     let trash: Bool
     let detail: String
+    var announcement: String {
+        let id = target.id
+        let parent = id.directoryPath
+        if trash {
+            let origin = parent.isEmpty ? "" : " from \(parent)"
+            return "Moved \(id.fileName)\(origin) to Trash. \(detail) Undo Move to Trash is available."
+        }
+        let destination = parent.isEmpty ? "" : " to \(parent)"
+        return "Copied \(id.fileName)\(destination). \(detail). Reveal is available."
+    }
+
     var title: String { trash ? "Moved \(target.id.fileName) to Trash" : "Copied \(target.id.fileName)" }
 }
 
@@ -46,7 +56,27 @@ struct TrashRecovery {
 final class ItemFeedback {
     var generation = 0
     var filterFocused = false
-    var receipt: ItemReceipt?
+    var receipt: ItemReceipt? {
+        didSet { pendingAnnouncement = nil }
+    }
+
+    var pendingAnnouncement: UUID?
+    private var announcementDeadline = ContinuousClock.now
+
+    /// Start the short speech window after the initial rescan, even for large copies.
+    /// A recovery scan can still enable the action, but late reconnects stay quiet.
+    func queueAnnouncement(now: ContinuousClock.Instant = .now) {
+        guard let receipt else { return }
+        announcementDeadline = now + .seconds(8)
+        pendingAnnouncement = receipt.id
+    }
+
+    func consumeAnnouncement(_ id: UUID) -> String? {
+        guard pendingAnnouncement == id, receipt?.id == id else { return nil }
+        pendingAnnouncement = nil
+        return ContinuousClock.now < announcementDeadline ? receipt?.announcement : nil
+    }
+
     var recovery: TrashRecovery?
     var pendingRestore: TrashRecovery?
     var highlight: LibraryTarget?
@@ -87,7 +117,7 @@ extension AppStore {
             .compactMap { count, noun in count == 0 ? nil : "\(count) \(noun)\(count == 1 ? "" : "s")" }
         let target = LibraryTarget(id: DocumentID(libraryID: plan.library.id, relativePath: path), folder: plan.isFolder)
         itemFeedback.pendingHighlight = target
-        present(ItemReceipt(target: target, trash: false, detail: detail.isEmpty ? "No files" : ListFormatter.localizedString(byJoining: detail)))
+        itemFeedback.receipt = ItemReceipt(target: target, trash: false, detail: detail.isEmpty ? "No files" : ListFormatter.localizedString(byJoining: detail))
     }
 
     func presentTrash(_ recovery: TrashRecovery) {
@@ -98,12 +128,21 @@ extension AppStore {
             itemFeedback.focusRequest = recovery.parentTarget
         }
         itemFeedback.recovery = recovery
-        present(ItemReceipt(target: recovery.target, trash: true, detail: "Undo restores files this session. Review history may be lost."))
+        itemFeedback.receipt = ItemReceipt(target: recovery.target, trash: true, detail: "Undo restores files this session. Review history may be lost.")
     }
 
-    private func present(_ receipt: ItemReceipt) {
-        itemFeedback.receipt = receipt
-        AccessibilityNotification.Announcement("\(receipt.title). \(receipt.target.id.relativePath). \(receipt.detail). \(receipt.trash ? "Undo Move to Trash" : "Reveal")").post()
+    func receiptActionReady(_ receipt: ItemReceipt) -> Bool {
+        let id = receipt.target.id
+        guard !organizingItem, creation == nil, pendingItemScans[id.libraryID] == nil,
+              applyingItemScans[id.libraryID, default: 0] == 0, !offlineLibraryIDs.contains(id.libraryID) else { return false }
+        if receipt.trash { return lastTrashedItem?.libraryID == id.libraryID && lastTrashedItem?.source == id.relativePath }
+        guard let snapshot = latestSnapshotsByLibrary[id.libraryID] else { return false }
+        return receipt.target.folder ? snapshot.folders.contains(id.relativePath) : snapshot.documents[id] != nil
+    }
+
+    func takeReceiptAnnouncement(_ id: UUID) -> String? {
+        guard let receipt = itemFeedback.receipt, receiptActionReady(receipt) else { return nil }
+        return itemFeedback.consumeAnnouncement(id)
     }
 
     var ownsTrashUndo: Bool {
@@ -158,6 +197,7 @@ extension AppStore {
     }
 
     func revealItem(_ target: LibraryTarget) {
+        itemFeedback.pendingAnnouncement = nil
         noteDrafts.park()
         let id = target.id
         middlePane = .documents
@@ -186,14 +226,14 @@ extension AppStore {
 }
 
 struct ItemReceiptView: View {
+    @Environment(\.appearsActive) private var appearsActive
     let store: AppStore
     let receipt: ItemReceipt
 
     var body: some View {
         let id = receipt.target.id
-        let snapshot = store.latestSnapshotsByLibrary[id.libraryID]
-        let ready = !store.organizingItem && store.creation == nil && store.pendingItemScans[id.libraryID] == nil &&
-            store.applyingItemScans[id.libraryID, default: 0] == 0 && !store.offlineLibraryIDs.contains(id.libraryID)
+        let ready = store.receiptActionReady(receipt)
+        let announce = appearsActive && ready && store.itemFeedback.pendingAnnouncement == receipt.id
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .top) {
                 Text(receipt.title).font(.headline).lineLimit(2).truncationMode(.middle)
@@ -205,10 +245,10 @@ struct ItemReceiptView: View {
                 .font(.callout).lineLimit(3).truncationMode(.middle).help(id.relativePath)
             Text(receipt.detail).font(.callout).foregroundStyle(store.activeColors.mutedText.swiftUIColor)
             if receipt.trash {
-                Button("Undo Move to Trash") { store.undoTrash() }.disabled(!ready || store.lastTrashedItem == nil)
+                Button("Undo Move to Trash") { store.undoTrash() }.disabled(!ready)
             } else {
                 Button("Reveal") { store.revealItem(receipt.target) }
-                    .disabled(!ready || (receipt.target.folder ? snapshot?.folders.contains(id.relativePath) != true : snapshot?.documents[id] == nil))
+                    .disabled(!ready)
             }
         }
         .foregroundStyle(store.activeColors.text.swiftUIColor)
@@ -216,5 +256,17 @@ struct ItemReceiptView: View {
         .background(store.activeColors.windowBackground.swiftUIColor, in: RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(store.activeColors.border.swiftUIColor))
         .padding(10)
+        // Wait for the rescan and let VoiceOver process the new row focus.
+        // SwiftUI cancels the delay if the receipt disappears or stops being actionable.
+        .task(id: announce ? receipt.id : nil) {
+            guard announce else { return }
+            do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+            guard !Task.isCancelled, let app = NSApp, app.isActive, store.itemReaderWindow?.isKeyWindow == true,
+                  let message = store.takeReceiptAnnouncement(receipt.id) else { return }
+            NSAccessibility.post(element: app, notification: .announcementRequested, userInfo: [
+                .announcement: message,
+                .priority: NSAccessibilityPriorityLevel.high.rawValue
+            ])
+        }
     }
 }
