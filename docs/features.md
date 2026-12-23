@@ -36,13 +36,19 @@ Neon Ink shows every [theme](themes.md) in one gallery and marks HTML files with
 
 ### Create and organize files and folders
 
-In the source build, select a library or folder and choose **File → New Note** (`⌘N`) or **New Folder** (`⇧⌘N`). You can also right-click the destination or click the folder-plus button beside a library or folder. From All Libraries, choose a library if you have more than one.
+In the source build, select a library or folder and choose **File → New Note** (`⌘N`) or **New Folder** (`⇧⌘N`). You can also right-click the destination or use the buttons in an empty library. The compose button beside the document list title also opens a new note.
 
-The new folder appears under its parent in the sidebar. Return creates and selects it. Escape cancels without writing a directory. If the name is taken, edit it in place.
+Start typing in Live Preview. Return adds a line. The first useful line suggests a filename, and your Markdown stays exactly as written. Click the title to edit the filename or choose a different folder. In All Libraries, check the open document’s folder or choose a destination when you save. Neon Ink keeps a Markdown extension you enter (`.md`, `.markdown`, `.mdown` or `.mkd`) and adds `.md` otherwise.
+
+Press **⌘S** to create the complete file. Check the suggested number if the name is taken. Later edits leave the filename alone. Before that first save, drafts stay in your local profile. Escape or Back drops an empty draft and keeps writing available under **Resume Draft** in the document list, even after relaunch.
+
+If Neon Ink can’t save a private draft, it cancels Quit. Check your storage and try again, or resume the draft and save it to a library. Use **Discard Draft** only if you no longer need the text. If the recovery file is damaged, Neon Ink keeps a copy and shows its location at launch.
+
+Click the folder-plus button beside a library or folder, or use **⇧⌘N**. In All Libraries, choose a parent if you have more than one library. Type the name in the sidebar. Return creates the folder and Escape cancels. If the name is taken, edit it in place. Empty folders stay visible after relaunch.
 
 Folder counts show Markdown and HTML documents. When there are no notes, the list can show up to eight visible attachments directly inside the folder. Click a filename to reveal it in Finder, or choose **Show in Finder** to locate the folder. Large folders may show a partial list without a total. **New Note** targets the selected folder.
 
-Name a new note in the sidebar. Press Return to create it or Escape to cancel. If the name is taken, enter a different one. New notes open ready to type. Neon Ink keeps the Markdown extension you enter (`.md`, `.markdown`, `.mdown` or `.mkd`) and adds `.md` to any other name. Empty folders stay visible after relaunch. Creating an item leaves agent permissions unchanged and keeps your own work out of the review Inbox.
+Creating an item leaves agent permissions unchanged and keeps your own work out of the review Inbox.
 
 To organize saved files, select a document or folder and open **Library**, or right-click the item. Finish active edits and saves first.
 
@@ -58,9 +64,13 @@ Folder copies and moves include attachments and Finder’s `.DS_Store`. Use Find
 
 ### Import Obsidian Vaults
 
-In the source build, choose **File → Import Obsidian Vaults…**. Pick a folder by name and location from Obsidian’s local list or use **Browse** to find it yourself. You can choose any notes folder, even without Obsidian installed. Neon Ink checks only the folder you choose.
+In the source build, choose **Import Obsidian Vaults…** during setup, from **+** beside Libraries or from the **File** menu. For an ordinary folder, use **Choose Folder…** or press **⇧⌘O**.
 
-Review excluded folders and unavailable files before adding the library. If a document or folder is waiting for iCloud, download it in Finder and choose **Check Again**. You can leave attachments in the cloud. If a library already covers the location or sits inside it, you can open that library instead.
+Select a location from Obsidian’s local list and press Return to preview it. Check the parent names beside matching vault names or use **Browse** to find another folder. You can choose any notes folder, even without Obsidian installed. Neon Ink checks only the folder you choose.
+
+Review excluded folders and unavailable files before adding the library. If a document or folder is waiting for iCloud, choose **Reveal in Finder**, download the missing item and choose **Check Again** (⌘R). Optional attachments can download later.
+
+If the vault is already inside a library, expand **Full paths** to check both locations. Open the selected folder directly if it appears in the sidebar. Excluded folders stay excluded. If the vault contains an existing library, open that library or browse to a separate folder. Your sharing settings stay the same.
 
 **Add Library** opens the original folder in place. You can keep using the same files in both apps. Importing leaves notes, attachments and Obsidian settings untouched. It creates no Inbox requests and grants no agent access.
 
@@ -68,7 +78,7 @@ Once indexing finishes, follow wiki links by name, alias or path and [find notes
 
 **Still planned for [milestone 7](../ROADMAP.md#7-navigate-and-organize-your-workspace)**
 
-- Offer the same vault picker during guided setup and from **Add Library**. Browse tags and preview link changes before renaming a note.
+- Browse tags and preview link changes before renaming a note.
 - When following an embedded file, distinguish a missing attachment from one waiting for iCloud to download.
 - Respect the vault’s line breaks, render `<br>` as a break, hide `%% comments %%` while reading and show their changes in source comparisons. Preserve unfamiliar properties and plugin blocks when editing, without running plugin code.
 
@@ -93,6 +103,10 @@ The converter reads Bear’s `net.shinyfrog.bear` metadata in TextBundle `info.j
 ### Tags and smart collections
 
 In the source build, open **Search text** (`⌥⌘F`) and choose one library or all connected libraries. Try `tag:travel -tag:archived "blue hour"` to find travel notes and skip archived ones. Use `is:untagged` for documents without tags. A parent like `tag:travel` includes `#Travel/Iceland` and counts each document once.
+
+Search for `#travel` to see text matches. Choose **Search tag travel** (Control-Return) to include notes tagged only in YAML and notes with nested tags. Tag results show the matching branch. Add words to see excerpts instead. In Read, click a hashtag or select it with Control-T and press Return to search that document’s library. In Live Preview, Command-click the tag.
+
+Type `tag:` or `-tag:` and use the arrow keys and Return to insert a tag. Counts cover the chosen scope before other filters apply. Press Control-Return while suggestions are open to search for the operator as text.
 
 Neon Ink reads inline tags and the YAML `tags` and `aliases` properties at the beginning of Markdown files. Use a single value or a list. Quote YAML values that start with `#`. Properties stay in the source and out of the reading outline. You can use `&` and `*` as punctuation in text and comments. Neon Ink treats malformed or deeply nested headers, headers over 64 KiB and headers that use YAML anchors or alias references as ordinary Markdown. Rebuilding search restores the local index from your files.
 

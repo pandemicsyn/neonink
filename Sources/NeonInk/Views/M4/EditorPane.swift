@@ -207,18 +207,9 @@ public struct EditorPane: View {
     private var editorToolbar: some View {
         GeometryReader { proxy in
             HStack(spacing: 8) {
-                if proxy.size.width >= 305 {
-                    Button("Undo", systemImage: "arrow.uturn.backward") { undoController.undoManager.undo() }
-                        .disabled(!state.isEditable || !undoController.undoManager.canUndo)
-                        .help("Undo (⌘Z)")
-                    Button("Redo", systemImage: "arrow.uturn.forward") { undoController.undoManager.redo() }
-                        .disabled(!state.isEditable || !undoController.undoManager.canRedo)
-                        .help("Redo (⇧⌘Z)")
-                    Divider().frame(height: 15)
-                }
-                if proxy.size.width >= 510 { formattingControlGroup }
-                else if proxy.size.width >= 445 { condensedFormattingControlGroup }
-                else { allFormattingMenu }
+                MarkdownFormattingControls(width: proxy.size.width, isEditable: state.isEditable,
+                                           colors: colors, undoController: undoController,
+                                           dispatchFormattingCommand: dispatchFormattingCommand)
                 Spacer(minLength: 0)
                 if proxy.size.width >= 385 { saveStatePill }
                 primaryActionButtons.labelStyle(.titleAndIcon)
@@ -318,6 +309,29 @@ public struct EditorPane: View {
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Document status: \(state.saveState.statusLabel)")
     }
+}
+
+struct MarkdownFormattingControls: View {
+    let width: CGFloat
+    let isEditable: Bool
+    let colors: ThemePaletteColors
+    let undoController: EditorUndoController
+    let dispatchFormattingCommand: (EditorMarkdownCommand) -> Void
+
+    var body: some View {
+        if width >= 305 {
+            Button("Undo", systemImage: "arrow.uturn.backward") { undoController.undoManager.undo() }
+                .disabled(!isEditable || !undoController.undoManager.canUndo)
+                .help("Undo (⌘Z)")
+            Button("Redo", systemImage: "arrow.uturn.forward") { undoController.undoManager.redo() }
+                .disabled(!isEditable || !undoController.undoManager.canRedo)
+                .help("Redo (⇧⌘Z)")
+            Divider().frame(height: 15)
+        }
+        if width >= 510 { formattingControlGroup }
+        else if width >= 445 { condensedFormattingControlGroup }
+        else { allFormattingMenu }
+    }
 
     private var formattingControlGroup: some View {
         HStack(spacing: 3) {
@@ -356,7 +370,7 @@ public struct EditorPane: View {
                         .font(.system(size: 8, weight: .semibold))
                 }
                 .foregroundStyle(
-                    state.isEditable
+                    isEditable
                         ? colors.text.swiftUIColor
                         : colors.mutedText.swiftUIColor.opacity(0.45)
                 )
@@ -370,7 +384,7 @@ public struct EditorPane: View {
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
-            .disabled(!state.isEditable)
+            .disabled(!isEditable)
             .help("Heading Level (⌥⌘1–⌥⌘6, ⌥⌘0 to clear)")
             .accessibilityIdentifier("editor.toolbar.headingMenu")
             .accessibilityLabel("Heading Level")
@@ -408,7 +422,7 @@ public struct EditorPane: View {
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
-            .disabled(!state.isEditable)
+            .disabled(!isEditable)
             .help("Inline code, link, and heading formatting")
             .accessibilityIdentifier("editor.toolbar.formatMenu")
             .accessibilityLabel("More Markdown Formatting")
@@ -438,7 +452,7 @@ public struct EditorPane: View {
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
-        .disabled(!state.isEditable)
+        .disabled(!isEditable)
         .help("Markdown formatting controls")
         .accessibilityIdentifier("editor.toolbar.formatMenu")
         .accessibilityLabel("Markdown Formatting")
@@ -471,7 +485,7 @@ public struct EditorPane: View {
                 .font(.system(size: 8, weight: .semibold))
         }
         .foregroundStyle(
-            state.isEditable
+            isEditable
                 ? colors.text.swiftUIColor
                 : colors.mutedText.swiftUIColor.opacity(0.45)
         )
@@ -497,12 +511,14 @@ public struct EditorPane: View {
                 .frame(width: 26, height: 24)
         }
         .buttonStyle(EditorChromeButtonStyle.neutral(colors: colors, fillOpacity: 0.6))
-        .disabled(!state.isEditable)
+        .disabled(!isEditable)
         .help("\(label) (\(command.shortcutDisplayLabel))")
         .accessibilityLabel(label)
         .accessibilityHint("\(hint). Shortcut \(command.shortcutDisplayLabel)")
     }
+}
 
+extension EditorPane {
     // MARK: - Contextual Banners
 
     private func draftRecoveryBanner(_ recovery: EditorDraftRecoveryState) -> some View {

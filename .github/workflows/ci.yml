@@ -26,7 +26,8 @@ concurrency:
 jobs:
   format:
     name: Format
-    runs-on: xcode-27
+    # SwiftFormat ships a static Linux build, so this needs no macOS runner.
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7

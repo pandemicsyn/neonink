@@ -11,9 +11,12 @@ final class AttachmentAccessibilityTests: XCTestCase {
         XCTAssertEqual(LinkFeedback.command(key: 36, modifiers: [], composing: false), .retry)
         XCTAssertEqual(LinkFeedback.command(key: 76, modifiers: .numericPad, composing: false), .retry)
         for key: UInt16 in [36, 53, 76] {
+            XCTAssertEqual(LinkFeedback.command(key: key, modifiers: [], composing: false, repeating: true), .consumeRepeat)
             XCTAssertNil(LinkFeedback.command(key: key, modifiers: [], composing: true))
+            XCTAssertNil(LinkFeedback.command(key: key, modifiers: [], composing: true, repeating: true))
             for flags: NSEvent.ModifierFlags in [.command, .shift, .option, .control, .function] {
                 XCTAssertNil(LinkFeedback.command(key: key, modifiers: flags, composing: false))
+                XCTAssertNil(LinkFeedback.command(key: key, modifiers: flags, composing: false, repeating: true))
             }
         }
         for key: UInt16 in [0, 48, 49, 125, 126] {

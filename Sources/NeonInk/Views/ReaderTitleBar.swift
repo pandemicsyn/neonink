@@ -20,7 +20,11 @@ struct ReaderTitleBar: ToolbarContent {
                     .disabled(!store.canGoForward).help("Forward (⌘])")
             }
         }
-        if let id = store.currentDocumentID {
+        if let draft = store.noteDrafts.active {
+            ToolbarItem(placement: .principal) {
+                NoteDraftTitle(store: store, draft: draft).id(draft.id)
+            }.sharedBackgroundVisibility(.hidden)
+        } else if let id = store.currentDocumentID {
             ToolbarItem(placement: .principal) {
                 titleMenu(id)
             }

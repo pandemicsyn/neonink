@@ -70,7 +70,8 @@ struct DocumentLocations {
     }
 
     func title(_ id: DocumentID) -> String {
-        needsExtension.contains(id) ? id.fileName : Self.stem(id)
+        let stem = Self.stem(id)
+        return needsExtension.contains(id) || (id.format == .markdown && !(stem as NSString).pathExtension.isEmpty) ? id.fileName : stem
     }
 
     func location(_ id: DocumentID, library: String? = nil) -> String {
@@ -83,6 +84,9 @@ struct DocumentLocations {
         let path = location(id, library: library)
         if id.format == .html {
             return path.isEmpty ? "HTML" : path + " · HTML"
+        }
+        if !(Self.stem(id) as NSString).pathExtension.isEmpty {
+            return path.isEmpty ? "Markdown document" : "Markdown · " + path
         }
         return path.isEmpty ? "Markdown document" : path
     }

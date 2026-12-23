@@ -103,13 +103,13 @@ struct UnavailableLinkView: View {
         present(relativeTo: anchor, of: view)
     }
 
-    enum Command { case dismiss, retry }
+    enum Command { case dismiss, retry, consumeRepeat }
 
-    static func command(key: UInt16, modifiers: NSEvent.ModifierFlags, composing: Bool) -> Command? {
+    static func command(key: UInt16, modifiers: NSEvent.ModifierFlags, composing: Bool, repeating: Bool = false) -> Command? {
         guard !composing, modifiers.isDisjoint(with: [.command, .option, .control, .shift, .function]) else { return nil }
         switch key {
-        case 53: return .dismiss
-        case 36, 76: return .retry
+        case 53: return repeating ? .consumeRepeat : .dismiss
+        case 36, 76: return repeating ? .consumeRepeat : .retry
         default: return nil
         }
     }
@@ -123,12 +123,14 @@ struct UnavailableLinkView: View {
         guard popover.isShown else { return }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self, weak window, weak popover] event in
             guard let self, let window, let popover, popover.isShown, event.window === window,
-                  window.isKeyWindow, window.attachedSheet == nil, !event.isARepeat,
+                  window.isKeyWindow, window.attachedSheet == nil,
                   let command = Self.command(key: event.keyCode, modifiers: event.modifierFlags,
-                                             composing: (window.firstResponder as? NSTextView)?.hasMarkedText() == true) else { return event }
+                                             composing: (window.firstResponder as? NSTextView)?.hasMarkedText() == true,
+                                             repeating: event.isARepeat) else { return event }
             switch command {
             case .dismiss: popover.performClose(nil)
             case .retry: self.retry?()
+            case .consumeRepeat: break
             }
             return nil
         }
@@ -177,8 +179,7 @@ extension AppStore {
               let library = library(for: reference.source.libraryID) else { return }
         if search, !offlineLibraryIDs.contains(library.id) {
             isDistractionFree = false
-            searchQuery = (reference.name as NSString).deletingPathExtension
-            selectSearch(scope: .library(library.id))
+            replaceSearchQuery((reference.name as NSString).deletingPathExtension, scope: .library(library.id))
         } else if let wiki = WikiLink.decode(reference.href) {
             followWiki(wiki, source: reference.source, library: library, retry: true)
         } else {

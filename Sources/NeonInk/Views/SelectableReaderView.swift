@@ -48,17 +48,58 @@ final class NeonInkTextView: NSTextView {
         return menu
     }
 
+    private var focusedTag: (href: String, name: String)? {
+        let selection = selectedRange()
+        guard let storage = textStorage, selection.location < storage.length else { return nil }
+        var range = NSRange()
+        let value = storage.attribute(.link, at: selection.location, longestEffectiveRange: &range, in: NSRange(location: 0, length: storage.length))
+        guard NSMaxRange(selection) <= NSMaxRange(range),
+              let href = (value as? URL)?.absoluteString ?? value as? String,
+              let name = TagLink.decode(href) else { return nil }
+        return (href, name)
+    }
+
+    @discardableResult
+    func selectTag(backwards: Bool) -> Bool {
+        guard let storage = textStorage, storage.length > 0 else { return false }
+        let selection = selectedRange()
+        let pivot = min(storage.length, backwards ? selection.location : NSMaxRange(selection))
+        let before = NSRange(location: 0, length: pivot)
+        let after = NSRange(location: pivot, length: storage.length - pivot)
+        for section in backwards ? [before, after] : [after, before] where section.length > 0 {
+            var target: NSRange?
+            storage.enumerateAttribute(.link, in: section, options: backwards ? .reverse : []) { value, range, stop in
+                guard let href = (value as? URL)?.absoluteString ?? value as? String, TagLink.decode(href) != nil else { return }
+                var whole = NSRange()
+                _ = storage.attribute(.link, at: range.location, longestEffectiveRange: &whole, in: NSRange(location: 0, length: storage.length))
+                target = whole
+                stop.pointee = true
+            }
+            if let target {
+                setSelectedRange(target)
+                scrollRangeToVisible(target)
+                return true
+            }
+        }
+        return false
+    }
+
     var onLinkTap: ((String) -> Void)?
     var onFirstResponderChange: ((Bool) -> Void)?
     var accessibleOverlayViews: [NSView] = []
     var accessibleOverlayActions: (() -> [NSAccessibilityCustomAction])?
 
     override func keyDown(with event: NSEvent) {
+        let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if event.charactersIgnoringModifiers?.lowercased() == "t", flags == .control || flags == [.control, .shift],
+           selectTag(backwards: flags.contains(.shift)) { return }
         let range = selectedRange()
-        if event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
+        var linkRange = NSRange()
+        if flags.isEmpty,
            event.keyCode == 36 || event.keyCode == 76,
            let storage = textStorage, range.location < storage.length,
-           let link = storage.attribute(.link, at: range.location, effectiveRange: nil) {
+           let link = storage.attribute(.link, at: range.location, longestEffectiveRange: &linkRange, in: NSRange(location: 0, length: storage.length)),
+           NSMaxRange(range) <= NSMaxRange(linkRange) {
             clicked(onLink: link, at: range.location)
             return
         }
@@ -147,7 +188,14 @@ final class NeonInkTextView: NSTextView {
     override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
         let base = super.accessibilityCustomActions() ?? []
         let overlayActions = accessibleOverlayActions?() ?? []
-        let combined = base + overlayActions
+        var combined = base + overlayActions
+        if let tag = focusedTag {
+            combined.append(NSAccessibilityCustomAction(name: "Search tag " + tag.name) { [weak self] in
+                guard let self, self.focusedTag?.href == tag.href, let onLinkTap = self.onLinkTap else { return false }
+                onLinkTap(tag.href)
+                return true
+            })
+        }
         return combined.isEmpty ? nil : combined
     }
 }
@@ -371,7 +419,7 @@ struct SelectableReaderView: NSViewRepresentable {
                 )
             )
             textView.setAccessibilityHelp(
-                "Read document text, select a passage to annotate in Review, or activate links."
+                "Read document text, select a passage to annotate in Review, or use Control T to select a hashtag and Return to search this library."
             )
 
             scrollView.documentView = textView

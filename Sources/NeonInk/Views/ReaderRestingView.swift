@@ -34,7 +34,7 @@ enum ReaderRestingState: Equatable {
 
 extension AppStore {
     var documentListLocation: String {
-        switch selectedSidebar {
+        switch documentScope {
         case .allLibraries: "your libraries"
         case .library(let id): "“\(libraryLabel(for: id))”"
         case .folder(_, let path): "“\(path)”"
@@ -73,6 +73,7 @@ extension AppStore {
                 query: searchQuery, scope: searchScope, libraries: searchLibraryOptions, state: searchState
             )
             if case .noMatches(let broaden) = state {
+                if TagInput(searchQuery)?.isHash == false { return .listGuidance(.search) }
                 let scope = FullTextSearchPresentation.resolvedScope(searchScope, availableLibraries: searchLibraryOptions)
                 if indexingProgress(for: scope.libraryID) != nil { return .listGuidance(.search) }
                 return .noText(searchQuery.trimmingCharacters(in: .whitespacesAndNewlines), canBroaden: broaden)

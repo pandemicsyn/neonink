@@ -61,7 +61,7 @@ struct QuickOpenSheet: View {
     @State private var selection: DocumentID?
     @FocusState private var isSearchFocused: Bool
 
-    private var library: UUID? { store.selectedSidebar.libraryID }
+    private var library: UUID? { store.documentScope.libraryID }
     private var matches: QuickOpenMatches {
         QuickOpenMatches(query: query, scope: scope, library: library, libraries: store.libraries.filter { !store.offlineLibraryIDs.contains($0.id) }, catalog: store.documentsByLibrary, locations: store.documentLocations)
     }
@@ -138,8 +138,7 @@ struct QuickOpenSheet: View {
                 } else if !query.isEmpty {
                     Button("Search text for “\(query)”") {
                         store.isQuickOpenPresented = false
-                        store.searchQuery = query
-                        store.selectSearch(scope: scope == .local ? library.map(FullTextSearchScope.library) : .allLibraries)
+                        store.replaceSearchQuery(query, scope: scope == .local ? library.map(FullTextSearchScope.library) : .allLibraries)
                     }.padding(.top, 8).lineLimit(2)
                 }
                 Spacer()

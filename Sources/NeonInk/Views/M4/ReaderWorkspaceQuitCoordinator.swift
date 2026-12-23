@@ -86,6 +86,7 @@ final class ReaderWorkspaceQuitCoordinator {
     func handleApplicationShouldTerminate(
         sceneCoordinator: AppSceneCoordinator,
         needsDraftFlush: Bool,
+        isDraftFlushCurrent: @escaping @MainActor () -> Bool = { true },
         draftFlushTimeout: Duration = .seconds(3),
         shutdownTimeout: Duration = .seconds(3),
         flushDraft: @escaping @MainActor () async -> Bool,
@@ -153,7 +154,7 @@ final class ReaderWorkspaceQuitCoordinator {
             guard !Task.isCancelled else { return }
             self?.completeDraftFlushAttempt(
                 token: token,
-                succeeded: succeeded,
+                succeeded: succeeded && isDraftFlushCurrent(),
                 sceneCoordinator: sceneCoordinator,
                 shutdownTimeout: shutdownTimeout,
                 onDraftFlushFailed: onDraftFlushFailed,
