@@ -161,14 +161,7 @@ struct ReaderRestingView: View {
         case .noNames(let query, let partial):
             Text("No names or paths match “\(query)”").font(.title2).accessibilityAddTraits(.isHeader).lineLimit(3)
             if partial { Text("Some folders are offline or still being checked.") }
-            Button("Clear Filter") {
-                store.listFilterQuery = ""
-                coordinator?.requestedPaneFocus = .documents
-            }
-            Button("Search inside files") {
-                store.searchFilteredText()
-                coordinator?.requestedPaneFocus = .search
-            }
+            FilterSearchAction(store: store)
         case .noText(let query, let broaden):
             Text("No matches for “\(query)”").font(.title2).accessibilityAddTraits(.isHeader).lineLimit(3)
             Button("Clear Search") {

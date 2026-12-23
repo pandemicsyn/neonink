@@ -1054,6 +1054,7 @@ public final class DocumentReviewController {
                 format: context.loaded.format,
                 priorText: priorText,
                 currentText: result.currentText,
+                priorRevisionID: baseline.authority.revision, currentRevisionID: authority.revision,
                 priorLabel: "Review version (\(priorShort))",
                 currentLabel: "Current version (\(currentShort))"
             )

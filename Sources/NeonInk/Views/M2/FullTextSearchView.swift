@@ -1,3 +1,4 @@
+import Accessibility
 import NeonInkCore
 import NeonInkRendering
 import SwiftUI
@@ -19,11 +20,21 @@ public struct FullTextSearchView: View {
     private let onDismiss: (() -> Void)?
 
     @Environment(AppStore.self) private var store: AppStore?
-    @State private var localIndex = 0
+    @State private var localCursor: SearchCursor?
+    @State private var visibleAnchor: String?
+    @State private var querySelection: TextSelection?
     @State private var preview: SearchResultRowItem?
     private var keyboardSelectedIndex: Int {
-        get { store?.searchCursor ?? localIndex }
-        nonmutating set { if let store { store.searchCursor = newValue } else { localIndex = newValue } }
+        get {
+            let cursor = store?.searchCursor ?? localCursor
+            return results.firstIndex { $0.id == cursor?.match && $0.documentID == cursor?.document } ?? 0
+        }
+        nonmutating set {
+            guard results.indices.contains(newValue) else { return }
+            let row = results[newValue]
+            if let store { store.searchCursor = SearchCursor(row) } else { localCursor = SearchCursor(row) }
+            AccessibilityNotification.Announcement("\(row.title), \(row.relativePath), \(row.libraryName)").post()
+        }
     }
 
     @FocusState private var isQueryFocused: Bool
@@ -113,6 +124,10 @@ public struct FullTextSearchView: View {
         .onAppear {
             DispatchQueue.main.async {
                 isQueryFocused = true
+                if let store, store.selectTransferredQuery {
+                    querySelection = TextSelection(range: query.startIndex..<query.endIndex)
+                    store.selectTransferredQuery = false
+                }
             }
         }
         .sheet(item: $preview) { result in
@@ -131,15 +146,8 @@ public struct FullTextSearchView: View {
                 }
             }.padding(24).frame(width: 510)
         }
-        .onChange(of: query) { _, _ in
-            keyboardSelectedIndex = 0
-        }
-        .onChange(of: scope) { _, _ in
-            keyboardSelectedIndex = 0
-        }
-        .onChange(of: results.count) { _, newCount in
-            keyboardSelectedIndex = M2KeyboardNavigation.clampedIndex(keyboardSelectedIndex, count: newCount) ?? 0
-        }
+        .onChange(of: query) { localCursor = nil; visibleAnchor = nil }
+        .onChange(of: scope) { localCursor = nil; visibleAnchor = nil }
         .onKeyPress(.upArrow) {
             guard isQueryFocused, !currentResults.isEmpty else { return .ignored }
             keyboardSelectedIndex = M2KeyboardNavigation.movedIndex(
@@ -160,7 +168,7 @@ public struct FullTextSearchView: View {
         }
         .onKeyPress(.escape) {
             if !query.isEmpty {
-                query = ""
+                clearQuery()
                 return .handled
             }
             if let onDismiss {
@@ -169,6 +177,11 @@ public struct FullTextSearchView: View {
             }
             return .ignored
         }
+    }
+
+    private func clearQuery() {
+        querySelection = nil
+        query = ""
     }
 
     // MARK: - Header
@@ -198,8 +211,8 @@ public struct FullTextSearchView: View {
                     Button {
                         onDismiss()
                     } label: {
-                        Text("Esc")
-                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        Text("Close")
+                            .font(.system(size: 11, weight: .medium, design: .default))
                             .foregroundStyle(colors.mutedText.swiftUIColor)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 3)
@@ -223,7 +236,7 @@ public struct FullTextSearchView: View {
                     .foregroundStyle(colors.accent.swiftUIColor)
                     .accessibilityHidden(true)
 
-                TextField("Search text…", text: $query)
+                TextField("Search text…", text: $query, selection: $querySelection)
                     .textFieldStyle(.plain)
                     .autocorrectionDisabled(true)
                     .font(.system(size: 13))
@@ -239,7 +252,7 @@ public struct FullTextSearchView: View {
 
                 if !query.isEmpty {
                     Button {
-                        query = ""
+                        clearQuery()
                         isQueryFocused = true
                     } label: {
                         Image(systemName: "xmark.circle.fill")
@@ -320,6 +333,7 @@ public struct FullTextSearchView: View {
                             FullTextSearchResultRow(
                                 item: item,
                                 isKeyboardSelected: index == safeIndex,
+                                isQueryFocused: isQueryFocused,
                                 isOpenInReader: selectedDocumentID == item.documentID,
                                 location: location,
                                 colors: colors
@@ -330,11 +344,22 @@ public struct FullTextSearchView: View {
                             .id(item.id)
                         }
                     }
+                    .scrollTargetLayout()
                     .padding(10)
+                }
+                .onScrollTargetVisibilityChange(idType: String.self) { ids in
+                    if let first = ids.first { visibleAnchor = first }
+                }
+                .onAppear {
+                    if let visibleAnchor, results.contains(where: { $0.id == visibleAnchor }) {
+                        proxy.scrollTo(visibleAnchor, anchor: .top)
+                    } else if results.indices.contains(safeIndex) {
+                        proxy.scrollTo(results[safeIndex].id)
+                    }
                 }
                 .onChange(of: keyboardSelectedIndex) { _, newIndex in
                     if results.indices.contains(newIndex) {
-                        proxy.scrollTo(results[newIndex].id, anchor: .center)
+                        proxy.scrollTo(results[newIndex].id)
                     }
                 }
             }
@@ -433,7 +458,7 @@ public struct FullTextSearchView: View {
                     }
 
                     Button {
-                        query = ""
+                        clearQuery()
                         isQueryFocused = true
                     } label: {
                         M2SecondaryButtonLabel("Clear Search", colors: colors)
@@ -492,69 +517,6 @@ public struct FullTextSearchView: View {
     }
 }
 
-// MARK: - Search Result Row
-
-private struct FullTextSearchResultRow: View {
-    let item: SearchResultRowItem
-    let isKeyboardSelected: Bool
-    let isOpenInReader: Bool
-    let location: String
-    let colors: ThemePaletteColors
-    let onSelect: () -> Void
-
-    @State private var isHovered: Bool = false
-
-    private var accessibilitySummary: String {
-        var parts: [String] = [
-            item.title,
-            M2FormatIcons.accessibleDescription(for: item.format),
-            "in \(item.libraryName)",
-            "path \(item.relativePath)"
-        ]
-        if let heading = item.matchedHeading, !heading.isEmpty {
-            parts.append("section \(heading)")
-        }
-        if item.matchCount > 1 {
-            parts.append("\(item.matchCount) matches")
-        }
-        if !item.snippet.isEmpty {
-            parts.append(item.snippet)
-        }
-        return parts.joined(separator: ", ")
-    }
-
-    var body: some View {
-        Button(action: onSelect) {
-            VStack(alignment: .leading, spacing: 5) {
-                HStack {
-                    if item.format == .html { HTMLFileIcon() }
-                    Text(item.fileName).font(.headline).lineLimit(1).truncationMode(.middle)
-                    Spacer(minLength: 2)
-                    if isOpenInReader {
-                        Label("Open", systemImage: "doc").font(.caption.weight(.semibold)).fixedSize()
-                    }
-                }
-                if !location.isEmpty {
-                    Text(location).font(.caption).lineLimit(1)
-                        .foregroundStyle(isKeyboardSelected ? colors.text.swiftUIColor : colors.mutedText.swiftUIColor)
-                }
-                Text(SearchPassage.excerpt(item, compact: true))
-                    .font(.callout).lineLimit(2).multilineTextAlignment(.leading)
-            }
-            .foregroundStyle(colors.text.swiftUIColor)
-            .padding(10)
-            .background(colors.rowBackground(selected: isKeyboardSelected, hovered: isHovered), in: RoundedRectangle(cornerRadius: 8))
-            .overlay { if isKeyboardSelected { RoundedRectangle(cornerRadius: 8).stroke(colors.accent.swiftUIColor, lineWidth: 1.5) } }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain).onHover { isHovered = $0 }
-        .accessibilityLabel(accessibilitySummary)
-        .accessibilityValue(isOpenInReader ? "Open" : "")
-        .accessibilityHint("Jump to this match")
-        .accessibilityAddTraits(isKeyboardSelected ? .isSelected : [])
-    }
-}
-
 extension WorkspaceMiddlePane {
     var displayName: String {
         switch self {
@@ -584,10 +546,16 @@ enum SearchPassage {
         let segments = result.snippetSegments()
         var text = AttributedString()
         var reachedMatch = false
+        let trimPrefix = compact && segments.contains(where: \.isHighlighted)
         for segment in segments {
             var fragment = segment.text
-            if compact, !reachedMatch, !segment.isHighlighted, fragment.count > 25 {
-                fragment = "…" + fragment.suffix(25)
+            if trimPrefix, !reachedMatch, !segment.isHighlighted {
+                let tail = fragment.suffix(25)
+                if tail.startIndex > fragment.startIndex {
+                    let boundary = fragment[fragment.index(before: tail.startIndex)].isWhitespace
+                    let words = boundary ? tail : tail.drop(while: { !$0.isWhitespace })
+                    fragment = "…" + (words.isEmpty ? tail : words.drop(while: \.isWhitespace))
+                }
             }
             var part = AttributedString(fragment)
             if segment.isHighlighted {
