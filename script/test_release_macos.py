@@ -11,6 +11,16 @@ import release_macos as release
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_markdown_open_with(self):
+        info = release.base_info("1.0.0-beta.1", "1", "test")
+        markdown = "net.daringfireball.markdown"
+        entry = next(t for t in info["CFBundleDocumentTypes"] if markdown in t["LSItemContentTypes"])
+        self.assertEqual(entry["LSHandlerRank"], "Alternate")
+        self.assertEqual(entry["CFBundleTypeRole"], "Editor")
+        imported = next(t for t in info["UTImportedTypeDeclarations"] if t["UTTypeIdentifier"] == markdown)
+        self.assertCountEqual(imported["UTTypeTagSpecification"]["public.filename-extension"],
+                              ["md", "markdown", "mdown", "mkd"])
+
     def test_library_transfer_type(self):
         info = release.base_info("1.0.0-beta.1", "1", "test")
         types = {entry["UTTypeIdentifier"]: entry for entry in info["UTExportedTypeDeclarations"]}

@@ -22,7 +22,7 @@ extension LibraryRootIdentity {
     private static func captureOutcome(at url: URL) -> CaptureOutcome {
         let standardized = url.standardizedFileURL
         let canonical = LibraryFileSystem.canonicalDirectoryURL(for: standardized)
-        let fd = Darwin.open(canonical.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        let fd = Darwin.open(PinnedFileAccess.directoryOpenPath(canonical), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         if fd < 0 {
             let openErrno = errno
             // A leaf symlink at the registered path (e.g. a dangling symlink) is present and

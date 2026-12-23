@@ -80,6 +80,8 @@ public final class AppStore {
     public private(set) var revisionReviewStore: RevisionReviewStore?
     @ObservationIgnored private var revisionOpenTask: Task<Void, Never>?
     public let editorDraftStore: EditorDraftStore
+    let looseDrafts: EditorDraftStore
+    weak var standaloneWindows: MarkdownWindows?
     public let passageSelection = PassageSelectionController()
 
     @ObservationIgnored lazy var documentReview = DocumentReviewController(store: self)
@@ -616,6 +618,8 @@ public final class AppStore {
         self.privateNoteStore = PrivateNoteStore(stateURL: persistence.fileURL)
         self.sharedCommentStore = SharedCommentStore(stateURL: persistence.fileURL)
         self.editorDraftStore = EditorDraftStore(stateURL: persistence.fileURL)
+        // Library cleanup prunes unknown IDs, so standalone drafts have their own directory.
+        self.looseDrafts = EditorDraftStore(stateURL: persistence.fileURL.deletingLastPathComponent().appendingPathComponent("Standalone/state.json"))
         let coordinator = SearchIndexCoordinator(
             databaseURL: persistence.searchDatabaseURL,
             initialIndex: searchIndex,

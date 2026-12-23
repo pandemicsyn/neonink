@@ -117,6 +117,18 @@ def base_info(version, build, commit):
     return dict(
         CFBundleIdentifier=BUNDLE_ID,
         CFBundleExecutable="NeonInk",
+        CFBundleDocumentTypes=[dict(
+            CFBundleTypeName="Markdown",
+            CFBundleTypeRole="Editor",
+            LSHandlerRank="Alternate",
+            LSItemContentTypes=["net.daringfireball.markdown"],
+        )],
+        UTImportedTypeDeclarations=[dict(
+            UTTypeIdentifier="net.daringfireball.markdown",
+            UTTypeDescription="Markdown",
+            UTTypeConformsTo=["public.plain-text"],
+            UTTypeTagSpecification={"public.filename-extension": ["md", "markdown", "mdown", "mkd"]},
+        )],
         CFBundleName="Neon Ink",
         CFBundleIconFile="Neon.icns",
         CFBundlePackageType="APPL",

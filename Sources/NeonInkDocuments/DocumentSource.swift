@@ -40,6 +40,10 @@ public struct DocumentSource: Sendable {
         let handle = try FileHandle(forReadingFrom: fileURL)
         defer { try? handle.close() }
 
+        return try load(documentID: documentID, fileURL: fileURL, handle: handle, maxRenderBytes: maxRenderBytes)
+    }
+
+    package static func load(documentID: DocumentID, fileURL: URL, handle: FileHandle, maxRenderBytes: Int) throws -> DocumentSource {
         let fileSize = try handle.seekToEnd()
         try handle.seek(toOffset: 0)
 
