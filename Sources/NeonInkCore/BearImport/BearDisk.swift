@@ -12,10 +12,14 @@ extension BearImport {
         }
     }
 
-    static func safe(_ path: String) -> Bool {
+    /// Preserve joiners used in script and emoji sequences while still rejecting
+    /// control characters and directional overrides in displayed paths.
+    private static let forbidden = CharacterSet.controlCharacters.subtracting(CharacterSet(charactersIn: "\u{200C}\u{200D}"))
+
+    package static func safe(_ path: String) -> Bool {
         let parts = LibraryFileSystem.pathComponents(path)
         return path.utf8.count <= 900 && parts.count <= 32 &&
-            path.rangeOfCharacter(from: .controlCharacters) == nil &&
+            path.rangeOfCharacter(from: forbidden) == nil &&
             !path.unicodeScalars.contains("\\") && !path.unicodeScalars.contains(":") &&
             parts.allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." && $0.utf8.count <= 255 }
     }
@@ -52,6 +56,7 @@ extension BearImport {
         var count = 0
         var files = [String: Data]()
         func visit(_ handle: FileHandle, path: String) throws {
+            try Task.checkCancellation()
             let value = try info(handle)
             count += 1
             guard count <= maxEntries, value.st_dev == metadata.st_dev,
@@ -73,7 +78,7 @@ extension BearImport {
                     guard let name = withUnsafeBytes(of: entry.pointee.d_name, {
                         String(bytes: $0.prefix(Int(entry.pointee.d_namlen)), encoding: .utf8)
                     }) else { throw Failure.invalidSource }
-                    if name == "." || name == ".." { continue }
+                    if name == "." || name == ".." || name == "Icon\r" { continue }
                     let fd = openat(handle.fileDescriptor, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
                     guard fd >= 0 else { throw Failure.unsafePath }
                     let child = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
@@ -102,10 +107,10 @@ extension BearImport {
 
 extension BearImport.Preview {
     public func commit() throws {
-        try publish(beforeRename: {})
+        _ = try publish(beforeRename: {})
     }
 
-    func publish(beforeRename: () throws -> Void) throws {
+    package func publish(beforeRename: () throws -> Void) throws -> FilesystemIdentity {
         guard notes.contains(where: { $0.outputPath != nil }) else { throw BearImport.Failure.emptySelection }
         let folder = try BearImport.parent(destination)
         let fd = folder.fileDescriptor
@@ -167,6 +172,7 @@ extension BearImport.Preview {
                 }
                 try handle.close()
             }
+            guard let root = directories[stage] else { throw BearImport.Failure.unsafePath }
             try beforeRename()
             for (path, id, _) in created {
                 var value = stat()
@@ -179,6 +185,7 @@ extension BearImport.Preview {
                   renameatx_np(fd, stage, fd, destination.lastPathComponent, UInt32(RENAME_EXCL)) == 0 else {
                 throw BearImport.Failure.write
             }
+            return FilesystemIdentity(systemNumber: UInt64(bitPattern: Int64(root.device)), fileNumber: UInt64(root.inode))
         } catch {
             var failed = created.isEmpty
             for (path, id, flags) in created.reversed() {
@@ -193,5 +200,28 @@ extension BearImport.Preview {
             if failed { throw BearImport.Failure.cleanup(stage) }
             throw error
         }
+    }
+}
+
+package extension PersistenceStore {
+    private func bearRecordName(_ id: UUID) -> String { "Bear-\(id.uuidString).json" }
+
+    @concurrent func saveBearRecord(_ paths: [String: String], libraryID: UUID) async throws {
+        guard !paths.isEmpty else { return }
+        let base = fileURL.deletingLastPathComponent()
+        guard let fd = try AppStateFileStorage.openBaseDirectory(at: base, createIfMissing: false) else {
+            throw CocoaError(.fileNoSuchFile)
+        }
+        defer { close(fd) }
+        let name = bearRecordName(libraryID)
+        try AppStateFileStorage.writeAtomically(data: JSONEncoder().encode(paths), inDirectoryFD: fd,
+                                                targetName: name, targetPath: base.appending(path: name).path,
+                                                noClobber: false, operation: "save Bear import record")
+    }
+
+    @concurrent func removeBearRecord(libraryID: UUID) async {
+        guard let fd = try? AppStateFileStorage.openBaseDirectory(at: fileURL.deletingLastPathComponent(), createIfMissing: false) else { return }
+        defer { close(fd) }
+        AppStateFileStorage.unlinkRegularFile(named: bearRecordName(libraryID), inDirectoryFD: fd)
     }
 }

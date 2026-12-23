@@ -17,6 +17,8 @@ public struct EditorPane: View {
     private let previewDocument: LivePreviewDocument?
     private let onOpenLink: ((String) -> Void)?
     private let controller: AppEditorController?
+    private let standalone: Bool
+    @State private var focusedStandalone = false
 
     @State private var pendingCommand: EditorCommandRequest?
     @State private var nextCommandID: Int = 1
@@ -32,7 +34,8 @@ public struct EditorPane: View {
         actions: EditorPaneActions,
         previewDocument: LivePreviewDocument? = nil,
         onOpenLink: ((String) -> Void)? = nil,
-        controller: AppEditorController? = nil
+        controller: AppEditorController? = nil,
+        standalone: Bool = false
     ) {
         self._text = text
         self._selection = selection
@@ -42,9 +45,19 @@ public struct EditorPane: View {
         self.previewDocument = previewDocument
         self.onOpenLink = onOpenLink
         self.controller = controller
+        self.standalone = standalone
     }
 
-    private var newNoteFocus: ((MarkdownSourceTextView) -> Void)? {
+    private var initialFocus: ((MarkdownSourceTextView) -> Void)? {
+        if standalone {
+            guard !focusedStandalone else { return nil }
+            return { view in
+                guard !focusedStandalone, let window = view.window,
+                      window.makeFirstResponder(view), window.firstResponder === view else { return }
+                focusedStandalone = true
+                view.scrollRangeToVisible(view.selectedRange())
+            }
+        }
         guard let controller, let id = controller.newNoteFocus, controller.session.documentID == id else { return nil }
         return { [weak controller] view in
             guard let controller, controller.newNoteFocus == id, controller.session.documentID == id,
@@ -124,7 +137,7 @@ public struct EditorPane: View {
                         ? "Markdown source editor for \(state.documentTitle)"
                         : "Live Preview editor for \(state.documentTitle)",
                     pendingCommand: pendingCommand,
-                    initialFocus: newNoteFocus,
+                    initialFocus: initialFocus,
                     undoController: undoController,
                     onCommandHandled: acknowledgeFormattingCommand,
                     onSaveShortcut: triggerStandardSave,
@@ -132,6 +145,13 @@ public struct EditorPane: View {
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .onAppear { controller?.readingPosition.attach(undoController.textView) }
+                .task {
+                    // A recovery prompt can keep the newly attached source view read-only.
+                    guard standalone else { return }
+                    await Task.yield()
+                    guard !Task.isCancelled, let view = undoController.textView else { return }
+                    view.scrollRangeToVisible(view.selectedRange())
+                }
                 .onDisappear { controller?.readingPosition.detach(undoController.textView) }
 
                 Rectangle()
@@ -206,12 +226,21 @@ public struct EditorPane: View {
     /// from the available column and construct only the controls it displays.
     private var editorToolbar: some View {
         GeometryReader { proxy in
+            let controlsWidth = proxy.size.width - (standalone ? 80 : 0)
             HStack(spacing: 8) {
-                MarkdownFormattingControls(width: proxy.size.width, isEditable: state.isEditable,
+                if standalone {
+                    Button("Read", systemImage: "book") { triggerReturnToReader() }
+                        .labelStyle(.titleAndIcon)
+                        .fixedSize()
+                        .disabled(!state.canReturnToReader)
+                        .help("Return to Reader (⌥⌘E)")
+                    Divider().frame(height: 15)
+                }
+                MarkdownFormattingControls(width: controlsWidth, isEditable: state.isEditable,
                                            colors: colors, undoController: undoController,
                                            dispatchFormattingCommand: dispatchFormattingCommand)
                 Spacer(minLength: 0)
-                if proxy.size.width >= 385 { saveStatePill }
+                if controlsWidth >= 385 { saveStatePill }
                 primaryActionButtons.labelStyle(.titleAndIcon)
             }
             .controlSize(.small)

@@ -14,7 +14,9 @@ Neon Ink shows every [theme](themes.md) in one gallery and marks HTML files with
 - Pair independent light and dark themes, including the warm sepia Parchment theme. Adjust the lights in the [empty reader](themes.md#empty-reader) or switch to a still or plain background. Preview, customize, import and export [themes](themes.md).
 - Jump to headings from the document title or choose **Navigate → Show Outline**. Toggle the inspector with `⌥⌘O`. Navigate with back and forward history (`⌘[` and `⌘]`), Find (`⌘F`) and keyboard navigation, plus source view (`⌥⌘U`) for oversized files.
 - Restore each library’s last document and reading position across launches and external edits, with native text selection across blocks and VoiceOver support.
-- **Planned for [milestone 7](../ROADMAP.md#7-navigate-and-organize-your-workspace).** Open individual Markdown files from Finder and restore native tabs and reading positions on relaunch.
+- **Open one file in the source build.** Choose **File → Open…** (⌘O) or, with the packaged app, use **Open With → Neon Ink** in Finder. Choose a file ending in `.md`, `.markdown`, `.mdown` or `.mkd`. Your default Markdown app stays the same.
+- **Read and edit privately.** A file in one connected library opens there. A file outside your libraries or excluded from a library opens in its own window. Opening it this way keeps nearby images and notes private. Choose **Edit** and press ⌘S to save in place. If another app saved first, compare the versions before saving.
+- **Keep a draft.** Close the file window and choose **Keep Draft** to save your edits privately. Reopen the file and choose **Review Draft** to recover them. If you add the folder as a library in between, Finder and note links still take you to the window with your draft.
 - **Future ideas.** Collapsible sections, split views, one-click code copy, expandable wide tables and image zoom.
 
 ## Libraries and discovery
@@ -31,8 +33,8 @@ Neon Ink shows every [theme](themes.md) in one gallery and marks HTML files with
 - Follow relative Markdown links and inspect references in **Backlinks** (`⌥⌘B`) in the local index. Each reference shows the surrounding passage or its heading. In the source build, identical mentions in one note are numbered in reading order. Select a reference to jump to that link, then use Back to return to your paragraph and restore the filter and selected reference in Backlinks. If the source changed or the rendered links don’t match the index, Neon Ink opens the source at the recorded heading when available and skips the highlight.
 - **Follow wiki links in the source build.** Click `[[Iceland]]` in Read or Command-click in Live. Use `[[Trips/Iceland#Route|Directions]]` to give a section a shorter label or `[[#Route]]` to stay in this note. Use a name from the note’s YAML `aliases` list once indexing finishes, or include `.md` or `.markdown` to specify a filename. For a relative path, start with `./` or `../`. When several paths match, use the arrow keys to choose a folder, then press Return to open or Escape to cancel. Plain links keep Read or Live. A heading in another note opens in Read. Press ⌘[ to return to your previous mode and passage. For an unavailable reference, retry or search the library’s text for the name without its file extension. The Backlinks panel shows the source heading and nearby text for unambiguous wiki references. The agent tool `get_backlinks` still reads ordinary links only.
 - **Use embeds in the source build.** Put `![[Blue hour.png|480]]` on its own line for a 480-point preview, or use `480x320` to set both dimensions. Read and Live align the picture with the text and shrink it to fit a narrower column. Use `![[Blue hour.png|Northern lights over the ridge]]` to supply a description instead of a size. Click the image in Read or Command-click it in Live to see the filename, folder and actions. In Live you can also put the caret on the image line and press Option-Command-Return. Press Return to open a supported file like a PNG or PDF, or reveal a CSV in Finder. Escape closes the sheet. A section embed like `![[Iceland#Route]]` links to the original section. Comparisons keep the saved reference.
-- **In the source build.** [Organize files and folders](#create-and-organize-files-and-folders), [open an Obsidian vault](#import-obsidian-vaults) or [search by tag](#tags-and-smart-collections).
-- **Planned for milestone 7.** Guided [Bear imports](#import-from-bear), favorites, pins and [smart collections](#tags-and-smart-collections).
+- **In the source build.** [Organize files and folders](#create-and-organize-files-and-folders), [open an Obsidian vault](#import-obsidian-vaults), [import from Bear](#import-from-bear) or [search by tag](#tags-and-smart-collections).
+- **Planned for milestone 7.** Favorites, pins and [smart collections](#tags-and-smart-collections).
 - **Future ideas.** Recents, YAML frontmatter filters, broken-link and unlinked-mention discovery, templates, daily notes and global quick capture.
 
 ### Create and organize files and folders
@@ -87,13 +89,18 @@ Once indexing finishes, follow wiki links by name, alias or path and [find notes
 
 ### Import from Bear
 
-**Planned for [milestone 7](../ROADMAP.md#7-navigate-and-organize-your-workspace).** The source build includes a converter for developers. The **Import from Bear** option in guided setup and **Add Library** is still to come. You’ll select a [Bear backup](https://bear.app/faq/backup-restore/) (`.bear2bk`) or [exported notes](https://bear.app/faq/export-your-notes/) in TextBundle or Markdown format. Choose a destination on your Mac and preview the folder tree before writing any files.
+**In the source build**, choose **Import from Bear** during setup, under **Add Library** or in the **File** menu. To read an existing Markdown folder in place, use **Choose Folder** instead.
+
+1. Choose a [Bear backup](https://bear.app/faq/backup-restore/) (`.bear2bk`), a TextBundle, a Markdown file or a folder of [exported notes](https://bear.app/faq/export-your-notes/). For Markdown with images or other attachments, choose the whole export folder.
+2. Under **Save in**, choose a location outside the export and your libraries. Name a new folder. Archived and trashed notes are off by default.
+3. Select **Preview**. Expand folders under **New folder** and review **Warnings**. Use **Back** to change your choices or refresh the preview after a new export.
+4. Choose **Import** to save the previewed files and open the folder as a private library. Neon Ink never merges into an existing folder.
 
 - **One file per note.** Write each selected note as a Markdown file in the chosen folder. Preserve existing subfolders in a Markdown export. Keep headings and nested tags such as `#work/projects` in the note. Tags never create extra folders or copies.
 - **Portable attachments and links.** Copy images and other attachments into the destination, use relative paths and update links between notes once their filenames are known. Preserve dates when the export supplies them.
 - **Review exceptions.** Flag filename conflicts and missing link targets. Skip locked notes and list them so you can unlock them in Bear. Preview changes to tags such as `#meeting notes#` and `#2026#`, including any names that would collide. Let the reader choose whether to include archived or trashed notes when the backup identifies them. Never silently overwrite a file.
 
-The original backup or export stays untouched. Open the resulting folder as a private library, with no new Inbox requests or agent access. Keep import records, including any Bear IDs used to recognize a previous import, in Neon Ink’s local app data outside the library.
+Your original backup or export stays untouched. Importing creates no Inbox requests and grants no agent access. Neon Ink saves the mapping from Bear IDs to filenames beside its local app state, outside the library. If saving that record fails, retry it without copying your notes again.
 
 **For developers.** In `NeonInkCore`, run `BearImport.preview(source:destination:includeArchived:includeTrashed:)` off the main actor with a local export folder, single Markdown file, TextBundle or classic stored/deflated ZIP backup. Choose a **new** folder under an existing real parent outside the source. Show `notes`, `paths` and `warnings`, then rebuild the preview if either inclusion option changes. Both default to false. A single Markdown file has no access to sibling attachments, so select the export folder to include them.
 
@@ -103,7 +110,11 @@ The converter reads Bear’s `net.shinyfrog.bear` metadata in TextBundle `info.j
 
 ### Tags and smart collections
 
-In the source build, open **Search text** (`⌥⌘F`) and choose one library or all connected libraries. Try `tag:travel -tag:archived "blue hour"` to find travel notes and skip archived ones. Use `is:untagged` for documents without tags. A parent like `tag:travel` includes `#Travel/Iceland` and counts each document once.
+In the source build, choose **Browse tags** in the sidebar or **File → Browse Tags…**. Pick a library or browse all connected libraries. Expand a tag to see its branches, or filter by any part of a tag path. Each count includes every document in that branch once, even if several nested tags match.
+
+Use ↑ and ↓ to select a tag, → to expand it and ← to collapse it. Press Return to move to the matches. Check the library and path, then click a document or use the arrow keys and Return to open it. Escape closes the browser without changing your place.
+
+Open **Search text** (`⌥⌘F`) and choose one library or all connected libraries. Try `tag:travel -tag:archived "blue hour"` to find travel notes and skip archived ones. Use `is:untagged` for documents without tags. A parent like `tag:travel` includes `#Travel/Iceland` and counts each document once.
 
 Search for `#travel` to see text matches. Choose **Search tag travel** (Control-Return) to include notes tagged only in YAML and notes with nested tags. Tag results show the matching branch. Add words to see excerpts instead. In Read, click a hashtag or select it with Control-T and press Return to search that document’s library. In Live Preview, Command-click the tag.
 
@@ -115,7 +126,6 @@ The sidebar follows the folders you see in Finder. Add `#travel/iceland` and `#p
 
 **Planned for [milestone 7](../ROADMAP.md#7-navigate-and-organize-your-workspace)**
 
-- **Browse tags.** Explore the tag hierarchy and open a branch without typing a query.
 - **Save a search.** Combine tags with text, library and reading filters. Save the filters as a smart collection that updates as notes change. Favorites, pins and saved searches stay in local app data.
 
 **Proposed controls.** Suggest tags as you type `#`. Let the tag picker edit the YAML list. Show search filters as removable chips.
@@ -244,7 +254,7 @@ For example, a future tool could open a proposal directly at “Alternatives” 
 
 ### Link to a Markdown note or heading
 
-Use a packaged build with link support so macOS can open these URLs. Click the note title and choose **Copy Link**. To link to a section, filter the headings and click the link icon beside one. Paste the link into a task or calendar entry on this Mac. It contains the library ID, relative path and optional heading, so treat it like the note’s title. It grants no access and needs the same connected library.
+In a packaged **source build**, click the note title and choose **Copy Link**. To link to a section, filter the headings and click the link icon beside one. Paste the link into a task or calendar entry on this Mac, or use it as the destination of a Markdown link in another note. It contains the library ID, relative path and optional heading, so treat it like the note’s title. It needs the same connected library.
 
 A link like `neonink://open?library=935EA984-6B45-4105-984B-1A129A95BBF5&path=Trips/Plan.md&heading=Day%20one` opens Read. Copy a fresh link after moving the file. For repeated headings, copied links include the occurrence and total in reading order. Recopy after reordering sections. If the title is missing or ambiguous, choose a section in the outline.
 
@@ -256,7 +266,14 @@ neonink open ./plan.md --heading "Implementation"
 neonink open "Field Notes/Day one.md"
 ```
 
-For a local build, run `"/path/to/Neon Ink.app/Contents/Helpers/neonink" open ./plan.md` directly from the unpacked app. No installation is needed. From a checkout, `swift run NeonInkCLI open ./plan.md --heading "Implementation"` looks up Neon Ink through macOS. Open the matching app bundle first. The helper sends an absolute path as `neonink://open?file=/…/plan.md&heading=Implementation`. Use the exact heading title. A successful exit means macOS accepted the request. Check Neon Ink for an offline folder, missing note or ambiguous heading. Paths must be inside a connected library. Opening a link never adds a folder or grants agent access.
+Use the exact heading title. The helper sends an absolute path such as `neonink://open?file=/…/plan.md&heading=Implementation`. A successful exit means macOS accepted the request. Check Neon Ink for a missing note or an ambiguous heading.
+
+- **Outside your libraries**, check the path and choose **Open File** to open just that file. Neon Ink asks before reading it. If the path redirects to another file, open the original in Finder.
+- **Inside a library**, links respect exclusions and offline folders. Reconnect an offline library to follow its links. To open an excluded file privately, choose it directly in Finder.
+
+Opening a link never adds a folder or grants agent access. If an import is open, finish or cancel it first. Neon Ink will then handle the request.
+
+For a local build, run `"/path/to/Neon Ink.app/Contents/Helpers/neonink" open ./plan.md` directly from the unpacked app. From a checkout, `swift run NeonInkCLI open ./plan.md --heading "Implementation"` looks up Neon Ink through macOS. Open the matching app bundle first.
 
 Finder Quick Look, a Share extension, Spotlight, Apple Shortcuts, Services and menu bar capture remain ideas for later.
 

@@ -164,7 +164,7 @@ enum DocumentWritePathGuard {
     /// and captures its `(dev, ino)` filesystem identity.
     static func openPinnedRootDirectory(for library: LibraryRecord) throws -> OpenedRootDirectory {
         let canonicalRoot = LibraryFileSystem.canonicalDirectoryURL(for: library.rootURL)
-        let fd = Darwin.open(canonicalRoot.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        let fd = Darwin.open(PinnedFileAccess.directoryOpenPath(canonicalRoot), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard fd >= 0 else {
             throw DocumentWriteError.libraryUnavailable(libraryID: library.id)
         }

@@ -229,6 +229,13 @@ enum PinnedFileAccess {
         )
     }
 
+    /// Foundation abbreviates /private/tmp to /tmp, which O_NOFOLLOW rejects as a leaf.
+    static func directoryOpenPath(_ canonical: URL) -> String {
+        let path = canonical.path
+        guard path == "/tmp" || path == "/var" || path == "/etc" else { return path }
+        return authorizedCanonicalRootComponents(for: path)?.canonicalPath ?? path
+    }
+
     /// Parses the authorized absolute root path without following user symlinks, rewriting only
     /// verified macOS top-level system aliases (`/var`, `/tmp`, `/etc` -> `/private/...`).
     static func authorizedCanonicalRootComponents(

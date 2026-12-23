@@ -82,6 +82,9 @@ public final class AppStore {
     public private(set) var revisionReviewStore: RevisionReviewStore?
     @ObservationIgnored private var revisionOpenTask: Task<Void, Never>?
     public let editorDraftStore: EditorDraftStore
+    let looseDrafts: EditorDraftStore
+    weak var standaloneWindows: MarkdownWindows?
+    @ObservationIgnored weak var incomingFiles: FileOpenQueue?
     public let passageSelection = PassageSelectionController()
 
     @ObservationIgnored lazy var documentReview = DocumentReviewController(store: self)
@@ -409,10 +412,12 @@ public final class AppStore {
         presentationMode.isIsolatedHTML
     }
 
+    var showsTagBrowser = false
     public var isQuickOpenPresented: Bool = false
     var chooseFolderAfterQuickOpen = false
     var showsKeyboardHelp = false
     var showsVaultImport = false
+    var showsBearImport = false
     var vaultFolderReveal: DocumentID?
     var requestsPrivacySettings = false
 
@@ -619,6 +624,8 @@ public final class AppStore {
         self.privateNoteStore = PrivateNoteStore(stateURL: persistence.fileURL)
         self.sharedCommentStore = SharedCommentStore(stateURL: persistence.fileURL)
         self.editorDraftStore = EditorDraftStore(stateURL: persistence.fileURL)
+        // Library cleanup prunes unknown IDs, so standalone drafts have their own directory.
+        self.looseDrafts = EditorDraftStore(stateURL: persistence.fileURL.deletingLastPathComponent().appendingPathComponent("Standalone/state.json"))
         let coordinator = SearchIndexCoordinator(
             databaseURL: persistence.searchDatabaseURL,
             initialIndex: searchIndex,
@@ -1464,6 +1471,7 @@ public final class AppStore {
     private func configureSearchSessionCallbacks() {
         searchSession.onRebuildingStateChange = { [weak self] isRebuilding in
             self?.isRebuildingSearchIndex = isRebuilding
+            if !isRebuilding { self?.tagInventoryRevision &+= 1 }
         }
         searchSession.onSearchStateChange = { [weak self] state in
             self?.searchState = state
@@ -2601,6 +2609,7 @@ public final class AppStore {
                 self.activeRemoveLibraryTasks.removeValue(forKey: id)
             }
             await self.sourceEditor.settlePendingWork(forLibraryID: id)
+            await self.persistence.removeBearRecord(libraryID: id)
             await self.changeMonitor.stopMonitoring(libraryID: id)
             await self.purgeMCPReviewRequests(forLibraryID: id)
             try? await self.searchCoordinator.removeLibrary(id)
@@ -2941,6 +2950,12 @@ public final class AppStore {
         isRenderingDocument = false
 
         currentDocumentID = docID
+        // Return in an empty filter should act on the note just opened, even
+        // when navigation came from another app while the filter had focus.
+        if userInitiated, !keepMiddlePane, listFilterQuery.isEmpty {
+            documentsCursor = docID
+            focusFirstResultIn = nil
+        }
         dismissedChangeRevision = nil
         if keepMiddlePane, middlePane == .reviewInbox, userInitiated, reviewInboxEntries.contains(where: { $0.documentID == docID }) {
             selectInspector(.review)
@@ -3679,6 +3694,7 @@ public final class AppStore {
         guard let docID = currentDocumentID, let lib = library(for: docID.libraryID) else { return }
         wikiTask?.cancel()
         linkFeedback.clear()
+        if enqueueNoteLink(rawHref) { return }
         if let tag = TagLink.decode(rawHref) {
             isDistractionFree = false
             replaceSearchQuery("tag:\(tag)", scope: .library(docID.libraryID))

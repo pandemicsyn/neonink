@@ -17,6 +17,7 @@ struct BearZIP {
         var seen = Set<String>()
         var total = 0
         for _ in 0..<short(end + 10) {
+            try Task.checkCancellation()
             guard cursor + 46 <= end, word(cursor) == 0x02014B50 else { throw BearImport.Failure.invalidSource }
             let size = word(cursor + 24)
             let compressed = word(cursor + 20)

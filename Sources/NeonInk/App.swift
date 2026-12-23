@@ -6,13 +6,13 @@ import SwiftUI
 
 @MainActor
 final class NeonInkAppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate, SPUStandardUserDriverDelegate {
-    static var pendingBootstrap: ((NeonInkAppDelegate) -> Void)?
-
-    let noteLinks = NoteLinkQueue()
+    let incomingFiles = FileOpenQueue()
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        noteLinks.enqueue(urls)
+        incomingFiles.enqueue(urls)
     }
+
+    static var pendingBootstrap: ((NeonInkAppDelegate) -> Void)?
 
     private var updates: SPUStandardUpdaterController?
     private var cachedAvailableUpdate: AvailableUpdateReminder?
@@ -308,12 +308,7 @@ struct NeonInkApp: App {
         coordinator: AppSceneCoordinator,
         quitCoordinator: ReaderWorkspaceQuitCoordinator
     ) {
-        delegate.noteLinks.handle = { url in
-            guard !coordinator.isTerminating else { return }
-            NSApp.activate(ignoringOtherApps: true)
-            _ = coordinator.openMainWindow()
-            await store.openNoteLink(url)
-        }
+        coordinator.installFileOpens(delegate.incomingFiles, store: store)
         delegate.onSystemAppearanceChange = { detected in
             store.updateSystemColorScheme(detected)
         }
@@ -358,7 +353,9 @@ struct NeonInkApp: App {
             return !coordinator.openMainWindow()
         }
         delegate.onShouldTerminate = {
-            quitCoordinator.handleApplicationShouldTerminate(
+            guard coordinator.files.canQuit() else { return .terminateCancel }
+            coordinator.files.quitting = true
+            let reply = quitCoordinator.handleApplicationShouldTerminate(
                 sceneCoordinator: coordinator,
                 needsDraftFlush: store.needsWorkspaceDraftFlush,
                 isDraftFlushCurrent: { store.workspaceDraftFlushIsCurrent },
@@ -397,9 +394,12 @@ struct NeonInkApp: App {
                     await libraryTask?.value
                 },
                 reply: { shouldTerminate in
+                    if !shouldTerminate { coordinator.files.quitting = false }
                     NSApp.reply(toApplicationShouldTerminate: shouldTerminate)
                 }
             )
+            if reply == .terminateCancel { coordinator.files.quitting = false }
+            return reply
         }
         delegate.onWillTerminate = {
             store.saveImmediately()
@@ -455,6 +455,8 @@ struct NeonInkCommands: Commands {
             }
             .disabled(store.creation != nil || store.organizingItem)
             Divider()
+            Button("Open…") { coordinator.chooseMarkdown() }
+                .keyboardShortcut("o")
             Button("Add Library…") {
                 openMainReaderWindow()
                 store.presentAddLibraryPanel()
@@ -464,6 +466,11 @@ struct NeonInkCommands: Commands {
             Button("Import Obsidian Vaults…") {
                 openMainReaderWindow()
                 store.showsVaultImport = true
+            }
+
+            Button("Import from Bear…") {
+                openMainReaderWindow()
+                store.showsBearImport = true
             }
 
             Button("Open STL Model…") {
@@ -476,6 +483,11 @@ struct NeonInkCommands: Commands {
                 store.quickOpen()
             }
             .keyboardShortcut("k", modifiers: .command)
+
+            Button("Browse Tags…") {
+                openMainReaderWindow()
+                store.showsTagBrowser = true
+            }
 
             Button("Search Text…") {
                 store.isDistractionFree = false
@@ -499,19 +511,24 @@ struct NeonInkCommands: Commands {
         }
 
         CommandGroup(replacing: .saveItem) {
+            Button("Close Window") { NSApp.keyWindow?.performClose(nil) }
+                .keyboardShortcut("w")
+
             Button("Save") {
-                if let draft = store.noteDrafts.active { Task { await store.saveNote(draft) } }
+                if let file = coordinator.files.key { file.save() }
+                else if let draft = store.noteDrafts.active { Task { await store.saveNote(draft) } }
                 else { store.sourceEditor.save() }
             }
             .keyboardShortcut("s", modifiers: .command)
             .disabled(
-                store.noteDrafts.active.map { $0.saving } ??
+                coordinator.files.key.map { !$0.paneState.isStandardSaveEnabled } ??
+                    store.noteDrafts.active.map { $0.saving } ??
                     !(store.sourceEditor.isEditing && (store.sourceEditor.paneState?.isStandardSaveEnabled ?? false))
             )
         }
 
         CommandGroup(before: .undoRedo) {
-            if itemTarget != nil, store.ownsTrashUndo {
+            if coordinator.files.key == nil, itemTarget != nil, store.ownsTrashUndo {
                 Button("Undo Move to Trash") { if store.ownsTrashUndo { store.undoTrash() } }
                     .keyboardShortcut("z")
             }
@@ -519,7 +536,11 @@ struct NeonInkCommands: Commands {
 
         CommandGroup(after: .textEditing) {
             Divider()
-            if store.noteDrafts.active == nil {
+            if let file = coordinator.files.key {
+                Button("Find in Document…") { file.find() }.keyboardShortcut("f")
+                Button("Find Next") { file.find(.nextMatch) }.keyboardShortcut("g")
+                Button("Find Previous") { file.find(.previousMatch) }.keyboardShortcut("g", modifiers: [.command, .shift])
+            } else if store.noteDrafts.active == nil {
                 Button("Find in Document…") {
                     openMainReaderWindow()
                     store.openFind()
@@ -542,20 +563,21 @@ struct NeonInkCommands: Commands {
         }
 
         CommandMenu("Library") {
-            if let itemTarget, store.noteDrafts.active == nil {
-                LibraryItemActions(store: store, target: itemTarget, requiresFocus: true)
+            if coordinator.files.key == nil {
+                if let itemTarget, store.noteDrafts.active == nil {
+                    LibraryItemActions(store: store, target: itemTarget, requiresFocus: true)
+                    Divider()
+                }
+                Button("Undo Move to Trash") { store.undoTrash() }
+                    .disabled(store.lastTrashedItem == nil || store.organizingItem)
                 Divider()
-            }
-            Button("Undo Move to Trash") { store.undoTrash() }
-                .disabled(store.lastTrashedItem == nil || store.organizingItem)
-            Divider()
-            if let id = store.documentScope.libraryID, let library = store.library(for: id) {
-                LibraryActions(store: store, library: library)
-            } else {
-                Button("Choose a Library in the Sidebar") {}.disabled(true)
+                if let id = store.documentScope.libraryID, let library = store.library(for: id) {
+                    LibraryActions(store: store, library: library)
+                } else {
+                    Button("Choose a Library in the Sidebar") {}.disabled(true)
+                }
             }
         }
-
         CommandMenu("Navigate") {
             Button("Back") {
                 openMainReaderWindow()
@@ -605,7 +627,11 @@ struct NeonInkCommands: Commands {
             }
             .keyboardShortcut("r", modifiers: [.command, .shift])
 
-            if store.noteDrafts.active == nil {
+            if let file = coordinator.files.key {
+                Button(file.session.isOpen ? "Return to Reader" : "Edit Markdown Source") {
+                    Task { if file.session.isOpen { await file.read() } else { await file.edit() } }
+                }.keyboardShortcut("e", modifiers: [.command, .option])
+            } else if store.noteDrafts.active == nil {
                 Button("Previous Change") { changes?.previous() }
                     .keyboardShortcut("[", modifiers: [.option, .command]).disabled(changes == nil)
                 Button("Next Change") { changes?.next() }
@@ -1013,6 +1039,15 @@ struct MainContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             Task { await store.noteDrafts.retryRecovery() }
         }
+        .alert("Open this Markdown file?", isPresented: Binding(
+            get: { coordinator.files.pendingLink != nil },
+            set: { if !$0 { coordinator.files.pendingLink = nil } }
+        ), presenting: coordinator.files.pendingLink) { request in
+            Button("Cancel", role: .cancel) {}
+            Button("Open File") { Task { await coordinator.openApprovedLink(request) } }
+        } message: { request in
+            Text(verbatim: "This link points outside your libraries. Only this file will open.\n\n\(request.url.path)")
+        }
         .alert("Private draft recovery", isPresented: Binding(
             get: { store.noteDrafts.launchWarning != nil },
             set: { if !$0 { store.noteDrafts.launchWarning = nil } }
@@ -1062,8 +1097,16 @@ struct MainContentView: View {
             ObsidianVaultImportView(store: store)
                 .preferredColorScheme(store.preferredSwiftUIColorScheme)
         }
+        .sheet(isPresented: $store.showsBearImport) {
+            BearImportView(store: store)
+                .preferredColorScheme(store.preferredSwiftUIColorScheme)
+        }
         .sheet(isPresented: $store.showsKeyboardHelp) {
             KeyboardHelp()
+        }
+        .sheet(isPresented: $store.showsTagBrowser) {
+            TagBrowser(store: store)
+                .preferredColorScheme(store.preferredSwiftUIColorScheme)
         }
         .sheet(isPresented: $store.isQuickOpenPresented, onDismiss: {
             if store.chooseFolderAfterQuickOpen {

@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import MarkdownKit
 
@@ -177,9 +178,11 @@ public struct LoadedDocument: Sendable {
 /// so MarkdownKit's ImageAttachmentBuilder can load local images without escaping the library.
 public struct LibraryImageRewritingPlugin: ASTPlugin {
     public let documentURL: URL
+    private let allowAssets: Bool
     public let libraryRootURL: URL
 
-    public init(documentURL: URL, libraryRootURL: URL) {
+    public init(documentURL: URL, libraryRootURL: URL, allowAssets: Bool = true) {
+        self.allowAssets = allowAssets
         self.documentURL = documentURL
         self.libraryRootURL = libraryRootURL
     }
@@ -189,7 +192,7 @@ public struct LibraryImageRewritingPlugin: ASTPlugin {
             guard let image = node as? ImageNode, let rawSource = image.source else {
                 return .unchanged
             }
-            if let resolved = LibraryFileSystem.resolveLocalAssetURL(
+            if allowAssets, let resolved = LibraryFileSystem.resolveLocalAssetURL(
                 source: rawSource,
                 relativeTo: documentURL,
                 in: libraryRootURL
@@ -227,6 +230,28 @@ public enum DocumentLoader {
     ) throws -> LoadedDocument {
         let source = try DocumentSource.load(documentID: documentID, in: library, maxRenderBytes: maxRenderBytes)
 
+        return parse(source, in: library, maxRenderBytes: maxRenderBytes, allowAssets: true)
+    }
+
+    /// Open exactly one leaf under the chosen directory, even if a symlink replaces it after selection.
+    package static func loadStandalone(documentID: DocumentID, in library: LibraryRecord) throws -> LoadedDocument {
+        guard let identity = library.rootIdentity, documentID.libraryID == library.id,
+              documentID.fileName == documentID.relativePath, documentID.format == .markdown else {
+            throw CocoaError(.fileReadNoPermission)
+        }
+        let root = try PinnedFileAccess.openPinnedRoot(for: library, expectedRootIdentity: identity)
+        defer { root.close() }
+        let fd = openat(root.fd, documentID.fileName, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { throw CocoaError(.fileReadNoPermission) }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? handle.close() }
+        guard DocumentWritePathGuard.regularFileIdentity(of: fd) != nil else { throw CocoaError(.fileReadNoPermission) }
+        let file = library.rootURL.appendingPathComponent(documentID.fileName)
+        let source = try DocumentSource.load(documentID: documentID, fileURL: file, handle: handle, maxRenderBytes: defaultMaxRenderBytes)
+        return parse(source, in: library, maxRenderBytes: defaultMaxRenderBytes, allowAssets: false)
+    }
+
+    private static func parse(_ source: DocumentSource, in library: LibraryRecord, maxRenderBytes: Int, allowAssets: Bool) -> LoadedDocument {
         func loaded(
             document: DocumentNode? = nil,
             fallback: DocumentFallbackReason? = nil,
@@ -261,7 +286,7 @@ public enum DocumentLoader {
         if source.containsImageMarker {
             parser.plugins.append(LibraryImageRewritingPlugin(
                 documentURL: source.fileURL,
-                libraryRootURL: library.rootURL
+                libraryRootURL: library.rootURL, allowAssets: allowAssets
             ))
         }
         if body.utf8.contains(47), body.range(of: "neonink://open?", options: .caseInsensitive) != nil {

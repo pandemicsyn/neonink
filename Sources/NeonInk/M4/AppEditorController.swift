@@ -1967,7 +1967,8 @@ public final class AppEditorController {
             return nil
         }
 
-        guard loaded.format == .markdown,
+        guard store.standaloneWindows?.contains(loaded.fileURL) != true,
+              loaded.format == .markdown,
               !loaded.isTruncatedExcerpt,
               loaded.fallbackReason == nil,
               loaded.fileSizeBytes <= Int64(MarkdownEditorSession.defaultMaxEditableBytes) else {

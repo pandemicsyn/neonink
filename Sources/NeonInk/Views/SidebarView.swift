@@ -30,6 +30,18 @@ struct SidebarView: View {
 
                         searchRow(colors: colors)
 
+                        SidebarSelectableRow(isSelected: false, colors: colors, action: { store.showsTagBrowser = true }) {
+                            HStack(spacing: 7) {
+                                Image(systemName: "tag").frame(width: 16)
+                                    .foregroundStyle(colors.mutedText.swiftUIColor)
+                                Text("Browse tags").foregroundStyle(colors.text.swiftUIColor)
+                                Spacer()
+                            }
+                            .font(.system(size: 13, weight: .medium))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 6)
+                        }
+
                         reviewInboxRow(colors: colors)
 
                         recentlyChangedRow(colors: colors)
@@ -40,6 +52,7 @@ struct SidebarView: View {
                             Menu {
                                 Button("Choose Folder…", systemImage: "folder") { store.presentAddLibraryPanel() }
                                 Button("Import Obsidian Vaults…", systemImage: "folder.badge.plus") { store.showsVaultImport = true }
+                                Button("Import from Bear…", systemImage: "square.and.arrow.down") { store.showsBearImport = true }
                             } label: {
                                 Image(systemName: "plus").frame(width: 22, height: 22).contentShape(Rectangle())
                             }

@@ -44,11 +44,11 @@ final class NoteLinkTests: XCTestCase {
     }
 
     func testQueueBeforeAndAfterBootstrap() async throws {
-        let queue = NoteLinkQueue()
+        let queue = FileOpenQueue()
         let urls = try ["one", "two", "three"].map { try XCTUnwrap(URL(string: "neonink://open?file=/\($0).md")) }
         var handled: [URL] = []
         queue.enqueue(Array(urls.prefix(2)))
-        queue.handle = { url in
+        queue.install { url in
             await Task.yield()
             handled.append(url)
         }

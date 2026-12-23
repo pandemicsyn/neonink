@@ -114,11 +114,31 @@ def write_dsym(output):
 
 
 def base_info(version, build, commit):
+    markdown = "net.daringfireball.markdown"
+    aliases = "app.neonink.markdown-aliases"
     return dict(
         CFBundleIdentifier=BUNDLE_ID,
         CFBundleURLTypes=[dict(CFBundleURLName=BUNDLE_ID + ".note", CFBundleURLSchemes=["neonink"],
                                CFBundleTypeRole="Viewer")],
         CFBundleExecutable="NeonInk",
+        CFBundleDocumentTypes=[dict(
+            CFBundleTypeName="Markdown",
+            CFBundleTypeRole="Editor",
+            LSHandlerRank="Alternate",
+            LSItemContentTypes=[markdown, aliases],
+        )],
+        UTImportedTypeDeclarations=[dict(
+            UTTypeIdentifier=markdown,
+            UTTypeDescription="Markdown",
+            UTTypeConformsTo=["public.plain-text"],
+            UTTypeTagSpecification={"public.filename-extension": ["md", "markdown"]},
+        ), dict(
+            # Launch Services can prefer an existing Markdown declaration without merging its tags.
+            UTTypeIdentifier=aliases,
+            UTTypeDescription="Markdown",
+            UTTypeConformsTo=[markdown],
+            UTTypeTagSpecification={"public.filename-extension": ["mdown", "mkd"]},
+        )],
         CFBundleName="Neon Ink",
         CFBundleIconFile="Neon.icns",
         CFBundlePackageType="APPL",
