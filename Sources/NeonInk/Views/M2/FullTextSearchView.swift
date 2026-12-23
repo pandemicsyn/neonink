@@ -86,11 +86,17 @@ public struct FullTextSearchView: View {
         return input.unfinished || !choices.isEmpty
     }
 
+    private var queryHint: String {
+        guard completing else { return "Search titles, headings and paragraphs. Press Return to open the selected result." }
+        if choices.isEmpty { return "Enter a tag name. Control Return searches as text." }
+        return "Use the arrow keys and Return to insert a tag. Control Return searches as text."
+    }
+
     private func chooseTag(_ name: String?) {
         guard let input = tagInput else { return }
         let (updated, position) = input.replacing(in: query, with: name)
         query = updated
-        querySelection = TextSelection(insertionPoint: position)
+        cursor = SearchFieldCursor(text: updated, request: store?.queryFocusRequest, selection: TextSelection(insertionPoint: position))
         isQueryFocused = true
     }
 
@@ -327,17 +333,23 @@ public struct FullTextSearchView: View {
                     .font(.system(size: 13))
                     .foregroundStyle(colors.text.swiftUIColor)
                     .paneFocus(.search, $isQueryFocused)
+                    // Submitting ends the edit and AppKit selects the whole field.
+                    // Keep completion in the current edit, after the IME has committed.
+                    .onKeyPress(keys: [.return, KeyEquivalent("\u{3}")], phases: [.down, .repeat]) { press in
+                        guard completing, press.modifiers.isDisjoint(with: [.command, .control, .option, .shift]) else { return .ignored }
+                        let window = store?.itemReaderWindow ?? NSApp.keyWindow
+                        guard (window?.firstResponder as? NSTextView)?.hasMarkedText() != true else { return .ignored }
+                        if press.phase == .down, choices.indices.contains(tagCursor) { chooseTag(choices[tagCursor].name) }
+                        return .handled
+                    }
                     .onSubmit {
-                        if completing {
-                            if choices.indices.contains(tagCursor) { chooseTag(choices[tagCursor].name) }
-                            return
-                        }
+                        guard !completing else { return }
                         if let idx = M2KeyboardNavigation.clampedIndex(keyboardSelectedIndex, count: results.count) {
                             onOpenResult(results[idx])
                         }
                     }
                     .accessibilityLabel("Search text")
-                    .accessibilityHint(completing ? "Use the arrow keys and Return to insert a tag. Control Return searches as text." : "Search titles, headings and paragraphs. Press Return to open the selected result.")
+                    .accessibilityHint(queryHint)
 
                 if !query.isEmpty {
                     Button {
@@ -591,7 +603,7 @@ public struct FullTextSearchView: View {
     private var footer: some View {
         HStack(spacing: 12) {
             if completing {
-                Text("↑ ↓ Select   ↩ Insert   ⌃↩ As text").font(.caption).foregroundStyle(colors.mutedText.swiftUIColor)
+                Text(choices.isEmpty ? "⌃↩ As text" : "↑ ↓ Select   ↩ Insert   ⌃↩ As text").font(.caption).foregroundStyle(colors.mutedText.swiftUIColor)
                 Spacer(minLength: 0)
             } else if let index = M2KeyboardNavigation.clampedIndex(keyboardSelectedIndex, count: results.count) {
                 Button("Preview") { preview = results[index] }.keyboardShortcut(.space, modifiers: [.command, .shift])
