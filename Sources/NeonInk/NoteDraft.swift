@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import NeonInkCore
 import SwiftUI
 
@@ -121,7 +122,14 @@ final class NoteDrafts {
     private let file: URL
     private let queue = DispatchQueue(label: "NeonInk.NoteRecovery", qos: .utility)
     private var pending: Task<Void, Never>?
-    var items: [NoteDraft] = []
+    var items: [NoteDraft] = [] {
+        didSet { if !restoring { schedule() } }
+    }
+
+    private var generation = UUID()
+    private var dirty = false
+    var needsFlush: Bool { dirty && items.contains { !$0.buffer.untouched } }
+    var launchWarning: String?
     var active: NoteDraft?
     var history: [UUID] = []
     var savedSelection: (DocumentID, EditorSelection)?
@@ -130,27 +138,71 @@ final class NoteDrafts {
     var recoveryError: String?
     var recent: [NoteLocation] = []
 
+    private var restoring = false
+    private var protectedFile = false
+    private var cleanupWarningShown = false
+
     init(state: URL) {
         file = state.appendingPathExtension("notes")
-        guard FileManager.default.fileExists(atPath: file.path) else { return }
-        do {
-            items = try JSONDecoder().decode([NoteBuffer].self, from: Data(contentsOf: file)).map { NoteDraft($0) }
-            for item in items {
-                item.owner = self
-                if item.buffer.parent == nil { item.buffer.requiresChoice = true }
-            }
-        } catch {
-            do {
-                try FileManager.default.moveItem(at: file, to: file.appendingPathExtension(UUID().uuidString))
-                recoveryError = "Couldn’t read previous drafts. The original recovery file was kept."
-            } catch {
-                recoveryError = "Private recovery unavailable. Save or copy your writing before quitting."
-                unreadable = true
-            }
-        }
+        restore(Self.readRecovery(file))
     }
 
-    private var unreadable = false
+    private enum Recovery: Sendable {
+        case records([NoteBuffer])
+        case preserved(URL)
+        case unavailable
+    }
+
+    /// fileExists also returns false when a parent is inaccessible. Only ENOENT means
+    /// there's no prior writing to protect. Never move or remove a directory or symlink.
+    private nonisolated static func hasRegularFile(_ file: URL) throws -> Bool {
+        var info = stat()
+        guard lstat(file.path, &info) == 0 else {
+            if errno == ENOENT { return false }
+            throw CocoaError(.fileReadNoPermission)
+        }
+        guard info.st_mode & S_IFMT == S_IFREG else { throw CocoaError(.fileReadUnknown) }
+        return true
+    }
+
+    private nonisolated static func readRecovery(_ file: URL) -> Recovery {
+        do {
+            guard try hasRegularFile(file) else { return .records([]) }
+            let data = try Data(contentsOf: file)
+            do {
+                return try .records(JSONDecoder().decode([NoteBuffer].self, from: data))
+            } catch {
+                let backup = file.appendingPathExtension(UUID().uuidString)
+                try FileManager.default.moveItem(at: file, to: backup)
+                return .preserved(backup)
+            }
+        } catch { return .unavailable }
+    }
+
+    private func restore(_ recovery: Recovery) {
+        restoring = true
+        defer { restoring = false }
+        switch recovery {
+        case .records(let records):
+            protectedFile = false
+            var ids = Set(items.map(\.id))
+            for record in records where ids.insert(record.id).inserted {
+                let item = NoteDraft(record)
+                if item.buffer.parent == nil { item.buffer.requiresChoice = true }
+                item.owner = self
+                items.append(item)
+            }
+        case .preserved(let backup):
+            protectedFile = false
+            launchWarning = "Neon Ink couldn’t read your previous drafts. The original recovery file is at \(backup.path)."
+        case .unavailable:
+            if !protectedFile {
+                launchWarning = "Neon Ink couldn’t open the private drafts at \(file.path). Check access before quitting."
+            }
+            protectedFile = true
+            recoveryError = "Private recovery unavailable. Restore access or save your drafts before quitting."
+        }
+    }
 
     func validate(_ libraries: [LibraryRecord], offline: Set<UUID>) {
         for item in items {
@@ -174,6 +226,8 @@ final class NoteDrafts {
     }
 
     func schedule() {
+        dirty = true
+        generation = UUID()
         guard pending == nil else { return }
         pending = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(250))
@@ -181,31 +235,71 @@ final class NoteDrafts {
         }
     }
 
-    func flush() {
-        persist()
-        queue.sync {}
-    }
-
-    func persist() {
+    /// Invalidate completions from both earlier edits and earlier attempts at the same edit.
+    private func snapshot() -> (UUID, @Sendable () -> Bool) {
         pending?.cancel()
         pending = nil
-        guard !unreadable else { return }
+        generation = UUID()
         let records = items.map(\.buffer).filter { !$0.untouched }
-        queue.async { [weak self, file] in
+        return (generation, { [file, protectedFile] in
+            let fm = FileManager.default
             do {
-                let fm = FileManager.default
+                guard !protectedFile else { return false }
+                let exists = try Self.hasRegularFile(file)
                 if records.isEmpty {
-                    if fm.fileExists(atPath: file.path) { try fm.removeItem(at: file) }
+                    if exists { try fm.removeItem(at: file) }
                 } else {
                     try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true,
                                            attributes: [.posixPermissions: 0o700])
                     try JSONEncoder().encode(records).write(to: file, options: .atomic)
                     try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
                 }
-                Task { @MainActor in self?.recoveryError = nil }
-            } catch {
-                Task { @MainActor in self?.recoveryError = "Private recovery failed. Save or copy your writing before quitting." }
+                return true
+            } catch { return false }
+        })
+    }
+
+    private func finish(_ token: UUID, success: Bool) {
+        guard token == generation else { return }
+        dirty = !success
+        if !success, !needsFlush, !protectedFile, !cleanupWarningShown, launchWarning == nil {
+            launchWarning = "Neon Ink couldn’t remove an old recovery copy. A saved or discarded draft may reappear at launch."
+            cleanupWarningShown = true
+        }
+        recoveryError = needsFlush ? "Private recovery failed. Save your drafts or retry before quitting." : nil
+    }
+
+    @discardableResult
+    func flush() -> Bool {
+        guard dirty else { return true }
+        let (token, write) = snapshot()
+        finish(token, success: queue.sync(execute: write))
+        return !needsFlush
+    }
+
+    func flushBeforeClosing() async -> Bool {
+        if needsFlush && protectedFile {
+            let recovery = await Task.detached { [file] in Self.readRecovery(file) }.value
+            restore(recovery)
+        }
+        while needsFlush {
+            let (token, write) = snapshot()
+            let success = await withCheckedContinuation { continuation in
+                queue.async { continuation.resume(returning: write()) }
             }
+            guard token == generation else { continue }
+            finish(token, success: success)
+            return !needsFlush
+        }
+        return true
+    }
+
+    func persist() {
+        guard dirty else { return }
+        let (token, write) = snapshot()
+        queue.async { [weak self] in
+            let success = write()
+            Task { @MainActor in self?.finish(token, success: success) }
         }
     }
 }

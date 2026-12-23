@@ -42,6 +42,8 @@ Start typing in Live Preview. Return adds a line. The first useful line suggests
 
 Press **⌘S** to create the complete file. Check the suggested number if the name is taken. Later edits leave the filename alone. Before that first save, drafts stay in your local profile. Escape or Back drops an empty draft and keeps writing available under **Resume Draft** in the document list, even after relaunch.
 
+If Neon Ink can’t save a private draft, it cancels Quit. Check your storage and try again, or resume the draft and save it to a library. Use **Discard Draft** only if you no longer need the text. If the recovery file is damaged, Neon Ink keeps a copy and shows its location at launch.
+
 For a folder, type the name in the sidebar and press Return to create it or Escape to cancel. Empty folders stay visible after relaunch. Creating an item leaves agent permissions unchanged and keeps your own work out of the review Inbox.
 
 To organize saved files, select a document or folder and open **Library**, or right-click the item. Finish active edits and saves first.

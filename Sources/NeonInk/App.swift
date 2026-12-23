@@ -321,10 +321,10 @@ struct NeonInkApp: App {
             let willTerminate = AppLifecyclePolicy.shouldTerminateAfterLastWindowClosed(
                 agentServerEnabled: store.agentServer.enabled
             )
-            if !willTerminate, store.sourceEditor.needsDraftFlush {
+            if !willTerminate, store.needsWorkspaceDraftFlush {
                 quitCoordinator.scheduleWindowCloseDraftFlush(
                     flush: {
-                        await store.sourceEditor.flushPendingDraft()
+                        await store.flushWorkspaceDrafts()
                     },
                     onFailure: {
                         store.showBanner(
@@ -348,9 +348,10 @@ struct NeonInkApp: App {
         delegate.onShouldTerminate = {
             quitCoordinator.handleApplicationShouldTerminate(
                 sceneCoordinator: coordinator,
-                needsDraftFlush: store.sourceEditor.needsDraftFlush,
+                needsDraftFlush: store.needsWorkspaceDraftFlush,
+                isDraftFlushCurrent: { store.workspaceDraftFlushIsCurrent },
                 flushDraft: {
-                    await store.sourceEditor.flushPendingDraft()
+                    await store.flushWorkspaceDrafts()
                 },
                 onDraftFlushFailed: {
                     store.showBanner(
@@ -986,6 +987,14 @@ struct MainContentView: View {
             }
         }
         .modifier(LibraryPrompts(store: store))
+        .alert("Private draft recovery", isPresented: Binding(
+            get: { store.noteDrafts.launchWarning != nil },
+            set: { if !$0 { store.noteDrafts.launchWarning = nil } }
+        )) {
+            Button("OK") { store.noteDrafts.launchWarning = nil }
+        } message: {
+            Text(store.noteDrafts.launchWarning ?? "")
+        }
         .background(ItemReaderWindow(store: store).frame(width: 0, height: 0))
         .focusedSceneValue(\.libraryTarget, store.focusedLibraryItem)
         .environment(store)

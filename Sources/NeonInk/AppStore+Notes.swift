@@ -2,6 +2,20 @@ import AppKit
 import NeonInkCore
 
 extension AppStore {
+    var needsWorkspaceDraftFlush: Bool {
+        sourceEditor.needsDraftFlush || noteDrafts.needsFlush
+    }
+
+    var workspaceDraftFlushIsCurrent: Bool {
+        !noteDrafts.needsFlush && !sourceEditor.session.needsFlushBeforeQuit
+    }
+
+    func flushWorkspaceDrafts() async -> Bool {
+        let editorOK = await sourceEditor.flushPendingDraft()
+        let notesOK = await noteDrafts.flushBeforeClosing()
+        return editorOK && notesOK && workspaceDraftFlushIsCurrent
+    }
+
     func validateNoteLocations() {
         noteDrafts.validate(libraries, offline: offlineLibraryIDs)
         if let draft = noteDrafts.active, draft.disconnected, !draft.saving,
@@ -213,6 +227,7 @@ extension AppStore {
                 expandDestination(libraryID: library.id, directory: location.directory)
                 selectedSidebar = location.directory.isEmpty ? .library(library.id) : .folder(libraryID: library.id, relativePath: location.directory)
             }
+            listFilterQuery = ""
             noteDrafts.savedSelection = (id, draft.buffer.selection)
             sourceEditor.newNoteFocus = id
             openDocument(id)
