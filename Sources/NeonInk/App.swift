@@ -978,6 +978,7 @@ struct MainContentView: View {
             }
         }
         .modifier(LibraryPrompts(store: store))
+        .modifier(FolderParentPicker(store: store))
         .background(ItemReaderWindow(store: store).frame(width: 0, height: 0))
         .focusedSceneValue(\.libraryTarget, store.focusedLibraryItem)
         .environment(store)

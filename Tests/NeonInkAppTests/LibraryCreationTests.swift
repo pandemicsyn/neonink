@@ -175,6 +175,120 @@ final class LibraryCreationTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("Start.md")), Data())
     }
 
+    func testInlineFolderParentCancellationAndCorrection() async throws {
+        let library = try fixture()
+        let store = AppStore(persistence: PersistenceStore(fileURL: state), autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        let fm = FileManager.default
+        let parent = root.appendingPathComponent("Trips")
+        try fm.createDirectory(at: parent, withIntermediateDirectories: false)
+        store.libraries = [library, LibraryRecord(displayName: "Offline", rootPath: base.appendingPathComponent("Offline").path)]
+        store.beginCreation(.folder)
+        XCTAssertTrue(store.choosingFolderParent)
+        XCTAssertNil(store.creation)
+        store.choosingFolderParent = false
+        let destination = SidebarSelection.folder(libraryID: library.id, relativePath: "Trips")
+        store.beginCreation(.folder, at: destination)
+        XCTAssertTrue(store.expandedLibraryIDs.contains(library.id))
+        XCTAssertTrue(store.expandedFolderIDs.contains("\(library.id)::Trips"))
+        store.creation = nil
+        await store.submitCreation()
+        XCTAssertTrue(try fm.contentsOfDirectory(atPath: parent.path).isEmpty)
+
+        store.beginCreation(.folder, at: destination)
+        let draft = try XCTUnwrap(store.creation)
+        draft.name = " "
+        await store.submitCreation()
+        XCTAssertEqual(draft.error, "Enter a folder name.")
+        draft.name = "A/B"
+        XCTAssertEqual(draft.error, "Choose a name without / or :.")
+        draft.name = "Negatives"
+        XCTAssertNil(draft.error)
+        try Data().write(to: parent.appendingPathComponent(draft.name))
+        await store.submitCreation()
+        XCTAssertEqual(store.creation?.name, "Negatives")
+        XCTAssertNotNil(draft.error)
+        draft.name = "North coast selects"
+        XCTAssertNil(draft.error)
+        await store.submitCreation()
+        XCTAssertEqual(store.selectedSidebar, .folder(libraryID: library.id, relativePath: "Trips/North coast selects"))
+        XCTAssertTrue(fm.fileExists(atPath: parent.appendingPathComponent(draft.name).path))
+    }
+
+    func testFolderInventoryChecksVisibilityAndRevalidatesForFinder() throws {
+        var library = try fixture()
+        library.exclusions.append("Media/private.csv")
+        let fm = FileManager.default
+        let media = root.appendingPathComponent("Media")
+        try fm.createDirectory(at: media.appendingPathComponent("Nested"), withIntermediateDirectories: true)
+        let context = WikiLibrary(library: library, source: DocumentID(libraryID: library.id, relativePath: "Media"))
+        XCTAssertEqual(context.folderInventory()?.count, 0)
+        for name in ["Blue hour.png", "Tide chart.csv", "private.csv", ".secret", "Log.md", "Nested/image.png"] {
+            try Data().write(to: media.appendingPathComponent(name))
+        }
+        let file = media.appendingPathComponent("Tide chart.csv")
+        let result = try XCTUnwrap(context.folderInventory())
+        XCTAssertEqual(result.count, 2)
+        XCTAssertEqual(result.names, ["Blue hour.png", "Tide chart.csv"])
+        XCTAssertNotNil(context.folderURL())
+        XCTAssertNotNil(context.attachmentURL(named: "Tide chart.csv"))
+        XCTAssertNil(context.attachmentURL(named: "Nested/image.png"))
+        try fm.removeItem(at: file)
+        try fm.createSymbolicLink(at: file, withDestinationURL: media.appendingPathComponent("private.csv"))
+        XCTAssertNil(context.attachmentURL(named: "Tide chart.csv"))
+        try fm.moveItem(at: media, to: root.appendingPathComponent("Moved"))
+        try fm.createSymbolicLink(at: media, withDestinationURL: base)
+        XCTAssertNil(context.folderURL())
+        XCTAssertNil(context.folderInventory())
+    }
+
+    func testLargeInventoryLimitsPreviewAndOmitsPartialTotals() throws {
+        let library = try fixture()
+        let context = WikiLibrary(library: library, source: DocumentID(libraryID: library.id, relativePath: ""))
+        for number in 0..<260 {
+            try Data().write(to: root.appendingPathComponent("Image-\(number).png"))
+        }
+        let inventory = try XCTUnwrap(context.folderInventory())
+        XCTAssertEqual(inventory.names.count, 8)
+        XCTAssertNil(inventory.count)
+    }
+
+    func testFolderDraftRemainsCancellableAfterParentOrLibraryDisappears() async throws {
+        _ = try fixture()
+        let parent = root.appendingPathComponent("Trips")
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: false)
+        let store = AppStore(persistence: PersistenceStore(fileURL: state), autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        let library = try XCTUnwrap(store.addLibrary(url: root))
+        try await waitUntil { store.latestSnapshotsByLibrary[library.id] != nil }
+        store.beginCreation(.folder, at: .folder(libraryID: library.id, relativePath: "Trips"))
+        store.creation?.name = "Negatives"
+        XCTAssertNil(store.missingFolderParent)
+        try FileManager.default.removeItem(at: parent)
+        store.refreshAllLibraries()
+        try await waitUntil { store.missingFolderParent?.name == "Negatives" }
+        store.creation = nil
+        store.beginCreation(.folder, at: .library(library.id))
+        store.libraries = []
+        XCTAssertNotNil(store.missingFolderParent)
+    }
+
+    func testAttachmentOnlyChangesRefreshFolderInventory() async throws {
+        let library = try fixture()
+        let context = WikiLibrary(library: library, source: DocumentID(libraryID: library.id, relativePath: ""))
+        var names: [String]?
+        let observer = Task {
+            await context.observeFolder { names = $0?.names }
+        }
+        defer { observer.cancel() }
+        try await waitUntil { names == [] }
+        let file = root.appendingPathComponent("Tide chart.csv")
+        try Data().write(to: file)
+        try await waitUntil { names == ["Tide chart.csv"] }
+        try FileManager.default.removeItem(at: file)
+        try await waitUntil { names == [] }
+    }
+
     private func waitUntil(file: StaticString = #filePath, line: UInt = #line, _ condition: () -> Bool) async throws {
         for _ in 0..<200 {
             if condition() { return }
