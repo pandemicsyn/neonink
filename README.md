@@ -4,7 +4,7 @@
 
 A native Markdown workspace for your Mac. Beautiful to read, effortless to navigate, and built for working alongside AI agents.
 
-[Download Neon Ink 1.0 beta 4](https://neonink.app/download) for Apple silicon Macs running macOS 27 or later. [Installation and first review](https://neonink.app/install/)
+[Download Neon Ink 1.0 beta 5](https://neonink.app/download) for Apple silicon Macs running macOS 27 or later. [Installation and first review](https://neonink.app/install/)
 
 [neonink.app](https://neonink.app) · [Product vision](PRODUCT.md) · [Roadmap](ROADMAP.md)
 
@@ -32,9 +32,11 @@ swift run NeonInk
 
 ## Start with your own notes
 
-Use **Choose Folder…** or **File → Add Library…**. Add a personal notebook, an entire Git repository or just one project’s docs. Edit Markdown in Neon Ink or keep using Finder, Git and your favorite editor. Removing a library leaves your source files intact and deletes its local review data and drafts.
+Choose **Open…** (⌘O) for one Markdown file. To work with a folder, use **Choose Folder…** during setup or **File → Add Library…**. Add a personal notebook, an entire Git repository or just one project’s docs. Edit Markdown in Neon Ink or keep using Finder, Git and your favorite editor. Removing a library leaves your source files intact and deletes its local review data and drafts.
 
-- **Find the right document.** Search the text of one library or all of them, use Quick Open for filenames or follow backlinks to related notes.
+- **Bring notes from another app.** Open an [Obsidian vault](docs/features.md#import-obsidian-vaults) in place or [convert a Bear backup](docs/features.md#import-from-bear) into a new Markdown folder.
+- **Write and organize.** Press **⌘N** for a note or **⇧⌘N** for a folder. Review affected links before moving or renaming a file.
+- **Find the right document.** Browse nested tags, search the text of one library or all of them, use Quick Open for filenames or follow backlinks to related notes.
 - **Edit in Live Preview.** Editable Markdown normally opens in **Live**. Move the caret into a paragraph to reveal its formatting. Click a task to check it off, or click a table, picture or Mermaid diagram to edit its Markdown. **Source** shows every marker and shares undo with Live. Choose **Read** to review the saved document and annotate passages. Press **⌘S** to save. Drafts remain recoverable, and a conflict opens in Diff. HTML previews stay read-only.
 - **Preview HTML files.** Open standalone HTML in an isolated preview that blocks network access. JavaScript runs by default, including after edits. Turn it off in **Settings → Privacy → Run JavaScript in all HTML files**.
 - **Read Mermaid diagrams in place.** Keep reading while a diagram loads, zoom in to trace a connection or switch to the original source.
