@@ -53,10 +53,12 @@ struct UnavailableLinkView: View {
     private var popover: NSPopover?
     private var marker: NSButton?
     private var keyMonitor: Any?
+    private var releaseMonitor: Any?
     private var retry: (() -> Void)?
 
     isolated deinit {
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        if let releaseMonitor { NSEvent.removeMonitor(releaseMonitor) }
     }
 
     func clear() {
@@ -122,17 +124,51 @@ struct UnavailableLinkView: View {
         // Handle only plain Escape and Return before they reach that field.
         guard popover.isShown else { return }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self, weak window, weak popover] event in
-            guard let self, let window, let popover, popover.isShown, event.window === window,
-                  window.isKeyWindow, window.attachedSheet == nil,
+            guard let self, let window, let popover, popover.isShown, let recipient = event.window,
+                  recipient === window || recipient === popover.contentViewController?.view.window,
+                  recipient.isKeyWindow, recipient.attachedSheet == nil,
                   let command = Self.command(key: event.keyCode, modifiers: event.modifierFlags,
-                                             composing: (window.firstResponder as? NSTextView)?.hasMarkedText() == true,
+                                             composing: (recipient.firstResponder as? NSTextView)?.hasMarkedText() == true,
                                              repeating: event.isARepeat) else { return event }
+            if !event.isARepeat {
+                self.waitForRelease(of: event.keyCode)
+                // A key popover can have its own focused control. Let it
+                // handle the initial press, then suppress any repeats.
+                if recipient !== window { return event }
+            }
             switch command {
             case .dismiss: popover.performClose(nil)
             case .retry: self.retry?()
             case .consumeRepeat: break
             }
             return nil
+        }
+    }
+
+    enum HeldKeyAction { case finish, pass, consume }
+
+    static func heldKeyAction(held: UInt16, key: UInt16, keyUp: Bool, repeating: Bool) -> HeldKeyAction {
+        if keyUp { return key == held ? .finish : .pass }
+        guard repeating else { return .finish }
+        return key == held ? .consume : .pass
+    }
+
+    /// Retry may replace the popover with a sheet whose default action opens
+    /// an attachment. Follow only this held key across that window change.
+    private func waitForRelease(of key: UInt16) {
+        if let releaseMonitor { NSEvent.removeMonitor(releaseMonitor) }
+        releaseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
+            guard let self else { return event }
+            let action = Self.heldKeyAction(held: key, key: event.keyCode, keyUp: event.type == .keyUp,
+                                            repeating: event.type == .keyDown && event.isARepeat)
+            switch action {
+            case .finish:
+                if let releaseMonitor = self.releaseMonitor { NSEvent.removeMonitor(releaseMonitor) }
+                self.releaseMonitor = nil
+            case .consume: return nil
+            case .pass: break
+            }
+            return event
         }
     }
 
@@ -167,7 +203,7 @@ extension AppStore {
                 point = NSPoint(x: local.midX, y: local.midY)
             } else { point = nil }
         }
-        let content = UnavailableLinkView(reference: reference, library: library.displayName, offline: offlineLibraryIDs.contains(library.id),
+        let content = UnavailableLinkView(reference: reference, library: libraryLabel(for: library.id), offline: offlineLibraryIDs.contains(library.id),
                                           retry: { [weak self] in self?.recoverReference(reference, search: false) },
                                           search: { [weak self] in self?.recoverReference(reference, search: true) })
         linkFeedback.show(reference, in: view, point: point, content: content)

@@ -24,6 +24,17 @@ final class AttachmentAccessibilityTests: XCTestCase {
         }
     }
 
+    func testDismissAndRetryRepeatsEndOnReleaseOrTheNextPress() {
+        for key: UInt16 in [36, 53, 76] {
+            XCTAssertEqual(LinkFeedback.heldKeyAction(held: key, key: key, keyUp: false, repeating: true), .consume)
+            XCTAssertEqual(LinkFeedback.heldKeyAction(held: key, key: 48, keyUp: true, repeating: false), .pass)
+            XCTAssertEqual(LinkFeedback.heldKeyAction(held: key, key: 48, keyUp: false, repeating: true), .pass)
+            XCTAssertEqual(LinkFeedback.heldKeyAction(held: key, key: key, keyUp: true, repeating: false), .finish)
+            XCTAssertEqual(LinkFeedback.heldKeyAction(held: key, key: 48, keyUp: false, repeating: false), .finish)
+            XCTAssertEqual(LinkFeedback.heldKeyAction(held: key, key: key, keyUp: false, repeating: false), .finish)
+        }
+    }
+
     func testImageNamesExistingReaderLink() throws {
         _ = NSApplication.shared
         let view = NeonInkTextView(frame: NSRect(x: 0, y: 0, width: 500, height: 300))
