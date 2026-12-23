@@ -31,10 +31,13 @@ final class ReaderNoteLinkTests: XCTestCase {
     }
 
     func testNativeDestinationsAndOriginalRanges() async throws {
-        let target = NoteLink(library: UUID(), path: "Field Notes/Café & C++ #1%.md",
-                              heading: .init(title: "東京? A+B & 10%", occurrence: 2, count: 3))
+        let target = NoteLink(library: UUID(), path: "Field Notes/2) Café & C++ #1%.md",
+                              heading: .init(title: "1) Setup (draft 東京? A+B & 10%", occurrence: 2, count: 3))
         let copied = try XCTUnwrap(target.url)
-        let file = try XCTUnwrap(NoteLink(library: nil, path: "/tmp/My Project/Plan.md", heading: .init(title: "Implementation")).url)
+        XCTAssertFalse(copied.absoluteString.contains("("))
+        XCTAssertFalse(copied.absoluteString.contains(")"))
+        XCTAssertEqual(NoteLink(copied), target)
+        let file = try XCTUnwrap(NoteLink(library: nil, path: "/tmp/My Project/Plan (draft.md", heading: .init(title: "Implementation")).url)
         let source = """
         🐦 [**Read more**](\(copied.absoluteString) "Original title") and [Project][plan]. [Ordinary](Next.md)
 

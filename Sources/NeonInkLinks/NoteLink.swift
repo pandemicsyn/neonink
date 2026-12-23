@@ -39,7 +39,11 @@ public struct NoteLink: Sendable, Equatable {
             }
         }
         parts.queryItems = items
-        parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        // Preserve literal plus signs and keep parentheses inside Markdown link destinations.
+        parts.percentEncodedQuery = parts.percentEncodedQuery?
+            .replacingOccurrences(of: "+", with: "%2B")
+            .replacingOccurrences(of: "(", with: "%28")
+            .replacingOccurrences(of: ")", with: "%29")
         guard let url = parts.url, NoteLink(url) == self else { return nil }
         return url
     }
