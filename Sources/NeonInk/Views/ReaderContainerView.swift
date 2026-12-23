@@ -328,6 +328,14 @@ struct ReaderContainerView: View {
             }
         }
         .background(colors.readerBackground.swiftUIColor)
+        .opacity(store.noteDrafts.active == nil ? 1 : 0)
+        .disabled(store.noteDrafts.active != nil)
+        .accessibilityHidden(store.noteDrafts.active != nil)
+        .overlay {
+            if let draft = store.noteDrafts.active {
+                NoteDraftView(store: store, draft: draft).id(draft.id)
+            }
+        }
         .toolbar {
             ReaderTitleBar(store: store, capabilities: capabilities, summary: reviewSummary, previewStatus: isViewingIsolatedHTML ? previewStatus : nil)
         }

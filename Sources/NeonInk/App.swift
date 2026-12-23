@@ -317,6 +317,7 @@ struct NeonInkApp: App {
             delegate?.checkForUpdates()
         }
         delegate.shouldTerminateAfterLastWindowClosed = {
+            store.noteDrafts.park()
             let willTerminate = AppLifecyclePolicy.shouldTerminateAfterLastWindowClosed(
                 agentServerEnabled: store.agentServer.enabled
             )
@@ -436,8 +437,9 @@ struct NeonInkCommands: Commands {
                     .keyboardShortcut("n")
                 Button("New Folder") { openMainReaderWindow(); store.beginCreation(.folder) }
                     .keyboardShortcut("n", modifiers: [.command, .shift])
+                    .disabled(!store.canBeginCreation)
             }
-            .disabled(store.creation != nil || !store.canBeginCreation)
+            .disabled(store.creation != nil || store.organizingItem)
             Divider()
             Button("Add Library…") {
                 openMainReaderWindow()
@@ -482,38 +484,42 @@ struct NeonInkCommands: Commands {
 
         CommandGroup(replacing: .saveItem) {
             Button("Save") {
-                store.sourceEditor.save()
+                if let draft = store.noteDrafts.active { Task { await store.saveNote(draft) } }
+                else { store.sourceEditor.save() }
             }
             .keyboardShortcut("s", modifiers: .command)
             .disabled(
-                !(store.sourceEditor.isEditing && (store.sourceEditor.paneState?.isStandardSaveEnabled ?? false))
+                store.noteDrafts.active.map { $0.saving } ??
+                    !(store.sourceEditor.isEditing && (store.sourceEditor.paneState?.isStandardSaveEnabled ?? false))
             )
         }
 
         CommandGroup(after: .textEditing) {
             Divider()
-            Button("Find in Document…") {
-                openMainReaderWindow()
-                store.openFind()
-            }
-            .keyboardShortcut("f", modifiers: .command)
-            .disabled(store.loadedDocument == nil || store.sourceEditor.paneState?.conflict != nil)
+            if store.noteDrafts.active == nil {
+                Button("Find in Document…") {
+                    openMainReaderWindow()
+                    store.openFind()
+                }
+                .keyboardShortcut("f", modifiers: .command)
+                .disabled(store.loadedDocument == nil || store.sourceEditor.paneState?.conflict != nil)
 
-            Button("Find Next") {
-                if store.sourceEditor.isEditing { store.sourceEditor.find(.next) } else { store.nextFindMatch() }
-            }
-            .keyboardShortcut("g", modifiers: .command)
-            .disabled(store.sourceEditor.isEditing ? store.sourceEditor.paneState?.conflict != nil : store.findMatches.isEmpty)
+                Button("Find Next") {
+                    if store.sourceEditor.isEditing { store.sourceEditor.find(.next) } else { store.nextFindMatch() }
+                }
+                .keyboardShortcut("g", modifiers: .command)
+                .disabled(store.sourceEditor.isEditing ? store.sourceEditor.paneState?.conflict != nil : store.findMatches.isEmpty)
 
-            Button("Find Previous") {
-                if store.sourceEditor.isEditing { store.sourceEditor.find(.previous) } else { store.previousFindMatch() }
+                Button("Find Previous") {
+                    if store.sourceEditor.isEditing { store.sourceEditor.find(.previous) } else { store.previousFindMatch() }
+                }
+                .keyboardShortcut("g", modifiers: [.command, .shift])
+                .disabled(store.sourceEditor.isEditing ? store.sourceEditor.paneState?.conflict != nil : store.findMatches.isEmpty)
             }
-            .keyboardShortcut("g", modifiers: [.command, .shift])
-            .disabled(store.sourceEditor.isEditing ? store.sourceEditor.paneState?.conflict != nil : store.findMatches.isEmpty)
         }
 
         CommandMenu("Library") {
-            if let itemTarget {
+            if let itemTarget, store.noteDrafts.active == nil {
                 LibraryItemActions(store: store, target: itemTarget)
                 Divider()
             }
@@ -576,98 +582,100 @@ struct NeonInkCommands: Commands {
             }
             .keyboardShortcut("r", modifiers: [.command, .shift])
 
-            Button("Previous Change") { changes?.previous() }
-                .keyboardShortcut("[", modifiers: [.option, .command]).disabled(changes == nil)
-            Button("Next Change") { changes?.next() }
-                .keyboardShortcut("]", modifiers: [.option, .command]).disabled(changes == nil)
+            if store.noteDrafts.active == nil {
+                Button("Previous Change") { changes?.previous() }
+                    .keyboardShortcut("[", modifiers: [.option, .command]).disabled(changes == nil)
+                Button("Next Change") { changes?.next() }
+                    .keyboardShortcut("]", modifiers: [.option, .command]).disabled(changes == nil)
 
-            Button("Compare with Last Read Version") {
-                openMainReaderWindow()
-                store.isDocumentChangesPresented = true
-            }
-            .keyboardShortcut("d", modifiers: [.command, .shift])
-            .disabled(!store.canCompareCurrentDocumentChanges)
-
-            Divider()
-
-            Button(store.showOutline && !store.isDistractionFree ? "Hide Inspector" : "Show Inspector") {
-                openMainReaderWindow()
-                Self.performToggleInspectorCommand(on: store)
-            }
-            .keyboardShortcut("o", modifiers: [.command, .option])
-
-            Button("Show Outline") {
-                openMainReaderWindow()
-                store.selectInspector(.outline, pin: true)
-            }
-            .disabled(store.currentDocumentID == nil)
-
-            Button("Show Backlinks") {
-                openMainReaderWindow()
-                Self.performShowBacklinksCommand(on: store)
-            }
-            .keyboardShortcut("b", modifiers: [.command, .option])
-            .disabled(store.currentDocumentID == nil)
-
-            Button("Show Review") {
-                openMainReaderWindow()
-                Self.performShowReviewCommand(on: store)
-            }
-            .keyboardShortcut("r", modifiers: [.command, .option])
-            .disabled(store.currentDocumentID == nil)
-
-            Button("Highlight Selection") { store.passageSelection.requestSelectionAction(.highlight) }
-                .keyboardShortcut("h", modifiers: [.command, .shift])
-                .disabled(store.currentDocumentID == nil || store.sourceEditor.isEditing || !store.passageSelection.hasActionableSelection)
-            Button("Comment on Selection…") { store.passageSelection.requestSelectionAction(.sharedComment) }
-                .disabled(store.currentDocumentID == nil || store.sourceEditor.isEditing || !store.passageSelection.hasActionableSelection)
-            Button("Add Private Note…") {
-                openMainReaderWindow()
-                Self.performAnnotateSelectionInReviewCommand(on: store)
-            }
-            .keyboardShortcut("n", modifiers: [.command, .option])
-            .disabled(
-                store.currentDocumentID == nil
-                    || store.sourceEditor.isEditing
-                    || !store.passageSelection.hasActionableSelection
-            )
-
-            Divider()
-
-            Button(store.sourceEditor.isEditing ? "Return to Reader" : "Edit in Live Preview") {
-                openMainReaderWindow()
-                if store.sourceEditor.isEditing {
-                    store.sourceEditor.returnToReader()
-                } else {
-                    store.sourceEditor.beginEditing()
-                }
-            }
-            .keyboardShortcut("e", modifiers: [.command, .option])
-            .disabled(
-                store.sourceEditor.isEditing
-                    ? !(store.sourceEditor.paneState?.canReturnToReader ?? true)
-                    : (!store.sourceEditor.canBeginEditing || store.loadedDocument?.format == .html)
-            )
-
-            if store.sourceEditor.isEditing {
-                Button("Return to Reader") { store.sourceEditor.returnToReader() }
-                    .keyboardShortcut(.return, modifiers: .command)
-                    .disabled(!(store.sourceEditor.paneState?.canReturnToReader ?? true))
-            }
-
-            if store.sourceEditor.isEditing {
-                Button(store.sourceEditor.mode == .live ? "Edit Markdown Source" : "Edit in Live Preview") {
-                    store.sourceEditor.selectMode(store.sourceEditor.mode == .live ? .source : .live)
-                }
-                .keyboardShortcut("u", modifiers: [.command, .option])
-                .disabled(store.sourceEditor.paneState?.conflict != nil)
-            } else {
-                Button(store.showSourceView ? "Show Formatted Document" : "Show Source") {
+                Button("Compare with Last Read Version") {
                     openMainReaderWindow()
-                    store.toggleSourceView()
+                    store.isDocumentChangesPresented = true
                 }
-                .keyboardShortcut("u", modifiers: [.command, .option])
-                .disabled(!store.canToggleSourceView)
+                .keyboardShortcut("d", modifiers: [.command, .shift])
+                .disabled(!store.canCompareCurrentDocumentChanges)
+
+                Divider()
+
+                Button(store.showOutline && !store.isDistractionFree ? "Hide Inspector" : "Show Inspector") {
+                    openMainReaderWindow()
+                    Self.performToggleInspectorCommand(on: store)
+                }
+                .keyboardShortcut("o", modifiers: [.command, .option])
+
+                Button("Show Outline") {
+                    openMainReaderWindow()
+                    store.selectInspector(.outline, pin: true)
+                }
+                .disabled(store.currentDocumentID == nil)
+
+                Button("Show Backlinks") {
+                    openMainReaderWindow()
+                    Self.performShowBacklinksCommand(on: store)
+                }
+                .keyboardShortcut("b", modifiers: [.command, .option])
+                .disabled(store.currentDocumentID == nil)
+
+                Button("Show Review") {
+                    openMainReaderWindow()
+                    Self.performShowReviewCommand(on: store)
+                }
+                .keyboardShortcut("r", modifiers: [.command, .option])
+                .disabled(store.currentDocumentID == nil)
+
+                Button("Highlight Selection") { store.passageSelection.requestSelectionAction(.highlight) }
+                    .keyboardShortcut("h", modifiers: [.command, .shift])
+                    .disabled(store.currentDocumentID == nil || store.sourceEditor.isEditing || !store.passageSelection.hasActionableSelection)
+                Button("Comment on Selection…") { store.passageSelection.requestSelectionAction(.sharedComment) }
+                    .disabled(store.currentDocumentID == nil || store.sourceEditor.isEditing || !store.passageSelection.hasActionableSelection)
+                Button("Add Private Note…") {
+                    openMainReaderWindow()
+                    Self.performAnnotateSelectionInReviewCommand(on: store)
+                }
+                .keyboardShortcut("n", modifiers: [.command, .option])
+                .disabled(
+                    store.currentDocumentID == nil
+                        || store.sourceEditor.isEditing
+                        || !store.passageSelection.hasActionableSelection
+                )
+
+                Divider()
+
+                Button(store.sourceEditor.isEditing ? "Return to Reader" : "Edit in Live Preview") {
+                    openMainReaderWindow()
+                    if store.sourceEditor.isEditing {
+                        store.sourceEditor.returnToReader()
+                    } else {
+                        store.sourceEditor.beginEditing()
+                    }
+                }
+                .keyboardShortcut("e", modifiers: [.command, .option])
+                .disabled(
+                    store.sourceEditor.isEditing
+                        ? !(store.sourceEditor.paneState?.canReturnToReader ?? true)
+                        : (!store.sourceEditor.canBeginEditing || store.loadedDocument?.format == .html)
+                )
+
+                if store.sourceEditor.isEditing {
+                    Button("Return to Reader") { store.sourceEditor.returnToReader() }
+                        .keyboardShortcut(.return, modifiers: .command)
+                        .disabled(!(store.sourceEditor.paneState?.canReturnToReader ?? true))
+                }
+
+                if store.sourceEditor.isEditing {
+                    Button(store.sourceEditor.mode == .live ? "Edit Markdown Source" : "Edit in Live Preview") {
+                        store.sourceEditor.selectMode(store.sourceEditor.mode == .live ? .source : .live)
+                    }
+                    .keyboardShortcut("u", modifiers: [.command, .option])
+                    .disabled(store.sourceEditor.paneState?.conflict != nil)
+                } else {
+                    Button(store.showSourceView ? "Show Formatted Document" : "Show Source") {
+                        openMainReaderWindow()
+                        store.toggleSourceView()
+                    }
+                    .keyboardShortcut("u", modifiers: [.command, .option])
+                    .disabled(!store.canToggleSourceView)
+                }
             }
         }
 
@@ -850,7 +858,7 @@ struct MainContentView: View {
         let colors = store.activeColors
 
         Group {
-            if store.libraries.isEmpty && !store.isSearchSelected && store.currentDocumentID == nil {
+            if store.libraries.isEmpty && store.noteDrafts.items.isEmpty && !store.isSearchSelected && store.currentDocumentID == nil {
                 WelcomeView(store: store)
             } else if store.isDistractionFree {
                 ReaderContainerView(store: store, reviewDraftSession: reviewDraftSession)

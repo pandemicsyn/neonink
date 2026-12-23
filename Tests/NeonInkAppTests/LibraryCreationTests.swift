@@ -156,23 +156,193 @@ final class LibraryCreationTests: XCTestCase {
         try FileManager.default.createDirectory(at: second, withIntermediateDirectories: false)
         store.libraries = [library, LibraryRecord(displayName: "Studio", rootPath: second.path, rootIdentity: LibraryRootIdentity.capture(at: second))]
         store.beginCreation(.note)
-        XCTAssertEqual(store.creation?.chooseLibrary, true)
-        let file = root.appendingPathComponent("Untitled.md")
+        let draft = try XCTUnwrap(store.noteDrafts.active)
+        draft.buffer.text = "# Log\nKeep this"
+        await store.saveNote(draft)
+        XCTAssertTrue(draft.editingPath)
+        XCTAssertNil(draft.buffer.location)
+        store.locate(draft, at: NoteLocation(library))
+        let file = root.appendingPathComponent("Log.md")
         try Data("Keep".utf8).write(to: file)
-        await store.submitCreation()
-        XCTAssertNotNil(store.creation?.error)
+        await store.saveNote(draft)
+        XCTAssertNotNil(draft.warning)
         XCTAssertEqual(try Data(contentsOf: file), Data("Keep".utf8))
-        store.creation?.name = "Other"
+        draft.buffer.name = "Other"
+        XCTAssertNil(draft.warning)
         store.libraries[0].exclusions.append("Other.md")
-        await store.submitCreation()
+        await store.saveNote(draft)
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("Other.md").path))
-        store.creation = nil
-        store.beginCreation(.note, at: .library(library.id))
-        XCTAssertEqual(store.creation?.chooseLibrary, false)
-        store.creation?.name = "Start"
-        await store.submitCreation()
-        XCTAssertNil(store.creation)
-        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("Start.md")), Data())
+        XCTAssertEqual(draft.buffer.text, "# Log\nKeep this")
+    }
+
+    func testLocalNotesRecoverAcrossNavigationAndRelaunch() async throws {
+        let library = try fixture()
+        let store = AppStore(persistence: PersistenceStore(fileURL: state), autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        store.libraries = [library]
+        store.beginCreation(.note)
+        store.goBack()
+        XCTAssertTrue(store.noteDrafts.items.isEmpty)
+        store.beginCreation(.note)
+        let first = try XCTUnwrap(store.noteDrafts.active)
+        let markdown = "---\ntags: demo\n---\n# Lens tests\nTomorrow at 4pm p2 #Inbox"
+        first.buffer.text = markdown
+        first.buffer.selection = EditorSelection(location: 9)
+        await first.probe?.value
+        XCTAssertEqual(first.filename, "Lens tests.md")
+        store.beginCreation(.note)
+        store.noteDrafts.active?.buffer.text = "Second"
+        store.goBack()
+        XCTAssertTrue(first === store.noteDrafts.active)
+        store.selectSidebar(.library(library.id))
+        XCTAssertNil(store.noteDrafts.active)
+        store.noteDrafts.flush()
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), [])
+        let restored = AppStore(persistence: PersistenceStore(fileURL: state), autoLaunchRestore: false)
+        defer { restored.shutdownMonitoring() }
+        restored.libraries = [library]
+        let note = try XCTUnwrap(restored.noteDrafts.items.first { $0.id == first.id })
+        XCTAssertEqual(note.buffer.selection.location, 9)
+        restored.showNote(note)
+        await restored.saveNote(note)
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("Lens tests.md")), Data(markdown.utf8))
+        XCTAssertEqual(restored.noteDrafts.items.map(\.buffer.text), ["Second"])
+    }
+
+    func testReplacedParentRequiresExplicitChoice() async throws {
+        let library = try fixture()
+        let fm = FileManager.default
+        let folder = root.appendingPathComponent("Trips")
+        try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+        let store = AppStore(persistence: PersistenceStore(fileURL: state), autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        store.libraries = [library]
+        store.beginCreation(.note, at: .folder(libraryID: library.id, relativePath: "Trips"))
+        let note = try XCTUnwrap(store.noteDrafts.active)
+        note.buffer.text = "Journey"
+        await note.probe?.value
+        let parent = try XCTUnwrap(note.buffer.parent)
+        store.goBack()
+        try fm.moveItem(at: folder, to: root.appendingPathComponent("Old"))
+        try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+        XCTAssertThrowsError(try LibraryCreation.note.create(
+            name: "Journey.md", in: "Trips", library: library, stateURL: state,
+            markdown: "Journey", expectedParent: parent.filesystemIdentity
+        ) { library })
+        store.showNote(note)
+        await store.saveNote(note)
+        XCTAssertEqual(note.buffer.parent, parent)
+        XCTAssertNotNil(note.accessError)
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: folder.path), [])
+        store.locate(note, at: NoteLocation(library, "Trips"))
+        await store.saveNote(note)
+        XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent("Journey.md")), Data("Journey".utf8))
+    }
+
+    func testCorruptRecoveryIsKeptAndNewWorkIsRecoverable() throws {
+        _ = try fixture()
+        let broken = Data("unreadable".utf8)
+        try broken.write(to: state.appendingPathExtension("notes"))
+        let drafts = NoteDrafts(state: state)
+        XCTAssertNotNil(drafts.recoveryError)
+        drafts.items = [NoteDraft(NoteBuffer(id: UUID(), text: "Fresh"))]
+        drafts.flush()
+        XCTAssertEqual(NoteDrafts(state: state).items.first?.buffer.text, "Fresh")
+        let files = try FileManager.default.contentsOfDirectory(at: base, includingPropertiesForKeys: nil)
+        XCTAssertTrue(files.contains { (try? Data(contentsOf: $0)) == broken })
+    }
+
+    func testDestinationPrecedenceAndOfflineSafety() async throws {
+        let first = try fixture()
+        let second = base.appendingPathComponent("Studio")
+        try FileManager.default.createDirectory(at: second.appendingPathComponent("Prints"), withIntermediateDirectories: true)
+        let studio = LibraryRecord(displayName: "Studio", rootPath: second.path, rootIdentity: LibraryRootIdentity.capture(at: second))
+        let store = AppStore(persistence: PersistenceStore(fileURL: state), autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        store.libraries = [first, studio]
+        store.currentDocumentID = DocumentID(libraryID: studio.id, relativePath: "Prints/Log.md")
+        store.beginCreation(.note)
+        let note = try XCTUnwrap(store.noteDrafts.active)
+        XCTAssertEqual(note.buffer.location, NoteLocation(studio, "Prints"))
+        note.buffer.text = "Location"
+        store.offlineLibraryIDs = [studio.id]
+        await store.saveNote(note)
+        XCTAssertEqual(note.buffer.text, "Location")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), [])
+        store.offlineLibraryIDs = []
+        await note.probe?.value
+        XCTAssertNil(note.accessError)
+        XCTAssertEqual(note.buffer.location, NoteLocation(studio, "Prints"))
+        store.selectedSidebar = .library(first.id)
+        store.beginCreation(.note)
+        XCTAssertEqual(store.noteDrafts.active?.buffer.location, NoteLocation(first))
+        store.beginCreation(.note, at: .library(studio.id))
+        XCTAssertEqual(store.noteDrafts.active?.buffer.location, NoteLocation(studio))
+        store.goBack()
+        XCTAssertTrue(store.noteDrafts.active === note)
+    }
+
+    func testMissingActiveParentNeedsExplicitConfirmationOfSoleRoot() async throws {
+        let library = try fixture()
+        let store = AppStore(persistence: PersistenceStore(fileURL: state), autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        store.libraries = [library]
+        store.currentDocumentID = DocumentID(libraryID: library.id, relativePath: "Missing/Log.md")
+        store.beginCreation(.note)
+        let draft = try XCTUnwrap(store.noteDrafts.active)
+        draft.buffer.text = "Notes"
+        await store.saveNote(draft)
+        XCTAssertTrue(draft.editingPath)
+        XCTAssertEqual(draft.buffer.location, NoteLocation(library))
+        XCTAssertTrue(draft.buffer.requiresChoice)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), [])
+    }
+
+    func testProtectedHistoryAndLiteralBody() async throws {
+        var library = try fixture()
+        library.readingPositions["Notes.md"] = .init()
+        let store = AppStore(persistence: PersistenceStore(fileURL: state), autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        store.libraries = [library]
+        store.beginCreation(.note)
+        let note = try XCTUnwrap(store.noteDrafts.active)
+        note.buffer.text = "Notes"
+        await store.saveNote(note)
+        XCTAssertNotNil(note.warning)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), [])
+        note.buffer.text = "```swift\nprint(1)\n```"
+        XCTAssertEqual(note.filename, "Untitled.md")
+        note.buffer.name = "version.2"
+        await store.saveNote(note)
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("version.2.md")), Data(note.buffer.text.utf8))
+    }
+
+    func testInferredDuplicateAndLateCollision() async throws {
+        let library = try fixture()
+        let store = AppStore(persistence: PersistenceStore(fileURL: state), autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        store.libraries = [library]
+        try Data("Existing".utf8).write(to: root.appendingPathComponent("log.md"))
+        store.beginCreation(.note)
+        let note = try XCTUnwrap(store.noteDrafts.active)
+        note.buffer.text = "# Log\n- One\n- Two"
+        await note.probe?.value
+        XCTAssertEqual(note.filename, "Log 2.md")
+        let other = root.appendingPathComponent("Log 2.md")
+        try Data("Another".utf8).write(to: other)
+        await store.saveNote(note)
+        XCTAssertEqual(try Data(contentsOf: other), Data("Another".utf8))
+        XCTAssertEqual(note.filename, "Log 3.md")
+        XCTAssertNotNil(note.warning)
+        note.buffer.name = "Log"
+        XCTAssertNotNil(note.warning)
+        note.buffer.name = "Report.html"
+        XCTAssertNil(note.warning)
+        XCTAssertEqual(note.filename, "Report.html.md")
+        XCTAssertEqual(DocumentLocations().title(DocumentID(libraryID: library.id, relativePath: note.filename)), note.filename)
+        note.buffer.name = "Plan.markdown"
+        await store.saveNote(note)
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("Plan.markdown")), Data(note.buffer.text.utf8))
     }
 
     private func waitUntil(file: StaticString = #filePath, line: UInt = #line, _ condition: () -> Bool) async throws {
@@ -232,8 +402,7 @@ final class LibraryCreationTests: XCTestCase {
         XCTAssertEqual(store.focusFirstResultIn, id)
         store.beginCreation(.note)
         XCTAssertNil(store.focusFirstResultIn)
-        store.creation = nil
-        await store.submitCreation()
+        store.goBack()
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), [])
         store.focusFirstResultIn = id
         store.beginCreation(.folder)
@@ -254,13 +423,16 @@ final class LibraryCreationTests: XCTestCase {
         store.setItemFocus(LibraryTarget(id: DocumentID(libraryID: id, relativePath: "Trips"), folder: true), active: true)
         store.beginCreation(.note)
         XCTAssertNil(store.focusedLibraryItem)
-        store.creation?.name = "Route.md"
-        await store.submitCreation()
+        let draft = try XCTUnwrap(store.noteDrafts.active)
+        draft.buffer.text = "# Route"
+        draft.buffer.selection = EditorSelection(location: 7)
+        await store.saveNote(draft)
         XCTAssertNil(store.focusFirstResultIn)
         try await waitUntil { store.loadedDocument?.id.relativePath == "Trips/Route.md" }
         await store.presentDefaultMarkdownMode()
         try await waitUntil { store.sourceEditor.isEditing && store.currentDocumentID?.relativePath == "Trips/Route.md" }
-        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("Trips/Route.md")), Data())
+        XCTAssertEqual(store.sourceEditor.selection.location, 7)
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("Trips/Route.md")), Data("# Route".utf8))
         try await waitUntil { store.latestSnapshotsByLibrary[id]?.documents.count == 1 }
         await store.refreshReviewInboxFromStore()
         XCTAssertTrue(store.reviewInboxEntries.isEmpty)

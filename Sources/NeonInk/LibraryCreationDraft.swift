@@ -19,7 +19,7 @@ final class LibraryCreationDraft: Identifiable {
         self.library = library
         self.directory = directory
         self.chooseLibrary = chooseLibrary
-        name = kind == .note ? "Untitled" : "New Folder"
+        name = "New Folder"
     }
 
     func validate(_ libraries: [LibraryRecord]) {
@@ -49,6 +49,11 @@ extension AppStore {
 
     func beginCreation(_ kind: LibraryCreation, at destination: SidebarSelection? = nil) {
         guard creation == nil, !organizingItem else { return }
+        if kind == .note {
+            beginNote(at: destination)
+            return
+        }
+        noteDrafts.park()
         let selection = destination ?? selectedSidebar
         let choices = creationLibraries
         guard let library = choices.first(where: { selection.libraryID == nil || $0.id == selection.libraryID }) else { return }
@@ -63,7 +68,7 @@ extension AppStore {
             var number = 2
             let prefix = draft.directory.isEmpty ? "" : draft.directory + "/"
             while true {
-                let path = prefix + draft.name + (kind == .note ? ".md" : "")
+                let path = prefix + draft.name
                 if !snapshot.folders.contains(path), snapshot.documents[DocumentID(libraryID: library.id, relativePath: path)] == nil { break }
                 draft.name = "\(base) \(number)"
                 number += 1
@@ -98,15 +103,9 @@ extension AppStore {
             guard (try? draft.authorize(library)) != nil else { return }
             expandDestination(libraryID: library.id, directory: directory)
             listFilterQuery = ""
-            let folder = kind == .folder ? path : directory
+            let folder = path
             selectSidebar(folder.isEmpty ? .library(library.id) : .folder(libraryID: library.id, relativePath: folder))
             scanLibrary(id: library.id, forceFullHash: false)
-            if kind == .note {
-                let id = DocumentID(libraryID: library.id, relativePath: path)
-                closeFind()
-                sourceEditor.newNoteFocus = id
-                openDocument(id)
-            }
         } catch DocumentWriteError.conflict, DocumentWriteError.ioFailure(_, EEXIST), DocumentWriteError.invalidFileType {
             draft.error = "That name is taken. Choose another name."
         } catch DocumentWriteError.invalidPath(let reason) {

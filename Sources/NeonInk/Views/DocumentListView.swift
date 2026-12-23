@@ -24,15 +24,6 @@ struct DocumentListView: View {
         }
     }
 
-    private var scopeSubtitle: String? {
-        switch store.selectedSidebar {
-        case .folder(let id, _):
-            return store.library(for: id)?.displayName
-        case .allLibraries, .library:
-            return nil
-        }
-    }
-
     private var selectedOfflineLibrary: LibraryRecord? {
         guard let libID = store.selectedSidebar.libraryID,
               store.offlineLibraryIDs.contains(libID) else {
@@ -53,7 +44,7 @@ struct DocumentListView: View {
         let selectedIndex = focusedItem != nil || isFilterFocused
             ? Self.selectionIndex(in: documents, preferred: focusedItem ?? keyboardSelection) : nil
         let selectedID = selectedIndex.map { documents[$0].id }
-        let accessibilityID = Self.accessibilitySelection(highlighted: selectedID, open: store.currentDocumentID)
+        let accessibilityID = Self.accessibilitySelection(highlighted: selectedID, open: store.noteDrafts.active == nil ? store.currentDocumentID : nil)
         let duplicates = store.duplicateFileNamesInVisibleList
         let isAllLibraries = (store.selectedSidebar == .allLibraries)
 
@@ -64,7 +55,12 @@ struct DocumentListView: View {
                 .fill(colors.border.swiftUIColor)
                 .frame(height: 1)
 
-            if store.libraries.isEmpty {
+            if !store.noteDrafts.items.isEmpty {
+                NoteDraftRows(store: store)
+            }
+            if store.noteDrafts.active != nil && (documents.isEmpty || selectedOfflineLibrary != nil) {
+                Spacer()
+            } else if store.libraries.isEmpty {
                 noLibrariesEmptyState(colors: colors)
             } else if documents.isEmpty || selectedOfflineLibrary != nil, let state = store.restingReader {
                 switch state {
@@ -96,7 +92,7 @@ struct DocumentListView: View {
                             DocumentRowView(
                                 item: item,
                                 libraryName: libraryName,
-                                isOpen: store.currentDocumentID == item.id,
+                                isOpen: store.noteDrafts.active == nil && store.currentDocumentID == item.id,
                                 isKeyboardFocused: selectedID == item.id,
                                 isAccessibilitySelected: accessibilityID == item.id,
                                 locations: store.documentLocations,
@@ -224,10 +220,14 @@ struct DocumentListView: View {
 
     private func header(documents: [DocumentItem], duplicates: Set<String>, colors: ThemePaletteColors, proxy: ScrollViewProxy) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            if store.selectedSidebar == .allLibraries || scopeSubtitle != nil {
+            HStack {
                 Text(scopeTitle)
                     .font(.headline).lineLimit(1).truncationMode(.middle)
                     .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 4)
+                Button("New Note", systemImage: "square.and.pencil") { store.beginCreation(.note) }
+                    .labelStyle(.iconOnly).buttonStyle(.borderless).help("New Note (⌘N)")
+                    .disabled(store.creation != nil || store.organizingItem)
             }
 
             HStack(spacing: 6) {
