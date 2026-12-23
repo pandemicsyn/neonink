@@ -632,6 +632,7 @@ public enum MarkdownDocumentRenderer {
                 }
             } else if isTable {
                 styleReadingTable(blockAttr, snapshot: snapshot, width: max(120, contentWidth), sideInset: proseInset)
+                restoreTableTags(in: blockAttr, from: node)
                 blockKind = .table
             } else if node is BlockQuoteNode {
                 styleBlockQuote(
@@ -1124,6 +1125,34 @@ public enum MarkdownDocumentRenderer {
             .foregroundColor: snapshot.colors.border.nsColor,
             .paragraphStyle: style
         ], range: fullRange)
+    }
+
+    /// MarkdownKit flattens AppKit table cells to plain text. Map hashes
+    /// by ordinal across *all* leaves, including escaped examples and code.
+    /// Never infer actions from the flattened display alone.
+    private static func restoreTableTags(in text: NSMutableAttributedString, from table: MarkdownNode) {
+        guard text.string.utf8.contains(35) else { return }
+        var ordinal = 0
+        var links: [(Int, String)] = []
+        func visit(_ node: MarkdownNode) {
+            if let link = node as? LinkNode, let href = link.destination, TagLink.decode(href) != nil {
+                links.append((ordinal, href))
+            }
+            if let value = (node as? TextNode)?.text ?? (node as? InlineCodeNode)?.code ?? (node as? MathNode)?.equation {
+                ordinal += value.utf8.count { $0 == 35 }
+            } else {
+                for child in node.children { visit(child) }
+            }
+        }
+        visit(table)
+        let offsets = text.string.utf16.enumerated().compactMap { $0.element == 35 ? $0.offset : nil }
+        guard offsets.count == ordinal else { return }
+        for (index, href) in links {
+            guard offsets.indices.contains(index), let tag = TagLink.decode(href), let url = URL(string: href) else { continue }
+            let range = NSRange(location: offsets[index], length: 1 + tag.utf16.count)
+            guard NSMaxRange(range) <= text.length, (text.string as NSString).substring(with: range) == "#" + tag else { continue }
+            text.addAttribute(.link, value: url, range: range)
+        }
     }
 
     private static func enforceLinkStyling(

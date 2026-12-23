@@ -34,7 +34,7 @@ enum ReaderRestingState: Equatable {
 
 extension AppStore {
     var documentListLocation: String {
-        switch selectedSidebar {
+        switch documentScope {
         case .allLibraries: "your libraries"
         case .library(let id): "“\(libraryLabel(for: id))”"
         case .folder(_, let path): "“\(path)”"
@@ -73,6 +73,7 @@ extension AppStore {
                 query: searchQuery, scope: searchScope, libraries: searchLibraryOptions, state: searchState
             )
             if case .noMatches(let broaden) = state {
+                if TagInput(searchQuery)?.isHash == false { return .listGuidance(.search) }
                 let scope = FullTextSearchPresentation.resolvedScope(searchScope, availableLibraries: searchLibraryOptions)
                 if indexingProgress(for: scope.libraryID) != nil { return .listGuidance(.search) }
                 return .noText(searchQuery.trimmingCharacters(in: .whitespacesAndNewlines), canBroaden: broaden)
@@ -182,14 +183,7 @@ struct ReaderRestingView: View {
         case .noNames(let query, let partial):
             Text("No names or paths match “\(query)”").font(.title2).accessibilityAddTraits(.isHeader).lineLimit(3)
             if partial { Text("Some folders are offline or still being checked.") }
-            Button("Clear Filter") {
-                store.listFilterQuery = ""
-                coordinator?.requestedPaneFocus = .documents
-            }
-            Button("Search inside files") {
-                store.searchFilteredText()
-                coordinator?.requestedPaneFocus = .search
-            }
+            FilterSearchAction(store: store)
         case .noText(let query, let broaden):
             Text("No matches for “\(query)”").font(.title2).accessibilityAddTraits(.isHeader).lineLimit(3)
             Button("Clear Search") {

@@ -22,10 +22,6 @@ struct SidebarView: View {
     var body: some View {
         let colors = store.activeColors
         VStack(spacing: 0) {
-            if let draft = store.creation, draft.kind == .note {
-                LibraryCreationView(store: store, draft: draft).id(draft.id)
-                Divider()
-            }
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 4) {
@@ -41,9 +37,15 @@ struct SidebarView: View {
                         HStack {
                             sectionHeader("Libraries", colors: colors)
                             Spacer()
-                            Button { store.presentAddLibraryPanel() } label: { Image(systemName: "plus") }
-                                .buttonStyle(.plain).help("Add Library Folder (⇧⌘O)")
-                                .accessibilityLabel("Add Library")
+                            Menu {
+                                Button("Choose Folder…", systemImage: "folder") { store.presentAddLibraryPanel() }
+                                Button("Import Obsidian Vaults…", systemImage: "folder.badge.plus") { store.showsVaultImport = true }
+                            } label: {
+                                Image(systemName: "plus").frame(width: 22, height: 22).contentShape(Rectangle())
+                            }
+                            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                            .help("Add Library · Choose Folder (⇧⌘O)")
+                            .accessibilityLabel("Add Library")
                         }.padding(.trailing, 8)
                             .padding(.top, 12)
                             .padding(.bottom, 2)
@@ -71,8 +73,13 @@ struct SidebarView: View {
                 .onChange(of: store.itemFeedback.focusRequest) { _, target in
                     if let target, target.folder { proxy.scrollTo(target.id) }
                 }
+                .onChange(of: store.vaultFolderReveal) { _, target in
+                    guard let target else { return }
+                    proxy.scrollTo(target)
+                    store.vaultFolderReveal = nil
+                }
                 .onChange(of: store.creation?.id, initial: true) { _, id in
-                    if let id, store.creation?.kind == .folder { proxy.scrollTo(id) }
+                    if let id { proxy.scrollTo(id) }
                 }
             }
 
@@ -307,7 +314,7 @@ struct SidebarView: View {
     // MARK: - Rows
 
     private func allLibrariesRow(colors: ThemePaletteColors) -> some View {
-        let isSelected = store.middlePane == .documents && store.selectedSidebar == .allLibraries
+        let isSelected = store.middlePane == .documents && store.documentScope == .allLibraries
 
         return SidebarSelectableRow(
             isSelected: isSelected,
@@ -470,7 +477,7 @@ struct SidebarView: View {
         totalCount: Int,
         colors: ThemePaletteColors
     ) -> some View {
-        let isSelected = store.middlePane == .documents && store.selectedSidebar == .library(library.id)
+        let isSelected = store.middlePane == .documents && store.documentScope == .library(library.id)
         let isOffline = store.offlineLibraryIDs.contains(library.id)
         let isScanning = store.scanningLibraryIDs.contains(library.id)
         let progress = store.indexingProgress(for: library.id)
@@ -760,7 +767,7 @@ private struct FolderTreeNodeView: View {
     let colors: ThemePaletteColors
 
     var body: some View {
-        let isSelected = store.middlePane == .documents && store.selectedSidebar == .folder(libraryID: node.libraryID, relativePath: node.relativePath)
+        let isSelected = store.middlePane == .documents && store.documentScope == .folder(libraryID: node.libraryID, relativePath: node.relativePath)
         let hasChildren = !node.children.isEmpty
         let isExpanded = expandedFolderIDs.contains(node.id) || store.editingUnder(node.libraryID, path: node.relativePath)
         let leadingIndent = min(CGFloat(depth) * 14, 54)

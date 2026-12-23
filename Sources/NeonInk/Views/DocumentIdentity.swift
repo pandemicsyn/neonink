@@ -5,12 +5,22 @@ import SwiftUI
 /// Compute once per catalog change. Filtering must never hide the part of a
 /// location that distinguishes two documents, even when only one matches.
 struct DocumentLocations {
+    /// Reuse the catalog pass so a partial local hit doesn't require a scan
+    /// of every other library on every Quick Open keystroke.
+    private var stems: [UUID: Set<String>] = [:]
+
+    func mayContain(_ needle: String, in library: UUID) -> Bool {
+        guard let names = stems[library] else { return false }
+        return names.contains(needle) || names.contains((needle as NSString).deletingPathExtension)
+    }
+
     private var distinct: [DocumentID: String] = [:]
     private var needsExtension: Set<DocumentID> = []
 
     init(_ catalog: [UUID: [DocumentItem]] = [:]) {
-        for items in catalog.values {
+        for (library, items) in catalog {
             let groups = Dictionary(grouping: items) { Self.stem($0.id).lowercased() }
+            stems[library] = Set(groups.keys)
             for group in groups.values where group.count > 1 {
                 let ids = group.map(\.id)
                 let parts = ids.map { $0.directoryPath.unicodeScalars.split(separator: "/").map(String.init) }
@@ -57,7 +67,8 @@ struct DocumentLocations {
     }
 
     func title(_ id: DocumentID) -> String {
-        needsExtension.contains(id) ? id.fileName : Self.stem(id)
+        let stem = Self.stem(id)
+        return needsExtension.contains(id) || (id.format == .markdown && !(stem as NSString).pathExtension.isEmpty) ? id.fileName : stem
     }
 
     func location(_ id: DocumentID, library: String? = nil) -> String {
@@ -70,6 +81,9 @@ struct DocumentLocations {
         let path = location(id, library: library)
         if id.format == .html {
             return path.isEmpty ? "HTML" : path + " · HTML"
+        }
+        if !(Self.stem(id) as NSString).pathExtension.isEmpty {
+            return path.isEmpty ? "Markdown document" : "Markdown · " + path
         }
         return path.isEmpty ? "Markdown document" : path
     }

@@ -140,11 +140,11 @@ public struct MarkdownMetadata: Sendable, Equatable {
         return (result, body)
     }
 
-    static func key(_ value: String) -> String {
+    public static func key(_ value: String) -> String {
         value.folding(options: .caseInsensitive, locale: nil).precomposedStringWithCanonicalMapping
     }
 
-    static func validTag(_ value: String) -> String? {
+    public static func validTag(_ value: String) -> String? {
         let tag = value.hasPrefix("#") ? String(value.dropFirst()) : value
         guard !tag.isEmpty, tag.utf8.count <= 256, tag.contains(where: { $0.isLetter || $0 == "_" || $0 == "-" }),
               tag.allSatisfy({ $0.isLetter || $0.isNumber || "_-/".contains($0) }),
@@ -157,7 +157,7 @@ public struct MarkdownMetadata: Sendable, Equatable {
     // parsing, then use prose nodes directly. Source columns can shift on
     // lazy blockquote/list continuations and escaped table separators.
     private static let literalHash = try! NSRegularExpression(pattern: ##"\\#|&(?:#0*35|#[xX]0*23|num);"##)
-    private static let candidate = try! NSRegularExpression(
+    static let candidate = try! NSRegularExpression(
         pattern: #"\[\[[^\[\]\r\n]*\]\]|(?<![^\s(\[{"'“‘*])#([\p{L}\p{M}\p{N}_/-]+)"#
     )
 

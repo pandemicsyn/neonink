@@ -67,6 +67,7 @@ public struct SearchSnippetResult: Sendable, Equatable, Hashable {
     public let result: SearchResult
     public let matchedHeading: String?
     public let matchedHeadingSlug: String?
+    public let tagReason: String?
     public let snippet: String
     public let highlights: [SearchSnippetHighlight]
 
@@ -74,12 +75,14 @@ public struct SearchSnippetResult: Sendable, Equatable, Hashable {
         result: SearchResult,
         matchedHeading: String?,
         matchedHeadingSlug: String?,
+        tagReason: String? = nil,
         snippet: String,
         highlights: [SearchSnippetHighlight]
     ) {
         self.result = result
         self.matchedHeading = matchedHeading
         self.matchedHeadingSlug = matchedHeadingSlug
+        self.tagReason = tagReason
         self.snippet = snippet
         self.highlights = highlights
     }
@@ -268,9 +271,7 @@ public actor SearchIndex {
 
     private func snippets(_ plan: Selection) throws -> [SearchSnippetResult] {
         if !plan.hasText {
-            return try results("SELECT d.library, d.path, d.revision, d.title " + plan.sql, bindings: plan.bindings).map {
-                SearchSnippetResult(result: $0, matchedHeading: nil, matchedHeadingSlug: nil, snippet: "", highlights: [])
-            }
+            return try tagResults(plan)
         }
 
         let startMarker = "\u{1E}"

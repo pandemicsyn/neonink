@@ -6,11 +6,17 @@ On first launch, press Return for **Get started**. Use **←** and **→** to pr
 
 Press **⌘K** to find a document by name or path. Use the arrow keys to select a match and Return to open it. Escape closes Quick Open without changing documents. If a search starts in your current library and has no match there, **Elsewhere** lists matching files from other libraries. Choosing a specific library keeps the results there until you expand the search. The complete path appears below the list. Press **⌘Return** to reveal that file in Finder.
 
+## Find documents in the source build
+
+In Quick Open, if only partial matches appear in your library, an exact filename from another connected library appears above them. Return still opens the selected local file. Press ↑ from the first local match to reach the exact match. Choose your library explicitly to keep the list local.
+
+Press **⌥⌘F** to search the selected library or **All Libraries**. From a folder, search covers its library. Change the scope beside the result count without retyping. Use ↑ and ↓ to move the outline, then Return to open the match. **Open** stays on the document in the reader.
+
 ## Organize files in the source build
 
-Select a library or folder and press **⌘N** for a new note or **⇧⌘N** for a new folder. Type the name in the sidebar. Return creates the item and Escape cancels.
+Press **⌘N** to start writing in Live Preview. Return adds a line. Use the title button to change the proposed filename or folder. **⌘S** creates the file. Escape or **⌘[** returns to the previous document. Resume unfinished notes from **Resume Draft** above the document list. For a new folder, press **⇧⌘N**, type the name in the sidebar and press Return to create it or Escape to cancel.
 
-The outlined row is the keyboard target. The filled row marked **Open** identifies the document in the reader. With the reader empty, check the path and press Return from the filter or list to open the highlighted document. After following a link or going Back, focus a row again to use file shortcuts. From an empty document filter, press **↑** or **↓** to move focus into the list. To paste, choose a destination within the same library. Copy and Paste still act on text in the editor.
+The outlined row is the keyboard target. After creating, renaming or moving a selected folder, you can use its file commands immediately. Creating a folder while writing a private draft returns focus to the editor. The filled row marked **Open** identifies the document in the reader. With the reader empty, check the path and press Return from the filter or list to open the highlighted document. After following a link or going Back, focus a row again to use file shortcuts. From an empty document filter, press **↑** or **↓** to move focus into the list. To paste, choose a destination within the same library. Copy and Paste still act on text in the editor.
 
 | To do this | Press |
 | --- | --- |
@@ -47,7 +53,7 @@ Editable Markdown normally opens in **Live**. Press **⌥⌘U** to switch betwee
 
 In Documents, type part of a name or path. Use **↑** and **↓** to move the highlight and **Return** to open that row. VoiceOver announces the highlighted document and its position in the results. “Currently open” identifies the document in the reader until you press Return. Escape clears the filter. The pane shortcuts bring the lists back when you’re reading in distraction-free mode.
 
-If no names or paths match, choose **Search inside files** in the empty reader or **Search text** in the list to look for the same phrase in document contents. Escape clears the query first, then returns to your previous pane. Open the document title to jump to a heading or reveal the file in Finder. Choose **Navigate → Show Outline** to keep the headings beside the document.
+In the source build, press **⌥⌘F** while filtering names or choose **Search text** when no filenames match. The phrase is selected so you can replace it. **Close** returns to the prior pane with your filter intact. Escape clears the query first, then returns to your previous pane. Open the document title to jump to a heading or reveal the file in Finder. Choose **Navigate → Show Outline** to keep the headings beside the document.
 
 In Inbox and Recently Changed, use **↑** and **↓** to select a row and **Return** to open it. When a button or menu has focus, press **⇧⌘I** or **⇧⌘R** again to return to the list. The outline shows where Return will go. The **Open** label stays with the file you’re reading. **Changed since I read it** filters Recently Changed to files with a known earlier read. A first scan creates no review requests.
 

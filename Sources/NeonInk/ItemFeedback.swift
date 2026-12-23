@@ -33,7 +33,7 @@ struct TrashRecovery {
         remainingScope = selected
             ? (id.directoryPath.isEmpty ? .library(id.libraryID) : .folder(libraryID: id.libraryID, relativePath: id.directoryPath))
             : originalScope
-        returnToItem = store.middlePane == .documents && (selected || open != nil || store.focusedLibraryItem == target)
+        returnToItem = store.noteDrafts.active == nil && store.middlePane == .documents && (selected || open != nil || store.focusedLibraryItem == target)
         filter = store.listFilterQuery
     }
 
@@ -51,7 +51,8 @@ final class ItemFeedback {
     var pendingRestore: TrashRecovery?
     var highlight: LibraryTarget?
     var focusRequest: LibraryTarget?
-    var pendingCopy: LibraryTarget?
+    var pendingHighlight: LibraryTarget?
+    var pendingFolderSelection: DocumentID?
     var flashTask: Task<Void, Never>?
 }
 
@@ -68,12 +69,13 @@ extension AppStore {
         pendingFolderFocus?.cancel()
         focusedLibraryItem = nil
         itemFeedback.focusRequest = nil
+        itemFeedback.pendingFolderSelection = nil
         itemFeedback.generation &+= 1
     }
 
     func itemValue(for target: LibraryTarget) -> String {
         var parts = target.folder ? [target.id.relativePath] : []
-        if !target.folder, currentDocumentID == target.id { parts.append("Currently open") }
+        if !target.folder, noteDrafts.active == nil, currentDocumentID == target.id { parts.append("Currently open") }
         if focusedLibraryItem == target { parts.append("File commands") }
         return parts.filter { !$0.isEmpty }.joined(separator: ", ")
     }
@@ -84,7 +86,7 @@ extension AppStore {
         let detail = [(counts.notes, "note"), (counts.pages, "HTML page"), (counts.other, "other file")]
             .compactMap { count, noun in count == 0 ? nil : "\(count) \(noun)\(count == 1 ? "" : "s")" }
         let target = LibraryTarget(id: DocumentID(libraryID: plan.library.id, relativePath: path), folder: plan.isFolder)
-        itemFeedback.pendingCopy = target
+        itemFeedback.pendingHighlight = target
         present(ItemReceipt(target: target, trash: false, detail: detail.isEmpty ? "No files" : ListFormatter.localizedString(byJoining: detail)))
     }
 
@@ -125,14 +127,22 @@ extension AppStore {
         func presentOnDisk(_ target: LibraryTarget) -> Bool {
             target.folder ? snapshot.folders.contains(target.id.relativePath) : snapshot.documents[target.id] != nil
         }
-        if let target = itemFeedback.pendingCopy, target.id.libraryID == id, presentOnDisk(target) {
-            itemFeedback.pendingCopy = nil
+        if let target = itemFeedback.pendingHighlight, target.id.libraryID == id, presentOnDisk(target) {
+            itemFeedback.pendingHighlight = nil
             flash(target)
+        }
+        if let folder = itemFeedback.pendingFolderSelection, folder.libraryID == id, snapshot.folders.contains(folder.relativePath) {
+            itemFeedback.pendingFolderSelection = nil
+            if selectedSidebar == .folder(libraryID: id, relativePath: folder.relativePath),
+               middlePane == .documents, noteDrafts.active == nil, creation == nil, focusedLibraryItem == nil,
+               !itemFeedback.filterFocused, !(itemReaderWindow?.firstResponder is NSText) {
+                focusItem(LibraryTarget(id: folder, folder: true))
+            }
         }
         guard let recovery = itemFeedback.pendingRestore, recovery.target.id.libraryID == id,
               presentOnDisk(recovery.target) else { return }
         itemFeedback.pendingRestore = nil
-        guard recovery.returnToItem, selectedSidebar == recovery.remainingScope, middlePane == .documents,
+        guard noteDrafts.active == nil, recovery.returnToItem, selectedSidebar == recovery.remainingScope, middlePane == .documents,
               currentDocumentID == recovery.reader, listFilterQuery == recovery.filter, !hasPendingReaderOpen,
               creation == nil, focusedLibraryItem == nil || focusedLibraryItem == recovery.parentTarget else { return }
         selectedSidebar = recovery.originalScope
@@ -148,6 +158,7 @@ extension AppStore {
     }
 
     func revealItem(_ target: LibraryTarget) {
+        noteDrafts.park()
         let id = target.id
         middlePane = .documents
         listFilterQuery = ""

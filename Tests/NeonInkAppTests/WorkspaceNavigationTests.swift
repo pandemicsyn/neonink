@@ -244,20 +244,101 @@ final class WorkspaceNavigationTests: XCTestCase {
         store.searchFilteredText()
         XCTAssertEqual(store.searchQuery, "green light")
         XCTAssertEqual(store.searchScope, .library(field.id))
-        store.dismissSearch()
+        store.updateSearchQuery("")
         XCTAssertEqual(store.middlePane, .search)
-        XCTAssertEqual(store.searchQuery, "")
-        store.dismissSearch()
+        store.closeSearch()
         XCTAssertEqual(store.middlePane, .documents)
         XCTAssertEqual(store.listFilterQuery, "green light")
         for pane in [WorkspaceMiddlePane.reviewInbox, .recentlyChanged] {
             store.middlePane = pane
             store.selectSearch()
             store.selectSearch()
-            store.dismissSearch()
+            store.closeSearch()
             XCTAssertEqual(store.middlePane, pane)
         }
         XCTAssertNil(store.currentDocumentID)
+    }
+
+    func testSearchCursorSurvivesRefreshAndReorder() throws {
+        let store = try makeStore()
+        let east = SearchResultRowItem(documentID: file("East/Brief.md").id, title: "Harbour", libraryName: "Field Notes")
+        let west = SearchResultRowItem(documentID: file("West/Brief.md").id, title: "Lighthouse", libraryName: "Field Notes")
+        store.searchState = .results([east, west])
+        store.searchCursor = SearchCursor(west)
+        store.searchState = .searching
+        store.searchState = .results([west, east])
+        XCTAssertEqual(store.searchCursor?.match, west.id)
+        let revised = SearchResultRowItem(documentID: west.documentID, title: "Lighthouse", libraryName: "Field Notes", matchedHeadingSlug: "new")
+        store.searchState = .results([east, revised])
+        XCTAssertEqual(store.searchCursor?.match, revised.id)
+        store.searchState = .results([east])
+        XCTAssertEqual(store.searchCursor?.match, east.id)
+        store.updateSearchQuery("another")
+        XCTAssertNil(store.searchCursor)
+    }
+
+    func testFreshScopeAndFocusedHandoff() throws {
+        let store = try makeStore()
+        store.libraries = [field, studio]
+        store.selectedSidebar = .library(field.id)
+        store.listFilterQuery = "green light"
+        store.startTextSearch(filterFocused: true)
+        XCTAssertEqual(store.searchQuery, "green light")
+        XCTAssertTrue(store.selectTransferredQuery)
+        XCTAssertEqual(store.searchScope, .library(field.id))
+        store.updateSearchScope(.library(studio.id))
+        store.selectSearch()
+        XCTAssertEqual(store.searchScope, .library(studio.id))
+        store.closeSearch()
+        XCTAssertEqual(store.middlePane, .documents)
+        store.selectedSidebar = .allLibraries
+        store.listFilterQuery = "another"
+        store.startTextSearch(filterFocused: false)
+        XCTAssertEqual(store.searchScope, .allLibraries)
+        XCTAssertEqual(store.searchQuery, "green light")
+    }
+
+    func testOfflineLocalStillOffersConnectedLibrary() {
+        let other = file("Prints.md", in: studio)
+        let matches = QuickOpenMatches(query: "Prints", scope: .automatic, library: field.id, libraries: [studio],
+                                       catalog: [field.id: [file("Prints.md")], studio.id: [other]])
+        XCTAssertTrue(matches.isElsewhere)
+        XCTAssertEqual(matches.rows.map(\.id), [other.id])
+    }
+
+    func testExactElsewhereKeepsLocalReturn() {
+        let local = file("Expeditions/Greenland/Field team/Equipment checklist.md")
+        let other = file("Prints.md", in: studio)
+        for query in ["Prints", "Prints.md"] {
+            func matches(_ scope: QuickOpenScope, _ items: [DocumentItem]) -> QuickOpenMatches {
+                let catalog = [field.id: items, studio.id: [other]]
+                return QuickOpenMatches(query: query, scope: scope, library: field.id, libraries: [field, studio],
+                                        catalog: catalog, locations: DocumentLocations(catalog))
+            }
+            let automatic = matches(.automatic, [local])
+            XCTAssertEqual(automatic.rows.map(\.id), [other.id, local.id])
+            XCTAssertEqual(automatic.selectedRow(preferred: nil)?.id, local.id)
+            XCTAssertEqual(automatic.selectedRow(preferred: other.id)?.id, other.id)
+            XCTAssertNotNil(automatic.rows.last.flatMap { QuickOpenPath.evidence(for: $0, query: query) })
+            XCTAssertEqual(matches(.local, [local]).rows.map(\.id), [local.id])
+            let exact = file("Prints.md")
+            XCTAssertEqual(matches(.automatic, [local, exact]).rows.map(\.id), [exact.id, local.id])
+        }
+    }
+
+    func testCompactPassageStartsOnAWholeWordAndKeepsTheHighlight() throws {
+        let snippet = "Remember to bring settings with the camera table 🌌 tonight."
+        let match = (snippet as NSString).range(of: "tonight")
+        let fileID = file("Aurora.md").id
+        let result = SearchResultRowItem(documentID: fileID, title: "Aurora", libraryName: "Field Notes",
+                                         snippet: snippet, highlights: [.init(location: match.location, length: match.length)])
+        let brief = SearchPassage.excerpt(result, compact: true)
+        XCTAssertEqual(String(brief.characters), "…with the camera table 🌌 tonight.")
+        let range = try XCTUnwrap(brief.range(of: "tonight"))
+        XCTAssertEqual(brief[range].inlinePresentationIntent, .stronglyEmphasized)
+        XCTAssertEqual(String(SearchPassage.excerpt(result, compact: false).characters), snippet)
+        let unmatched = SearchResultRowItem(documentID: fileID, title: "Aurora", libraryName: "Field Notes", snippet: snippet)
+        XCTAssertEqual(String(SearchPassage.excerpt(unmatched, compact: true).characters), snippet)
     }
 
     func testPassageUsesSectionAndUnicodeSafeSnippetInsteadOfFirstOccurrence() {

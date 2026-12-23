@@ -14,7 +14,7 @@ struct DocumentListView: View {
     }
 
     private var scopeTitle: String {
-        switch store.selectedSidebar {
+        switch store.documentScope {
         case .allLibraries:
             return "All Libraries"
         case .library(let id):
@@ -24,17 +24,8 @@ struct DocumentListView: View {
         }
     }
 
-    private var scopeSubtitle: String? {
-        switch store.selectedSidebar {
-        case .folder(let id, _):
-            return store.library(for: id)?.displayName
-        case .allLibraries, .library:
-            return nil
-        }
-    }
-
     private var selectedOfflineLibrary: LibraryRecord? {
-        guard let libID = store.selectedSidebar.libraryID,
+        guard let libID = store.documentScope.libraryID,
               store.offlineLibraryIDs.contains(libID) else {
             return nil
         }
@@ -53,9 +44,9 @@ struct DocumentListView: View {
         let target = store.focusedLibraryItem
         let owner = target?.folder == false ? target?.id : nil
         let selectedID = isFilterFocused && target == nil ? Self.selection(in: documents, preferred: keyboardSelection) : owner
-        let accessibilityID = Self.accessibilitySelection(highlighted: selectedID, open: store.currentDocumentID)
+        let accessibilityID = Self.accessibilitySelection(highlighted: selectedID, open: store.noteDrafts.active == nil ? store.currentDocumentID : nil)
         let duplicates = store.duplicateFileNamesInVisibleList
-        let isAllLibraries = (store.selectedSidebar == .allLibraries)
+        let isAllLibraries = (store.documentScope == .allLibraries)
 
         return VStack(spacing: 0) {
             header(documents: documents, duplicates: duplicates, colors: colors, proxy: proxy)
@@ -64,7 +55,12 @@ struct DocumentListView: View {
                 .fill(colors.border.swiftUIColor)
                 .frame(height: 1)
 
-            if store.libraries.isEmpty {
+            if !store.noteDrafts.items.isEmpty {
+                NoteDraftRows(store: store)
+            }
+            if store.noteDrafts.active != nil && (documents.isEmpty || selectedOfflineLibrary != nil) {
+                Spacer()
+            } else if store.libraries.isEmpty {
                 noLibrariesEmptyState(colors: colors)
             } else if documents.isEmpty, let context = store.folderContext {
                 FolderContentsView(store: store, context: context)
@@ -99,7 +95,7 @@ struct DocumentListView: View {
                             DocumentRowView(
                                 item: item,
                                 libraryName: libraryName,
-                                isOpen: store.currentDocumentID == item.id,
+                                isOpen: store.noteDrafts.active == nil && store.currentDocumentID == item.id,
                                 isKeyboardFocused: selectedID == item.id,
                                 isAccessibilitySelected: accessibilityID == item.id,
                                 locations: store.documentLocations,
@@ -243,7 +239,7 @@ struct DocumentListView: View {
             for: item, from: previous, to: index, count: documents.count,
             libraryName: store.library(for: item.libraryID)?.displayName ?? "Library",
             isDuplicate: duplicates.contains(item.fileName.lowercased()),
-            isAllLibraries: store.selectedSidebar == .allLibraries
+            isAllLibraries: store.documentScope == .allLibraries
         ) {
             AccessibilityNotification.Announcement(message).post()
         }
@@ -254,10 +250,16 @@ struct DocumentListView: View {
 
     private func header(documents: [DocumentItem], duplicates: Set<String>, colors: ThemePaletteColors, proxy: ScrollViewProxy) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            if store.selectedSidebar == .allLibraries || scopeSubtitle != nil {
+            HStack {
                 Text(scopeTitle)
                     .font(.headline).lineLimit(1).truncationMode(.middle)
                     .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 4)
+                if !documents.isEmpty || store.noteDrafts.active != nil || !store.listFilterQuery.isEmpty {
+                    Button("New Note", systemImage: "square.and.pencil") { store.beginCreation(.note) }
+                        .labelStyle(.iconOnly).buttonStyle(.borderless).help("New Note (⌘N)")
+                        .disabled(store.creation != nil || store.organizingItem)
+                }
             }
 
             HStack(spacing: 6) {
@@ -272,6 +274,7 @@ struct DocumentListView: View {
                     .font(.system(size: 12))
                     .foregroundStyle(colors.text.swiftUIColor)
                     .paneFocus(.documents, $isFilterFocused)
+                    .focusedValue(\.nameFilterActive, true)
                     .onKeyPress(keys: [.upArrow, .downArrow]) { press in
                         moveSelection(press, in: documents, from: keyboardSelection, duplicates: duplicates, proxy: proxy)
                     }
@@ -419,53 +422,22 @@ struct DocumentListView: View {
                 .foregroundStyle(colors.mutedText.swiftUIColor)
                 .accessibilityHidden(true)
 
-            Text(hasFilter ? "No matches in \(location)" : "No Markdown or HTML files in \(location)")
+            Text(hasFilter ? "No filenames match" : "No Markdown or HTML files in \(location)")
                 .multilineTextAlignment(.center)
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(colors.text.swiftUIColor)
 
-            Text(
-                hasFilter
-                    ? "Try another name or clear the filter."
-                    : "Add a Markdown or HTML file to see it here."
-            )
-            .font(.system(size: 12))
-            .foregroundStyle(colors.mutedText.swiftUIColor)
-            .multilineTextAlignment(.center)
-            .frame(maxWidth: 220)
+            if hasFilter {
+                FilterSearchAction(store: store)
+            } else {
+                Text("Add a Markdown or HTML file to see it here.")
+                    .font(.callout).foregroundStyle(colors.mutedText.swiftUIColor)
+                    .multilineTextAlignment(.center)
+            }
 
             if !hasFilter, store.canBeginCreation {
                 Button("New Note") { store.beginCreation(.note) }
                     .buttonStyle(.borderedProminent).disabled(store.creation != nil)
-            }
-
-            if hasFilter {
-                Button("Search text for “\(store.listFilterQuery)”") {
-                    store.searchFilteredText()
-                    coordinator?.requestedPaneFocus = .search
-                }
-                .buttonStyle(.borderedProminent)
-                .lineLimit(2)
-                .truncationMode(.middle)
-
-                Button {
-                    store.listFilterQuery = ""
-                } label: {
-                    Text("Clear Filter")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(colors.accent.swiftUIColor)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(colors.windowBackground.swiftUIColor)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .stroke(colors.border.swiftUIColor, lineWidth: 1)
-                        )
-                }
-                .buttonStyle(.plain)
             }
 
             Spacer()

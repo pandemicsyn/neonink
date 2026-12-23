@@ -233,12 +233,7 @@ struct ReaderContainerView: View {
                     .frame(height: 1)
             }
 
-            if let banner = store.statusBanner {
-                statusBannerView(banner: banner, colors: colors)
-                Rectangle()
-                    .fill(colors.border.swiftUIColor)
-                    .frame(height: 1)
-            }
+            if store.noteDrafts.active == nil { workspaceNotice(colors: colors) }
 
             if !capabilities.shouldDisplayEditorPane,
                let loaded = store.loadedDocument,
@@ -328,6 +323,18 @@ struct ReaderContainerView: View {
             }
         }
         .background(colors.readerBackground.swiftUIColor)
+        .opacity(store.noteDrafts.active == nil ? 1 : 0)
+        .disabled(store.noteDrafts.active != nil)
+        .accessibilityHidden(store.noteDrafts.active != nil)
+        .overlay {
+            if let draft = store.noteDrafts.active {
+                VStack(spacing: 0) {
+                    workspaceNotice(colors: colors)
+                    NoteDraftView(store: store, draft: draft).id(draft.id)
+                }
+                .background(colors.readerBackground.swiftUIColor)
+            }
+        }
         .toolbar {
             ReaderTitleBar(store: store, capabilities: capabilities, summary: reviewSummary, previewStatus: isViewingIsolatedHTML ? previewStatus : nil)
         }
@@ -434,6 +441,15 @@ struct ReaderContainerView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
         .background(colors.accent.swiftUIColor.opacity(0.14))
+    }
+
+    /// App-wide warnings, including a cancelled Quit, must remain visible
+    /// when a private draft covers the document and its accessibility tree.
+    @ViewBuilder private func workspaceNotice(colors: ThemePaletteColors) -> some View {
+        if let banner = store.statusBanner {
+            statusBannerView(banner: banner, colors: colors)
+            Rectangle().fill(colors.border.swiftUIColor).frame(height: 1)
+        }
     }
 
     private func statusBannerView(banner: StatusBanner, colors: ThemePaletteColors) -> some View {

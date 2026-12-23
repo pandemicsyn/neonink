@@ -1,5 +1,6 @@
 import AppKit
 import NeonInkCore
+import NeonInkKit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -325,16 +326,25 @@ extension AppStore {
                 saveImmediately()
                 let state = persistence.fileURL
                 let recovery = action == .trash ? TrashRecovery(plan: plan, store: self) : nil
-                let (receipt, remaining): (LibraryItemPlan.TrashReceipt?, [String]) = try await performItemWrite(window: window, name: id.fileName) {
-                    if let (impact, repairs) = review { return (nil, try impact.execute(repairs, stateURL: state)) }
-                    return (try plan.execute(stateURL: state), [])
+                let remaining: [String]
+                if let (impact, repairs) = review {
+                    remaining = try await commitReviewedMove(plan) { [self] openNote in
+                        try await performItemWrite(window: window, name: id.fileName) {
+                            try impact.execute(repairs, stateURL: state, openNote: openNote)
+                        }
+                    }
+                } else {
+                    let receipt = try await performItemWrite(window: window, name: id.fileName) {
+                        try plan.execute(stateURL: state)
+                    }
+                    if let receipt { lastTrashedItem = receipt }
+                    remaining = []
                 }
                 itemFeedback.receipt = nil
-                itemFeedback.pendingCopy = nil
+                itemFeedback.pendingHighlight = nil
                 itemFeedback.pendingRestore = nil
                 itemFeedback.highlight = nil
-                if let receipt { lastTrashedItem = receipt }
-                if action != .copy { remapSelection(plan, beforeTrash: recovery) }
+                if action == .trash { remapSelection(plan, beforeTrash: recovery) }
                 if action != .trash { expandDestination(libraryID: id.libraryID, directory: directory) }
                 if action == .copy { presentCopy(plan) }
                 try await reconcileItemChange(id.libraryID)
@@ -367,6 +377,41 @@ extension AppStore {
 
     /// Keep typing and clicks out of the reader during the commit without
     /// flashing a sheet on ordinary renames. Await dismissal before reporting errors.
+    /// Only an explicit repair of the version in front of the writer can
+    /// advance its read position. Leave unseen and already-unread notes alone.
+    func commitReviewedMove(_ plan: LibraryItemPlan, execute: @escaping @MainActor (String?) async throws -> LinkImpact.MoveResult) async throws -> [String] {
+        let libraryID = plan.library.id
+        let open = currentDocumentID.flatMap { $0.libraryID == libraryID ? $0 : nil }
+        let task = Task {
+            let result = try await execute(open?.relativePath)
+            // Remap the selection before the monitor can discard the old folder.
+            defer { remapSelection(plan) }
+            guard let open, currentDocumentID == open, let saved = result.openNote,
+                  saved.write.libraryID == open.libraryID, saved.write.path == open.relativePath,
+                  let previous = saved.write.previousRevision, previous == currentDocumentRevision,
+                  let identity = saved.write.filesystemIdentity else { return result.remaining }
+            let receipt = EditorSaveReceipt(revision: saved.write.revision, data: saved.data, identity: identity)
+            // Mark Read keeps a comparison available from the menu. Dismissing
+            // the banner doesn't mark it read. Prefer the actual read generation.
+            let wasRead: Bool
+            if let state = currentDocumentReviewState, state.lastReadRevision != nil {
+                wasRead = state.id == open && state.currentRevision == previous && state.isCurrentRevisionRead
+            } else {
+                wasRead = currentDocumentComparison == nil
+            }
+            if wasRead { pendingEditorSaves[open] = receipt }
+            await sourceEditor.reloadAfterLinkRepair(open, saved: receipt)
+            if currentDocumentID == open {
+                reloadCurrentDocumentPreservingAnchor(for: open, expectedRevision: saved.write.revision)
+                await loadTask?.value
+            }
+            return result.remaining
+        }
+        pendingMove = (libraryID, task)
+        defer { pendingMove = nil }
+        return try await task.value
+    }
+
     private func performItemWrite<Result: Sendable>(
         window: NSWindow, name: String, operation: @escaping @Sendable () throws -> Result
     ) async throws -> Result {
@@ -434,9 +479,12 @@ extension AppStore {
         let alert = NSAlert()
         alert.messageText = "Move “\(plan.source)” to Trash?"
         alert.informativeText = "Undo restores files only, for the last item moved to Trash this session. Approvals, review baselines and Inbox requests may be lost. Shared comments stay hidden."
-        if plan.isFolder {
+        if plan.isFolder, plan.paths.count <= 1 {
+            alert.informativeText += "\n\nThis folder is empty."
+        } else if plan.isFolder {
             let paths = plan.paths.dropFirst()
-            alert.informativeText += "\n\n\(paths.count) items, including hidden and excluded files"
+            let count = paths.count == 1 ? "1 item" : "\(paths.count) items"
+            alert.informativeText += "\n\n\(count), including hidden and excluded files"
             let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 360, height: 180))
             scroll.hasVerticalScroller = true
             let view = NSTextView(frame: scroll.bounds)
@@ -454,6 +502,9 @@ extension AppStore {
     func remapSelection(_ plan: LibraryItemPlan, beforeTrash: TrashRecovery? = nil) {
         let mapping = plan.mapping
         let id = plan.library.id
+        if plan.isFolder, plan.action == .move {
+            remapNoteLocations(for: plan.library, paths: mapping)
+        }
         if plan.action == .trash {
             let recovery = beforeTrash ?? TrashRecovery(plan: plan, store: self)
             if let open = recovery.open, currentDocumentID == open {
@@ -469,7 +520,10 @@ extension AppStore {
             if let new = mapping[path] { expandedFolderIDs.insert(prefix + new) }
         }
         if case .folder(id, let path) = selectedSidebar, plan.paths.contains(path) {
-            selectedSidebar = mapping[path].map { .folder(libraryID: id, relativePath: $0) } ?? .library(id)
+            reconcileSidebar(mapping[path].map { .folder(libraryID: id, relativePath: $0) } ?? .library(id))
+            if path == plan.source, let moved = mapping[path], noteDrafts.active == nil, middlePane == .documents {
+                itemFeedback.pendingFolderSelection = DocumentID(libraryID: id, relativePath: moved)
+            }
         }
         if let cursor = documentsCursor, cursor.libraryID == id, plan.paths.contains(cursor.relativePath) {
             documentsCursor = mapping[cursor.relativePath].map { DocumentID(libraryID: id, relativePath: $0) }
@@ -479,10 +533,12 @@ extension AppStore {
     /// A second operation must not collapse a copy followed by a deletion into
     /// one content-based rename. Wait for the monitor and gate on its applied snapshot.
     func reconcileItemChange(_ id: UUID) async throws {
-        var result = await changeMonitor.rescan(libraryID: id, forceFullHash: false)
+        let requested = pendingEditorSaves.filter { $0.key.libraryID == id }
+        let paths = Set(requested.keys.map(\.relativePath))
+        var result = await changeMonitor.rescan(libraryID: id, forceFullHash: false, dirtyRelativePaths: paths)
         for _ in 0..<2 {
             guard case .failure(.cancelled) = result else { break }
-            result = await changeMonitor.rescan(libraryID: id, forceFullHash: false)
+            result = await changeMonitor.rescan(libraryID: id, forceFullHash: false, dirtyRelativePaths: paths)
         }
         guard case .success(let outcome) = result else {
             pendingItemScans[id] = latestSnapshotsByLibrary[id]
@@ -490,6 +546,7 @@ extension AppStore {
             showBanner("The files changed on disk. Refresh the library before continuing.", kind: .warning)
             return
         }
+        await finishEditorSaveScan(result, requested: requested)
         if let current = latestSnapshotsByLibrary[id], current.capturedAt < outcome.snapshot.capturedAt,
            !current.hasSameItemInventory(as: outcome.snapshot) {
             pendingItemScans[id] = outcome.snapshot

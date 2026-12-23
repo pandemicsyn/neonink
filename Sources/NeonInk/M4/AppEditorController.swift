@@ -1265,6 +1265,14 @@ public final class AppEditorController {
         store?.showBanner(detail, kind: .warning)
     }
 
+    func reloadAfterLinkRepair(_ id: DocumentID, saved: EditorSaveReceipt) async {
+        guard isEditing, session.documentID == id else { return }
+        let outcome = await session.refreshFromDisk(after: saved)
+        if case .reloaded = outcome, session.documentID == id, let library = store?.library(for: id.libraryID) {
+            refreshActiveDocumentFilesystemIdentity(for: id, in: library)
+        }
+    }
+
     private func scheduleExternalRefresh(for documentID: DocumentID, currentRevision: String?) {
         let myGeneration = controllerGeneration
         startTrackedTask(
@@ -1298,6 +1306,7 @@ public final class AppEditorController {
             }
             switch outcome {
             case .reloaded, .conflictDetected:
+                controller.session.dismissReloadNotice(ifRead: controller.store?.currentDocumentReviewState)
                 if let library = controller.store?.library(for: documentID.libraryID) {
                     controller.refreshActiveDocumentFilesystemIdentity(for: documentID, in: library)
                 }

@@ -20,7 +20,7 @@ struct WelcomeView: View {
 
     var body: some View {
         ZStack {
-            AuroraLandscape(paused: paused || showSample || flow.isComplete)
+            AuroraLandscape(paused: paused || store.showsVaultImport || showSample || flow.isComplete)
                 .opacity(opening ? 1 : 0.36)
             RadialGradient(colors: [.black.opacity(0.56), .clear], center: .center, startRadius: 24, endRadius: 370)
                 .allowsHitTesting(false)
@@ -45,16 +45,30 @@ struct WelcomeView: View {
                         flow.advance()
                     }
                 case .folder:
-                    Image(systemName: "folder").font(.system(size: 46, weight: .light))
-                        .foregroundStyle(.pink.gradient).accessibilityHidden(true)
-                    heading("Open a folder you already use")
-                    Text("Choose a folder to read its Markdown and HTML files.\nYour files stay in place.")
-                        .font(.title3).lineSpacing(4)
-                    primary("Choose Folder…") {
-                        store.presentAddLibraryPanel()
-                        primaryFocused = true
+                    heading("Open your notes")
+                    VStack(spacing: 16) {
+                        VStack(spacing: 7) {
+                            primary("Choose Folder…") {
+                                store.presentAddLibraryPanel()
+                                primaryFocused = true
+                            }
+                            Text("Read Markdown and HTML right where you keep them.")
+                        }
+                        Divider()
+                        VStack(spacing: 7) {
+                            Button("Import Obsidian Vaults…", systemImage: "folder.badge.plus") {
+                                store.showsVaultImport = true
+                            }
+                            .controlSize(.large)
+                            Text("Preview a vault and open the originals without copying.")
+                        }
+                        Label("New libraries stay private until you share them with agents.", systemImage: "lock")
+                            .foregroundStyle(.white.opacity(0.86))
                     }
-                    Label("New folders stay private until you share them with agents.", systemImage: "lock")
+                    .padding(22)
+                    .frame(width: 450)
+                    .background(Color(red: 0.055, green: 0.05, blue: 0.12).opacity(0.95), in: RoundedRectangle(cornerRadius: 20))
+                    .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(.white.opacity(0.16)))
                 }
                 if let banner = store.statusBanner { Text(banner.message).frame(maxWidth: 440) }
                 Button("Explore a sample note") {
@@ -63,6 +77,8 @@ struct WelcomeView: View {
                     showSample = true
                 }
                 .buttonStyle(.plain).underline()
+                .padding(.horizontal, 12).padding(.vertical, 6)
+                .background(.black.opacity(flow.step == .folder ? 0.65 : 0), in: Capsule())
             }
             .multilineTextAlignment(.center)
             .shadow(color: .black.opacity(0.5), radius: 6)
