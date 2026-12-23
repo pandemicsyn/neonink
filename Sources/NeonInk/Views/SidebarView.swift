@@ -40,9 +40,15 @@ struct SidebarView: View {
                     HStack {
                         sectionHeader("Libraries", colors: colors)
                         Spacer()
-                        Button { store.presentAddLibraryPanel() } label: { Image(systemName: "plus") }
-                            .buttonStyle(.plain).help("Add Library Folder (⇧⌘O)")
-                            .accessibilityLabel("Add Library")
+                        Menu {
+                            Button("Choose Folder…", systemImage: "folder") { store.presentAddLibraryPanel() }
+                            Button("Import Obsidian Vaults…", systemImage: "folder.badge.plus") { store.showsVaultImport = true }
+                        } label: {
+                            Image(systemName: "plus").frame(width: 22, height: 22).contentShape(Rectangle())
+                        }
+                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                        .help("Add Library · Choose Folder (⇧⌘O)")
+                        .accessibilityLabel("Add Library")
                     }.padding(.trailing, 8)
                         .padding(.top, 12)
                         .padding(.bottom, 2)
@@ -63,6 +69,7 @@ struct SidebarView: View {
                 .padding(.horizontal, 10)
                 .padding(.bottom, 12)
             }
+            .modifier(VaultFolderReveal(store: store))
             .modifier(SidebarFolderDrag(store: store))
 
             if store.availableUpdate != nil || store.shouldShowWhatsNewSidebarEntry {
@@ -798,6 +805,7 @@ private struct FolderTreeNodeView: View {
             .libraryItem(store, id: DocumentID(libraryID: node.libraryID, relativePath: node.relativePath), folder: true, focused: focused)
             .focused($focused)
             .accessibilityHint("Filter document list to \(node.relativePath)")
+            .id(DocumentID(libraryID: node.libraryID, relativePath: node.relativePath))
 
             if hasChildren && isExpanded {
                 ForEach(node.children) { child in
@@ -944,5 +952,19 @@ struct LibraryPrompts: ViewModifier {
             } message: { confirmation in
                 Text(confirmation.message)
             }
+    }
+}
+
+private struct VaultFolderReveal: ViewModifier {
+    let store: AppStore
+
+    func body(content: Content) -> some View {
+        ScrollViewReader { proxy in
+            content.onChange(of: store.vaultFolderReveal) { _, target in
+                guard let target else { return }
+                proxy.scrollTo(target)
+                store.vaultFolderReveal = nil
+            }
+        }
     }
 }

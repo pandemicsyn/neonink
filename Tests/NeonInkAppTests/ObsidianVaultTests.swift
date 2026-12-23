@@ -112,4 +112,89 @@ struct ObsidianVaultTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["Note.md"])
         #expect(try Data(contentsOf: note) == Data("# Original".utf8))
     }
+
+    @Test func `known paths distinguish shared parents without resolving stale locations`() {
+        let paths = ["/Missing/Archive/Trips/Northlight", "/Missing/Fieldwork/Trips/Northlight", "/Missing/Cloud/Coastlines",
+                     "/Missing/Fieldwork/Trips/Northlight/Journal"]
+        let urls = paths.map { URL(filePath: $0, directoryHint: .isDirectory) }
+        let labels = VaultLocation.labels(for: urls)
+        #expect(labels.map(\.id) == urls)
+        #expect(labels.map(\.context) == ["Archive › Trips", "Fieldwork › Trips", "Cloud", "Fieldwork › Trips › Northlight"])
+    }
+
+    @Test func `retry keeps optional media separate from required notes`() throws {
+        let root = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let placeholder = root.appending(path: ".Sunrise.md.icloud")
+        try Data().write(to: placeholder)
+        try Data().write(to: root.appending(path: ".Harbour.jpg.icloud"))
+        let blocked = VaultPreview.inspectFolder(root, libraries: [])
+        #expect(blocked.destination == nil)
+        #expect(blocked.unavailable == ["Sunrise.md"])
+        let reveal = try #require(blocked.firstRequired?.reveal)
+        #expect(LibraryFileSystem.filesystemIdentity(of: reveal) == LibraryFileSystem.filesystemIdentity(of: root))
+        try FileManager.default.moveItem(at: placeholder, to: root.appending(path: "Sunrise.md"))
+        let ready = VaultPreview.inspectFolder(root, libraries: [])
+        #expect(ready.destination != nil)
+        #expect(ready.unavailable.isEmpty)
+        #expect(ready.attachments == ["Harbour.jpg"])
+        #expect(ready.markdown == 1)
+        #expect(ready.retryAnnouncement(after: blocked) == "Ready to add this library.")
+        #expect(blocked.retryAnnouncement(after: blocked) == nil)
+    }
+
+    @Test @MainActor func `nested alias opens five notes in one expanded private library and rejects replacements`() async throws {
+        let base = try fixture()
+        let fm = FileManager.default
+        defer { try? fm.removeItem(at: base) }
+        let root = base.appending(path: "Northlight")
+        let child = root.appending(path: "Trips/Journal")
+        let alias = base.appending(path: "Shortcut")
+        try fm.createDirectory(at: child, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: alias, withDestinationURL: child)
+        try Data().write(to: root.appending(path: "Outside.md"))
+        for index in 1...5 { try Data().write(to: child.appending(path: "\(index).md")) }
+        let store = AppStore(persistence: PersistenceStore(fileURL: base.appending(path: "state.json")), autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        let library = try #require(store.addLibrary(url: root))
+        for _ in 0..<200 {
+            if store.latestSnapshotsByLibrary[library.id] != nil { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let nested = VaultPreview.inspectFolder(alias, libraries: store.libraries)
+        #expect(nested.root?.path == child.path)
+        #expect(nested.selectableChild(in: store) == "Trips/Journal")
+        let offline = VaultPreview.inspectFolder(alias, libraries: store.libraries) { _ in false }
+        #expect(offline.selectableChild(in: store) == nil)
+        #expect(nested.retryAnnouncement(after: offline) == "Ready to open the existing library.")
+        #expect(!nested.confirms(offline))
+        store.listFilterQuery = "Outside"
+        #expect(nested.open(in: store))
+        #expect(store.vaultFolderReveal == DocumentID(libraryID: library.id, relativePath: "Trips/Journal"))
+        #expect(store.selectedSidebar == .folder(libraryID: library.id, relativePath: "Trips/Journal"))
+        #expect(store.expandedLibraryIDs.contains(library.id))
+        #expect(store.expandedFolderIDs.contains("\(library.id.uuidString)::Trips"))
+        #expect(store.visibleDocuments.count == 5)
+        #expect(store.libraries.count == 1)
+        #expect(store.mcpAccessLevelsByLibrary.values.allSatisfy { !$0.allowsRead })
+        var excluded = library
+        excluded.exclusions = ["Trips"]
+        let skipped = VaultPreview.inspectFolder(alias, libraries: [excluded])
+        #expect(skipped.childExcluded)
+        #expect(skipped.selectableChild(in: store) == nil)
+        #expect(!skipped.open(in: store))
+        #expect(!nested.confirms(skipped))
+        try fm.moveItem(at: child, to: root.appending(path: "Old"))
+        try fm.createDirectory(at: child, withIntermediateDirectories: true)
+        #expect(!nested.confirms(VaultPreview.inspectFolder(alias, libraries: store.libraries)))
+        #expect(!nested.open(in: store))
+        #expect(store.updateLibraryExclusions(id: library.id, exclusions: ["Trips"]))
+        #expect(skipped.open(in: store))
+        #expect(store.selectedSidebar == .library(library.id))
+        #expect(store.libraries.first?.exclusions == ["Trips"])
+        try fm.moveItem(at: root, to: base.appending(path: "Previous"))
+        try fm.createDirectory(at: child, withIntermediateDirectories: true)
+        #expect(!nested.open(in: store))
+        #expect(VaultPreview.inspectFolder(child, libraries: [library]).destination == nil)
+    }
 }
