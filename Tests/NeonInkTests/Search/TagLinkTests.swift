@@ -5,6 +5,33 @@ import XCTest
 
 @MainActor
 final class TagLinkTests: XCTestCase {
+    func testSuggestionsCanOpenTheIndexWithoutConsumingRecovery() async throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let root = base.appendingPathComponent("Journal")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let library = LibraryRecord(displayName: "Journal", rootPath: root.path)
+        let db = base.appendingPathComponent("notes.sqlite")
+        try "Daybreak #film".write(to: root.appendingPathComponent("Sun.md"), atomically: true, encoding: .utf8)
+        do {
+            let index = try SearchIndex(databaseURL: db)
+            _ = try await index.syncLibrary(library)
+        }
+        let coordinator = SearchIndexCoordinator(databaseURL: db)
+        let suggestions = try await coordinator.tagSuggestions(in: [library])
+        XCTAssertEqual(suggestions, [TagSuggestion(name: "film", count: 1)])
+
+        let corrupt = base.appendingPathComponent("damaged.sqlite")
+        try Data("damaged index".utf8).write(to: corrupt)
+        let recovery = SearchIndexCoordinator(databaseURL: corrupt)
+        let stale = try await recovery.tagSuggestions(in: [library])
+        XCTAssertTrue(stale.isEmpty)
+        let first = try await recovery.openIndex()
+        let second = try await recovery.openIndex()
+        XCTAssertTrue(first.didRecoverFromCorruption)
+        XCTAssertFalse(second.didRecoverFromCorruption)
+    }
+
     func testReadAndLiveUseOnlyProseAndKeepText() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

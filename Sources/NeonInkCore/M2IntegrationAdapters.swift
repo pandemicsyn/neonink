@@ -617,19 +617,21 @@ public actor SearchIndexCoordinator {
 
     /// Opens (or returns the already-opened) `SearchIndex` off the main thread.
     public func openIndex() throws -> (index: SearchIndex, didRecoverFromCorruption: Bool) {
-        if let index {
-            let recovered = !didReportInitialRecovery && index.didRecoverFromCorruption
-            didReportInitialRecovery = true
-            return (index, recovered)
-        }
+        let opened = try loadIndex()
+        let recovered = !didReportInitialRecovery && opened.didRecoverFromCorruption
+        didReportInitialRecovery = true
+        return (opened, recovered)
+    }
+
+    /// Suggestions can arrive before launch finishes. Opening the database for
+    /// them must leave any recovery notification for the coordinator's caller.
+    private func loadIndex() throws -> SearchIndex {
+        if let index { return index }
         let opened = try SearchIndex(databaseURL: databaseURL)
-        self.index = opened
-        self.openedDatabaseIdentity = LibraryFileSystem.fileIdentity(of: databaseURL)
-        self.didReportInitialRecovery = true
-        if opened.didRecoverFromCorruption {
-            self.requiresRebuildAfterRecovery = true
-        }
-        return (opened, opened.didRecoverFromCorruption)
+        index = opened
+        openedDatabaseIdentity = LibraryFileSystem.fileIdentity(of: databaseURL)
+        if opened.didRecoverFromCorruption { requiresRebuildAfterRecovery = true }
+        return opened
     }
 
     public func currentIndex() -> SearchIndex? {
@@ -966,8 +968,10 @@ public actor SearchIndexCoordinator {
     }
 
     public func tagSuggestions(in libraries: [LibraryRecord]) async throws -> [TagSuggestion] {
-        guard !isRebuilding, !requiresRebuildAfterRecovery, let index else { return [] }
-        return try await index.tagSuggestions(in: libraries)
+        guard !libraries.isEmpty, !isRebuilding else { return [] }
+        let activeIndex = try loadIndex()
+        guard !requiresRebuildAfterRecovery else { return [] }
+        return try await activeIndex.tagSuggestions(in: libraries)
     }
 
     public func searchWithSnippets(
