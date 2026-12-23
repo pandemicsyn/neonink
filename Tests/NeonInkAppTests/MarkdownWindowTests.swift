@@ -56,7 +56,10 @@ final class MarkdownWindowTests: XCTestCase {
         let state = folder.deletingLastPathComponent().appendingPathComponent("Profile/state.json")
         let store = AppStore(persistence: PersistenceStore(fileURL: state), autoLaunchRestore: false)
         defer { store.shutdownMonitoring() }
-        let library = try XCTUnwrap(store.addLibrary(url: folder))
+        // Seed an already connected library without racing a first scan against fixture teardown.
+        let library = LibraryRecord(displayName: "Notes", rootPath: folder.path, rootIdentity: LibraryRootIdentity.capture(at: folder))
+        store.libraries = [library]
+        store.saveImmediately()
         let coordinator = AppSceneCoordinator()
         coordinator.files.store = store
         coordinator.files.present = { _ in XCTFail("Unexpected loose window") }
