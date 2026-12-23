@@ -8,7 +8,7 @@ struct TagInput: Equatable {
     let prefix: String
     let isHash: Bool
 
-    init?(_ query: String, caret: String.Index? = nil) {
+    init?(_ query: String, caret: String.Index? = nil, anyToken: Bool = false) {
         let words = query.split(whereSeparator: \.isWhitespace)
         var quoted = false
         let position = caret ?? query.endIndex
@@ -22,7 +22,7 @@ struct TagInput: Equatable {
             guard hash || negative || lower.hasPrefix("tag:") else { continue }
             let value = String(word.dropFirst(hash ? 1 : negative ? 5 : 4))
             let partial = !hash && (value.isEmpty || value == "#")
-            if !hash && !(position >= word.startIndex && position <= word.endIndex) {
+            if !anyToken && !hash && !(position >= word.startIndex && position <= word.endIndex) {
                 if partial && fallback == nil { fallback = word }
                 continue
             }

@@ -42,13 +42,7 @@ public struct FullTextSearchView: View {
     }
 
     @FocusState private var isQueryFocused: Bool
-    @State private var cursor: SearchFieldCursor?
-    private var querySelection: TextSelection? {
-        get { cursor?.selection(for: query, request: store?.queryFocusRequest) }
-        nonmutating set {
-            cursor = newValue.map { SearchFieldCursor(text: query, request: store?.queryFocusRequest, selection: $0) }
-        }
-    }
+    @State private var querySelection: TextSelection?
 
     @State private var selectedTag: String?
     private var tagCursor: Int {
@@ -59,6 +53,14 @@ public struct FullTextSearchView: View {
     @State private var loadedKey: TagInventoryKey?
 
     private var tagInput: TagInput? {
+        // During typing SwiftUI can publish the new selection against the
+        // previous text, then clear the binding. Read the field editor’s
+        // actual caret only when it represents this exact query.
+        let window = store?.itemReaderWindow ?? NSApp.keyWindow
+        if isQueryFocused, let editor = window?.firstResponder as? NSTextView, editor.isFieldEditor,
+           editor.string.utf8.elementsEqual(query.utf8), let range = Range(editor.selectedRange(), in: query) {
+            return TagInput(query, caret: range.lowerBound)
+        }
         if case .selection(let range) = querySelection?.indices {
             return TagInput(query, caret: range.lowerBound)
         }
@@ -66,7 +68,9 @@ public struct FullTextSearchView: View {
     }
 
     private var inventoryKey: TagInventoryKey? {
-        guard tagInput != nil, let store, !store.isRebuildingSearchIndex else { return nil }
+        // The field can publish its next caret before its next edit. Keep the
+        // scoped inventory alive even when that caret falls beyond a token.
+        guard TagInput(query, anyToken: true) != nil, let store, !store.isRebuildingSearchIndex else { return nil }
         if case .error = state { return nil }
         let libraryID = effectiveScope.libraryID
         let connected = store.libraries.filter {
@@ -96,7 +100,7 @@ public struct FullTextSearchView: View {
         guard let input = tagInput else { return }
         let (updated, position) = input.replacing(in: query, with: name)
         query = updated
-        cursor = SearchFieldCursor(text: updated, request: store?.queryFocusRequest, selection: TextSelection(insertionPoint: position))
+        querySelection = TextSelection(insertionPoint: position)
         isQueryFocused = true
     }
 
@@ -263,8 +267,19 @@ public struct FullTextSearchView: View {
     private func focusQuery() {
         isQueryFocused = true
         if let store, store.selectTransferredQuery {
-            querySelection = TextSelection(range: query.startIndex..<query.endIndex)
             store.selectTransferredQuery = false
+            // Apply select-all after the field has installed the replacement.
+            // A longer range is otherwise discarded against the old string.
+            let request = store.queryFocusRequest
+            let replacement = query
+            DispatchQueue.main.async {
+                guard store.queryFocusRequest == request, query.utf8.elementsEqual(replacement.utf8), isQueryFocused else { return }
+                // AppKit may retain an equivalent Unicode spelling with a different UTF-16 length.
+                let editor = (store.itemReaderWindow ?? NSApp.keyWindow)?.firstResponder as? NSTextView
+                var text = replacement
+                if let editor, editor.isFieldEditor, editor.string == replacement { text = editor.string }
+                querySelection = TextSelection(range: text.startIndex..<text.endIndex)
+            }
         } else {
             querySelection = nil
         }
@@ -327,7 +342,7 @@ public struct FullTextSearchView: View {
                     .foregroundStyle(colors.accent.swiftUIColor)
                     .accessibilityHidden(true)
 
-                TextField("Search text…", text: $query, selection: Binding(get: { querySelection }, set: { querySelection = $0 }))
+                TextField("Search text…", text: $query, selection: $querySelection)
                     .textFieldStyle(.plain)
                     .autocorrectionDisabled(true)
                     .font(.system(size: 13))
@@ -336,10 +351,13 @@ public struct FullTextSearchView: View {
                     // Submitting ends the edit and AppKit selects the whole field.
                     // Keep completion in the current edit, after the IME has committed.
                     .onKeyPress(keys: [.return, KeyEquivalent("\u{3}")], phases: [.down, .repeat]) { press in
-                        guard completing, press.modifiers.isDisjoint(with: [.command, .control, .option, .shift]) else { return .ignored }
+                        guard press.modifiers.isDisjoint(with: [.command, .control, .option, .shift]) else { return .ignored }
                         let window = store?.itemReaderWindow ?? NSApp.keyWindow
                         guard (window?.firstResponder as? NSTextView)?.hasMarkedText() != true else { return .ignored }
-                        if press.phase == .down, choices.indices.contains(tagCursor) { chooseTag(choices[tagCursor].name) }
+                        // Held Return can outlast completion and reach fresh results.
+                        if press.phase == .repeat { return .handled }
+                        guard completing else { return .ignored }
+                        if choices.indices.contains(tagCursor) { chooseTag(choices[tagCursor].name) }
                         return .handled
                     }
                     .onSubmit {

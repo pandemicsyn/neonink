@@ -5,17 +5,6 @@ extension FocusedValues {
     @Entry var nameFilterActive: Bool?
 }
 
-struct SearchFieldCursor {
-    let text: String
-    let request: Int?
-    let selection: TextSelection
-
-    func selection(for query: String, request: Int?) -> TextSelection? {
-        // Canonically equivalent spellings can have different index offsets.
-        self.request == request && text.utf8.elementsEqual(query.utf8) ? selection : nil
-    }
-}
-
 struct SearchCursor: Equatable {
     let match: String
     let document: DocumentID
