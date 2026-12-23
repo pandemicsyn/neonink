@@ -64,12 +64,22 @@ struct ComparisonSwitch: Equatable {
 
 struct ComparisonSheets: ViewModifier {
     let store: AppStore
+    @State private var parentWidth: CGFloat = 0
     @State private var pending: ComparisonSwitch?
+
+    private var presented: Bool {
+        store.documentReview.comparison != nil || (store.isDocumentChangesPresented && store.canCompareCurrentDocumentChanges)
+    }
 
     func body(content: Content) -> some View {
         content
+            .onGeometryChange(for: CGFloat?.self) { [presented] proxy in
+                presented ? nil : proxy.size.width
+            } action: { width in
+                if let width { parentWidth = width }
+            }
             .sheet(isPresented: Binding(
-                get: { store.documentReview.comparison != nil || (store.isDocumentChangesPresented && store.canCompareCurrentDocumentChanges) },
+                get: { presented },
                 set: { if !$0 { close() } }
             ), onDismiss: {
                 let next = pending
@@ -81,6 +91,7 @@ struct ComparisonSheets: ViewModifier {
                 } else if let last = store.currentDocumentComparison, let priorText = last.priorText {
                     sheet(ReviewBaselineSheet(pair: .lastRead, title: last.title, relativePath: last.relativePath,
                                               format: last.format, priorText: priorText, currentText: last.currentText,
+                                              priorRevisionID: last.priorRevision, currentRevisionID: last.currentRevision,
                                               priorLabel: "Last Read (\(last.priorRevisionShortLabel))",
                                               currentLabel: "Current (\(last.currentRevisionShortLabel))"))
                 }
@@ -93,12 +104,14 @@ struct ComparisonSheets: ViewModifier {
                   SourceTextCodec.utf8BytesEqual(loaded.sourceText, snapshot.currentText) else { return nil }
             return ComparisonSwitch(from: snapshot.pair, store: store)
         }
-        return DocumentChangesView(
+        let comparison = DocumentChangesView(
             title: snapshot.title,
             relativePath: snapshot.relativePath,
             format: snapshot.format,
             priorText: snapshot.priorText,
             currentText: snapshot.currentText,
+            priorRevisionID: snapshot.priorRevisionID,
+            currentRevisionID: snapshot.currentRevisionID,
             priorLabel: snapshot.priorLabel,
             currentLabel: snapshot.currentLabel,
             themeSnapshot: store.activeThemeSnapshot,
@@ -117,10 +130,31 @@ struct ComparisonSheets: ViewModifier {
         )
         .frame(minWidth: 760, idealWidth: 920, minHeight: 540, idealHeight: 680)
         .preferredColorScheme(store.preferredSwiftUIColorScheme)
+        return Group {
+            if snapshot.format == .html {
+                comparison
+                    // Last-read snapshots are rebuilt on store updates, so their UUID is not stable.
+                    .id([snapshot.relativePath, snapshot.priorRevisionID ?? snapshot.priorLabel,
+                         snapshot.currentRevisionID ?? snapshot.currentLabel, snapshot.priorLabel])
+                    .presentationSizing(ReportSheetSizing(parentWidth: parentWidth))
+            } else {
+                comparison
+            }
+        }
     }
 
     private func close() {
         store.isDocumentChangesPresented = false
         store.documentReview.dismissComparison()
+    }
+}
+
+struct ReportSheetSizing: PresentationSizing {
+    let parentWidth: CGFloat
+
+    var width: CGFloat { min(1040, max(760, parentWidth - 64)) }
+
+    func proposedSize(for root: PresentationSizingRoot, context: PresentationSizingContext) -> ProposedViewSize {
+        ProposedViewSize(width: width, height: 680)
     }
 }
