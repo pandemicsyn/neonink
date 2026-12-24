@@ -86,10 +86,32 @@ final class ICloudLocalAccessTests: XCTestCase {
                     resolveSection: { _, _ in 0..<0 }, reauthorize: { library }
                 ))
             }
-            XCTAssertThrowsError(try copy.execute(stateURL: fixture.state))
+            XCTAssertThrowsError(try copy.execute(stateURL: fixture.state)) { error in
+                guard case ItemOperationError.notDownloaded("Cloud.md") = error else { return XCTFail("Unexpected error: \(error)") }
+            }
         }
         XCTAssertEqual(try Data(contentsOf: fixture.root.appendingPathComponent("Cloud.md")), fixture.bytes)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: fixture.root.path).sorted(), ["Cloud.md", "Local.md"])
+    }
+
+    func testFolderCopyChecksEveryAttachmentBeforeStaging() throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let folder = fixture.root.appendingPathComponent("Trip", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        for name in ["A.md", "Z.png"] { try Data("sample".utf8).write(to: folder.appendingPathComponent(name)) }
+        let copy = try LibraryItemPlan(library: fixture.library, source: "Trip", action: .copy, destination: "Duplicate")
+        try ICloudDrive.$current.withValue(provider(["Z.png"])) {
+            XCTAssertThrowsError(try copy.execute(stateURL: fixture.state)) { error in
+                guard case ItemOperationError.notDownloaded("Z.png") = error else { return XCTFail("Unexpected error: \(error)") }
+            }
+        }
+        try ICloudDrive.$current.withValue(provider(["Z.png"], availability: .inaccessible)) {
+            XCTAssertThrowsError(try copy.execute(stateURL: fixture.state)) { error in
+                guard case ItemOperationError.copyUnavailable("Z.png") = error else { return XCTFail("Unexpected error: \(error)") }
+            }
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: fixture.root.path).sorted(), ["Cloud.md", "Local.md", "Trip"])
     }
 
     func testLegacyPlaceholderReservesNameForNotesFoldersCopiesAndMoves() throws {
