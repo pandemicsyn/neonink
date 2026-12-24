@@ -12,7 +12,7 @@ Fast incremental checks with `-warnings-as-errors` during active work.
 
 ## Portability
 
-`script/verify` and CI check SwiftPM dependencies and direct imports for Documents, Core and Kit. Run just these checks with `python3 -B -m unittest script/test_portability.py` from the repository root.
+`script/verify` and the pre-commit hook check SwiftPM dependencies and direct imports for Documents, Core and Kit. Run just these checks with `python3 -B -m unittest script/test_portability.py` from the repository root.
 
 `script/check-ios-documents` is manual only. With both iOS SDKs installed, it compiles NeonInkKit and a [Documents client](ReadMarkdown.swift) for arm64 iOS 18.4 device and simulator. It does not link or run an app.
 
@@ -27,11 +27,28 @@ Full debug test run from a single warnings-as-errors build.
 
 ## `script/verify`
 
-Explicitly runs the full app checks in order, failing fast with one build. Content-only PRs skip the Mac CI workflow. The separate site workflow still covers published docs.
+Explicitly runs the full app checks in order, failing fast with one build. On GitHub Actions, `CI` automatically runs the Linux `Format` check (skipping content-only PRs), while the macOS `Build and test` job is manual-only via `workflow_dispatch`. The separate site workflow still covers published docs.
 
 1. `script/format.sh --lint`
 2. `script/test` (warnings-as-errors build and sharded Swift suite; pass `--serial` for the serial SwiftPM pass)
 3. `python3 -B -m unittest discover -s script`
+
+## Pre-commit hook (`script/setup-hooks`)
+
+Enable the tracked Git pre-commit hook once per clone (applies to all linked worktrees):
+
+```sh
+script/setup-hooks
+```
+
+On commit, `.githooks/pre-commit` invokes `script/pre-commit` to inspect staged changes and run only the checks that apply:
+
+- **Staged Swift files** (outside `.build/`, `site/`, `docs/`, `demo/` and `.agents/skills/`): lints the exact staged contents with `script/format.sh stdin ... --lint` (or the whole repo when `.swiftformat` or `script/format.sh` changes), failing fast before running tests.
+- **`Sources/`, `Tests/`, `Package.swift`, `Package.resolved` or root `*.swift`**: runs `script/test` (`swift build --build-tests -Xswiftc -warnings-as-errors` plus sharded tests), and `script/test_portability.py` when `NeonInkDocuments`, `NeonInkCore` or `NeonInkKit` changes.
+- **`script/` (excluding `.md`), `.githooks/`, `installer/` or manifests**: runs `python3 -B -m unittest discover -s script`.
+- **Docs, `site/`, `.github/`, `demo/` and `.agents/skills/` only**: skips format and tests immediately.
+
+Run `script/pre-commit --dry-run` to inspect what would run for currently staged files. Bypass once with `git commit --no-verify` or `NEONINK_SKIP_PRE_COMMIT=1`, or disable with `git config --unset core.hooksPath`.
 
 ## Reader corpus
 

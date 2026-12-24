@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Repository pre-commit hook. Enable with: script/setup-hooks
+set -euo pipefail
+
+D="${BASH_SOURCE[0]}"; [[ "$D" == */* ]] && D="${D%/*}" || D="."
+ROOT="$(cd "$D/.." && pwd)"
+exec "$ROOT/script/pre-commit" "$@"
