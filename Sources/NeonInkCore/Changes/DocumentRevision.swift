@@ -161,6 +161,9 @@ public struct LibrarySnapshot: Equatable, Sendable {
     public let rootPath: String
     public let capturedAt: Date
     public let documents: [DocumentID: DocumentSnapshot]
+    /// Name-only inventory. No revision or stable file identity until downloaded.
+    public internal(set) var cloudDocuments: [DocumentID: DocumentItem] = [:]
+    public internal(set) var isICloudDrive = false
 
     public init(
         libraryID: UUID,
@@ -178,8 +181,7 @@ public struct LibrarySnapshot: Equatable, Sendable {
 
     /// Deterministically sorted list of discovered `DocumentItem`s, matching `LibraryFileSystem.scanLibrary` order.
     public var sortedItems: [DocumentItem] {
-        documents.values
-            .map(\.item)
+        (documents.values.map(\.item) + cloudDocuments.values)
             .sorted { lhs, rhs in
                 let cmp = lhs.relativePath.localizedStandardCompare(rhs.relativePath)
                 if cmp != .orderedSame {
