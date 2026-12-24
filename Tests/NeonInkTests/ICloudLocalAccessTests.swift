@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 @testable import NeonInkCore
+@testable import NeonInkMCP
 import XCTest
 
 final class ICloudLocalAccessTests: XCTestCase {
@@ -41,7 +42,10 @@ final class ICloudLocalAccessTests: XCTestCase {
         for availability in [ICloudAvailability.cloudOnly, .downloading, .unavailable] {
             try ICloudDrive.$current.withValue(provider(["Cloud.md"], availability: availability)) {
                 XCTAssertEqual(try MCPReadService.listDocuments(in: library, includeRevisions: false).documents.map(\.path), ["Cloud.md", "Local.md"])
-                XCTAssertEqual(try MCPReadService.listDocuments(in: library).documents.map(\.path), ["Local.md"])
+                let listed = try MCPReadService.listDocuments(in: library).documents
+                XCTAssertEqual(listed.map(\.path), availability == .unavailable ? ["Local.md"] : ["Cloud.md", "Local.md"])
+                XCTAssertNil(listed.first { $0.path == "Cloud.md" }?.revision)
+                XCTAssertNotNil(listed.first { $0.path == "Local.md" }?.revision)
                 XCTAssertThrowsError(try MCPReadService.read(library: library, path: id.relativePath)) {
                     XCTAssertEqual($0 as? MCPReadError, .unreadableDocument(path: id.relativePath))
                 }
@@ -52,6 +56,36 @@ final class ICloudLocalAccessTests: XCTestCase {
         }
         XCTAssertEqual(try MCPReadService.read(library: library, path: id.relativePath), fixture.bytes)
         XCTAssertEqual(try MCPReadService.backlinks(library: library, path: "Local.md").backlinks.map(\.path), ["Cloud.md"])
+    }
+
+    func testLiveAgentListingAndCreateConflictsForCloudOnlyFilesAndLegacyPlaceholders() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let id = fixture.library.id
+        try Data().write(to: fixture.root.appendingPathComponent(".Trip.md.icloud"))
+        try Data().write(to: fixture.root.appendingPathComponent(".Unrelated.md.icloud"))
+        try PersistenceStore(fileURL: fixture.state).save(AppStateSnapshot(libraries: [fixture.library]))
+        try MCPAccessStore(stateURL: fixture.state).setAccessLevel(.readWrite, for: id)
+        let handler = MCPLiveToolHandler(stateURL: fixture.state)
+        try await ICloudDrive.$current.withValue(provider(["Cloud.md", ".Trip.md.icloud"])) {
+            for (offset, name) in ["Cloud.md", "Local.md", "Trip.md"].enumerated() {
+                let response = try await handler.listDocuments(.init(libraryID: id, limit: 1, offset: offset))
+                XCTAssertEqual(response.totalCount, 3)
+                XCTAssertEqual(response.truncated, offset < 2)
+                XCTAssertEqual(response.documents.map(\.path), [name])
+                XCTAssertEqual(response.documents.first?.revision != nil, name == "Local.md")
+                guard name != "Local.md" else { continue }
+                for preview in [true, false] {
+                    do {
+                        _ = try await handler.createDocument(.init(libraryID: id, path: name, content: "New", preview: preview))
+                        XCTFail("Must not overwrite a cloud-only item")
+                    } catch let error as MCPToolExecutionError {
+                        XCTAssertEqual(error.code, .conflict)
+                        XCTAssertNil(error.currentRevision)
+                    }
+                }
+            }
+        }
     }
 
     func testFeedbackRechecksLocalAvailabilityDespiteAgentGrant() async throws {
@@ -108,7 +142,7 @@ final class ICloudLocalAccessTests: XCTestCase {
         }
         try ICloudDrive.$current.withValue(provider(["Z.png"], availability: .inaccessible)) {
             XCTAssertThrowsError(try copy.execute(stateURL: fixture.state)) { error in
-                guard case ItemOperationError.copyUnavailable("Z.png") = error else { return XCTFail("Unexpected error: \(error)") }
+                guard case ItemOperationError.itemUnavailable("Z.png") = error else { return XCTFail("Unexpected error: \(error)") }
             }
         }
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: fixture.root.path).sorted(), ["Cloud.md", "Local.md", "Trip"])

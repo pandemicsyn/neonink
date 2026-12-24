@@ -198,14 +198,16 @@ public enum MCPReadService {
                 } else {
                     continue
                 }
-                guard let hashed = try? MCPFileAccess.hashFileUnderPinnedRoot(
+                revision = try? MCPFileAccess.hashFileUnderPinnedRoot(
                     pinnedRoot: pinnedRoot,
                     library: entry.library,
                     path: entry.file.relativePath
-                ) else {
+                )
+                // A confirmed offloaded file still occupies its page in the listing. Never
+                // manufacture a revision, or turn an unrelated read failure into a summary.
+                if revision == nil, !ICloudDrive.current.metadata(in: entry.library, relativePath: entry.file.relativePath).needsDownload {
                     continue
                 }
-                revision = hashed
             }
 
             summaries.append(

@@ -116,7 +116,7 @@ All wire names and fields use `snake_case`, and every tool schema rejects unknow
 | Tool | Required arguments | Optional arguments | Purpose |
 | --- | --- | --- | --- |
 | `list_libraries` | None | None | Lists explicitly shared libraries (`library_id`, `display_name` and `access_level` set to `read_only` or `read_write`). |
-| `list_documents` | `library_id` | `path_prefix`, `format`, `limit`, `offset` | Lists Markdown and HTML documents in one shared library. |
+| `list_documents` | `library_id` | `path_prefix`, `format`, `limit`, `offset` | Lists Markdown and HTML documents in one shared library. Files in iCloud can appear without a revision until they are downloaded on this Mac. |
 | `search` | `query` | `library_id`, `format`, `limit` | Searches across one shared library or all shared libraries. |
 | `get_outline` | `library_id`, `path` | None | Returns the document format and current `revision`. Markdown outlines include headings, occurrence counts, byte ranges and revision-bound `section_id` values. HTML has an empty section list. |
 | `read_document` | `library_id`, `path` | `max_bytes` | Reads document text and returns its current `revision`, `byte_count` and `truncated` flag. |

@@ -662,6 +662,11 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
                 code: .conflict,
                 message: "Another write is in progress for this document; retry shortly."
             )
+        case .ioFailure("create", EEXIST):
+            if let libraryID, (try? accessStore.authorize(libraryID: libraryID, write: requireWrite)) == nil {
+                return MCPToolExecutionError(code: .accessDenied, message: "Library is not available or not shared with MCP.")
+            }
+            return MCPToolExecutionError(code: .conflict, message: "A document already exists at this path. Its revision is unavailable on this Mac.")
         case .ioFailure:
             return MCPToolExecutionError(
                 code: .internalError,

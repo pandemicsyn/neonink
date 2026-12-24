@@ -9,6 +9,7 @@ package struct ICloudMetadata: Hashable, Sendable {
     package let isUbiquitous: Bool
     package let availability: ICloudAvailability
     private(set) var downloadFailed = false
+    private var needsLocalCheck = false
 
     package init(isUbiquitous: Bool, availability: ICloudAvailability) {
         self.isUbiquitous = isUbiquitous
@@ -25,10 +26,14 @@ package struct ICloudMetadata: Hashable, Sendable {
             availability = ubiquitous ? (downloading ? .downloading : .cloudOnly) : .unavailable
         } else {
             availability = ubiquitous && !directory ? .unavailable : .local
+            needsLocalCheck = ubiquitous && !directory && status == nil && !failed
         }
     }
 
     func checkingDataless(_ dataless: Bool) -> Self {
+        // An atomic save can leave a local file without a provider status briefly.
+        // Only trust it after a fresh stat confirms it still has data on disk.
+        if needsLocalCheck && !dataless { return Self(isUbiquitous: true, availability: .local) }
         guard dataless, isLocal || (isUbiquitous && availability == .unavailable) else { return self }
         var result = Self(isUbiquitous: isUbiquitous, availability: isUbiquitous ? .cloudOnly : .unavailable)
         result.downloadFailed = downloadFailed

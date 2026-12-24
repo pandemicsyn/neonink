@@ -803,17 +803,16 @@ enum PinnedFileAccess {
                     if errno != 0 { try requireCompletePreview() }
                     break
                 }
-                let name = withUnsafePointer(to: &entryPtr.pointee.d_name) { ptr -> String in
+                let physicalName = withUnsafePointer(to: &entryPtr.pointee.d_name) { ptr -> String in
                     let capacity = MemoryLayout.size(ofValue: entryPtr.pointee.d_name)
                     return ptr.withMemoryRebound(to: CChar.self, capacity: capacity) {
                         String(cString: $0)
                     }
                 }
 
-                // Skip `.` / `..` and all hidden files/directories (leading `.`).
-                if name.isEmpty || name.hasPrefix(".") {
-                    continue
-                }
+                let placeholder = ICloudDrive.logicalName(forPlaceholder: physicalName)
+                let name = placeholder ?? physicalName
+                guard !name.isEmpty, name.unicodeScalars.first != "." else { continue }
 
                 let relPath = relativeDir.isEmpty ? name : "\(relativeDir)/\(name)"
 
@@ -824,11 +823,22 @@ enum PinnedFileAccess {
                 }
 
                 var st = stat()
-                guard Darwin.fstatat(directoryFD, name, &st, AT_SYMLINK_NOFOLLOW) == 0 else {
+                guard Darwin.fstatat(directoryFD, physicalName, &st, AT_SYMLINK_NOFOLLOW) == 0 else {
                     if errno != ENOENT { try requireCompletePreview() }
                     continue
                 }
-                if case .exclusionInventory = localPreview, st.st_flags & UInt32(UF_HIDDEN) != 0 {
+                if let placeholder {
+                    // Only expose the logical name of a real iCloud stub. A regular file
+                    // with the same name wins during a provider transition.
+                    guard st.st_mode & S_IFMT == S_IFREG,
+                          DocumentFormat.from(fileExtension: (name as NSString).pathExtension) != nil,
+                          !isExcluded(relPath, isDirectory: false),
+                          let directory = realPathForFD(directoryFD),
+                          ICloudDrive.current.metadata(at: URL(fileURLWithPath: directory + "/" + physicalName, isDirectory: false)).isUbiquitous
+                    else { continue }
+                    var real = stat()
+                    guard fstatat(directoryFD, placeholder, &real, AT_SYMLINK_NOFOLLOW) != 0, errno == ENOENT else { continue }
+                } else if case .exclusionInventory = localPreview, st.st_flags & UInt32(UF_HIDDEN) != 0 {
                     continue
                 }
 

@@ -545,6 +545,15 @@ enum DocumentWritePathGuard {
         guard fileType == S_IFREG else {
             throw DocumentWriteError.invalidFileType(path: relativePath)
         }
+        // All callers are checking for exclusive creation. An offloaded item owns
+        // the name even though a revision for the conflict cannot be read locally.
+        if st.st_flags & UInt32(SF_DATALESS) != 0 {
+            throw DocumentWriteError.ioFailure(operation: "create", errno: EEXIST)
+        }
+        if let parent = DocumentPathUtilities.realPathForFD(parentFD),
+           ICloudDrive.current.metadata(at: URL(fileURLWithPath: parent + "/" + fileName, isDirectory: false)).needsDownload {
+            throw DocumentWriteError.ioFailure(operation: "create", errno: EEXIST)
+        }
         return .regularFile(size: Int64(st.st_size), mode: st.st_mode & 0o777)
     }
 

@@ -2,11 +2,11 @@ import Darwin
 import Foundation
 
 public enum ItemOperationError: LocalizedError {
-    case notDownloaded(String), copyUnavailable(String), restrictedCopy, noReceipt, invalid, changed, occupied, unavailable, unsafe, partial(String)
+    case notDownloaded(String), itemUnavailable(String), restrictedCopy, noReceipt, invalid, changed, occupied, unavailable, unsafe, partial(String)
     public var errorDescription: String? {
         switch self {
-        case .notDownloaded(let name): "Download “\(name)” in Finder, then try copying again."
-        case .copyUnavailable(let name): "Can’t copy “\(name)”. Check its location and permissions in Finder."
+        case .notDownloaded(let name): "Download “\(name)” in Finder, then try again."
+        case .itemUnavailable(let name): "Can’t access “\(name)”. Check its location and permissions in Finder."
         case .restrictedCopy: "A locked item or read-only folder prevents copying. Check permissions in Finder."
         case .noReceipt: "The item is in Trash. Use Finder to restore it."
         case .invalid: "Choose a visible name in this library. Keep the file extension and choose a folder outside the source."
@@ -149,11 +149,11 @@ public struct LibraryItemPlan: Sendable {
             }
             // Validate the complete source before creating a staging folder. A copy of a
             // folder must not fetch all its offloaded children or leave a partial tree.
-            if action == .copy {
+            if action == .copy || entry.folder && info.st_flags & UInt32(SF_DATALESS) != 0 {
                 let url = URL(fileURLWithPath: root.realPath + "/" + path, isDirectory: entry.folder)
                 let status = ICloudDrive.current.metadata(at: url)
                 if status.needsDownload { throw ItemOperationError.notDownloaded(path.itemName) }
-                guard status.isLocal else { throw ItemOperationError.copyUnavailable(path.itemName) }
+                guard status.isLocal else { throw ItemOperationError.itemUnavailable(path.itemName) }
             }
             found[path] = entry
             guard entry.folder else { return }
@@ -268,7 +268,7 @@ public struct LibraryItemPlan: Sendable {
                 defer { close(input) }
                 var info = stat()
                 guard fstat(input, &info) == 0, info.st_ino == entries[path]?.inode, info.st_mode & S_IFMT == S_IFREG else { throw ItemOperationError.changed }
-                try LocalFileAccess.withContents(of: input, or: ItemOperationError.copyUnavailable(path.itemName)) {
+                try LocalFileAccess.withContents(of: input, or: ItemOperationError.itemUnavailable(path.itemName)) {
                     let output = openat(fd, target, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW_ANY | O_CLOEXEC, 0o600)
                     guard output >= 0 else { throw ItemOperationError.unavailable }
                     defer { close(output) }
