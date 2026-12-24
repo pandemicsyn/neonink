@@ -563,6 +563,14 @@ struct SelectableReaderView: NSViewRepresentable {
                     newVisibleText: newVisibleText,
                     previousSelectedRange: previousSelectedRange
                 )
+                // A downloaded embed can replace its filename with one attachment
+                // character. Never apply old offsets to the newly rendered prose.
+                if previousSelectedRange.length > 0, let previousVisibleText, let revision = contentSignature.sourceRevision,
+                   newVisibleText != previousVisibleText, let current = textView.textStorage?.string,
+                   let quote = TextQuoteAnchor.capture(in: previousVisibleText, range: previousSelectedRange, surface: .renderedMarkdown, revision: revision),
+                   case .attached(let range) = quote.resolve(in: current, revision: revision, ignoringRangeHint: true) {
+                    textView.setSelectedRange(range)
+                }
                 needsHighlightReapply = true
             }
 

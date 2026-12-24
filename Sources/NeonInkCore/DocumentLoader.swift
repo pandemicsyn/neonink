@@ -192,11 +192,14 @@ public struct LibraryImageRewritingPlugin: ASTPlugin {
             guard let image = node as? ImageNode, let rawSource = image.source else {
                 return .unchanged
             }
-            if allowAssets, let resolved = LibraryFileSystem.resolveLocalAssetURL(
-                source: rawSource,
-                relativeTo: documentURL,
-                in: libraryRootURL
-            ) {
+            // Preserve the logical URL even when only a legacy placeholder exists.
+            // Rendering validates the path against the live library before decoding.
+            if allowAssets, let source = LibraryFileSystem.relativePath(from: libraryRootURL, to: documentURL),
+               let path = MarkdownAttachment.path(rawSource, from: source) {
+                let resolved = LibraryFileSystem.canonicalDirectoryURL(for: libraryRootURL).appendingPathComponent(path, isDirectory: false)
+                guard resolved.resolvingSymlinksInPath().standardizedFileURL.path == resolved.path else {
+                    return .skipChildren(ImageNode(range: image.range, source: nil, altText: image.altText ?? rawSource, title: image.title))
+                }
                 return .skipChildren(
                     ImageNode(
                         range: image.range,

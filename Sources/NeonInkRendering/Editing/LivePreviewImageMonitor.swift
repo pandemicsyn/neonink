@@ -9,6 +9,7 @@ import NeonInkCore
 actor LivePreviewImageMonitor {
     private struct Version: Equatable {
         let name: String
+        let availability: ICloudAvailability
         let device: dev_t
         let inode: ino_t
         let size: off_t
@@ -22,6 +23,7 @@ actor LivePreviewImageMonitor {
         let version: Version?
     }
 
+    private let drive = ICloudDrive.current
     private let document: URL
     private let root: URL
     private let onChange: @MainActor @Sendable (LivePreviewImageMonitor, [String]) -> Void
@@ -58,7 +60,7 @@ actor LivePreviewImageMonitor {
         guard let url = LibraryFileSystem.resolveLocalAssetURL(source: path, relativeTo: document, in: root) else { return nil }
         var info = stat()
         guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
-        return Version(name: url.lastPathComponent.lowercased(), device: info.st_dev, inode: info.st_ino,
+        return Version(name: url.lastPathComponent.lowercased(), availability: drive.metadata(at: url).availability, device: info.st_dev, inode: info.st_ino,
                        size: info.st_size, modified: info.st_mtimespec.tv_sec, nanoseconds: info.st_mtimespec.tv_nsec)
     }
 
@@ -72,7 +74,8 @@ actor LivePreviewImageMonitor {
                 all = true
                 break
             }
-            names.insert((event.path as NSString).lastPathComponent.lowercased())
+            let name = (event.path as NSString).lastPathComponent
+            names.insert((ICloudDrive.logicalName(forPlaceholder: name) ?? name).lowercased())
         }
         var invalid: [String] = []
         for (line, file) in files {

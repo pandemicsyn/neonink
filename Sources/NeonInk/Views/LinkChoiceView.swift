@@ -3,6 +3,7 @@ import SwiftUI
 
 struct LinkChoice: Identifiable {
     let id = UUID()
+    let drive = ICloudDrive.current
     let source: DocumentID
     let revision: String?
     let href: String
@@ -23,7 +24,11 @@ extension AppStore {
             return
         }
 
-        if WikiLink.decode(choice.href) != nil {
+        if target.isWikiAttachment, choice.candidates.count > 1 {
+            pendingLinkChoice = LinkChoice(source: choice.source, revision: choice.revision, href: choice.href, candidates: [target], fragment: nil, library: live)
+            return
+        }
+        if target.isWikiAttachment || WikiLink.decode(choice.href) != nil {
             openWiki(target, choice: choice, in: live, reveal: reveal)
             return
         }
@@ -108,10 +113,7 @@ struct LinkChoiceView: View {
                 Text("↑ ↓  Choose a file").font(.callout)
                 Spacer()
                 Button("Cancel") { store.pendingLinkChoice = nil }.keyboardShortcut(.cancelAction)
-                if let selected, selected.isWikiAttachment, selected.canOpenWikiAttachment {
-                    Button("Reveal in Finder") { store.followLink(selected, from: choice, reveal: true) }
-                }
-                Button(selected.map { $0.isWikiAttachment && !$0.canOpenWikiAttachment } == true ? "Reveal in Finder" : "Open") {
+                Button(selected?.isWikiAttachment == true ? "Show Options" : "Open") {
                     if let selected { store.followLink(selected, from: choice) }
                 }.keyboardShortcut(.defaultAction).disabled(selected == nil)
             }

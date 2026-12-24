@@ -3519,7 +3519,16 @@ public final class AppStore {
         let trace = CrashReporting.beginRender(byteCount: Int(loadedDocument?.fileSizeBytes ?? 0))
 
         let wiki = renderDocumentID.flatMap { id in library(for: id.libraryID).map { WikiLibrary(library: $0, source: id) } }
-        if readerImages?.context != wiki { readerImages = wiki.map { WikiImages($0, watch: true) } }
+        if readerImages?.context != wiki {
+            readerImages = wiki.map { context in
+                WikiImages(context, watch: true) { [weak self] images in
+                    guard let self, readerImages === images, currentDocumentID == context.source,
+                          let live = library(for: context.library.id), WikiLibrary(library: live, source: context.source) == context,
+                          !offlineLibraryIDs.contains(live.id) else { return }
+                    reRenderPreservingAnchor()
+                }
+            }
+        }
         let images = readerImages
         renderTask = Task { [weak self] in
             let work = Task.detached(priority: .userInitiated) {
@@ -3754,6 +3763,9 @@ public final class AppStore {
         }
         do {
             if let model = try STLPreviewRequest.resolve(rawHref: rawHref, from: docID) {
+                if case .libraryAsset(_, let path, _) = model,
+                   WikiLibrary(library: lib, source: docID).availability(path) != .local,
+                   presentAttachment(MarkdownAttachment.href(for: path), source: docID, library: lib) { return }
                 activeSTLPreview = model
                 return
             }
@@ -3761,6 +3773,7 @@ public final class AppStore {
             showBanner(error.localizedDescription, kind: .warning)
             return
         }
+        if presentAttachment(rawHref, source: docID, library: lib) { return }
         let resolved = LibraryFileSystem.resolveLink(href: rawHref, from: docID, in: lib)
         switch resolved {
         case .internalAnchor(let fragment):

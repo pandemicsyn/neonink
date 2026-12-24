@@ -3,6 +3,14 @@ import Foundation
 
 /// Immutable inventory for navigation, backlinks and move previews.
 public struct WikiIndex: Sendable {
+    package private(set) var isComplete = true
+
+    fileprivate static var incomplete: Self {
+        var result = Self(paths: [String]())
+        result.isComplete = false
+        return result
+    }
+
     private var names: [String: [String]] = [:]
 
     public init(paths: some Sequence<String>, aliases: [String: [String]] = [:]) {
@@ -85,34 +93,78 @@ public struct WikiLibrary: Sendable, Equatable {
     }
 
     private func fileIndex(matching link: WikiLink?, notes: Bool) -> WikiIndex {
+        (try? ICloudDrive.withoutMaterializing { scan(matching: link, notes: notes) }) ?? .incomplete
+    }
+
+    private func scan(matching link: WikiLink?, notes: Bool) -> WikiIndex {
         let name = link.map { ($0.path as NSString).lastPathComponent.lowercased() }
-        guard let root = try? PinnedFileAccess.openPinnedRoot(for: library) else { return WikiIndex(paths: []) }
+        guard let root = try? PinnedFileAccess.openPinnedRoot(for: library) else { return .incomplete }
         defer { root.close() }
         let url = URL(fileURLWithPath: root.realPath, isDirectory: true)
-        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey]
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .isHiddenKey]
+        var complete = true
         guard PinnedRootIdentityGuard.matchesBoundRootIdentity(library.rootIdentity, pinnedRootFD: root.fd),
-              let files = FileManager.default.enumerator(at: url, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return WikiIndex(paths: []) }
+              let files = FileManager.default.enumerator(at: url, includingPropertiesForKeys: Array(keys), options: [.skipsPackageDescendants], errorHandler: { _, _ in
+                  complete = false
+                  return false
+              }) else { return .incomplete }
         let depth = url.pathComponents.count
         var paths: [String] = []
         let exclusions = LibraryFileSystem.normalizedExclusions(library.exclusions)
         for case let file as URL in files {
-            if Task.isCancelled { return WikiIndex(paths: []) }
-            guard let info = try? file.resourceValues(forKeys: keys) else { return WikiIndex(paths: []) }
-            if let name, info.isRegularFile == true, file.lastPathComponent.lowercased() != name,
-               !notes || file.deletingPathExtension().lastPathComponent.lowercased() != name { continue }
-            let path = file.pathComponents.dropFirst(depth).joined(separator: "/")
+            if Task.isCancelled { return .incomplete }
+            guard let info = try? file.resourceValues(forKeys: keys) else { return .incomplete }
+            let placeholder = info.isRegularFile == true ? ICloudDrive.logicalName(forPlaceholder: file.lastPathComponent) : nil
+            if placeholder == nil, info.isHidden == true || file.lastPathComponent.hasPrefix(".") {
+                if info.isDirectory == true { files.skipDescendants() }
+                continue
+            }
+            let leaf = placeholder ?? file.lastPathComponent
+            if let name, info.isRegularFile == true, leaf.lowercased() != name,
+               !notes || (leaf as NSString).deletingPathExtension.lowercased() != name { continue }
+            let path = (file.pathComponents.dropFirst(depth).dropLast() + [leaf]).joined(separator: "/")
             guard info.isSymbolicLink != true,
                   !PinnedFileAccess.isPathExcluded(relativePath: path, normalizedExclusions: exclusions, isCaseSensitiveVolume: root.isCaseSensitiveVolume, isDirectory: info.isDirectory == true) else {
                 if info.isDirectory == true { files.skipDescendants() }
                 continue
             }
-            if info.isRegularFile == true, (DocumentFormat.from(fileExtension: file.pathExtension) != nil) == notes { paths.append(path) }
+            guard info.isRegularFile == true, (DocumentFormat.from(fileExtension: (leaf as NSString).pathExtension) != nil) == notes else { continue }
+            if placeholder != nil, !ICloudDrive.current.metadata(at: file).isUbiquitous { continue }
+            paths.append(path)
         }
-        return WikiIndex(paths: paths)
+        return complete ? WikiIndex(paths: paths) : .incomplete
     }
 
     /// Validate the actual descriptor before displaying data or offering Finder actions.
     public func file(_ path: String, readLimit: Int? = nil) -> (url: URL, data: Data?)? {
+        guard availability(path) == .local else { return nil }
+        return try? ICloudDrive.withoutMaterializing { localFile(path, readLimit: readLimit) }
+    }
+
+    package func availability(_ path: String) -> ICloudAvailability {
+        guard source.libraryID == library.id else { return .inaccessible }
+        var scope = library
+        if scope.rootIdentity == nil { scope.rootIdentity = LibraryRootIdentity.captureInitialIdentity(for: library) }
+        let metadata = ICloudDrive.current.metadata(in: scope, relativePath: path)
+        if !metadata.isUbiquitous, [.cloudOnly, .downloading].contains(metadata.availability) { return .unavailable }
+        return metadata.availability
+    }
+
+    /// Only distinguish a directory from a denied file after scoped lookup failed.
+    package func isDirectory(_ path: String) -> Bool {
+        (try? ICloudDrive.withoutMaterializing {
+            guard source.libraryID == library.id, !path.utf8.contains(0),
+                  !SearchExclusions.isExcluded(relativePath: path, in: library),
+                  let root = try? PinnedFileAccess.openPinnedRoot(for: library) else { return false }
+            defer { root.close() }
+            var info = stat()
+            return PinnedRootIdentityGuard.matchesBoundRootIdentity(library.rootIdentity, pinnedRootFD: root.fd)
+                && fstatat(root.fd, path, &info, AT_SYMLINK_NOFOLLOW_ANY | AT_RESOLVE_BENEATH) == 0
+                && info.st_mode & S_IFMT == S_IFDIR
+        }) == true
+    }
+
+    private func localFile(_ path: String, readLimit: Int?) -> (url: URL, data: Data?)? {
         guard source.libraryID == library.id, !path.isEmpty, !path.hasPrefix("/"), !path.contains("\0"),
               !SearchExclusions.isExcluded(relativePath: path, in: library),
               let root = try? PinnedFileAccess.openPinnedRoot(for: library) else { return nil }
@@ -127,7 +179,7 @@ public struct WikiLibrary: Sendable, Equatable {
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         defer { try? handle.close() }
         var info = stat()
-        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_flags & UInt32(SF_DATALESS) == 0,
               let real = PinnedFileAccess.realPathForFD(fd), real == root.realPath + "/" + path,
               !PinnedFileAccess.hasPackageAncestorOnDisk(realRelativePath: path, pinnedRootRealPath: root.realPath, includeLeaf: false) else { return nil }
         let url = URL(fileURLWithPath: real)

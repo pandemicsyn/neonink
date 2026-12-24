@@ -18,6 +18,11 @@ public struct WikiLink: Sendable {
         caption ?? "\((path as NSString).lastPathComponent), image attachment"
     }
 
+    package var isAttachmentEmbed: Bool {
+        let ext = (path as NSString).pathExtension
+        return raw.hasPrefix("!") && !ext.isEmpty && DocumentFormat.from(fileExtension: ext) == nil
+    }
+
     public var isImage: Bool {
         raw.hasPrefix("!") && ["png", "jpg", "jpeg", "heic", "webp", "gif", "tiff", "bmp"].contains((path as NSString).pathExtension.lowercased())
     }

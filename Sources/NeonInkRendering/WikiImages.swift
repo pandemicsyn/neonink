@@ -1,6 +1,36 @@
 import AppKit
 import ImageIO
+import MarkdownKit
 import NeonInkCore
+
+/// Only a control drawn by the renderer can initiate a download. A link typed
+/// into a document can still show the attachment sheet, never start a transfer.
+package enum AttachmentAction {
+    private static let prefix = "?neonink-download-\(UUID().uuidString)="
+
+    private static func key(_ source: DocumentID) -> String {
+        prefix + source.libraryID.uuidString + "/" + Data(source.relativePath.utf8).base64EncodedString() + ":"
+    }
+
+    static func download(_ path: String, from source: DocumentID) -> String {
+        key(source) + MarkdownAttachment.href(for: path)
+    }
+
+    package static func target(_ href: String, from source: DocumentID) -> String? {
+        let start = key(source)
+        guard href.hasPrefix(start) else { return nil }
+        return MarkdownAttachment.path(String(href.dropFirst(start.count)), from: source.relativePath)
+    }
+}
+
+struct AttachmentDisplay: Sendable {
+    let title: String
+    let href: String
+    var image: CGImage?
+    var status: String?
+
+    var label: String { status.map { "\(title)  ·  \($0)" } ?? title }
+}
 
 /// One lazy inventory per open preview, independent of the number of embeds.
 public actor WikiImages {
@@ -8,31 +38,92 @@ public actor WikiImages {
     private var watcher: FSEventsWatcher?
     private let watch: Bool
     private var index: WikiIndex?
+    private let drive: ICloudDrive
+    private var pending = Set<String>()
+    private let onChange: (@MainActor @Sendable (WikiImages) -> Void)?
 
-    package init(_ context: WikiLibrary, watch: Bool = false) {
+    package init(_ context: WikiLibrary, watch: Bool = false, drive: ICloudDrive = .current,
+                 onChange: (@MainActor @Sendable (WikiImages) -> Void)? = nil) {
+        self.drive = drive
+        self.onChange = onChange
         self.context = context
         self.watch = watch
     }
 
-    private func invalidate() { index = nil }
+    private func changed(_ events: [RawFileSystemEvent]) async {
+        index = nil
+        guard !pending.isEmpty, events.contains(where: { event in
+            let name = (event.path as NSString).lastPathComponent
+            return pending.contains(ICloudDrive.logicalName(forPlaceholder: name) ?? name)
+        }) else { return }
+        pending.removeAll()
+        await onChange?(self)
+    }
+
+    private func observe() {
+        guard watch, watcher == nil else { return }
+        watcher = FSEventsWatcher(rootPath: context.library.rootPath, libraryID: context.library.id) { [weak self] events in
+            Task { await self?.changed(events) }
+        }
+    }
 
     func thumbnail(_ link: WikiLink) -> CGImage? {
-        guard !Task.isCancelled, link.isImage else { return nil }
-        if watch, watcher == nil {
-            watcher = FSEventsWatcher(rootPath: context.library.rootPath, libraryID: context.library.id) { [weak self] _ in
-                Task { await self?.invalidate() }
+        display(link.href)?.image
+    }
+
+    func display(_ href: String) -> AttachmentDisplay? {
+        ICloudDrive.$current.withValue(drive) { resolve(href) }
+    }
+
+    private func resolve(_ href: String) -> AttachmentDisplay? {
+        guard !Task.isCancelled else { return nil }
+        let path: String
+        let preview: Bool
+        let title: String
+        if let link = WikiLink.decode(href) {
+            guard link.isAttachmentEmbed else { return nil }
+            observe()
+            if index == nil {
+                let scanned = context.attachmentIndex()
+                guard !Task.isCancelled else { return nil }
+                index = scanned
+            }
+            defer { if watch, watcher == nil { index = nil } }
+            guard index?.isComplete == true else { return AttachmentDisplay(title: link.label, href: href, status: "File unavailable") }
+            let paths = index?.targets(link, from: context.source.relativePath) ?? []
+            guard paths.count == 1 else {
+                if paths.isEmpty, !link.isImage { return nil }
+                return AttachmentDisplay(title: link.label, href: href, status: paths.isEmpty ? "File not found" : "Choose a file")
+            }
+            path = paths[0]
+            preview = link.isImage
+            title = link.label
+        } else {
+            guard let exact = MarkdownAttachment.path(href, from: context.source.relativePath) else { return nil }
+            path = exact
+            preview = true
+            title = (path as NSString).lastPathComponent
+        }
+        var result = AttachmentDisplay(title: title, href: href)
+        observe()
+        let availability = context.availability(path)
+        if watch, availability == .cloudOnly || availability == .downloading {
+            pending.insert((path as NSString).lastPathComponent)
+        }
+        switch availability {
+        case .cloudOnly:
+            return AttachmentDisplay(title: (path as NSString).lastPathComponent, href: AttachmentAction.download(path, from: context.source), status: "Download")
+        case .downloading: result.status = "Downloading…"
+        case .missing: result.status = "File not found"
+        case .inaccessible: result.status = "Access denied"
+        case .unavailable: result.status = "File unavailable"
+        case .local:
+            if preview, let data = context.file(path, readLimit: LivePreviewMedia.maxImageFileBytes)?.data,
+               let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) {
+                result.image = LivePreviewMedia.thumbnail(source)
             }
         }
-        if index == nil {
-            let scanned = context.attachmentIndex()
-            guard !Task.isCancelled else { return nil }
-            index = scanned
-        }
-        defer { if watch, watcher == nil { index = nil } }
-        guard let paths = index?.targets(link, from: context.source.relativePath), paths.count == 1,
-              let data = context.file(paths[0], readLimit: LivePreviewMedia.maxImageFileBytes)?.data,
-              let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
-        return LivePreviewMedia.thumbnail(source)
+        return result
     }
 }
 
@@ -63,25 +154,80 @@ private final class ReaderWikiAttachment: NSTextAttachment {
 }
 
 extension MarkdownDocumentRenderer {
-    static func embedImages(in text: NSMutableAttributedString, using images: WikiImages, width: CGFloat) async {
-        var links: [(NSRange, WikiLink)] = []
+    struct LocalImage {
+        let href: String
+        let destination: URL?
+    }
+
+    static func prepareAttachments(_ document: DocumentNode, context: WikiLibrary?, markers: inout [String: LocalImage]) -> DocumentNode {
+        // A unique temporary destination keeps adjacent copies separate. Preserve
+        // enclosing links so a local [![map](map.png)](Trip.md) still opens Trip.
+        var destinations = [UUID: URL]()
+        func remember(_ node: MarkdownNode, destination: URL) {
+            if node is ImageNode { destinations[node.id] = destination }
+            for child in node.children { remember(child, destination: destination) }
+        }
+        let children = AST.transform(document.children) { node in
+            if let link = node as? LinkNode, let raw = link.destination, let destination = URL(string: raw) {
+                remember(link, destination: destination)
+            }
+            guard let image = node as? ImageNode, let source = image.source,
+                  let url = URL(string: source), url.isFileURL else { return .unchanged }
+            let alt = image.altText.flatMap { $0.isEmpty ? nil : $0 } ?? url.lastPathComponent
+            guard let context else {
+                return ICloudDrive.current.metadata(at: url).isLocal ? .unchanged : .skipChildren(TextNode(range: image.range, text: alt))
+            }
+            guard let path = LibraryFileSystem.relativePath(from: context.library.rootURL, to: url) else {
+                return .skipChildren(TextNode(range: image.range, text: alt))
+            }
+            let marker = "?neonink-image=\(image.id.uuidString)"
+            markers[marker] = LocalImage(href: MarkdownAttachment.href(for: path), destination: destinations[image.id])
+            return .skipChildren(LinkNode(range: image.range, destination: marker, title: image.title,
+                                          children: [TextNode(range: nil, text: alt)]))
+        }
+        return DocumentNode(range: document.range, children: children)
+    }
+
+    static func embedImages(in text: NSMutableAttributedString, using images: WikiImages, markers: [String: LocalImage], width: CGFloat) async {
+        var links: [(NSRange, String)] = []
         text.enumerateAttribute(.link, in: NSRange(location: 0, length: text.length)) { value, range, _ in
-            guard let url = value as? URL, let link = WikiLink.decode(url.absoluteString), link.isImage else { return }
+            guard let url = value as? URL else { return }
+            guard let link = WikiLink.decode(url.absoluteString) else {
+                if markers[url.absoluteString] != nil { links.append((range, url.absoluteString)) }
+                return
+            }
+            guard link.raw.hasPrefix("!") else { return }
             let length = link.label.utf16.count
             guard length > 0, range.length % length == 0 else { return }
             for location in stride(from: range.location, to: NSMaxRange(range), by: length) {
-                links.append((NSRange(location: location, length: length), link))
+                links.append((NSRange(location: location, length: length), link.href))
             }
         }
-        for (range, link) in links.reversed() {
+        for (range, marker) in links.reversed() {
+            let original = markers[marker]
+            let href = original?.href ?? marker
             guard !Task.isCancelled else { return }
-            guard let cg = await images.thumbnail(link) else { continue }
-            let size = link.displaySize(CGSize(width: cg.width, height: cg.height))
+            guard let display = await images.display(href) else { continue }
+            var attrs = text.attributes(at: range.location, effectiveRange: nil)
+            attrs[.link] = URL(string: display.href)
+            if display.status != nil {
+                attrs[.toolTip] = display.label
+                text.replaceCharacters(in: range, with: NSAttributedString(string: display.label, attributes: attrs))
+                continue
+            }
+            if let destination = original?.destination { attrs[.link] = destination }
+            guard let cg = display.image else {
+                if let url = attrs[.link] as? URL { text.addAttribute(.link, value: url, range: range) }
+                continue
+            }
+            let link = WikiLink.decode(href)
+            let description = link?.imageDescription ?? text.attributedSubstring(from: range).string
+            let natural = CGSize(width: cg.width, height: cg.height)
+            let size = link?.displaySize(natural) ?? natural
             let attachment = ReaderWikiAttachment()
             attachment.image = NSImage(cgImage: cg, size: size)
-            attachment.image?.accessibilityDescription = link.imageDescription
+            attachment.image?.accessibilityDescription = description
             attachment.bounds = WikiImageLayout.fit(size, width: width)
-            var attrs = text.attributes(at: range.location, effectiveRange: nil)
             let string = text.mutableString
             let end = NSMaxRange(range)
             if range.location == 0 || string.character(at: range.location - 1) == 10,
@@ -92,7 +238,7 @@ extension MarkdownDocumentRenderer {
                 text.addAttribute(.paragraphStyle, value: style, range: string.paragraphRange(for: range))
                 attrs[.paragraphStyle] = style
             }
-            attrs[.toolTip] = "Show attachment options for \(link.imageDescription)"
+            attrs[.toolTip] = original?.destination?.absoluteString ?? "Show attachment options for \(description)"
             attrs[.attachment] = attachment
             text.replaceCharacters(in: range, with: NSAttributedString(string: "\u{fffc}", attributes: attrs))
         }
