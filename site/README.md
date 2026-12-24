@@ -68,6 +68,14 @@ files against the release artifacts after deployment.
 
 `cloudflare.config.ts` defines an assets-only Worker named `neonink-site` with no server code. `cf deploy ./dist` uploads the prerendered pages, serves Starlight's `404.html` for unknown paths, and attaches the `neonink.app` custom domain. The domain's zone must be in the same Cloudflare account.
 
+### Search indexing, `llms.txt` and zone redirects
+
+- **Sitemap and `robots.txt`**: Starlight generates `/sitemap-index.xml` and `/sitemap-0.xml` (excluding `/audit/`). `public/_redirects` redirects `/sitemap.xml` to `/sitemap-index.xml` (301), and `public/robots.txt` declares crawl rules, disallows `/audit/`, and points crawlers to `https://neonink.app/sitemap-index.xml`.
+- **`llms.txt` and JSON-LD**: `src/pages/llms.txt.ts` builds `/llms.txt` from `src/docs-meta.mjs` and the current release in `public/_redirects`. `src/structured-data.mjs` supplies Schema.org JSON-LD (`WebSite` + `SoftwareApplication` on `/`, `TechArticle` + `BreadcrumbList` on docs pages).
+- **HTTPS and `www` redirects**: Because `neonink-site` is assets-only (and `_redirects` does not support host- or scheme-level rules), handle canonical redirects in the Cloudflare `neonink.app` zone:
+  1. Enable **Always Use HTTPS** (**SSL/TLS → Edge Certificates**) so `http://neonink.app/*` redirects to `https://neonink.app/*`.
+  2. Add a proxied DNS record for `www` (for example `AAAA` `100::`, proxied) and a **Redirect Rule** matching `(http.host eq "www.neonink.app")` with a dynamic `301` target `concat("https://neonink.app", http.request.uri.path)` and **Preserve query string** enabled.
+
 To publish locally from `site/`, sign in with `pnpm exec cf auth login` and run `pnpm run deploy`. Use `pnpm run deploy:dry-run` to check the build without uploading it.
 
 ### GitHub Actions publishing

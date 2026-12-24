@@ -1,0 +1,55 @@
+import type { APIRoute } from 'astro';
+import release from '../data/generated/release.json';
+import { PAGES, REPO_URL } from '../docs-meta.mjs';
+import { site } from '../social.mjs';
+
+export const prerender = true;
+
+export const GET: APIRoute = () => {
+	const version = release.version;
+	const orderedPages = [...PAGES].sort((a, b) => a.order - b.order);
+	const productPages = orderedPages.filter((page) => page.section === 'product');
+	const technicalPages = orderedPages.filter((page) => page.section === 'under-the-hood');
+
+	const formatPages = (pages: typeof orderedPages) =>
+		pages.map((page) => `- [${page.title}](${new URL(`/${page.route}/`, site).href}): ${page.description}`).join('\n');
+
+	const versionLine = version
+		? `Current beta: Neon Ink ${version} for Apple silicon Macs running macOS 27 or later.`
+		: 'Available for Apple silicon Macs running macOS 27 or later.';
+
+	const lines = [
+		'# Neon Ink',
+		'',
+		'> For everything you write. And everything your agents write. A native Markdown workspace for Mac that opens local folders in place and includes an optional local MCP server for reviewing AI agent revisions.',
+		'',
+		versionLine,
+		'',
+		'Neon Ink keeps files on disk as the source of truth and never stores app state or caches inside user library folders. Readers can browse nested folders, edit Markdown in Live Preview or Source, preview standalone HTML files in an isolated sandbox, view Mermaid diagrams and 3D STL models, open Obsidian vaults in place, convert Bear backups, and customize light and dark theme pairs.',
+		'',
+		'AI agent access is optional and starts off. When enabled, Neon Ink runs a local Streamable HTTP MCP server (protocol revision 2026-07-28) with Keychain bearer tokens and per-library Off, Read Only, or Read & Write grants. Private notes and local drafts stay inaccessible over MCP; reviewers share comments in context, compare revisions, resolve threads, and hold human-only approval.',
+		'',
+		'## Product documentation',
+		'',
+		formatPages(productPages),
+		'',
+		'## Under the hood',
+		'',
+		formatPages(technicalPages),
+		'',
+		'## Links',
+		'',
+		`- [Homepage](${new URL('/', site).href}): Overview, live theme gallery and milestone progress`,
+		`- [Download for Mac](${new URL('/download', site).href}): Signed Apple silicon disk image`,
+		`- [SHA-256 checksum](${new URL('/download/checksum', site).href}): Checksum for the current Mac download`,
+		`- [Sample review libraries](${new URL('/download/samples', site).href}): Sample Markdown and HTML documents for trying a review`,
+		`- [Sitemap](${new URL('/sitemap-index.xml', site).href}): XML sitemap index for neonink.app`,
+		`- [GitHub repository](${REPO_URL}): Swift source code, issues and releases`,
+		`- [License](${REPO_URL}/blob/main/LICENSE): Neon Ink License with automatic Apache 2.0 grant one year after first availability`,
+		'',
+	];
+
+	return new Response(lines.join('\n'), {
+		headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+	});
+};

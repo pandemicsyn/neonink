@@ -15,86 +15,8 @@ import { execFileSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, posix, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-
-const REPO_URL = 'https://github.com/pandemicsyn/neonink';
-const BRANCH = 'main';
-
-/**
- * Repo files published as pages. `route` is the site path without slashes.
- * @type {{ source: string; route: string; title: string; description: string; order: number }[]}
- */
-const PAGES = [
-	{
-		source: 'README.md',
-		route: 'overview',
-		title: 'Overview',
-		description: 'Read Markdown and review agent revisions in a native workspace for Mac.',
-		order: 1,
-	},
-	{
-		source: 'docs/install.md',
-		route: 'install',
-		title: 'Install and try Neon Ink',
-		description: 'Download the Mac beta, open a folder, try a review with sample documents and remove the app safely.',
-		order: 2,
-	},
-	{
-		source: 'docs/accessibility.md',
-		route: 'accessibility',
-		title: 'Keyboard navigation and accessibility',
-		description: 'Use keyboard shortcuts and VoiceOver to navigate documents, check private notes and review changes.',
-		order: 4,
-	},
-	{
-		source: 'docs/releases.md',
-		route: 'releases',
-		title: 'Release notes',
-		description: 'What changed in each Neon Ink beta for Mac.',
-		order: 6,
-	},
-	{
-		source: 'ROADMAP.md',
-		route: 'roadmap',
-		title: 'Roadmap',
-		description: 'Follow Neon Ink development and the checks behind each milestone.',
-		order: 7,
-	},
-	{
-		source: 'docs/features.md',
-		route: 'features',
-		title: 'Feature catalog',
-		description: 'Every idea for reading, writing, libraries and agent workflows.',
-		order: 8,
-	},
-	{
-		source: 'docs/themes.md',
-		route: 'themes',
-		title: 'Themes',
-		description: 'Light and dark theme pairs, the launch palette and custom themes.',
-		order: 5,
-	},
-	{
-		source: 'docs/mcp.md',
-		route: 'mcp',
-		title: 'Connect an agent to Neon Ink',
-		description: 'Turn on the local MCP server, share a project folder and let an agent submit revisions and reply to shared review comments.',
-		order: 3,
-	},
-	{
-		source: 'docs/architecture.md',
-		route: 'architecture',
-		title: 'Architecture',
-		description: 'How the Mac app, local MCP server, Markdown editor, separated review stores and isolated HTML preview keep files on disk.',
-		order: 9,
-	},
-	{
-		source: 'docs/research.md',
-		route: 'research',
-		title: 'Research notes',
-		description: 'Swift Markdown renderer benchmarks, prototypes and large-file tests.',
-		order: 10,
-	},
-];
+import { BRANCH, PAGES, REPO_URL, readReleaseVersion } from '../src/docs-meta.mjs';
+import { docJsonLd, serializeJsonLd } from '../src/structured-data.mjs';
 
 /** Non-Markdown repo files the site serves directly. Keys are repo paths. */
 const ASSETS = {
@@ -128,11 +50,24 @@ function sync(siteRoot) {
 		const markdown = readFileSync(sourcePath, 'utf8');
 		const body = rewriteLinks(stripTitle(markdown), page.source, routes);
 		const lastUpdated = gitDate(repoRoot, page.source);
+		const jsonLd = serializeJsonLd(
+			docJsonLd({
+				route: page.route,
+				title: page.title,
+				description: page.description,
+				lastUpdated,
+			}),
+		);
 		const frontmatter = [
 			'---',
 			`title: ${JSON.stringify(page.title)}`,
 			`description: ${JSON.stringify(page.description)}`,
 			lastUpdated ? `lastUpdated: ${lastUpdated}` : null,
+			'head:',
+			'  - tag: script',
+			'    attrs:',
+			'      type: application/ld+json',
+			`    content: ${JSON.stringify(jsonLd)}`,
 			'sidebar:',
 			`  order: ${page.order}`,
 			'---',
@@ -151,6 +86,9 @@ function sync(siteRoot) {
 
 	const roadmap = parseRoadmap(readFileSync(join(repoRoot, 'ROADMAP.md'), 'utf8'));
 	writeIfChanged(join(dataDir, 'roadmap.json'), `${JSON.stringify(roadmap, null, '\t')}\n`);
+
+	const version = readReleaseVersion(siteRoot);
+	writeIfChanged(join(dataDir, 'release.json'), `${JSON.stringify({ version }, null, '\t')}\n`);
 
 	const themes = parseThemeCatalog(readFileSync(join(repoRoot, THEME_CATALOG), 'utf8'));
 	writeIfChanged(join(dataDir, 'themes.json'), `${JSON.stringify({ defaults: SITE_DEFAULTS, themes }, null, '\t')}\n`);
@@ -327,7 +265,12 @@ export default function repoDocs() {
 			'astro:server:setup': ({ server, logger }) => {
 				const siteRoot = server.config.root;
 				const repoRoot = resolve(siteRoot, '..');
-				const watched = [...PAGES.map((p) => p.source), ...Object.keys(ASSETS), THEME_CATALOG].map((p) => join(repoRoot, p));
+				const watched = [
+					...PAGES.map((p) => p.source),
+					...Object.keys(ASSETS),
+					THEME_CATALOG,
+					'site/public/_redirects',
+				].map((p) => join(repoRoot, p));
 				server.watcher.add(watched);
 				server.watcher.on('change', (file) => {
 					if (!watched.includes(file)) return;
