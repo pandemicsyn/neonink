@@ -700,7 +700,7 @@ public actor LibraryChangeMonitor {
             }
             finalResult = .failure(error)
 
-        case .success(let snapshot):
+        case .success(var snapshot):
             let wasUnavailable = (updatedState.unavailableError != nil)
             updatedState.unavailableError = nil
 
@@ -712,6 +712,7 @@ public actor LibraryChangeMonitor {
             )
 
             if let previousSnapshot = updatedState.currentSnapshot {
+                if !snapshot.pendingPaths.isEmpty || !snapshot.unlistedFolders.isEmpty { snapshot.rememberCloudHistory(from: previousSnapshot.baseline) }
                 let reconciliation = LibraryReconciler.reconcile(
                     previous: previousSnapshot,
                     current: snapshot
@@ -726,6 +727,7 @@ public actor LibraryChangeMonitor {
                     LibraryScanOutcome(snapshot: snapshot, reconciliation: reconciliation)
                 )
             } else if let coldStartBaseline = updatedState.pendingColdStartBaseline {
+                snapshot.rememberCloudHistory(from: coldStartBaseline)
                 let reconciliation = LibraryReconciler.reconcile(
                     baseline: coldStartBaseline,
                     current: snapshot

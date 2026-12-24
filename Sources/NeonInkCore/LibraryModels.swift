@@ -9,6 +9,8 @@ public struct DocumentItem: Hashable, Identifiable, Sendable {
     public let format: DocumentFormat
     public let fileSize: Int64
     public let modifiedAt: Date?
+    /// Listing hint only. Always recheck availability before opening a file.
+    public let isCloudOnly: Bool
 
     public init(
         id: DocumentID,
@@ -18,7 +20,8 @@ public struct DocumentItem: Hashable, Identifiable, Sendable {
         directoryPath: String,
         format: DocumentFormat,
         fileSize: Int64,
-        modifiedAt: Date?
+        modifiedAt: Date?,
+        isCloudOnly: Bool = false
     ) {
         self.id = id
         self.title = title
@@ -28,6 +31,12 @@ public struct DocumentItem: Hashable, Identifiable, Sendable {
         self.format = format
         self.fileSize = fileSize
         self.modifiedAt = modifiedAt
+        self.isCloudOnly = isCloudOnly
+    }
+
+    var cloudListing: Self {
+        Self(id: id, title: title, fileName: fileName, relativePath: relativePath, directoryPath: directoryPath,
+             format: format, fileSize: fileSize, modifiedAt: modifiedAt, isCloudOnly: true)
     }
 
     public var libraryID: UUID { id.libraryID }

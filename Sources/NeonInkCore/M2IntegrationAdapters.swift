@@ -35,6 +35,8 @@ public enum ReviewSnapshotAdapter {
             documents: docs,
             renames: renames,
             excludedDocumentIDs: [],
+            pendingDocumentIDs: Set(snapshot.pendingPaths.keys.map { DocumentID(libraryID: snapshot.libraryID, relativePath: $0) }),
+            downloadedDocumentIDs: Set((reconciliation?.availabilityChanged ?? []).filter { snapshot.documents[$0] != nil }),
             activeExclusions: activeExclusions,
             capturedAt: snapshot.capturedAt
         )
@@ -679,10 +681,10 @@ public actor SearchIndexCoordinator {
             incomingPaths = []
             needsFull = true
         } else if let reconciliation {
-            if !reconciliation.hasChanges {
+            if !reconciliation.hasChanges, reconciliation.availabilityChanged.isEmpty {
                 return
             }
-            var paths = Set<String>()
+            var paths = Set(reconciliation.availabilityChanged.map(\.relativePath))
             for id in reconciliation.removed { paths.insert(id.relativePath) }
             for id in reconciliation.renamed.keys { paths.insert(id.relativePath) }
             for id in reconciliation.added { paths.insert(id.relativePath) }

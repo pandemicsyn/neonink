@@ -192,6 +192,233 @@ final class HTMLInteractionPolicyTests: XCTestCase {
         )
     }
 
+    func testCloudPreviewLoadsOnlyLocalAssetsAndRechecksEveryRevision() async throws {
+        let (workspace, ruleStore) = try makeWorkspace("CloudHTML")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Field Notes", isDirectory: true)
+        let file = try write("""
+        <!doctype html><meta charset="utf-8"><script src="../local.js"></script>
+        <link href="style.css" rel="stylesheet">
+        <img src="Pixel%20one.png"><img src="remote.png"><img src="alias.png">
+        <p id="out"></p><script>
+          window.onload = () => {
+            document.getElementById('out').textContent = [
+              window.marker, getComputedStyle(document.body).marginTop,
+              ...Array.from(document.images, img => img.naturalWidth)
+            ].join(',');
+          };
+        </script>
+        """, to: "Notes/Winter #1.html", in: root)
+        try write("window.marker = 'local';", to: "local.js", in: root)
+        try write("body{margin-top:17px}", to: "Notes/style.css", in: root)
+        let assets = file.deletingLastPathComponent()
+        for name in ["Pixel one.png", "remote.png"] {
+            try Self.tinyPNG.write(to: assets.appendingPathComponent(name))
+        }
+        try FileManager.default.createSymbolicLink(at: assets.appendingPathComponent("alias.png"), withDestinationURL: assets.appendingPathComponent("Pixel one.png"))
+        let offline = Mutex<Set<String>>(["remote.png"])
+        let cloudRoot = Mutex(false)
+        let seen = Mutex<Set<String>>([])
+        let drive = ICloudDrive(metadata: { url in
+            let pending = offline.withLock { $0.contains(url.lastPathComponent) }
+            _ = seen.withLock { $0.insert(url.lastPathComponent) }
+            return ICloudMetadata(isUbiquitous: pending || cloudRoot.withLock { $0 }, availability: pending ? .cloudOnly : .local)
+        }, startDownload: { _ in XCTFail("An HTML preview must never initiate a download") })
+        let (webView, controller) = makePreview(ruleStore: ruleStore)
+        defer { controller.invalidate() }
+        var finished: URL?
+        controller.onDocumentNavigationDidFinish = { url, _ in finished = url }
+        await ICloudDrive.$current.withValue(drive) {
+            controller.load(documentURL: file, libraryRootURL: root, contentRevision: "first")
+            await waitForOut("local,17px,1,0,0", in: webView, "Only local assets should render")
+            XCTAssertEqual(finished, file)
+            XCTAssertTrue(seen.withLock { $0.contains("remote.png") })
+            XCTAssertEqual(webView.url?.scheme, HTMLIsolation.resourceScheme)
+            XCTAssertEqual(controller.navigationDecision(in: webView, url: file, isMainFrame: true, download: false, type: .other).policy, .cancel)
+            let firstOrigin = webView.url
+            cloudRoot.withLock { $0 = true }
+            offline.withLock { $0 = ["Pixel one.png"] }
+            controller.load(documentURL: file, libraryRootURL: root, contentRevision: "second")
+            await waitForOut("local,17px,0,1,0", in: webView, "The previous load must not grant continued access to evicted files")
+            XCTAssertNotEqual(firstOrigin?.host, webView.url?.host)
+            XCTAssertEqual(controller.navigationDecision(in: webView, url: firstOrigin, isMainFrame: true, download: false, type: .other).policy, .cancel)
+            offline.withLock { $0 = [file.lastPathComponent] }
+            controller.load(documentURL: file, libraryRootURL: root, contentRevision: "third")
+            let failed = await waitUntil { if case .failed = controller.state { true } else { false } }
+            XCTAssertTrue(failed, "An evicted page must not fall back to a file load")
+        }
+    }
+
+    func testPartiallyAvailablePageExplainsBlockedAssetsOncePerLoadWithScriptsOff() async throws {
+        let (workspace, ruleStore) = try makeWorkspace("PageLocalAssets")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Library", isDirectory: true)
+        try write("body{margin-top:21px}", to: "site.css", in: root)
+        for name in ["pixel", "remote.png", "vendor/chart.png", ".hidden/pixel.png"] {
+            let url = try write("", to: name, in: root)
+            try Self.tinyPNG.write(to: url)
+        }
+        let fileURL = root.appendingPathComponent("pixel").absoluteString
+        let pages = [
+            ("cloud", #"<img src="remote.png">"#, "1,0"),
+            ("excluded", #"<img src="vendor/chart.png"><img src=".hidden/pixel.png">"#, "1,0,0"),
+            ("absolute", "<img src=\"\(fileURL)\">", "1,0"),
+            ("complete", "", "1")
+        ]
+        let (webView, controller) = makePreview(ruleStore: ruleStore, policy: .disabled)
+        defer { controller.invalidate() }
+        let drive = ICloudDrive(metadata: { url in
+            let remote = url.lastPathComponent == "remote.png"
+            return ICloudMetadata(isUbiquitous: remote, availability: remote ? .cloudOnly : .local)
+        }, startDownload: { _ in XCTFail("Inspecting an HTML resource must never request its download") })
+        var messages: [String] = []
+        var finished: URL?
+        controller.onBlockedNavigation = { messages.append($0) }
+        controller.onDocumentNavigationDidFinish = { url, _ in finished = url }
+        for (name, otherImages, widths) in pages {
+            let file = try write("""
+            <!doctype html><meta charset="utf-8"><link rel="stylesheet" href="site.css">
+            <img src="pixel">\(otherImages)<p id="out">static</p>
+            <script>document.getElementById("out").textContent="ran"</script>
+            """, to: name + ".html", in: root)
+            messages.removeAll()
+            _ = ICloudDrive.$current.withValue(drive) { controller.load(documentURL: file, libraryRootURL: root) }
+            let loaded = await waitUntil { finished == file && (otherImages.isEmpty || !messages.isEmpty) }
+            XCTAssertTrue(loaded, name)
+            let check = """
+            [document.getElementById("out").textContent, getComputedStyle(document.body).marginTop,
+             ...Array.from(document.images, image => image.naturalWidth)].join(",")
+            """
+            let result = try await webView.evaluateJavaScript(check, in: nil, contentWorld: .defaultClient) as? String
+            XCTAssertEqual(result, "static,21px," + widths, name)
+            XCTAssertEqual(messages.count, otherImages.isEmpty ? 0 : 1, name)
+            XCTAssertTrue(messages.allSatisfy { $0.contains("relative paths") && !$0.contains(root.path) })
+        }
+    }
+
+    func testLocalHTMLAssetsServeBoundedMediaRangesAndEmptyStylesheets() throws {
+        let (workspace, _) = try makeWorkspace("LocalPageAssets")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Library", isDirectory: true)
+        let file = try write("<video src='clip.mp4'></video>", to: "index.html", in: root)
+        try write("", to: "empty.css", in: root)
+        try write("0123456789", to: "clip.mp4", in: root)
+        try write("Private", to: "note.md", in: root)
+        try write("Private", to: "credentials", in: root)
+        try write("window.ready = true", to: "saved.js.download", in: root)
+        try write("Hidden", to: "images/pixel.png", in: root)
+        let target = try XCTUnwrap(IsolatedHTMLLoadTarget(documentURL: file, libraryRootURL: root))
+        let page = try XCTUnwrap(LocalHTMLPage(target: target, library: nil, drive: .current))
+        func request(_ path: String) throws -> URLRequest {
+            try URLRequest(url: XCTUnwrap(URL(string: path, relativeTo: page.url)?.absoluteURL))
+        }
+        let empty = try XCTUnwrap(page.open(request("empty.css")))
+        XCTAssertEqual(empty.response.mimeType, "text/css")
+        XCTAssertEqual(empty.response.expectedContentLength, 0)
+        XCTAssertEqual(try empty.asset.read(empty.body), Data())
+        XCTAssertEqual(try page.open(request("saved.js.download"))?.response.mimeType, "text/javascript")
+        for path in ["note.md", "credentials", "images%2Fpixel.png", "//another-host/clip.mp4", "file:///clip.mp4"] {
+            XCTAssertNil(try page.open(request(path)), path)
+        }
+        var media = try request("clip.mp4")
+        media.setValue("bytes=2-5", forHTTPHeaderField: "Range")
+        let result = try XCTUnwrap(page.open(media))
+        XCTAssertEqual(result.response.statusCode, 206)
+        XCTAssertEqual(result.response.mimeType, "video/mp4")
+        XCTAssertEqual(result.response.value(forHTTPHeaderField: "Content-Range"), "bytes 2-5/10")
+        XCTAssertEqual(try result.asset.read(result.body), Data("2345".utf8))
+        XCTAssertThrowsError(try result.asset.read(9..<11))
+        media.httpMethod = "HEAD"
+        let head = try XCTUnwrap(page.open(media))
+        XCTAssertEqual(head.response.expectedContentLength, 4)
+        XCTAssertTrue(head.body.isEmpty)
+        media.httpMethod = "POST"
+        XCTAssertNil(page.open(media))
+        XCTAssertEqual(LocalHTMLResponse.byteRange("bytes=-2", length: 10), 8..<10)
+        XCTAssertEqual(LocalHTMLResponse.byteRange("bytes=2-", length: 10), 2..<10)
+        XCTAssertEqual(LocalHTMLResponse.byteRange("bytes=3-\(Int.max)", length: 10), 3..<10)
+        for head in ["bytes=1-0", "bytes=-0", "bytes=10-", "bytes=0-1,3-4", "bytes=0-\(Int.max)0", "bytes=+1-2", "bytes=-"] {
+            XCTAssertNil(LocalHTMLResponse.byteRange(head, length: 10), head)
+        }
+    }
+
+    func testLocalVideoMetadataSurvivesGuardedLoadingAndNavigation() async throws {
+        let (workspace, ruleStore) = try makeWorkspace("LocalVideo")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Library", isDirectory: true)
+        let file = try write("<video id='movie' muted preload='metadata' src='Lagoon.mp4'></video>", to: "video.html", in: root)
+        let next = try write("<p id='out'>next</p>", to: "next.html", in: root)
+        let demo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("demo/media/Neon-Ink-Lagoon.mp4")
+        try FileManager.default.copyItem(at: demo, to: root.appendingPathComponent("Lagoon.mp4"))
+        let (webView, controller) = makePreview(ruleStore: ruleStore, policy: .disabled)
+        let window = NSWindow(contentRect: webView.frame, styleMask: .titled, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = webView
+        defer {
+            controller.invalidate()
+            window.contentView = nil
+            window.close()
+        }
+        controller.load(documentURL: file, libraryRootURL: root)
+        let ready = await waitUntil {
+            let check = "document.getElementById('movie')?.videoWidth > 0"
+            return await (try? webView.evaluateJavaScript(check, in: nil, contentWorld: .defaultClient) as? Bool) == true
+        }
+        XCTAssertTrue(ready)
+        if ready {
+            _ = try await webView.evaluateJavaScript("document.getElementById('movie').currentTime = 1", in: nil, contentWorld: .defaultClient)
+        }
+        controller.load(documentURL: next, libraryRootURL: root)
+        await waitForOut("next", in: webView, "Navigating during a seek must stop the old media request.")
+    }
+
+    func testLocalAssetCancellationStopsBeforeTheNextWebKitCallback() async throws {
+        final class Request: NSObject, WKURLSchemeTask {
+            let request: URLRequest
+            var onChunk: (() -> Void)?
+            var events: [String] = []
+            init(url: URL) { self.request = URLRequest(url: url) }
+            func didReceive(_ response: URLResponse) { events.append("response") }
+            func didReceive(_ data: Data) {
+                events.append("chunk")
+                onChunk?()
+            }
+
+            func didFinish() { events.append("finish") }
+            func didFailWithError(_ error: Error) { events.append("fail") }
+        }
+
+        let (workspace, _) = try makeWorkspace("CancelHTMLAsset")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Library", isDirectory: true)
+        let file = try write("<video src='clip.mp4'></video>", to: "index.html", in: root)
+        try Data(repeating: 0, count: 1024 * 1024).write(to: root.appendingPathComponent("clip.mp4"))
+        let target = try XCTUnwrap(IsolatedHTMLLoadTarget(documentURL: file, libraryRootURL: root))
+        let page = try XCTUnwrap(LocalHTMLPage(target: target, library: nil, drive: .current))
+        let handler = LocalHTMLResources()
+        handler.page = page
+        let webView = WKWebView()
+        let asset = try XCTUnwrap(URL(string: "clip.mp4", relativeTo: page.url)?.absoluteURL)
+        let early = Request(url: asset)
+        handler.webView(webView, start: early)
+        handler.webView(webView, stop: early)
+        let middle = Request(url: asset)
+        middle.onChunk = { [weak middle] in
+            if let middle { handler.webView(webView, stop: middle) }
+        }
+        handler.webView(webView, start: middle)
+        let stopped = await waitUntil { middle.events.contains("chunk") }
+        XCTAssertTrue(stopped)
+        let complete = Request(url: asset)
+        handler.webView(webView, start: complete)
+        let finished = await waitUntil { complete.events.last == "finish" }
+        XCTAssertTrue(finished)
+        XCTAssertGreaterThan(complete.events.count(where: { $0 == "chunk" }), 1)
+        XCTAssertTrue(early.events.isEmpty)
+        XCTAssertEqual(middle.events, ["response", "chunk"])
+    }
+
     func testLocalAssetsStayConfinedAcrossRootsAndSymlinksFailClosed() async throws {
         let (workspace, ruleStore) = try makeWorkspace("HTMLPolicyConfinement")
         defer { try? FileManager.default.removeItem(at: workspace) }
@@ -591,7 +818,10 @@ final class HTMLInteractionPolicyTests: XCTestCase {
             controller.navigationDecision(in: webView, url: url, isMainFrame: mainFrame, download: download, type: type)
         }
 
-        let fragment = try XCTUnwrap(URL(string: reportURL.absoluteString + "#section-2"))
+        let page = try XCTUnwrap(webView.url)
+        XCTAssertEqual(page.scheme, HTMLIsolation.resourceScheme)
+        XCTAssertEqual(decide(reportURL).policy, .cancel)
+        let fragment = try XCTUnwrap(URL(string: page.absoluteString + "#section-2"))
         let allowed = decide(fragment, type: .linkActivated)
         XCTAssertEqual(allowed.policy, .allow)
         XCTAssertTrue(allowed.allowsJavaScript)
@@ -599,10 +829,10 @@ final class HTMLInteractionPolicyTests: XCTestCase {
         XCTAssertEqual(blank.policy, .allow)
         XCTAssertFalse(blank.allowsJavaScript, "about:blank must keep JS disabled.")
         XCTAssertEqual(decide(nil).policy, .cancel)
-        XCTAssertEqual(decide(reportURL, mainFrame: false).policy, .cancel)
-        XCTAssertEqual(decide(reportURL, download: true).policy, .cancel)
+        XCTAssertEqual(decide(page, mainFrame: false).policy, .cancel)
+        XCTAssertEqual(decide(page, download: true).policy, .cancel)
         for blockedType: WKNavigationType in [.backForward, .formSubmitted, .formResubmitted] {
-            XCTAssertEqual(decide(reportURL, type: blockedType).policy, .cancel)
+            XCTAssertEqual(decide(page, type: blockedType).policy, .cancel)
         }
 
         controller.webViewWebContentProcessDidTerminate(webView)
@@ -715,12 +945,12 @@ final class HTMLInteractionPolicyTests: XCTestCase {
         final class RefusingWebView: WKWebView {
             var refuseNextLoad = true
 
-            override func loadFileURL(_ URL: URL, allowingReadAccessTo readAccessURL: URL) -> WKNavigation? {
+            override func load(_ request: URLRequest) -> WKNavigation? {
                 if refuseNextLoad {
                     refuseNextLoad = false
                     return nil
                 }
-                return super.loadFileURL(URL, allowingReadAccessTo: readAccessURL)
+                return super.load(request)
             }
         }
 

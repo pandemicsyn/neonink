@@ -57,6 +57,7 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
         static func imageKey(_ line: String) -> String { "image\0\(line)" }
     }
 
+    private let drive = ICloudDrive.current
     var wikiImages: WikiImages?
     private let document: URL
     private let libraryRoot: URL
@@ -74,6 +75,7 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
     private var observedLines: [String] = []
     private weak var trackedStorage: NSTextStorage?
     private var storageGeneration: UInt64 = 0
+    private var actions: [String: String] = [:]
     private let images = NSCache<NSString, NSImage>()
 
     private(set) var indexCount = 0
@@ -116,6 +118,7 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
         imageMonitor = nil
         resetWikiImages()
         for line in observedLines { images.removeObject(forKey: RequestPayload.imageKey(line) as NSString) }
+        actions.removeAll()
         observedLines.removeAll()
         failed.removeAll()
         pendingImageRanges.removeAll()
@@ -277,9 +280,10 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
         if continued { return Self.attachmentParagraph(line, range: range, attachment: nil) }
         let attachment = MediaAttachment()
         attachment.image = image
+        attachment.action = actions[cacheKey]
         if case .image(let path, _, _) = payload, let link = WikiLink.decode(path) {
             attachment.wiki = link
-            image.accessibilityDescription = link.imageDescription
+            if image.accessibilityDescription == nil { image.accessibilityDescription = link.imageDescription }
         }
         return Self.attachmentParagraph(line, range: range, attachment: attachment)
     }
@@ -300,7 +304,11 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
             if let section = attachment as? LivePreviewTableSection {
                 return LivePreviewTableParagraph(result, section: section, container: container)
             }
-            if let link = (attachment as? MediaAttachment)?.wiki {
+            if let action = (attachment as? MediaAttachment)?.action {
+                WikiImageLayout.configure(style)
+                let label = attachment.image?.accessibilityDescription ?? action
+                result.addAttribute(.toolTip, value: label, range: NSRange(location: 0, length: 1))
+            } else if let link = (attachment as? MediaAttachment)?.wiki {
                 WikiImageLayout.configure(style)
                 result.addAttribute(.toolTip, value: "Command-click to show attachment options for \(link.imageDescription)", range: NSRange(location: 0, length: 1))
             } else {
@@ -326,7 +334,7 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
     }
 
     private func resetWikiImages() {
-        if let wikiImages { self.wikiImages = WikiImages(wikiImages.context) }
+        if let wikiImages { self.wikiImages = WikiImages(wikiImages.context, drive: drive) }
     }
 
     private func observeImage(path: String, line: String) async {
@@ -345,14 +353,21 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
             observedLines.removeAll { $0 == old }
             let key = RequestPayload.imageKey(old)
             images.removeObject(forKey: key as NSString)
+            actions[key] = nil
             failed.remove(key)
         }
         observedLines.append(line)
         await imageMonitor?.observe(path, line: line, forgetting: old)
     }
 
+    func refreshAttachments() {
+        resetWikiImages()
+        for line in observedLines { invalidateImage(line) }
+    }
+
     private func invalidateImage(_ line: String) {
         let key = RequestPayload.imageKey(line)
+        actions[key] = nil
         loading.removeValue(forKey: key)?.cancel()
         failed.remove(key)
         images.removeObject(forKey: key as NSString)
@@ -408,12 +423,23 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
                     image = nil
                 }
             case .image(let sourcePath, let lineKey, _):
-                if let link = WikiLink.decode(sourcePath) {
+                if let resolver = self?.wikiImages {
                     await self?.observeImage(path: sourcePath, line: lineKey)
                     guard !Task.isCancelled else { return }
-                    if let cg = await self?.wikiImages?.thumbnail(link) {
-                        image = NSImage(cgImage: cg, size: link.displaySize(CGSize(width: cg.width, height: cg.height)))
-                    } else { image = nil }
+                    let resolved = await resolver.display(sourcePath)
+                    guard !Task.isCancelled else { return }
+                    guard let display = resolved else {
+                        image = nil
+                        break
+                    }
+                    if let cg = display.image {
+                        let size = CGSize(width: cg.width, height: cg.height)
+                        image = NSImage(cgImage: cg, size: WikiLink.decode(sourcePath)?.displaySize(size) ?? size)
+                        image?.accessibilityDescription = WikiLink.decode(sourcePath)?.imageDescription ?? display.title
+                    } else {
+                        image = Self.actionImage(display.label)
+                    }
+                    self?.actions[cacheKey] = display.href
                     break
                 }
                 await self?.observeImage(path: sourcePath, line: lineKey)
@@ -444,6 +470,20 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
                 }
             }
         }
+    }
+
+    private static func actionImage(_ label: String) -> NSImage {
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byTruncatingMiddle
+        let text = NSAttributedString(string: label, attributes: [.font: NSFont.systemFont(ofSize: 14, weight: .medium),
+                                                                  .foregroundColor: NSColor.linkColor, .paragraphStyle: style])
+        let size = CGSize(width: min(470, ceil(text.size().width) + 2), height: 24)
+        let image = NSImage(size: size, flipped: false) { rect in
+            text.draw(in: rect.insetBy(dx: 0, dy: 2))
+            return true
+        }
+        image.accessibilityDescription = label
+        return image
     }
 
     private func notifyReady(for payload: RequestPayload) {
@@ -729,7 +769,7 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
 
     static func extractImageSource(from line: String) -> String? {
         guard imagePrefix(in: line) != nil else { return nil }
-        if let wiki = WikiLink.matches(line).first, wiki.isImage, wiki.raw == line.trimmingCharacters(in: .whitespacesAndNewlines) { return wiki.href }
+        if let wiki = WikiLink.matches(line).first, wiki.isAttachmentEmbed, wiki.raw == line.trimmingCharacters(in: .whitespacesAndNewlines) { return wiki.href }
         let document = Markdown.Document(parsing: line, options: [.disableSmartOpts])
         guard document.childCount == 1, let paragraph = document.child(at: 0) as? Markdown.Paragraph,
               paragraph.childCount == 1, let image = paragraph.child(at: 0) as? Markdown.Image,
@@ -783,17 +823,19 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
             in: libraryRoot
         ) else { return nil }
 
-        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
-              values.isRegularFile == true,
-              let fileSize = values.fileSize,
-              fileSize > 0,
-              fileSize <= maxFileBytes else { return nil }
+        return try? ICloudDrive.withoutMaterializing {
+            guard ICloudDrive.current.metadata(at: url).isLocal, let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                  values.isRegularFile == true,
+                  let fileSize = values.fileSize,
+                  fileSize > 0,
+                  fileSize <= maxFileBytes else { return nil }
 
-        guard let source = CGImageSourceCreateWithURL(
-            url as CFURL,
-            [kCGImageSourceShouldCache: false] as CFDictionary
-        ) else { return nil }
-        return thumbnail(source, maxPixelDimension: maxPixelDimension, maxPixels: maxPixels, maxThumbnailPixelSize: maxThumbnailPixelSize)
+            guard let source = CGImageSourceCreateWithURL(
+                url as CFURL,
+                [kCGImageSourceShouldCache: false] as CFDictionary
+            ) else { return nil }
+            return thumbnail(source, maxPixelDimension: maxPixelDimension, maxPixels: maxPixels, maxThumbnailPixelSize: maxThumbnailPixelSize)
+        }
     }
 
     nonisolated static func thumbnail(_ source: CGImageSource, maxPixelDimension: Int = maxImagePixelDimension, maxPixels: Int = maxImagePixels, maxThumbnailPixelSize: Int = maxThumbnailPixelSize) -> CGImage? {
@@ -824,6 +866,7 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
 }
 
 final class MediaAttachment: NSTextAttachment {
+    var action: String?
     var wiki: WikiLink?
     private static let maxHeight: CGFloat = 360
     private static let fallbackWidth: CGFloat = 680

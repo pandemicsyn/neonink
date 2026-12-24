@@ -1,5 +1,6 @@
 import AppKit
 import NeonInkCore
+import NeonInkRendering
 import SwiftUI
 
 struct UnavailableLink {
@@ -10,11 +11,12 @@ struct UnavailableLink {
     private let knownAttachment: Bool
 
     init(href: String, source: DocumentID, revision: String?, knownAttachment: Bool = false) {
-        self.knownAttachment = knownAttachment
+        let asset = AttachmentAction.target(href, from: source) ?? MarkdownAttachment.path(href, from: source.relativePath)
+        self.knownAttachment = knownAttachment || asset != nil
         self.href = href
         self.source = source
         self.revision = revision
-        let path = WikiLink.decode(href)?.path ?? URLComponents(string: href)?.path ?? href
+        let path = asset ?? WikiLink.decode(href)?.path ?? URLComponents(string: href)?.path ?? href
         name = (path as NSString).lastPathComponent
     }
 

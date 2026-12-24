@@ -57,6 +57,9 @@ public enum LibraryCreation: Sendable {
             ) else { throw DocumentWriteError.fileNotFound(path: directory) }
             defer { checked.close() }
             guard checked.identity == parent.identity else { throw DocumentWriteError.fileNotFound(path: directory) }
+            guard !LocalFileAccess.hasPlaceholder(in: checked.fd, named: leaf) else {
+                throw DocumentWriteError.ioFailure(operation: "mkdirat", errno: EEXIST)
+            }
             guard mkdirat(checked.fd, leaf, 0o755) == 0 else {
                 throw DocumentWriteError.ioFailure(operation: "mkdirat", errno: errno)
             }
@@ -92,6 +95,10 @@ public enum LibraryCreation: Sendable {
                 String(decoding: raw.prefix(while: { $0 != 0 }), as: UTF8.self)
             }
             names.insert(name.lowercased())
+            if let logical = ICloudDrive.logicalName(forPlaceholder: name),
+               LocalFileAccess.hasPlaceholder(in: parent.fd, named: logical) {
+                names.insert(logical.lowercased())
+            }
         }
         return (parent.identity, names)
     }

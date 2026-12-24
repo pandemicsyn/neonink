@@ -42,6 +42,10 @@ package struct LinkImpact: Sendable {
             var identities = [String: UInt64]()
             let items = try LibraryFileSystem.scanLibrary(library) { url, path, info, excluded in
                 guard !excluded else { return false }
+                guard ICloudDrive.logicalName(forPlaceholder: url.lastPathComponent) == nil, ICloudDrive.current.metadata(at: url).isLocal else {
+                    skipped.insert(path)
+                    return false
+                }
                 var metadata = stat()
                 guard fstatat(root.fd, path, &metadata, AT_SYMLINK_NOFOLLOW_ANY | AT_RESOLVE_BENEATH) == 0,
                       metadata.st_flags & UInt32(SF_DATALESS) == 0 else {

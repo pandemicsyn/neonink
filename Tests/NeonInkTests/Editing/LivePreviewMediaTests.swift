@@ -4,6 +4,7 @@ import Foundation
 import ImageIO
 @testable import NeonInkCore
 @testable import NeonInkRendering
+import Synchronization
 import UniformTypeIdentifiers
 import XCTest
 
@@ -639,6 +640,43 @@ final class LivePreviewMediaTests: XCTestCase {
         let paragraph = media.paragraph(imageLine, range: imageRange, storage: storage, active: NSNotFound)
         XCTAssertEqual(paragraph?.attributedString.length, imageRange.length)
         XCTAssertNotNil(paragraph?.attributedString.attribute(.attachment, at: 0, effectiveRange: nil))
+    }
+
+    func testTransferCompletingOutsideSheetRefreshesReadAndLiveWithoutChangingSource() async throws {
+        let root = try makeTempDirectory()
+        let url = root.appendingPathComponent("Map.png")
+        try writePNG(to: url, width: 40, height: 20)
+        let lib = LibraryRecord(displayName: "Maps", rootPath: root.path, rootIdentity: LibraryRootIdentity.capture(at: root))
+        let context = WikiLibrary(library: lib, source: DocumentID(libraryID: lib.id, relativePath: "Trip.md"))
+        let local = Mutex(false)
+        let drive = ICloudDrive(metadata: { _ in
+            ICloudMetadata(isUbiquitous: true, availability: local.withLock { $0 } ? .local : .downloading)
+        }, startDownload: { _ in XCTFail("Already downloading") })
+        try await ICloudDrive.$current.withValue(drive) {
+            var readerUpdated = false
+            let reader = WikiImages(context, watch: true) { _ in readerUpdated = true }
+            let display = await reader.display("Map.png")
+            XCTAssertEqual(display?.status, "Downloading…")
+            let media = LivePreviewMedia(document: root.appendingPathComponent("Trip.md"), libraryRoot: root, theme: .lightDefault)
+            media.wikiImages = WikiImages(context)
+            defer { media.detach() }
+            let line = "![Map](Map.png)\n"
+            let storage = NSTextStorage(string: line)
+            let range = NSRange(location: 0, length: storage.length)
+            @MainActor func current() -> NSImage? {
+                let paragraph = media.paragraph(line, range: range, storage: storage, active: NSNotFound)
+                return (paragraph?.attributedString.attribute(.attachment, at: 0, effectiveRange: nil) as? NSTextAttachment)?.image
+            }
+            media.onReady = { _ in }
+            try await waitForMedia { current()?.accessibilityDescription?.contains("Downloading") == true }
+            local.withLock { $0 = true }
+            // Trigger metadata-only FSEvents while keeping inode, size and mtime.
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            try await waitForMedia { readerUpdated && current()?.size.width == 40 }
+            let ready = await reader.display("Map.png")
+            XCTAssertEqual(ready?.image?.width, 40)
+            XCTAssertEqual(storage.string, line)
+        }
     }
 
     func testReplacedDeletedAndLateImagesRefreshOpenParagraphs() async throws {

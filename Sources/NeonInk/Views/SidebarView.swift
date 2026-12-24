@@ -494,6 +494,9 @@ struct SidebarView: View {
         let label = store.libraryLabel(for: library.id)
         let isSelected = store.middlePane == .documents && store.documentScope == .library(library.id)
         let isOffline = store.offlineLibraryIDs.contains(library.id)
+        let cloud = store.latestSnapshotsByLibrary[library.id]?.isICloudDrive == true
+        let pending = store.latestSnapshotsByLibrary[library.id]?.unlistedFolders.isEmpty == false && store.documentsByLibrary[library.id]?.isEmpty == true
+        let symbol = cloud ? "icloud" : "folder"
         let isScanning = store.scanningLibraryIDs.contains(library.id)
         let progress = store.indexingProgress(for: library.id)
         let folders = store.folderTreesByLibrary[library.id] ?? []
@@ -549,7 +552,7 @@ struct SidebarView: View {
                                     .frame(width: 16)
                                     .accessibilityHidden(true)
                             } else {
-                                Image(systemName: isSelected ? "folder.fill" : "folder")
+                                Image(systemName: isSelected ? symbol + ".fill" : symbol)
                                     .font(.system(size: 12, weight: .medium))
                                     .foregroundStyle(isSelected ? colors.accent.swiftUIColor : colors.mutedText.swiftUIColor)
                                     .frame(width: 16)
@@ -607,7 +610,11 @@ struct SidebarView: View {
                                     .controlSize(.mini)
                                     .accessibilityLabel("Scanning \(label)")
                             } else {
-                                countBadge(docCount, isSelected: isSelected, colors: colors)
+                                if pending {
+                                    Text("…").foregroundStyle(colors.mutedText.swiftUIColor).help("Contents not listed yet")
+                                } else {
+                                    countBadge(docCount, isSelected: isSelected, colors: colors)
+                                }
                             }
                         }
 
@@ -643,10 +650,10 @@ struct SidebarView: View {
                 .accessibilityLabel(
                     (isOffline
                         ? "\(label), Offline library"
-                        : "\(label), \(Self.documentCountLabel(docCount))")
-                        + sharingAccessibilitySuffix + (progress.map { ", Indexing \($0.countLabel)" } ?? "")
+                        : "\(label), \(pending ? "Contents not listed yet" : Self.documentCountLabel(docCount))")
+                        + (cloud ? ", iCloud Drive" : "") + sharingAccessibilitySuffix + (progress.map { ", Indexing \($0.countLabel)" } ?? "")
                 )
-                .help(library.rootPath)
+                .help(cloud ? "iCloud Drive\n\(library.rootPath)" : library.rootPath)
                 .accessibilityHint(label == library.displayName ? "Select to browse documents in \(label)" : "Browse \(library.rootPath)")
                 .libraryItem(store, id: DocumentID(libraryID: library.id, relativePath: ""), folder: true, focused: focusedLibrary == library.id)
                 .focused($focusedLibrary, equals: library.id)
@@ -799,6 +806,9 @@ private struct FolderTreeNodeView: View {
 
     var body: some View {
         let isSelected = store.middlePane == .documents && store.documentScope == .folder(libraryID: node.libraryID, relativePath: node.relativePath)
+        let pending = node.documentCount == 0 && store.latestSnapshotsByLibrary[node.libraryID]?.unlistedFolders.contains(where: {
+            $0 == node.relativePath || LibraryFileSystem.pathSuffix($0, afterFolderPrefix: node.relativePath + "/") != nil
+        }) == true
         let hasChildren = !node.children.isEmpty
         let isExpanded = expandedFolderIDs.contains(node.id) || store.editingUnder(node.libraryID, path: node.relativePath)
         let leadingIndent = min(CGFloat(depth) * 14, 54)
@@ -853,14 +863,20 @@ private struct FolderTreeNodeView: View {
 
                         Spacer(minLength: 4)
 
-                        Label("\(node.documentCount)", systemImage: "doc.text").fixedSize().help(SidebarView.documentCountLabel(node.documentCount))
-                            .font(.system(size: 10, weight: .medium, design: .rounded))
-                            .foregroundStyle(colors.mutedText.swiftUIColor)
+                        Group {
+                            if pending {
+                                Text("…").help("Contents not listed yet")
+                            } else {
+                                Label("\(node.documentCount)", systemImage: "doc.text").fixedSize().help(SidebarView.documentCountLabel(node.documentCount))
+                            }
+                        }
+                        .font(.system(size: 10, weight: .medium, design: .rounded))
+                        .foregroundStyle(colors.mutedText.swiftUIColor)
                     }
                     .padding(.horizontal, 6)
                     .padding(.vertical, 5)
                 }
-                .accessibilityLabel("Folder \(node.name), \(SidebarView.documentCountLabel(node.documentCount))")
+                .accessibilityLabel("Folder \(node.name), \(pending ? "Contents not listed yet" : SidebarView.documentCountLabel(node.documentCount))")
                 .libraryItem(store, id: DocumentID(libraryID: node.libraryID, relativePath: node.relativePath), folder: true, focused: focused)
                 .focused($focused)
                 .onChange(of: store.itemFeedback.focusRequest, initial: true) { _, request in

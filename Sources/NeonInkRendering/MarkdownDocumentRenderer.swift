@@ -537,7 +537,9 @@ public enum MarkdownDocumentRenderer {
             imageLoadingPolicy: localOnlyImagePolicy,
             appearance: mkAppearance
         )
-        let rootLayout = await solver.solve(node: document, constrainedToWidth: effectiveWidth)
+        var markers = [String: LocalImage]()
+        let prepared = prepareAttachments(document, context: images?.context, markers: &markers)
+        let rootLayout = await solver.solve(node: prepared, constrainedToWidth: effectiveWidth)
 
         if Task.isCancelled {
             return .empty
@@ -663,7 +665,7 @@ public enum MarkdownDocumentRenderer {
                 }
             }
 
-            if let images { await embedImages(in: blockAttr, using: images, width: contentWidth - 2 * proseInset) }
+            if let images { await embedImages(in: blockAttr, using: images, markers: markers, width: contentWidth - 2 * proseInset) }
 
             // Ensure comfortable breathing room when a non-table block follows a table.
             if previousWasTable && !isTable {

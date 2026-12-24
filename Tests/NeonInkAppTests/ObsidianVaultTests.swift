@@ -49,7 +49,7 @@ struct ObsidianVaultTests {
         #expect(ObsidianRegistry.suggestions(from: Data("{".utf8)).isEmpty)
     }
 
-    @Test func `preview prunes excluded folders and links and reports placeholders`() throws {
+    @Test func `preview prunes excluded folders and links and ignores unconfirmed placeholders`() throws {
         let root = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
         let fm = FileManager.default
@@ -64,7 +64,7 @@ struct ObsidianVaultTests {
         #expect(preview.markdown == 1)
         #expect(preview.html == 1)
         #expect(preview.excluded == [".obsidian", "build"])
-        #expect(preview.attachments == ["Photos/Sky.jpg"])
+        #expect(preview.attachments.isEmpty)
         #expect(preview.destination != nil)
         try fm.createDirectory(at: root.appending(path: "Attachment.rtfd"), withIntermediateDirectories: true)
         let package = VaultPreview.inspectFolder(root, libraries: []) { $0.pathExtension != "rtfd" }
@@ -75,8 +75,9 @@ struct ObsidianVaultTests {
         #expect(offline.unavailable == ["Note.md"])
         try Data().write(to: root.appending(path: ".Remote.md.icloud"))
         let legacy = VaultPreview.inspectFolder(root, libraries: [])
-        #expect(legacy.unavailable == ["Remote.md"])
-        #expect(legacy.destination == nil)
+        #expect(legacy.unavailable.isEmpty)
+        #expect(legacy.markdown == 1)
+        #expect(legacy.destination != nil)
     }
 
     @Test func `existing exclusions and nested roots`() throws {
@@ -143,13 +144,23 @@ struct ObsidianVaultTests {
         let placeholder = root.appending(path: ".Sunrise.md.icloud")
         try Data().write(to: placeholder)
         try Data().write(to: root.appending(path: ".Harbour.jpg.icloud"))
-        let blocked = VaultPreview.inspectFolder(root, libraries: [])
+        try Data().write(to: root.appending(path: "Guide.html"))
+        let drive = ICloudDrive { url in
+            let remote = url.pathExtension == "icloud" || url.pathExtension == "html"
+            return ICloudMetadata(isUbiquitous: true, availability: remote ? .cloudOnly : .local)
+        }
+        let cloud = ICloudDrive.$current.withValue(drive) { VaultPreview.inspectFolder(root, libraries: []) }
+        #expect(cloud.destination != nil)
+        #expect(cloud.unavailable.isEmpty)
+        #expect(cloud.markdown == 1 && cloud.html == 1 && cloud.cloudDocuments == 2)
+        #expect(cloud.attachments == ["Harbour.jpg"])
+        let blocked = ICloudDrive.$current.withValue(drive) {
+            VaultPreview.inspectFolder(root, libraries: []) { _ in false }
+        }
         #expect(blocked.destination == nil)
-        #expect(blocked.unavailable == ["Sunrise.md"])
-        let reveal = try #require(blocked.firstRequired?.reveal)
-        #expect(LibraryFileSystem.filesystemIdentity(of: reveal) == LibraryFileSystem.filesystemIdentity(of: root))
         try FileManager.default.moveItem(at: placeholder, to: root.appending(path: "Sunrise.md"))
-        let ready = VaultPreview.inspectFolder(root, libraries: [])
+        let ready = ICloudDrive.$current.withValue(drive) { VaultPreview.inspectFolder(root, libraries: []) }
+        #expect(ready.cloudDocuments == 1)
         #expect(ready.destination != nil)
         #expect(ready.unavailable.isEmpty)
         #expect(ready.attachments == ["Harbour.jpg"])

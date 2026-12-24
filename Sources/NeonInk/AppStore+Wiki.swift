@@ -17,6 +17,7 @@ extension AppStore {
         wikiIndexes[library.id] = inventory
         wikiTask?.cancel()
         let coordinator = searchCoordinator
+        let drive = ICloudDrive.current
         wikiTask = Task { [weak self] in
             let lookup = Task.detached(priority: .userInitiated) {
                 let index = await inventory.value
@@ -24,7 +25,10 @@ extension AppStore {
                 let notes = index.targets(link, from: source.relativePath, indexedAliases: aliases ?? [:])
                 if retry {
                     let refreshed = context.retryNoteIndex(matching: link).targets(link, from: source.relativePath)
-                    let available = Set(refreshed + notes.filter { context.file($0) != nil })
+                    let available = Set(refreshed + notes.filter {
+                        let state = drive.metadata(in: library, relativePath: $0)
+                        return state.isLocal || state.needsDownload
+                    })
                     if !available.isEmpty { return available.sorted() }
                 } else if !notes.isEmpty { return notes }
                 return context.attachmentIndex(matching: link).targets(link, from: source.relativePath)
@@ -46,6 +50,10 @@ extension AppStore {
     }
 
     func openWiki(_ target: DocumentID, choice: LinkChoice, in library: LibraryRecord, reveal: Bool = false) {
+        if !target.isWikiAttachment, ICloudDrive.current.metadata(in: library, relativePath: target.relativePath).needsDownload {
+            openLinkedDocument(target, fragment: choice.fragment)
+            return
+        }
         guard let file = WikiLibrary(library: library, source: choice.source).file(target.relativePath) else {
             unavailableReference(choice.href, knownAttachment: target.isWikiAttachment)
             return

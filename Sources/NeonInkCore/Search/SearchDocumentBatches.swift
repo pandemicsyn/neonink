@@ -41,9 +41,10 @@ enum SearchDocumentBatches {
                 // the long reads at the end of a batch. Each parser is local to a file.
                 let pending = OSAllocatedUnfairLock(initialState: batch.indices.sorted { batch[$0].fileSize < batch[$1].fileSize })
                 let ready = OSAllocatedUnfairLock(initialState: [(Int, Record)]())
+                let drive = ICloudDrive.current
                 DispatchQueue.concurrentPerform(iterations: workers) { _ in
                     while let position = pending.withLock({ $0.popLast() }) {
-                        let record = autoreleasepool { prepare(batch[position]) }
+                        let record = ICloudDrive.$current.withValue(drive) { autoreleasepool { prepare(batch[position]) } }
                         ready.withLock { $0.append((position, record)) }
                     }
                 }

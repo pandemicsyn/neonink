@@ -3,6 +3,7 @@ import CryptoKit
 import NeonInkCore
 import NeonInkKit
 import NeonInkLinks
+import Observation
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -100,7 +101,15 @@ struct MarkdownTarget: Sendable {
     }
 
     func load() throws -> LoadedDocument {
-        try DocumentLoader.loadStandalone(documentID: id, in: scope)
+        do {
+            return try DocumentLoader.loadStandalone(documentID: id, in: scope)
+        } catch {
+            let state = ICloudDrive.current.metadata(at: url)
+            if state.needsDownload || state.availability == .unavailable {
+                throw FileOpenError("Download “\(id.fileName)” in Finder, then reopen it.")
+            }
+            throw error
+        }
     }
 }
 
@@ -154,7 +163,14 @@ final class MarkdownWindows {
             hasDraft = false
         }
         try Task.checkCancellation()
-        let loaded = try await Task.detached(priority: .userInitiated) { try file.load() }.value
+        let drive = ICloudDrive.current
+        let loaded = try await Task.detached(priority: .userInitiated) {
+            let state = drive.metadata(at: file.url)
+            guard !state.needsDownload, state.availability != .unavailable else {
+                throw FileOpenError("Download “\(file.id.fileName)” in Finder, then reopen it.")
+            }
+            return try file.load()
+        }.value
         try Task.checkCancellation()
         guard !quitting else { return true }
         if let window = windows[file.url] {
@@ -199,7 +215,9 @@ extension AppSceneCoordinator {
         }.value
         try Task.checkCancellation()
         guard !isTerminating, !files.quitting else { return }
-        if try await files.openIfStandalone(target, heading: heading.map { .init(title: $0) }) { return }
+        if !target.connected || files.contains(target.url) {
+            if try await files.openIfStandalone(target, heading: heading.map { .init(title: $0) }) { return }
+        }
         guard !isTerminating, !files.quitting, !Task.isCancelled else { return }
         guard let live = store.library(for: target.id.libraryID), live.rootPath == target.scope.rootPath,
               live.rootIdentity == target.scope.rootIdentity, live.exclusions == target.scope.exclusions else {
@@ -207,6 +225,7 @@ extension AppSceneCoordinator {
         }
         _ = openMainWindow()
         if store.currentDocumentID == target.id, store.sourceEditor.isEditing {
+            store.cancelPendingOpen()
             store.noteDrafts.park()
             store.closeWhatsNew()
             if heading != nil { throw FileOpenError("Return to Read to jump to a heading.") }
@@ -215,8 +234,15 @@ extension AppSceneCoordinator {
         let navigation = heading.map {
             NavigationEntry(documentID: target.id, anchor: nil, mode: .read, linkHeading: .init(title: $0))
         }
-        store.openDocument(target.id, navigation: navigation)
-        await store.loadTask?.value
+        store.startDocumentOpen(DocumentOpenRequest(id: target.id, navigation: navigation, external: .finder))
+        // Keep Finder events ordered for local files. A slow transfer must
+        // release the queue so a later request can supersede it.
+        let load = store.loadTask
+        for await pending in Observations({ store.hasPendingReaderOpen && store.documentDownload == nil }) {
+            if !pending { break }
+        }
+        if store.documentDownload?.phase == .waiting { return }
+        await load?.value
         if heading != nil { await store.renderTask?.value }
     }
 }

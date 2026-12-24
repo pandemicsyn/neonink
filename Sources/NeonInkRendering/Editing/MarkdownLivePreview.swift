@@ -247,8 +247,13 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
                                 caret: reveal ? active - range.location : nil)
     }
 
+    private func isDownload(_ attachment: NSTextAttachment) -> Bool {
+        guard let action = (attachment as? MediaAttachment)?.action, let source = media.wikiImages?.context.source else { return false }
+        return AttachmentAction.target(action, from: source) != nil
+    }
+
     /// Returns false for ordinary selection, modified clicks and non-rendered media.
-    public func handleClick(at point: NSPoint, openLink: ((String) -> Void)? = nil) -> Bool {
+    public func handleClick(at point: NSPoint, openLink: ((String) -> Void)? = nil, download: ((String) -> Void)? = nil) -> Bool {
         guard let view, view.isEditable, !view.hasMarkedText(), let text = view.textStorage?.mutableString else { return false }
         // A click in the right half of an attachment can resolve to a
         // following newline. Use the drawn fragment for cell hit testing.
@@ -256,10 +261,14 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
         if let content = view.textContentStorage, let fragment = view.textLayoutManager?.textLayoutFragment(for: position),
            let paragraph = fragment.textElement as? NSTextParagraph, paragraph.attributedString.length > 0,
            let attachment = paragraph.attributedString.attribute(.attachment, at: 0, effectiveRange: nil) as? NSTextAttachment,
-           attachment is LivePreviewTableSection || openLink != nil {
+           attachment is LivePreviewTableSection || openLink != nil || isDownload(attachment) {
             let start = fragment.rangeInElement.location
             let rect = fragment.frameForTextAttachment(at: start).offsetBy(dx: fragment.layoutFragmentFrame.minX, dy: fragment.layoutFragmentFrame.minY)
             guard rect.contains(position) else { return false }
+            if let action = (attachment as? MediaAttachment)?.action, let activate = openLink ?? download {
+                activate(action)
+                return true
+            }
             if let openLink, let link = (attachment as? MediaAttachment)?.wiki {
                 openLink(link.href)
                 return true
@@ -320,7 +329,9 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
         return (box, range)
     }
 
-    public var selectedImage: WikiLink? {
+    package func refreshAttachments() { media.refreshAttachments() }
+
+    package var selectedAttachment: (href: String, imageDescription: String)? {
         guard let view, view.isEditable, !view.hasMarkedText(), let text = view.textStorage?.mutableString else { return nil }
         let selection = view.selectedRange()
         guard selection.length == 0, selection.location <= text.length else { return nil }
@@ -328,11 +339,13 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
         guard range.length <= LivePreviewMarkup.maxLength, !media.isCode(at: range.location),
               media.block(at: range.location) == nil else { return nil }
         let line = text.substring(with: range)
-        guard LivePreviewMedia.imagePrefix(in: line) != nil,
-              let link = WikiLink.matches(line).first, link.isImage,
-              link.raw == line.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
-        return link
+        guard let href = LivePreviewMedia.extractImageSource(from: line) else { return nil }
+        if let link = WikiLink.decode(href) { return (link.href, link.imageDescription) }
+        guard let source = media.wikiImages?.context.source, let path = MarkdownAttachment.path(href, from: source.relativePath, image: true) else { return nil }
+        return (MarkdownAttachment.href(for: path), (path as NSString).lastPathComponent)
     }
+
+    public var selectedImage: WikiLink? { selectedAttachment.flatMap { WikiLink.decode($0.href) } }
 
     public var canToggleTaskAtSelection: Bool { selectedTask() != nil }
 

@@ -1456,7 +1456,9 @@ final class ReaderAndHTMLTests: XCTestCase {
             "Blocked navigation banner must not expose raw URL text."
         )
 
-        let allowedPolicy = evaluateDecisionPolicy(on: controller, webView: webView, url: report2URL)
+        let page = try XCTUnwrap(webView.url)
+        XCTAssertEqual(page.scheme, HTMLIsolation.resourceScheme)
+        let allowedPolicy = evaluateDecisionPolicy(on: controller, webView: webView, url: page)
         XCTAssertEqual(allowedPolicy.policy, .allow)
         XCTAssertFalse(allowedPolicy.allowsJavaScript)
     }

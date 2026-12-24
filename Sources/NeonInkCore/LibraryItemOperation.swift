@@ -2,9 +2,11 @@ import Darwin
 import Foundation
 
 public enum ItemOperationError: LocalizedError {
-    case restrictedCopy, noReceipt, invalid, changed, occupied, unavailable, unsafe, partial(String)
+    case notDownloaded(String), itemUnavailable(String), restrictedCopy, noReceipt, invalid, changed, occupied, unavailable, unsafe, partial(String)
     public var errorDescription: String? {
         switch self {
+        case .notDownloaded(let name): "Download “\(name)” in Finder, then try again."
+        case .itemUnavailable(let name): "Can’t access “\(name)”. Check its location and permissions in Finder."
         case .restrictedCopy: "A locked item or read-only folder prevents copying. Check permissions in Finder."
         case .noReceipt: "The item is in Trash. Use Finder to restore it."
         case .invalid: "Choose a visible name in this library. Keep the file extension and choose a folder outside the source."
@@ -64,7 +66,7 @@ public struct LibraryItemPlan: Sendable {
     }
 
     private static func directory(_ path: String, root: PinnedFileAccess.PinnedRoot) throws -> Int32 {
-        let fd = openat(root.fd, path.isEmpty ? "." : path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
+        let fd = LocalFileAccess.openat(root.fd, path.isEmpty ? "." : path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
         guard fd >= 0 else { throw ItemOperationError.changed }
         let expected = root.realPath + (path.isEmpty ? "" : "/" + path)
         guard PinnedFileAccess.realPathForFD(fd) == expected else {
@@ -106,7 +108,11 @@ public struct LibraryItemPlan: Sendable {
                       destination.lowercased() == source.lowercased(),
                       fstatat(parent, source.itemName, &original, AT_SYMLINK_NOFOLLOW) == 0,
                       original.st_ino == info.st_ino else { throw ItemOperationError.occupied }
-            } else if errno != ENOENT { throw ItemOperationError.unavailable }
+            } else if errno != ENOENT {
+                throw ItemOperationError.unavailable
+            } else if LocalFileAccess.hasPlaceholder(in: parent, named: destination.itemName) {
+                throw ItemOperationError.occupied
+            }
         } else { parentIdentity = nil }
 
         var found = [String: Entry]()
@@ -141,6 +147,14 @@ public struct LibraryItemPlan: Sendable {
                                                                isCaseSensitiveVolume: root.isCaseSensitiveVolume, isDirectory: entry.folder)
                       }) else { throw ItemOperationError.unsafe }
             }
+            // Validate the complete source before creating a staging folder. A copy of a
+            // folder must not fetch all its offloaded children or leave a partial tree.
+            if action == .copy || entry.folder && info.st_flags & UInt32(SF_DATALESS) != 0 {
+                let url = URL(fileURLWithPath: root.realPath + "/" + path, isDirectory: entry.folder)
+                let status = ICloudDrive.current.metadata(at: url)
+                if status.needsDownload { throw ItemOperationError.notDownloaded(path.itemName) }
+                guard status.isLocal else { throw ItemOperationError.itemUnavailable(path.itemName) }
+            }
             found[path] = entry
             guard entry.folder else { return }
             let fd = try Self.directory(path, root: root)
@@ -159,7 +173,9 @@ public struct LibraryItemPlan: Sendable {
         }
         let parent = try Self.directory(source.parentPath, root: root)
         defer { close(parent) }
-        try visit(source, parent: parent)
+        try ICloudDrive.withoutMaterializing {
+            try visit(source, parent: parent)
+        }
         if found[source]?.folder == false {
             let ext = (source as NSString).pathExtension
             guard DocumentFormat.from(fileExtension: ext) != nil,
@@ -210,7 +226,7 @@ public struct LibraryItemPlan: Sendable {
         } else {
             // Trash is a system service. Opening ~/.Trash itself requires privacy
             // privileges that are unnecessary for trashing a single item.
-            let check = openat(root.fd, source, O_EVTONLY | O_NOFOLLOW_ANY | O_CLOEXEC)
+            let check = LocalFileAccess.openat(root.fd, source, O_EVTONLY | O_NOFOLLOW_ANY | O_CLOEXEC)
             guard check >= 0 else { throw ItemOperationError.changed }
             defer { close(check) }
             var info = stat()
@@ -225,6 +241,7 @@ public struct LibraryItemPlan: Sendable {
     }
 
     private static func rename(_ from: Int32, _ old: String, _ to: Int32, _ new: String) throws {
+        guard !LocalFileAccess.hasPlaceholder(in: to, named: new) else { throw ItemOperationError.occupied }
         guard renameatx_np(from, old, to, new, UInt32(RENAME_EXCL)) == 0 else {
             throw errno == EEXIST ? ItemOperationError.occupied : ItemOperationError.unavailable
         }
@@ -246,15 +263,19 @@ public struct LibraryItemPlan: Sendable {
                     guard mkdirat(parent, target.itemName, 0o700) == 0 else { throw ItemOperationError.unavailable }
                     continue
                 }
-                let input = openat(root.fd, path, O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC)
+                let input = LocalFileAccess.openat(root.fd, path, O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC)
                 guard input >= 0 else { throw ItemOperationError.changed }
                 defer { close(input) }
                 var info = stat()
                 guard fstat(input, &info) == 0, info.st_ino == entries[path]?.inode, info.st_mode & S_IFMT == S_IFREG else { throw ItemOperationError.changed }
-                let output = openat(fd, target, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW_ANY | O_CLOEXEC, 0o600)
-                guard output >= 0 else { throw ItemOperationError.unavailable }
-                defer { close(output) }
-                guard fcopyfile(input, output, nil, copyfile_flags_t(COPYFILE_DATA | COPYFILE_XATTR | COPYFILE_STAT)) == 0 else { throw ItemOperationError.unavailable }
+                try LocalFileAccess.withContents(of: input, or: ItemOperationError.itemUnavailable(path.itemName)) {
+                    let output = openat(fd, target, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW_ANY | O_CLOEXEC, 0o600)
+                    guard output >= 0 else { throw ItemOperationError.unavailable }
+                    defer { close(output) }
+                    guard fcopyfile(input, output, nil, copyfile_flags_t(COPYFILE_DATA | COPYFILE_XATTR | COPYFILE_STAT)) == 0 else {
+                        throw ItemOperationError.unavailable
+                    }
+                }
             }
             // Apply folder permissions and Finder metadata only after writing children.
             for path in paths.reversed() where entries[path]?.folder == true {
@@ -351,6 +372,8 @@ public extension LibrarySnapshot {
     /// even when the editor wrote identical bytes to a new inode.
     func hasSameItemInventory(as other: LibrarySnapshot) -> Bool {
         guard scannedRootIdentity == other.scannedRootIdentity, folders == other.folders,
+              isICloudDrive == other.isICloudDrive, cloudDocuments == other.cloudDocuments,
+              unavailableDocuments == other.unavailableDocuments, unlistedFolders == other.unlistedFolders,
               documents.count == other.documents.count else { return false }
         return documents.allSatisfy { id, document in
             guard let previous = other.documents[id] else { return false }

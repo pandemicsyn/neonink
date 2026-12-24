@@ -192,7 +192,7 @@ enum PinnedFileAccess {
                 let flags: Int32 = isLeaf
                     ? (O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
                     : (O_SEARCH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-                let nextFD = Darwin.openat(currentFD, component, flags)
+                let nextFD = LocalFileAccess.openat(currentFD, component, flags)
                 _ = Darwin.close(currentFD)
                 if nextFD < 0 {
                     throw DocumentReadError.libraryUnavailable(libraryID: library.id)
@@ -428,7 +428,9 @@ enum PinnedFileAccess {
             )
         }
 
-        let data = try readAllBytes(from: opened.fd, path: path, maxBytes: maxBytes)
+        let data = try LocalFileAccess.withContents(of: opened.fd, or: DocumentReadError.unreadableDocument(path: path)) {
+            try readAllBytes(from: opened.fd, path: path, maxBytes: maxBytes)
+        }
 
         // Re-verify descriptor containment after reading before returning bytes.
         let canonicalPath = try verifyOpenedFileWithinRoot(
@@ -745,6 +747,7 @@ enum PinnedFileAccess {
         pathPrefix: String? = nil,
         formatFilter: DocumentFormat? = nil,
         localPreview: LocalPreview? = nil,
+        onIncomplete: () -> Void = {},
         hooks: TestHooks = TestHooks()
     ) throws -> [DiscoveredFile] {
         try verifyPinnedRootUnchanged(pinnedRoot, hooks: hooks)
@@ -767,6 +770,7 @@ enum PinnedFileAccess {
         }
 
         func requireCompletePreview() throws {
+            onIncomplete()
             if localPreview != nil {
                 throw DocumentReadError.libraryUnavailable(libraryID: pinnedRoot.libraryID)
             }
@@ -784,6 +788,13 @@ enum PinnedFileAccess {
                 return
             }
 
+            // A directory can be present even while its listing is offloaded.
+            // Never descend on behalf of an agent or claim that it is empty.
+            guard let directory = realPathForFD(directoryFD),
+                  ICloudDrive.current.metadata(at: URL(fileURLWithPath: directory, isDirectory: true)).isLocal else {
+                try requireCompletePreview()
+                return
+            }
             let dupFD = Darwin.fcntl(directoryFD, F_DUPFD_CLOEXEC, 0)
             guard dupFD >= 0 else { try requireCompletePreview(); return }
 
@@ -801,17 +812,16 @@ enum PinnedFileAccess {
                     if errno != 0 { try requireCompletePreview() }
                     break
                 }
-                let name = withUnsafePointer(to: &entryPtr.pointee.d_name) { ptr -> String in
+                let physicalName = withUnsafePointer(to: &entryPtr.pointee.d_name) { ptr -> String in
                     let capacity = MemoryLayout.size(ofValue: entryPtr.pointee.d_name)
                     return ptr.withMemoryRebound(to: CChar.self, capacity: capacity) {
                         String(cString: $0)
                     }
                 }
 
-                // Skip `.` / `..` and all hidden files/directories (leading `.`).
-                if name.isEmpty || name.hasPrefix(".") {
-                    continue
-                }
+                let placeholder = ICloudDrive.logicalName(forPlaceholder: physicalName)
+                let name = placeholder ?? physicalName
+                guard !name.isEmpty, name.unicodeScalars.first != "." else { continue }
 
                 let relPath = relativeDir.isEmpty ? name : "\(relativeDir)/\(name)"
 
@@ -822,11 +832,22 @@ enum PinnedFileAccess {
                 }
 
                 var st = stat()
-                guard Darwin.fstatat(directoryFD, name, &st, AT_SYMLINK_NOFOLLOW) == 0 else {
+                guard Darwin.fstatat(directoryFD, physicalName, &st, AT_SYMLINK_NOFOLLOW) == 0 else {
                     if errno != ENOENT { try requireCompletePreview() }
                     continue
                 }
-                if case .exclusionInventory = localPreview, st.st_flags & UInt32(UF_HIDDEN) != 0 {
+                if let placeholder {
+                    // Only expose the logical name of a real iCloud stub. A regular file
+                    // with the same name wins during a provider transition.
+                    guard st.st_mode & S_IFMT == S_IFREG,
+                          DocumentFormat.from(fileExtension: (name as NSString).pathExtension) != nil,
+                          !isExcluded(relPath, isDirectory: false),
+                          let directory = realPathForFD(directoryFD),
+                          ICloudDrive.current.metadata(at: URL(fileURLWithPath: directory + "/" + physicalName, isDirectory: false)).isUbiquitous
+                    else { continue }
+                    var real = stat()
+                    guard fstatat(directoryFD, placeholder, &real, AT_SYMLINK_NOFOLLOW) != 0, errno == ENOENT else { continue }
+                } else if case .exclusionInventory = localPreview, st.st_flags & UInt32(UF_HIDDEN) != 0 {
                     continue
                 }
 
@@ -851,7 +872,7 @@ enum PinnedFileAccess {
                         }
                     }
 
-                    let childFD = Darwin.openat(
+                    let childFD = LocalFileAccess.openat(
                         directoryFD,
                         name,
                         O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
@@ -935,7 +956,9 @@ enum PinnedFileAccess {
             }
         }
 
-        try walk(directoryFD: pinnedRoot.fd, relativeDir: "")
+        try ICloudDrive.withoutMaterializing {
+            try walk(directoryFD: pinnedRoot.fd, relativeDir: "")
+        }
         try verifyPinnedRootUnchanged(pinnedRoot, hooks: hooks)
         discovered.sort { $0.relativePath < $1.relativePath }
         return discovered
@@ -959,7 +982,7 @@ enum PinnedFileAccess {
         var ownsCurrentDirFD = false
 
         for dirComponent in components.dropLast() {
-            let nextDirFD = Darwin.openat(
+            let nextDirFD = LocalFileAccess.openat(
                 currentDirFD,
                 dirComponent,
                 O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
@@ -997,7 +1020,7 @@ enum PinnedFileAccess {
         }
 
         let fileName = components[components.count - 1]
-        let fileFD = Darwin.openat(
+        let fileFD = LocalFileAccess.openat(
             currentDirFD,
             fileName,
             O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC

@@ -108,7 +108,7 @@ public final class MarkdownSourceTextView: NSTextView {
         let flags = event.modifierFlags.intersection([.shift, .control, .option, .command])
         if event.clickCount == 1, flags.isEmpty || (flags == .command && onOpenLink != nil),
            livePreview?.handleClick(at: convert(event.locationInWindow, from: nil),
-                                    openLink: flags == .command ? onOpenLink : nil) == true { return }
+                                    openLink: flags == .command ? onOpenLink : nil, download: onOpenLink) == true { return }
         super.mouseDown(with: event)
     }
 
@@ -426,7 +426,7 @@ public final class MarkdownSourceTextView: NSTextView {
 
     // MARK: - Keyboard Shortcuts
 
-    private func openSelectedImage(_ image: WikiLink, using open: (String) -> Void) {
+    private func openSelectedImage(_ image: (href: String, imageDescription: String), using open: (String) -> Void) {
         if let window {
             let caret = firstRect(forCharacterRange: selectedRange(), actualRange: nil)
             let rect = convert(window.convertFromScreen(caret), from: nil)
@@ -439,9 +439,9 @@ public final class MarkdownSourceTextView: NSTextView {
 
     override public func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
         let inherited = super.accessibilityCustomActions()
-        if let image = livePreview?.selectedImage, onOpenLink != nil {
+        if let image = livePreview?.selectedAttachment, onOpenLink != nil {
             return (inherited ?? []) + [NSAccessibilityCustomAction(name: "Show attachment options for \(image.imageDescription)") { [weak self] in
-                guard let self, livePreview?.selectedImage?.href == image.href, let onOpenLink else { return false }
+                guard let self, livePreview?.selectedAttachment?.href == image.href, let onOpenLink else { return false }
                 openSelectedImage(image, using: onOpenLink)
                 return true
             }]
@@ -464,7 +464,7 @@ public final class MarkdownSourceTextView: NSTextView {
         if event.keyCode == 36 || event.keyCode == 76,
            event.modifierFlags.intersection([.command, .option, .control, .shift]) == [.option, .command],
            let livePreview {
-            if let image = livePreview.selectedImage, let onOpenLink {
+            if let image = livePreview.selectedAttachment, let onOpenLink {
                 openSelectedImage(image, using: onOpenLink)
                 return true
             }

@@ -6,6 +6,7 @@ import NeonInkRendering
 
 public extension AppStore {
     func openWhatsNew() {
+        cancelPendingOpen()
         noteDrafts.park()
         if whatsNewUpgradeState.markHandled() {
             saveImmediately()

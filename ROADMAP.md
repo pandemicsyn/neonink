@@ -80,7 +80,7 @@ An agent edit during an unsaved human edit leaves both versions recoverable. Ope
 
 ## 7. Navigate and organize your workspace
 
-The folder tree on disk stays at the center of navigation. Start with [creating and organizing files and folders](docs/features.md#create-and-organize-files-and-folders) inside a library. The checked items are available in [1.0 beta 5](docs/releases.md). Next comes [iCloud Drive support](docs/features.md#icloud-drive), followed by favorites, pins and smart collections. The [interface and workflow findings](https://neonink.app/audit/) guide the changes to the existing reader. Side-by-side HTML comparison shipped in [1.0 beta 2](docs/releases.md).
+The folder tree on disk stays at the center of navigation. Start with [creating and organizing files and folders](docs/features.md#create-and-organize-files-and-folders) inside a library. [1.0 beta 5](docs/releases.md) includes the first group of changes below. [iCloud Drive support](docs/features.md#icloud-drive) is in the development build. Favorites, pins and smart collections are next. The [interface and workflow findings](https://neonink.app/audit/) guide the changes to the existing reader. Side-by-side HTML comparison shipped in [1.0 beta 2](docs/releases.md).
 
 - [x] Create a Markdown note or a subfolder at the library root or inside any writable folder. Show empty folders and open a new note ready to type.
 - [x] Copy, move and rename files and folders within a library. Prevent accidental overwrites. Keep drafts and review history with moved items and give copies a fresh start.
@@ -104,9 +104,11 @@ The [import tests](Tests/NeonInkAppTests/BearConversionPlanTests.swift) cover pr
 
 **iCloud Drive**
 
-- [ ] Show which libraries use iCloud Drive. List cloud-only documents by name and path without downloading them during browsing, indexing or background agent checks.
-- [ ] Download a cloud-only document when the reader opens it. Show progress for longer waits, let the reader retry a failed download and keep local documents usable offline.
-- [ ] Offer an inline download for an attachment in iCloud. Show the image or file actions when it arrives. Distinguish a pending download from a broken link or a permissions problem.
+- [x] Show which libraries use iCloud Drive. List cloud-only documents by name and path without downloading them during browsing, indexing or background agent checks.
+- [x] Download a cloud-only document when the reader opens it. Show progress for longer waits, let the reader retry a failed download and keep local documents usable offline.
+- [x] Offer an inline download for an attachment in iCloud. Show the image or file actions when it arrives. Distinguish a pending download from a broken link or a permissions problem.
+
+The [folder and vault tests](Tests/NeonInkAppTests/AppStoreReaderAndReviewTests.swift) open a note from Quick Open, download one image and reopen both offline without requesting other files. Tests also cover [incomplete folders](Tests/NeonInkTests/Changes/CloudLibraryTests.swift), [cancellation and retry](Tests/NeonInkAppTests/ICloudDocumentOpenTests.swift), [attachments](Tests/NeonInkTests/CloudAttachmentTests.swift), [HTML assets](Tests/NeonInkTests/HTMLInteractionPolicyTests.swift) and [agent access](Tests/NeonInkTests/ICloudLocalAccessTests.swift). The full build and test suite passed on a Mac mini. We also ran 45 file and library tests on case-sensitive APFS. The Mac walkthrough used sample notes and simulated downloads. A live iCloud Drive sync check is still outstanding.
 
 **Favorites and collections**
 

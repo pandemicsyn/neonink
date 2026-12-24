@@ -2,7 +2,7 @@
 
 The [product vision](../PRODUCT.md) explains who Neon Ink is for. This catalog covers the reader, review and editing workflows, and longer-term ideas. Check the [roadmap](../ROADMAP.md) for delivery and verification status.
 
-This guide covers [Neon Ink 1.0 beta 5](releases.md).
+This guide covers [Neon Ink 1.0 beta 5](releases.md). The [iCloud Drive](#icloud-drive) changes are in the development build.
 
 Two workflows should feel equally natural. Open years of existing notes and find a paragraph without setting up an agent. Or ask an agent for a draft, review it in Neon Ink and follow the revisions as they arrive.
 
@@ -34,17 +34,19 @@ Neon Ink shows every [theme](themes.md) in one gallery and marks HTML files with
 - **Follow wiki links.** Click `[[Iceland]]` in Read or Command-click in Live. Use `[[Trips/Iceland#Route|Directions]]` to give a section a shorter label or `[[#Route]]` to stay in this note. Use a name from the note’s YAML `aliases` list once indexing finishes, or include `.md` or `.markdown` to specify a filename. For a relative path, start with `./` or `../`. When several paths match, use the arrow keys to choose a folder, then press Return to open or Escape to cancel. Plain links keep Read or Live. A heading in another note opens in Read. Press ⌘[ to return to your previous mode and passage. For an unavailable reference, retry or search the library’s text for the name without its file extension. The Backlinks panel shows the source heading and nearby text for unambiguous wiki references. The agent tool `get_backlinks` still reads ordinary links only.
 - **Use embeds.** Put `![[Blue hour.png|480]]` on its own line for a 480-point preview, or use `480x320` to set both dimensions. Read and Live align the picture with the text and shrink it to fit a narrower column. Use `![[Blue hour.png|Northern lights over the ridge]]` to supply a description instead of a size. Click the image in Read or Command-click it in Live to see the filename, folder and actions. In Live you can also put the caret on the image line and press Option-Command-Return. Press Return to open a supported file like a PNG or PDF, or reveal a CSV in Finder. Escape closes the sheet. A section embed like `![[Iceland#Route]]` links to the original section. Comparisons keep the saved reference.
 - [Organize files and folders](#create-and-organize-files-and-folders), [open an Obsidian vault](#import-obsidian-vaults), [import from Bear](#import-from-bear) or [search by tag](#tags-and-smart-collections).
-- **Planned for milestone 7.** [iCloud Drive](#icloud-drive), favorites, pins and [smart collections](#tags-and-smart-collections).
+- **Planned for milestone 7.** Favorites, pins and [smart collections](#tags-and-smart-collections).
 - **Future ideas.** Recents, YAML frontmatter filters, broken-link and unlinked-mention discovery, templates, daily notes and global quick capture.
 
 ### iCloud Drive
 
-**Planned for [milestone 7](../ROADMAP.md#7-navigate-and-organize-your-workspace).** Neon Ink will recognize any library in iCloud Drive, whether you add an ordinary folder or open an Obsidian vault in place. macOS handles syncing.
+**In the development build.** Add an ordinary folder in iCloud Drive or [open an Obsidian vault](#import-obsidian-vaults) in place. macOS handles syncing.
 
-- **Find your files.** A cloud in the sidebar will identify a library in iCloud Drive. In the document list, a cloud with a down arrow will mark files that need downloading. The download icon will disappear once the file is on this Mac.
-- **Open one note.** Find a document by name or path and open it to download just that file. Full-text search will index local content only. Browsing, background scans and agent checks will leave other files in iCloud.
-- **Choose which attachments to download.** Photos and PDFs can stay in iCloud while you read. Choose **Download** beside an attachment to see the image or open the file. If the download fails, retry without leaving the note. A missing file or a permission problem will get its own explanation.
-- **Work offline.** Local files will remain available without a connection. To keep a whole folder on this Mac, use [Keep Downloaded in Finder](https://support.apple.com/guide/mac-help/work-with-folders-and-files-in-icloud-drive-mchl1a02d711/mac). Library exclusions and agent permissions will still apply.
+- **Find a file by name.** A cloud replaces the folder icon beside an iCloud library. A cloud with a down arrow beside a file means it still needs to download. Browse by folder or use Quick Open (`⌘K`) to find it by name or path. Quick Open shows **Download & Open** for files that need a download. Text search only includes documents on this Mac.
+- **Open one note.** Choose a document to download it. Keep reading while you wait, or choose **Cancel** to stay on the current note. macOS may finish the download in the background. If it fails, reconnect and choose **Retry**. Returning to a previous session, browsing, indexing and agent checks leave other files in iCloud.
+- **Choose attachments individually.** In Read or Live, click **Download** beside an embedded image or file. The image appears in the note as soon as it’s ready. For other files, choose **Open** or **Reveal in Finder** where available. A regular file link shows its options first. If several paths match, choose one. Missing files and permission problems have separate messages.
+- **Work offline.** Local files remain available without a connection. If a folder says **Contents not listed yet**, choose **Reveal in Finder**, make the folder available on this Mac, then choose **Refresh**. To keep an entire folder offline, use [Keep Downloaded in Finder](https://support.apple.com/guide/mac-help/work-with-folders-and-files-in-icloud-drive-mchl1a02d711/mac).
+
+HTML previews use local assets only. Hidden items, excluded paths and symbolic links remain outside the library. Opening a file leaves agent permissions unchanged.
 
 ### Create and organize files and folders
 
@@ -80,7 +82,7 @@ Choose **Import Obsidian Vaults…** during setup, from **+** beside Libraries o
 
 Select a location from Obsidian’s local list and press Return to preview it. Check the parent names beside matching vault names or use **Browse** to find another folder. You can choose any notes folder, even without Obsidian installed. Neon Ink checks only the folder you choose.
 
-Review excluded folders and unavailable files before adding the library. If a document or folder is waiting for iCloud, choose **Reveal in Finder**, download the missing item and choose **Check Again** (⌘R). Optional attachments can download later. See the [iCloud Drive plans](#icloud-drive) for opening files on demand.
+Review excluded folders and unavailable files before adding the library. Documents in [iCloud Drive](#icloud-drive) count toward the totals and can download when you open them. Optional attachments can wait, too. If a folder or document still needs attention, choose **Reveal in Finder**, check its availability and permissions, then choose **Check Again** (⌘R).
 
 If the vault is already inside a library, expand **Full paths** to check both locations. Open the selected folder directly if it appears in the sidebar. Excluded folders stay excluded. If the vault contains an existing library, open that library or browse to a separate folder. Your sharing settings stay the same.
 
@@ -168,6 +170,8 @@ Choose **Read** for passage annotations and shared feedback on saved Markdown. Y
 Open an HTML file to preview it without leaving Neon Ink. JavaScript runs by default, including after edits. Open the lock menu in the preview toolbar to reach the JavaScript setting. You can also choose **Settings → Privacy → Run JavaScript in all HTML files**. The setting applies to open previews and both sides of a comparison.
 
 HTML previews are read-only and block network access. You can select text, add private notes and share comments with either setting. Text inside a web component’s shadow tree can’t be annotated. Choose **Approve** in Review to approve the current revision.
+
+**Local assets in the development build.** Use relative paths such as `images/plot.png` for pictures, styles, scripts, fonts and media. Keep these files downloaded inside the library, outside hidden or excluded folders such as `vendor` and `build`. The preview blocks symbolic links and absolute `file://` URLs, even when they point inside the library. If a page looks incomplete, check its paths and use Finder to download any needed files from iCloud.
 
 ## Mermaid diagrams
 

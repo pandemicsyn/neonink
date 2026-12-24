@@ -4,6 +4,7 @@ import MarkdownKit
 @testable import NeonInk
 import NeonInkCore
 @testable import NeonInkRendering
+import Synchronization
 import WebKit
 import XCTest
 
@@ -929,6 +930,159 @@ final class AppStoreReaderAndReviewTests: XCTestCase {
         try await follow("[[Guide]]")
         XCTAssertNil(store.pendingLinkChoice)
         XCTAssertEqual(store.currentDocumentID?.relativePath, "Routes.md")
+    }
+
+    func testQuickOpenThenInlineImageDownloadsOnlyTheTwoChosenFilesInLibraryAndVault() async throws {
+        for vault in [false, true] {
+            let folder = try makeTempDirectory()
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let root = folder.appendingPathComponent("Field Notes", isDirectory: true)
+            let markdown = vault ? "![[Sky.png]]" : "![Sky](Sky.png)"
+            if vault { try writeUTF8("{}", to: ".obsidian/app.json", in: root) }
+            try writeUTF8("# Start", to: "Iceland/Start.md", in: root)
+            try writeUTF8("# Waterfalls", to: "Iceland/Waterfalls.md", in: root)
+            let file = try writeUTF8(markdown, to: "Iceland/Lagoon.md", in: root)
+            try writeTinyPNG(to: "Iceland/Sky.png", in: root)
+            let requests = Mutex<[String]>([])
+            let metadata: @Sendable (URL) -> ICloudMetadata = { url in
+                let name = url.lastPathComponent
+                let offline = ["Lagoon.md", "Waterfalls.md", "Sky.png"].contains(name) && !requests.withLock { $0.contains(name) }
+                return ICloudMetadata(isUbiquitous: true, availability: offline ? .cloudOnly : .local)
+            }
+            let drive = ICloudDrive(metadata: metadata, startDownload: { url in requests.withLock { $0.append(url.lastPathComponent) } })
+            let (store, _, _) = try makeStore(appSupportDir: folder.appendingPathComponent("Profile"))
+            defer { store.shutdownMonitoring() }
+            try await ICloudDrive.$current.withValue(drive) {
+                if vault {
+                    let preview = await VaultPreview.inspect(root, libraries: [])
+                    XCTAssertEqual(preview.cloudDocuments, 2)
+                    XCTAssertTrue(preview.open(in: store))
+                } else {
+                    XCTAssertNotNil(store.addLibrary(url: root))
+                }
+                let library = try XCTUnwrap(store.libraries.first)
+                for _ in 0..<200 where store.latestSnapshotsByLibrary[library.id] == nil {
+                    try await Task.sleep(for: .milliseconds(20))
+                }
+                let snapshot = try XCTUnwrap(store.latestSnapshotsByLibrary[library.id])
+                XCTAssertTrue(snapshot.isICloudDrive)
+                let matches = QuickOpenEngine.search(
+                    query: "Iceland/Lagoon.md", libraries: [library],
+                    documentsByLibrary: store.documentsByLibrary, scopeLibraryID: library.id
+                )
+                let result = try XCTUnwrap(matches.first)
+                XCTAssertEqual(result.id.relativePath, "Iceland/Lagoon.md")
+                XCTAssertTrue(result.item.isCloudOnly)
+                XCTAssertTrue(requests.withLock { $0.isEmpty })
+                store.openDocument(result.id)
+                await flushDocumentWork(store)
+                XCTAssertEqual(requests.withLock { $0 }, ["Lagoon.md"])
+                let text = try XCTUnwrap(store.renderedDocument?.attributedString)
+                let action = try XCTUnwrap(text.attribute(.link, at: 0, effectiveRange: nil) as? URL)
+                store.handleLinkTap(rawHref: action.absoluteString)
+                let choice = try XCTUnwrap(store.pendingLinkChoice)
+                XCTAssertEqual(choice.inlineImageDownload?.relativePath, "Iceland/Sky.png")
+                await AttachmentTransfer().downloadInlineImage(store: store, choice: choice)
+                await store.renderTask?.value
+                XCTAssertTrue(store.renderedDocument?.attributedString.string.contains("\u{fffc}") == true)
+                XCTAssertEqual(requests.withLock { $0 }, ["Lagoon.md", "Sky.png"])
+                XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), markdown)
+
+                // A fresh reader has no cached render and no network access.
+                let offline = ICloudDrive(metadata: metadata, startDownload: { _ in
+                    XCTFail("An offline reopen should use both local copies")
+                    throw ICloudDownloadError.unavailable
+                })
+                try await ICloudDrive.$current.withValue(offline) {
+                    let (reader, _, _) = try makeStore(appSupportDir: folder.appendingPathComponent("Offline"), libraries: [library])
+                    defer { reader.shutdownMonitoring() }
+                    reader.openDocument(result.id)
+                    await flushDocumentWork(reader)
+                    XCTAssertEqual(reader.loadedDocument?.sourceText, markdown)
+                    XCTAssertTrue(reader.renderedDocument?.attributedString.string.contains("\u{fffc}") == true)
+                    XCTAssertNil(reader.documentDownload)
+                }
+            }
+        }
+    }
+
+    func testAttachmentDownloadRetriesOnlyExplicitTargetAndRefreshesBothReferences() async throws {
+        let folder = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let root = folder.appendingPathComponent("Travel")
+        let source = "![[Blue hour.png]]\n\n![View](Blue%20hour.png)\n\n![[/Route.pdf]]"
+        let file = try writeUTF8(source, to: "Start.md", in: root)
+        try writeTinyPNG(to: "Blue hour.png", in: root)
+        try writeUTF8("unrelated", to: "Route.pdf", in: root)
+        try writeUTF8("model", to: "Model.stl", in: root)
+        try writeUTF8("another", to: "Maps/Route.pdf", in: root)
+        let library = LibraryRecord(displayName: "Travel", rootPath: root.path, rootIdentity: LibraryRootIdentity.capture(at: root))
+        let start = DocumentID(libraryID: library.id, relativePath: "Start.md")
+        let attempts = Mutex<[String]>([])
+        let drive = ICloudDrive(metadata: { url in
+            guard ["Blue hour.png", "Route.pdf", "Model.stl"].contains(url.lastPathComponent) else {
+                return ICloudMetadata(isUbiquitous: true, availability: .local)
+            }
+            let ready = url.lastPathComponent == "Blue hour.png" && attempts.withLock { $0.count == 2 }
+            return ICloudMetadata(isUbiquitous: true, availability: ready ? .local : .cloudOnly)
+        }, startDownload: { url in
+            let count = attempts.withLock { $0.append(url.lastPathComponent); return $0.count }
+            if count == 1 { throw ICloudDownloadError.failed }
+        })
+        let (store, _, _) = try makeStore(appSupportDir: folder.appendingPathComponent("Profile"), libraries: [library])
+        defer { store.shutdownMonitoring() }
+        try await ICloudDrive.$current.withValue(drive) {
+            store.openDocument(start)
+            await flushDocumentWork(store)
+            let text = try XCTUnwrap(store.renderedDocument?.attributedString)
+            let action = try XCTUnwrap(text.attribute(.link, at: 0, effectiveRange: nil) as? URL)
+            XCTAssertEqual(AttachmentAction.target(action.absoluteString, from: start), "Blue hour.png")
+            store.handleLinkTap(rawHref: "Blue%20hour.png")
+            XCTAssertEqual(store.linkSheet?.singleAttachment?.relativePath, "Blue hour.png")
+            XCTAssertNil(store.pendingLinkChoice?.inlineImageDownload)
+            store.linkSheet = nil
+            store.handleLinkTap(rawHref: action.absoluteString)
+            XCTAssertNil(store.linkSheet)
+            store.cancelPendingOpen()
+            XCTAssertNil(store.pendingLinkChoice)
+            store.handleLinkTap(rawHref: action.absoluteString)
+            store.linkSheet = nil
+            let choice = try XCTUnwrap(store.pendingLinkChoice)
+            let target = try XCTUnwrap(choice.singleAttachment)
+            XCTAssertEqual(choice.inlineImageDownload, target)
+            let transfer = AttachmentTransfer()
+            await transfer.update(store: store, choice: choice, target: target, download: false)
+            XCTAssertEqual(transfer.state, .cloudOnly)
+            XCTAssertTrue(attempts.withLock { $0.isEmpty })
+            await transfer.downloadInlineImage(store: store, choice: choice)
+            XCTAssertEqual(transfer.state, .failed)
+            XCTAssertEqual(store.pendingLinkChoice?.id, choice.id)
+            await transfer.downloadInlineImage(store: store, choice: choice)
+            XCTAssertEqual(transfer.state, .local)
+            await store.renderTask?.value
+            XCTAssertNil(store.pendingLinkChoice)
+            let updated = try XCTUnwrap(store.renderedDocument?.attributedString.string)
+            XCTAssertEqual(updated.filter { $0 == "\u{fffc}" }.count, 2, updated)
+            XCTAssertTrue(updated.contains("Route.pdf  ·  Download"), updated)
+            XCTAssertEqual(store.currentDocumentID, start)
+            XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), source)
+            store.handleLinkTap(rawHref: "Model.stl")
+            XCTAssertNil(store.activeSTLPreview)
+            XCTAssertEqual(store.linkSheet?.singleAttachment?.relativePath, "Model.stl")
+            store.pendingLinkChoice = nil
+            store.handleLinkTap(rawHref: try XCTUnwrap(WikiLink.matches("![[Route.pdf]]").first).href)
+            await store.wikiTask?.value
+            let ambiguous = try XCTUnwrap(store.pendingLinkChoice)
+            XCTAssertEqual(ambiguous.candidates.map(\.relativePath), ["Maps/Route.pdf", "Route.pdf"])
+            store.followLink(ambiguous.candidates[0], from: ambiguous)
+            XCTAssertEqual(store.pendingLinkChoice?.singleAttachment?.relativePath, "Maps/Route.pdf")
+            store.handleLinkTap(rawHref: "Route.pdf")
+            let other = try XCTUnwrap(store.pendingLinkChoice)
+            store.pendingLinkChoice = nil
+            await transfer.update(store: store, choice: other, target: try XCTUnwrap(other.singleAttachment), download: true)
+            XCTAssertEqual(transfer.state, .changed)
+            XCTAssertEqual(attempts.withLock { $0 }, ["Blue hour.png", "Blue hour.png"])
+        }
     }
 
     func testWikiChoiceRevalidatesBeforeNavigation() async throws {

@@ -217,7 +217,9 @@ public enum STLMeshLoader {
 
     private static func loadOpened(_ opened: OpenedTarget, limits: STLMeshLimits) throws -> LoadedSTLMesh {
         let stampBefore = STLFileStamp.capture(fd: opened.fileFD)
-        let data = try readBoundedData(fromFD: opened.fileFD, label: opened.label, maxBytes: limits.maxFileBytes)
+        let data = try LocalFileAccess.withContents(of: opened.fileFD, or: STLMeshError.ioFailure("The model isn’t available on this Mac.")) {
+            try readBoundedData(fromFD: opened.fileFD, label: opened.label, maxBytes: limits.maxFileBytes)
+        }
         let stampAfter = STLFileStamp.capture(fd: opened.fileFD)
         let verified = try opened.revalidate()
         let stamp = (stampBefore != nil && stampBefore == stampAfter && stampBefore?.size == Int64(data.count)) ? stampBefore : nil
@@ -341,7 +343,7 @@ public enum STLMeshLoader {
     private static func openModel(_ path: String, under directory: Int32 = AT_FDCWD, label: String) throws -> Int32 {
         var flags: Int32 = O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC
         if directory != AT_FDCWD { flags |= O_RESOLVE_BENEATH }
-        let fd = Darwin.openat(directory, path, flags)
+        let fd = LocalFileAccess.openat(directory, path, flags)
         guard fd < 0 else { return fd }
         let code = errno
         switch code {

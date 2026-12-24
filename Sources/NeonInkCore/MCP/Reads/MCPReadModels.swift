@@ -44,21 +44,33 @@ public struct MCPDocumentListResult: Codable, Equatable, Sendable {
     public let documents: [MCPDocumentSummary]
     public let totalCount: Int
     public let hasMore: Bool
+    public let incomplete: Bool
 
     public init(
         documents: [MCPDocumentSummary],
         totalCount: Int,
-        hasMore: Bool
+        hasMore: Bool,
+        incomplete: Bool = false
     ) {
         self.documents = documents
         self.totalCount = totalCount
         self.hasMore = hasMore
+        self.incomplete = incomplete
     }
 
     private enum CodingKeys: String, CodingKey {
         case documents
         case totalCount = "total_count"
         case hasMore = "has_more"
+        case incomplete
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        documents = try container.decode([MCPDocumentSummary].self, forKey: .documents)
+        totalCount = try container.decode(Int.self, forKey: .totalCount)
+        hasMore = try container.decode(Bool.self, forKey: .hasMore)
+        incomplete = try container.decodeIfPresent(Bool.self, forKey: .incomplete) ?? false
     }
 }
 

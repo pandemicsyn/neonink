@@ -163,9 +163,14 @@ final class NeonInkTextView: NSTextView {
     private nonisolated func nameImageLink(_ element: Any?) {
         guard let child = element as? NSAccessibilityProtocol,
               child.accessibilityRole() == .link, child.accessibilityTitle() == "\u{fffc}",
-              let href = child.accessibilityURL()?.absoluteString,
-              let link = WikiLink.decode(href), link.isImage else { return }
-        child.setAccessibilityTitle(link.imageDescription)
+              let href = child.accessibilityURL()?.absoluteString else { return }
+        if let link = WikiLink.decode(href), link.isImage {
+            child.setAccessibilityTitle(link.imageDescription)
+        } else if let path = MarkdownAttachment.path(href, from: "") {
+            child.setAccessibilityTitle("\((path as NSString).lastPathComponent), image attachment")
+        } else {
+            return
+        }
         child.setAccessibilityHelp("Show attachment options")
     }
 
@@ -563,6 +568,14 @@ struct SelectableReaderView: NSViewRepresentable {
                     newVisibleText: newVisibleText,
                     previousSelectedRange: previousSelectedRange
                 )
+                // A downloaded embed can replace its filename with one attachment
+                // character. Never apply old offsets to the newly rendered prose.
+                if previousSelectedRange.length > 0, let previousVisibleText, let revision = contentSignature.sourceRevision,
+                   newVisibleText != previousVisibleText, let current = textView.textStorage?.string,
+                   let quote = TextQuoteAnchor.capture(in: previousVisibleText, range: previousSelectedRange, surface: .renderedMarkdown, revision: revision),
+                   case .attached(let range) = quote.resolve(in: current, revision: revision, ignoringRangeHint: true) {
+                    textView.setSelectedRange(range)
+                }
                 needsHighlightReapply = true
             }
 

@@ -177,7 +177,10 @@ struct ObsidianVaultImportView: View {
                 coverage(overlap, result)
             }
             if result.problem == nil, showsCounts(result) {
-                Label("Available here · \(result.markdown) Markdown · \(result.html) HTML", systemImage: "doc.text")
+                Label("Documents · \(result.markdown) Markdown · \(result.html) HTML", systemImage: "doc.text")
+                if result.cloudDocuments > 0 {
+                    Label("\(result.cloudDocuments) in iCloud Drive · Download when opened", systemImage: "icloud.and.arrow.down")
+                }
                 if let first = result.attachments.first {
                     HStack {
                         Image(systemName: "icloud")

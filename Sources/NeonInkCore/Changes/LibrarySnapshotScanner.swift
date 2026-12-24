@@ -9,7 +9,7 @@ public struct LibrarySnapshotScanner: Sendable {
     let afterDiscoveryForTesting: (@Sendable () -> Void)?
     let beforeOpenFileForTesting: (@Sendable (String) -> Void)?
     let filterDiscoveredItemsForTesting: (@Sendable ([DocumentItem]) -> [DocumentItem])?
-    let beforeHashForTesting: (@Sendable (String) -> Void)?
+    let beforeHashForTesting: (@Sendable (String) throws -> Void)?
     let readWriteGeneration: @Sendable (Int32) -> UInt32?
 
     public init(chunkSize: Int = DocumentRevisionHasher.defaultChunkSize) {
@@ -22,7 +22,7 @@ public struct LibrarySnapshotScanner: Sendable {
         afterDiscoveryForTesting: (@Sendable () -> Void)? = nil,
         beforeOpenFileForTesting: (@Sendable (String) -> Void)? = nil,
         filterDiscoveredItemsForTesting: (@Sendable ([DocumentItem]) -> [DocumentItem])? = nil,
-        beforeHashForTesting: (@Sendable (String) -> Void)? = nil,
+        beforeHashForTesting: (@Sendable (String) throws -> Void)? = nil,
         readWriteGeneration: @escaping @Sendable (Int32) -> UInt32? = PinnedFileAccess.dataWriteGenerationCount
     ) {
         self.chunkSize = max(1024, chunkSize)
@@ -77,6 +77,8 @@ public struct LibrarySnapshotScanner: Sendable {
     ) async -> Result<LibraryScanOutcome, LibraryScanError> {
         let result = await scanSnapshot(for: library, reusing: .coldStart(baseline))
         return result.map { snapshot in
+            var snapshot = snapshot
+            snapshot.rememberCloudHistory(from: baseline)
             let reconciliation = LibraryReconciler.reconcile(baseline: baseline, current: snapshot)
             return LibraryScanOutcome(snapshot: snapshot, reconciliation: reconciliation)
         }
@@ -89,6 +91,8 @@ public struct LibrarySnapshotScanner: Sendable {
     ) async -> Result<LibraryScanOutcome, LibraryScanError> {
         let result = await scanSnapshot(for: library)
         return result.map { snapshot in
+            var snapshot = snapshot
+            if !snapshot.pendingPaths.isEmpty || !snapshot.unlistedFolders.isEmpty { snapshot.rememberCloudHistory(from: previous.baseline) }
             let reconciliation = LibraryReconciler.reconcile(previous: previous, current: snapshot)
             return LibraryScanOutcome(snapshot: snapshot, reconciliation: reconciliation)
         }
@@ -98,8 +102,13 @@ public struct LibrarySnapshotScanner: Sendable {
         for library: LibraryRecord, reusing cache: RevisionCache?
     ) async -> Result<LibrarySnapshot, LibraryScanError> {
         guard !Task.isCancelled else { return .failure(.cancelled) }
+        let drive = ICloudDrive.current
         let worker = Task.detached(priority: .utility) {
-            performBlockingScan(library: library, cache: cache)
+            ICloudDrive.$current.withValue(drive) {
+                (try? ICloudDrive.withoutMaterializing {
+                    performBlockingScan(library: library, cache: cache)
+                }) ?? .failure(.unreadable(library.rootPath))
+            }
         }
         return await withTaskCancellationHandler {
             await worker.value
@@ -133,7 +142,8 @@ public struct LibrarySnapshotScanner: Sendable {
         // Reuse LibraryFileSystem.scanLibrary for exclusions, symlink skipping, and format filtering.
         let discoveredItems: [DocumentItem]
         var folders = Set<String>()
-        switch LibraryFileSystem.scanLibrary(library, folders: &folders) {
+        var unlisted = Set<String>()
+        switch LibraryFileSystem.scanLibrary(library, folders: &folders, unlisted: &unlisted) {
         case .success(let items):
             if let filterDiscoveredItemsForTesting {
                 discoveredItems = filterDiscoveredItemsForTesting(items)
@@ -158,6 +168,8 @@ public struct LibrarySnapshotScanner: Sendable {
         }
 
         var documents: [DocumentID: DocumentSnapshot] = [:]
+        var cloudDocuments: [DocumentID: DocumentItem] = [:]
+        var unavailableDocuments: [DocumentID: DocumentItem] = [:]
         documents.reserveCapacity(discoveredItems.count)
 
         for item in discoveredItems {
@@ -165,9 +177,35 @@ public struct LibrarySnapshotScanner: Sendable {
                 return .failure(.cancelled)
             }
 
+            if item.isCloudOnly {
+                cloudDocuments[item.id] = item
+                continue
+            }
             beforeOpenFileForTesting?(item.relativePath)
 
             let fileURL = canonicalRoot.appendingPathComponent(item.relativePath, isDirectory: false)
+            // Availability can change during discovery, open, or hashing. Only a confirmed
+            // provider transition is recoverable. Preserve ordinary permission and I/O failures.
+            func availability() -> ICloudMetadata {
+                let status = ICloudDrive.current.metadata(at: fileURL)
+                if status.availability == .missing, library.rootIdentity != nil {
+                    return ICloudDrive.current.metadata(in: library, relativePath: item.relativePath)
+                }
+                return status
+            }
+            func deferContent(_ status: ICloudMetadata) -> Bool {
+                if status.needsDownload {
+                    cloudDocuments[item.id] = item.cloudListing
+                } else if status.availability == .unavailable {
+                    unavailableDocuments[item.id] = item
+                } else {
+                    return false
+                }
+                return true
+            }
+
+            let metadata = availability()
+            if deferContent(metadata) { continue }
             let openedFile: OpenedRegularFile
             switch openRegularFile(
                 relativePath: item.relativePath,
@@ -177,19 +215,27 @@ public struct LibrarySnapshotScanner: Sendable {
             case .opened(let file):
                 openedFile = file
             case .vanishedOrNonRegular:
-                // File vanished, or a path component turned into a symlink/non-regular file mid-scan; skip cleanly.
+                _ = deferContent(availability())
                 continue
             case .unreadable(let path):
+                let latest = availability()
+                if deferContent(latest) || latest.availability == .missing { continue }
                 return .failure(.unreadable(path))
             }
 
             defer { _ = Darwin.close(openedFile.fd) }
+
+            if deferContent(metadata.checkingDataless(openedFile.info.st_flags & UInt32(SF_DATALESS) != 0)) { continue }
+            guard metadata.isLocal else {
+                return .failure(.unreadable(fileURL.path))
+            }
 
             do {
                 documents[item.id] = try scanDocument(item, from: openedFile, reusing: cache)
             } catch LibraryScanError.cancelled {
                 return .failure(.cancelled)
             } catch {
+                if deferContent(availability()) { continue }
                 // Fail the scan on non-transient per-file permission/I/O errors so partial results
                 // are never reconciled as deletions against either a live snapshot or cold-start baseline.
                 return .failure(.unreadable(fileURL.path))
@@ -218,6 +264,19 @@ public struct LibrarySnapshotScanner: Sendable {
             documents: documents,
             scannedRootIdentity: pinnedRoot.identity
         )
+        snapshot.cloudDocuments = cloudDocuments
+        snapshot.unavailableDocuments = unavailableDocuments
+        snapshot.unlistedFolders = unlisted
+        for path in folders {
+            snapshot.folderIdentities[path] = CloudFileIdentity(rootFD: rootFD, path: path, directory: true)
+        }
+        for id in cloudDocuments.keys {
+            snapshot.pendingPaths[id.relativePath] = LibraryBaseline.PendingEntry(identity: CloudFileIdentity(rootFD: rootFD, path: id.relativePath))
+        }
+        for id in unavailableDocuments.keys {
+            snapshot.pendingPaths[id.relativePath] = LibraryBaseline.PendingEntry()
+        }
+        snapshot.isICloudDrive = ICloudDrive.current.metadata(at: canonicalRoot).isUbiquitous
         snapshot.folders = folders
         snapshot.scannedExclusions = library.exclusions
         return .success(snapshot)
@@ -232,7 +291,7 @@ public struct LibrarySnapshotScanner: Sendable {
         at canonicalRoot: URL,
         reportedRootPath: String
     ) -> Result<OpenedRootDirectory, LibraryScanError> {
-        let fd = Darwin.open(canonicalRoot.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        let fd = Darwin.open(canonicalRoot.path, O_SEARCH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         if fd < 0 {
             let err = errno
             if err == ENOENT || err == ELOOP {
@@ -324,7 +383,7 @@ public struct LibrarySnapshotScanner: Sendable {
         }
 
         func hash() throws -> String {
-            beforeHashForTesting?(item.relativePath)
+            try beforeHashForTesting?(item.relativePath)
             return try DocumentRevisionHasher.sha256Hex(fileDescriptor: file.fd, chunkSize: chunkSize)
         }
 
