@@ -591,6 +591,43 @@ final class LibraryCreationTests: XCTestCase {
         XCTAssertTrue(fm.fileExists(atPath: parent.appendingPathComponent(draft.name).path))
     }
 
+    func testUnlistedFolderGuidanceFollowsSelectionAndRefresh() async throws {
+        let library = try fixture()
+        let store = AppStore(persistence: PersistenceStore(fileURL: state), autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        store.libraries = [library]
+        let scanner = LibrarySnapshotScanner()
+        for path in ["Trips/Iceland", "Trips Extra"] {
+            try FileManager.default.createDirectory(at: root.appending(path: path), withIntermediateDirectories: true)
+        }
+        let drive = ICloudDrive { url in
+            ICloudMetadata(isUbiquitous: true, availability: url.lastPathComponent == "Iceland" ? .cloudOnly : .local)
+        }
+        let snapshot = try await ICloudDrive.$current.withValue(drive) {
+            try await scanner.scanSnapshot(for: library).get()
+        }
+        store.latestSnapshotsByLibrary[library.id] = snapshot
+        store.selectedSidebar = .folder(libraryID: library.id, relativePath: "Trips Extra")
+        XCTAssertNil(store.unlistedFolderContexts.first)
+        for path in ["Trips", "Trips/Iceland"] {
+            store.selectedSidebar = .folder(libraryID: library.id, relativePath: path)
+            let pending = try XCTUnwrap(store.unlistedFolderContexts.first)
+            XCTAssertEqual(pending.source.relativePath, "Trips/Iceland")
+            XCTAssertEqual(pending.folderURL()?.lastPathComponent, "Iceland")
+        }
+        store.latestSnapshotsByLibrary[library.id] = try await scanner.scanSnapshot(for: library).get()
+        XCTAssertNil(store.unlistedFolderContexts.first)
+
+        let unavailable = ICloudDrive { _ in ICloudMetadata(isUbiquitous: true, availability: .cloudOnly) }
+        store.latestSnapshotsByLibrary[library.id] = try await ICloudDrive.$current.withValue(unavailable) {
+            try await scanner.scanSnapshot(for: library).get()
+        }
+        store.selectedSidebar = .library(library.id)
+        let pendingRoot = try XCTUnwrap(store.unlistedFolderContexts.first)
+        XCTAssertEqual(pendingRoot.source.relativePath, "")
+        XCTAssertEqual(pendingRoot.folderURL()?.lastPathComponent, "Journal")
+    }
+
     func testFolderInventoryChecksVisibilityAndRevalidatesForFinder() throws {
         var library = try fixture()
         library.exclusions.append("Media/private.csv")

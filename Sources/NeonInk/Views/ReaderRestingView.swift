@@ -63,6 +63,7 @@ extension AppStore {
             if !query.isEmpty { return .noNames(query, partial: scanning || offline != nil) }
             if scanning { return .scanning }
             if let offline { return .reconnect(offline.id) }
+            if !unlistedFolderContexts.isEmpty { return .listGuidance(.clearing) }
             guard candidates.count == 1, let library = candidates.first else { return .emptyFolder(nil) }
             if case .folder(_, let path) = selectedSidebar {
                 return .emptyFolder(library.rootURL.appendingPathComponent(path, isDirectory: true))

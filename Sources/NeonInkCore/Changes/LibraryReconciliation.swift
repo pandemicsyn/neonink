@@ -98,7 +98,7 @@ public enum LibraryReconciler {
         current: LibrarySnapshot
     ) -> LibraryReconciliation {
         guard baseline.libraryID == current.libraryID,
-              !baseline.pendingPaths.isEmpty || !current.pendingPaths.isEmpty else {
+              !baseline.pendingPaths.isEmpty || !current.pendingPaths.isEmpty || !baseline.unlistedFolders.isEmpty else {
             return reconcile(libraryID: current.libraryID, previous: baseline.documents, current: current.revisionMetadata)
         }
         // A known path changing availability cannot be a rename source or destination.
@@ -126,10 +126,19 @@ public enum LibraryReconciler {
                 modified.append(id)
             }
         }
+        // Resolve known moves before classifying unmatched paths from a first listing.
+        // Search still needs to index these files, just like individual downloads.
+        let folderMoves = current.listedFolderMoves(from: baseline)
+        let firstListings = baseline.unlistedFolders.map { folderMoves[$0] ?? $0 }
+        let revealed = Set(local.added.filter { id in
+            firstListings.contains { folder in
+                folder.isEmpty || LibraryFileSystem.pathSuffix(id.relativePath, afterFolderPrefix: folder + "/") != nil
+            }
+        })
         var result = LibraryReconciliation(
-            libraryID: current.libraryID, added: local.added, modified: modified, removed: removed, renamed: local.renamed.merging(pendingRenames) { old, _ in old }
+            libraryID: current.libraryID, added: local.added.filter { !revealed.contains($0) }, modified: modified, removed: removed, renamed: local.renamed.merging(pendingRenames) { old, _ in old }
         )
-        result.availabilityChanged = priorCloud.symmetricDifference(nowCloud)
+        result.availabilityChanged = priorCloud.symmetricDifference(nowCloud).union(revealed)
         return result
     }
 

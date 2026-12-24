@@ -276,4 +276,73 @@ struct CloudLibraryTests {
         let returned = try await scanner.scanAndReconcile(library, against: renamed.snapshot).get()
         #expect(returned.reconciliation?.isEmpty == true)
     }
+
+    @Test(arguments: ["Trips", ""]) func `first folder listing after launch`(folder: String) async throws {
+        let library = try fixture(["Trips/Coast/Guide.md", "Trips Extra/Local.md"])
+        defer { try? FileManager.default.removeItem(at: library.rootURL) }
+        let scanner = LibrarySnapshotScanner()
+        let missing = folder.isEmpty ? library.rootURL.lastPathComponent : folder
+        let offline = ICloudDrive(metadata: { url in
+            ICloudMetadata(isUbiquitous: true, availability: url.lastPathComponent == missing ? .cloudOnly : .local)
+        }, startDownload: { _ in Issue.record("Must not request a folder download") })
+        let first = try await ICloudDrive.$current.withValue(offline) {
+            try await scanner.scanSnapshot(for: library).get()
+        }
+        #expect(first.unlistedFolders == [folder])
+        #expect(first.documents.count == (folder.isEmpty ? 0 : 1))
+        let baseline = try JSONDecoder().decode(LibraryBaseline.self, from: JSONEncoder().encode(first.baseline))
+        #expect(baseline.unlistedFolders == [folder])
+        let inbox = try ReviewInboxStore(storageDirectoryURL: library.rootURL.appending(path: ".review"))
+        _ = try await inbox.reconcile(ReviewSnapshotAdapter.makeReviewLibrarySnapshot(from: first))
+        let added = DocumentID(libraryID: library.id, relativePath: "Trips Extra/Added.md")
+        try Data("New".utf8).write(to: library.rootURL.appending(path: added.relativePath))
+        let restored = try await scanner.scanAndReconcile(library, against: baseline).get()
+        let guide = DocumentID(libraryID: library.id, relativePath: "Trips/Coast/Guide.md")
+        #expect(restored.reconciliation?.added == (folder.isEmpty ? [] : [added]))
+        #expect(restored.reconciliation?.availabilityChanged.contains(guide) == true)
+        let summary = try await inbox.reconcile(ReviewSnapshotAdapter.makeReviewLibrarySnapshot(
+            from: restored.snapshot, reconciliation: restored.reconciliation
+        ))
+        #expect(!summary.addedDocuments.contains(guide))
+        let state = await inbox.documentState(for: guide)
+        #expect(state?.origin == .baseline)
+        #expect(restored.snapshot.baseline.unlistedFolders.isEmpty)
+        _ = try await inbox.applyReviewRequest(documentID: guide, expectedRevision: try #require(state?.currentRevision))
+        let evicted = try await ICloudDrive.$current.withValue(offline) {
+            try await scanner.scanAndReconcile(library, against: restored.snapshot).get()
+        }
+        #expect(evicted.reconciliation?.isEmpty == true)
+        _ = try await inbox.reconcile(ReviewSnapshotAdapter.makeReviewLibrarySnapshot(from: evicted.snapshot))
+        let pending = await inbox.documentState(for: guide)
+        #expect(pending?.inboxReason == .reviewRequested)
+        try Data("Revised".utf8).write(to: library.rootURL.appending(path: guide.relativePath))
+        let again = try await scanner.scanAndReconcile(library, against: evicted.snapshot.baseline).get()
+        #expect(again.reconciliation?.modified == [guide])
+        #expect(again.reconciliation?.added.isEmpty == true)
+    }
+
+    @Test func `moves during first listing`() async throws {
+        let library = try fixture(["Trips/Known.md", "Outside.md"])
+        defer { try? FileManager.default.removeItem(at: library.rootURL) }
+        let scanner = LibrarySnapshotScanner()
+        let first = try await scanner.scanSnapshot(for: library).get()
+        let remote = ICloudDrive { url in
+            ICloudMetadata(isUbiquitous: true, availability: url.lastPathComponent == "Trips" ? .cloudOnly : .local)
+        }
+        let hidden = try await ICloudDrive.$current.withValue(remote) {
+            try await scanner.scanAndReconcile(library, against: first).get()
+        }
+        let root = library.rootURL
+        try FileManager.default.moveItem(at: root.appending(path: "Trips"), to: root.appending(path: "Travels"))
+        try FileManager.default.moveItem(at: root.appending(path: "Outside.md"), to: root.appending(path: "Travels/Outside.md"))
+        try Data("Unseen".utf8).write(to: root.appending(path: "Travels/Unseen.md"))
+        let result = try await scanner.scanAndReconcile(library, against: hidden.snapshot.baseline).get()
+        func id(_ path: String) -> DocumentID { DocumentID(libraryID: library.id, relativePath: path) }
+        #expect(result.reconciliation?.renamed == [
+            id("Outside.md"): id("Travels/Outside.md"), id("Trips/Known.md"): id("Travels/Known.md")
+        ])
+        #expect(result.reconciliation?.removed.isEmpty == true)
+        #expect(result.reconciliation?.added.isEmpty == true)
+        #expect(result.reconciliation?.availabilityChanged.contains(id("Travels/Unseen.md")) == true)
+    }
 }

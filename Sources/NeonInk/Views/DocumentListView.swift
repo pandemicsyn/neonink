@@ -66,6 +66,8 @@ struct DocumentListView: View {
             } else if documents.isEmpty, let context = store.folderContext {
                 FolderContentsView(store: store, context: context)
                     .id(context.source)
+            } else if documents.isEmpty, !store.unlistedFolderContexts.isEmpty {
+                UnlistedFolderNotice(store: store, folders: store.unlistedFolderContexts)
             } else if documents.isEmpty || selectedOfflineLibrary != nil, let state = store.restingReader {
                 switch state {
                 case .scanning, .reconnect:

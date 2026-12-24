@@ -267,8 +267,8 @@ public struct LibrarySnapshotScanner: Sendable {
         snapshot.cloudDocuments = cloudDocuments
         snapshot.unavailableDocuments = unavailableDocuments
         snapshot.unlistedFolders = unlisted
-        for path in unlisted {
-            snapshot.unlistedIdentities[path] = CloudFileIdentity(rootFD: rootFD, path: path, directory: true)
+        for path in folders {
+            snapshot.folderIdentities[path] = CloudFileIdentity(rootFD: rootFD, path: path, directory: true)
         }
         for id in cloudDocuments.keys {
             snapshot.pendingPaths[id.relativePath] = LibraryBaseline.PendingEntry(identity: CloudFileIdentity(rootFD: rootFD, path: id.relativePath))
@@ -291,7 +291,7 @@ public struct LibrarySnapshotScanner: Sendable {
         at canonicalRoot: URL,
         reportedRootPath: String
     ) -> Result<OpenedRootDirectory, LibraryScanError> {
-        let fd = Darwin.open(canonicalRoot.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        let fd = Darwin.open(canonicalRoot.path, O_SEARCH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         if fd < 0 {
             let err = errno
             if err == ENOENT || err == ELOOP {

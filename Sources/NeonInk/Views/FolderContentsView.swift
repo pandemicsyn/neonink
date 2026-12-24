@@ -17,16 +17,26 @@ struct FolderContentsView: View {
     @State private var activation = 0
 
     var body: some View {
+        let pending = store.unlistedFolderContexts
+        if !pending.isEmpty {
+            UnlistedFolderNotice(store: store, folders: pending)
+        }
+        if !pending.contains(context) {
+            contents
+        }
+    }
+
+    private var contents: some View {
         let colors = store.activeColors
         let inventory = loaded == context ? self.inventory : nil
         let names = inventory?.names ?? []
         let scan = store.latestSnapshotsByLibrary[context.library.id]?.capturedAt
-        ScrollView {
+        return ScrollView {
             VStack(spacing: 12) {
                 Image(systemName: names.isEmpty ? "folder" : "doc.on.doc")
                     .font(.system(size: 28, weight: .light)).foregroundStyle(colors.mutedText.swiftUIColor)
                     .accessibilityHidden(true)
-                Text(scan == nil ? "Folder contents" : "No notes here").font(.headline).accessibilityAddTraits(.isHeader)
+                Text(scan == nil || !store.unlistedFolderContexts.isEmpty ? "Folder contents" : "No notes here").font(.headline).accessibilityAddTraits(.isHeader)
                 if scan == nil {
                     Text("Show this folder in Finder to see its files.")
                 } else if loaded != context {
@@ -96,7 +106,65 @@ struct FolderContentsView: View {
     }
 }
 
+struct UnlistedFolderNotice: View {
+    let store: AppStore
+    let folders: [WikiLibrary]
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 12) {
+                Image(systemName: "folder")
+                    .font(.system(size: 28, weight: .light))
+                    .foregroundStyle(store.activeColors.mutedText.swiftUIColor)
+                    .accessibilityHidden(true)
+                Text("Contents not listed yet").font(.headline).accessibilityAddTraits(.isHeader)
+                ForEach(folders, id: \.source) { pending in
+                    let scanning = store.scanningLibraryIDs.contains(pending.library.id)
+                    let path = pending.source.relativePath
+                    let name = path.isEmpty ? pending.library.displayName : path
+                    Text("Check “\(name)” in Finder, then refresh when it’s available on this Mac.")
+                        .foregroundStyle(store.activeColors.mutedText.swiftUIColor)
+                    HStack {
+                        Button("Reveal in Finder") { reveal(pending) }
+                        Button(scanning ? "Checking…" : "Refresh") { store.scanLibrary(id: pending.library.id) }
+                            .disabled(scanning)
+                    }
+                }
+            }
+            .foregroundStyle(store.activeColors.text.swiftUIColor)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity).padding(16)
+        }
+        .defaultScrollAnchor(.center, for: .alignment)
+    }
+
+    private func reveal(_ pending: WikiLibrary) {
+        Task {
+            let url = await Task.detached(priority: .userInitiated) { pending.folderURL() }.value
+            guard let url, store.unlistedFolderContexts.contains(pending) else {
+                store.showBanner("This folder is no longer available.", kind: .warning)
+                return
+            }
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        }
+    }
+}
+
 extension AppStore {
+    var unlistedFolderContexts: [WikiLibrary] {
+        guard listFilterQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
+        let path = selectedSidebar.folderPath ?? ""
+        var result: [WikiLibrary] = []
+        for library in libraries where selectedSidebar.libraryID == nil || library.id == selectedSidebar.libraryID {
+            guard !offlineLibraryIDs.contains(library.id), let snapshot = latestSnapshotsByLibrary[library.id] else { continue }
+            for folder in snapshot.unlistedFolders.sorted() where path.isEmpty || folder == path ||
+                LibraryFileSystem.pathSuffix(folder, afterFolderPrefix: path + "/") != nil {
+                result.append(WikiLibrary(library: library, source: DocumentID(libraryID: library.id, relativePath: folder)))
+            }
+        }
+        return result
+    }
+
     var folderContext: WikiLibrary? {
         guard listFilterQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               let id = selectedSidebar.libraryID ?? (libraries.count == 1 ? libraries.first?.id : nil),

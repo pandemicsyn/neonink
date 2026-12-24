@@ -396,6 +396,14 @@ public extension LibraryFileSystem {
             return .failure(.unreadable(library.rootPath))
         }
 
+        if preview == nil {
+            let rootStatus = ICloudDrive.current.metadata(at: canonicalRoot)
+            if rootStatus.needsDownload || rootStatus.availability == .unavailable {
+                unlisted.insert("")
+                return .success([])
+            }
+        }
+
         let normalized = normalizedExclusions(library.exclusions)
         var resourceKeys: [URLResourceKey] = [
             .isDirectoryKey,
@@ -430,7 +438,7 @@ public extension LibraryFileSystem {
                    isPathExcluded(relativePath: candidateRel, normalizedExclusions: normalized, isDirectory: true) {
                     return true
                 }
-                if let candidateRel, !candidateRel.isEmpty, preview == nil {
+                if let candidateRel, preview == nil {
                     let status = ICloudDrive.current.metadata(at: failingURL)
                     if status.needsDownload || status.availability == .unavailable {
                         deferredFolders.insert(candidateRel)

@@ -8,7 +8,11 @@ package struct FolderInventory: Sendable {
 }
 
 package extension WikiLibrary {
-    private func withFolder<T>(_ body: (Int32, String) -> T?) -> T? {
+    private func withFolder<T>(listing: Bool = true, _ body: (Int32, String) -> T?) -> T? {
+        try? ICloudDrive.withoutMaterializing { accessFolder(listing: listing, body) }
+    }
+
+    private func accessFolder<T>(listing: Bool, _ body: (Int32, String) -> T?) -> T? {
         let path = source.relativePath
         guard source.libraryID == library.id, let identity = library.rootIdentity,
               let root = try? PinnedFileAccess.openPinnedRoot(for: library, expectedRootIdentity: identity) else { return nil }
@@ -18,7 +22,7 @@ package extension WikiLibrary {
               !PinnedFileAccess.isPathExcluded(relativePath: path, exclusions: library.exclusions,
                                                isCaseSensitiveVolume: root.isCaseSensitiveVolume, isDirectory: true),
               !PinnedFileAccess.hasPackageAncestorOnDisk(realRelativePath: path, pinnedRootRealPath: root.realPath, includeLeaf: true) else { return nil }
-        let fd = openat(root.fd, path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH | O_CLOEXEC)
+        let fd = openat(root.fd, path, (listing ? O_RDONLY : O_SEARCH) | O_DIRECTORY | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH | O_CLOEXEC)
         guard fd >= 0 else { return nil }
         defer { close(fd) }
         guard let real = PinnedFileAccess.realPathForFD(fd), real == root.realPath + "/" + path else { return nil }
@@ -26,7 +30,20 @@ package extension WikiLibrary {
     }
 
     func folderURL() -> URL? {
-        withFolder { _, real in URL(fileURLWithPath: real, isDirectory: true) }
+        if source.relativePath.isEmpty {
+            // Finder can reveal the directory even if opening it for enumeration would fail.
+            return try? ICloudDrive.withoutMaterializing {
+                guard source.libraryID == library.id, let identity = library.rootIdentity else { return nil }
+                guard let root = PinnedFileAccess.authorizedCanonicalRootComponents(for: library.rootPath) else { return nil }
+                let fd = Darwin.open(root.canonicalPath, O_SEARCH | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
+                guard fd >= 0 else { return nil }
+                defer { close(fd) }
+                guard PinnedRootIdentityGuard.matchesBoundRootIdentity(identity, pinnedRootFD: fd),
+                      PinnedFileAccess.realPathForFD(fd) == root.canonicalPath else { return nil }
+                return URL(fileURLWithPath: root.canonicalPath, isDirectory: true)
+            }
+        }
+        return withFolder(listing: false) { _, real in URL(fileURLWithPath: real, isDirectory: true) }
     }
 
     func attachmentURL(named name: String) -> URL? {
