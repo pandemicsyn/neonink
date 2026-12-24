@@ -88,6 +88,44 @@ final class ICloudLocalAccessTests: XCTestCase {
         }
     }
 
+    func testAgentReportsUnavailableListingsIndependentlyOfPaginationAndExclusions() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let id = fixture.library.id
+        for name in ["Trips", "Local", "vendor"] {
+            let folder = fixture.root.appendingPathComponent(name, isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            try fixture.bytes.write(to: folder.appendingPathComponent("A.md"))
+        }
+        try PersistenceStore(fileURL: fixture.state).save(AppStateSnapshot(libraries: [fixture.library]))
+        try MCPAccessStore(stateURL: fixture.state).setAccessLevel(.readWrite, for: id)
+        let handler = MCPLiveToolHandler(stateURL: fixture.state)
+        try await ICloudDrive.$current.withValue(provider(["Trips", "vendor"])) {
+            let first = try await handler.listDocuments(.init(libraryID: id, limit: 1))
+            XCTAssertTrue(first.incomplete)
+            XCTAssertTrue(first.truncated)
+            XCTAssertEqual(first.totalCount, 3)
+            let last = try await handler.listDocuments(.init(libraryID: id, offset: 1))
+            XCTAssertTrue(last.incomplete)
+            XCTAssertFalse(last.truncated)
+            XCTAssertFalse(last.documents.contains { $0.path.hasPrefix("Trips/") })
+            let wire = try JSONEncoder().encode(last)
+            XCTAssertEqual(try JSONDecoder().decode(MCPListDocumentsResponse.self, from: wire), last)
+            let scoped = try await handler.listDocuments(.init(libraryID: id, pathPrefix: "Local"))
+            XCTAssertFalse(scoped.incomplete)
+            XCTAssertFalse(String(decoding: try JSONEncoder().encode(scoped), as: UTF8.self).contains("incomplete"))
+            let waiting = try await handler.listDocuments(.init(libraryID: id, pathPrefix: "Trips"))
+            XCTAssertTrue(waiting.incomplete)
+            XCTAssertEqual(waiting.totalCount, 0)
+            XCTAssertEqual(try MCPReadService.search(query: "text", in: [fixture.library]).hits.map(\.path).sorted(), ["Cloud.md", "Local.md", "Local/A.md"])
+        }
+        try await ICloudDrive.$current.withValue(provider(["vendor"])) {
+            let full = try await handler.listDocuments(.init(libraryID: id))
+            XCTAssertFalse(full.incomplete)
+            XCTAssertEqual(full.totalCount, 4)
+        }
+    }
+
     func testFeedbackRechecksLocalAvailabilityDespiteAgentGrant() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }

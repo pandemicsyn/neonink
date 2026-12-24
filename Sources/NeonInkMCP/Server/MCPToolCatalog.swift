@@ -39,7 +39,7 @@ public enum MCPToolCatalog {
     private static func listDocumentsTool(limits: MCPInputLimits) -> MCP.Tool {
         MCP.Tool(
             name: MCPToolName.listDocuments.rawValue,
-            description: "List Markdown and HTML documents inside an explicitly shared library.",
+            description: "List Markdown and HTML documents in a shared library. Offloaded files can lack a revision. If incomplete is true, some entries were unavailable. Listing never downloads files.",
             inputSchema: objectSchema(
                 properties: [
                     "library_id": uuidSchema("Identifier of an explicitly shared library."),

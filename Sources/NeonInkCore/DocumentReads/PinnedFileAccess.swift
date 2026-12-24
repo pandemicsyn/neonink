@@ -747,6 +747,7 @@ enum PinnedFileAccess {
         pathPrefix: String? = nil,
         formatFilter: DocumentFormat? = nil,
         localPreview: LocalPreview? = nil,
+        onIncomplete: () -> Void = {},
         hooks: TestHooks = TestHooks()
     ) throws -> [DiscoveredFile] {
         try verifyPinnedRootUnchanged(pinnedRoot, hooks: hooks)
@@ -769,6 +770,7 @@ enum PinnedFileAccess {
         }
 
         func requireCompletePreview() throws {
+            onIncomplete()
             if localPreview != nil {
                 throw DocumentReadError.libraryUnavailable(libraryID: pinnedRoot.libraryID)
             }
@@ -786,6 +788,13 @@ enum PinnedFileAccess {
                 return
             }
 
+            // A directory can be present even while its listing is offloaded.
+            // Never descend on behalf of an agent or claim that it is empty.
+            guard let directory = realPathForFD(directoryFD),
+                  ICloudDrive.current.metadata(at: URL(fileURLWithPath: directory, isDirectory: true)).isLocal else {
+                try requireCompletePreview()
+                return
+            }
             let dupFD = Darwin.fcntl(directoryFD, F_DUPFD_CLOEXEC, 0)
             guard dupFD >= 0 else { try requireCompletePreview(); return }
 

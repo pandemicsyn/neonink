@@ -368,17 +368,20 @@ public struct MCPListDocumentsResponse: Equatable, Sendable {
     public let documents: [MCPWireDocumentSummary]
     public let totalCount: Int
     public let truncated: Bool
+    public let incomplete: Bool
 
     public init(
         libraryID: UUID,
         documents: [MCPWireDocumentSummary],
         totalCount: Int,
-        truncated: Bool
+        truncated: Bool,
+        incomplete: Bool = false
     ) {
         self.libraryID = libraryID
         self.documents = documents
         self.totalCount = totalCount
         self.truncated = truncated
+        self.incomplete = incomplete
     }
 }
 
@@ -388,6 +391,7 @@ extension MCPListDocumentsResponse: Codable {
         case documents
         case totalCount = "total_count"
         case truncated
+        case incomplete
     }
 
     public init(from decoder: Decoder) throws {
@@ -396,6 +400,7 @@ extension MCPListDocumentsResponse: Codable {
         self.documents = try container.decode([MCPWireDocumentSummary].self, forKey: .documents)
         self.totalCount = try container.decode(Int.self, forKey: .totalCount)
         self.truncated = try container.decode(Bool.self, forKey: .truncated)
+        self.incomplete = try container.decodeIfPresent(Bool.self, forKey: .incomplete) ?? false
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -404,6 +409,7 @@ extension MCPListDocumentsResponse: Codable {
         try container.encode(documents, forKey: .documents)
         try container.encode(totalCount, forKey: .totalCount)
         try container.encode(truncated, forKey: .truncated)
+        if incomplete { try container.encode(true, forKey: .incomplete) }
     }
 }
 

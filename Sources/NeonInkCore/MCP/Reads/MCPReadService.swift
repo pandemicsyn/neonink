@@ -121,6 +121,7 @@ public enum MCPReadService {
         }
 
         var allPending: [PendingItem] = []
+        var incomplete = false
         for library in selectedLibraries {
             let pinnedRoot: MCPFileAccess.PinnedRoot
             do {
@@ -129,6 +130,7 @@ public enum MCPReadService {
                 if libraryID != nil {
                     throw error
                 }
+                incomplete = true
                 continue
             }
             defer { pinnedRoot.close() }
@@ -139,12 +141,14 @@ public enum MCPReadService {
                     under: pinnedRoot,
                     exclusions: library.exclusions,
                     pathPrefix: validatedPrefix,
-                    formatFilter: format
+                    formatFilter: format,
+                    onIncomplete: { incomplete = true }
                 )
             } catch {
                 if libraryID != nil {
                     throw error
                 }
+                incomplete = true
                 continue
             }
             for file in files {
@@ -167,7 +171,8 @@ public enum MCPReadService {
             return MCPDocumentListResult(
                 documents: [],
                 totalCount: totalCount,
-                hasMore: clampedOffset < totalCount
+                hasMore: clampedOffset < totalCount,
+                incomplete: incomplete
             )
         }
 
@@ -196,6 +201,7 @@ public enum MCPReadService {
                     pinnedByLibrary[entry.library.id] = opened
                     pinnedRoot = opened
                 } else {
+                    incomplete = true
                     continue
                 }
                 revision = try? MCPFileAccess.hashFileUnderPinnedRoot(
@@ -206,6 +212,7 @@ public enum MCPReadService {
                 // A confirmed offloaded file still occupies its page in the listing. Never
                 // manufacture a revision, or turn an unrelated read failure into a summary.
                 if revision == nil, !ICloudDrive.current.metadata(in: entry.library, relativePath: entry.file.relativePath).needsDownload {
+                    incomplete = true
                     continue
                 }
             }
@@ -226,7 +233,8 @@ public enum MCPReadService {
         return MCPDocumentListResult(
             documents: summaries,
             totalCount: totalCount,
-            hasMore: hasMore
+            hasMore: hasMore,
+            incomplete: incomplete
         )
     }
 

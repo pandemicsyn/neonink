@@ -115,7 +115,8 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
                 libraryID: library.id,
                 documents: documents,
                 totalCount: result.totalCount,
-                truncated: result.hasMore
+                truncated: result.hasMore,
+                incomplete: result.incomplete
             )
         }
     }
