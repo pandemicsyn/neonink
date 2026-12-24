@@ -83,7 +83,8 @@ public actor WikiImages {
         let path: String
         let preview: Bool
         let title: String
-        if let link = WikiLink.decode(href) {
+        let wiki = WikiLink.decode(href)
+        if let link = wiki {
             guard link.isAttachmentEmbed else { return nil }
             observe()
             if index == nil {
@@ -92,9 +93,11 @@ public actor WikiImages {
                 index = scanned
             }
             defer { if watch, watcher == nil { index = nil } }
-            guard index?.isComplete == true else { return AttachmentDisplay(title: link.label, href: href, status: "File unavailable") }
             let paths = index?.targets(link, from: context.source.relativePath) ?? []
             guard paths.count == 1 else {
+                if paths.isEmpty, index?.isComplete != true {
+                    return AttachmentDisplay(title: link.label, href: href, status: "File unavailable")
+                }
                 if paths.isEmpty, !link.isImage { return nil }
                 return AttachmentDisplay(title: link.label, href: href, status: paths.isEmpty ? "File not found" : "Choose a file")
             }
@@ -102,12 +105,12 @@ public actor WikiImages {
             preview = link.isImage
             title = link.label
         } else {
-            guard let exact = MarkdownAttachment.path(href, from: context.source.relativePath) else { return nil }
-            path = exact
+            guard let exact = MarkdownAttachment.path(href, from: context.source.relativePath, image: true) else { return nil }
+            path = context.canonicalPath(exact) ?? exact
             preview = true
             title = (path as NSString).lastPathComponent
         }
-        var result = AttachmentDisplay(title: title, href: href)
+        var result = AttachmentDisplay(title: title, href: wiki == nil ? MarkdownAttachment.href(for: path) : href)
         observe()
         let availability = context.availability(path)
         if watch, availability == .cloudOnly || availability == .downloading {
@@ -119,7 +122,7 @@ public actor WikiImages {
             return AttachmentDisplay(title: (path as NSString).lastPathComponent, href: action, status: "Download")
         case .downloading: result.status = "Downloading…"
         case .missing: result.status = "File not found"
-        case .inaccessible: result.status = "Access denied"
+        case .inaccessible: result.status = context.isDirectory(path) ? "File unavailable" : "Access denied"
         case .unavailable: result.status = "File unavailable"
         case .local:
             if preview, let data = context.file(path, readLimit: LivePreviewMedia.maxImageFileBytes)?.data,

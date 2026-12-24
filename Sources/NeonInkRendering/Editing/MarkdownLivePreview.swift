@@ -341,8 +341,8 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
         let line = text.substring(with: range)
         guard let href = LivePreviewMedia.extractImageSource(from: line) else { return nil }
         if let link = WikiLink.decode(href) { return (link.href, link.imageDescription) }
-        guard let source = media.wikiImages?.context.source, let path = MarkdownAttachment.path(href, from: source.relativePath) else { return nil }
-        return (href, (path as NSString).lastPathComponent)
+        guard let source = media.wikiImages?.context.source, let path = MarkdownAttachment.path(href, from: source.relativePath, image: true) else { return nil }
+        return (MarkdownAttachment.href(for: path), (path as NSString).lastPathComponent)
     }
 
     public var selectedImage: WikiLink? { selectedAttachment.flatMap { WikiLink.decode($0.href) } }

@@ -140,6 +140,94 @@ final class CloudAttachmentTests: XCTestCase {
         XCTAssertEqual(display?.status, "File unavailable")
     }
 
+    func testPartialScanPreservesAvailableAttachmentsAndChoices() async throws {
+        let (root, context) = try fixture()
+        let denied = root.appendingPathComponent("Unavailable")
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: denied.path)
+            try? FileManager.default.removeItem(at: root)
+        }
+        for folder in ["A", "Unavailable", "Z", "Excluded"] {
+            let directory = root.appendingPathComponent(folder)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try Data().write(to: directory.appendingPathComponent("Guide.pdf"))
+        }
+        try Data().write(to: root.appendingPathComponent("Z/Map.png"))
+        try Data().write(to: denied.appendingPathComponent("Secret.png"))
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: denied.path)
+        guard !FileManager.default.isReadableFile(atPath: denied.path) else { throw XCTSkip("Fixture is readable despite mode 000") }
+        let map = try XCTUnwrap(WikiLink.matches("![[Map.png]]").first)
+        let guide = try XCTUnwrap(WikiLink.matches("![[Guide.pdf]]").first)
+        let secret = try XCTUnwrap(WikiLink.matches("![[Secret.png]]").first)
+        let note = root.appendingPathComponent("Start.md")
+        try Data("![](Unavailable/Secret.png)".utf8).write(to: note)
+        let loaded = try DocumentLoader.load(documentID: context.source, in: context.library)
+        let rendered = await MarkdownDocumentRenderer.render(document: try XCTUnwrap(loaded.parsedDocument), outline: [], snapshot: AppearancePreferences.default.snapshot(for: .light), contentWidth: 640, images: WikiImages(context))
+        XCTAssertTrue(rendered.attributedString.string.contains("Access denied"), rendered.attributedString.string)
+        let index = context.attachmentIndex()
+        XCTAssertFalse(index.isComplete)
+        XCTAssertEqual(index.targets(map, from: "Start.md"), ["Z/Map.png"])
+        XCTAssertEqual(index.targets(guide, from: "Start.md"), ["A/Guide.pdf", "Z/Guide.pdf"])
+        XCTAssertEqual(context.attachmentIndex(matching: map).targets(map, from: "Start.md"), ["Z/Map.png"])
+        XCTAssertTrue(index.targets(secret, from: "Start.md").isEmpty)
+        let drive = ICloudDrive(metadata: { _ in ICloudMetadata(isUbiquitous: true, availability: .cloudOnly) },
+                                startDownload: { _ in XCTFail("Passive resolution must not download") })
+        let images = WikiImages(context, drive: drive)
+        let available = await images.display(map.href)
+        let ambiguous = await images.display(guide.href)
+        let unavailable = await images.display(secret.href)
+        XCTAssertEqual(available?.status, "Download")
+        XCTAssertEqual(ambiguous?.status, "Choose a file")
+        XCTAssertEqual(unavailable?.status, "File unavailable")
+    }
+
+    func testMarkdownImagesRespectVolumeSpellingAndExtensionlessTargets() async throws {
+        let (root, context) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let image = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 4, pixelsHigh: 2, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        let bytes = try XCTUnwrap(image.representation(using: .png, properties: [:]))
+        for folder in ["Images", "Excluded", ".hidden"] {
+            let directory = root.appendingPathComponent(folder)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try bytes.write(to: directory.appendingPathComponent("foo.png"))
+        }
+        try bytes.write(to: root.appendingPathComponent("Sky"))
+        try Data().write(to: root.appendingPathComponent("Sky.md"))
+        try FileManager.default.createSymbolicLink(atPath: root.appendingPathComponent("Alias").path, withDestinationPath: "Images")
+        let variant = "images/Foo.PNG"
+        let insensitive = FileManager.default.fileExists(atPath: root.appendingPathComponent(variant).path)
+        let paths = [variant, "Sky", "Alias/foo.png", ".hidden/foo.png", "EXCLUDED/foo.png"]
+        let source = paths.map { "![](\($0))" }.joined(separator: "\n\n")
+        try Data(source.utf8).write(to: root.appendingPathComponent("Start.md"))
+        let loaded = try DocumentLoader.load(documentID: context.source, in: context.library)
+        let document = try XCTUnwrap(loaded.parsedDocument)
+        let images = WikiImages(context)
+        let rendered = await MarkdownDocumentRenderer.render(document: document, outline: [], snapshot: AppearancePreferences.default.snapshot(for: .light), contentWidth: 640, images: images)
+        let text = rendered.attributedString
+        XCTAssertEqual(text.string.filter { $0 == "\u{fffc}" }.count, insensitive ? 2 : 1, text.string)
+        XCTAssertEqual(context.file(variant)?.url.lastPathComponent, insensitive ? "foo.png" : nil)
+        XCTAssertNil(MarkdownAttachment.path("Sky", from: "Start.md"))
+        let directory = await images.display("Images")
+        XCTAssertEqual(directory?.status, "File unavailable")
+        let cloud = WikiImages(context, drive: ICloudDrive(metadata: { _ in
+            ICloudMetadata(isUbiquitous: true, availability: .cloudOnly)
+        }, startDownload: { _ in XCTFail("Rendering must not download") }))
+        for raw in insensitive ? [variant, "Sky"] : ["Sky"] {
+            let remote = await cloud.display(raw)
+            let action = try XCTUnwrap(remote?.href)
+            XCTAssertEqual(AttachmentAction.target(action, from: context.source), raw == "Sky" ? raw : "Images/foo.png")
+        }
+        for path in paths {
+            let display = await images.display(path)
+            let expected = path == "Sky" || (path == variant && insensitive)
+            XCTAssertEqual(display?.image != nil, expected, path)
+            if expected {
+                let href = try XCTUnwrap(display?.href)
+                XCTAssertEqual(MarkdownAttachment.path(href, from: "Start.md"), path == "Sky" ? path : "Images/foo.png")
+            }
+        }
+    }
+
     private func fixture() throws -> (URL, WikiLibrary) {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

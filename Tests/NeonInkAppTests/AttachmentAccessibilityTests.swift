@@ -35,6 +35,27 @@ final class AttachmentAccessibilityTests: XCTestCase {
         }
     }
 
+    func testExtensionlessImageHasLiveKeyboardActionAndNamedRecovery() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let library = LibraryRecord(displayName: "Field Notes", rootPath: root.path)
+        let source = DocumentID(libraryID: library.id, relativePath: "Notes/Trip.md")
+        let context = WikiLibrary(library: library, source: source)
+        let view = MarkdownSourceTextView.makeTextKit2Editor()
+        view.string = "![](../Sky)"
+        view.setSelectedRange(NSRange(location: 3, length: 0))
+        let document = LivePreviewDocument(fileURL: root.appendingPathComponent(source.relativePath), libraryRoot: root, wiki: context)
+        view.setPresentation(document, theme: AppearancePreferences.default.snapshot(for: .light))
+        defer { view.livePreview?.detach() }
+        let href = try XCTUnwrap(view.livePreview?.selectedAttachment?.href)
+        XCTAssertEqual(MarkdownAttachment.path(href, from: source.relativePath), "Sky")
+        for link in [href, AttachmentAction.download("Sky", from: source)] {
+            let feedback = UnavailableLink(href: link, source: source, revision: nil)
+            XCTAssertEqual(feedback.name, "Sky")
+            XCTAssertEqual(feedback.kind, "Attachment")
+        }
+        XCTAssertEqual(UnavailableLink(href: "Sky", source: source, revision: nil).kind, "Note")
+    }
+
     func testImageNamesExistingReaderLink() throws {
         _ = NSApplication.shared
         let view = NeonInkTextView(frame: NSRect(x: 0, y: 0, width: 500, height: 300))

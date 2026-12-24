@@ -3,7 +3,7 @@ import Foundation
 
 /// Immutable inventory for navigation, backlinks and move previews.
 public struct WikiIndex: Sendable {
-    package private(set) var isComplete = true
+    package fileprivate(set) var isComplete = true
 
     fileprivate static var incomplete: Self {
         var result = Self(paths: [String]())
@@ -106,14 +106,18 @@ public struct WikiLibrary: Sendable, Equatable {
         guard PinnedRootIdentityGuard.matchesBoundRootIdentity(library.rootIdentity, pinnedRootFD: root.fd),
               let files = FileManager.default.enumerator(at: url, includingPropertiesForKeys: Array(keys), options: [.skipsPackageDescendants], errorHandler: { _, _ in
                   complete = false
-                  return false
+                  return true
               }) else { return .incomplete }
         let depth = url.pathComponents.count
         var paths: [String] = []
         let exclusions = LibraryFileSystem.normalizedExclusions(library.exclusions)
         for case let file as URL in files {
             if Task.isCancelled { return .incomplete }
-            guard let info = try? file.resourceValues(forKeys: keys) else { return .incomplete }
+            guard let info = try? file.resourceValues(forKeys: keys) else {
+                complete = false
+                files.skipDescendants()
+                continue
+            }
             let placeholder = info.isRegularFile == true ? ICloudDrive.logicalName(forPlaceholder: file.lastPathComponent) : nil
             if placeholder == nil, info.isHidden == true || file.lastPathComponent.hasPrefix(".") {
                 if info.isDirectory == true { files.skipDescendants() }
@@ -132,20 +136,31 @@ public struct WikiLibrary: Sendable, Equatable {
             if placeholder != nil, !ICloudDrive.current.metadata(at: file).isUbiquitous { continue }
             paths.append(path)
         }
-        return complete ? WikiIndex(paths: paths) : .incomplete
+        var index = WikiIndex(paths: paths)
+        index.isComplete = complete
+        return index
     }
 
     /// Validate the actual descriptor before displaying data or offering Finder actions.
     public func file(_ path: String, readLimit: Int? = nil) -> (url: URL, data: Data?)? {
-        guard availability(path) == .local else { return nil }
+        guard let path = canonicalPath(path), availability(path) == .local else { return nil }
         return try? ICloudDrive.withoutMaterializing { localFile(path, readLimit: readLimit) }
+    }
+
+    private var scopedLibrary: LibraryRecord {
+        var scope = library
+        if scope.rootIdentity == nil { scope.rootIdentity = LibraryRootIdentity.captureInitialIdentity(for: library) }
+        return scope
+    }
+
+    package func canonicalPath(_ path: String) -> String? {
+        guard source.libraryID == library.id else { return nil }
+        return ICloudDrive.current.canonicalRelativePath(in: scopedLibrary, relativePath: path)
     }
 
     package func availability(_ path: String) -> ICloudAvailability {
         guard source.libraryID == library.id else { return .inaccessible }
-        var scope = library
-        if scope.rootIdentity == nil { scope.rootIdentity = LibraryRootIdentity.captureInitialIdentity(for: library) }
-        let metadata = ICloudDrive.current.metadata(in: scope, relativePath: path)
+        let metadata = ICloudDrive.current.metadata(in: scopedLibrary, relativePath: path)
         if !metadata.isUbiquitous, [.cloudOnly, .downloading].contains(metadata.availability) { return .unavailable }
         return metadata.availability
     }

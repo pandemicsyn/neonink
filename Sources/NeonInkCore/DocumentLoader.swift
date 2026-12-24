@@ -188,16 +188,28 @@ public struct LibraryImageRewritingPlugin: ASTPlugin {
     }
 
     public func visit(_ nodes: [MarkdownNode]) -> [MarkdownNode] {
-        AST.transform(nodes) { node in
+        // Follow the library root's system aliases (such as /var), but never
+        // follow links within a Markdown image path.
+        let root = LibraryFileSystem.canonicalDirectoryURL(for: libraryRootURL)
+        let directory = allowAssets ? Darwin.open(root.path, O_SEARCH | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW) : -1
+        defer { if directory >= 0 { Darwin.close(directory) } }
+        return AST.transform(nodes) { node in
             guard let image = node as? ImageNode, let rawSource = image.source else {
                 return .unchanged
             }
             // Preserve the logical URL even when only a legacy placeholder exists.
             // Rendering validates the path against the live library before decoding.
-            if allowAssets, let source = LibraryFileSystem.relativePath(from: libraryRootURL, to: documentURL),
-               let path = MarkdownAttachment.path(rawSource, from: source) {
-                let resolved = LibraryFileSystem.canonicalDirectoryURL(for: libraryRootURL).appendingPathComponent(path, isDirectory: false)
-                guard resolved.resolvingSymlinksInPath().standardizedFileURL.path == resolved.path else {
+            if directory >= 0, let source = LibraryFileSystem.relativePath(from: libraryRootURL, to: documentURL),
+               let path = MarkdownAttachment.path(rawSource, from: source, image: true) {
+                let resolved = root.appendingPathComponent(path, isDirectory: false)
+                // Reject symlinks without relying on case-sensitive string comparisons.
+                // Leave other errors to scoped lookup so Read can explain denied access.
+                let allowed = try? ICloudDrive.withoutMaterializing {
+                    var info = stat()
+                    if fstatat(directory, path, &info, AT_SYMLINK_NOFOLLOW_ANY | AT_RESOLVE_BENEATH) == 0 { return true }
+                    return [ENOENT, EACCES, EPERM, EDEADLK].contains(errno)
+                }
+                guard allowed == true else {
                     return .skipChildren(ImageNode(range: image.range, source: nil, altText: image.altText ?? rawSource, title: image.title))
                 }
                 return .skipChildren(
