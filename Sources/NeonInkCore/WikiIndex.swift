@@ -143,8 +143,18 @@ public struct WikiLibrary: Sendable, Equatable {
 
     /// Validate the actual descriptor before displaying data or offering Finder actions.
     public func file(_ path: String, readLimit: Int? = nil) -> (url: URL, data: Data?)? {
+        guard let asset = openLocalAsset(path) else { return nil }
+        guard let readLimit else { return (asset.url, nil) }
+        guard asset.length > 0, asset.length <= readLimit,
+              let bytes = try? asset.read(0..<asset.length) else { return nil }
+        return (asset.url, bytes)
+    }
+
+    /// Share the pinned attachment reader with HTML without granting WebKit
+    /// filesystem access or requiring a whole media file to be read at once.
+    package func openLocalAsset(_ path: String) -> LocalAsset? {
         guard let path = canonicalPath(path), availability(path) == .local else { return nil }
-        return try? ICloudDrive.withoutMaterializing { localFile(path, readLimit: readLimit) }
+        return try? ICloudDrive.withoutMaterializing { localFile(path) }
     }
 
     private var scopedLibrary: LibraryRecord {
@@ -179,7 +189,7 @@ public struct WikiLibrary: Sendable, Equatable {
         }) == true
     }
 
-    private func localFile(_ path: String, readLimit: Int?) -> (url: URL, data: Data?)? {
+    private func localFile(_ path: String) -> LocalAsset? {
         guard source.libraryID == library.id, !path.isEmpty, !path.hasPrefix("/"), !path.contains("\0"),
               !SearchExclusions.isExcluded(relativePath: path, in: library),
               let root = try? PinnedFileAccess.openPinnedRoot(for: library) else { return nil }
@@ -192,14 +202,37 @@ public struct WikiLibrary: Sendable, Equatable {
         let fd = Darwin.openat(root.fd, path, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH)
         guard fd >= 0 else { return nil }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        defer { try? handle.close() }
         var info = stat()
         guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_flags & UInt32(SF_DATALESS) == 0,
+              info.st_ino == metadata.st_ino, info.st_dev == metadata.st_dev, info.st_size >= 0,
               let real = PinnedFileAccess.realPathForFD(fd), real == root.realPath + "/" + path,
               !PinnedFileAccess.hasPackageAncestorOnDisk(realRelativePath: path, pinnedRootRealPath: root.realPath, includeLeaf: false) else { return nil }
-        let url = URL(fileURLWithPath: real)
-        guard let readLimit else { return (url, nil) }
-        guard info.st_size > 0, info.st_size <= readLimit, let bytes = try? handle.read(upToCount: Int(info.st_size)), bytes.count == info.st_size else { return nil }
-        return (url, bytes)
+        return LocalAsset(url: URL(fileURLWithPath: real), length: Int(info.st_size), handle: handle)
+    }
+}
+
+package struct LocalAsset: Sendable {
+    let url: URL
+    package let length: Int
+    fileprivate let handle: FileHandle
+
+    package func read(_ range: Range<Int>) throws -> Data {
+        guard range.lowerBound >= 0, range.upperBound <= length else { throw CocoaError(.fileReadUnknown) }
+        if range.isEmpty { return Data() }
+        return try ICloudDrive.withoutMaterializing {
+            var bytes = Data(count: range.count)
+            try bytes.withUnsafeMutableBytes { buffer in
+                guard let base = buffer.baseAddress else { throw CocoaError(.fileReadUnknown) }
+                var done = 0
+                while done < buffer.count {
+                    try Task.checkCancellation()
+                    let n = pread(handle.fileDescriptor, base.advanced(by: done), buffer.count - done, off_t(range.lowerBound + done))
+                    if n < 0, errno == EINTR { continue }
+                    guard n > 0 else { throw CocoaError(.fileReadUnknown) }
+                    done += n
+                }
+            }
+            return bytes
+        }
     }
 }

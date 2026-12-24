@@ -162,7 +162,7 @@ public enum HTMLIsolation {
 
     package static let resourceScheme = "neonink-preview"
 
-    /// A cloud page receives no file URL grant. Each resource goes back through
+    /// An on-disk page receives no file URL grant. Each resource goes back through
     /// the app's pinned, local-only reader, including resources requested by CSS.
     package static func makeLocalOnlyRuleListJSON() -> String {
         contentRules(allowing: ["^" + resourceScheme + "://"])

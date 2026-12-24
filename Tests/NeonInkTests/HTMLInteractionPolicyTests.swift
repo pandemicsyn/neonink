@@ -217,11 +217,12 @@ final class HTMLInteractionPolicyTests: XCTestCase {
         }
         try FileManager.default.createSymbolicLink(at: assets.appendingPathComponent("alias.png"), withDestinationURL: assets.appendingPathComponent("Pixel one.png"))
         let offline = Mutex<Set<String>>(["remote.png"])
+        let cloudRoot = Mutex(false)
         let seen = Mutex<Set<String>>([])
         let drive = ICloudDrive(metadata: { url in
             let pending = offline.withLock { $0.contains(url.lastPathComponent) }
             _ = seen.withLock { $0.insert(url.lastPathComponent) }
-            return ICloudMetadata(isUbiquitous: true, availability: pending ? .cloudOnly : .local)
+            return ICloudMetadata(isUbiquitous: pending || cloudRoot.withLock { $0 }, availability: pending ? .cloudOnly : .local)
         }, startDownload: { _ in XCTFail("An HTML preview must never initiate a download") })
         let (webView, controller) = makePreview(ruleStore: ruleStore)
         defer { controller.invalidate() }
@@ -234,13 +235,60 @@ final class HTMLInteractionPolicyTests: XCTestCase {
             XCTAssertTrue(seen.withLock { $0.contains("remote.png") })
             XCTAssertEqual(webView.url?.scheme, HTMLIsolation.resourceScheme)
             XCTAssertEqual(controller.navigationDecision(in: webView, url: file, isMainFrame: true, download: false, type: .other).policy, .cancel)
+            let firstOrigin = webView.url
+            cloudRoot.withLock { $0 = true }
             offline.withLock { $0 = ["Pixel one.png"] }
             controller.load(documentURL: file, libraryRootURL: root, contentRevision: "second")
             await waitForOut("local,17px,0,1,0", in: webView, "The previous load must not grant continued access to evicted files")
+            XCTAssertNotEqual(firstOrigin?.host, webView.url?.host)
+            XCTAssertEqual(controller.navigationDecision(in: webView, url: firstOrigin, isMainFrame: true, download: false, type: .other).policy, .cancel)
             offline.withLock { $0 = [file.lastPathComponent] }
             controller.load(documentURL: file, libraryRootURL: root, contentRevision: "third")
             let failed = await waitUntil { if case .failed = controller.state { true } else { false } }
             XCTAssertTrue(failed, "An evicted page must not fall back to a file load")
+        }
+    }
+
+    func testLocalHTMLAssetsServeBoundedMediaRangesAndEmptyStylesheets() throws {
+        let (workspace, _) = try makeWorkspace("LocalPageAssets")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Library", isDirectory: true)
+        let file = try write("<video src='clip.mp4'></video>", to: "index.html", in: root)
+        try write("", to: "empty.css", in: root)
+        try write("0123456789", to: "clip.mp4", in: root)
+        try write("Private", to: "note.md", in: root)
+        try write("Hidden", to: "images/pixel.png", in: root)
+        let target = try XCTUnwrap(IsolatedHTMLLoadTarget(documentURL: file, libraryRootURL: root))
+        let page = try XCTUnwrap(LocalHTMLPage(target: target, library: nil, drive: .current))
+        func request(_ path: String) throws -> URLRequest {
+            try URLRequest(url: XCTUnwrap(URL(string: path, relativeTo: page.url)?.absoluteURL))
+        }
+        let empty = try XCTUnwrap(page.open(request("empty.css")))
+        XCTAssertEqual(empty.response.mimeType, "text/css")
+        XCTAssertEqual(empty.response.expectedContentLength, 0)
+        XCTAssertEqual(try empty.asset.read(empty.body), Data())
+        for path in ["note.md", "images%2Fpixel.png", "//another-host/clip.mp4", "file:///clip.mp4"] {
+            XCTAssertNil(try page.open(request(path)), path)
+        }
+        var media = try request("clip.mp4")
+        media.setValue("bytes=2-5", forHTTPHeaderField: "Range")
+        let result = try XCTUnwrap(page.open(media))
+        XCTAssertEqual(result.response.statusCode, 206)
+        XCTAssertEqual(result.response.mimeType, "video/mp4")
+        XCTAssertEqual(result.response.value(forHTTPHeaderField: "Content-Range"), "bytes 2-5/10")
+        XCTAssertEqual(try result.asset.read(result.body), Data("2345".utf8))
+        XCTAssertThrowsError(try result.asset.read(9..<11))
+        media.httpMethod = "HEAD"
+        let head = try XCTUnwrap(page.open(media))
+        XCTAssertEqual(head.response.expectedContentLength, 4)
+        XCTAssertTrue(head.body.isEmpty)
+        media.httpMethod = "POST"
+        XCTAssertNil(page.open(media))
+        XCTAssertEqual(LocalHTMLResponse.byteRange("bytes=-2", length: 10), 8..<10)
+        XCTAssertEqual(LocalHTMLResponse.byteRange("bytes=2-", length: 10), 2..<10)
+        XCTAssertEqual(LocalHTMLResponse.byteRange("bytes=3-\(Int.max)", length: 10), 3..<10)
+        for head in ["bytes=1-0", "bytes=-0", "bytes=10-", "bytes=0-1,3-4", "bytes=0-\(Int.max)0", "bytes=+1-2", "bytes=-"] {
+            XCTAssertNil(LocalHTMLResponse.byteRange(head, length: 10), head)
         }
     }
 
@@ -643,7 +691,10 @@ final class HTMLInteractionPolicyTests: XCTestCase {
             controller.navigationDecision(in: webView, url: url, isMainFrame: mainFrame, download: download, type: type)
         }
 
-        let fragment = try XCTUnwrap(URL(string: reportURL.absoluteString + "#section-2"))
+        let page = try XCTUnwrap(webView.url)
+        XCTAssertEqual(page.scheme, HTMLIsolation.resourceScheme)
+        XCTAssertEqual(decide(reportURL).policy, .cancel)
+        let fragment = try XCTUnwrap(URL(string: page.absoluteString + "#section-2"))
         let allowed = decide(fragment, type: .linkActivated)
         XCTAssertEqual(allowed.policy, .allow)
         XCTAssertTrue(allowed.allowsJavaScript)
@@ -651,10 +702,10 @@ final class HTMLInteractionPolicyTests: XCTestCase {
         XCTAssertEqual(blank.policy, .allow)
         XCTAssertFalse(blank.allowsJavaScript, "about:blank must keep JS disabled.")
         XCTAssertEqual(decide(nil).policy, .cancel)
-        XCTAssertEqual(decide(reportURL, mainFrame: false).policy, .cancel)
-        XCTAssertEqual(decide(reportURL, download: true).policy, .cancel)
+        XCTAssertEqual(decide(page, mainFrame: false).policy, .cancel)
+        XCTAssertEqual(decide(page, download: true).policy, .cancel)
         for blockedType: WKNavigationType in [.backForward, .formSubmitted, .formResubmitted] {
-            XCTAssertEqual(decide(reportURL, type: blockedType).policy, .cancel)
+            XCTAssertEqual(decide(page, type: blockedType).policy, .cancel)
         }
 
         controller.webViewWebContentProcessDidTerminate(webView)
@@ -767,12 +818,12 @@ final class HTMLInteractionPolicyTests: XCTestCase {
         final class RefusingWebView: WKWebView {
             var refuseNextLoad = true
 
-            override func loadFileURL(_ URL: URL, allowingReadAccessTo readAccessURL: URL) -> WKNavigation? {
+            override func load(_ request: URLRequest) -> WKNavigation? {
                 if refuseNextLoad {
                     refuseNextLoad = false
                     return nil
                 }
-                return super.loadFileURL(URL, allowingReadAccessTo: readAccessURL)
+                return super.load(request)
             }
         }
 
