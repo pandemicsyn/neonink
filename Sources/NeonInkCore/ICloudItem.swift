@@ -19,13 +19,18 @@ struct ICloudItem: Equatable {
     let file: Identity
     var placeholder: Bool { physicalURL != logicalURL }
 
+    func installed(from previous: Self) -> Bool {
+        previous.placeholder && !placeholder && parent == previous.parent && logicalURL == previous.logicalURL
+    }
+
     init(library: LibraryRecord, path: String) throws {
         let components = LibraryFileSystem.pathComponents(path)
         guard let identity = library.rootIdentity, let name = components.last,
               !path.utf8.contains(0), !components.contains(where: { $0.isEmpty || $0.unicodeScalars.first == "." }),
-              !PinnedFileAccess.hasPackageAncestorComponent(components, includeLeaf: false),
-              let root = try? PinnedFileAccess.openPinnedRoot(for: library, expectedRootIdentity: identity)
+              !PinnedFileAccess.hasPackageAncestorComponent(components, includeLeaf: false)
         else { throw ICloudDownloadError.inaccessible }
+        guard let root = try? PinnedFileAccess.openPinnedRoot(for: library, expectedRootIdentity: identity)
+        else { throw ICloudDownloadError.unavailable }
         defer { root.close() }
         guard !PinnedFileAccess.isPathExcluded(relativePath: path, exclusions: library.exclusions,
                                                isCaseSensitiveVolume: root.isCaseSensitiveVolume)
@@ -53,7 +58,12 @@ struct ICloudItem: Equatable {
         if fstatat(directory, leaf, &info, AT_SYMLINK_NOFOLLOW) != 0 {
             guard errno == ENOENT else { throw Self.lookupError(errno) }
             leaf = "." + name + ".icloud"
-            guard fstatat(directory, leaf, &info, AT_SYMLINK_NOFOLLOW) == 0 else { throw Self.lookupError(errno) }
+            if fstatat(directory, leaf, &info, AT_SYMLINK_NOFOLLOW) != 0 {
+                guard errno == ENOENT else { throw Self.lookupError(errno) }
+                // Installation may have completed between the two lookups.
+                leaf = name
+                guard fstatat(directory, leaf, &info, AT_SYMLINK_NOFOLLOW) == 0 else { throw Self.lookupError(errno) }
+            }
         }
         guard info.st_mode & S_IFMT == S_IFREG, leaf != name || info.st_flags & UInt32(UF_HIDDEN) == 0
         else { throw ICloudDownloadError.inaccessible }

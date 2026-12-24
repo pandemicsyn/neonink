@@ -8,10 +8,31 @@ package enum ICloudAvailability: Hashable, Sendable {
 package struct ICloudMetadata: Hashable, Sendable {
     package let isUbiquitous: Bool
     package let availability: ICloudAvailability
+    private(set) var downloadFailed = false
 
     package init(isUbiquitous: Bool, availability: ICloudAvailability) {
         self.isUbiquitous = isUbiquitous
         self.availability = availability
+    }
+
+    /// A stale copy remains readable even while a newer version is downloading.
+    init(ubiquitous: Bool, status: URLUbiquitousItemDownloadingStatus?, downloading: Bool, directory: Bool = false, failed: Bool = false) {
+        downloadFailed = failed
+        isUbiquitous = ubiquitous
+        if status == .downloaded || status == .current {
+            availability = .local
+        } else if status == .notDownloaded || downloading {
+            availability = ubiquitous ? (downloading ? .downloading : .cloudOnly) : .unavailable
+        } else {
+            availability = ubiquitous && !directory ? .unavailable : .local
+        }
+    }
+
+    func checkingDataless(_ dataless: Bool) -> Self {
+        guard dataless, isLocal || (isUbiquitous && availability == .unavailable) else { return self }
+        var result = Self(isUbiquitous: isUbiquitous, availability: isUbiquitous ? .cloudOnly : .unavailable)
+        result.downloadFailed = downloadFailed
+        return result
     }
 
     package var isLocal: Bool { availability == .local }
@@ -28,13 +49,16 @@ package struct ICloudDrive: Sendable {
     package static let system = ICloudDrive(metadata: { url in
         do {
             let values = try url.resourceValues(forKeys: [
-                .isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey, .ubiquitousItemIsDownloadingKey
+                .isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey, .ubiquitousItemIsDownloadingKey,
+                .ubiquitousItemDownloadingErrorKey
             ])
-            let ubiquitous = values.isUbiquitousItem == true
-            let remote = values.ubiquitousItemDownloadingStatus == .notDownloaded
-            if remote && !ubiquitous { return ICloudMetadata(isUbiquitous: false, availability: .unavailable) }
-            return ICloudMetadata(isUbiquitous: ubiquitous, availability: remote
-                ? (values.ubiquitousItemIsDownloading == true ? .downloading : .cloudOnly) : .local)
+            return ICloudMetadata(
+                ubiquitous: values.isUbiquitousItem == true && FileManager.default.isUbiquitousItem(at: url),
+                status: values.ubiquitousItemDownloadingStatus,
+                downloading: values.ubiquitousItemIsDownloading == true,
+                directory: url.hasDirectoryPath,
+                failed: values.ubiquitousItemDownloadingError != nil
+            )
         } catch {
             return ICloudMetadata(isUbiquitous: false, availability: .inaccessible)
         }
@@ -88,12 +112,15 @@ package struct ICloudDrive: Sendable {
             return ICloudMetadata(isUbiquitous: false, availability: .inaccessible)
         }
         let result = inspect(URL(fileURLWithPath: url.path, isDirectory: info.st_mode & S_IFMT == S_IFDIR))
-        if result.isLocal, info.st_flags & UInt32(SF_DATALESS) != 0 {
-            return ICloudMetadata(isUbiquitous: result.isUbiquitous, availability: .unavailable)
+        var fresh = stat()
+        guard lstat(url.path, &fresh) == 0, info.st_dev == fresh.st_dev, info.st_ino == fresh.st_ino else {
+            return ICloudMetadata(isUbiquitous: false, availability: .unavailable)
         }
-        return result
+        return result.checkingDataless(fresh.st_flags & UInt32(SF_DATALESS) != 0)
     }
 
+    /// Single-item lookup using on-disk spelling. For inventories already pinned by the caller,
+    /// use metadata(at:) on each authorized URL to avoid reopening the root for each file.
     package func metadata(in library: LibraryRecord, relativePath: String) -> ICloudMetadata {
         do {
             return try snapshot(library, relativePath).metadata
@@ -127,17 +154,28 @@ package struct ICloudDrive: Sendable {
             try Task.checkCancellation()
         }
 
+        // The deadline bounds polling. Synchronous filesystem and Foundation calls cannot be interrupted.
+        let deadline = ContinuousClock.now.advanced(by: timeout)
         try await authorize()
         let initial = try snapshot(library, relativePath)
+        try Task.checkCancellation()
         if initial.metadata.isLocal { return }
         try initial.metadata.requireDownload()
         try await authorize()
         let checked = try snapshot(library, relativePath)
-        guard checked.item == initial.item else { throw ICloudDownloadError.inaccessible }
+        try Task.checkCancellation()
+        guard checked.item == initial.item else {
+            if checked.item.installed(from: initial.item), checked.metadata.isUbiquitous, checked.metadata.isLocal { return }
+            throw ICloudDownloadError.unavailable
+        }
         if checked.metadata.isLocal { return }
         try checked.metadata.requireDownload()
-        try Task.checkCancellation()
         if checked.metadata.availability == .cloudOnly {
+            try await authorize()
+            let pinned = try Self.withoutMaterializing { try ICloudItem(library: library, path: relativePath) }
+            guard pinned == checked.item else { throw ICloudDownloadError.unavailable }
+            try Task.checkCancellation()
+            guard ContinuousClock.now < deadline else { throw ICloudDownloadError.timedOut }
             do {
                 try startDownload(checked.item.logicalURL)
             } catch is CancellationError {
@@ -147,16 +185,24 @@ package struct ICloudDrive: Sendable {
             }
         }
 
-        let deadline = ContinuousClock.now.advanced(by: timeout)
+        var expected = checked.item
+        var previousFailure = checked.metadata.downloadFailed
         while true {
             try await authorize()
             let next = try snapshot(library, relativePath)
-            // A legacy stub disappears when the provider installs the logical file.
-            let installed = initial.item.placeholder && !next.item.placeholder
-                && initial.item.parent == next.item.parent && next.metadata.isUbiquitous
-            guard next.item == initial.item || installed else { throw ICloudDownloadError.inaccessible }
+            try Task.checkCancellation()
+            if next.item != expected {
+                guard next.item.installed(from: expected), next.metadata.isUbiquitous else {
+                    throw ICloudDownloadError.unavailable
+                }
+                expected = next.item
+            }
             if next.metadata.isLocal { return }
-            try next.metadata.requireDownload()
+            if next.metadata.downloadFailed && !previousFailure { throw ICloudDownloadError.failed }
+            previousFailure = next.metadata.downloadFailed
+            if next.metadata.availability != .unavailable || !next.metadata.isUbiquitous {
+                try next.metadata.requireDownload()
+            }
             guard ContinuousClock.now < deadline else { throw ICloudDownloadError.timedOut }
             try await Task.sleep(until: min(deadline, .now.advanced(by: .milliseconds(350))), clock: .continuous)
         }
@@ -165,13 +211,23 @@ package struct ICloudDrive: Sendable {
     private func snapshot(_ library: LibraryRecord, _ path: String) throws -> (item: ICloudItem, metadata: ICloudMetadata) {
         try Self.withoutMaterializing {
             let item = try ICloudItem(library: library, path: path)
-            var metadata = inspectExisting(item.physicalURL)
-            if item.placeholder {
-                guard metadata.isUbiquitous else { throw ICloudDownloadError.missing }
-                if metadata.isLocal { metadata = ICloudMetadata(isUbiquitous: true, availability: .cloudOnly) }
+            let metadata = inspectExisting(item.physicalURL)
+            // Accept exactly one transition from a legacy stub to its confirmed logical item.
+            let verified = try ICloudItem(library: library, path: path)
+            if verified != item {
+                guard verified.installed(from: item) else { throw ICloudDownloadError.unavailable }
+                let installed = inspectExisting(verified.physicalURL)
+                guard installed.isUbiquitous, try ICloudItem(library: library, path: path) == verified else {
+                    throw ICloudDownloadError.unavailable
+                }
+                return (verified, installed)
             }
-            // Foundation metadata calls can block. Repeat the pinned walk before trusting their result.
-            guard try ICloudItem(library: library, path: path) == item else { throw ICloudDownloadError.inaccessible }
+            if item.placeholder {
+                if metadata.availability == .inaccessible { throw ICloudDownloadError.inaccessible }
+                if metadata.availability == .unavailable && !metadata.isUbiquitous { throw ICloudDownloadError.unavailable }
+                guard metadata.isUbiquitous else { throw ICloudDownloadError.missing }
+                return (item, metadata.checkingDataless(true))
+            }
             return (item, metadata)
         }
     }
