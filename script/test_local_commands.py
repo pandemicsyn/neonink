@@ -420,3 +420,16 @@ class LocalCommandsTests(unittest.TestCase):
         )
         self.assertEqual(res2.returncode, 0, res2.stderr)
         self.assertEqual(res2.stdout.strip(), f"local:{fmt_repo}:. --lint")
+
+        # `stdin` passthrough omits the leading `.` so pre-commit can lint staged blobs.
+        res3 = subprocess.run(
+            [str(fmt_repo / "script" / "format.sh"), "stdin", "--stdinpath", "Sources/A.swift", "--lint"],
+            cwd=self.cwd,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        self.assertEqual(res3.returncode, 0, res3.stderr)
+        self.assertEqual(res3.stdout.strip(), f"cached:{fmt_repo}:stdin --stdinpath Sources/A.swift --lint")

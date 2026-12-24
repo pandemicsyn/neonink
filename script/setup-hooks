@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Configure this repository (and all its worktrees) to use the tracked .githooks directory.
+set -euo pipefail
+
+D="${BASH_SOURCE[0]}"; [[ "$D" == */* ]] && D="${D%/*}" || D="."
+ROOT="$(cd "$D/.." && pwd)"
+cd "$ROOT"
+
+git config core.hooksPath .githooks
+chmod +x "$ROOT/.githooks/pre-commit" "$ROOT/script/pre-commit"
+
+echo "Configured git core.hooksPath = .githooks"
+echo "The pre-commit hook will run SwiftFormat and build/test checks when relevant code is staged."
+echo "Bypass once with 'git commit --no-verify' or NEONINK_SKIP_PRE_COMMIT=1."
+echo "Disable with 'git config --unset core.hooksPath'."

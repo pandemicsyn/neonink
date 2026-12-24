@@ -77,4 +77,7 @@ else
 fi
 
 cd "$ROOT"
+if [[ "${1:-}" == "stdin" ]]; then
+    exec "$BIN" "$@"
+fi
 exec "$BIN" . "$@"
