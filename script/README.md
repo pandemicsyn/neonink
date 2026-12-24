@@ -43,7 +43,7 @@ script/setup-hooks
 
 On commit, `.githooks/pre-commit` invokes `script/pre-commit` to inspect staged changes and run only the checks that apply:
 
-- **Staged Swift files** (outside `.build/` and `site/`): lints the exact staged contents with `script/format.sh stdin ... --lint` (or the whole repo when `.swiftformat` or `script/format.sh` changes), failing fast before running tests.
+- **Staged Swift files** (outside `.build/`, `site/`, `docs/`, `demo/` and `.agents/skills/`): lints the exact staged contents with `script/format.sh stdin ... --lint` (or the whole repo when `.swiftformat` or `script/format.sh` changes), failing fast before running tests.
 - **`Sources/`, `Tests/`, `Package.swift`, `Package.resolved` or root `*.swift`**: runs `script/test` (`swift build --build-tests -Xswiftc -warnings-as-errors` plus sharded tests), and `script/test_portability.py` when `NeonInkDocuments`, `NeonInkCore` or `NeonInkKit` changes.
 - **`script/` (excluding `.md`), `.githooks/`, `installer/` or manifests**: runs `python3 -B -m unittest discover -s script`.
 - **Docs, `site/`, `.github/`, `demo/` and `.agents/skills/` only**: skips format and tests immediately.

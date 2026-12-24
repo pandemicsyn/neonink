@@ -14,7 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 MANIFESTS = frozenset({"Package.swift", "Package.resolved"})
 FORMAT_CONFIG_FILES = frozenset({".swiftformat", "script/format.sh"})
-FORMAT_EXCLUDED_PREFIXES = (".build/", "site/")
+FORMAT_EXCLUDED_PREFIXES = (".build/", "site/", "docs/", "demo/", ".agents/skills/")
 SWIFT_BUILD_PREFIXES = ("Sources/", "Tests/")
 PORTABLE_PREFIXES = (
     "Sources/NeonInkDocuments/",

@@ -58,6 +58,7 @@ class PreCommitPlanTests(unittest.TestCase):
             [],
             ["README.md", "ROADMAP.md", "AGENTS.md"],
             ["docs/install.md", "demo/script.txt", ".agents/skills/neon-ink-demo/SKILL.md"],
+            [".agents/skills/neon-ink-audit/scripts/receiver.swift", "docs/sample.swift", "demo/sample.swift"],
             ["site/src/pages/index.astro", ".github/workflows/ci.yml", "script/README.md"],
         ):
             plan = pre_commit.plan_for_entries([entry(p) for p in paths])
@@ -294,15 +295,16 @@ class PreCommitRunnerTests(unittest.TestCase):
             seen_envs.append(dict(env or {}))
             return subprocess.CompletedProcess(cmd, 0)
 
-        with (
-            patch.dict(
-                os.environ,
-                {"GIT_INDEX_FILE": "/tmp/fake-index", "GIT_DIR": "/tmp/fake-git", "KEEP_ME": "yes"},
-                clear=False,
-            ),
-            patch.object(subprocess, "run", side_effect=fake_run),
-            contextlib.redirect_stdout(io.StringIO()),
-        ):
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(
+                patch.dict(
+                    os.environ,
+                    {"GIT_INDEX_FILE": "/tmp/fake-index", "GIT_DIR": "/tmp/fake-git", "KEEP_ME": "yes"},
+                    clear=False,
+                )
+            )
+            stack.enter_context(patch.object(subprocess, "run", side_effect=fake_run))
+            stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
             rc = pre_commit.run_command(("echo", "ok"), self.root, "test")
         self.assertEqual(rc, 0)
         self.assertEqual(len(seen_envs), 1)
