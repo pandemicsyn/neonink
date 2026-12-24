@@ -42,7 +42,7 @@ Neon Ink shows every [theme](themes.md) in one gallery and marks HTML files with
 **Planned for [milestone 7](../ROADMAP.md#7-navigate-and-organize-your-workspace).** Neon Ink will recognize any library in iCloud Drive, whether you add an ordinary folder or open an Obsidian vault in place. macOS handles syncing.
 
 - **Find your files.** A cloud in the sidebar will identify a library in iCloud Drive. In the document list, a cloud with a down arrow will mark files that need downloading. The download icon will disappear once the file is on this Mac.
-- **Open one note.** Find a document by name or path and open it to download just that file. Full-text search will index local content only. Browsing, background scans and agent checks will leave other files in iCloud.
+- **Open one note.** Find a document by name or path and open it to download just that file. Keep reading while you wait, or choose **Cancel** to stay on the current note. If the download fails, reconnect and choose **Retry**. Restoring a window won’t download notes. Full-text search will index local content only. Browsing, background scans and agent checks will leave other files in iCloud.
 - **Choose which attachments to download.** Photos and PDFs can stay in iCloud while you read. Choose **Download** beside an attachment to see the image or open the file. If the download fails, retry without leaving the note. A missing file or a permission problem will get its own explanation.
 - **Work offline.** Local files will remain available without a connection. To keep a whole folder on this Mac, use [Keep Downloaded in Finder](https://support.apple.com/guide/mac-help/work-with-folders-and-files-in-icloud-drive-mchl1a02d711/mac). Library exclusions and agent permissions will still apply.
 

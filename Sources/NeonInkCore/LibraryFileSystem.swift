@@ -325,12 +325,10 @@ public extension LibraryFileSystem {
             guard pathComponentsContain(root: canonicalRoot, candidate: resolved) else {
                 return .blocked(reason: "Link target escapes library via symlink.")
             }
-            if let values = try? resolved.resourceValues(forKeys: [.isRegularFileKey]),
-               values.isRegularFile == true,
-               DocumentFormat.from(fileExtension: resolved.pathExtension) != nil {
-                guard let path = relativePath(from: canonicalRoot, to: resolved), !path.isEmpty else {
-                    return .blocked(reason: "Link target is outside the library root.")
-                }
+            guard DocumentFormat.from(fileExtension: resolved.pathExtension) != nil,
+                  let path = relativePath(from: canonicalRoot, to: resolved), !path.isEmpty else { continue }
+            let regular = try? resolved.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile
+            if regular == true || ICloudDrive.current.metadata(in: library, relativePath: path).needsDownload {
                 let id = DocumentID(libraryID: library.id, relativePath: path)
                 if !targets.contains(id) { targets.append(id) }
             }

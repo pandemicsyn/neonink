@@ -98,6 +98,13 @@ public final class AppStore {
     private(set) var documentLocations = DocumentLocations()
     public var documentsByLibrary: [UUID: [DocumentItem]] = [:] {
         didSet {
+            if let notice = documentDownload, notice.phase != .waiting {
+                let id = notice.request.id
+                if documentsByLibrary[id.libraryID]?.first(where: { $0.id == id })?.isCloudOnly == false,
+                   oldValue[id.libraryID]?.first(where: { $0.id == id })?.isCloudOnly == true {
+                    documentDownload?.phase = .ready
+                }
+            }
             documentLocations = DocumentLocations(documentsByLibrary)
             wikiIndexes.removeAll()
         }
@@ -592,7 +599,9 @@ public final class AppStore {
         !activeRemoveLibraryTasks.isEmpty
     }
 
-    private var pendingOpenID: DocumentID?
+    var documentDownload: DocumentDownload?
+    private var pendingOpen: DocumentOpenRequest?
+    private var pendingOpenID: DocumentID? { pendingOpen?.id }
     var hasPendingReaderOpen: Bool { pendingOpenID != nil }
     private var openPreflightTask: Task<Void, Never>?
     private var documentLoadTask: Task<Void, Never>?
@@ -2504,6 +2513,7 @@ public final class AppStore {
     }
 
     public func removeLibrary(id: UUID) {
+        if pendingOpenID?.libraryID == id || documentDownload?.library.id == id { cancelPendingOpen() }
         guard let lib = library(for: id) else { return }
 
         if let blocker = sourceEditor.libraryRemovalBlocker(for: id) {
@@ -2723,6 +2733,7 @@ public final class AppStore {
     }
 
     public func selectSidebar(_ selection: SidebarSelection) {
+        cancelPendingOpen()
         noteDrafts.park()
         closeWhatsNew()
         let previousLibraryID = selectedSidebar.libraryID
@@ -2742,10 +2753,11 @@ public final class AppStore {
         scheduleSave()
     }
 
-    private func cancelPendingOpen() {
+    func cancelPendingOpen() {
+        documentDownload = nil
         openPreflightTask?.cancel()
         openPreflightTask = nil
-        pendingOpenID = nil
+        pendingOpen = nil
     }
 
     public func clearActiveDocument() {
@@ -2854,36 +2866,55 @@ public final class AppStore {
         passage: SearchResultRowItem? = nil,
         navigation: NavigationEntry? = nil
     ) {
-        if userInitiated {
+        startDocumentOpen(DocumentOpenRequest(
+            id: docID, recordHistory: recordHistory, targetAnchor: targetAnchor, targetSlug: targetSlug,
+            keepMiddlePane: keepMiddlePane, userInitiated: userInitiated, passage: passage, navigation: navigation
+        ))
+    }
+
+    func startDocumentOpen(_ request: DocumentOpenRequest) {
+        let docID = request.id
+        if request.userInitiated {
             leaveItemContext()
-            noteDrafts.park()
-        }
-        if userInitiated, isPresentingWhatsNew {
-            isPresentingWhatsNew = false
+        } else if hasPendingReaderOpen {
+            return
         }
         guard let target = library(for: docID.libraryID) else { return }
         cancelPendingOpen()
-        if sourceEditor.newNoteFocus != docID { sourceEditor.newNoteFocus = nil; noteDrafts.savedSelection = nil }
-        pendingOpenID = docID
-        // Keep the current reader and editor intact until the target root is authorized.
+        pendingOpen = request
+        let token = activeLoadToken
+        // Leave the current reader and editor intact throughout authorization and download.
         openPreflightTask = Task { [weak self, revisionOpenTask, generation = monitoringGeneration] in
             await revisionOpenTask?.value
             guard let self, !Task.isCancelled else { return }
-            let allowed = await self.authorizeDocumentLoad(target, generation: generation, showMissingBanner: userInitiated)
+            let allowed = await self.authorizeDocumentLoad(target, generation: generation, showMissingBanner: request.userInitiated)
+            var ready = false
+            if allowed, token == self.activeLoadToken, let live = self.library(for: docID.libraryID),
+               live.exclusions == target.exclusions {
+                ready = await self.prepareDocument(request, in: live, generation: generation)
+            }
             guard !Task.isCancelled else { return }
-            self.pendingOpenID = nil
+            self.pendingOpen = nil
             self.openPreflightTask = nil
-            guard allowed else { return }
-            self.navigationDestination = navigation
-            self.passageSelection.returningSelection = navigation?.mode == .read ? navigation : nil
-            self.searchDestination = passage
+            guard ready, token == self.activeLoadToken else { return }
+            if let direction = request.direction, let entry = request.navigation {
+                guard self.commitHistory(direction, entry: entry, steps: request.steps) else { return }
+            }
+            if request.userInitiated {
+                noteDrafts.park()
+                isPresentingWhatsNew = false
+            }
+            if sourceEditor.newNoteFocus != docID { sourceEditor.newNoteFocus = nil; noteDrafts.savedSelection = nil }
+            self.navigationDestination = request.navigation
+            self.passageSelection.returningSelection = request.navigation?.mode == .read ? request.navigation : nil
+            self.searchDestination = request.passage
             self.beginDocumentLoad(
                 docID,
-                recordHistory: recordHistory,
-                targetAnchor: targetAnchor,
-                targetSlug: targetSlug,
-                keepMiddlePane: keepMiddlePane,
-                userInitiated: userInitiated
+                recordHistory: request.recordHistory,
+                targetAnchor: request.targetAnchor,
+                targetSlug: request.targetSlug,
+                keepMiddlePane: request.keepMiddlePane,
+                userInitiated: request.userInitiated
             )
             await self.documentLoadTask?.value
         }
@@ -3166,6 +3197,17 @@ public final class AppStore {
                 }
             }
             guard await self?.canLoadAfterRootReset(docID, token: loadToken) == true else { return }
+            // A refresh is passive, even when Finder evicted the visible file
+            // between the monitor event and this read. Keep the last good view.
+            let drive = ICloudDrive.current
+            let local = await Task.detached(priority: .userInitiated) {
+                drive.metadata(in: library, relativePath: docID.relativePath).isLocal
+            }.value
+            guard !Task.isCancelled, self?.activeLoadToken == loadToken, self?.currentDocumentID == docID else { return }
+            guard local else {
+                self?.isLoadingDocument = false
+                return
+            }
             let loadOutcome: Result<WorkspaceDocument, Error>
             do {
                 loadOutcome = await .success(try WorkspaceDocument.read(
@@ -3690,6 +3732,7 @@ public final class AppStore {
     // MARK: - Links & History Navigation
 
     public func handleLinkTap(rawHref: String) {
+        cancelPendingOpen()
         leaveItemContext()
         guard let docID = currentDocumentID, let lib = library(for: docID.libraryID) else { return }
         wikiTask?.cancel()
@@ -3750,53 +3793,57 @@ public final class AppStore {
 
     public func goBack() {
         if noteDrafts.active != nil { returnFromDraft(); return }
-        sourceEditor.readingPosition.flush()
-        guard let target = backHistory.popLast() else { return }
-        if let current = currentDocumentID {
-            forwardHistory.append(navigationEntry(current))
-        }
-        restoreNavigation(target)
+        navigateHistory(.back)
     }
 
     public func goForward() {
+        navigateHistory(.forward)
+    }
+
+    private func navigateHistory(_ direction: DocumentOpenRequest.Direction) {
+        let prior = pendingOpen ?? documentDownload?.request
+        let steps = prior?.direction == direction ? (prior?.steps ?? 0) + 1 : 1
+        let stack = direction == .back ? backHistory : forwardHistory
+        guard stack.count >= steps else { return }
+        let entry = stack[stack.count - steps]
+        cancelPendingOpen()
         sourceEditor.readingPosition.flush()
-        guard let target = forwardHistory.popLast() else { return }
-        if let current = currentDocumentID {
-            backHistory.append(navigationEntry(current))
+        if entry.documentID == currentDocumentID, loadedDocument != nil {
+            guard commitHistory(direction, entry: entry, steps: steps) else { return }
+            restoreNavigation(entry)
+        } else {
+            startDocumentOpen(DocumentOpenRequest(id: entry.documentID, recordHistory: false, targetAnchor: entry.anchor,
+                                                  navigation: entry, direction: direction, steps: steps))
         }
-        restoreNavigation(target)
+    }
+
+    /// Move the cursor only when the target is available. Repeated commands
+    /// can pass a slow or failed entry without losing it on the return trip.
+    private func commitHistory(_ direction: DocumentOpenRequest.Direction, entry: NavigationEntry, steps: Int) -> Bool {
+        let stack = direction == .back ? backHistory : forwardHistory
+        guard stack.count >= steps, stack[stack.count - steps] == entry else { return false }
+        let skipped = stack.suffix(steps - 1).reversed()
+        switch direction {
+        case .back:
+            backHistory.removeLast(steps)
+            if let currentDocumentID { forwardHistory.append(navigationEntry(currentDocumentID)) }
+            forwardHistory.append(contentsOf: skipped)
+        case .forward:
+            forwardHistory.removeLast(steps)
+            if let currentDocumentID { backHistory.append(navigationEntry(currentDocumentID)) }
+            backHistory.append(contentsOf: skipped)
+        }
+        return true
     }
 
     public func selectAdjacentDocument(offset: Int) {
-        let currentDocumentID = pendingOpenID ?? self.currentDocumentID
-        if middlePane == .recentlyChanged {
-            let items = recentFeed
-            guard !items.isEmpty else { return }
-            guard let currentDocumentID,
-                  let idx = items.firstIndex(where: { $0.documentID == currentDocumentID }) else {
-                if let first = items.first {
-                    openDocument(first.documentID, keepMiddlePane: true)
-                }
-                return
-            }
-            let nextIdx = idx + offset
-            guard items.indices.contains(nextIdx) else { return }
-            openDocument(items[nextIdx].documentID, keepMiddlePane: true)
-            return
-        }
-
-        let docs = visibleDocuments
-        guard !docs.isEmpty else { return }
-        guard let currentDocumentID,
-              let idx = docs.firstIndex(where: { $0.id == currentDocumentID }) else {
-            if let first = docs.first {
-                openDocument(first.id)
-            }
-            return
-        }
-        let nextIdx = idx + offset
-        guard docs.indices.contains(nextIdx) else { return }
-        openDocument(docs[nextIdx].id)
+        let attempted = pendingOpen ?? documentDownload?.request
+        let cursor = attempted?.adjacent == true ? attempted?.id : pendingOpenID ?? currentDocumentID
+        let recent = middlePane == .recentlyChanged
+        let ids = recent ? recentFeed.map(\.documentID) : visibleDocuments.map(\.id)
+        let index = cursor.flatMap { ids.firstIndex(of: $0) }.map { $0 + offset } ?? 0
+        guard ids.indices.contains(index) else { return }
+        startDocumentOpen(DocumentOpenRequest(id: ids[index], keepMiddlePane: recent, adjacent: true))
     }
 
     // MARK: - Find in Document

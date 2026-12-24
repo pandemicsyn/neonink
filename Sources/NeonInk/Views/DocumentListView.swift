@@ -96,7 +96,7 @@ struct DocumentListView: View {
                             DocumentRowView(
                                 item: item,
                                 libraryName: libraryName,
-                                isOpen: store.noteDrafts.active == nil && store.currentDocumentID == item.id,
+                                isOpen: store.noteDrafts.active == nil && store.currentDocumentID == item.id && (!item.isCloudOnly || store.loadedDocument?.id == item.id),
                                 isKeyboardFocused: selectedID == item.id,
                                 isAccessibilitySelected: accessibilityID == item.id,
                                 locations: store.documentLocations,
@@ -204,7 +204,8 @@ struct DocumentListView: View {
         let distinctTitle = ![base, item.fileName].contains { $0.caseInsensitiveCompare(item.title) == .orderedSame }
         let title = distinctTitle ? "\(item.title), " : ""
         let library = isDuplicate || isAllLibraries ? ", in \(libraryName)" : ""
-        return "\(title)\(name)\(library), \(index + 1) of \(count)"
+        let cloud = item.isCloudOnly ? ", in iCloud" : ""
+        return "\(title)\(name)\(library)\(cloud), \(index + 1) of \(count)"
     }
 
     /// Moving the filter highlight leaves the reader open on the previous document.
@@ -473,6 +474,11 @@ private struct DocumentRowView: View {
                             .font(.body.weight(.semibold))
                             .lineLimit(1).truncationMode(.middle)
                         Spacer(minLength: 0)
+                        if item.isCloudOnly {
+                            Image(systemName: "icloud.and.arrow.down")
+                                .foregroundStyle(colors.mutedText.swiftUIColor)
+                                .accessibilityHidden(true)
+                        }
                         if isOpen {
                             Text("Open").font(.caption.weight(.semibold)).fixedSize()
                         }
@@ -497,9 +503,9 @@ private struct DocumentRowView: View {
         }
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }
-        .help("\(libraryName) › \(item.relativePath)")
+        .help("\(libraryName) › \(item.relativePath)" + (item.isCloudOnly ? " · Download from iCloud to open" : ""))
         .accessibilityLabel("\(item.fileName), \(M2FormatIcons.accessibleDescription(for: item.format)), in \(libraryName), path \(item.relativePath)")
-        .accessibilityHint("Open document in the reader")
+        .accessibilityHint(item.isCloudOnly ? "Download from iCloud and open in the reader" : "Open document in the reader")
         .accessibilityAddTraits(isAccessibilitySelected ? .isSelected : [])
     }
 }

@@ -121,7 +121,7 @@ extension AppStore {
             await openStandalone(URL(filePath: link.path, directoryHint: .notDirectory), link.heading?.title)
             return
         }
-        guard matches.count == 1, let id = matches.first, let library = library(for: id.libraryID) else {
+        guard matches.count == 1, let id = matches.first else {
             showBanner(matches.isEmpty ? "This note needs a connected library. Add or reconnect its folder first."
                 : "Several libraries contain this path. Copy a link from the intended library.", kind: .warning)
             return
@@ -130,35 +130,9 @@ extension AppStore {
             showBanner("This library is offline. Reconnect it and try again.", kind: .warning)
             return
         }
-        let file = await Task.detached {
-            WikiLibrary(library: library, source: id).file(id.relativePath)?.url
-        }.value
-        func isCurrent() -> Bool {
-            guard let live = self.library(for: id.libraryID) else { return false }
-            return live.rootPath == library.rootPath && live.rootIdentity == library.rootIdentity &&
-                live.exclusions == library.exclusions && !offlineLibraryIDs.contains(id.libraryID)
-        }
-        guard let file, isCurrent() else {
-            showBanner("Note unavailable. Download cloud files first, then check the path and library exclusions.", kind: .warning)
-            return
-        }
         guard !Task.isCancelled else { return }
-        if let windows = standaloneWindows {
-            let target = MarkdownTarget(url: file, scope: library, id: id, connected: true)
-            do {
-                if try await windows.openIfStandalone(target, heading: link.heading) { return }
-            } catch {
-                showBanner(error.localizedDescription, kind: .warning)
-                return
-            }
-            guard !Task.isCancelled, !windows.quitting, isCurrent() else { return }
-        }
-        guard sourceEditor.session.conflict == nil, !sourceEditor.hasUnpersistedBuffer, !sourceEditor.session.hasUnsavedChanges,
-              noteDrafts.active == nil, !isDocumentChangesPresented else {
-            showBanner("Finish your current edit or comparison, then open the link again.", kind: .warning)
-            return
-        }
-        openDocument(id, navigation: NavigationEntry(documentID: id, anchor: nil, mode: .read, linkHeading: link.heading))
+        let navigation = NavigationEntry(documentID: id, anchor: nil, mode: .read, linkHeading: link.heading)
+        startDocumentOpen(DocumentOpenRequest(id: id, navigation: navigation, external: .noteLink))
         await loadTask?.value
         await renderTask?.value
     }

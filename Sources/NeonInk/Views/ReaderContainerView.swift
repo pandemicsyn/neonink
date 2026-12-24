@@ -79,11 +79,16 @@ struct ReaderContainerView: View {
     }
 
     var body: some View {
-        if store.isPresentingWhatsNew {
-            whatsNewContainer(colors: store.activeColors)
-                .background(store.activeColors.readerBackground.swiftUIColor)
-        } else {
-            workspace
+        VStack(spacing: 0) {
+            if let download = store.documentDownload {
+                DocumentDownloadNotice(store: store, download: download).id(download.request.id)
+            }
+            if store.isPresentingWhatsNew {
+                whatsNewContainer(colors: store.activeColors)
+                    .background(store.activeColors.readerBackground.swiftUIColor)
+            } else {
+                workspace
+            }
         }
     }
 
@@ -1077,7 +1082,7 @@ struct ReaderContainerView: View {
             case .empty:
                 Color.clear
             }
-        } else if store.isLoadingDocument {
+        } else if store.isLoadingDocument || store.documentDownload != nil {
             colors.readerBackground.swiftUIColor
         } else {
             VStack(spacing: 10) {

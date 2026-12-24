@@ -84,6 +84,7 @@ extension AppStore {
     }
 
     func showNote(_ draft: NoteDraft, inferParent: Bool = false) {
+        cancelPendingOpen()
         if let previous = noteDrafts.active {
             if previous === draft { draft.focus(); return }
             previous.scrollOrigin = previous.editor?.enclosingScrollView?.contentView.bounds.origin
