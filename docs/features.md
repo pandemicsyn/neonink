@@ -34,8 +34,17 @@ Neon Ink shows every [theme](themes.md) in one gallery and marks HTML files with
 - **Follow wiki links.** Click `[[Iceland]]` in Read or Command-click in Live. Use `[[Trips/Iceland#Route|Directions]]` to give a section a shorter label or `[[#Route]]` to stay in this note. Use a name from the note’s YAML `aliases` list once indexing finishes, or include `.md` or `.markdown` to specify a filename. For a relative path, start with `./` or `../`. When several paths match, use the arrow keys to choose a folder, then press Return to open or Escape to cancel. Plain links keep Read or Live. A heading in another note opens in Read. Press ⌘[ to return to your previous mode and passage. For an unavailable reference, retry or search the library’s text for the name without its file extension. The Backlinks panel shows the source heading and nearby text for unambiguous wiki references. The agent tool `get_backlinks` still reads ordinary links only.
 - **Use embeds.** Put `![[Blue hour.png|480]]` on its own line for a 480-point preview, or use `480x320` to set both dimensions. Read and Live align the picture with the text and shrink it to fit a narrower column. Use `![[Blue hour.png|Northern lights over the ridge]]` to supply a description instead of a size. Click the image in Read or Command-click it in Live to see the filename, folder and actions. In Live you can also put the caret on the image line and press Option-Command-Return. Press Return to open a supported file like a PNG or PDF, or reveal a CSV in Finder. Escape closes the sheet. A section embed like `![[Iceland#Route]]` links to the original section. Comparisons keep the saved reference.
 - [Organize files and folders](#create-and-organize-files-and-folders), [open an Obsidian vault](#import-obsidian-vaults), [import from Bear](#import-from-bear) or [search by tag](#tags-and-smart-collections).
-- **Planned for milestone 7.** Favorites, pins and [smart collections](#tags-and-smart-collections).
+- **Planned for milestone 7.** [iCloud Drive](#icloud-drive), favorites, pins and [smart collections](#tags-and-smart-collections).
 - **Future ideas.** Recents, YAML frontmatter filters, broken-link and unlinked-mention discovery, templates, daily notes and global quick capture.
+
+### iCloud Drive
+
+**Planned for [milestone 7](../ROADMAP.md#7-navigate-and-organize-your-workspace).** Neon Ink will recognize any library in iCloud Drive, whether you add an ordinary folder or open an Obsidian vault in place. macOS handles syncing.
+
+- **Find your files.** A cloud in the sidebar will identify a library in iCloud Drive. In the document list, a cloud with a down arrow will mark files that need downloading. The download icon will disappear once the file is on this Mac.
+- **Open one note.** Find a document by name or path and open it to download just that file. Full-text search will index local content only. Browsing, background scans and agent checks will leave other files in iCloud.
+- **Choose which attachments to download.** Photos and PDFs can stay in iCloud while you read. Choose **Download** beside an attachment to see the image or open the file. If the download fails, retry without leaving the note. A missing file or a permission problem will get its own explanation.
+- **Work offline.** Local files will remain available without a connection. To keep a whole folder on this Mac, use [Keep Downloaded in Finder](https://support.apple.com/guide/mac-help/work-with-folders-and-files-in-icloud-drive-mchl1a02d711/mac). Library exclusions and agent permissions will still apply.
 
 ### Create and organize files and folders
 
@@ -71,7 +80,7 @@ Choose **Import Obsidian Vaults…** during setup, from **+** beside Libraries o
 
 Select a location from Obsidian’s local list and press Return to preview it. Check the parent names beside matching vault names or use **Browse** to find another folder. You can choose any notes folder, even without Obsidian installed. Neon Ink checks only the folder you choose.
 
-Review excluded folders and unavailable files before adding the library. If a document or folder is waiting for iCloud, choose **Reveal in Finder**, download the missing item and choose **Check Again** (⌘R). Optional attachments can download later.
+Review excluded folders and unavailable files before adding the library. If a document or folder is waiting for iCloud, choose **Reveal in Finder**, download the missing item and choose **Check Again** (⌘R). Optional attachments can download later. See the [iCloud Drive plans](#icloud-drive) for opening files on demand.
 
 If the vault is already inside a library, expand **Full paths** to check both locations. Open the selected folder directly if it appears in the sidebar. Excluded folders stay excluded. If the vault contains an existing library, open that library or browse to a separate folder. Your sharing settings stay the same.
 
@@ -81,7 +90,6 @@ Once indexing finishes, follow wiki links by name, alias or path. Choose **Brows
 
 **Still planned for [milestone 7](../ROADMAP.md#7-navigate-and-organize-your-workspace)**
 
-- When following an embedded file, distinguish a missing attachment from one waiting for iCloud to download.
 - Respect the vault’s line breaks, render `<br>` as a break, hide `%% comments %%` while reading and show their changes in source comparisons. Preserve unfamiliar properties and plugin blocks when editing, without running plugin code.
 
 **Follow-up candidates.** Suggest notes and headings as you type `[[`, style callouts and highlights, preview embedded notes, sections and blocks in place, jump to a specific PDF page and play local audio and video.
